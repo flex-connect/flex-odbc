@@ -338,6 +338,7 @@ name = "flex-odbc-setup"
 version = "0.1.0"
 dependencies = [
  "flex-odbc",
+ "flex-odbc-test-support",
  "tempfile",
  "thiserror",
  "windows-sys 0.59.0",
@@ -366,6 +367,10 @@ dependencies = [
 [[package]]
 name = "flex-odbc-test-support"
 version = "0.1.0"
+dependencies = [
+ "tempfile",
+ "windows-sys 0.59.0",
+]
 
 [[package]]
 name = "fnv"

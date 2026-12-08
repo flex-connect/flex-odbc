@@ -177,7 +177,9 @@ fn token_metadata(plan: &GrpcClientPlan) -> Result<Option<AsciiMetadataValue>, S
     let value = format!("Bearer {}", token.expose());
     AsciiMetadataValue::from_str(&value).map(Some).map_err(|_| {
         SidecarError::Config(ConfigError::InvalidTokenValue {
-            property: plan.token_property.unwrap_or("transport.token"),
+            property: plan
+                .token_property
+                .unwrap_or(crate::config::PROPERTY_TRANSPORT_TOKEN_FILE),
         })
     })
 }
@@ -664,7 +666,7 @@ mod tests {
     };
 
     use super::test_support::{TestServer, WAIT};
-    use crate::config::DriverConfig;
+    use crate::config::{DriverConfig, GrpcAuthKeys};
     use crate::error::SidecarError;
     use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar as Session};
     use crate::test_certs::TlsIdentity;
@@ -1010,12 +1012,8 @@ mod tests {
         })
     }
 
-    fn plan_for(endpoint: &str, dir: &Path, extra: &str) -> GrpcClientPlan {
-        let text = format!(
-            "transport.type=grpc\ntransport.endpoint={endpoint}\nprotocol.type=protobuf\n{extra}"
-        );
-        DriverConfig::parse(&text)
-            .unwrap_or_else(|error| panic!("parse: {error}"))
+    fn plan_for(endpoint: &str, dir: &Path, auth: GrpcAuthKeys) -> GrpcClientPlan {
+        DriverConfig::test_grpc(endpoint, auth)
             .grpc_client_plan(dir)
             .unwrap_or_else(|error| panic!("plan: {error}"))
     }
@@ -1085,13 +1083,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let ca = write(dir.path(), "ca.pem", identity.ca_cert.as_bytes());
         let token = write(dir.path(), "token", b"test-token\n");
-        let extra = format!(
-            "transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
-             transport.token.file={}\n",
-            ca.display(),
-            token.display()
-        );
-        let plan = plan_for(server.endpoint(), dir.path(), &extra);
+        let auth = GrpcAuthKeys {
+            ca: Some(ca),
+            server_name: Some("localhost".to_owned()),
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let plan = plan_for(server.endpoint(), dir.path(), auth);
         let session = Session::connect_grpc(&plan, Some(WAIT)).expect("connect");
         session.set_supports_cancel(true);
 
@@ -1131,13 +1129,13 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let ca = write(dir.path(), "ca.pem", identity.ca_cert.as_bytes());
         let token = write(dir.path(), "token", b"tls-token\n");
-        let extra = format!(
-            "transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
-             transport.token.file={}\n",
-            ca.display(),
-            token.display()
-        );
-        let plan = plan_for(server.endpoint(), dir.path(), &extra);
+        let auth = GrpcAuthKeys {
+            ca: Some(ca),
+            server_name: Some("localhost".to_owned()),
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let plan = plan_for(server.endpoint(), dir.path(), auth);
 
         let transport: Box<dyn SessionTransport> =
             Box::new(GrpcTransport::connect(&plan).expect("TLS connect"));
@@ -1158,11 +1156,12 @@ mod tests {
 
         let dir = tempfile::tempdir().expect("tempdir");
         let token = write(dir.path(), "token", b"tls-token\n");
-        let without_ca = format!(
-            "transport.tls.server_name=localhost\ntransport.token.file={}\n",
-            token.display()
-        );
-        let plan = plan_for(server.endpoint(), dir.path(), &without_ca);
+        let without_ca = GrpcAuthKeys {
+            server_name: Some("localhost".to_owned()),
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let plan = plan_for(server.endpoint(), dir.path(), without_ca);
         assert!(
             matches!(GrpcTransport::connect(&plan), Err(SidecarError::Connect(_))),
             "an untrusted certificate is an establish failure"
@@ -1175,12 +1174,12 @@ mod tests {
         let dir = tempfile::tempdir().expect("tempdir");
         let ca = write(dir.path(), "ca.pem", mismatched.ca_cert.as_bytes());
         let token = write(dir.path(), "token", b"tls-token\n");
-        let mismatched_extra = format!(
-            "transport.tls.ca={}\ntransport.token.file={}\n",
-            ca.display(),
-            token.display()
-        );
-        let plan = plan_for(mismatched_server.endpoint(), dir.path(), &mismatched_extra);
+        let mismatched_extra = GrpcAuthKeys {
+            ca: Some(ca),
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let plan = plan_for(mismatched_server.endpoint(), dir.path(), mismatched_extra);
         assert!(
             matches!(GrpcTransport::connect(&plan), Err(SidecarError::Connect(_))),
             "a hostname mismatch is an establish failure"
@@ -1198,25 +1197,25 @@ mod tests {
         let client_key = write(dir.path(), "client.key", identity.client_key.as_bytes());
         let token = write(dir.path(), "token", b"tls-token\n");
 
-        let with_cert = format!(
-            "transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
-             transport.tls.cert={}\ntransport.tls.key={}\n",
-            ca.display(),
-            client_cert.display(),
-            client_key.display()
-        );
-        let plan = plan_for(server.endpoint(), dir.path(), &with_cert);
+        let with_cert = GrpcAuthKeys {
+            ca: Some(ca.clone()),
+            server_name: Some("localhost".to_owned()),
+            cert: Some(client_cert),
+            key: Some(client_key),
+            ..GrpcAuthKeys::default()
+        };
+        let plan = plan_for(server.endpoint(), dir.path(), with_cert);
         GrpcTransport::connect(&plan).expect("mTLS connect");
 
         // A loopback token satisfies the credential rule, but the server still
         // requires the client certificate, so the handshake fails.
-        let without_cert = format!(
-            "transport.tls.ca={}\ntransport.tls.server_name=localhost\n\
-             transport.token.file={}\n",
-            ca.display(),
-            token.display()
-        );
-        let plan = plan_for(server.endpoint(), dir.path(), &without_cert);
+        let without_cert = GrpcAuthKeys {
+            ca: Some(ca),
+            server_name: Some("localhost".to_owned()),
+            token_file: Some(token),
+            ..GrpcAuthKeys::default()
+        };
+        let plan = plan_for(server.endpoint(), dir.path(), without_cert);
         assert!(
             plan.cert_pem.is_none(),
             "the plan must not present a client certificate"

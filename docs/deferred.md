@@ -311,9 +311,12 @@ driver behavior to resolve an item silently.
   would resolve it and fail the raw-echo assertion. CI and a clean registry are
   green.
 - Expected: direct-FFI tests are hermetic and never observe machine state.
-- Needed: set `FLEX_ODBC_ODBCINI_ROOT` to a fresh empty root beside the
-  `FLEX_ODBC_CONFIG` setup in the ABI and mock-conformance tests (a shared
-  helper), in a test-only PR. Low; no driver behavior change.
+- Needed: set `FLEX_ODBC_ODBCINI_ROOT` to a fresh empty root in the shared
+  ABI/mock fixture, in a test-only PR. Low; no driver behavior change.
+- Status (2026-12-08): the `FLEX_ODBC_CONFIG` half is resolved by
+  `5-config-registry-only`, which replaced the file seam with the
+  `FLEX_ODBC_ODBCINST_ROOT` registry fixture. The `FLEX_ODBC_ODBCINI_ROOT` half
+  remains open; the shared fixture can set it in the same follow-up.
 
 ### 2026-12-06 — Explicit DRIVER with DSN: reference says no system-information lookup — resolved
 - Found by: reviewer, while reviewing `6-setup-dsn-resolution`
@@ -493,9 +496,12 @@ driver behavior to resolve an item silently.
   command (`:262`, `:597`), and omits `InvalidTransportType` /
   `InapplicableTransportProperty` (`:101-102`). The file is git-ignored, so the
   refresh cannot be committed with this change.
-- Expected: the next code-cartographer refresh records `transport.type` (default
-  `pipe`), the conditional pipe/grpc keys, the grpc host-only `IM001` branch,
-  and the two new config error variants.
+- Expected: the next code-cartographer refresh records `TransportType` (default
+  `pipe`), the conditional pipe/grpc values, the grpc host-only `IM001` branch,
+  and the two new config error variants. The registry-only change
+  (`5-config-registry-only`) also removes the property files and
+  `FLEX_ODBC_CONFIG` and adds `FLEX_ODBC_ODBCINST_ROOT`, so the refresh must
+  record the registry-only discovery path too.
 - Needed: regenerate the map under the ignored path; no tracked change.
 
 ### 2026-12-06 — Agent files do not carry the lane and checkpoint rules — open
@@ -848,7 +854,7 @@ driver behavior to resolve an item silently.
   Keep the host behavior as is; isolating the DM rule needs a childless
   connected free, which the frozen tier does not run.
 - Open: the config-failure diagnostic path stays open. The standard provisioned
-  run points at a healthy `driver.properties`, so it cannot exercise a driver
+  run points at a healthy registry driver key, so it cannot exercise a driver
   whose configuration is missing; the `IM004`-through-DM item above remains
   open.
 - Expected: the reference's `(DM)` `HY010`/`08003` rules and the direct-ABI

@@ -1959,7 +1959,7 @@ mod tests {
     use std::collections::BTreeMap;
     use std::ffi::OsString;
 
-    use crate::config::CONFIG_PATH_ENV;
+    use crate::config::test_support::TestDriverKey;
     use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
     use crate::odbc::ffi::diagnostics::SQLGetDiagRec;
     use crate::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
@@ -2002,19 +2002,14 @@ mod tests {
     }
 
     /// An environment whose configuration discovery failed, plus a host-only
-    /// DBC. `unusable` chooses `IM001` (a file missing `protocol.type`) over
-    /// `IM002` (a missing file).
-    fn config_failed_dbc(unusable: bool) -> (tempfile::TempDir, SQLHANDLE, SQLHANDLE) {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let path = if unusable {
-            let path = temp.path().join("driver.properties");
-            std::fs::write(&path, "implementation.cmd=sidecar.exe\nipc.mode=pipe\n")
-                .expect("write driver.properties");
-            path
+    /// DBC. `unusable` chooses `IM001` (a key missing `protocol.type`) over
+    /// `IM002` (a missing driver key).
+    fn config_failed_dbc(unusable: bool) -> (TestDriverKey, SQLHANDLE, SQLHANDLE) {
+        let key = if unusable {
+            TestDriverKey::unusable()
         } else {
-            temp.path().join("missing.properties")
+            TestDriverKey::empty()
         };
-        let _config = EnvGuard::set(CONFIG_PATH_ENV, &path);
 
         let mut env: SQLHANDLE = std::ptr::null_mut();
         // SAFETY: `env` is writable and the input handle is null.
@@ -2028,7 +2023,7 @@ mod tests {
             unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env, &mut dbc) },
             SQL_SUCCESS
         );
-        (temp, env, dbc)
+        (key, env, dbc)
     }
 
     fn dbc_object(handle: SQLHANDLE) -> std::sync::Arc<Connection> {
@@ -2069,7 +2064,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "IM002");
         assert_eq!(records[0].native_error, 0);
-        assert!(records[0].message.contains("could not read"));
+        assert!(records[0].message.contains("flex-odbc"));
         assert!(!connection.connected.load(Ordering::Acquire));
         free_pair(env, dbc);
     }
@@ -2294,7 +2289,7 @@ mod tests {
             let records = dbc_object(dbc).diags.records();
             assert_eq!(records.len(), 1);
             assert_eq!(records[0].state_str(), "IM002");
-            assert!(records[0].message.contains("could not read"));
+            assert!(records[0].message.contains("flex-odbc"));
         }
         assert!(!dbc_object(dbc).connected.load(Ordering::Acquire));
         free_pair(env, dbc);

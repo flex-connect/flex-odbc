@@ -67,7 +67,8 @@ concurrency remains out of scope.
 
 ### 2. Per-request deadline
 
-Add `ipc.timeout.ms` to `driver.properties`:
+Add the `IpcTimeoutMs` value to the `ODBCINST.INI` driver key (formerly the
+`ipc.timeout.ms` property; ADR 0007 decision 1a):
 
 - optional; default `30000`; `0` means no deadline;
 - validate it in `sdk/src/config.rs`; a non-numeric or negative value fails

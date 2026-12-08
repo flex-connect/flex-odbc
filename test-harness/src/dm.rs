@@ -823,9 +823,8 @@ mod windows {
     /// flow.
     ///
     /// `FLEX_ODBC_SAMPLE_DATA` is set to the harness data directory when it is
-    /// unset, exactly as a sidecar spawn does. `FLEX_ODBC_CONFIG` is never
-    /// touched: an explicit value keeps precedence, and otherwise the driver
-    /// discovers its properties beside the registered DLL.
+    /// unset, exactly as a sidecar spawn does. The driver reads its values from
+    /// the registered `ODBCINST.INI` driver key.
     pub fn run(dsn: &str) -> Outcome {
         if std::env::var_os(SAMPLE_DATA_ENV).is_none() {
             // SAFETY: the harness run is sequential and the driver's sidecar

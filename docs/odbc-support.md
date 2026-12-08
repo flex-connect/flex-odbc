@@ -152,7 +152,7 @@ character argument.
 | Transport | Status | Notes |
 |---|---|---|
 | `pipe` | Supported | Default. One sidecar per environment; length-prefixed protobuf on stdin/stdout. |
-| `grpc` client | Supported | Behind the `grpc` cargo feature; TLS-only remote sidecar with mTLS or bearer-token authentication (ADR 0007, ADR 0008); selected with `transport.type=grpc`. |
+| `grpc` client | Supported | Behind the `grpc` cargo feature; TLS-only remote sidecar with mTLS or bearer-token authentication (ADR 0007, ADR 0008); selected with `TransportType=grpc` in the `ODBCINST.INI` driver key. |
 | gRPC server SDK, Rust | Supported | The reference server SDK and end-to-end conformance. |
 | gRPC server SDK, C# and Java | Supported | Minimal handshake/`alloc_env`/`free_env` path with the shared token auth, cancel, cleanup, and bounds behavior; a full cross-language conformance matrix is pending. |
 

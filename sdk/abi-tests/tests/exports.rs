@@ -8,9 +8,8 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
-use flex_odbc_test_support::EnvGuard;
+use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 use libloading::{Library, Symbol};
 
 type SqlReturn = i16;
@@ -608,11 +607,6 @@ fn pe_export_names(bytes: &[u8]) -> Result<Vec<String>, String> {
     Ok(names)
 }
 
-/// Tests that set the process-global `FLEX_ODBC_CONFIG` take this lock so a
-/// parallel run of this binary cannot point the driver at another test's
-/// temporary configuration.
-static CONFIG_ENV_LOCK: Mutex<()> = Mutex::new(());
-
 /// The built `flex_odbc.dll` to load.
 ///
 /// `FLEX_ODBC_DLL` overrides everything. Otherwise both profiles are searched
@@ -710,27 +704,10 @@ fn with_mock(body: impl FnOnce(&Library)) {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
     body(&library);
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Read a `SQLULEN`-width statement attribute through the real DLL.
@@ -878,23 +855,7 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -1145,8 +1106,6 @@ fn allocates_sets_env_attr_and_frees_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLCancelHandle(SQL_HANDLE_DBC)` during a hung connect.
@@ -1165,23 +1124,10 @@ fn cancel_handle_interrupts_a_hung_connect_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\nipc.timeout.ms=5000\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar_and_timeout(mock.as_path(), 5000);
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_MODE", "cancel-hang");
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
@@ -1332,23 +1278,10 @@ fn exec_direct_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
     env_guard.set("MOCK_SIDECAR_SQLSTATE", "42S02");
 
@@ -1661,7 +1594,6 @@ fn exec_direct_w_through_the_dll() {
 
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
     env_guard.remove("MOCK_SIDECAR_REPORT");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLDriverConnectW` through the real DLL: UTF-16 input and echo, WCHAR-counted
@@ -1675,23 +1607,7 @@ fn driver_connect_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -1972,8 +1888,6 @@ fn driver_connect_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLConnectW` through the real DLL: UTF-16 `ServerName`/`UserName`/
@@ -1990,23 +1904,10 @@ fn connect_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -2330,7 +2231,6 @@ fn connect_w_through_the_dll() {
     }
 
     env_guard.remove("MOCK_SIDECAR_REPORT");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -2342,23 +2242,7 @@ fn num_result_cols_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -2436,8 +2320,6 @@ fn num_result_cols_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -2449,23 +2331,7 @@ fn row_count_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -2579,17 +2445,10 @@ fn row_count_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
 fn end_tran_through_the_dll() {
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -2633,21 +2492,21 @@ fn end_tran_through_the_dll() {
     assert!(transact.is_err(), "SQLTransact must not be exported");
 
     // --- 2. A config-failed environment is host-local and succeeds ---
-    let failed_temp = tempfile::tempdir().expect("tempdir");
-    let failed_config = unusable_config(failed_temp.path());
-    env_guard.set("FLEX_ODBC_CONFIG", &failed_config);
-    // SAFETY: live handles from the driver; the config-failed environment has
-    // no sidecar.
-    unsafe {
-        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
-        assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
-        assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
-        assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-            *b"08003"
-        );
-        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
-        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    {
+        let _failed_config = DriverConfigFixture::unusable();
+        // SAFETY: live handles from the driver; the config-failed environment
+        // has no sidecar.
+        unsafe {
+            let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+            assert_eq!(end_tran(SQL_HANDLE_ENV, env, SQL_COMMIT), SQL_SUCCESS);
+            assert_eq!(end_tran(SQL_HANDLE_DBC, dbc, SQL_COMMIT), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"08003"
+            );
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
     }
 
     // The remaining steps use the mock sidecar.
@@ -2657,17 +2516,7 @@ fn end_tran_through_the_dll() {
         "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
         mock.display()
     );
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut env_empty: SqlHandle = std::ptr::null_mut();
@@ -3010,8 +2859,6 @@ fn end_tran_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env_empty), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -3023,23 +2870,7 @@ fn get_functions_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -3163,8 +2994,6 @@ fn get_functions_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -3176,23 +3005,7 @@ fn describe_col_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -3377,8 +3190,6 @@ fn describe_col_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -3390,23 +3201,7 @@ fn describe_col_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -4010,8 +3805,6 @@ fn describe_col_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -4023,23 +3816,7 @@ fn bind_parameter_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -4207,8 +3984,6 @@ fn bind_parameter_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -4220,23 +3995,7 @@ fn col_attribute_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -4414,8 +4173,6 @@ fn col_attribute_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -4427,23 +4184,7 @@ fn col_attribute_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -5079,8 +4820,6 @@ fn col_attribute_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -5092,23 +4831,7 @@ fn close_cursor_follows_the_captured_states() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -5194,8 +4917,6 @@ fn close_cursor_follows_the_captured_states() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -5207,23 +4928,7 @@ fn descriptor_handles_follow_the_captured_states() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -5317,8 +5022,6 @@ fn descriptor_handles_follow_the_captured_states() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Column binding through the real DLL: a bound fetch writes the application
@@ -5332,23 +5035,7 @@ fn bind_col_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -5485,8 +5172,6 @@ fn bind_col_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 #[test]
@@ -5498,23 +5183,7 @@ fn get_info_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -5740,8 +5409,6 @@ fn get_info_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetInfoW` through the real DLL: UTF-16LE character values with a
@@ -5756,23 +5423,7 @@ fn get_info_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -6212,8 +5863,6 @@ fn get_info_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLPrepare` through the real DLL: input validation, the prepared-state
@@ -6227,23 +5876,7 @@ fn prepare_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -6354,8 +5987,6 @@ fn prepare_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLPrepareW` through the real DLL: UTF-16 text, `SQLWCHAR`-counted
@@ -6371,23 +6002,10 @@ fn prepare_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
     env_guard.set("MOCK_SIDECAR_SQLSTATE", "42S02");
 
@@ -6751,7 +6369,6 @@ fn prepare_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
     env_guard.remove("MOCK_SIDECAR_REPORT");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLExecute` through the real DLL: the prepared gate, the open-cursor gate,
@@ -6765,23 +6382,7 @@ fn execute_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -6869,8 +6470,6 @@ fn execute_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetTypeInfo` through the real DLL: the host-local catalog, the open
@@ -6884,23 +6483,7 @@ fn get_type_info_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -7093,8 +6676,6 @@ fn get_type_info_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetTypeInfoW` through the real DLL: the identical 19-column catalog,
@@ -7110,23 +6691,7 @@ fn get_type_info_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -7509,8 +7074,6 @@ fn get_type_info_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLTables` through the real DLL: the sidecar-backed five-column catalog,
@@ -7524,23 +7087,7 @@ fn tables_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -7730,8 +7277,6 @@ fn tables_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLTablesW` through the real DLL: UTF-16LE filters, `SQLWCHAR`-counted
@@ -7747,23 +7292,10 @@ fn tables_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -8606,7 +8138,6 @@ fn tables_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLColumns` through the real DLL: the sidecar-backed 18-column catalog,
@@ -8620,23 +8151,7 @@ fn columns_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -8863,8 +8378,6 @@ fn columns_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLPrimaryKeys` through the real DLL: the six-column catalog, the
@@ -8880,23 +8393,9 @@ fn primary_keys_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
 
     let library = library();
 
@@ -9391,7 +8890,6 @@ fn primary_keys_through_the_dll() {
     }
 
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLColumnsW` through the real DLL: UTF-16LE filters, `SQLWCHAR`-counted
@@ -9407,23 +8905,10 @@ fn columns_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -10324,7 +9809,6 @@ fn columns_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLStatistics` through the real DLL: the thirteen-column catalog, the
@@ -10340,23 +9824,7 @@ fn statistics_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -10732,8 +10200,6 @@ fn statistics_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLProcedures` through the real DLL: the eight-column catalog, the sample
@@ -10749,23 +10215,7 @@ fn procedures_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -11113,8 +10563,6 @@ fn procedures_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLTablePrivileges` through the real DLL: the seven-column catalog, the
@@ -11130,23 +10578,7 @@ fn table_privileges_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -11436,8 +10868,6 @@ fn table_privileges_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLColumnPrivileges` through the real DLL: the eight-column catalog, the
@@ -11453,23 +10883,7 @@ fn column_privileges_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -11834,8 +11248,6 @@ fn column_privileges_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLColumnPrivilegesW` through the real DLL: UTF-16LE filters,
@@ -11853,23 +11265,10 @@ fn column_privileges_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -12980,7 +12379,6 @@ fn column_privileges_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLTablePrivilegesW` through the real DLL: UTF-16LE filters,
@@ -12997,23 +12395,10 @@ fn table_privileges_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -13833,7 +13218,6 @@ fn table_privileges_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLProcedureColumns` through the real DLL: the nineteen-column catalog,
@@ -13850,23 +13234,7 @@ fn procedure_columns_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -14260,8 +13628,6 @@ fn procedure_columns_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLProcedureColumnsW` through the real DLL: UTF-16LE filters,
@@ -14278,23 +13644,10 @@ fn procedure_columns_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -15318,7 +14671,6 @@ fn procedure_columns_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLProceduresW` through the real DLL: UTF-16LE filters,
@@ -15335,23 +14687,10 @@ fn procedures_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -16210,7 +15549,6 @@ fn procedures_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLStatisticsW` through the real DLL: UTF-16LE literal filters,
@@ -16227,23 +15565,10 @@ fn statistics_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -17288,7 +16613,6 @@ fn statistics_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLPrimaryKeysW` through the real DLL: UTF-16LE literal filters,
@@ -17305,23 +16629,10 @@ fn primary_keys_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -18213,7 +17524,6 @@ fn primary_keys_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLForeignKeysW` mirrors the ANSI catalog function at the boundary: the six
@@ -18228,23 +17538,10 @@ fn foreign_keys_w_through_the_dll() {
     );
 
     let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let report = temp.path().join("report.log");
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     env_guard.set("MOCK_SIDECAR_REPORT", &report);
 
     let library = library();
@@ -19459,7 +18756,6 @@ fn foreign_keys_w_through_the_dll() {
     env_guard.remove("MOCK_SIDECAR_REPORT");
     env_guard.remove("MOCK_SIDECAR_MODE");
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// The `SQL_FUNC_EXISTS` macro over a 250-word ODBC3 bitmap.
@@ -19472,23 +18768,7 @@ fn attributes_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -19830,23 +19110,7 @@ fn set_stmt_attr_row_bind_type_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -20042,8 +19306,6 @@ fn set_stmt_attr_row_bind_type_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQL_ATTR_ROW_BIND_OFFSET_PTR` is stored in the ARD header as a pointer,
@@ -20058,23 +19320,7 @@ fn set_stmt_attr_row_bind_offset_ptr_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -20230,8 +19476,6 @@ fn set_stmt_attr_row_bind_offset_ptr_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLFetch` applies the row-wise bind offset to every bound data and
@@ -20246,23 +19490,7 @@ fn fetch_applies_bind_offset_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -20515,8 +19743,6 @@ fn fetch_applies_bind_offset_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// The wide statement-attribute forms store the same row bind type and bind
@@ -20530,23 +19756,7 @@ fn wide_stmt_attr_bind_attributes_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -20652,8 +19862,6 @@ fn wide_stmt_attr_bind_attributes_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// The four wide attribute forms through the real DLL.
@@ -20672,23 +19880,7 @@ fn wide_attributes_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -21480,8 +20672,6 @@ fn wide_attributes_through_the_dll() {
         );
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDiagRecW` through the real DLL: UTF-16LE state and message, `SQLWCHAR`
@@ -21496,23 +20686,9 @@ fn get_diag_rec_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     // The sidecar reads these at spawn, before SQLAllocHandle(ENV).
     env_guard.set("MOCK_SIDECAR_SQLSTATE", "42S02");
     env_guard.set("MOCK_SIDECAR_MESSAGE", "ab😀cd");
@@ -22170,7 +21346,6 @@ fn get_diag_rec_w_through_the_dll() {
 
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
     env_guard.remove("MOCK_SIDECAR_MESSAGE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDiagFieldW` through the real DLL: UTF-16LE character fields whose
@@ -22185,23 +21360,9 @@ fn get_diag_field_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
     // The sidecar reads these at spawn, before SQLAllocHandle(ENV).
     env_guard.set("MOCK_SIDECAR_SQLSTATE", "42S02");
     env_guard.set("MOCK_SIDECAR_MESSAGE", "ab😀cd");
@@ -23277,7 +22438,6 @@ fn get_diag_field_w_through_the_dll() {
 
     env_guard.remove("MOCK_SIDECAR_SQLSTATE");
     env_guard.remove("MOCK_SIDECAR_MESSAGE");
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Call `SQLSetCursorName` with a NUL-terminated (or explicitly sized) buffer.
@@ -23304,23 +22464,7 @@ fn set_cursor_name_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -23543,8 +22687,6 @@ fn set_cursor_name_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Call `SQLSetCursorNameW` with a NUL-terminated (or explicitly sized) UTF-16
@@ -23570,23 +22712,7 @@ fn set_cursor_name_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -23843,8 +22969,6 @@ fn set_cursor_name_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Call `SQLGetCursorName` with a sized output buffer.
@@ -23875,23 +22999,7 @@ fn get_cursor_name_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -24109,8 +23217,6 @@ fn get_cursor_name_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Call `SQLGetCursorNameW` with a sized unit buffer.
@@ -24142,23 +23248,7 @@ fn get_cursor_name_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -24404,8 +23494,6 @@ fn get_cursor_name_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// Encode a `&str` as UTF-16LE and append the terminating NUL unit.
@@ -24436,23 +23524,7 @@ fn native_sql_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -24742,8 +23814,6 @@ fn native_sql_through_the_dll() {
         );
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLNativeSqlW` through the real DLL: the host-local passthrough counts
@@ -24762,23 +23832,7 @@ fn native_sql_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -25127,8 +24181,6 @@ fn native_sql_w_through_the_dll() {
         );
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQL_ATTR_ROW_ARRAY_SIZE` reads and writes `SQLULEN`; every value at or
@@ -26486,23 +25538,7 @@ fn get_desc_field_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -27034,8 +26070,6 @@ fn get_desc_field_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDescRec` through the real DLL: the seven record fields, the
@@ -27050,23 +26084,7 @@ fn get_desc_rec_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -27426,8 +26444,6 @@ fn get_desc_rec_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDescRecW` through the real DLL: a UTF-16LE name counted in
@@ -27442,23 +26458,7 @@ fn get_desc_rec_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -27864,8 +26864,6 @@ fn get_desc_rec_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLSetDescRec` through the real DLL: the fields it writes in one call,
@@ -27880,23 +26878,7 @@ fn set_desc_rec_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -28165,8 +27147,6 @@ fn set_desc_rec_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLCopyDesc` through the real DLL: header and record fields replace the
@@ -28182,23 +27162,7 @@ fn copy_desc_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -28405,8 +27369,6 @@ fn copy_desc_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLGetDescFieldW` through the real DLL: UTF-16LE output, byte-counted
@@ -28421,23 +27383,7 @@ fn get_desc_field_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -28613,8 +27559,6 @@ fn get_desc_field_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQLSetDescFieldW` through the real DLL: integer fields keep the value in
@@ -28631,23 +27575,7 @@ fn set_desc_field_w_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -29013,8 +27941,6 @@ fn set_desc_field_w_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// The ANSI IPD `SQL_DESC_NAME` identifier-length rule through the real DLL:
@@ -29030,23 +27956,7 @@ fn set_desc_field_identifier_length_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -29224,8 +28134,6 @@ fn set_desc_field_identifier_length_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// C target types through the real DLL: the conversion matrix, fixed
@@ -29240,23 +28148,7 @@ fn get_data_c_targets_through_the_dll() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
 
@@ -29570,8 +28462,6 @@ fn get_data_c_targets_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// `SQL_C_WCHAR` part reads hold a split surrogate pair for the next call:
@@ -29585,23 +28475,7 @@ fn get_data_wchar_pair_part_read() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -29729,8 +28603,6 @@ fn get_data_wchar_pair_part_read() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// A whole surrogate pair that exactly fits the `SQL_C_WCHAR` capacity succeeds
@@ -29744,23 +28616,7 @@ fn get_data_wchar_pair_exact_fit() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -29845,8 +28701,6 @@ fn get_data_wchar_pair_exact_fit() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
 }
 
 /// A `SQL_C_WCHAR` buffer with room for only one unit copies no data, writes
@@ -29861,23 +28715,7 @@ fn get_data_wchar_pair_insufficient_buffer() {
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
-
-    // SAFETY: the config-using tests are serialized by CONFIG_ENV_LOCK.
-    let _env_lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
-    let env_guard = EnvGuard::new();
-    env_guard.set("FLEX_ODBC_CONFIG", &config);
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let library = library();
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -29983,40 +28821,6 @@ fn get_data_wchar_pair_insufficient_buffer() {
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
-
-    env_guard.remove("FLEX_ODBC_CONFIG");
-}
-
-/// Sets `FLEX_ODBC_CONFIG` under `CONFIG_ENV_LOCK` for the lifetime of the
-/// guard and restores the previous value on drop, so a panic cannot leak the
-/// process-global variable.
-struct ConfigOverride {
-    // Declared before `_lock` so the environment is restored while the lock is
-    // still held.
-    _env: EnvGuard,
-    _lock: std::sync::MutexGuard<'static, ()>,
-}
-
-impl ConfigOverride {
-    fn set(path: &Path) -> Self {
-        let lock = CONFIG_ENV_LOCK
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner());
-        let env = EnvGuard::new();
-        env.set("FLEX_ODBC_CONFIG", path);
-        Self {
-            _env: env,
-            _lock: lock,
-        }
-    }
-}
-
-/// A config that loads but is unusable (missing `protocol.type`).
-fn unusable_config(dir: &Path) -> PathBuf {
-    let path = dir.join("driver.properties");
-    std::fs::write(&path, "implementation.cmd=sidecar.exe\nipc.mode=pipe\n")
-        .expect("write driver.properties");
-    path
 }
 
 /// Allocate a config-failed ENV and a host-only DBC through the DLL.
@@ -30072,9 +28876,7 @@ fn diagnostic_message(get_diag_rec: GetDiagRecFn, handle_type: i16, handle: SqlH
 
 #[test]
 fn config_missing_file_surfaces_im002_on_connect() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let missing = temp.path().join("missing.properties");
-    let _config = ConfigOverride::set(&missing);
+    let _config = DriverConfigFixture::empty();
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -30133,9 +28935,7 @@ fn config_missing_file_surfaces_im002_on_connect() {
 
 #[test]
 fn config_invalid_property_surfaces_im001_on_connect() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = unusable_config(temp.path());
-    let _config = ConfigOverride::set(&config);
+    let _config = DriverConfigFixture::unusable();
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -30199,14 +28999,9 @@ fn config_invalid_property_surfaces_im001_on_connect() {
 
 #[test]
 fn config_unsupported_protocol_surfaces_im001_on_connect() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    std::fs::write(
-        &config,
-        "implementation.cmd=sidecar.exe\nprotocol.type=carrier-pigeon\n",
-    )
-    .expect("write driver.properties");
-    let _config = ConfigOverride::set(&config);
+    let _config = DriverConfigFixture::new();
+    _config.set("SidecarCommand", "sidecar.exe");
+    _config.set("ProtocolType", "carrier-pigeon");
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -30270,9 +29065,7 @@ fn config_unsupported_protocol_surfaces_im001_on_connect() {
 
 #[test]
 fn config_missing_file_surfaces_im002_through_wide_diag() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let missing = temp.path().join("missing.properties");
-    let _config = ConfigOverride::set(&missing);
+    let _config = DriverConfigFixture::empty();
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -30330,9 +29123,7 @@ fn config_missing_file_surfaces_im002_through_wide_diag() {
 
 #[test]
 fn config_invalid_property_surfaces_im001_through_wide_diag() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = unusable_config(temp.path());
-    let _config = ConfigOverride::set(&config);
+    let _config = DriverConfigFixture::unusable();
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.
@@ -30390,10 +29181,8 @@ fn config_invalid_property_surfaces_im001_through_wide_diag() {
 #[test]
 fn config_failure_precedes_empty_connection_string() {
     // Missing configuration: an empty input is IM002, not 08001.
-    let temp = tempfile::tempdir().expect("tempdir");
-    let missing = temp.path().join("missing.properties");
     {
-        let _config = ConfigOverride::set(&missing);
+        let _config = DriverConfigFixture::empty();
         let library = library();
         // SAFETY: symbols resolved with the signatures the driver exports.
         let alloc: Symbol<'_, AllocHandleFn> =
@@ -30433,9 +29222,7 @@ fn config_failure_precedes_empty_connection_string() {
     }
 
     // Unusable configuration: an empty input is IM001, not 08001.
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = unusable_config(temp.path());
-    let _config = ConfigOverride::set(&config);
+    let _config = DriverConfigFixture::unusable();
     let library = library();
     // SAFETY: symbols resolved with the signatures the driver exports.
     let alloc: Symbol<'_, AllocHandleFn> =
@@ -30476,9 +29263,7 @@ fn config_failure_precedes_empty_connection_string() {
 
 #[test]
 fn config_failed_handles_free_without_a_sidecar() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let missing = temp.path().join("missing.properties");
-    let _config = ConfigOverride::set(&missing);
+    let _config = DriverConfigFixture::empty();
     let library = library();
 
     // SAFETY: symbols resolved with the signatures the driver exports.

@@ -19,19 +19,18 @@ cargo build -p flex-odbc-rust-sample
 
 ## Use it with the driver
 
-`config/driver.properties` in the repository root already points at it (the
-command is relative to that file, so it resolves from anywhere):
+The driver reads only the registered `ODBCINST.INI` driver key. Register it
+with `scripts\build-sdk.ps1 -Register`, or create
+`HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` by hand and set:
 
-```properties
-implementation.cmd=..\target\debug\rust-sidecar.exe
-protocol.type=protobuf
+```text
+SidecarCommand = C:\path\to\flex-odbc\target\debug\rust-sidecar.exe
+ProtocolType   = protobuf
 ```
 
-Select it with `FLEX_ODBC_CONFIG`:
-
-```powershell
-$env:FLEX_ODBC_CONFIG = "$PWD\config\driver.properties"
-```
+There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the process current
+directory is never searched. A relative `SidecarCommand` resolves against the
+DLL directory.
 
 The sidecar accepts any non-empty connection string and rejects strings
 containing `FAIL` so the error path can be exercised. It loads the fixture

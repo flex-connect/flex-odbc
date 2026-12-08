@@ -157,11 +157,13 @@ full diagnostics.
 
 ### 5. Configuration
 
-The environment spawn uses the existing configuration (`FLEX_ODBC_CONFIG`, then
-`<dll>\config\driver.properties`, then `<dll>\driver.properties`). A missing or
-invalid configuration now fails `SQLAllocEnv` instead of `SQLConnect`.
-`protocol.type=protobuf` remains required; the protocol version is negotiated in
-the envelope.
+The environment spawn uses the resolved `ODBCINST.INI` driver key, which is
+the only configuration source (ADR 0007 decision 1a). The former
+`FLEX_ODBC_CONFIG` override and `<dll>\config\driver.properties` /
+`<dll>\driver.properties` files are removed. A missing or invalid configuration
+is recorded on a host-only environment and reported by the connect
+entrypoints, rather than failing `SQLAllocEnv`; `ProtocolType=protobuf`
+remains required and the protocol version is negotiated in the envelope.
 
 ### 6. Samples and tests
 

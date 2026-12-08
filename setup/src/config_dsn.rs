@@ -286,11 +286,10 @@ mod tests {
     use flex_odbc::platform::registry as platform_registry;
     use flex_odbc::setup::engine::{DialogOutcome, ScriptedDialog};
     use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, Scope};
+    use flex_odbc_test_support::DriverConfigFixture;
 
     use super::*;
     use crate::scope::CONFIG_MODE_ENV;
-
-    const CONFIG_ENV: &str = "FLEX_ODBC_CONFIG";
 
     const SCHEMA: &str = r#"{
   "version": 1,
@@ -351,38 +350,29 @@ mod tests {
     }
 
     struct Fixture {
-        _dir: tempfile::TempDir,
         _root: TestRoot,
-        _config: EnvGuard,
+        _config: DriverConfigFixture,
         _mode: EnvGuard,
         _root_guard: EnvGuard,
         ini: OdbcIni,
     }
 
     fn fixture() -> Fixture {
-        let dir = tempfile::tempdir().expect("a temp directory");
-        let schema = dir.path().join("setup-schema.json");
+        let config = DriverConfigFixture::new();
+        config.set("SidecarCommand", r"C:\unused\sidecar.exe");
+        config.set("ProtocolType", "protobuf");
+        let schema = config.dir().join("setup-schema.json");
         std::fs::write(&schema, SCHEMA).expect("write the setup schema");
-        let config = dir.path().join("driver.properties");
-        let properties = format!(
-            "implementation.cmd=C:\\unused\\sidecar.exe\n\
-             protocol.type=protobuf\n\
-             ipc.mode=pipe\n\
-             setup.schema={}\n",
-            schema.display()
-        );
-        std::fs::write(&config, properties).expect("write driver.properties");
+        config.set("SetupSchema", &schema.display().to_string());
 
-        let config_guard = EnvGuard::set(CONFIG_ENV, &config.to_string_lossy());
         let mode_guard = EnvGuard::set(CONFIG_MODE_ENV, "user");
         let root = TestRoot::new();
         let root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
         let ini = OdbcIni::from_env();
 
         Fixture {
-            _dir: dir,
             _root: root,
-            _config: config_guard,
+            _config: config,
             _mode: mode_guard,
             _root_guard: root_guard,
             ini,

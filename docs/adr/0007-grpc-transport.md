@@ -69,38 +69,75 @@ kill. This is finding G2.
 
 ### 1. The selector is a separate `transport.type`; `ipc.mode` is removed
 
-`transport.type` selects the transport, and a pipe configuration is fully
-specified by `implementation.cmd` and `protocol.type` (ADR 0002 §7, roadmap
-D12). A remote transport is selected by the same top-level key:
+`TransportType` selects the transport, and a pipe configuration is fully
+specified by `SidecarCommand` and `ProtocolType` (ADR 0002 §7, roadmap D12).
+A remote transport is selected by the same value. All values are read from the
+resolved `ODBCINST.INI` driver key as `REG_SZ` strings; an empty value counts
+as absent:
 
-```properties
-transport.type = pipe        # default when absent
-transport.type = grpc
+```text
+TransportType      = pipe        # default when absent
+TransportType      = grpc
 
 # pipe only
-implementation.cmd = <full command line>
-protocol.type = protobuf
+SidecarCommand     = <full command line>
+ProtocolType       = protobuf
 
 # grpc only
-transport.endpoint = https://host:port
-protocol.type = protobuf
+TransportEndpoint  = https://host:port
+ProtocolType       = protobuf
 ```
 
-- `transport.type` is absent-means-`pipe`, so every existing
-  `driver.properties` is valid unchanged and every current deployment keeps
-  its behavior.
-- `protocol.type` stays required and `protobuf` for both transports. The
+- `TransportType` is absent-means-`pipe`, so a driver key that omits it
+  selects pipe.
+- `ProtocolType` stays required and `protobuf` for both transports. The
   serializer is the same; only the message channel differs.
-- `implementation.cmd` becomes conditional, not optional: it is required for
-  `transport.type=pipe` and must be absent for `transport.type=grpc`. A
-  remote configuration that also names a command is rejected rather than
-  silently launching a local process, so an operator cannot confuse a local
-  and a remote deployment.
+- `SidecarCommand` becomes conditional, not optional: it is required for
+  `TransportType=pipe` and must be absent for `TransportType=grpc`. A remote
+  configuration that also names a command is rejected rather than silently
+  launching a local process, so an operator cannot confuse a local and a
+  remote deployment.
 - `ipc.mode` is not a configuration key. It was required for
-  `transport.type=pipe` when this decision landed and was removed afterwards;
-  unknown keys are ignored, so an existing `ipc.mode=pipe` line still loads.
-  `ipc.timeout.ms` applies to both: it is the per-request deadline in either
-  transport.
+  `TransportType=pipe` when this decision landed and was removed afterwards;
+  unknown registry values are ignored. `IpcTimeoutMs` applies to both: it is
+  the per-request deadline in either transport.
+- Configuration comes only from the driver key (decision 1a). The
+  `driver.properties` files and the `FLEX_ODBC_CONFIG` override no longer
+  exist.
+
+### 1a. The ODBCINST.INI driver key is the only configuration source
+
+The resolved driver key is the sole production configuration source. There is
+no `driver.properties`, no `FLEX_ODBC_CONFIG`, and no property-file parser.
+Every former property key is a `REG_SZ` value under that key:
+
+| Registry value | Former property key |
+|---|---|
+| `SidecarCommand` | `implementation.cmd` |
+| `ProtocolType` | `protocol.type` |
+| `TransportType` | `transport.type` |
+| `TransportEndpoint` | `transport.endpoint` |
+| `TransportTlsCa` | `transport.tls.ca` |
+| `TransportTlsCert` | `transport.tls.cert` |
+| `TransportTlsKey` | `transport.tls.key` |
+| `TransportTlsServerName` | `transport.tls.server_name` |
+| `TransportTokenFile` | `transport.token.file` |
+| `IpcTimeoutMs` | `ipc.timeout.ms` |
+| `SetupSchema` | `setup.schema` |
+| `SetupProvider` | `setup.provider` |
+
+- The four pre-existing registry values (`SidecarCommand`, `ProtocolType`,
+  `SetupSchema`, `SetupProvider`) keep their names.
+- The base is `HKLM\SOFTWARE\ODBC\ODBCINST.INI` in the 64-bit view. A
+  test/deployment override, `FLEX_ODBC_ODBCINST_ROOT`, names a registry path
+  relative to `HKCU` and is used only by the test tiers; production never sets
+  it. It mirrors `FLEX_ODBC_ODBCINI_ROOT` and needs no elevation.
+- Relative `SidecarCommand` programs and TLS/token material paths resolve
+  against the DLL directory, since no property file supplies a directory.
+  The process CWD is never used.
+- Secret material stays in files: `TransportTokenFile` and the TLS values are
+  paths. A literal token or an environment-variable token name is not a
+  registry value (ADR 0008 decision 3).
 
 The shape of the new keys is decided here. Parsing, validation, and the
 `implementation.cmd`/spawn conditionality landed in `7-transport-config`
@@ -214,7 +251,7 @@ is not. The security model is part of the transport, not an optional layer:
 
 - **The host is always the client.** The driver never listens. The sidecar
   owns the listener and its configuration. The host connects to
-  `transport.endpoint` at `SQLAllocHandle(ENV)`.
+  `TransportEndpoint` at `SQLAllocHandle(ENV)`.
 - **No anonymous mode.** Every call is authenticated before it is dispatched:
   TLS completes before the first request (with mutual TLS when a client
   certificate is configured), and a bearer token, when configured, accompanies
@@ -260,7 +297,7 @@ connections share it, and one data request is outstanding at a time.
 
 For gRPC:
 
-- `SQLAllocHandle(ENV)` opens one channel to `transport.endpoint` and runs the
+- `SQLAllocHandle(ENV)` opens one channel to `TransportEndpoint` and runs the
   existing `hello` → `alloc_env` handshake on it. The channel plus the
   server-side `alloc_env` scope is the environment's session. Connections
   under that environment share the channel exactly as they share the pipe

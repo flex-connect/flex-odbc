@@ -7,9 +7,8 @@
 
 use std::ffi::c_void;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
 
-use flex_odbc_test_support::EnvGuard;
+use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 use libloading::{Library, Symbol};
 
 type SqlReturn = i16;
@@ -46,8 +45,6 @@ const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
 const SQL_NTS: i16 = -3;
 const SQL_DRIVER_NOPROMPT: u16 = 0;
-
-static CONFIG_ENV_LOCK: Mutex<()> = Mutex::new(());
 
 fn dll_path() -> PathBuf {
     if let Some(path) = std::env::var_os("FLEX_ODBC_DLL") {
@@ -113,25 +110,14 @@ fn with_mock(
         mock.display()
     );
 
-    let temp = tempfile::tempdir().expect("tempdir");
-    let config = temp.path().join("driver.properties");
-    let timeout = timeout_ms
-        .map(|value| format!("ipc.timeout.ms={value}\n"))
-        .unwrap_or_default();
-    std::fs::write(
-        &config,
-        format!(
-            "implementation.cmd=\"{}\"\nprotocol.type=protobuf\nipc.mode=pipe\n{timeout}",
-            mock.display()
-        ),
-    )
-    .expect("write driver.properties");
+    let _config = match timeout_ms {
+        Some(timeout_ms) => {
+            DriverConfigFixture::with_sidecar_and_timeout(mock.as_path(), timeout_ms)
+        }
+        None => DriverConfigFixture::with_sidecar(mock.as_path()),
+    };
 
-    let _lock = CONFIG_ENV_LOCK
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner());
     let env = EnvGuard::new();
-    env.set("FLEX_ODBC_CONFIG", &config);
     env.set("MOCK_SIDECAR_MODE", mode);
     for (name, value) in extra {
         env.set(name, value);

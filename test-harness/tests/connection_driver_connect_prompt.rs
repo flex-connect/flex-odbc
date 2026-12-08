@@ -1,7 +1,7 @@
 //! SDK conformance: `SQLDriverConnect` completion modes and prompting.
 //!
-//! Every test drives the linked SDK against the mock sidecar with a temporary
-//! `driver.properties` that carries an optional setup schema and provider. The
+//! Every test drives the linked SDK against the mock sidecar through a temporary
+//! `HKCU` driver key that carries an optional setup schema and provider. The
 //! built-in dialog is replaced by the `ScriptedDialog` test seam, so no window
 //! is ever created. `FLEX_ODBC_ODBCINI_ROOT` keeps DSNs out of the real
 //! registry. One test per expectation in
@@ -133,31 +133,23 @@ struct Fixture {
 impl Fixture {
     fn new(schema: SchemaSpec<'_>, provider: Option<&str>) -> Self {
         let sidecar = SidecarConfig::new(Path::new(MOCK));
-        let directory = sidecar.config.parent().expect("the config directory");
-        let mut extra = String::new();
-        match schema {
-            SchemaSpec::None => {}
+        let directory = sidecar.dir();
+        let schema_path = match schema {
+            SchemaSpec::None => None,
             SchemaSpec::Valid(text) => {
                 let path = directory.join("setup-schema.json");
                 std::fs::write(&path, text).expect("write the setup schema");
-                extra.push_str(&format!("setup.schema={}\n", path.display()));
+                Some(path)
             }
-            SchemaSpec::Missing => {
-                let path = directory.join("absent-schema.json");
-                extra.push_str(&format!("setup.schema={}\n", path.display()));
-            }
+            SchemaSpec::Missing => Some(directory.join("absent-schema.json")),
             SchemaSpec::Invalid => {
                 let path = directory.join("setup-schema.json");
                 std::fs::write(&path, "{not json").expect("write the invalid schema");
-                extra.push_str(&format!("setup.schema={}\n", path.display()));
+                Some(path)
             }
-        }
-        if let Some(arguments) = provider {
-            extra.push_str(&format!("setup.provider=\"{STUB}\" {arguments}\n"));
-        }
-        let mut config = std::fs::read_to_string(&sidecar.config).expect("read the config");
-        config.push_str(&extra);
-        std::fs::write(&sidecar.config, config).expect("append the setup config");
+        };
+        let provider = provider.map(|arguments| format!("\"{STUB}\" {arguments}"));
+        sidecar.set_setup(schema_path.as_deref(), provider.as_deref());
 
         let root = TestRoot::new();
         let root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, root.path());

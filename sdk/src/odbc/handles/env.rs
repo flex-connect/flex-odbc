@@ -39,8 +39,8 @@ pub struct Environment {
     /// The configuration failure that prevented spawning a sidecar, if any.
     /// A failed environment is host-only and every connect reports this.
     config_failure: Mutex<Option<ConfigFailure>>,
-    /// The directory of the property file the configuration loader consulted.
-    /// Relative auth secret paths resolve against it (ADR 0009 §2).
+    /// The base directory the configuration loader resolved (the DLL
+    /// directory). Relative auth secret paths resolve against it (ADR 0009 §2).
     config_base: Mutex<Option<PathBuf>>,
     pub diags: DiagSink,
     next_request_id: AtomicU64,
@@ -77,7 +77,7 @@ impl Environment {
         lock(&self.config_failure).clone()
     }
 
-    /// Record the directory of the property file the loader consulted.
+    /// Record the base directory the loader resolved.
     pub fn set_config_base(&self, base: Option<PathBuf>) {
         *lock(&self.config_base) = base;
     }

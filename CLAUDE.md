@@ -36,7 +36,7 @@ fail with a misleading linker error. Subagents inherit this rule
 (`.claude/agents/*`).
 
 Always pass `--test-threads=1`: conformance and config tests mutate
-`FLEX_ODBC_CONFIG` and `MOCK_SIDECAR_*`.
+`FLEX_ODBC_ODBCINST_ROOT` and `MOCK_SIDECAR_*`.
 
 While iterating, run only the affected tests, quietly:
 
@@ -52,12 +52,12 @@ and `.\scripts\test.ps1`. That script builds the release DLL, the mock, and the
 samples, runs the suite and the golden `--replay` / `--queries` tiers, and
 checks the export table. `cargo build --release -p flex-odbc` writes
 `target\release\flex_odbc.dll`. `.\scripts\build-sdk.ps1` builds the DLL and
-sample sidecar and stages `config\driver.properties` beside the DLL.
+sample sidecar and stages `config\setup-schema.json` beside the DLL.
 
 Test tiers:
 
 - unit — `#[cfg(test)]` in `sdk/src/**`, plus `samples/rust-sample` backend tests
-- ABI — `sdk/abi-tests` loads the DLL with `libloading`; `FLEX_ODBC_CONFIG` points at the mock
+- ABI — `sdk/abi-tests` loads the DLL with `libloading`; `FLEX_ODBC_ODBCINST_ROOT` points at a throwaway driver key for the mock
 - SDK conformance — `test-harness/tests/` against `test-harness/src/bin/mock_sidecar.rs`,
   including `--replay` / `--queries`. Fault-injection and host-only tests stay here.
 - cross-implementation — `flex-odbc-test-harness` with `--library` or `--dll <path>` and
@@ -202,15 +202,19 @@ denies anything else.
 
 ## Configuration and lifecycle
 
-- Discovery: `FLEX_ODBC_CONFIG` (strict when set) → `<dll>\config\driver.properties`
-  → `<dll>\driver.properties`. The process CWD is never searched.
-- `transport.type` selects the transport: `pipe` (the default when absent) or
-  `grpc`; only `pipe` is implemented. `implementation.cmd` is a full command
-  line, required for `pipe` and forbidden for `grpc`; relative programs resolve
-  against the config directory, then the CWD. `protocol.type` must be
-  `protobuf` (case-insensitive) for both. Unknown keys, including `ipc.mode`,
-  are ignored. `transport.endpoint` is required for `grpc` and
-  forbidden for `pipe`. A `grpc` configuration allocates a host-only
+- Discovery: the resolved `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` key is the
+  only source. There is no `driver.properties` and no `FLEX_ODBC_CONFIG`. A
+  test/deployment override, `FLEX_ODBC_ODBCINST_ROOT`, names a registry path
+  relative to `HKCU`; production never sets it. The process CWD is never
+  searched.
+- `TransportType` selects the transport: `pipe` (the default when absent) or
+  `grpc`; only `pipe` is implemented. `SidecarCommand` is a full command line,
+  required for `pipe` and forbidden for `grpc`; relative programs resolve
+  against the DLL directory. `ProtocolType` must be `protobuf`
+  (case-insensitive) for both. Unknown values, including `IpcMode`, are
+  ignored. `TransportEndpoint` is required for `grpc` and forbidden for `pipe`.
+  TLS/token-file values are `TransportTls*`/`TransportTokenFile`; only the file
+  token source exists. A `grpc` configuration allocates a host-only
   environment reporting `IM001` (ADR 0007; see also ADR 0002 §7).
 - Spawn at environment allocation with stderr off the protocol pipe.
   `SQLDisconnect` leaves the process up. `SQLFreeHandle(DBC)` sends

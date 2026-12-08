@@ -451,7 +451,9 @@ mod tests {
         use crate::odbc::ffi::connection;
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("env");
-        env.record_config_failure(&crate::error::ConfigError::NotFound { searched: vec![] });
+        env.record_config_failure(&crate::error::ConfigError::NotFound {
+            key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
+        });
         let dbc_id = handles::alloc_dbc(env_id, 0).expect("dbc");
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
         let (return_code, _) = connection::connect(&dbc, "DSN=missing");
@@ -488,7 +490,7 @@ mod tests {
         assert_eq!(&state[..5], b"IM002");
         assert_eq!(native, 0);
         assert_eq!(length as usize, message.len());
-        assert!(message.contains("could not find driver.properties"));
+        assert!(message.contains("flex-odbc"), "{message}");
 
         // SAFETY: a record past the end writes nothing.
         assert_eq!(

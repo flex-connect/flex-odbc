@@ -35,13 +35,14 @@ sidecar's stdin and read from its stdout. The host keeps one sidecar per
 environment and serializes data requests over the pipe. Per-request deadlines and
 out-of-band `SQLCancel` are tracked in
 [#1](https://github.com/flex-connect/flex-odbc/issues/1) and ADR 0002;
-`transport.type` selects the transport: `pipe` (the default when absent) or
+`TransportType` selects the transport: `pipe` (the default when absent) or
 `grpc`; a default build compiles the pipe only, and a build with the `grpc`
-feature connects a TLS-only remote sidecar with mTLS or bearer-token
+feature connects a TLS-only remote sidecar with mTLS or file-based bearer-token
 authentication (ADR 0007, ADR 0008; see
-[docs/grpc-deployment.md](docs/grpc-deployment.md)). A `pipe` configuration
-requires `implementation.cmd` and `protocol.type`; `ipc.mode` is not a
-configuration key and is ignored if present.
+[docs/grpc-deployment.md](docs/grpc-deployment.md)). Configuration comes only
+from the `ODBCINST.INI` driver key: a `pipe` configuration requires
+`SidecarCommand` and `ProtocolType`. There is no `driver.properties` or
+`FLEX_ODBC_CONFIG`.
 
 ---
 

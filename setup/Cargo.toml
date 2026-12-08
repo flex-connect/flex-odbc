@@ -23,4 +23,5 @@ windows-sys = { workspace = true, features = [
 ] }
 
 [dev-dependencies]
+flex-odbc-test-support = { path = "../crates/flex-odbc-test-support" }
 tempfile.workspace = true

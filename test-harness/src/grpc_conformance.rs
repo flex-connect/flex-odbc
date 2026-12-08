@@ -1,10 +1,10 @@
 //! End-to-end gRPC conformance helpers (feature `grpc`).
 //!
-//! The pipe tiers spawn a sidecar command and point `FLEX_ODBC_CONFIG` at a
-//! temporary `driver.properties`. The gRPC tiers instead run the Rust server
-//! SDK in-process on a real loopback listener, mint their TLS material with
-//! `rcgen`, and install a `GrpcConfig` environment guard. The same `DriverApi`
-//! and lifecycle body then run unchanged over the remote transport.
+//! The pipe tiers spawn a sidecar command through a temporary driver key. The
+//! gRPC tiers instead run the Rust server SDK in-process on a real loopback
+//! listener, mint their TLS material with `rcgen`, and install a `GrpcConfig`
+//! environment guard. The same `DriverApi` and lifecycle body then run
+//! unchanged over the remote transport.
 //!
 //! Two handler kinds cover the matrix: a CSV session that routes through the
 //! Rust sample's unchanged `RequestRouter`/`CsvBackend`, and a stub that
@@ -25,7 +25,7 @@ use flex_odbc_server::{
     AuthToken, BoundServer, MAX_MESSAGE_SIZE, ServerConfig, ServerError, SessionFactory,
     SessionHandler, SessionReply, TlsIdentity, bind,
 };
-use flex_odbc_test_support::EnvGuard;
+use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 
 use crate::query_baselines::data_dir;
 use crate::{
@@ -35,9 +35,6 @@ use crate::{
 
 /// The protocol version the envelope carries (ADR 0007; no bump for gRPC).
 const PROTOCOL_VERSION: u32 = 1;
-
-/// The configuration override the host reads at environment allocation.
-const CONFIG_PATH_ENV: &str = "FLEX_ODBC_CONFIG";
 
 /// Bound on every test wait, so a regression fails instead of hanging.
 pub const WAIT: Duration = Duration::from_secs(2);
@@ -91,57 +88,49 @@ pub struct GrpcConfigOptions<'a> {
     pub token: Option<&'a str>,
     /// A client certificate and key for mutual TLS.
     pub client: Option<(&'a str, &'a str)>,
-    /// `ipc.timeout.ms`; absent leaves the default.
+    /// `IpcTimeoutMs`; absent leaves the default.
     pub timeout_ms: Option<u64>,
 }
 
-/// A temporary `driver.properties`, PEM files, and token file, plus the
-/// process-global `FLEX_ODBC_CONFIG`/`FLEX_ODBC_SAMPLE_DATA` guard.
+/// A temporary driver key, PEM files, and token file, plus the process-global
+/// `FLEX_ODBC_SAMPLE_DATA` guard.
 pub struct GrpcConfig {
     _env: EnvGuard,
-    _temp: tempfile::TempDir,
-    pub config: PathBuf,
+    _config: DriverConfigFixture,
 }
 
 impl GrpcConfig {
     pub fn new(endpoint: SocketAddr, options: GrpcConfigOptions<'_>) -> Self {
-        let temp = tempfile::tempdir().expect("tempdir");
-        let ca = write(temp.path(), "ca.pem", options.ca_pem.as_bytes());
-        let mut text = format!(
-            "protocol.type=protobuf\ntransport.type=grpc\n\
-             transport.endpoint=https://127.0.0.1:{}\n\
-             transport.tls.ca={}\ntransport.tls.server_name=localhost\n",
-            endpoint.port(),
-            ca.display()
+        let config = DriverConfigFixture::new();
+        config.set("ProtocolType", "protobuf");
+        config.set("TransportType", "grpc");
+        config.set(
+            "TransportEndpoint",
+            &format!("https://127.0.0.1:{}", endpoint.port()),
         );
+        let ca = write(config.dir(), "ca.pem", options.ca_pem.as_bytes());
+        config.set("TransportTlsCa", &ca.display().to_string());
+        config.set("TransportTlsServerName", "localhost");
         if let Some(token) = options.token {
-            let path = write(temp.path(), "token", format!("{token}\n").as_bytes());
-            text.push_str(&format!("transport.token.file={}\n", path.display()));
+            let path = write(config.dir(), "token", format!("{token}\n").as_bytes());
+            config.set("TransportTokenFile", &path.display().to_string());
         }
         if let Some((cert, key)) = options.client {
-            let cert_path = write(temp.path(), "client.pem", cert.as_bytes());
-            let key_path = write(temp.path(), "client-key.pem", key.as_bytes());
-            text.push_str(&format!(
-                "transport.tls.cert={}\ntransport.tls.key={}\n",
-                cert_path.display(),
-                key_path.display()
-            ));
+            let cert_path = write(config.dir(), "client.pem", cert.as_bytes());
+            let key_path = write(config.dir(), "client-key.pem", key.as_bytes());
+            config.set("TransportTlsCert", &cert_path.display().to_string());
+            config.set("TransportTlsKey", &key_path.display().to_string());
         }
         if let Some(timeout_ms) = options.timeout_ms {
-            text.push_str(&format!("ipc.timeout.ms={timeout_ms}\n"));
+            config.set("IpcTimeoutMs", &timeout_ms.to_string());
         }
 
-        let config = temp.path().join("driver.properties");
-        std::fs::write(&config, text).expect("write driver.properties");
-
         let env = EnvGuard::new();
-        env.set(CONFIG_PATH_ENV, &config);
         env.set(crate::SAMPLE_DATA_ENV, data_dir());
 
         Self {
             _env: env,
-            _temp: temp,
-            config,
+            _config: config,
         }
     }
 }

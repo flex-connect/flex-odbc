@@ -177,12 +177,10 @@ Rules:
 
 ODBCINST.INI driver key (HKLM, 64-bit view):
 
-- `Driver` (DLL path), `Setup` (`flex_odbc_setup.dll` path), and the existing
-  `SidecarCommand`, `ProtocolType`, `IpcMode`.
+- `Driver` (DLL path), `Setup` (`flex_odbc_setup.dll` path), and the connection
+  values `SidecarCommand`, `ProtocolType`, and the transport values.
 - `SetupSchema` (absolute JSON path) and `SetupProvider` (absolute command
-  line) are setup-only.
-
-`driver.properties` equivalents: `setup.schema` and `setup.provider`.
+  line) are setup-only. There is no property-file equivalent.
 
 `ODBC.INI` (HKCU or HKLM): `[ODBC Data Sources]` name -> driver description;
 `[<DSN>]` `Driver=` plus schema values. No `PWD`, no `secret` fields.
@@ -197,8 +195,9 @@ the DSN from HKCU then HKLM, merge (explicit values win), forward.
 - Prompt conformance:
   `test-harness/tests/connection_driver_connect_prompt.rs`.
 - Setup ABI: load `flex_odbc_setup.dll` and resolve `ConfigDSN`/`ConfigDSNW`.
-- Overrides: `FLEX_ODBC_ODBCINI_ROOT` for tests; the existing
-  `FLEX_ODBC_CONFIG` for driver config. Run with `--test-threads=1`.
+- Overrides: `FLEX_ODBC_ODBCINI_ROOT` for ODBC.INI and
+  `FLEX_ODBC_ODBCINST_ROOT` for the driver key, in tests. Run with
+  `--test-threads=1`.
 - No UI automation in CI; one documented manual `odbcad32.exe` smoke.
 
 ## Out of scope / deferred

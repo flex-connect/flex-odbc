@@ -447,7 +447,7 @@ fn connection_cancel_reports_hy008_and_the_session_survives() {
     );
     let mut config_options = options(&pki.server_cert, Some(TOKEN));
     // Bound the worst-case thread join: a broken cancel would otherwise wait
-    // for the default 30 s `ipc.timeout.ms`.
+    // for the default 30 s `IpcTimeoutMs`.
     config_options.timeout_ms = Some(2000);
     let _config = GrpcConfig::new(server.local_addr(), config_options);
 

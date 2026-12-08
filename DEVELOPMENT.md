@@ -39,7 +39,7 @@ samples/                   sidecar samples, each with its own source and tests
   csharp-sample/           C# sidecar (src/ and test/)
   java-sample/             Java sidecar (src/main and src/test)
 scripts/                   build, test, tool setup
-config/driver.properties   default sidecar configuration
+config/setup-schema.json   setup dialog schema staged beside the driver
 ```
 
 Three crate boundaries are deliberate. `crates/flex-odbc-proto` is standalone
@@ -54,24 +54,25 @@ driver is built.
 
 ### Configuration discovery
 
-`SQLAllocHandle(SQL_HANDLE_ENV)` resolves the sidecar configuration, highest
-precedence first:
+`SQLAllocHandle(SQL_HANDLE_ENV)` resolves the sidecar configuration from the
+resolved `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` key (64-bit view), which is
+the only source. The key is resolved from an explicit driver identifier
+(`lpszDriver` or `DRIVER=`) or a DSN's `Driver=` — a registered key name first,
+then a matching `Driver` DLL path — and falls back to the constant `flex-odbc`.
+Only `HKLM` is read. There is no `FLEX_ODBC_CONFIG`, no `driver.properties`, and
+no property-file parser.
 
-1. `FLEX_ODBC_CONFIG` when set (strict: a missing file is an error).
-2. The resolved `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` key (64-bit view),
-   values `SidecarCommand` and `ProtocolType`. The key is resolved
-   from an explicit driver identifier (`lpszDriver` or `DRIVER=`) or a DSN's
-   `Driver=` — a registered key name first, then a matching `Driver` DLL path —
-   and falls back to the constant `flex-odbc`. Only `HKLM` is read.
-3. `<dll>\config\driver.properties`, then `<dll>\driver.properties`.
+The values are `REG_SZ`: `SidecarCommand`, `ProtocolType`, `TransportType`,
+`TransportEndpoint`, the `TransportTls*` material paths, `TransportTokenFile`,
+`IpcTimeoutMs`, and the setup-only `SetupSchema`/`SetupProvider`. An empty value
+counts as absent. The optional setup-only values never satisfy the connection
+configuration; a key with no connection values is `IM002`. Relative commands and
+material paths resolve against the DLL directory.
 
-A registry key that omits a value falls through to the property file for that
-value, and `ipc.timeout.ms` stays file-only. The optional setup-only
-`SetupSchema` and `SetupProvider` values come from the resolved key, with
-`setup.schema`/`setup.provider` file fallback; they never satisfy the connection
-configuration. The loader takes an injectable registry root: production passes
-`HKLM`, while the unit tests create a throwaway
-`HKCU\SOFTWARE\FlexOdbcTests\<unique>` key that is deleted on drop.
+The loader reads the production `HKLM` base. `FLEX_ODBC_ODBCINST_ROOT` is a
+test/deployment override naming a registry path relative to `HKCU`, mirroring
+`FLEX_ODBC_ODBCINI_ROOT`; the test tiers create a throwaway
+`HKCU\SOFTWARE\FlexOdbcTests\<unique>` key there and delete it on drop.
 
 A discovery failure does not fail `SQLAllocHandle(SQL_HANDLE_ENV)`: the
 environment is returned host-only (`SQL_SUCCESS`, no sidecar) with the failure
@@ -97,12 +98,12 @@ user/system scope with `SQLGetConfigMode` from the ODBC Installer DLL
 
 ### Remote gRPC transport
 
-`transport.type=grpc` selects the TLS-only gRPC client behind the `flex-odbc`
+`TransportType=grpc` selects the TLS-only gRPC client behind the `flex-odbc`
 `grpc` feature (ADR 0007, ADR 0008). A `grpc` configuration sets
-`transport.endpoint=https://host[:port]` and `protocol.type=protobuf`, and must
-not set `implementation.cmd`; the authentication keys are
-`transport.tls.ca`/`.cert`/`.key`/`.server_name` and
-`transport.token`/`.file`/`.env`. The host connects at environment allocation,
+`TransportEndpoint=https://host[:port]` and `ProtocolType=protobuf`, and must
+not set `SidecarCommand`; the authentication values are
+`TransportTlsCa`/`Cert`/`Key`/`ServerName` and `TransportTokenFile`. The host
+connects at environment allocation,
 authenticates before `hello`/`alloc_env`, maps local material defects to
 `IM001`, establish-time auth failures to `08001`, and mid-session failures to
 `08S01`. A default build stores `IM001` and never connects. The operator
@@ -269,7 +270,7 @@ argument rules the host enforces and to the test of record that asserts them.
 The gRPC end-to-end tier is feature-gated because it needs the server SDK,
 tonic, and `rcgen`: `test-harness/tests/grpc_conformance.rs` runs only with
 `--features grpc` (always `--test-threads=1`, since `GrpcConfig` mutates
-`FLEX_ODBC_CONFIG` and `FLEX_ODBC_SAMPLE_DATA`). It starts a real TLS listener
+`FLEX_ODBC_ODBCINST_ROOT` and `FLEX_ODBC_SAMPLE_DATA`). It starts a real TLS listener
 on loopback with minted PKI and either a CSV session that routes through the
 Rust sample's unchanged `RequestRouter` or a stub session with delay, block,
 mismatched-id, wrong-body, and oversize faults, then drives the same
@@ -363,8 +364,8 @@ strings 26), `odbc/handles/` (19: registry 12, statement 7),
 The `flex-odbc-setup` crate adds 9: `attributes.rs` 5, `scope.rs` 4.
 
 `test-harness` holds the shared harness and a CLI: `SidecarConfig`/`DriverApi`
-write a temporary `driver.properties`, set `FLEX_ODBC_CONFIG`, provide the ODBC
-wrappers, diagnostic helpers, process checks, and the common lifecycle scenario,
+create a throwaway HKCU driver key and set `FLEX_ODBC_ODBCINST_ROOT`, provide the
+ODBC wrappers, diagnostic helpers, process checks, and the common lifecycle scenario,
 and can drive either the linked SDK library or a built `flex_odbc.dll`. It allocates an
 environment (which spawns the sidecar and runs the handshake), sets the ODBC
 version, allocates two connections that share the process, and covers connect,
@@ -697,7 +698,7 @@ the lifecycle in library and DLL modes against the Rust sample, and runs
 `--replay --queries` against all three.
 
 The conformance tests set process-global environment variables that spawned
-sidecars inherit (`FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`,
+sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,
 `FLEX_ODBC_SAMPLE_DATA`), so run the workspace with `--test-threads=1`.
 
 ### The mock sidecar

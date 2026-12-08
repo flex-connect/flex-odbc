@@ -383,7 +383,7 @@ pub mod registry {
 
 /// A parsed sidecar command: the program plus its arguments.
 ///
-/// `implementation.cmd` is a full command line, so passing it straight to
+/// `SidecarCommand` is a full command line, so passing it straight to
 /// `Command::new` would fail for anything with arguments or a quoted path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
@@ -392,9 +392,8 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    /// Parse `raw`, resolving a relative program against `base_dir` (the
-    /// configuration file's directory) first and the current directory only as
-    /// a last resort.
+    /// Parse `raw`, resolving a relative program against `base_dir` (the DLL
+    /// directory). The process current directory is never a candidate.
     pub fn parse(raw: &str, base_dir: Option<&Path>) -> Result<Self, PlatformError> {
         if raw.trim().is_empty() {
             return Err(PlatformError::CommandLine(
@@ -478,16 +477,6 @@ fn resolve_program(program: &str, base_dir: Option<&Path>) -> Result<PathBuf, Pl
 
     if let Some(base) = base_dir {
         let path = base.join(candidate);
-        if path.is_file() {
-            return Ok(path);
-        }
-        tried.push(path);
-    }
-
-    // The current directory is controlled by whatever host loaded the DLL
-    // (often an untrusted document folder), so it is only a last resort.
-    if let Ok(cwd) = std::env::current_dir() {
-        let path = cwd.join(candidate);
         if path.is_file() {
             return Ok(path);
         }
@@ -949,6 +938,15 @@ mod tests {
             split_command_line("sidecar.exe").expect("split"),
             vec!["sidecar.exe"]
         );
+    }
+
+    #[test]
+    fn a_quoted_absolute_program_is_one_token() {
+        let program = std::env::current_exe().expect("current executable path");
+        let raw = format!("\"{}\" --flag", program.display());
+        let spec = CommandSpec::parse(&raw, None).expect("spec");
+        assert_eq!(spec.program, program);
+        assert_eq!(spec.args, vec!["--flag".to_owned()]);
     }
 
     #[test]

@@ -7,34 +7,21 @@ use std::path::PathBuf;
 
 #[derive(Debug, thiserror::Error)]
 pub enum ConfigError {
-    #[error("could not find driver.properties; searched: {searched:?}")]
-    NotFound { searched: Vec<PathBuf> },
+    #[error("could not find a usable driver configuration at registry key {key}")]
+    NotFound { key: String },
 
-    #[error("could not read {path}: {source}")]
-    Io {
-        path: PathBuf,
-        #[source]
-        source: std::io::Error,
-    },
+    #[error("missing required configuration value '{property}' in registry key {key}")]
+    MissingRegistryValue { property: &'static str, key: String },
 
     #[error("missing required property '{0}'")]
     MissingProperty(&'static str),
 
     #[error(
-        "missing required configuration value '{property}'; checked registry key {registry} and files {files:?}"
-    )]
-    MissingPropertyFromSources {
-        property: &'static str,
-        registry: String,
-        files: Vec<PathBuf>,
-    },
-
-    #[error(
-        "invalid ipc.timeout.ms value '{0}': expected a non-negative integer of milliseconds, where 0 disables the deadline"
+        "invalid IpcTimeoutMs value '{0}': expected a non-negative integer of milliseconds, where 0 disables the deadline"
     )]
     InvalidIpcTimeout(String),
 
-    #[error("unsupported transport.type '{0}': expected 'pipe' or 'grpc'")]
+    #[error("unsupported TransportType '{0}': expected 'pipe' or 'grpc'")]
     InvalidTransportType(String),
 
     #[error("property '{property}' is not applicable to the selected transport (value '{value}')")]
@@ -66,22 +53,19 @@ pub enum ConfigError {
     #[error("invalid transport.endpoint '{value}': {reason}")]
     InvalidEndpoint { value: String, reason: &'static str },
 
-    #[error("transport.tls.cert and transport.tls.key must be set together")]
+    #[error("TransportTlsCert and TransportTlsKey must be set together")]
     IncompleteTlsIdentity,
 
-    #[error("invalid transport.tls.server_name '{value}'")]
+    #[error("invalid TransportTlsServerName '{value}'")]
     InvalidServerName { value: String },
 
     #[error(
-        "the loopback endpoint {endpoint} requires a client certificate or a transport.token.file token"
+        "the loopback endpoint {endpoint} requires a client certificate or a TransportTokenFile token"
     )]
     LoopbackCredentialRequired { endpoint: String },
 
-    #[error("the remote endpoint {endpoint} requires transport.tls.cert and transport.tls.key")]
+    #[error("the remote endpoint {endpoint} requires TransportTlsCert and TransportTlsKey")]
     RemoteMutualTlsRequired { endpoint: String },
-
-    #[error("property '{property}' is not applicable to a loopback endpoint")]
-    InapplicableLoopbackTokenSource { property: &'static str },
 
     #[error("could not read {path}: {source}")]
     UnreadableMaterial {
@@ -95,9 +79,6 @@ pub enum ConfigError {
 
     #[error("the token file {path} is empty")]
     EmptyTokenFile { path: PathBuf },
-
-    #[error("the environment variable '{name}' named by transport.token.env is unset or empty")]
-    UnsetTokenEnvironment { name: String },
 
     #[error("property '{property}' is not a legal gRPC metadata value")]
     InvalidTokenValue { property: &'static str },
@@ -121,15 +102,8 @@ impl ConfigError {
     pub fn sql_state(&self) -> &'static str {
         match self {
             ConfigError::NotFound { .. } => "IM002",
-            ConfigError::Io { source, .. } => {
-                if source.kind() == std::io::ErrorKind::NotFound {
-                    "IM002"
-                } else {
-                    "IM001"
-                }
-            }
             ConfigError::MissingProperty(_)
-            | ConfigError::MissingPropertyFromSources { .. }
+            | ConfigError::MissingRegistryValue { .. }
             | ConfigError::InvalidIpcTimeout(_)
             | ConfigError::InvalidTransportType(_)
             | ConfigError::InapplicableTransportProperty { .. }
@@ -142,11 +116,9 @@ impl ConfigError {
             | ConfigError::InvalidServerName { .. }
             | ConfigError::LoopbackCredentialRequired { .. }
             | ConfigError::RemoteMutualTlsRequired { .. }
-            | ConfigError::InapplicableLoopbackTokenSource { .. }
             | ConfigError::UnreadableMaterial { .. }
             | ConfigError::EmptyMaterialFile { .. }
             | ConfigError::EmptyTokenFile { .. }
-            | ConfigError::UnsetTokenEnvironment { .. }
             | ConfigError::InvalidTokenValue { .. }
             | ConfigError::InvalidTlsMaterial { .. }
             | ConfigError::EndpointResolution { .. }
@@ -259,30 +231,15 @@ mod tests {
     use super::*;
     use std::io::{Error, ErrorKind};
 
-    fn io_error(kind: ErrorKind) -> ConfigError {
-        ConfigError::Io {
-            path: PathBuf::from(r"C:\missing\driver.properties"),
-            source: Error::from(kind),
-        }
-    }
-
     #[test]
     fn not_found_classifies_as_im002() {
         assert_eq!(
-            ConfigError::NotFound { searched: vec![] }.sql_state(),
+            ConfigError::NotFound {
+                key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
+            }
+            .sql_state(),
             "IM002"
         );
-    }
-
-    #[test]
-    fn io_not_found_classifies_as_im002() {
-        assert_eq!(io_error(ErrorKind::NotFound).sql_state(), "IM002");
-    }
-
-    #[test]
-    fn io_other_kind_classifies_as_im001() {
-        assert_eq!(io_error(ErrorKind::PermissionDenied).sql_state(), "IM001");
-        assert_eq!(io_error(ErrorKind::InvalidData).sql_state(), "IM001");
     }
 
     #[test]
@@ -294,12 +251,11 @@ mod tests {
     }
 
     #[test]
-    fn missing_property_from_sources_classifies_as_im001() {
+    fn missing_registry_value_classifies_as_im001() {
         assert_eq!(
-            ConfigError::MissingPropertyFromSources {
+            ConfigError::MissingRegistryValue {
                 property: "protocol.type",
-                registry: r"HKCU\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
-                files: vec![],
+                key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
             }
             .sql_state(),
             "IM001"
@@ -401,9 +357,6 @@ mod tests {
             ConfigError::RemoteMutualTlsRequired {
                 endpoint: "https://example.com".to_owned(),
             },
-            ConfigError::InapplicableLoopbackTokenSource {
-                property: "transport.token",
-            },
             ConfigError::UnreadableMaterial {
                 path: PathBuf::from(r"C:\missing\ca.pem"),
                 source: Error::from(ErrorKind::NotFound),
@@ -413,9 +366,6 @@ mod tests {
             },
             ConfigError::EmptyTokenFile {
                 path: PathBuf::from(r"C:\empty\token"),
-            },
-            ConfigError::UnsetTokenEnvironment {
-                name: "FLEX_TOKEN".to_owned(),
             },
             ConfigError::InvalidTokenValue {
                 property: "transport.token",

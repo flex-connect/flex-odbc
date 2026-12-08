@@ -21,10 +21,10 @@ use flex_odbc_setup::installer::{
     ODBC_ERROR_INVALID_DSN, ODBC_ERROR_INVALID_KEYWORD_VALUE, ODBC_ERROR_INVALID_REQUEST_TYPE,
     ODBC_ERROR_REQUEST_FAILED, ODBC_ERROR_USER_CANCELED,
 };
+use flex_odbc_test_support::DriverConfigFixture;
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
 const CONFIG_MODE_ENV: &str = "FLEX_ODBC_CONFIG_MODE";
-const CONFIG_ENV: &str = "FLEX_ODBC_CONFIG";
 
 const TEST_SCHEMA: &str = r#"{
   "version": 1,
@@ -105,9 +105,8 @@ impl Drop for TestRoot {
 }
 
 struct Fixture {
-    _dir: tempfile::TempDir,
     _root: TestRoot,
-    _config: EnvGuard,
+    _config: DriverConfigFixture,
     _mode: EnvGuard,
     _root_guard: EnvGuard,
     ini: OdbcIni,
@@ -132,33 +131,26 @@ fn build_fixture(
     provider_args: Option<&str>,
     implementation: &str,
 ) -> Fixture {
-    let dir = tempfile::tempdir().expect("a temp directory");
-    let mut properties = format!(
-        "implementation.cmd={implementation}\n\
-         protocol.type=protobuf\n\
-         ipc.mode=pipe\n"
-    );
+    let config = DriverConfigFixture::new();
+    config.set("SidecarCommand", implementation);
+    config.set("ProtocolType", "protobuf");
     if let Some(text) = schema {
-        let path = dir.path().join("setup-schema.json");
+        let path = config.dir().join("setup-schema.json");
         std::fs::write(&path, text).expect("write the setup schema");
-        properties.push_str(&format!("setup.schema={}\n", path.display()));
+        config.set("SetupSchema", &path.display().to_string());
     }
     if let Some(args) = provider_args {
-        properties.push_str(&format!("setup.provider=\"{STUB}\" {args}\n"));
+        config.set("SetupProvider", &format!("\"{STUB}\" {args}"));
     }
-    let config = dir.path().join("driver.properties");
-    std::fs::write(&config, properties).expect("write driver.properties");
 
-    let config_guard = EnvGuard::set(CONFIG_ENV, &config.to_string_lossy());
     let mode_guard = EnvGuard::set(CONFIG_MODE_ENV, mode);
     let root = TestRoot::new();
     let root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
     let ini = OdbcIni::from_env();
 
     Fixture {
-        _dir: dir,
         _root: root,
-        _config: config_guard,
+        _config: config,
         _mode: mode_guard,
         _root_guard: root_guard,
         ini,

@@ -1210,15 +1210,7 @@ mod tests {
     // --- Redaction ---
 
     #[test]
-    fn driver_config_debug_redacts_every_auth_secret() {
-        let config = crate::config::DriverConfig::parse(
-            "transport.type=grpc\ntransport.endpoint=https://host:443\nprotocol.type=protobuf\n\
-             transport.token=transport-sentinel\n",
-        )
-        .expect("parse");
-        let rendered = format!("{config:?}");
-        assert!(!rendered.contains("transport-sentinel"), "{rendered}");
-
+    fn auth_material_debug_redacts_every_auth_secret() {
         let resolved = build_material(
             Family::Basic,
             &cs("UID=user-sentinel;PWD=password-sentinel"),
