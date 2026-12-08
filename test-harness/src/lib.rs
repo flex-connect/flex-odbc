@@ -2778,7 +2778,22 @@ impl DriverApi for DllDriver {
     ) {
         // Read the rowset size before the fetch: SQLGetStmtAttr clears the
         // statement's diagnostics, and a failing fetch's SQLSTATE must survive.
-        let rowset_size = current_rowset_size(stmt);
+        let mut rowset_size: SQLULEN = 0;
+        // SAFETY: the statement handle is live and the output buffer is valid.
+        let attr_return = unsafe {
+            (self.get_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROW_ARRAY_SIZE,
+                (&mut rowset_size as *mut SQLULEN).cast(),
+                0,
+                std::ptr::null_mut(),
+            )
+        };
+        let rowset_size = if success(attr_return) && rowset_size as usize > 0 {
+            rowset_size as usize
+        } else {
+            1
+        };
         // SAFETY: the statement handle is live.
         let return_code = unsafe { (self.fetch_scroll)(stmt, fetch_orientation, fetch_offset) };
         let bindings = if success(return_code) {
@@ -2796,17 +2811,47 @@ impl DriverApi for DllDriver {
 
     fn set_stmt_attr_row_status_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN {
         let pointer = self.rowset.set_row_status(stmt).cast();
-        set_stmt_attr_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, pointer)
+        // SAFETY: the statement handle is live and the pointer is a retained
+        // cell owned by this driver.
+        unsafe {
+            (self.set_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROW_STATUS_PTR,
+                pointer,
+                0,
+                std::ptr::null_mut(),
+            )
+        }
     }
 
     fn set_stmt_attr_rows_fetched_ptr(&self, stmt: SQLHSTMT) -> SQLRETURN {
         let pointer = self.rowset.set_rows_fetched(stmt).cast();
-        set_stmt_attr_pointer(stmt, SQL_ATTR_ROWS_FETCHED_PTR, pointer)
+        // SAFETY: the statement handle is live and the pointer is a retained
+        // cell owned by this driver.
+        unsafe {
+            (self.set_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROWS_FETCHED_PTR,
+                pointer,
+                0,
+                std::ptr::null_mut(),
+            )
+        }
     }
 
     fn set_stmt_attr_row_bind_offset_ptr(&self, stmt: SQLHSTMT, offset: isize) -> SQLRETURN {
         let pointer = self.bound.set_bind_offset(stmt, offset).cast();
-        set_stmt_attr_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, pointer)
+        // SAFETY: the statement handle is live and the pointer is a retained
+        // cell owned by this driver.
+        unsafe {
+            (self.set_stmt_attr)(
+                stmt,
+                SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                pointer,
+                0,
+                std::ptr::null_mut(),
+            )
+        }
     }
 
     fn bind_parameter(
