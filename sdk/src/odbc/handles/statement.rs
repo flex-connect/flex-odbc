@@ -678,7 +678,7 @@ impl Statement {
     /// and the reference's quoted-identifier comparison rule.
     ///
     /// Both entrypoints funnel here; `length` is the entrypoint's length metric
-    /// (ANSI bytes for [`Self::set_cursor_name`], `SQLWCHAR` units for
+    /// (characters for [`Self::set_cursor_name`], `SQLWCHAR` units for
     /// [`Self::set_cursor_name_wide`]). A duplicate check compares the stored
     /// names case-sensitively when either starts with `"`, and ASCII
     /// case-insensitively otherwise.
