@@ -1,135 +1,134 @@
 using System.Collections.Generic;
 using FlexConnect.Odbc.Proto;
 
-namespace FlexOdbc.Sidecar.CSharp.Backend
-{
-    /// <summary>The implementer surface for the versioned sidecar protocol.</summary>
-    public interface ISidecarBackend
-    {
-        /// <summary>
-        /// Whether this backend can retain a bounded static snapshot and answer
-        /// position-addressed pages. Advertised on the hello reply.
-        /// </summary>
-        bool SupportsStaticCursor { get; }
+namespace FlexOdbc.Sidecar.CSharp.Backend;
 
-        OperationResponse AllocEnv();
-        OperationResponse FreeEnv();
-        OperationResponse SetEnvAttr(int attribute, long value);
-        OperationResponse AllocConnect();
-        OperationResponse Connect(
-            ulong connectionId,
-            string connectionString,
-            AuthMaterial? auth = null);
-        OperationResponse Disconnect(ulong connectionId);
-        OperationResponse FreeConnect(ulong connectionId);
-        OperationResponse FreeStmt(ulong connectionId, ulong statementId);
-        OperationResponse Prepare(ulong connectionId, ulong statementId, string query);
-        DescribeParamResponse DescribeParam(
-            ulong connectionId,
-            ulong statementId,
-            uint parameterNumber);
-        OperationResponse ExecDirect(
-            ulong connectionId,
-            ulong statementId,
-            string query,
-            uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null,
-            bool staticCursor = false,
-            ulong rowLimit = 0);
-        OperationResponse Execute(
-            ulong connectionId,
-            ulong statementId,
-            uint maxRows,
-            IReadOnlyList<Parameter>? parameters = null,
-            bool staticCursor = false,
-            ulong rowLimit = 0);
-        OperationResponse Fetch(
-            ulong connectionId,
-            ulong statementId,
-            uint maxRows,
-            ulong startRow = 0);
-        OperationResponse GetTables(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? table,
-            string? tableType,
-            uint maxRows);
-        OperationResponse GetColumns(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? table,
-            string? column,
-            uint maxRows);
-        OperationResponse GetPrimaryKeys(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string table,
-            uint maxRows);
-        OperationResponse GetStatistics(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string table,
-            ushort unique,
-            ushort reserved,
-            uint maxRows);
-        OperationResponse GetSpecialColumns(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string table,
-            ushort identifierType,
-            ushort scope,
-            ushort nullable,
-            uint maxRows);
-        OperationResponse GetProcedures(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? proc,
-            uint maxRows);
-        OperationResponse GetProcedureColumns(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? proc,
-            string? column,
-            uint maxRows);
-        OperationResponse GetTablePrivileges(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string? table,
-            uint maxRows);
-        OperationResponse GetColumnPrivileges(
-            ulong connectionId,
-            ulong statementId,
-            string? catalog,
-            string? schema,
-            string table,
-            string? column,
-            uint maxRows);
-        OperationResponse GetForeignKeys(
-            ulong connectionId,
-            ulong statementId,
-            string? pkCatalog,
-            string? pkSchema,
-            string? pkTable,
-            string? fkCatalog,
-            string? fkSchema,
-            string? fkTable,
-            uint maxRows);
-        GetInfoResponse GetInfo(ulong connectionId, uint infoType);
-    }
+/// <summary>The implementer surface for the versioned sidecar protocol.</summary>
+public interface ISidecarBackend
+{
+    /// <summary>
+    /// Whether this backend can retain a bounded static snapshot and answer
+    /// position-addressed pages. Advertised on the hello reply.
+    /// </summary>
+    bool SupportsStaticCursor { get; }
+
+    OperationResponse AllocEnv();
+    OperationResponse FreeEnv();
+    OperationResponse SetEnvAttr(int attribute, long value);
+    OperationResponse AllocConnect();
+    OperationResponse Connect(
+        ulong connectionId,
+        string connectionString,
+        AuthMaterial? auth = null);
+    OperationResponse Disconnect(ulong connectionId);
+    OperationResponse FreeConnect(ulong connectionId);
+    OperationResponse FreeStmt(ulong connectionId, ulong statementId);
+    OperationResponse Prepare(ulong connectionId, ulong statementId, string query);
+    DescribeParamResponse DescribeParam(
+        ulong connectionId,
+        ulong statementId,
+        uint parameterNumber);
+    OperationResponse ExecDirect(
+        ulong connectionId,
+        ulong statementId,
+        string query,
+        uint maxRows,
+        IReadOnlyList<Parameter>? parameters = null,
+        bool staticCursor = false,
+        ulong rowLimit = 0);
+    OperationResponse Execute(
+        ulong connectionId,
+        ulong statementId,
+        uint maxRows,
+        IReadOnlyList<Parameter>? parameters = null,
+        bool staticCursor = false,
+        ulong rowLimit = 0);
+    OperationResponse Fetch(
+        ulong connectionId,
+        ulong statementId,
+        uint maxRows,
+        ulong startRow = 0);
+    OperationResponse GetTables(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? table,
+        string? tableType,
+        uint maxRows);
+    OperationResponse GetColumns(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? table,
+        string? column,
+        uint maxRows);
+    OperationResponse GetPrimaryKeys(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string table,
+        uint maxRows);
+    OperationResponse GetStatistics(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string table,
+        ushort unique,
+        ushort reserved,
+        uint maxRows);
+    OperationResponse GetSpecialColumns(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string table,
+        ushort identifierType,
+        ushort scope,
+        ushort nullable,
+        uint maxRows);
+    OperationResponse GetProcedures(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? proc,
+        uint maxRows);
+    OperationResponse GetProcedureColumns(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? proc,
+        string? column,
+        uint maxRows);
+    OperationResponse GetTablePrivileges(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string? table,
+        uint maxRows);
+    OperationResponse GetColumnPrivileges(
+        ulong connectionId,
+        ulong statementId,
+        string? catalog,
+        string? schema,
+        string table,
+        string? column,
+        uint maxRows);
+    OperationResponse GetForeignKeys(
+        ulong connectionId,
+        ulong statementId,
+        string? pkCatalog,
+        string? pkSchema,
+        string? pkTable,
+        string? fkCatalog,
+        string? fkSchema,
+        string? fkTable,
+        uint maxRows);
+    GetInfoResponse GetInfo(ulong connectionId, uint infoType);
 }
