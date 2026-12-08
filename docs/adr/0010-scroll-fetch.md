@@ -68,7 +68,7 @@ request for either is substituted with `SQL_CURSOR_STATIC` when the connected
 sidecar supports static cursors, and with `SQL_CURSOR_FORWARD_ONLY` otherwise,
 returning `SQL_SUCCESS_WITH_INFO`/`01S02` (the reference's substitution rule:
 keyset-driven substitutes a static cursor; dynamic/mixed substitutes a
-keyset-driven or static cursor). `SQL_CURSOR_KEYSET_SIZE` accepts only `0`; a
+keyset-driven or static cursor). `SQL_ATTR_KEYSET_SIZE` accepts only `0`; a
 positive value is substituted with `0` and `01S02`, because no keyset exists.
 
 A static cursor is insensitive and read-only by definition
@@ -85,8 +85,9 @@ status array never reports `SQL_ROW_UPDATED`, `SQL_ROW_DELETED`, or
 Positioned update/delete and bulk operations (`SQLSetPos`, `SQLBulkOperations`)
 and bookmarks (`SQL_ATTR_USE_BOOKMARKS`, `SQL_ATTR_FETCH_BOOKMARK_PTR`,
 `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`) stay out of scope. `SQL_ATTR_USE_BOOKMARKS`
-accepts only `SQL_UB_OFF`; any other value is `HYC00`. `SQL_FETCH_BOOKMARK` with
-bookmarks off is `HY106`.
+accepts only `SQL_UB_OFF`; the defined `SQL_UB_ON`/`SQL_UB_VARIABLE`/
+`SQL_UB_FIXED` values are `HYC00`, and an undefined value is `HY024`.
+`SQL_FETCH_BOOKMARK` with bookmarks off is `HY106`.
 
 ### 2. Cursor attributes and their implicit consistency
 
@@ -110,13 +111,15 @@ into the result set when the cursor opens. A later attribute change affects
 only the next cursor.
 
 The capability is per environment, not per driver build. If the connected
-sidecar does not advertise `supports_static_cursor`, a request that would open
-a static cursor (`SQL_ATTR_CURSOR_TYPE = SQL_CURSOR_STATIC`,
-`SQL_ATTR_CURSOR_SCROLLABLE = SQL_SCROLLABLE`, or
-`SQL_ATTR_CURSOR_SENSITIVITY = SQL_SENSITIVITY_INSENSITIVE`) is substituted
-with forward-only/non-scrollable/unspecified and returns
-`SQL_SUCCESS_WITH_INFO`/`01S02`. The application reads the substituted value
-back.
+sidecar does not advertise `supports_static_cursor`,
+`SQL_ATTR_CURSOR_TYPE = SQL_CURSOR_STATIC` is substituted with
+`SQL_CURSOR_FORWARD_ONLY` and returns `SQL_SUCCESS_WITH_INFO`/`01S02`
+(`SQL_ATTR_CURSOR_TYPE` is one of the reference's substitutable attributes).
+`SQL_ATTR_CURSOR_SCROLLABLE = SQL_SCROLLABLE` and
+`SQL_ATTR_CURSOR_SENSITIVITY = SQL_SENSITIVITY_INSENSITIVE` are valid values
+the environment cannot provide, so they return `SQL_ERROR`/`HYC00`; the
+reference's `01S02` substitution list does not include those two attributes.
+The application reads the effective value back.
 
 State gates follow the reference:
 
@@ -132,6 +135,12 @@ State gates follow the reference:
 - `SQL_ATTR_MAX_ROWS` keeps its existing rule: setting it on an open cursor is
   `SQL_SUCCESS_WITH_INFO`/`01S02`, the open cursor keeps its limit, and the new
   value applies to later result sets.
+
+The reference makes an `01S02` substitute valid only until the cursor closes,
+then reverts the attribute to its previous value. The Phase 9 implementation
+tracks the requested and effective values and restores the requested value on
+cursor close; the existing statement-attribute store keeps the substituted
+value permanently, and that gap is recorded in `docs/deferred.md`.
 
 ### 3. Wire model: a sidecar-owned static snapshot with position-addressed pages
 
@@ -174,7 +183,8 @@ message FetchRequest {
 message Page {
     repeated Row rows = 1;
     bool has_more = 2;
-    uint64 first_row = 3;      // 1-based row number of rows[0]; 0 = not reported
+    uint64 first_row = 3;      // 1-based row number of rows[0]; for an empty
+                               // page the row where it would start; 0 = not reported
     uint64 row_count = 4;      // total snapshot rows; 0 = unknown/forward-only
 }
 
@@ -203,10 +213,13 @@ message HelloResponse {
 - A `FetchRequest` with `start_row = 0` is the existing "next page" request. A
   static cursor always sends `start_row >= 1`; the sidecar returns the rows
   starting at that absolute row (ascending), or an empty page when `start_row`
-  is past the end. `first_row` echoes the start of the returned page, and
-  `row_count` is repeated.
-- `has_more` remains `first_row + rows.len() - 1 < row_count` for a static
-  cursor. The host treats `row_count` as authoritative.
+  is past the end. `first_row` echoes the start of the returned page; for an
+  empty page it echoes the requested `start_row` (which may be
+  `row_count + 1`). `row_count` is repeated.
+- For a static cursor, `has_more` is true only when the page is non-empty and
+  `first_row + rows.len() - 1 < row_count`; an empty page has
+  `has_more = false`. The host treats `row_count` as authoritative and never
+  evaluates the formula for an empty page.
 - Catalog functions and `SQLGetTypeInfo` produce materialized result sets
   already. Their catalog cursors answer `start_row` without a new request
   field: the first catalog reply sets `row_count`, and a later `fetch` with
@@ -282,9 +295,10 @@ cursor does the same. A stale or bogus handle is `SQL_INVALID_HANDLE`.
 - `SQL_ATTR_ROW_BIND_TYPE` and `SQL_ATTR_ROW_BIND_OFFSET_PTR` apply exactly as
   they do for `SQLFetch`: column-wise and row-wise binding, with the bind
   offset applied to every row.
-- `SQLGetData` remains `HY109` while a block rowset (rowset size greater than
-  1) is positioned, because `SQL_GD_BLOCK` stays unadvertised. With rowset
-  size 1 it reads the positioned row as today.
+- `SQLGetData` on a block rowset follows the reference's split: a forward-only
+  cursor with rowset size greater than 1 is `HY109`; a scrollable cursor with
+  rowset size greater than 1 is `HYC00`, because `SQL_GD_BLOCK` stays
+  unadvertised. With rowset size 1 it reads the positioned row as today.
 - `SQL_ATTR_RETRIEVE_DATA` is accepted and stored, but data is still retrieved;
   honoring `SQL_RD_OFF` is deferred (decision 10).
 
@@ -316,9 +330,11 @@ SQLRETURN SQLFetchScroll(
   without a result set) and is otherwise host-local plus the `FetchRequest`
   page round trip.
 - It follows the reference's SQLSTATEs for the fetch path: `01S06`, `01S07`,
-  `01004`, `07006`, `07009`, `08S01`, `22002`, `22003`, `24000`, `HY000`,
-  `HY001`, `HY010`, `HY090`, `HY106`, and `HYC00`. The reference also lists
-  `HYT00`/`HYT01`; they cannot occur here because query and connection
+  `01004`, `07006`, `07009`, `08S01`, `22002`, `22003`, `22007`, `22018`,
+  `24000`, `HY000`, `HY001`, `HY010`, `HY090`, `HY106`, and `HYC00`. The
+  reference also lists `22012`/`22015` (division by zero and interval
+  overflow); they cannot occur because expressions and interval C types are
+  not implemented. `HYT00`/`HYT01` cannot occur because query and connection
   timeouts are not enforced. `HY106` covers an invalid orientation, a non-NEXT
   orientation on a forward-only or non-scrollable cursor, `SQL_FETCH_BOOKMARK`
   with bookmarks off, and `SQL_FETCH_RESUME`.
@@ -344,13 +360,14 @@ SQLRETURN SQLExtendedFetch(
 
 - It uses the same positioning engine as `SQLFetchScroll`, with the reference's
   2.x differences:
-  - **Rowset size.** It reads `SQL_ATTR_ROW_ARRAY_SIZE`, not a separate
-    `SQL_ROWSET_SIZE` value. The driver does not export `SQLSetStmtOption`, and
-    the Driver Manager maps a 2.x `SQLSetStmtOption(SQL_ROWSET_SIZE)` to
-    `SQLSetStmtAttr(SQL_ATTR_ROW_ARRAY_SIZE)`; a direct caller sets the 3.x
-    attribute. This is the reference's Driver Manager mapping applied to a
-    3.x driver, and it is recorded as a documented deviation from the literal
-    "uses SQL_ROWSET_SIZE" wording.
+  - **Rowset size.** It reads the ARD array size. `SQLSetStmtAttr` and
+    `SQLGetStmtAttr` accept the ODBC 2.x `SQL_ROWSET_SIZE` attribute as an
+    alias for `SQL_ATTR_ROW_ARRAY_SIZE`, storing the same ARD header. The
+    Driver Manager maps a 2.x `SQLSetStmtOption` call to `SQLSetStmtAttr` with
+    the option value passed through, so accepting the alias is what makes a
+    2.x application's `SQL_ROWSET_SIZE` work with `SQLExtendedFetch`; a
+    direct-FFI caller may set either the alias or the 3.x attribute. The
+    literal `SQLSetStmtOption` entrypoint stays unexported.
   - **Output buffers.** The number of rows fetched goes to `*RowCountPtr` and
     the row statuses go to `RowStatusArray`; the statement attributes
     `SQL_ATTR_ROWS_FETCHED_PTR` and `SQL_ATTR_ROW_STATUS_PTR` are **not**
@@ -391,6 +408,8 @@ trip), like the other host-owned information types.
 | `SQL_SCROLL_OPTIONS` | `SQL_SO_FORWARD_ONLY`, plus `SQL_SO_STATIC` when the sidecar supports static cursors |
 | `SQL_SCROLL_CONCURRENCY` (ODBC 2.x) | `SQL_SCCO_READ_ONLY` |
 | `SQL_ROW_UPDATES` | `"N"` |
+| `SQL_FETCH_DIRECTION` (ODBC 2.x) | `SQL_FD_FETCH_NEXT`, plus `SQL_FD_FETCH_FIRST \| SQL_FD_FETCH_LAST \| SQL_FD_FETCH_PRIOR \| SQL_FD_FETCH_ABSOLUTE \| SQL_FD_FETCH_RELATIVE` when static is supported; never `SQL_FD_FETCH_BOOKMARK` or `SQL_FD_FETCH_RESUME` |
+| `SQL_STATIC_SENSITIVITY` (ODBC 2.x) | `0` (the driver detects no static-cursor additions, deletions, or updates) |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1` | `SQL_CA1_NEXT` |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` | `SQL_CA2_READ_ONLY_CONCURRENCY \| SQL_CA2_MAX_ROWS_SELECT \| SQL_CA2_MAX_ROWS_CATALOG` |
 | `SQL_STATIC_CURSOR_ATTRIBUTES1` | `0L` without static support; otherwise `SQL_CA1_NEXT \| SQL_CA1_ABSOLUTE \| SQL_CA1_RELATIVE` |
@@ -406,6 +425,10 @@ implemented. `SQL_CA1_ABSOLUTE` covers `FIRST`/`LAST`/`ABSOLUTE`;
 `SQL_CA1_RELATIVE` covers `PRIOR`/`RELATIVE`. The reference's fallback rule for
 an inapplicable information type is `0L` for a bitmask, so an unsupported
 cursor type reports `0L` rather than `HYC00`.
+
+The deprecated ODBC 2.x `SQL_FETCH_DIRECTION` and `SQL_STATIC_SENSITIVITY`
+information types are answered for 2.x applications, consistently with
+`SQL_SCROLL_OPTIONS` and the static cursor's insensitivity.
 
 `SQL_GETDATA_EXTENSIONS` stays `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`; adding
 `SQL_GD_BLOCK` would change the block-rowset `SQLGetData` contract and is not
@@ -452,8 +475,9 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
   the diagnostic sink caps retained records at 16.
 - Eager release of the sidecar snapshot on `SQLCloseCursor`/`SQLFreeStmt(
   SQL_CLOSE)`.
-- `SQL_ROWSET_SIZE`/`SQLSetStmtOption` as literal 2.x entrypoints; the Driver
-  Manager mapping to `SQL_ATTR_ROW_ARRAY_SIZE` is the supported path.
+- The literal `SQLSetStmtOption`/`SQLSetScrollOptions` 2.x entrypoints; the
+  Driver Manager maps `SQLSetStmtOption` to `SQLSetStmtAttr`, which accepts the
+  `SQL_ROWSET_SIZE` alias for `SQL_ATTR_ROW_ARRAY_SIZE`.
 - Sensitive/updatable cursor semantics and `SQL_ATTR_SIMULATE_CURSOR`.
 - `SQL_DIAG_CURSOR_ROW_COUNT` and the `SQL_CA2_CRC_*` bits, even though a
   static snapshot knows its exact row count.

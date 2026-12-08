@@ -2866,19 +2866,45 @@ driver behavior to resolve an item silently.
   resource that must be released eagerly; this is the same follow-up as the
   existing sidecar cursor-state item.
 
-### 2026-12-07 — `SQL_ROWSET_SIZE`/`SQLSetStmtOption` are not exported — open
+### 2026-12-07 — The literal `SQLSetStmtOption`/`SQLSetScrollOptions` 2.x entrypoints are not exported — open
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
-- Observed: `SQLExtendedFetch` reads `SQL_ATTR_ROW_ARRAY_SIZE`, not a literal
-  `SQL_ROWSET_SIZE` option, because the driver does not export
-  `SQLSetStmtOption`; the Driver Manager maps a 2.x application's
-  `SQLSetStmtOption(SQL_ROWSET_SIZE)` to
-  `SQLSetStmtAttr(SQL_ATTR_ROW_ARRAY_SIZE)`. A direct-FFI 2.x caller that sets
-  `SQL_ROWSET_SIZE` through `SQLSetStmtOption` cannot do so.
-- Expected: [SQLExtendedFetch
-  Comments](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17)
-  and the Driver Manager mapping tables.
-- Needed: only if a direct-FFI 2.x caller needs the literal option; the mapped
-  path is the supported one.
+- Observed: the Driver Manager maps a 2.x `SQLSetStmtOption` call to
+  `SQLSetStmtAttr` with the option value passed through, so `SQLSetStmtAttr`
+  accepts the ODBC 2.x `SQL_ROWSET_SIZE` attribute as an alias for
+  `SQL_ATTR_ROW_ARRAY_SIZE`. The literal `SQLSetStmtOption` and
+  `SQLSetScrollOptions` entrypoints are not exported, so a direct-FFI 2.x
+  caller must use `SQLSetStmtAttr` (with either name).
+- Expected: [SQLSetStmtOption
+  Mapping](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sqlsetstmtoption-mapping?view=sql-server-ver17)
+  and [SQLExtendedFetch
+  Comments](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17).
+- Needed: only if a direct-FFI 2.x caller needs the literal entrypoints; the
+  mapped path is the supported one.
+
+### 2026-12-07 — Sensitive/updatable cursors and `SQL_ATTR_SIMULATE_CURSOR` are out of v1 — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: the driver supports only read-only, insensitive cursors.
+  `SQL_SENSITIVITY_SENSITIVE`, the updatable concurrencies
+  (`SQL_CONCUR_LOCK`/`ROWVER`/`VALUES`), and `SQL_ATTR_SIMULATE_CURSOR` are
+  substituted with `SQL_CONCUR_READ_ONLY`/`01S02` or rejected with `HYC00` as
+  the reference allows. There is no positioned update/delete to simulate.
+- Expected: [SQL_ATTR_CURSOR_SENSITIVITY and
+  SQL_ATTR_SIMULATE_CURSOR](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: an updatable-cursor design (concurrency, row identity, simulation)
+  before any of these can be supported.
+
+### 2026-12-07 — An `01S02` substitute does not revert when the cursor closes — open
+- Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
+- Observed: the reference makes an `01S02` substitute valid only until the
+  cursor closes, then reverts the statement attribute to its previous value.
+  The current statement-attribute store keeps the substituted value
+  permanently (for example, a substituted cursor type stays forward-only).
+- Expected: [SQLSetStmtAttr
+  `01S02`](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
+- Needed: track the requested and effective values and restore the requested
+  value on cursor close; the Phase 9 cursor attributes do this, and the
+  existing attributes follow in a later fix.
+
 
 ### 2026-12-07 — `SQL_DIAG_CURSOR_ROW_COUNT` and the CRC bits are not implemented — open
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
