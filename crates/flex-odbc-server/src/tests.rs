@@ -7,8 +7,8 @@ use std::time::{Duration, Instant};
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
 use flex_odbc_proto::tonic::Code;
 use flex_odbc_proto::{
-    CancelRequest, HelloRequest, HelloResponse, OperationResponse, Request, Response, request,
-    response,
+    CancelRequest, HelloRequest, HelloResponse, OperationResponse, OperationStatus, Request,
+    Response, request, response,
 };
 use prost::Message;
 
@@ -196,6 +196,7 @@ fn operation_success(request_id: u64) -> Response {
             connection_id: 0,
             result: None,
             page: None,
+            status: OperationStatus::Success as i32,
         }),
     )
 }

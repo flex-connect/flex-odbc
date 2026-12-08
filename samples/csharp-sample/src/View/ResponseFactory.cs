@@ -13,6 +13,7 @@ namespace FlexOdbc.Sidecar.CSharp.View
             {
                 Success = true,
                 ConnectionId = connectionId,
+                Status = OperationStatus.Success,
             };
         }
 
@@ -24,6 +25,7 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 ConnectionId = connectionId,
                 Result = result,
                 Page = page,
+                Status = OperationStatus.Success,
             };
         }
 
@@ -34,6 +36,7 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 Success = true,
                 ConnectionId = connectionId,
                 Result = result,
+                Status = OperationStatus.Success,
             };
         }
 
@@ -44,6 +47,7 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 Success = true,
                 ConnectionId = connectionId,
                 Page = page,
+                Status = OperationStatus.Success,
             };
         }
 
@@ -54,6 +58,7 @@ namespace FlexOdbc.Sidecar.CSharp.View
                 Success = false,
                 SqlState = sqlState,
                 ErrorMessage = message,
+                Status = OperationStatus.Error,
             };
         }
 

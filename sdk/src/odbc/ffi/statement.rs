@@ -4,7 +4,7 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
     Column, DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest,
-    Page, PrepareRequest, Row, request, response,
+    OperationStatus, Page, PrepareRequest, Row, request, response,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
@@ -24,7 +24,8 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 
 use super::common::{
-    guard_with_handle, handle_operation, set_attribute_error, write_attribute_output,
+    guard_with_handle, handle_operation, handle_operation_ref, operation_status,
+    operation_succeeded, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
     read_string, read_wide_string, write_desc_rec_name, write_desc_rec_name_wide,
@@ -155,7 +156,10 @@ fn exec_direct(
         row_limit: row_limit as u64,
     });
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // The row count is fixed when the result is installed: an empty
             // initial page is a zero-row result set, and every other
@@ -185,9 +189,20 @@ fn exec_direct(
             // The statement is now in the executed state even when it
             // produced no result set.
             stmt.mark_executed(row_count);
-            SQL_SUCCESS
+            return_code
         }
-        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(response::Body::Operation(operation)) => {
+            if operation_status(&operation) == OperationStatus::NoData {
+                // SQL_NO_DATA posts no diagnostic. The execution state and
+                // result/IRD were already reset before the request, so the
+                // statement is executed with no result set and the direct
+                // non-query row count.
+                stmt.mark_executed(handles::UNKNOWN_ROW_COUNT);
+                stmt.diags.record_return(SQL_NO_DATA);
+                return SQL_NO_DATA;
+            }
+            handle_statement_operation(stmt, operation)
+        }
         Ok(_) => {
             stmt.diags.set(
                 "HY000",
@@ -350,7 +365,10 @@ fn prepare(
         query: query.clone(),
     });
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // The IRD is the host's column-metadata source; a non-query or
             // an unknown statement returns no result and therefore no
@@ -359,7 +377,7 @@ fn prepare(
             // the prepared IRD.
             stmt.ird.materialize(&result.columns);
             stmt.mark_prepared(query, result.columns);
-            SQL_SUCCESS
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
         Ok(_) => {
@@ -649,7 +667,10 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             row_limit: row_limit as u64,
         });
         match env.request(request) {
-            Ok(response::Body::Operation(operation)) if operation.success => {
+            Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+                // A SUCCESS_WITH_INFO reply installs the prepared result
+                // exactly like SUCCESS and then returns the warning code.
+                let return_code = handle_operation_ref(&stmt.diags, &operation);
                 let result = operation.result.unwrap_or_default();
                 // The row count is fixed when the result is installed: an empty
                 // initial page is a zero-row result set, a prepared non-query
@@ -679,7 +700,17 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 // The prepared state is retained so the statement can be
                 // executed again after its cursor is closed.
                 stmt.mark_executed(row_count);
-                SQL_SUCCESS
+                return_code
+            }
+            Ok(response::Body::Operation(operation))
+                if operation_status(&operation) == OperationStatus::NoData =>
+            {
+                // SQL_NO_DATA posts no diagnostic. The prepared state is
+                // retained; the statement is executed with no result set and
+                // the prepared non-query row count (0).
+                stmt.mark_executed(0);
+                stmt.diags.record_return(SQL_NO_DATA);
+                SQL_NO_DATA
             }
             Ok(response::Body::Operation(operation)) => {
                 handle_statement_operation(&stmt, operation)
@@ -1196,6 +1227,10 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
         // row; a forward-only cursor keeps the next-page request (`start_row`
         // 0). The value is read under the result lock and carried out of it.
         let mut next_start_row = 0u64;
+        // A warning carried by a successful page reply is posted by
+        // `handle_operation_ref`; it survives the row writes below and only
+        // upgrades an otherwise successful rowset outcome.
+        let mut fetch_return = SQL_SUCCESS;
         loop {
             let mut need_page = false;
             {
@@ -1251,10 +1286,11 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 max_rows: PAGE_SIZE,
                 start_row: next_start_row,
             });
-            let page = match env.request(request) {
-                Ok(response::Body::Operation(operation)) if operation.success => {
+            let (page, page_return) = match env.request(request) {
+                Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+                    let page_return = handle_operation_ref(&stmt.diags, &operation);
                     match operation.page {
-                        Some(page) => page,
+                        Some(page) => (page, page_return),
                         None => {
                             stmt.diags
                                 .set("HY000", 0, "The sidecar returned no page for fetch");
@@ -1282,6 +1318,9 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                     return SQL_ERROR;
                 }
             };
+            if page_return == SQL_SUCCESS_WITH_INFO {
+                fetch_return = SQL_SUCCESS_WITH_INFO;
+            }
 
             let mut result_set = handles::lock(&stmt.result);
             let Some(result_set) = result_set.as_mut() else {
@@ -1383,7 +1422,12 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
             unsafe { *(rows_fetched_pointer as *mut SQLULEN) = rows.len() as SQLULEN };
         }
 
-        let return_code = rowset_return_code(&outcomes);
+        let mut return_code = rowset_return_code(&outcomes);
+        // A sidecar warning on the page reply is not lost when every bound row
+        // converted cleanly; an error or richer warning still wins.
+        if return_code == SQL_SUCCESS {
+            return_code = fetch_return;
+        }
         stmt.diags.record_return(return_code);
         return_code
     })
@@ -2266,12 +2310,19 @@ unsafe fn tables(
     let request =
         request::Body::GetTables(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered table list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -2468,12 +2519,19 @@ unsafe fn columns(
     let request =
         request::Body::GetColumns(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered column list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -2706,12 +2764,19 @@ unsafe fn primary_keys(
         PAGE_SIZE,
     ));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered key list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -2929,12 +2994,19 @@ unsafe fn statistics(
     let request =
         request::Body::GetStatistics(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered statistics list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3182,12 +3254,19 @@ unsafe fn special_columns(
         PAGE_SIZE,
     ));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered column list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3418,12 +3497,19 @@ unsafe fn foreign_keys(
         PAGE_SIZE,
     ));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered key list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3637,12 +3723,19 @@ unsafe fn procedures(
     let request =
         request::Body::GetProcedures(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered procedure list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3845,12 +3938,19 @@ unsafe fn table_privileges(
         PAGE_SIZE,
     ));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered privilege list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -4081,12 +4181,19 @@ unsafe fn column_privileges(
         PAGE_SIZE,
     ));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered privilege list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -4301,12 +4408,19 @@ unsafe fn procedure_columns(
         PAGE_SIZE,
     ));
     match env.request(request) {
-        Ok(response::Body::Operation(operation)) if operation.success => {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
             let result = operation.result.unwrap_or_default();
             // A successful catalog reply always opens a cursor, even when
             // the filtered column list is empty.
             let page = operation.page.unwrap_or_default();
-            stmt.install_catalog_result(result, page, env.supports_static_cursor())
+            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+            if installed != SQL_SUCCESS {
+                return installed;
+            }
+            return_code
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {

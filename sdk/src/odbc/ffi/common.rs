@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use flex_odbc_proto::OperationResponse;
+use flex_odbc_proto::{OperationResponse, OperationStatus};
 
 use crate::odbc::attributes::{AttributeValue, value_width};
 use crate::odbc::diag::DiagSink;
@@ -167,11 +167,60 @@ pub(super) fn set_attribute_error(
     SQL_ERROR
 }
 
-/// Map a sidecar operation result onto an ODBC return code and diagnostics.
-pub(super) fn handle_operation(diags: &DiagSink, operation: OperationResponse) -> SQLRETURN {
-    if operation.success {
-        return SQL_SUCCESS;
+/// The reply's explicit status, or `UNSPECIFIED` when a protocol-v1 sidecar
+/// omitted it (or sent a value this host does not know).
+pub(super) fn operation_status(operation: &OperationResponse) -> OperationStatus {
+    OperationStatus::try_from(operation.status).unwrap_or(OperationStatus::Unspecified)
+}
+
+/// Whether the reply is a successful outcome whose payload the caller should
+/// install. An `UNSPECIFIED` status falls back to `success`.
+pub(super) fn operation_succeeded(operation: &OperationResponse) -> bool {
+    match operation_status(operation) {
+        OperationStatus::Success | OperationStatus::SuccessWithInfo => true,
+        OperationStatus::NoData | OperationStatus::Error => false,
+        OperationStatus::Unspecified => operation.success,
     }
+}
+
+/// Map a sidecar operation result onto an ODBC return code and diagnostics.
+///
+/// `SUCCESS` posts no record, `SUCCESS_WITH_INFO` posts the reply's SQLSTATE
+/// (default `01000`) and message, `NO_DATA` posts no record, and `ERROR` posts
+/// its SQLSTATE (default `HY000`) and message. `UNSPECIFIED` keeps the
+/// protocol-v1 behavior derived from `success`.
+pub(super) fn handle_operation(diags: &DiagSink, operation: OperationResponse) -> SQLRETURN {
+    handle_operation_ref(diags, &operation)
+}
+
+/// [`handle_operation`] for a caller that still holds the reply to install its
+/// `Result`/`Page` from.
+pub(super) fn handle_operation_ref(diags: &DiagSink, operation: &OperationResponse) -> SQLRETURN {
+    match operation_status(operation) {
+        OperationStatus::Success => SQL_SUCCESS,
+        OperationStatus::SuccessWithInfo => {
+            let state = if operation.sql_state.is_empty() {
+                "01000"
+            } else {
+                operation.sql_state.as_str()
+            };
+            diags.push(state, 0, operation.error_message.clone());
+            SQL_SUCCESS_WITH_INFO
+        }
+        OperationStatus::NoData => SQL_NO_DATA,
+        OperationStatus::Error => operation_error(diags, operation),
+        OperationStatus::Unspecified => {
+            if operation.success {
+                SQL_SUCCESS
+            } else {
+                operation_error(diags, operation)
+            }
+        }
+    }
+}
+
+/// Post an error reply's diagnostic and return `SQL_ERROR`.
+fn operation_error(diags: &DiagSink, operation: &OperationResponse) -> SQLRETURN {
     let state = if operation.sql_state.is_empty() {
         "HY000"
     } else {

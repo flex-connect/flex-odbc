@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
 //! and never replies; `stall-after-alloc-connect` serves the handshake,
@@ -17,8 +17,14 @@
 //! matching `cancel` is acknowledged with `success` and the held connect then
 //! fails with `HY008`, while a non-matching cancel is rejected with `HY010`.
 //! A second connect while one is held is `HY010` rather than queued.
-//!   (default `ok`); `exec-fail` rejects every `exec_direct`, `execute-fail`
-//!   rejects every `execute`, `prepare-fail` rejects every `prepare`,
+//!   (default `ok`); `exec-fail` rejects every `exec_direct`,
+//!   `exec-no-data` answers an `exec_direct` with status `NO_DATA` and
+//!   `success = false`, `exec-success-with-info` answers it with status
+//!   `SUCCESS_WITH_INFO`, `success = true`, `01S02`, and a modeled
+//!   `Result`/`Page`, `execute-fail`
+//!   rejects every `execute`, `execute-no-data` answers an `execute` with
+//!   status `NO_DATA` and `success = false`, `prepare-fail` rejects every
+//!   `prepare`,
 //!   `tables-fail` rejects every `get_tables`, `columns-fail` rejects every
 //!   `get_columns`, `primary-keys-fail` rejects every `get_primary_keys`,
 //!   `statistics-fail` rejects every `get_statistics`,
@@ -71,9 +77,9 @@ use std::io::{Read, Write};
 use flex_odbc_proto::{
     ApiKeyLocation, AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column,
     ConnectRequest, DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse,
-    HelloResponse, OAuth2Provider, OperationResponse, Page, Parameter, ParameterMetadata, Request,
-    Response, Result as ResultMeta, Row, TimestampValue, Value, auth_material, get_info_response,
-    request, response, value,
+    HelloResponse, OAuth2Provider, OperationResponse, OperationStatus, Page, Parameter,
+    ParameterMetadata, Request, Response, Result as ResultMeta, Row, TimestampValue, Value,
+    auth_material, get_info_response, request, response, value,
 };
 use prost::Message;
 
@@ -2282,6 +2288,40 @@ fn operation(
     connection_id: u64,
     page: Option<Page>,
 ) -> Response {
+    // Every reply carries an explicit status; a success reply is SUCCESS and a
+    // failed one is ERROR.
+    let status = if success {
+        OperationStatus::Success
+    } else {
+        OperationStatus::Error
+    };
+    operation_with_status(
+        request_id,
+        status,
+        sql_state,
+        error_message,
+        connection_id,
+        None,
+        page,
+    )
+}
+
+/// An operation reply with an explicit status, including the warning and
+/// no-data outcomes that `success` alone cannot express. `success` follows the
+/// status, as a protocol-v1-compatible sidecar sets it.
+fn operation_with_status(
+    request_id: u64,
+    status: OperationStatus,
+    sql_state: &str,
+    error_message: &str,
+    connection_id: u64,
+    result: Option<ResultMeta>,
+    page: Option<Page>,
+) -> Response {
+    let success = matches!(
+        status,
+        OperationStatus::Success | OperationStatus::SuccessWithInfo
+    );
     response(
         request_id,
         response::Body::Operation(OperationResponse {
@@ -2289,8 +2329,9 @@ fn operation(
             sql_state: sql_state.to_owned(),
             error_message: error_message.to_owned(),
             connection_id,
-            result: None,
+            result,
             page,
+            status: status as i32,
         }),
     )
 }
@@ -2324,6 +2365,7 @@ fn result_operation(
             connection_id,
             result: Some(result),
             page: Some(page),
+            status: OperationStatus::Success as i32,
         }),
     )
 }
@@ -2380,7 +2422,31 @@ fn exec_direct_response(
     query: &str,
     mode: &str,
 ) -> Response {
-    if query.contains("FAIL") {
+    if mode == "exec-no-data" {
+        // A searched statement that affected no rows: no payload and no
+        // diagnostic, expressed through the explicit status.
+        operation_with_status(
+            request_id,
+            OperationStatus::NoData,
+            "",
+            "",
+            exec.connection_id,
+            None,
+            None,
+        )
+    } else if mode == "exec-success-with-info" {
+        // A successful statement with an informational SQLSTATE, carrying the
+        // same modeled Result/Page as a plain success.
+        operation_with_status(
+            request_id,
+            OperationStatus::SuccessWithInfo,
+            "01S02",
+            "Option value changed",
+            exec.connection_id,
+            Some(demo_result(query)),
+            Some(demo_page(query)),
+        )
+    } else if query.contains("FAIL") {
         let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
         let message =
             env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock execute failure".to_owned());
@@ -2753,6 +2819,7 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
             connection_id,
             result,
             page: None,
+            status: OperationStatus::Success as i32,
         }),
     )
 }
@@ -3064,6 +3131,32 @@ fn legacy_connect(
             connect.connection_id,
             None,
         );
+    }
+    if mode == "connect-success-with-info" {
+        // A warning connect still opened the data source; the host must report
+        // SQL_SUCCESS_WITH_INFO and still echo the connection string.
+        return match session.connections.get_mut(&connect.connection_id) {
+            Some(connected) => {
+                *connected = true;
+                operation_with_status(
+                    request_id,
+                    OperationStatus::SuccessWithInfo,
+                    "01000",
+                    "mock connection warning",
+                    connect.connection_id,
+                    None,
+                    None,
+                )
+            }
+            None => operation(
+                request_id,
+                false,
+                "HY000",
+                "unknown connection id",
+                connect.connection_id,
+                None,
+            ),
+        };
     }
     match session.connections.get_mut(&connect.connection_id) {
         Some(connected) => {
@@ -4195,6 +4288,15 @@ fn main() {
                             None,
                         )
                     }
+                    Some(true) if mode == "execute-no-data" => operation_with_status(
+                        request_id,
+                        OperationStatus::NoData,
+                        "",
+                        "",
+                        execute.connection_id,
+                        None,
+                        None,
+                    ),
                     Some(true) => {
                         let query = session
                             .prepared

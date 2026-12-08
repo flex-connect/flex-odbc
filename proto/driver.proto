@@ -100,6 +100,17 @@ message CancelResponse {
     string error_message = 5;
 }
 
+// The explicit outcome of an operation reply. Protocol-v1 sidecars omit it and
+// set `success`; a sidecar that sets a non-UNSPECIFIED status also sets
+// `success` to true for SUCCESS/SUCCESS_WITH_INFO and false otherwise.
+enum OperationStatus {
+    OPERATION_STATUS_UNSPECIFIED = 0;
+    OPERATION_STATUS_SUCCESS = 1;
+    OPERATION_STATUS_SUCCESS_WITH_INFO = 2;
+    OPERATION_STATUS_NO_DATA = 3;
+    OPERATION_STATUS_ERROR = 4;
+}
+
 message OperationResponse {
     bool success = 1;
     string sql_state = 2;
@@ -108,4 +119,5 @@ message OperationResponse {
     reserved 5;               // was row_set before Result/Page were split
     Result result = 6;        // column metadata for a result set
     Page page = 7;            // the next bounded batch of rows
+    OperationStatus status = 8; // falls back to `success` when UNSPECIFIED
 }

@@ -8,6 +8,7 @@ import dev.flexconnect.odbc.proto.ParameterMetadata;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.HelloResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.OperationStatus;
 import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.proto.Response;
 import dev.flexconnect.odbc.proto.Result;
@@ -23,6 +24,7 @@ public final class ResponseFactory {
         return OperationResponse.newBuilder()
             .setSuccess(true)
             .setConnectionId(connectionId)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
             .build();
     }
 
@@ -32,6 +34,7 @@ public final class ResponseFactory {
             .setConnectionId(connectionId)
             .setResult(result)
             .setPage(page)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
             .build();
     }
 
@@ -40,6 +43,7 @@ public final class ResponseFactory {
             .setSuccess(true)
             .setConnectionId(connectionId)
             .setResult(result)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
             .build();
     }
 
@@ -48,6 +52,7 @@ public final class ResponseFactory {
             .setSuccess(true)
             .setConnectionId(connectionId)
             .setPage(page)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
             .build();
     }
 
@@ -56,6 +61,7 @@ public final class ResponseFactory {
             .setSuccess(false)
             .setSqlState(sqlState)
             .setErrorMessage(message)
+            .setStatus(OperationStatus.OPERATION_STATUS_ERROR)
             .build();
     }
 

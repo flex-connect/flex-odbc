@@ -207,6 +207,32 @@ fn statement_execute() {
         std::env::remove_var("MOCK_SIDECAR_MESSAGE");
     }
 
+    // --- sidecar-reported NO_DATA execute ----------------------------------
+    // A NO_DATA reply is not an install success: it is SQL_NO_DATA with no
+    // diagnostic, the prepared state is retained, and the statement is marked
+    // executed with the prepared non-query row count (0) and no result set.
+    config.set_mode("execute-no-data");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+    assert_eq!(prepare_text(stmt, NON_QUERY), SQL_SUCCESS);
+    assert_eq!(execute(stmt), SQL_NO_DATA);
+    assert_eq!(get_diag_rec(SQL_HANDLE_STMT, stmt, 1), (SQL_NO_DATA, None));
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, 0));
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 0));
+    // The prepared state is retained, so the statement can execute again.
+    assert_eq!(execute(stmt), SQL_NO_DATA);
+
+    config.clear_mode();
+    expect_success(
+        free_handle(SQL_HANDLE_STMT, stmt),
+        "free STMT after NO_DATA",
+    );
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after NO_DATA");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after NO_DATA");
+
     // --- transport failure during execute -> 08S01 -------------------------
     // The mock exits after the prepare reply, so the execute request fails on
     // the pipe and the host shuts the environment down.
