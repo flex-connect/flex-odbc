@@ -1179,7 +1179,7 @@ fn driver_connect_prompt_pwd_only_when_entered() {
     let (second, _) = connect_ansi(
         dbc_with,
         window(1234),
-        "Server=db;",
+        "Server=db;UID=user;",
         &mut out_with,
         SQL_DRIVER_PROMPT,
     );
@@ -1214,8 +1214,13 @@ fn driver_connect_prompt_does_not_persist() {
     install([submit(&[("Server", "dialog"), ("PWD", "secret")])]);
     let mut out = [0u8; 256];
 
-    let (return_code, _) =
-        connect_ansi(dbc, window(1234), "DSN=Sales;", &mut out, SQL_DRIVER_PROMPT);
+    let (return_code, _) = connect_ansi(
+        dbc,
+        window(1234),
+        "DSN=Sales;UID=user;",
+        &mut out,
+        SQL_DRIVER_PROMPT,
+    );
 
     assert_eq!(return_code, SQL_SUCCESS);
     let entry = fixture
@@ -1416,7 +1421,7 @@ fn driver_connect_noprompt_explicit_driver_forwards_raw_and_echoes_raw() {
     );
     let env = alloc_env();
     let dbc = alloc_connect(env);
-    let raw = "DSN=Sales;DRIVER=App Driver;Server=explicit;PWD={a;b};";
+    let raw = "DSN=Sales;DRIVER=App Driver;Server=explicit;UID=u;PWD={a;b};";
     let mut out = [0u8; 256];
 
     let (return_code, length) = connect_ansi(
@@ -1436,8 +1441,12 @@ fn driver_connect_noprompt_explicit_driver_forwards_raw_and_echoes_raw() {
     assert_eq!(text(&out), raw);
     assert_eq!(length, raw.len() as SQLSMALLINT);
     let report = fixture.report();
+    // The echo above proves the exact raw string; the report redacts the
+    // password value.
     assert!(
-        report.lines().any(|line| line == raw),
+        report
+            .lines()
+            .any(|line| line == "DSN=Sales;DRIVER=App Driver;Server=explicit;UID=u;PWD=***;"),
         "the raw input was not forwarded: {report}"
     );
     assert!(!report.contains("dsn-server"), "a DSN value was forwarded");
@@ -1679,7 +1688,7 @@ fn connect_resolution_unchanged_by_driver_suppression() {
         "{}",
         diagnostics(SQL_HANDLE_DBC, dbc)
     );
-    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=p;Server=stored;";
+    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=***;Server=stored;";
     let report = fixture.report();
     assert!(
         report.lines().any(|line| line == expected),
@@ -1703,7 +1712,7 @@ fn connect_w_resolution_unchanged_by_driver_suppression() {
         "{}",
         diagnostics(SQL_HANDLE_DBC, dbc)
     );
-    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=p;Server=stored;";
+    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=***;Server=stored;";
     let report = fixture.report();
     assert!(
         report.lines().any(|line| line == expected),

@@ -1,0 +1,412 @@
+//! SDK conformance: static data-source authentication over the wire.
+//!
+//! These tests drive the linked SDK against the mock sidecar's auth modes
+//! (README "Mock sidecar auth modes"). There is no SQL Server capture; the
+//! frozen contract in `docs/test-specs/phase-8/auth-wire.md` is the oracle.
+
+use std::path::Path;
+use std::time::Duration;
+
+use flex_odbc_test_harness::*;
+
+const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
+
+fn config() -> SidecarConfig {
+    SidecarConfig::new(Path::new(MOCK))
+}
+
+fn bounded_config() -> SidecarConfig {
+    SidecarConfig::new_with_timeout(Path::new(MOCK), 200)
+}
+
+fn connect_ansi(dbc: SQLHDBC, text: &str) -> (SQLRETURN, Vec<u8>) {
+    let mut input = text.as_bytes().to_vec();
+    input.push(0);
+    let mut out = [0u8; 256];
+    let (return_code, length) = driver_connect(dbc, &mut input, &mut out);
+    let length = usize::try_from(length).unwrap_or(0).min(out.len());
+    (return_code, out[..length].to_vec())
+}
+
+fn text(bytes: &[u8]) -> String {
+    let end = bytes
+        .iter()
+        .position(|byte| *byte == 0)
+        .unwrap_or(bytes.len());
+    String::from_utf8_lossy(&bytes[..end]).into_owned()
+}
+
+fn free(env: SQLHENV, dbc: SQLHDBC) {
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+fn count(report: &str, needle: &str) -> usize {
+    report.lines().filter(|line| *line == needle).count()
+}
+
+#[test]
+fn hello_capability_bits_are_read_from_the_sidecar() {
+    // Neither bit: a bearer family cannot be sent.
+    {
+        let sidecar = config();
+        sidecar.set_mode("auth-none");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=secret");
+        assert_eq!(return_code, SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "auth-none bearer");
+        assert_eq!(count(&sidecar.reported(), "request auth_config"), 0);
+        free(env, dbc);
+    }
+
+    // Material bit alone: auth is sent, no auth_config.
+    {
+        let sidecar = config();
+        sidecar.set_mode("auth-material-only");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=secret");
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let report = sidecar.reported();
+        assert_eq!(count(&report, "request auth_config"), 0, "{report}");
+        assert!(report.lines().any(|line| line == "auth bearer"), "{report}");
+        free(env, dbc);
+    }
+
+    // Config bit alone is ignored.
+    {
+        let sidecar = config();
+        sidecar.set_mode("auth-config-only");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=secret");
+        assert_eq!(return_code, SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "auth-config-only bearer");
+        let report = sidecar.reported();
+        assert_eq!(count(&report, "request auth_config"), 0, "{report}");
+        free(env, dbc);
+    }
+
+    // Both bits: the full path runs.
+    {
+        let sidecar = config();
+        sidecar.set_mode("auth-both");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=u;PWD=p");
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let report = sidecar.reported();
+        assert_eq!(count(&report, "request auth_config"), 1, "{report}");
+        assert!(report.lines().any(|line| line == "auth basic"), "{report}");
+        free(env, dbc);
+    }
+}
+
+#[test]
+fn auth_config_is_exchanged_once_before_connect() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=u;PWD=p");
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request auth_config"), 1, "{report}");
+    assert_eq!(count(&report, "request connect"), 1, "{report}");
+    let auth_config = report
+        .lines()
+        .position(|line| line == "request auth_config")
+        .expect("auth_config line");
+    let connect = report
+        .lines()
+        .position(|line| line == "request connect")
+        .expect("connect line");
+    assert!(
+        auth_config < connect,
+        "auth_config must precede connect: {report}"
+    );
+    free(env, dbc);
+}
+
+#[test]
+fn connect_carries_the_inferred_family_authoritatively() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=user;PWD=password");
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let report = sidecar.reported();
+    assert!(report.lines().any(|line| line == "auth basic"), "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn auth_material_suppresses_connection_string_credential_parsing() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=user;PWD=password");
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let report = sidecar.reported();
+    assert!(report.lines().any(|line| line == "auth basic"), "{report}");
+    // The connection string is still forwarded; the report redacts only its
+    // secret value.
+    assert!(
+        report
+            .lines()
+            .any(|line| line.contains("UID=user") && line.contains("PWD=***")),
+        "{report}"
+    );
+    free(env, dbc);
+}
+
+#[test]
+fn bearer_token_literal_is_sent_as_bearer_material() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=sentinel-bearer-token");
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let report = sidecar.reported();
+    assert!(report.lines().any(|line| line == "auth bearer"), "{report}");
+    assert!(!report.contains("sentinel-bearer-token"), "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn api_key_name_location_and_value_are_sent() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(
+        dbc,
+        "DSN=mock;ApiKey=sentinel-api-key;ApiKeyName=X-Api-Key;ApiKeyLocation=query",
+    );
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let report = sidecar.reported();
+    assert!(
+        report
+            .lines()
+            .any(|line| line == "auth api_key X-Api-Key query"),
+        "{report}"
+    );
+    assert!(!report.contains("sentinel-api-key"), "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn legacy_sidecar_without_bits_uses_the_connection_string() {
+    let sidecar = config();
+    sidecar.set_mode("auth-none");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=user;PWD=password");
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request auth_config"), 0, "{report}");
+    assert!(!report.contains("auth basic"), "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn inferred_structured_family_without_the_material_bit_is_im001() {
+    let sidecar = config();
+    sidecar.set_mode("auth-none");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=secret");
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "no material bit");
+    assert_eq!(count(&sidecar.reported(), "request connect"), 0);
+    free(env, dbc);
+}
+
+#[test]
+fn auth_config_success_false_posts_no_connect() {
+    let sidecar = config();
+    sidecar.set_mode("auth-config-fail");
+    sidecar.set_env("MOCK_SIDECAR_SQLSTATE", "28000");
+    sidecar.set_env("MOCK_SIDECAR_MESSAGE", "auth configuration rejected");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=u;PWD=p");
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "28000", "auth_config failure");
+    assert_eq!(count(&sidecar.reported(), "request connect"), 0);
+    free(env, dbc);
+}
+
+#[test]
+fn empty_methods_list_uses_host_inference() {
+    let sidecar = config();
+    sidecar.set_mode("auth-config-empty");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=u;PWD=p");
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let report = sidecar.reported();
+    assert!(report.lines().any(|line| line == "auth basic"), "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn explicit_family_is_not_switched_on_a_sidecar_mismatch() {
+    let sidecar = config();
+    sidecar.set_mode("auth-reject");
+    sidecar.set_env("MOCK_SIDECAR_AUTH_METHODS", "anonymous");
+    sidecar.set_env("MOCK_SIDECAR_AUTH_REJECT_FAMILY", "basic");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=u;PWD=p");
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "28000", "sidecar rejects Basic");
+    let report = sidecar.reported();
+    assert!(report.lines().any(|line| line == "auth basic"), "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn auth_config_transport_failure_is_08001() {
+    let sidecar = bounded_config();
+    sidecar.set_mode("auth-config-hang");
+    let started = std::time::Instant::now();
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=u;PWD=p");
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "auth_config hang");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the exchange deadline must be bounded"
+    );
+    free(env, dbc);
+}
+
+#[test]
+fn malformed_auth_config_reply_is_hy000() {
+    let sidecar = config();
+    sidecar.set_mode("auth-config-malformed");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=u;PWD=p");
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY000", "malformed auth_config");
+    assert_eq!(count(&sidecar.reported(), "request connect"), 0);
+    free(env, dbc);
+}
+
+#[test]
+fn secrets_never_appear_in_the_mock_report_or_diagnostics() {
+    const SENTINEL: &str = "sentinel-auth-secret-value";
+
+    // A structured family without the material bit fails with IM001; the
+    // diagnostic must not carry the literal token.
+    {
+        let sidecar = config();
+        sidecar.set_mode("auth-none");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let (return_code, _) = connect_ansi(dbc, &format!("DSN=mock;BearerToken={SENTINEL}"));
+        assert_eq!(return_code, SQL_ERROR);
+        let diags = diagnostics(SQL_HANDLE_DBC, dbc);
+        assert!(!diags.contains(SENTINEL), "{diags}");
+        assert!(!sidecar.reported().contains(SENTINEL));
+        free(env, dbc);
+    }
+
+    // A successful structured connect must not leak the token into the report.
+    {
+        let sidecar = config();
+        sidecar.set_mode("auth-both");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        let (return_code, _) = connect_ansi(dbc, &format!("DSN=mock;BearerToken={SENTINEL}"));
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        assert!(
+            !sidecar.reported().contains(SENTINEL),
+            "{}",
+            sidecar.reported()
+        );
+        free(env, dbc);
+    }
+}
+
+#[test]
+fn out_connection_string_echoes_only_application_supplied_secrets() {
+    const ACQUIRED: &str = "sentinel-acquired-secret";
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    sidecar.set_env("MOCK_AUTH_ACQUIRED", ACQUIRED);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    let input = "DSN=mock;UID=u;PWD=app-password;BearerTokenEnv=MOCK_AUTH_ACQUIRED";
+    let (return_code, echoed) = connect_ansi(dbc, input);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let echoed = text(&echoed);
+    assert!(echoed.contains("PWD=app-password"), "{echoed}");
+    assert!(!echoed.contains(ACQUIRED), "{echoed}");
+    free(env, dbc);
+}

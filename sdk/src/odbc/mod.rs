@@ -7,6 +7,7 @@
 use std::ffi::c_void;
 
 pub mod attributes;
+pub mod auth;
 pub mod convert;
 pub mod descriptor;
 pub mod diag;

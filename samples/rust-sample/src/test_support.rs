@@ -15,6 +15,6 @@ pub(crate) fn backend() -> CsvBackend {
 pub(crate) fn connected() -> (CsvBackend, u64) {
     let mut backend = backend();
     let id = backend.alloc_connect().connection_id;
-    assert!(backend.connect(id, "DSN=mock").success);
+    assert!(backend.connect(id, "DSN=mock", None).success);
     (backend, id)
 }

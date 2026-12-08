@@ -1,7 +1,10 @@
 use std::collections::HashMap;
 use std::path::Path;
 
-use flex_odbc_proto::{DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter};
+use flex_odbc_proto::{
+    ApiKeyLocation, AuthMaterial, DescribeParamResponse, GetInfoResponse, OperationResponse,
+    Parameter, auth_material,
+};
 
 use crate::data::CsvDataSource;
 use crate::model::{
@@ -87,6 +90,57 @@ impl CsvBackend {
     }
 }
 
+/// Validate a received `AuthMaterial` exactly as the wire-shape rules do.
+fn validate_material(material: &AuthMaterial) -> Result<(), String> {
+    let Some(kind) = &material.kind else {
+        return Err("auth material carries no kind".to_owned());
+    };
+    match kind {
+        auth_material::Kind::Anonymous(_) => Ok(()),
+        auth_material::Kind::Basic(basic) => {
+            if basic.user.is_empty() {
+                return Err("Basic.user is empty".to_owned());
+            }
+            Ok(())
+        }
+        auth_material::Kind::UidOnly(uid_only) => {
+            if uid_only.user.is_empty() {
+                return Err("UidOnly.user is empty".to_owned());
+            }
+            Ok(())
+        }
+        auth_material::Kind::Bearer(bearer) => {
+            if bearer.token.is_empty() {
+                return Err("Bearer.token is empty".to_owned());
+            }
+            Ok(())
+        }
+        auth_material::Kind::ApiKey(api_key) => {
+            if api_key.name.is_empty() {
+                return Err("ApiKey.name is empty".to_owned());
+            }
+            if api_key.value.is_empty() {
+                return Err("ApiKey.value is empty".to_owned());
+            }
+            ApiKeyLocation::try_from(api_key.location)
+                .map_err(|_| "ApiKey.location is unknown".to_owned())?;
+            Ok(())
+        }
+        auth_material::Kind::Oauth2(oauth2) => {
+            if oauth2.access_token.is_empty() {
+                return Err("OAuth2.access_token is empty".to_owned());
+            }
+            if oauth2.token_type.is_empty() {
+                return Err("OAuth2.token_type is empty".to_owned());
+            }
+            if !oauth2.token_type.eq_ignore_ascii_case("Bearer") {
+                return Err("OAuth2.token_type is not Bearer".to_owned());
+            }
+            Ok(())
+        }
+    }
+}
+
 /// The captured SQL Server busy error for a connection whose one active
 /// statement already has results pending.
 fn busy_failure() -> OperationResponse {
@@ -111,9 +165,30 @@ impl Backend for CsvBackend {
         ResponseFactory::success(connection_id)
     }
 
-    fn connect(&mut self, connection_id: u64, connection_string: &str) -> OperationResponse {
+    fn connect(
+        &mut self,
+        connection_id: u64,
+        connection_string: &str,
+        auth: Option<&AuthMaterial>,
+    ) -> OperationResponse {
         if !self.connections.contains_key(&connection_id) {
             return ResponseFactory::failure("HY000", "unknown connection id");
+        }
+        if let Some(material) = auth {
+            if let Err(message) = validate_material(material) {
+                return ResponseFactory::failure("HY000", &message);
+            }
+            match material.kind.as_ref() {
+                Some(auth_material::Kind::Anonymous(_) | auth_material::Kind::Basic(_)) => {}
+                _ => {
+                    return ResponseFactory::failure(
+                        "28000",
+                        "the sample accepts only anonymous or Basic authentication",
+                    );
+                }
+            }
+            self.connections.insert(connection_id, true);
+            return ResponseFactory::success(connection_id);
         }
         if connection_string.trim().is_empty() {
             return ResponseFactory::failure("08001", "the connection string is empty");
@@ -690,14 +765,14 @@ mod tests {
     fn rejects_empty_and_failing_connection_strings() {
         let mut backend = backend();
         let id = backend.alloc_connect().connection_id;
-        assert_eq!(backend.connect(id, "  ").sql_state, "08001");
-        assert_eq!(backend.connect(id, "DSN=FAIL").sql_state, "28000");
+        assert_eq!(backend.connect(id, "  ", None).sql_state, "08001");
+        assert_eq!(backend.connect(id, "DSN=FAIL", None).sql_state, "28000");
     }
 
     #[test]
     fn rejects_unknown_connections() {
         let mut backend = backend();
-        assert_eq!(backend.connect(99, "DSN=mock").sql_state, "HY000");
+        assert_eq!(backend.connect(99, "DSN=mock", None).sql_state, "HY000");
         assert_eq!(backend.disconnect(99).sql_state, "08003");
     }
 
@@ -970,7 +1045,7 @@ mod tests {
         assert_eq!(backend.describe_param(id, 1, 1).sql_state, "08003");
         assert_eq!(backend.describe_param(99, 1, 1).sql_state, "08003");
 
-        assert!(backend.connect(id, "DSN=mock").success);
+        assert!(backend.connect(id, "DSN=mock", None).success);
         // Nothing is prepared on statement 1 yet.
         assert_eq!(backend.describe_param(id, 1, 1).sql_state, "HY010");
 

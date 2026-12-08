@@ -5,7 +5,7 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|execute-fail|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
 //!
 //! `hang` serves the handshake and `alloc_env`, then reads each later request
 //! and never replies; `stall-after-alloc-connect` serves the handshake,
@@ -67,10 +67,11 @@ use std::collections::HashMap;
 use std::io::{Read, Write};
 
 use flex_odbc_proto::{
-    CancelResponse, Cell, Column, DecimalValue, DescribeParamResponse, ExecDirectRequest,
-    GetInfoResponse, HelloResponse, OperationResponse, Page, Parameter, ParameterMetadata, Request,
-    Response, Result as ResultMeta, Row, TimestampValue, Value, get_info_response, request,
-    response, value,
+    ApiKeyLocation, AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column,
+    ConnectRequest, DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse,
+    HelloResponse, OAuth2Provider, OperationResponse, Page, Parameter, ParameterMetadata, Request,
+    Response, Result as ResultMeta, Row, TimestampValue, Value, auth_material, get_info_response,
+    request, response, value,
 };
 use prost::Message;
 
@@ -829,6 +830,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetProcedureColumns(_) => "get_procedure_columns",
         request::Body::GetTablePrivileges(_) => "get_table_privileges",
         request::Body::GetColumnPrivileges(_) => "get_column_privileges",
+        request::Body::AuthConfig(_) => "auth_config",
         request::Body::DescribeParam(_) => "describe_param",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
@@ -852,6 +854,9 @@ struct Session {
     /// SQL_MAX_CONCURRENT_ACTIVITIES is 1, so a second statement's cursor
     /// operation is busy until this one is freed.
     active_statement: HashMap<u64, u64>,
+    /// After an auth mode accepts `connect`, the next data operation fails with
+    /// this SQLSTATE and message (a token rejected after connect).
+    late_reject: Option<(String, String)>,
 }
 
 /// One statement's filtered catalog rows and the index of the next page.
@@ -886,6 +891,7 @@ impl Session {
             catalog_cursors: HashMap::new(),
             prepared: HashMap::new(),
             active_statement: HashMap::new(),
+            late_reject: None,
         }
     }
 
@@ -2584,6 +2590,283 @@ fn info_malformed(request_id: u64) -> Response {
     )
 }
 
+fn is_auth_mode(mode: &str) -> bool {
+    mode.starts_with("auth-")
+}
+
+/// The hello capability bits each auth mode advertises (README auth modes).
+fn auth_bits(mode: &str) -> (bool, bool) {
+    match mode {
+        "auth-material-only" => (true, false),
+        "auth-config-only" => (false, true),
+        "auth-both"
+        | "auth-config-empty"
+        | "auth-config-fail"
+        | "auth-config-malformed"
+        | "auth-config-hang"
+        | "auth-reject"
+        | "auth-record" => (true, true),
+        _ => (false, false),
+    }
+}
+
+fn auth_config_reply(mode: &str) -> AuthConfigResponse {
+    if mode == "auth-config-fail" {
+        return AuthConfigResponse {
+            success: false,
+            sql_state: env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "28000".to_owned()),
+            error_message: env_var("MOCK_SIDECAR_MESSAGE")
+                .unwrap_or_else(|| "mock auth config failure".to_owned()),
+            ..Default::default()
+        };
+    }
+    if mode == "auth-config-empty" {
+        return AuthConfigResponse {
+            success: true,
+            ..Default::default()
+        };
+    }
+    if matches!(mode, "auth-both" | "auth-reject" | "auth-record") {
+        return AuthConfigResponse {
+            success: true,
+            methods: auth_methods_from_env(),
+            required: auth_required_from_env() as i32,
+            oauth2: auth_provider_from_env(),
+            ..Default::default()
+        };
+    }
+    AuthConfigResponse {
+        success: true,
+        ..Default::default()
+    }
+}
+
+fn auth_methods_from_env() -> Vec<i32> {
+    let Some(list) = env_var("MOCK_SIDECAR_AUTH_METHODS") else {
+        return [
+            AuthMethod::Anonymous,
+            AuthMethod::Basic,
+            AuthMethod::UidOnly,
+            AuthMethod::Bearer,
+            AuthMethod::ApiKey,
+            AuthMethod::Oauth2,
+        ]
+        .into_iter()
+        .map(|method| method as i32)
+        .collect();
+    };
+    list.split(',')
+        .filter_map(|name| parse_auth_method(name.trim()))
+        .map(|method| method as i32)
+        .collect()
+}
+
+fn parse_auth_method(name: &str) -> Option<AuthMethod> {
+    match name.to_ascii_lowercase().as_str() {
+        "" => None,
+        "anonymous" => Some(AuthMethod::Anonymous),
+        "basic" => Some(AuthMethod::Basic),
+        "uid_only" | "uid-only" => Some(AuthMethod::UidOnly),
+        "bearer" => Some(AuthMethod::Bearer),
+        "api_key" | "api-key" => Some(AuthMethod::ApiKey),
+        "oauth2" => Some(AuthMethod::Oauth2),
+        _ => None,
+    }
+}
+
+fn auth_required_from_env() -> AuthMethod {
+    env_var("MOCK_SIDECAR_AUTH_REQUIRED")
+        .and_then(|name| parse_auth_method(name.trim()))
+        .unwrap_or(AuthMethod::Unspecified)
+}
+
+fn auth_provider_from_env() -> Option<OAuth2Provider> {
+    let issuer = env_var("MOCK_SIDECAR_AUTH_OAUTH2_ISSUER").unwrap_or_default();
+    let authorization_endpoint =
+        env_var("MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZATION_ENDPOINT").unwrap_or_default();
+    let token_endpoint = env_var("MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT").unwrap_or_default();
+    let default_scope = env_var("MOCK_SIDECAR_AUTH_OAUTH2_SCOPE").unwrap_or_default();
+    let default_client_id = env_var("MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID").unwrap_or_default();
+    if issuer.is_empty()
+        && authorization_endpoint.is_empty()
+        && token_endpoint.is_empty()
+        && default_scope.is_empty()
+        && default_client_id.is_empty()
+    {
+        return None;
+    }
+    Some(OAuth2Provider {
+        issuer,
+        authorization_endpoint,
+        token_endpoint,
+        default_scope,
+        default_client_id,
+        flows: Vec::new(),
+    })
+}
+
+/// Validate a received material exactly as the spec's wire-shape rules do.
+fn validate_auth(material: &AuthMaterial) -> Result<&'static str, String> {
+    let Some(kind) = &material.kind else {
+        return Err("auth material carries no kind".to_owned());
+    };
+    match kind {
+        auth_material::Kind::Anonymous(_) => Ok("anonymous"),
+        auth_material::Kind::Basic(basic) if !basic.user.is_empty() => Ok("basic"),
+        auth_material::Kind::Basic(_) => Err("Basic.user is empty".to_owned()),
+        auth_material::Kind::UidOnly(uid_only) if !uid_only.user.is_empty() => Ok("uid_only"),
+        auth_material::Kind::UidOnly(_) => Err("UidOnly.user is empty".to_owned()),
+        auth_material::Kind::Bearer(bearer) if !bearer.token.is_empty() => Ok("bearer"),
+        auth_material::Kind::Bearer(_) => Err("Bearer.token is empty".to_owned()),
+        auth_material::Kind::ApiKey(api_key) => {
+            if api_key.name.is_empty() {
+                return Err("ApiKey.name is empty".to_owned());
+            }
+            if api_key.value.is_empty() {
+                return Err("ApiKey.value is empty".to_owned());
+            }
+            ApiKeyLocation::try_from(api_key.location)
+                .map_err(|_| "ApiKey.location is unknown".to_owned())?;
+            Ok("api_key")
+        }
+        auth_material::Kind::Oauth2(oauth2) => {
+            if oauth2.access_token.is_empty() {
+                return Err("OAuth2.access_token is empty".to_owned());
+            }
+            if oauth2.token_type.is_empty() {
+                return Err("OAuth2.token_type is empty".to_owned());
+            }
+            if !oauth2.token_type.eq_ignore_ascii_case("Bearer") {
+                return Err("OAuth2.token_type is not Bearer".to_owned());
+            }
+            Ok("oauth2")
+        }
+    }
+}
+
+fn location_name(location: i32) -> &'static str {
+    if location == ApiKeyLocation::Query as i32 {
+        "query"
+    } else {
+        "header"
+    }
+}
+
+/// Record the non-secret material fields the report exposes.
+fn record_auth(material: &AuthMaterial) {
+    let Some(report) = env_var("MOCK_SIDECAR_REPORT") else {
+        return;
+    };
+    let line = match material.kind.as_ref() {
+        Some(auth_material::Kind::Anonymous(_)) => "auth anonymous".to_owned(),
+        Some(auth_material::Kind::Basic(_)) => "auth basic".to_owned(),
+        Some(auth_material::Kind::UidOnly(_)) => "auth uid_only".to_owned(),
+        Some(auth_material::Kind::Bearer(_)) => "auth bearer".to_owned(),
+        Some(auth_material::Kind::Oauth2(_)) => "auth oauth2".to_owned(),
+        Some(auth_material::Kind::ApiKey(api_key)) => {
+            format!(
+                "auth api_key {} {}",
+                api_key.name,
+                location_name(api_key.location)
+            )
+        }
+        None => return,
+    };
+    let _ = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(report)
+        .and_then(|mut file| writeln!(file, "{line}"));
+}
+
+/// The legacy connection-string path (no structured material).
+fn legacy_connect(
+    request_id: u64,
+    connect: &ConnectRequest,
+    mode: &str,
+    session: &mut Session,
+) -> Response {
+    let should_fail = mode == "fail" || connect.connection_string.contains("FAIL");
+    if should_fail {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message =
+            env_var("MOCK_SIDECAR_MESSAGE").unwrap_or_else(|| "mock connection failure".to_owned());
+        return operation(
+            request_id,
+            false,
+            &state,
+            &message,
+            connect.connection_id,
+            None,
+        );
+    }
+    match session.connections.get_mut(&connect.connection_id) {
+        Some(connected) => {
+            *connected = true;
+            operation(request_id, true, "", "", connect.connection_id, None)
+        }
+        None => operation(
+            request_id,
+            false,
+            "HY000",
+            "unknown connection id",
+            connect.connection_id,
+            None,
+        ),
+    }
+}
+
+/// Redact the literal secret values of a connection string before it reaches
+/// the report. Paths and environment-variable names are not secrets.
+fn redact_connection_string(text: &str) -> String {
+    let mut out = String::new();
+    let mut segment = String::new();
+    let mut depth = 0_u32;
+    for character in text.chars() {
+        match character {
+            '{' => {
+                depth += 1;
+                segment.push(character);
+            }
+            '}' => {
+                depth = depth.saturating_sub(1);
+                segment.push(character);
+            }
+            ';' if depth == 0 => {
+                out.push_str(&redact_segment(&segment));
+                out.push(';');
+                segment.clear();
+            }
+            _ => segment.push(character),
+        }
+    }
+    out.push_str(&redact_segment(&segment));
+    out
+}
+
+fn redact_segment(segment: &str) -> String {
+    let Some((key, _)) = segment.split_once('=') else {
+        return segment.to_owned();
+    };
+    let key = key.trim();
+    const SECRET_KEYS: [&str; 6] = [
+        "PWD",
+        "OAuth2ClientSecret",
+        "OAuth2AccessToken",
+        "OAuth2RefreshToken",
+        "BearerToken",
+        "ApiKey",
+    ];
+    if SECRET_KEYS
+        .iter()
+        .any(|secret| key.eq_ignore_ascii_case(secret))
+    {
+        format!("{key}=***")
+    } else {
+        segment.to_owned()
+    }
+}
+
 fn main() {
     let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
 
@@ -2678,6 +2961,20 @@ fn main() {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
 
+        // A token rejected after connect fails the next data operation.
+        if matches!(
+            &body,
+            request::Body::ExecDirect(_)
+                | request::Body::Execute(_)
+                | request::Body::Prepare(_)
+                | request::Body::Fetch(_)
+        ) && let Some((state, message)) = session.late_reject.take()
+        {
+            let reply = operation(request_id, false, &state, &message, 0, None);
+            let _ = write_frame(&mut writer, &reply.encode_to_vec());
+            continue;
+        }
+
         let mut free_env = false;
         let mut die_after = false;
         // A match arm wrote its own frames (or deliberately held the request),
@@ -2691,12 +2988,15 @@ fn main() {
                 } else {
                     PROTOCOL_VERSION
                 };
+                let (supports_auth_material, supports_auth_config) = auth_bits(&mode);
                 response(
                     request_id,
                     response::Body::Hello(HelloResponse {
                         version,
                         implementation: "mock-sidecar".to_owned(),
                         supports_cancel: mode == "cancel-hang",
+                        supports_auth_material,
+                        supports_auth_config,
                     }),
                 )
             }
@@ -2754,6 +3054,21 @@ fn main() {
                 }
                 operation(request_id, true, "", "", connection_id, None)
             }
+            request::Body::AuthConfig(_) => {
+                if mode == "auth-config-hang" {
+                    // The host's bounded deadline kills this process.
+                    loop {
+                        std::thread::sleep(std::time::Duration::from_secs(3600));
+                    }
+                } else if mode == "auth-config-malformed" {
+                    unexpected_body(request_id)
+                } else {
+                    response(
+                        request_id,
+                        response::Body::AuthConfig(auth_config_reply(&mode)),
+                    )
+                }
+            }
             request::Body::Connect(connect) => {
                 if mode == "cancel-hang" {
                     // Hold one connect without replying so the read loop stays
@@ -2780,41 +3095,81 @@ fn main() {
                         die_after = true;
                     }
                     if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+                        // Never record a password or token, whatever the mode.
+                        let logged = redact_connection_string(&connect.connection_string);
                         let _ = std::fs::OpenOptions::new()
                             .create(true)
                             .append(true)
                             .open(report)
-                            .and_then(|mut file| writeln!(file, "{}", connect.connection_string));
+                            .and_then(|mut file| writeln!(file, "{logged}"));
                     }
 
-                    let should_fail = mode == "fail" || connect.connection_string.contains("FAIL");
-                    if should_fail {
-                        let state =
-                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
-                        let message = env_var("MOCK_SIDECAR_MESSAGE")
-                            .unwrap_or_else(|| "mock connection failure".to_owned());
-                        operation(
-                            request_id,
-                            false,
-                            &state,
-                            &message,
-                            connect.connection_id,
-                            None,
-                        )
-                    } else if let Some(connected) =
-                        session.connections.get_mut(&connect.connection_id)
-                    {
-                        *connected = true;
-                        operation(request_id, true, "", "", connect.connection_id, None)
+                    // Auth modes validate the received material and, when
+                    // present, it is authoritative (ADR 0009 decision 3).
+                    if is_auth_mode(&mode) && mode != "auth-none" {
+                        if let Some(material) = &connect.auth {
+                            match validate_auth(material) {
+                                Err(message) => operation(
+                                    request_id,
+                                    false,
+                                    "HY000",
+                                    &message,
+                                    connect.connection_id,
+                                    None,
+                                ),
+                                Ok(kind) => {
+                                    record_auth(material);
+                                    let reject = env_var("MOCK_SIDECAR_AUTH_REJECT_FAMILY")
+                                        .unwrap_or_else(|| "*".to_owned());
+                                    if mode == "auth-reject"
+                                        && (reject == "*" || reject.eq_ignore_ascii_case(kind))
+                                    {
+                                        operation(
+                                            request_id,
+                                            false,
+                                            "28000",
+                                            "the sidecar rejected the authentication material",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else if let Some(connected) =
+                                        session.connections.get_mut(&connect.connection_id)
+                                    {
+                                        *connected = true;
+                                        if let Some(state) =
+                                            env_var("MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE")
+                                        {
+                                            let message = env_var("MOCK_SIDECAR_MESSAGE")
+                                                .unwrap_or_else(|| {
+                                                    "the data source rejected the token".to_owned()
+                                                });
+                                            session.late_reject = Some((state, message));
+                                        }
+                                        operation(
+                                            request_id,
+                                            true,
+                                            "",
+                                            "",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else {
+                                        operation(
+                                            request_id,
+                                            false,
+                                            "HY000",
+                                            "unknown connection id",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    }
+                                }
+                            }
+                        } else {
+                            legacy_connect(request_id, &connect, &mode, &mut session)
+                        }
                     } else {
-                        operation(
-                            request_id,
-                            false,
-                            "HY000",
-                            "unknown connection id",
-                            connect.connection_id,
-                            None,
-                        )
+                        legacy_connect(request_id, &connect, &mode, &mut session)
                     }
                 }
             }

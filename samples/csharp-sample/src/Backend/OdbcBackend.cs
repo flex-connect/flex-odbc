@@ -49,7 +49,10 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             return ResponseFactory.Success(connectionId);
         }
 
-        public OperationResponse Connect(ulong connectionId, string connectionString)
+        public OperationResponse Connect(
+            ulong connectionId,
+            string connectionString,
+            AuthMaterial? auth = null)
         {
             if (!connections.ContainsKey(connectionId))
             {

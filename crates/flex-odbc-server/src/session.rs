@@ -35,7 +35,7 @@ pub trait SessionFactory: Send + Sync + 'static {
 
 /// The result of one blocking handler call.
 pub(crate) enum CallOutcome {
-    Reply(SessionReply),
+    Reply(Box<SessionReply>),
     Closed,
     Panicked,
 }
@@ -129,7 +129,7 @@ impl SessionSlot {
                     self.closed.store(true, Ordering::Release);
                     session.close();
                 }
-                CallOutcome::Reply(reply)
+                CallOutcome::Reply(Box::new(reply))
             }
             Err(_) => {
                 eprintln!("flex-odbc-server: sidecar handler panicked");

@@ -883,6 +883,7 @@ mod tests {
             body: Some(request::Body::Connect(ConnectRequest {
                 connection_string: "x".repeat(MAX_MESSAGE_SIZE + 1),
                 connection_id: 0,
+                auth: None,
             })),
         };
         assert!(oversize.encoded_len() > MAX_MESSAGE_SIZE);
@@ -968,6 +969,8 @@ mod tests {
             min_version: PROTOCOL_VERSION,
             max_version: PROTOCOL_VERSION,
             supports_cancel: true,
+            supports_auth_material: true,
+            supports_auth_config: true,
         })
     }
 
@@ -975,6 +978,7 @@ mod tests {
         request::Body::Connect(ConnectRequest {
             connection_string: String::new(),
             connection_id,
+            auth: None,
         })
     }
 
@@ -986,6 +990,8 @@ mod tests {
                 version: PROTOCOL_VERSION,
                 implementation: "test".to_owned(),
                 supports_cancel: true,
+                supports_auth_material: false,
+                supports_auth_config: false,
             })),
         })
     }

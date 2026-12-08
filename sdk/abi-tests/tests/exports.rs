@@ -2085,7 +2085,7 @@ fn connect_w_through_the_dll() {
         assert_eq!(last_report_line(), "DSN=mock;");
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
 
-        // 3. Credentials become UID=/PWD=.
+        // 3. Credentials become UID=/PWD=; the report redacts the password.
         let mut user = wide("user");
         let mut auth = wide("secret");
         assert_eq!(
@@ -2100,7 +2100,7 @@ fn connect_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        assert_eq!(last_report_line(), "DSN=mock;UID=user;PWD=secret;");
+        assert_eq!(last_report_line(), "DSN=mock;UID=user;PWD=***;");
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
 
         // 4. A non-ASCII value survives UTF-16 -> UTF-8.

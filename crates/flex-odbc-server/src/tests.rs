@@ -132,6 +132,8 @@ impl SessionHandler for TestSession {
                         version: 1,
                         implementation: format!("test-session-{}", self.id),
                         supports_cancel: false,
+                        supports_auth_material: false,
+                        supports_auth_config: false,
                     }),
                 ),
                 close: false,
@@ -212,6 +214,8 @@ fn hello(request_id: u64) -> Request {
             min_version: 1,
             max_version: 1,
             supports_cancel: true,
+            supports_auth_material: false,
+            supports_auth_config: false,
         }),
     )
 }
@@ -848,6 +852,7 @@ fn oversize_request_is_rejected_before_dispatch() {
                 request::Body::Connect(flex_odbc_proto::ConnectRequest {
                     connection_string: "x".repeat(MAX_MESSAGE_SIZE + 1),
                     connection_id: 0,
+                    auth: None,
                 }),
             );
             assert!(oversize.encoded_len() > MAX_MESSAGE_SIZE);

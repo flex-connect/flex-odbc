@@ -215,6 +215,18 @@ driver behavior to resolve an item silently.
   exchange and the material only when the sidecar advertises the capability.
 - Needed: apply when writes under `.claude/` are permitted; no code change.
 
+### 2026-12-07 — The auth sentinel test cannot assert the mock sidecar's stderr — open
+- Found by: reviewer, while reviewing `8-auth-wire-static`
+- Observed: `secrets_never_appear_in_the_mock_report_or_diagnostics` asserts
+  the report and diagnostics but not the sidecar's stderr, which the frozen
+  contract names. The SDK spawns the sidecar with inherited stderr
+  (`sdk/src/supervisor.rs`) and exposes no redirection seam; the mock writes
+  only framing/decode errors, never auth material.
+- Expected: the sentinel is absent from stderr by construction; asserting it
+  needs a capture seam the harness does not have.
+- Needed: add a harness stderr-capture seam (or a mock-side redirect) in a
+  later test-infrastructure change; no production change in this slice.
+
 ## Setup engine
 
 ### 2026-12-07 — SQLPostInstallerError: Learn page says RETCODE, SDK header declares BOOL — resolved (G7 corrected)

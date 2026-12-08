@@ -45,13 +45,18 @@ namespace FlexOdbc.Sidecar.CSharp.Controller
                     return Operation(
                         request.RequestId,
                         ConnectionHandler.AllocConnect(backend));
+                case Request.BodyOneofCase.AuthConfig:
+                    return new RoutingResult(
+                        ResponseFactory.AuthConfig(request.RequestId),
+                        Close: false);
                 case Request.BodyOneofCase.Connect:
                     return Operation(
                         request.RequestId,
                         ConnectionHandler.Connect(
                             backend,
                             request.Connect.ConnectionId,
-                            request.Connect.ConnectionString));
+                            request.Connect.ConnectionString,
+                            request.Connect.Auth));
                 case Request.BodyOneofCase.Disconnect:
                     return Operation(
                         request.RequestId,

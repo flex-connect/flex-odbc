@@ -1,12 +1,14 @@
 //! Environment handle.
 
 use std::collections::HashSet;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{request, response};
 
 use crate::error::{ConfigError, IpcError};
+use crate::odbc::auth::AuthCapabilities;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
@@ -37,6 +39,9 @@ pub struct Environment {
     /// The configuration failure that prevented spawning a sidecar, if any.
     /// A failed environment is host-only and every connect reports this.
     config_failure: Mutex<Option<ConfigFailure>>,
+    /// The directory of the property file the configuration loader consulted.
+    /// Relative auth secret paths resolve against it (ADR 0009 §2).
+    config_base: Mutex<Option<PathBuf>>,
     pub diags: DiagSink,
     next_request_id: AtomicU64,
 }
@@ -48,6 +53,7 @@ impl Environment {
             connections: Mutex::new(HashSet::new()),
             sidecar: Mutex::new(None),
             config_failure: Mutex::new(None),
+            config_base: Mutex::new(None),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
         }
@@ -69,6 +75,25 @@ impl Environment {
     /// The stored configuration failure, if discovery failed.
     pub fn config_failure(&self) -> Option<ConfigFailure> {
         lock(&self.config_failure).clone()
+    }
+
+    /// Record the directory of the property file the loader consulted.
+    pub fn set_config_base(&self, base: Option<PathBuf>) {
+        *lock(&self.config_base) = base;
+    }
+
+    /// The directory relative auth secret paths resolve against.
+    pub fn config_base(&self) -> Option<PathBuf> {
+        lock(&self.config_base).clone()
+    }
+
+    /// The sidecar's advertised auth capabilities, or neither bit when the
+    /// environment is host-only.
+    pub fn auth_capabilities(&self) -> AuthCapabilities {
+        lock(&self.sidecar)
+            .as_ref()
+            .map(|sidecar| sidecar.auth_capabilities())
+            .unwrap_or_default()
     }
 
     /// Continue request numbering after the handshake used ids 0 and 1.

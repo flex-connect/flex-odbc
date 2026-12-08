@@ -72,11 +72,31 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             return ResponseFactory.Success(connectionId);
         }
 
-        public OperationResponse Connect(ulong connectionId, string connectionString)
+        public OperationResponse Connect(
+            ulong connectionId,
+            string connectionString,
+            AuthMaterial? auth = null)
         {
             if (!connections.ContainsKey(connectionId))
             {
                 return ResponseFactory.Failure("HY000", "unknown connection id");
+            }
+            if (auth is not null)
+            {
+                string? error = ValidateMaterial(auth);
+                if (error is not null)
+                {
+                    return ResponseFactory.Failure("HY000", error);
+                }
+                if (auth.KindCase != AuthMaterial.KindOneofCase.Anonymous
+                    && auth.KindCase != AuthMaterial.KindOneofCase.Basic)
+                {
+                    return ResponseFactory.Failure(
+                        "28000",
+                        "the sample accepts only anonymous or Basic authentication");
+                }
+                connections[connectionId] = true;
+                return ResponseFactory.Success(connectionId);
             }
             if (string.IsNullOrWhiteSpace(connectionString))
             {
@@ -90,6 +110,58 @@ namespace FlexOdbc.Sidecar.CSharp.Backend
             }
             connections[connectionId] = true;
             return ResponseFactory.Success(connectionId);
+        }
+
+        /// <summary>Validate a received material exactly as the wire-shape rules do.</summary>
+        private static string? ValidateMaterial(AuthMaterial material)
+        {
+            switch (material.KindCase)
+            {
+                case AuthMaterial.KindOneofCase.None:
+                    return "auth material carries no kind";
+                case AuthMaterial.KindOneofCase.Anonymous:
+                    return null;
+                case AuthMaterial.KindOneofCase.Basic:
+                    return material.Basic.User.Length == 0 ? "Basic.user is empty" : null;
+                case AuthMaterial.KindOneofCase.UidOnly:
+                    return material.UidOnly.User.Length == 0 ? "UidOnly.user is empty" : null;
+                case AuthMaterial.KindOneofCase.Bearer:
+                    return material.Bearer.Token.Length == 0 ? "Bearer.token is empty" : null;
+                case AuthMaterial.KindOneofCase.ApiKey:
+                    if (material.ApiKey.Name.Length == 0)
+                    {
+                        return "ApiKey.name is empty";
+                    }
+                    if (material.ApiKey.Value.Length == 0)
+                    {
+                        return "ApiKey.value is empty";
+                    }
+                    if (material.ApiKey.Location != ApiKeyLocation.Header
+                        && material.ApiKey.Location != ApiKeyLocation.Query)
+                    {
+                        return "ApiKey.location is unknown";
+                    }
+                    return null;
+                case AuthMaterial.KindOneofCase.Oauth2:
+                    if (material.Oauth2.AccessToken.Length == 0)
+                    {
+                        return "OAuth2.access_token is empty";
+                    }
+                    if (material.Oauth2.TokenType.Length == 0)
+                    {
+                        return "OAuth2.token_type is empty";
+                    }
+                    if (!string.Equals(
+                        material.Oauth2.TokenType,
+                        "Bearer",
+                        System.StringComparison.OrdinalIgnoreCase))
+                    {
+                        return "OAuth2.token_type is not Bearer";
+                    }
+                    return null;
+                default:
+                    return "auth material carries an unknown kind";
+            }
         }
 
         public OperationResponse Disconnect(ulong connectionId)

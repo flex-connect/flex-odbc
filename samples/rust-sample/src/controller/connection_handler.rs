@@ -1,4 +1,4 @@
-use flex_odbc_proto::{GetInfoResponse, OperationResponse};
+use flex_odbc_proto::{AuthMaterial, GetInfoResponse, OperationResponse};
 
 use crate::backend::Backend;
 
@@ -14,8 +14,9 @@ impl ConnectionHandler {
         backend: &mut B,
         connection_id: u64,
         connection_string: &str,
+        auth: Option<&AuthMaterial>,
     ) -> OperationResponse {
-        backend.connect(connection_id, connection_string)
+        backend.connect(connection_id, connection_string, auth)
     }
 
     pub fn disconnect<B: Backend>(backend: &mut B, connection_id: u64) -> OperationResponse {

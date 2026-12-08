@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 
@@ -14,8 +15,11 @@ public final class ConnectionHandler {
     }
 
     public static OperationResponse connect(
-            SidecarBackend backend, long connectionId, String connectionString) {
-        return backend.connect(connectionId, connectionString);
+            SidecarBackend backend,
+            long connectionId,
+            String connectionString,
+            AuthMaterial auth) {
+        return backend.connect(connectionId, connectionString, auth);
     }
 
     public static OperationResponse disconnect(SidecarBackend backend, long connectionId) {

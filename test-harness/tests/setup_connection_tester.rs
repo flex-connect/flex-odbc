@@ -33,6 +33,7 @@ const SCHEMA: &str = r#"{
     "name": "Connection",
     "properties": [
       {"key": "Server", "label": "Server", "type": "string", "required": true},
+      {"key": "UID", "label": "User", "type": "string"},
       {"key": "PWD", "label": "Password", "type": "password"}
     ]
   }]
@@ -97,7 +98,7 @@ fn request() -> TestRequest {
         mode: Mode::Add,
         driver: "flex-odbc".to_owned(),
         dsn: Some("FlexOdbcTest".to_owned()),
-        values: values(&[("Server", "db"), ("PWD", "hunter2")]),
+        values: values(&[("Server", "db"), ("UID", "user"), ("PWD", "hunter2")]),
         secret_keys: vec!["PWD".to_owned()],
     }
 }
@@ -110,7 +111,7 @@ fn model() -> DialogModel {
         dsn: Some("FlexOdbcTest".to_owned()),
         scope: SetupScope::User,
         schema: schema::Schema::parse(SCHEMA).expect("schema"),
-        values: values(&[("Server", "db"), ("PWD", "hunter2")]),
+        values: values(&[("Server", "db"), ("UID", "user"), ("PWD", "hunter2")]),
         secret_keys: vec!["PWD".to_owned()],
         required_only: false,
     };

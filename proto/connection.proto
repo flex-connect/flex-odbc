@@ -3,6 +3,8 @@ syntax = "proto3";
 // Reverse-DNS package for flexconnect.dev / github.com/flex-connect/flex-odbc.
 package dev.flexconnect.odbc;
 
+import "auth.proto";
+
 // Language-specific options
 option java_package = "dev.flexconnect.odbc.proto";
 option java_multiple_files = true;
@@ -14,6 +16,8 @@ message ConnectRequest {
     string connection_string = 1;
     // Set by the versioned envelope (protocol version 1).
     uint64 connection_id = 2;
+    // Authoritative when present (ADR 0009 decision 3).
+    AuthMaterial auth = 3;
 }
 
 message DisconnectRequest {
