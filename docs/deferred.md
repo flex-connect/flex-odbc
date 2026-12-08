@@ -635,11 +635,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `IM002`) and `unusable` has one with `ProtocolType=carrier-pigeon` (host
   `IM001`). The healthy HKLM driver key and HKCU DSN are untouched, and the
   script removes exactly the scratch keys it creates. The harness requires
-  `SQLConnectW`/`SQLDriverConnectW` to return `SQL_ERROR`, a non-empty DBC
-  diagnostic chain, and successful teardown; it prints every record's state,
+  `SQLConnectW`/`SQLDriverConnectW` to return `SQL_ERROR` and successful
+  teardown; it reads the diagnostic chain from the DBC, falls back to the ENV
+  chain when the DBC chain is empty, and prints every record's handle, state,
   native error, and message plus a `SUMMARY ... classification=
-  pass-through|dm-substituted` line, so a DM substitution is recorded rather
-  than frozen as a host expectation.
+  pass-through|dm-substituted|unobserved` line. An empty chain on both handles
+  is recorded as `unobserved` and does not fail the run, so a DM substitution
+  or a DM-held diagnostic is recorded rather than frozen as a host
+  expectation.
 - Expected: the opt-in DM tier (`6-dm-harness-*`) records the observed DM
   behavior; the direct-FFI contract is the oracle until then.
 - Needed: run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on

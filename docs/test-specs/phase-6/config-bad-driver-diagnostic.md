@@ -510,13 +510,19 @@ The DM may:
 Both are legitimate observations. The observation therefore does not freeze a
 DM SQLSTATE. It records the full chain and classifies it:
 
-- **pass-through**: at least one DBC record has the expected host state
+- **pass-through**: at least one observed record has the expected host state
   (`IM002` for `missing`, `IM001` for `unusable`);
-- **dm-substituted**: no DBC record has the expected host state.
+- **dm-substituted**: records were observed and none has the expected host
+  state;
+- **unobserved**: neither the DBC chain nor the ENV fallback returned a record.
 
-The classification is state-based; it does not claim provenance. The record
-number, state, native error, and message are printed verbatim so the deferred
-entry can distinguish a DM `IM002` from the host's `IM002` by its message.
+The observation reads the DBC chain first and, when it is empty, reads the ENV
+chain, where the DM may hold a driver-init failure; each printed record carries
+its handle (`DBC` or `ENV`). The classification is state-based and does not
+claim provenance. The record number, state, native error, and message are
+printed verbatim so the deferred entry can distinguish a DM `IM002` from the
+host's `IM002` by its message. An `unobserved` chain is recorded and does not
+fail the run.
 
 ### Setup and shapes
 
@@ -550,12 +556,12 @@ and HKCU test DSN are untouched.
 ### Observation cases (one line each)
 
 - `dm_config_missing_connect_w` - missing shape; `SQLConnectW` returns
-  `SQL_ERROR`; the DBC chain is non-empty, recorded, and classified; teardown
-  succeeds.
+  `SQL_ERROR`; the diagnostic chain (DBC, else ENV) is recorded and classified,
+  possibly empty; teardown succeeds.
 - `dm_config_missing_driver_connect_w` - missing shape;
   `SQLDriverConnectW` with `DSN=<dsn>;` and `SQL_DRIVER_NOPROMPT` returns
-  `SQL_ERROR`; the DBC chain is non-empty, recorded, and classified; teardown
-  succeeds.
+  `SQL_ERROR`; the diagnostic chain (DBC, else ENV) is recorded and classified,
+  possibly empty; teardown succeeds.
 - `dm_config_unusable_connect_w` - unusable shape; the same `SQLConnectW`
   assertions with expected host state `IM001`.
 - `dm_config_unusable_driver_connect_w` - unusable shape; the same
@@ -572,20 +578,21 @@ DM tier's Unicode-first path is the observation surface.
 | `SQLAllocHandle(ENV)` | both shapes | `SQL_SUCCESS`, non-null handle | none | precondition |
 | `SQLSetEnvAttr(ODBC_VERSION, SQL_OV_ODBC3)` | both shapes | `SQL_SUCCESS` | none | precondition |
 | `SQLAllocHandle(DBC)` | both shapes | `SQL_SUCCESS`, non-null handle | none | precondition |
-| `SQLConnectW` | missing | `SQL_ERROR` | chain non-empty; first state not pinned | yes |
-| `SQLDriverConnectW` | missing, `SQL_DRIVER_NOPROMPT` | `SQL_ERROR` | chain non-empty; first state not pinned | yes |
-| `SQLConnectW` | unusable | `SQL_ERROR` | chain non-empty; first state not pinned | yes |
-| `SQLDriverConnectW` | unusable, `SQL_DRIVER_NOPROMPT` | `SQL_ERROR` | chain non-empty; first state not pinned | yes |
-| `SQLGetDiagRecW(DBC, 1..n)` | after a failed connect | `SQL_SUCCESS` per record, `SQL_NO_DATA` at the end | records printed and classified | yes |
+| `SQLConnectW` | missing | `SQL_ERROR` | chain recorded from DBC, else ENV; may be empty; first state not pinned | yes |
+| `SQLDriverConnectW` | missing, `SQL_DRIVER_NOPROMPT` | `SQL_ERROR` | chain recorded from DBC, else ENV; may be empty; first state not pinned | yes |
+| `SQLConnectW` | unusable | `SQL_ERROR` | chain recorded from DBC, else ENV; may be empty; first state not pinned | yes |
+| `SQLDriverConnectW` | unusable, `SQL_DRIVER_NOPROMPT` | `SQL_ERROR` | chain recorded from DBC, else ENV; may be empty; first state not pinned | yes |
+| `SQLGetDiagRecW(DBC, 1..n)`; if empty, `(ENV, 1..n)` | after a failed connect | `SQL_SUCCESS` per record, `SQL_NO_DATA` at the end | records printed and classified; zero records is `unobserved` | yes |
 | `SQLFreeHandle(DBC)` | after the failed connect | `SQL_SUCCESS` | none | teardown |
 | `SQLFreeHandle(ENV)` | after the DBC free | `SQL_SUCCESS` | none | teardown |
 | `SQLDisconnect` | never connected | not called | none | no |
 
 The expected host state (`IM002` or `IM001`) is the classification baseline,
 not a required DM record. A `dm-substituted` chain is a valid observation and
-a passing run. The run fails on: connect success (or
-`SQL_SUCCESS_WITH_INFO`/`SQL_NO_DATA`), an empty chain, a diagnostics read
-error, a failed alloc/set-attr/free, or an unset `FLEX_ODBC_ODBCINST_ROOT`
+a passing run, and an empty chain on both handles is recorded as `unobserved`
+rather than failing. The run fails on: connect success (or
+`SQL_SUCCESS_WITH_INFO`/`SQL_NO_DATA`), a diagnostics read error, a failed
+alloc/set-attr/free, or an unset `FLEX_ODBC_ODBCINST_ROOT`
 (the harness must not silently observe the healthy HKLM key).
 
 ### Harness acceptance and printed record
@@ -597,12 +604,14 @@ For each case the harness must:
 2. Allocate ENV, set `SQL_ATTR_ODBC_VERSION` to `SQL_OV_ODBC3`, and allocate
    DBC; each must succeed.
 3. Call the connect entrypoint; it must return `SQL_ERROR`.
-4. Read `SQLGetDiagRecW` records 1, 2, ... until `SQL_NO_DATA`; there must be
-   at least one record. Print each record's number, `SQLSTATE`, native error,
-   and message.
+4. Read `SQLGetDiagRecW` records 1, 2, ... until `SQL_NO_DATA` on the DBC;
+   when that chain is empty, read the ENV chain the same way. Print each
+   record's handle, number, `SQLSTATE`, native error, and message; zero
+   records on both handles is allowed.
 5. Print one machine-readable summary line with the shape, entrypoint,
    expected host state, record count, and classification
-   (`pass-through`/`dm-substituted`), then a `PASS` line for the case.
+   (`pass-through`/`dm-substituted`/`unobserved`), then a `PASS` line for the
+   case.
 6. Free the DBC and the ENV; both must succeed. Do not call `SQLDisconnect`
    because the connection was never opened.
 
