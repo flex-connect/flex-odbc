@@ -432,7 +432,11 @@ fn handle_connection(
         key: key.to_path_buf(),
         token: token.to_path_buf(),
     };
-    let flags = grpc_flags(&paths, "127.0.0.1:0");
+    let mut flags = grpc_flags(&paths, "127.0.0.1:0");
+    // The forwarder routes one connection to one child, so the child exits
+    // after `free_env` and the harness pid assertions observe it. The
+    // start-once command server omits this flag to survive later environments.
+    flags.push("--exit-on-free-env".to_owned());
     let mut child = match spawn_child(command, &flags) {
         Ok(child) => child,
         Err(error) => {

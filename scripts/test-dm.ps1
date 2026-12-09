@@ -130,10 +130,10 @@ function Start-GrpcSidecar {
     $env:FLEX_ODBC_SAMPLE_DATA = $SampleData
     try {
         $process = Start-Process -FilePath $Sidecar -ArgumentList @(
-            "--tls-cert", $Material.CertPath,
-            "--tls-key", $Material.KeyPath,
+            "--tls-cert", "`"$($Material.CertPath)`"",
+            "--tls-key", "`"$($Material.KeyPath)`"",
             "--bind", "127.0.0.1:0",
-            "--token-file", $Material.TokenPath
+            "--token-file", "`"$($Material.TokenPath)`""
         ) -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
     }
     finally {

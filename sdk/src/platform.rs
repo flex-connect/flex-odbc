@@ -728,16 +728,16 @@ pub fn is_ansi_lead_byte(_byte: u8) -> bool {
     false
 }
 
-/// A per-environment Job Object that kills every process in a sidecar tree.
+/// A Job Object that kills every process in a setup provider tree.
 ///
-/// The sidecar command may be a wrapper (`cmd /c ...`, a launcher) whose
-/// grandchild is the real sidecar and inherits stdout. Killing only the direct
-/// child would leave the grandchild holding the pipe, so `terminate` uses this
-/// job to reap the whole tree. `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` also kills
-/// the tree if the handle is dropped without an explicit termination.
+/// The setup provider command may be a wrapper (`cmd /c ...`, a launcher) whose
+/// grandchild is the real provider. Killing only the direct child would leave
+/// the grandchild running, so `terminate` uses this job to reap the whole tree.
+/// `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE` also kills the tree if the handle is
+/// dropped without an explicit termination.
 ///
 /// The handle is stored as a `usize` because `HANDLE` is a raw pointer and the
-/// struct must be `Send` to live in `Sidecar`.
+/// job must be movable.
 #[cfg(windows)]
 pub struct Job(usize);
 

@@ -640,11 +640,31 @@ fn cli_rejects_the_retired_grpc_flag() {
 
 #[test]
 fn cli_lifecycle_and_query_waves_pass() {
-    let (success, output) = run_cli(&["--library", "--replay", "--queries"]);
-    assert!(success, "the in-process waves failed: {output}");
+    let (success, output) = run_cli(&["--library"]);
+    assert!(success, "the in-process lifecycle failed: {output}");
     assert!(
         output.contains("PASS  grpc lifecycle"),
         "the in-process lifecycle should pass: {output}"
+    );
+
+    let (success, output) = run_cli(&["--library", "--replay", "--queries"]);
+    assert!(success, "the in-process waves failed: {output}");
+    let summaries: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.ends_with(" failed"))
+        .collect();
+    assert!(
+        summaries
+            .iter()
+            .any(|line| line.contains(" pending, 0 failed")),
+        "the replay summary should end 0 failed: {output}"
+    );
+    assert!(
+        summaries
+            .iter()
+            .any(|line| !line.contains("pending") && line.ends_with(" passed, 0 failed")),
+        "the query summary should end 0 failed: {output}"
     );
 }
 

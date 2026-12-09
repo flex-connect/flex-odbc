@@ -56,6 +56,7 @@ impl MockGrpc {
                 "127.0.0.1:0",
                 "--token-file",
                 token.to_str().expect("token path"),
+                "--exit-on-free-env",
             ])
             .stdin(Stdio::null())
             .stdout(Stdio::null())

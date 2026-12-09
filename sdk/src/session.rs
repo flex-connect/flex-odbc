@@ -173,7 +173,7 @@ pub enum CancelOutcome {
     Unsupported,
     /// The sidecar answered but did not report success.
     Rejected { sql_state: String, message: String },
-    /// The pipe closed or the acknowledgement missed its deadline.
+    /// The transport closed or the acknowledgement missed its deadline.
     Transport,
 }
 
@@ -438,7 +438,7 @@ pub(crate) fn cancel_outcome(
 ) -> CancelOutcome {
     let response = match result {
         Ok(response) => response,
-        // A closed pipe or a missed acknowledgement is a transport failure;
+        // A closed stream or a missed acknowledgement is a transport failure;
         // the caller reports `08001` (ADR 0002 decision 4).
         Err(_) => return CancelOutcome::Transport,
     };

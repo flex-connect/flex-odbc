@@ -3361,7 +3361,7 @@ fn redact_segment(segment: &str) -> String {
 const GRPC_USAGE: &str = "\
 usage: flex-odbc-mock-sidecar --tls-cert <PEM> --tls-key <PEM>
            [--bind <ADDR>] (--token-file <PATH> | --client-ca <PEM>)
-           [--idle-timeout-ms <N>]";
+           [--idle-timeout-ms <N>] [--exit-on-free-env]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -4755,7 +4755,13 @@ mod grpc_mode {
             token,
             idle_timeout: options.idle_timeout,
         };
-        let bound = match flex_odbc_server::bind(config, MockFactory { mode }) {
+        let bound = match flex_odbc_server::bind(
+            config,
+            MockFactory {
+                mode,
+                exit_on_free_env: options.exit_on_free_env,
+            },
+        ) {
             Ok(bound) => bound,
             Err(error) => {
                 eprintln!("mock-sidecar: {error}");
@@ -4784,6 +4790,7 @@ mod grpc_mode {
         token_file: Option<PathBuf>,
         client_ca: Option<PathBuf>,
         idle_timeout: Duration,
+        exit_on_free_env: bool,
     }
 
     impl Options {
@@ -4794,10 +4801,27 @@ mod grpc_mode {
             let mut token_file = None;
             let mut client_ca = None;
             let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
+            let mut exit_on_free_env = false;
 
             let mut index = 0;
             while index < args.len() {
                 let flag = args[index].as_str();
+                if flag == "--exit-on-free-env" {
+                    exit_on_free_env = true;
+                    index += 1;
+                    continue;
+                }
+                if !matches!(
+                    flag,
+                    "--tls-cert"
+                        | "--tls-key"
+                        | "--bind"
+                        | "--token-file"
+                        | "--client-ca"
+                        | "--idle-timeout-ms"
+                ) {
+                    return Err(format!("unknown argument {flag:?}"));
+                }
                 let value = args
                     .get(index + 1)
                     .ok_or_else(|| format!("{flag} needs a value"))?;
@@ -4820,7 +4844,7 @@ mod grpc_mode {
                             .map_err(|error| format!("--idle-timeout-ms {value:?}: {error}"))?;
                         idle_timeout = Duration::from_millis(millis);
                     }
-                    other => return Err(format!("unknown argument {other:?}")),
+                    _ => unreachable!("the flag was matched above"),
                 }
             }
 
@@ -4838,12 +4862,14 @@ mod grpc_mode {
                 token_file,
                 client_ca,
                 idle_timeout,
+                exit_on_free_env,
             })
         }
     }
 
     struct MockFactory {
         mode: String,
+        exit_on_free_env: bool,
     }
 
     impl SessionFactory for MockFactory {
@@ -4853,6 +4879,7 @@ mod grpc_mode {
             Ok(MockSession {
                 state: MockState::new(self.mode.clone(), HangMode::Bounded),
                 die_after: false,
+                exit_on_free_env: self.exit_on_free_env,
             })
         }
     }
@@ -4862,6 +4889,7 @@ mod grpc_mode {
     struct MockSession {
         state: MockState,
         die_after: bool,
+        exit_on_free_env: bool,
     }
 
     impl SessionHandler for MockSession {
@@ -4880,7 +4908,7 @@ mod grpc_mode {
             if dispatch.die_after {
                 self.die_after = true;
             }
-            if dispatch.free_env && self.state.mode != "hang" {
+            if dispatch.free_env && self.exit_on_free_env && self.state.mode != "hang" {
                 // The host ignores the `free_env` reply; exiting here makes
                 // the environment free observable as process death.
                 std::process::exit(0);

@@ -31808,6 +31808,82 @@ fn config_invalid_property_surfaces_im001_on_connect() {
 }
 
 #[test]
+fn config_grammar_failures_surface_im001_on_connect() {
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let connect: Symbol<'_, ConnectFn> =
+        unsafe { library.get(b"SQLConnect\0") }.expect("SQLConnect");
+
+    // Each key is missing one grammar-required value; loading it fails before
+    // any spawn, so allocation is host-only and both connect entrypoints are
+    // IM001.
+    for missing in ["transport.endpoint", "protocol.type"] {
+        let _config = DriverConfigFixture::new();
+        if missing == "transport.endpoint" {
+            _config.set("ProtocolType", "protobuf");
+        } else {
+            _config.set("TransportEndpoint", "https://127.0.0.1:443");
+            _config.set("TransportTokenFile", "token");
+        }
+
+        // SAFETY: live handles from the driver; buffers are valid.
+        unsafe {
+            let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+            let mut driver_input = b"DSN=mock;\0".to_vec();
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    driver_input.as_mut_ptr(),
+                    -3,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                ),
+                SQL_ERROR
+            );
+            let mut server = b"mock\0".to_vec();
+            assert_eq!(
+                connect(
+                    dbc,
+                    server.as_mut_ptr(),
+                    -3,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                b"IM001"
+            );
+            let message = diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc);
+            assert!(
+                String::from_utf8_lossy(&message).contains(missing),
+                "{missing}: {}",
+                String::from_utf8_lossy(&message)
+            );
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    }
+}
+
+#[test]
 fn config_unsupported_protocol_surfaces_im001_on_connect() {
     let _config = DriverConfigFixture::new();
     _config.set("ProtocolType", "carrier-pigeon");
