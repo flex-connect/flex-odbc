@@ -45,8 +45,10 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
   and ADR 0009 decisions 5-10. The ODBC reference is silent on the device
   flow, so ADR 0009 decides it.
 - WinHTTP proxy and TLS behavior for `OAuth2Proxy`/`OAuth2CaFile`:
-  https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview
-  and https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ns-winhttp-winhttp_proxy_info.
+  https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview,
+  https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ns-winhttp-winhttp_proxy_info,
+  and automatic detection/PAC resolution via
+  https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpgetproxyforurl.
   ADR 0009 decisions 5-6 decide the host policy; the API reference settles
   only what the transport can express.
 
@@ -151,7 +153,7 @@ occurrence wins.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable or malformed `OAuth2CaFile`/`OAuth2CaCert`, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable `OAuth2CaFile`, malformed PEM in either CA key, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -219,22 +221,26 @@ then `auth`).
 
 ### Mock OIDC server modes
 
-A hermetic test-only server (unit tests may use the injected transport
-instead):
+The default gate's mock OIDC server is the in-process `ScriptedTransport` in
+`sdk/src/oauth/http.rs` (unit and SDK-conformance tests share it):
 
-- Binds `127.0.0.1:0` over HTTPS; the harness installs a test CA and removes it
-  after the test. No external network.
-- Serves `/.well-known/openid-configuration` and a token endpoint; records
-  `grant_type`, `client_id`, `scope`, `state`, and the presence of
-  `code_verifier` without recording token values.
+- It binds no port, opens no socket, and installs no trust root. No external
+  network.
+- Serves `/.well-known/openid-configuration` and a token endpoint from fixed
+  fixtures; records `grant_type`, `client_id`, `scope`, `state`, the presence
+  of `code_verifier`, and the request's `HttpPolicy` without recording token
+  values or PEM bytes.
 - Discovery modes: `success`, `issuer-mismatch`, `missing-token-endpoint`,
   `non-https-endpoint`, `malformed-discovery`, `discovery-http-error`,
-  `untrusted-certificate`.
+  `untrusted-certificate` (a scripted transport error equivalent to an
+  untrusted CA).
 - Token modes: `success` (`access_token`, `token_type=Bearer`, optional
   `expires_in` and `refresh_token`), `invalid_grant`, `access_denied`,
   `non-bearer-type`, `malformed-token`, `timeout` (beyond
   `OAuth2HttpTimeoutMs`), `rotated-refresh` (the first refresh returns a new
   `refresh_token`).
+- A real HTTPS listener with a provisioned test CA is the GH-runner-only tier
+  under Determinism rules; it is not part of the default gate.
 
 ### `HttpTransport` and `BrowserLauncher` seams
 

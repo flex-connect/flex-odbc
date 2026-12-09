@@ -442,9 +442,10 @@ each request.
   certificate that does not chain to the selected roots, does not match the
   endpoint host, or is otherwise invalid is `08001`.
 - **Proxy.** `system` uses WinHTTP's automatic proxy configuration (the
-  machine or user WinHTTP settings, a PAC file or WPAD, and the system bypass
-  list). `none` connects directly and ignores that configuration. An explicit
-  proxy is used for every OAuth2 request and has no bypass list. `http://` and
+  machine or user WinHTTP proxy settings, automatic detection including a PAC
+  file or WPAD, and the system bypass list). `none` connects directly and
+  ignores that configuration. An explicit proxy is used for every OAuth2
+  request and has no bypass list. `http://` and
   `https://` name the proxy-transport scheme: an `https` proxy is reached over
   TLS, and the TLS policy above (including a configured CA) applies to the
   proxy certificate as well as to the endpoint certificate inside the CONNECT
@@ -452,16 +453,20 @@ each request.
   endpoint TLS and never downgrades it to plaintext.
 - **Endpoints.** Every endpoint, explicit or discovered, is an absolute
   `https` URL with a non-empty host; the scheme is case-insensitive and the
-  port defaults to 443. A userinfo component is `IM001`. A query component is
-  preserved as part of the request target (RFC 6749 §3.1 permits an endpoint
-  with a query component). A configured proxy never relaxes this: an `http`
-  endpoint is `IM001` even when a proxy is set, and the endpoint is never
-  reached in plaintext.
-- **Proxy authentication.** None in v1. The host sends no
-  `Proxy-Authorization` header, adds no proxy-credential key or source, and
-  never prompts. A proxy that answers 407 or refuses the CONNECT tunnel is
-  `08001`, as are a DNS, TCP, TLS, or timeout failure at the proxy or endpoint.
-  A non-success HTTP status from the endpoint itself keeps the flow's ordinary
+  port defaults to 443. A userinfo component or a fragment is `IM001`. A query
+  component is preserved for every endpoint as an explicit host rule (RFC 6749
+  §3.1 permits one on the authorization endpoint). A configured proxy never
+  relaxes this: an `http` endpoint is `IM001` even when a proxy is set, and the
+  endpoint is never reached in plaintext.
+- **Proxy authentication.** The host adds no proxy-credential key or source,
+  sends no `Proxy-Authorization` on an explicit proxy, and never prompts. Under
+  `system`, WinHTTP's automatic proxy handling may reuse ambient system proxy
+  authentication (WPAD, NTLM, and similar); that is system configuration, not
+  a host credential, and the host neither exposes nor stores it. A proxy that
+  still demands credentials the system cannot supply surfaces as `08001`; an
+  explicit proxy that answers 407 or refuses the CONNECT tunnel is `08001`, as
+  are a DNS, TCP, TLS, or timeout failure at the proxy or endpoint. A
+  non-success HTTP status from the endpoint itself keeps the flow's ordinary
   mapping (decision 8).
 - **Transport requirement.** The production transport must honor the selected
   policy. It must not fall back to the system store or relax validation when
@@ -544,7 +549,7 @@ the client-credentials flow and a pre-acquired token do not.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable or malformed `OAuth2CaFile`/`OAuth2CaCert`, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable `OAuth2CaFile`, malformed PEM in either CA key, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -616,8 +621,9 @@ implementation, and each remains a v1 limitation:
   (decisions 5-6) supports `system`, `none`, and an unauthenticated explicit
   proxy only; a proxy that requires credentials is `08001` in v1.
 - Non-PEM OAuth2 trust material and CA rotation or reload: v1 reads a PEM
-  bundle once per connection and does not read DER, PKCS#12, or the Windows
-  certificate store, and a changed bundle needs a new connection.
+  bundle once per connection, does not read DER or PKCS#12, and adds no
+  certificate-store selection key (the Windows system store remains the
+  default when no CA key is set); a changed bundle needs a new connection.
 - A real TLS OAuth2 test in the default gate. The hermetic gate drives the
   `ScriptedTransport` seam; a GH-runner-only tier provisions a test CA when a
   real HTTPS server is needed (see `docs/deferred.md`), and the default gate
@@ -694,8 +700,10 @@ implementation, and each remains a v1 limitation:
 - RFC 6749 (OAuth 2.0), RFC 7636 (PKCE), RFC 8252 (native apps and loopback
   redirects), and OpenID Connect Discovery 1.0.
 - WinHTTP proxy and TLS behavior used by the OAuth2 client:
-  https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview
-  and https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ns-winhttp-winhttp_proxy_info.
+  https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview,
+  https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ns-winhttp-winhttp_proxy_info,
+  and automatic detection/PAC resolution via
+  https://learn.microsoft.com/en-us/windows/win32/api/winhttp/nf-winhttp-winhttpgetproxyforurl.
 
 ## Implementation status
 

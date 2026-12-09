@@ -99,19 +99,25 @@ Presets supply only non-secret defaults:
   IPv4 literal, or a bracketed IPv6 literal is accepted. Userinfo, a path
   (including a trailing `/`), a query, a fragment, or any other value is
   `IM001`. An explicit proxy applies to every OAuth2 request and has no
-  bypass list; `system` uses the machine/user WinHTTP configuration, PAC/WPAD,
-  and the system bypass list; `none` is direct.
+  bypass list; `system` uses the machine/user WinHTTP proxy settings,
+  automatic detection including a PAC file or WPAD, and the system bypass
+  list; `none` is direct.
 - An `https` proxy is reached over TLS under the same TLS policy as the
   endpoint (a configured CA must also trust the proxy). The endpoint stays
   `https` end to end inside the CONNECT tunnel.
 - Every endpoint, explicit or discovered, is an absolute `https` URL with a
   non-empty host; the scheme is case-insensitive and the port defaults to 443.
-  A userinfo component is `IM001`; a query component is preserved as part of
-  the request target. A proxy never relaxes this: an `http` endpoint is
-  `IM001` even with a proxy, and the endpoint is never plaintext.
-- Proxy authentication is not part of v1. No `Proxy-Authorization` is sent,
-  no credential key exists, and no prompt is shown. A 407 or a refused CONNECT
-  tunnel is `08001`.
+  A userinfo component or a fragment is `IM001`; a query component is
+  preserved as part of the request target (an explicit host rule; RFC 6749
+  §3.1 permits one on the authorization endpoint). A proxy never relaxes this:
+  an `http` endpoint is `IM001` even with a proxy, and the endpoint is never
+  plaintext.
+- Proxy authentication is not part of v1; the host adds no credential key or
+  source, sends no `Proxy-Authorization` on an explicit proxy, and never
+  prompts. Under `system`, WinHTTP may reuse ambient system proxy
+  authentication (WPAD, NTLM, and similar); that is system configuration, not
+  a host credential. A proxy that still demands credentials the system cannot
+  supply, an explicit 407, or a refused CONNECT tunnel is `08001`.
 - The keys are transport policy only. They do not change the cache partition
   key or any request field. They are validated whenever present, even when
   the flow makes no HTTP request (a pre-acquired access token), so a bad value
@@ -226,7 +232,7 @@ sidecar does not list is rejected `28000` without switching families.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, non-https endpoint, non-loopback redirect, issuer mismatch, unreadable/unset selected source, invalid timeout, invalid `OAuth2Proxy`, unreadable or malformed CA bundle | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, non-https endpoint, non-loopback redirect, issuer mismatch, unreadable/unset selected source, invalid timeout, invalid `OAuth2Proxy`, an unreadable `OAuth2CaFile`, or malformed PEM in either CA key | `IM001` |
 | Inferred OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the OAuth2 material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -241,16 +247,20 @@ sidecar does not list is rejected `28000` without switching families.
 
 ## Mock OIDC server contract
 
-A hermetic test-only server in `test-harness` (unit tests may use the injected
-transport instead):
+The default gate's mock OIDC server is the in-process `ScriptedTransport` in
+`sdk/src/oauth/http.rs` (unit and SDK-conformance tests share it):
 
-- Binds `127.0.0.1:0` over HTTPS. The harness installs a test CA for the
-  server certificate and removes it after the test; no external network.
-- Serves `/.well-known/openid-configuration` and a token endpoint, and records
-  the `grant_type`, `client_id`, `scope`, `state`, and presence of
-  `code_verifier` for assertions. It never records token values.
-- Deterministic: fixed JSON fixtures, ephemeral port, bounded waits, no
+- It binds no port, opens no socket, and installs no trust root; it returns
+  fixed discovery and token responses and records only non-secret request
+  fields. No external network.
+- It answers `/.well-known/openid-configuration` and the token endpoint, and
+  records the `grant_type`, `client_id`, `scope`, `state`, the presence of
+  `code_verifier`, and the request's `HttpPolicy`. It never records token
+  values or PEM bytes.
+- Deterministic: fixed JSON fixtures, no clock or socket, bounded waits, no
   redirect to an external host.
+- A real HTTPS listener with a provisioned test CA is the GH-runner-only tier
+  described under Test seams; it is not part of the default gate.
 
 | Mode | Behavior |
 |---|---|
@@ -260,7 +270,7 @@ transport instead):
 | `non-https-endpoint` | Discovery advertises an `http` endpoint. |
 | `malformed-discovery` | Discovery body is invalid JSON or lacks required fields. |
 | `discovery-http-error` | Discovery returns a non-success status. |
-| `untrusted-certificate` | TLS handshake fails (CA not installed). |
+| `untrusted-certificate` | A scripted transport error equivalent to a TLS handshake failing because the CA is not trusted. |
 | `invalid_grant` | Token reply is `{"error":"invalid_grant"}`. |
 | `access_denied` | Token reply is `{"error":"access_denied"}`. |
 | `non-bearer-type` | Token reply has `token_type` other than `Bearer`. |
@@ -299,12 +309,13 @@ transport instead):
 **Real TLS and real proxy tier (GH-runner only).** The default gate stays
 hermetic and uses `ScriptedTransport`; it never installs a trust root and never
 opens a real TLS connection. A real transport test runs only on a GH runner
-that provisions a test CA (per `docs/deferred.md`): the runner generates and
-installs the CA in the machine Root store, serves discovery and token endpoints
-from a real HTTPS listener, and runs a local CONNECT proxy. The `system` policy
-case validates the listener through the provisioned store; the custom-root case
-passes the same CA PEM through `OAuth2CaCert` and asserts the store is not
-consulted. The proxy cases assert the explicit proxy is used, no
+that provisions a test CA (per `docs/deferred.md`): the runner generates the CA
+and serves discovery and token endpoints from a real HTTPS listener, and runs a
+local CONNECT proxy. Each case sequences the store: the custom-root cases run
+with the CA **absent** from the machine Root store and pass the same CA PEM
+through `OAuth2CaCert` (proving replace semantics); the `system` policy case
+then installs the CA in the machine Root store, validates the listener through
+it, and removes it again. The proxy cases assert the explicit proxy is used, no
 `Proxy-Authorization` is sent, and a 407 or refused CONNECT is `08001`.
 
 ## Required tests
@@ -324,6 +335,7 @@ Configuration (`sdk/src/oauth/config.rs`):
 | `oauth2_flow_overrides_the_preset_flow` | `OAuth2Flow` changes the preset's flow. |
 | `unknown_preset_or_flow_is_im001` | An unknown value is a configuration defect. |
 | `endpoints_must_be_https` | An `http` endpoint is `IM001`. |
+| `endpoint_userinfo_or_fragment_is_im001` | A userinfo or fragment component is a host configuration defect; a query component is preserved. |
 | `redirect_must_be_http_loopback_without_query_or_fragment` | `https`, a non-loopback host, a query, or a fragment is `IM001`; `127.0.0.1`, `[::1]`, and `localhost` are accepted. |
 | `redirect_defaults_to_ephemeral_loopback_callback` | Absent `OAuth2RedirectUri` is `http://127.0.0.1:<ephemeral>/callback`. |
 | `timeouts_must_be_positive_integers` | Zero, negative, or non-numeric is `IM001`; defaults are 30000 and 300000. |
