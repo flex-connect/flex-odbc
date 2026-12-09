@@ -306,18 +306,212 @@ function Read-Queue {
     $queue
 }
 
-function Group-DoneTasksFirst($queue) {
+function Get-TaskDependencyIds($Task, $KnownIds) {
+    if (-not $Task.PSObject.Properties['depends_on'] -or -not $Task.depends_on) { return @() }
+    @(@($Task.depends_on) | ForEach-Object { [string]$_ } | Where-Object { $KnownIds.ContainsKey($_) })
+}
+
+# Returns the ids on one dependency cycle (first id not repeated), or $null.
+# Nodes are ids; Dependencies maps an id to the ids that must come before it.
+# An id that is not a node is ignored. Iterative DFS so a long queue cannot
+# exhaust the call stack.
+function Find-DependencyCycle($Nodes, $Dependencies) {
+    $nodeSet = @{}
+    foreach ($node in @($Nodes)) { $nodeSet[[string]$node] = $true }
+    $color = @{}
+    foreach ($startNode in @($Nodes)) {
+        $start = [string]$startNode
+        if ($color.ContainsKey($start) -and $color[$start] -eq 2) { continue }
+        $stack = [System.Collections.Generic.List[object]]::new()
+        $path = [System.Collections.Generic.List[string]]::new()
+        [void]$stack.Add([pscustomobject]@{ Id = $start; Index = 0 })
+        $color[$start] = 1
+        [void]$path.Add($start)
+        while ($stack.Count -gt 0) {
+            $frame = $stack[$stack.Count - 1]
+            $deps = @()
+            if ($Dependencies.ContainsKey($frame.Id)) {
+                $deps = @($Dependencies[$frame.Id] | ForEach-Object { [string]$_ } | Where-Object { $nodeSet.ContainsKey($_) })
+            }
+            if ($frame.Index -lt $deps.Count) {
+                $next = $deps[$frame.Index]
+                $frame.Index++
+                if (-not $color.ContainsKey($next)) {
+                    $color[$next] = 1
+                    [void]$path.Add($next)
+                    [void]$stack.Add([pscustomobject]@{ Id = $next; Index = 0 })
+                } elseif ($color[$next] -eq 1) {
+                    $cycleStart = $path.IndexOf($next)
+                    if ($cycleStart -ge 0) { return @($path[$cycleStart..($path.Count - 1)]) }
+                }
+            } else {
+                $color[$frame.Id] = 2
+                [void]$stack.RemoveAt($stack.Count - 1)
+                [void]$path.RemoveAt($path.Count - 1)
+            }
+        }
+    }
+    $null
+}
+
+# Pure queue normalizer: queue object in, task order and finished_at values out,
+# no file IO and no mutation. Unfinished tasks are grouped by lane, the lane
+# groups are ordered by their cross-lane depends_on edges (lane number as the
+# tie-break), and each lane is in stable topological order. Done tasks follow as
+# one finished section, oldest derivable finish time first. A dependency cycle
+# throws with the cycle ids, so the caller refuses the write.
+function Get-NormalizedTaskOrder($queue) {
     $tasks = @($queue.tasks)
-    if ($tasks.Count -lt 2) { return }
-    $done = @($tasks | Where-Object { $_.status -eq 'done' })
-    if ($done.Count -eq 0) { return }
-    $open = @($tasks | Where-Object { $_.status -ne 'done' })
-    $queue.tasks = @($done + $open)
+    $unfinished = @($tasks | Where-Object { $_.status -ne 'done' })
+    $finished = @($tasks | Where-Object { $_.status -eq 'done' })
+
+    $unfinishedById = @{}
+    foreach ($task in $unfinished) {
+        if ($task.PSObject.Properties['id'] -and $task.id) { $unfinishedById[[string]$task.id] = $task }
+    }
+
+    $laneOf = @{}
+    $laneTasks = @{}
+    foreach ($task in $unfinished) {
+        $id = [string]$task.id
+        $lane = Get-TaskLane $task
+        $laneOf[$id] = $lane
+        if (-not $laneTasks.ContainsKey($lane)) { $laneTasks[$lane] = [System.Collections.Generic.List[object]]::new() }
+        [void]$laneTasks[$lane].Add($task)
+    }
+
+    $allDeps = @{}
+    $sameLaneDeps = @{}
+    $laneDeps = @{}
+    foreach ($task in $unfinished) {
+        $id = [string]$task.id
+        $taskLane = $laneOf[$id]
+        $deps = @(Get-TaskDependencyIds $task $unfinishedById)
+        if ($deps.Count -gt 0) { $allDeps[$id] = $deps }
+        $localDeps = @($deps | Where-Object { $laneOf[$_] -eq $taskLane })
+        if ($localDeps.Count -gt 0) { $sameLaneDeps[$id] = $localDeps }
+        foreach ($depId in $deps) {
+            $depLane = $laneOf[$depId]
+            if ($depLane -eq $taskLane) { continue }
+            $taskKey = [string]$taskLane
+            $depKey = [string]$depLane
+            if (-not $laneDeps.ContainsKey($taskKey)) { $laneDeps[$taskKey] = @() }
+            if ($laneDeps[$taskKey] -notcontains $depKey) { $laneDeps[$taskKey] = @($laneDeps[$taskKey]) + $depKey }
+        }
+    }
+
+    # A genuine dependency cycle among tasks is a queue error, whether the edges
+    # stay inside one lane or cross lanes.
+    $taskCycle = Find-DependencyCycle @($unfinished | ForEach-Object { [string]$_.id }) $allDeps
+    if ($taskCycle) {
+        throw ('queue dependency cycle among tasks: {0}' -f (@($taskCycle | Select-Object -Unique) -join ', '))
+    }
+
+    # Lane groups: a lane that some unfinished task depends on comes first. When
+    # independent chains point both ways between lanes no lane order satisfies
+    # every edge; the lane number is the tie-break so the queue still writes
+    # (the task graph itself is acyclic).
+    $laneNodes = @($laneTasks.Keys | Sort-Object)
+    $laneOrder = [System.Collections.Generic.List[int]]::new()
+    $remainingLanes = [System.Collections.Generic.List[int]]::new()
+    foreach ($lane in $laneNodes) { [void]$remainingLanes.Add([int]$lane) }
+    $emittedLanes = @{}
+    while ($remainingLanes.Count -gt 0) {
+        $picked = $null
+        foreach ($lane in $remainingLanes) {
+            $ready = $true
+            if ($laneDeps.ContainsKey([string]$lane)) {
+                foreach ($depLane in $laneDeps[[string]$lane]) {
+                    if (-not $emittedLanes.ContainsKey([string]$depLane)) { $ready = $false; break }
+                }
+            }
+            if ($ready) { $picked = $lane; break }
+        }
+        if ($null -eq $picked) { $picked = $remainingLanes[0] }
+        [void]$laneOrder.Add($picked)
+        $emittedLanes[[string]$picked] = $true
+        [void]$remainingLanes.Remove($picked)
+    }
+
+    # Within a lane: stable topological order, dependencies first.
+    $orderedUnfinished = [System.Collections.Generic.List[object]]::new()
+    foreach ($lane in $laneOrder) {
+        $inLane = @($laneTasks[$lane])
+        $remaining = [System.Collections.Generic.List[object]]::new()
+        foreach ($task in $inLane) { [void]$remaining.Add($task) }
+        $emitted = @{}
+        while ($remaining.Count -gt 0) {
+            $picked = $null
+            foreach ($task in $remaining) {
+                $ready = $true
+                if ($sameLaneDeps.ContainsKey([string]$task.id)) {
+                    foreach ($depId in $sameLaneDeps[[string]$task.id]) {
+                        if (-not $emitted.ContainsKey([string]$depId)) { $ready = $false; break }
+                    }
+                }
+                if ($ready) { $picked = $task; break }
+            }
+            if ($null -eq $picked) {
+                $cycle = Find-DependencyCycle @($remaining | ForEach-Object { [string]$_.id }) $sameLaneDeps
+                $ids = if ($cycle) { @($cycle | Select-Object -Unique) } else { @($remaining | ForEach-Object { [string]$_.id }) }
+                throw ('queue dependency cycle among tasks: {0}' -f ($ids -join ', '))
+            }
+            [void]$orderedUnfinished.Add($picked)
+            $emitted[[string]$picked.id] = $true
+            [void]$remaining.Remove($picked)
+        }
+    }
+
+    # Finished section: oldest derivable finish time first, so the task that just
+    # finished is appended at the end. A done record with no finished_at migrates
+    # from the last progress entry's timestamp; one with no derivable time keeps
+    # its relative order at the front of the section.
+    $finishedAt = @{}
+    $untimed = [System.Collections.Generic.List[object]]::new()
+    $timed = [System.Collections.Generic.List[object]]::new()
+    $index = 0
+    foreach ($task in $finished) {
+        $time = $null
+        if ($task.PSObject.Properties['finished_at'] -and $task.finished_at) {
+            # Keep an existing value verbatim; only sort by its instant.
+            try { $time = ConvertTo-UtcDateTime $task.finished_at } catch { $time = $null }
+        } else {
+            $entries = @(Get-TaskProgress $task)
+            if ($entries.Count -gt 0) {
+                try {
+                    $time = ConvertTo-UtcDateTime $entries[$entries.Count - 1].at
+                    $finishedAt[[string]$task.id] = $time.ToString('o')
+                } catch { $time = $null }
+            }
+        }
+        if ($null -eq $time) {
+            [void]$untimed.Add($task)
+        } else {
+            [void]$timed.Add([pscustomobject]@{ Task = $task; Time = $time; Index = $index })
+        }
+        $index++
+    }
+    $orderedTimed = @($timed | Sort-Object -Property Time, Index | ForEach-Object { $_.Task })
+    $orderedFinished = @($untimed) + @($orderedTimed)
+
+    [pscustomobject]@{
+        Tasks      = @($orderedUnfinished) + @($orderedFinished)
+        FinishedAt = $finishedAt
+    }
 }
 
 function Save-Queue($queue) {
+    # Normalize and validate before touching the file, so a dependency cycle
+    # refuses the write and leaves tasks.json unchanged.
+    $normalized = Get-NormalizedTaskOrder $queue
+    foreach ($task in $normalized.Tasks) {
+        $id = if ($task.PSObject.Properties['id']) { [string]$task.id } else { '' }
+        if ($id -and $normalized.FinishedAt.ContainsKey($id)) {
+            $task | Add-Member -NotePropertyName finished_at -NotePropertyValue $normalized.FinishedAt[$id] -Force
+        }
+    }
+    $queue.tasks = @($normalized.Tasks)
     Ensure-QueueDirectory
-    Group-DoneTasksFirst $queue
     $queue.updated_at = Get-UtcNow
     $json = $queue | ConvertTo-Json -Depth 20
     $temp = "$QueuePath.tmp"
@@ -743,6 +937,19 @@ function Get-ConflictingPaths([string]$Branch) {
     } catch { @() }
 }
 
+# Commit subjects on the branch that origin/main does not have. A repair replay
+# preserves subjects (cherry-pick keeps the message), so these identify the
+# reviewed commits before and after a force-push.
+function Get-BranchCommitSubjects([string]$Branch) {
+    if (-not $Branch) { return @() }
+    try {
+        $output = @(& git -C $script:RepoRoot rev-list --format=%s origin/main..$Branch 2>$null)
+        if ($LASTEXITCODE -ne 0) { return @() }
+        @($output | ForEach-Object { ([string]$_).Trim() } |
+            Where-Object { $_ -and $_ -notmatch '^commit [0-9a-f]{7,64}$' })
+    } catch { @() }
+}
+
 function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -780,6 +987,7 @@ In $script:RepoRoot do exactly this:
 
 Report what you did in one short paragraph. Do not merge the PR.
 "@
+    $reviewedSubjects = @(Get-BranchCommitSubjects $branch)
     $result = Invoke-Claude $brief $timeout $TaskId
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
@@ -789,6 +997,16 @@ Report what you did in one short paragraph. Do not merge the PR.
     if ($result.ExitCode -ne 0) {
         $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
         return [pscustomobject]@{ Ok = $false; Reason = ("repair agent exited {0}: {1}" -f $result.ExitCode, $firstError) }
+    }
+    # A zero exit is not proof the force-push kept the reviewed commits. Require
+    # a non-empty replayed range that still contains every pre-repair subject.
+    $replayedSubjects = @(Get-BranchCommitSubjects $branch)
+    if ($replayedSubjects.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'reviewed commits missing after replay (branch has no commits over origin/main)' }
+    }
+    $missing = @($reviewedSubjects | Where-Object { $replayedSubjects -notcontains $_ } | Select-Object -Unique)
+    if ($missing.Count -gt 0) {
+        return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
     }
     [pscustomobject]@{ Ok = $true; Reason = 'conflict repair succeeded' }
 }
@@ -1040,6 +1258,7 @@ Generated by the task queue.
                 $current.last_error = $null
                 $current.claimed_at = $null
                 $current.claimed_by_pid = $null
+                $current | Add-Member -NotePropertyName finished_at -NotePropertyValue (Get-UtcNow) -Force
                 Add-TaskProgressEvent $current 'merged' $detail
                 Save-Queue $queue
             }
@@ -1199,8 +1418,19 @@ function Write-CompletionSummary([string]$TaskId, $StartedAt) {
             $attempt = @($entries[$start..($entries.Count - 1)])
         }
         $summary = Get-AttemptSummary $attempt
-        $runtime = if ($StartedAt) { Format-TimeSpan ([DateTime]::UtcNow - $StartedAt) } else { '-' }
-        Write-RunnerLog ('    runtime {0} | {1}' -f $runtime, $summary.Text)
+        $runtimeSpan = $null
+        if ($StartedAt) {
+            $runtimeSpan = [DateTime]::UtcNow - $StartedAt
+        } else {
+            # A resumed delivery-only attempt has no start time in memory. The
+            # last claimed progress event marks this attempt; claimed_at is not
+            # usable because every checkpoint refreshes it.
+            $claimedIndex = Get-LastProgressIndex $entries 'claimed'
+            if ($claimedIndex -ge 0) {
+                try { $runtimeSpan = [DateTime]::UtcNow - (Get-ProgressTime $entries[$claimedIndex]) } catch { }
+            }
+        }
+        Write-RunnerLog ('    runtime {0} | {1}' -f (Format-TimeSpan $runtimeSpan), $summary.Text)
     } catch { }
 }
 
@@ -1270,6 +1500,26 @@ function Get-DependencyOrder($Tasks) {
     $ordered
 }
 
+function Test-TransitivelyDepends([string]$DependentId, [string]$AncestorId, $ById) {
+    if (-not $DependentId -or -not $AncestorId) { return $false }
+    $seen = @{}
+    $stack = [System.Collections.Generic.Stack[string]]::new()
+    [void]$stack.Push($DependentId)
+    while ($stack.Count -gt 0) {
+        $id = $stack.Pop()
+        if ($seen.ContainsKey($id)) { continue }
+        $seen[$id] = $true
+        $task = $ById[$id]
+        if (-not $task -or -not $task.PSObject.Properties['depends_on'] -or -not $task.depends_on) { continue }
+        foreach ($dependency in @($task.depends_on)) {
+            $depId = [string]$dependency
+            if ($depId -eq $AncestorId) { return $true }
+            if ($ById.ContainsKey($depId)) { [void]$stack.Push($depId) }
+        }
+    }
+    $false
+}
+
 function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
     $allTasks = @($Tasks)
     $byId = @{}
@@ -1331,8 +1581,11 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
             $attempts = if ($null -ne $task.attempts) { [int]$task.attempts } else { 0 }
             $lines.Add(('  [{0}] {1}  stage {2}  attempts {3}' -f $status, $task.id, $stage, $attempts))
             if ($i -lt $ordered.Count - 1) {
-                $lines.Add('     |')
-                $lines.Add('     v')
+                $next = $ordered[$i + 1]
+                if (Test-TransitivelyDepends ([string]$next.id) ([string]$task.id) $byId) {
+                    $lines.Add('     |')
+                    $lines.Add('     v')
+                }
             }
         }
         $lines.Add('')
@@ -1346,7 +1599,10 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         $lane = Get-TaskLane $task
         foreach ($dependency in @($task.depends_on)) {
             $depId = [string]$dependency
-            if (-not $selected.ContainsKey($depId)) { continue }
+            # A selected task's cross-lane dependency is named even when the
+            # endpoint was not selected (for example -All with -QueueNumber N);
+            # the endpoint is never added to the lane chains.
+            if (-not $byId.ContainsKey($depId)) { continue }
             $depTask = $byId[$depId]
             $depLane = Get-TaskLane $depTask
             if ($depLane -eq $lane) { continue }
@@ -1709,6 +1965,38 @@ function Invoke-ToolingSelfTests {
         $task
     }
 
+    function New-NormTask([string]$Id, [int]$Lane, [string]$Status, [string[]]$DependsOn = @(), $Progress = $null, [string]$FinishedAt = '') {
+        $task = [pscustomobject]@{ id = $Id; status = $Status; stage = 'fixture'; attempts = 0; queue = $Lane }
+        if ($DependsOn.Count -gt 0) {
+            $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn)
+        }
+        if ($null -ne $Progress) {
+            $task | Add-Member -NotePropertyName progress -NotePropertyValue @($Progress)
+        }
+        if ($FinishedAt) {
+            $task | Add-Member -NotePropertyName finished_at -NotePropertyValue $FinishedAt
+        }
+        $task
+    }
+
+    function New-NormQueue([object[]]$Tasks) { [pscustomobject]@{ tasks = @($Tasks) } }
+
+    function Get-NormOrder($queue) {
+        $tasks = if ($queue.PSObject.Properties['Tasks']) { @($queue.Tasks) } else { @($queue.tasks) }
+        (@($tasks | ForEach-Object { $_.id }) -join ',')
+    }
+
+    function Apply-NormOrder($queue) {
+        $normalized = Get-NormalizedTaskOrder $queue
+        foreach ($task in $normalized.Tasks) {
+            if ($normalized.FinishedAt.ContainsKey([string]$task.id)) {
+                $task | Add-Member -NotePropertyName finished_at -NotePropertyValue $normalized.FinishedAt[[string]$task.id] -Force
+            }
+        }
+        $queue.tasks = @($normalized.Tasks)
+        $normalized
+    }
+
     # --- diagram-order-and-badges ------------------------------------------
     $tasks = @(
         (New-DgTask 'dependent' 1 'pending' 'fixture' 0 @('dependency')),
@@ -1739,6 +2027,31 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($text.Contains('[done] other  stage merged  attempts 1')) 'diagram-cross-lane-and-filters' '-All includes finished tasks'
     Write-Host 'PASS diagram-cross-lane-and-filters'
 
+    # --- diagram-connectors -------------------------------------------------
+    $tasks = @(
+        (New-DgTask 'alpha' 1 'pending' 'fixture' 0),
+        (New-DgTask 'beta' 1 'pending' 'fixture' 0)
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue (-not ($text -match '\|\s*\r?\n\s*v')) 'diagram-connectors' 'independent tasks must not draw a connector'
+    $tasks = @(
+        (New-DgTask 'dependency' 1 'pending' 'fixture' 0),
+        (New-DgTask 'dependent' 1 'pending' 'fixture' 0 @('dependency'))
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue ($text -match '\|\s*\r?\n\s*v') 'diagram-connectors' 'a dependency pair must draw a connector'
+    Write-Host 'PASS diagram-connectors'
+
+    # --- diagram-cross-lane-unselected -------------------------------------
+    $tasks = @(
+        (New-DgTask 'consumer' 1 'pending' 'fixture' 0 @('provider')),
+        (New-DgTask 'provider' 2 'pending' 'fixture' 0)
+    )
+    $text = (@(Get-DiagramLines $tasks 1 $true)) -join "`n"
+    Assert-TlTrue ($text.Contains('consumer (lane 1) -> provider (lane 2)')) 'diagram-cross-lane-unselected' 'a cross-lane edge is named even when the endpoint is not selected'
+    Assert-TlTrue (-not ($text -match '\[pending\] provider')) 'diagram-cross-lane-unselected' 'the unselected endpoint is not added to a lane chain'
+    Write-Host 'PASS diagram-cross-lane-unselected'
+
     # --- attempt-summary----------------------------------------------------
     $t0 = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
     $entries = @(
@@ -1762,6 +2075,114 @@ function Invoke-ToolingSelfTests {
     $empty = Get-AttemptSummary @()
     Assert-TlEqual $empty.Text 'setup - | fixture - | coder - | review - | delivery - | coder-events 0/7' 'attempt-summary' 'an empty attempt prints dashes'
     Write-Host 'PASS attempt-summary'
+
+    # --- normalizer-lane-order ---------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'late' 2 'pending' @('early')),
+        (New-NormTask 'early' 1 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'early,late' 'normalizer-lane-order' 'a lane depending on an earlier lane comes after it'
+    $q = New-NormQueue @(
+        (New-NormTask 'late' 1 'pending' @('early')),
+        (New-NormTask 'early' 2 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'early,late' 'normalizer-lane-order' 'the opposite cross-lane edge reverses the groups'
+    $q = New-NormQueue @(
+        (New-NormTask 'lane2a' 2 'pending'),
+        (New-NormTask 'lane1a' 1 'pending'),
+        (New-NormTask 'lane2b' 2 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'lane1a,lane2a,lane2b' 'normalizer-lane-order' 'the lane number is the tie-break and within-lane order is kept'
+    # Independent chains that point both ways between lanes are not a task
+    # cycle: the lane number breaks the tie and the write proceeds.
+    $q = New-NormQueue @(
+        (New-NormTask 'l1a' 1 'pending' @('l2a')),
+        (New-NormTask 'l1b' 1 'pending'),
+        (New-NormTask 'l2a' 2 'pending'),
+        (New-NormTask 'l2b' 2 'pending' @('l1b'))
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'l1a,l1b,l2a,l2b' 'normalizer-lane-order' 'mutual cross-lane edges fall back to the lane number'
+    Write-Host 'PASS normalizer-lane-order'
+
+    # --- normalizer-within-lane --------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'b' 1 'pending' @('a')),
+        (New-NormTask 'a' 1 'pending'),
+        (New-NormTask 'c' 1 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'a,b,c' 'normalizer-within-lane' 'a dependency precedes its dependent; independent tasks keep relative order'
+    $q = New-NormQueue @(
+        (New-NormTask 'c' 1 'pending'),
+        (New-NormTask 'b' 1 'pending' @('a')),
+        (New-NormTask 'a' 1 'pending')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'c,a,b' 'normalizer-within-lane' 'stable order picks the earlier ready task'
+    Write-Host 'PASS normalizer-within-lane'
+
+    # --- normalizer-cycle ---------------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'a' 1 'pending' @('b')),
+        (New-NormTask 'b' 1 'pending' @('a'))
+    )
+    $before = Get-NormOrder $q
+    $threw = $false
+    $message = ''
+    try { Get-NormalizedTaskOrder $q | Out-Null } catch { $threw = $true; $message = $_.Exception.Message }
+    Assert-TlTrue $threw 'normalizer-cycle' 'expected a cycle error'
+    Assert-TlTrue ($message.Contains('a') -and $message.Contains('b')) 'normalizer-cycle' ('the error names the cycle ids: ' + $message)
+    Assert-TlEqual (Get-NormOrder $q) $before 'normalizer-cycle' 'a refused write leaves the task order unchanged'
+    Assert-TlTrue (-not $q.tasks[0].PSObject.Properties['finished_at']) 'normalizer-cycle' 'a refused write adds no finished_at'
+    $q = New-NormQueue @(
+        (New-NormTask 'x' 1 'pending' @('y')),
+        (New-NormTask 'y' 2 'pending' @('x'))
+    )
+    $threw = $false
+    $message = ''
+    try { Get-NormalizedTaskOrder $q | Out-Null } catch { $threw = $true; $message = $_.Exception.Message }
+    Assert-TlTrue $threw 'normalizer-cycle' 'expected a cross-lane cycle error'
+    Assert-TlTrue ($message.Contains('x') -and $message.Contains('y')) 'normalizer-cycle' ('the cross-lane error names the cycle ids: ' + $message)
+    Write-Host 'PASS normalizer-cycle'
+
+    # --- normalizer-finished ------------------------------------------------
+    $progress = @(
+        [pscustomobject]@{ at = '2026-01-01T00:00:00.0000000Z'; event = 'claimed'; detail = 'start' },
+        [pscustomobject]@{ at = '2026-01-01T01:00:00.0000000Z'; event = 'merged'; detail = 'done' }
+    )
+    $q = New-NormQueue @(
+        (New-NormTask 'finished' 1 'done' @() $progress),
+        (New-NormTask 'open' 1 'pending')
+    )
+    $normalized = Apply-NormOrder $q
+    Assert-TlTrue $normalized.FinishedAt.ContainsKey('finished') 'normalizer-finished' 'finished_at migrates from the last progress entry'
+    Assert-TlEqual $normalized.FinishedAt['finished'] '2026-01-01T01:00:00.0000000Z' 'normalizer-finished' 'migrated timestamp'
+    Assert-TlEqual (Get-NormOrder $q) 'open,finished' 'normalizer-finished' 'unfinished tasks precede the finished section'
+    $q = New-NormQueue @(
+        (New-NormTask 'new' 1 'done' @() $null '2026-01-03T00:00:00.0000000Z'),
+        (New-NormTask 'old' 1 'done' @() $null '2026-01-01T00:00:00.0000000Z'),
+        (New-NormTask 'mid' 1 'done' @() $null '2026-01-02T00:00:00.0000000Z')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'old,mid,new' 'normalizer-finished' 'finished tasks sort oldest first, so the newest is appended last'
+    $q = New-NormQueue @(
+        (New-NormTask 'timed' 1 'done' @() $null '2026-01-05T00:00:00.0000000Z'),
+        (New-NormTask 'u1' 1 'done'),
+        (New-NormTask 'u2' 1 'done')
+    )
+    Assert-TlEqual (Get-NormOrder (Get-NormalizedTaskOrder $q)) 'u1,u2,timed' 'normalizer-finished' 'untimed done records keep their relative order at the front'
+    Write-Host 'PASS normalizer-finished'
+
+    # --- normalizer-idempotent ---------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'dep' 1 'pending'),
+        (New-NormTask 'child' 2 'pending' @('dep')),
+        (New-NormTask 'done1' 1 'done' @() $progress),
+        (New-NormTask 'done2' 1 'done' @() $null '2026-01-02T00:00:00.0000000Z')
+    )
+    Apply-NormOrder $q | Out-Null
+    $firstOrder = Get-NormOrder $q
+    $second = Apply-NormOrder $q
+    Assert-TlEqual $second.FinishedAt.Count 0 'normalizer-idempotent' 'a second pass adds no finished_at'
+    Assert-TlEqual (Get-NormOrder $q) $firstOrder 'normalizer-idempotent' 'a second pass changes no order'
+    Write-Host 'PASS normalizer-idempotent'
 
     # --- conflict-classification -------------------------------------------
     Assert-TlEqual (Get-MergeConflictState '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}') 'CONFLICTING' 'conflict-classification' 'CONFLICTING mergeable'
@@ -2124,12 +2545,12 @@ while ($true) {
     if ($deliveryStage) {
         Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $task.stage)
         $delivery = Invoke-Delivery $task.id
-        Write-CompletionSummary $task.id $attemptStarted
         if ($delivery.Ok) {
             Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
         } else {
             Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
         }
+        Write-CompletionSummary $task.id $attemptStarted
         $ran++
         if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
         continue
@@ -2153,7 +2574,6 @@ Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other ag
     $ran++
 
     $after = Find-Task (Read-Queue) $task.id
-    Write-CompletionSummary $task.id $attemptStarted
     if ($after -and $after.status -eq 'done') {
         Write-RunnerLog ('<== {0} done; pr {1} (log: {2})' -f $task.id, $after.pr, $script:LogPath)
     } elseif ($after -and $after.status -eq 'blocked') {
@@ -2182,6 +2602,9 @@ Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other ag
         Write-RunnerLog ('<== {0} stopped at {1} (log: {2})' -f $task.id, $stage, $script:LogPath)
         Write-Tail $result.Stdout
     }
+    # One summary per attempt, after the final outcome (including delivery when
+    # the architect reached reviewed/pr_open).
+    Write-CompletionSummary $task.id $attemptStarted
 
     if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
 }

@@ -105,11 +105,15 @@ Do not hand-edit `tasks.json`.
 - Delivery appends and prints `pr-submitted`, `pr-conflict` or `pr-repair` when
   a conflicting PR is detected or repaired, `checks-passed` or `checks-failed`
   (with the failing or pending check names), and `merged`.
-- When an attempt ends (done, delivery failure, blocked, timeout, or stop), the
-  runner prints one extra line beside the completion line: the attempt's
-  wall-clock runtime and the same `setup/fixture/coder/review/delivery` totals
-  and `coder-events` count that `-Progress` prints. Both use one shared
-  interval helper, so the live line and the report cannot drift.
+- When an attempt ends, the runner prints exactly one summary line after the
+  final outcome — after delivery when the architect reached `reviewed` or
+  `pr_open`, otherwise after the done, blocked, timeout, exit, or stop line:
+  the attempt's wall-clock runtime and the same
+  `setup/fixture/coder/review/delivery` totals and `coder-events` count that
+  `-Progress` prints. The runtime starts at the attempt's start time, or at the
+  last `claimed` progress event when the runner resumed without one; it prints
+  `-` only when no claim is recorded. Both use one shared interval helper, so
+  the live line and the report cannot drift.
 - `-Status` prints status, stage, lane, attempts, PR, and `last_error`; it
   does not print history. `-Status -Diagram` appends the lane dependency flow.
 
@@ -122,15 +126,18 @@ into the lane, an `-Unblock`, or a task the planner adds. It logs only its own l
 when one of them changes:
 
 ```text
-[10:04:12] lane 1 idle: 12 done, 1 blocked, 3 pending, 0 running; checking every 30 seconds
-[10:05:42] lane 1 idle: 12 done, 1 blocked, 3 pending, 1 running
+[10:04:12] lane 1 idle: 12 done, 1 blocked, 3 pending, 0 running (check depends_on or attempts); checking every 30 seconds
+[10:05:42] lane 1 idle: 12 done, 1 blocked, 3 pending, 1 running (check depends_on or attempts)
 ```
 
-The signature is `done/blocked/pending/running`; a change prints a new line and
-an unchanged poll prints nothing. While the lane has nothing running, the line
-ends with `checking every <n> seconds` so the poll interval is visible. Stop a
-lane with Ctrl+C or TaskStop; `-Once` and `-MaxTasks` keep their one-shot exit
-behavior and print the same idle line once before exiting.
+The line always ends with `(check depends_on or attempts)`. The signature is
+`done/blocked/pending/running`; a change prints a new line and an unchanged
+poll prints nothing. While the lane has nothing running, the line also ends
+with `checking every <n> seconds` so the poll interval is visible; while a task
+is running there is nothing to poll for and that suffix is omitted. Stop a lane
+with Ctrl+C or TaskStop. `-Once` and `-MaxTasks` keep their one-shot exit
+behavior: they print the idle line once, without the trailing
+`checking every <n> seconds`, and exit.
 
 ## Timing report
 

@@ -134,13 +134,15 @@ hand-editing `tasks.json`; it does not check dependents, so re-plan or re-add a
 needed task rather than removing one an open task waits on.
 
 `-Status -Diagram` draws each lane as a vertical chain in `depends_on` order,
-with `|` and `v` arrows between consecutive entries, a
-`[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage and
-attempt count, and a `CROSS-LANE` section listing dependency edges whose
-endpoints are in different lanes. By default it shows unfinished tasks plus the
+with a `[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage
+and attempt count. A `|`/`v` connector appears only between consecutive entries
+where the later task transitively depends on the earlier one; independent tasks
+are listed with no connector, so adjacency alone never implies a dependency.
+A `CROSS-LANE` section lists every dependency edge whose endpoints are in
+different lanes, including an edge to an endpoint that `-QueueNumber` left out
+of the chains. By default the diagram shows unfinished tasks plus the
 dependencies they transitively wait on; `-All` includes finished tasks, and
-`-QueueNumber N` draws only lane N (a cross-lane dependency is still named in
-`CROSS-LANE`).
+`-QueueNumber N` draws only lane N's chains.
 
 `-Plan` is a single planner pass: it instructs the planner to assign lanes and
 validates them afterwards, but it does not select or run a lane. Do not run it
@@ -196,6 +198,11 @@ counted per delivery attempt:
   so a check can pass, and never resolves a conflict by dropping reviewed
   code. A substantive conflict (spec, baseline, or protocol change) is reported
   instead of resolved;
+- the runner records the reviewed commit subjects before the agent runs and
+  verifies the replay afterwards: the range `git rev-list origin/main..<branch>`
+  must be non-empty and contain every recorded subject (cherry-pick preserves
+  subjects). A zero agent exit whose branch lost a reviewed commit is treated
+  as a failed repair, "reviewed commits missing after replay";
 - a successful repair appends a `pr-repair` event and the attempt log, and the
   runner re-polls checks. An exhausted or failed repair records the reason and
   lets the attempts policy choose pending or blocked.
@@ -209,7 +216,7 @@ The deterministic helper self-tests need no queue file or network:
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
 # eight PASS lines, then: all check-wait self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestTooling
-# five PASS lines, then: all tooling self-tests passed
+# one PASS line per case, then: all tooling self-tests passed
 ```
 
 ## Locking contract
@@ -238,10 +245,41 @@ Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, `-Unblock`, and
 
 ## Task order
 
-`Save-Queue` keeps the list ordered: done tasks stay together at the front in
-completion order, and a task that becomes done moves to the end of that
-finished block. Open tasks keep their planned order, so finishing one task does
-not change which task runs next.
+Every write through `Save-Queue` normalizes the `tasks` array in memory before
+the temp-file-plus-move write, so insert, update, claim, checkpoint, unblock,
+remove, set-lane, and delivery all leave the same order. The normalization
+changes no task field other than `finished_at`, and a second pass changes
+nothing.
+
+1. **Unfinished tasks first.** Records whose status is not `done` are grouped
+   by their `queue` lane.
+2. **Lane groups follow their cross-lane dependencies.** If a lane's
+   unfinished tasks depend on unfinished tasks in another lane, the dependency's
+   lane group comes first; the lane number breaks ties between independent
+   lanes (lane 1, then lane 2). A dependency on a record not in the queue, or on
+   a task that is already `done`, does not constrain the order. Two independent
+   chains can point both ways between the lanes, so no lane order satisfies
+   every edge; that is not a task cycle, and the lane number breaks the tie so
+   the queue still writes.
+3. **Inside a lane, dependencies come first.** The lane is in stable
+   topological order from `depends_on`: a dependency precedes its dependent,
+   and tasks that are independent keep their current relative order.
+4. **One finished section last.** Records with status `done` follow every
+   unfinished task, ordered by finish time only, oldest first, so the task that
+   just finished is appended at the end.
+
+When the runner transitions a task to `done` in delivery it writes
+`finished_at` (UTC ISO 8601). A done record that predates the field migrates
+its value from the last `progress` entry's `at`. A done record with no
+derivable time keeps its current relative order at the front of the finished
+section, before the timed records.
+
+A genuine dependency cycle among tasks is a queue error: whether the edges
+stay inside one lane or cross between lanes (for example `x` depends on `y`
+and `y` depends on `x`), `Save-Queue` refuses the write and names the cycle's
+task ids instead of guessing an order. Nothing is written, so `tasks.json`
+stays as it was. The lane-number tie-break above is not a cycle: it resolves
+two independent chains, so the queue keeps writing.
 
 ## Branch and delivery
 
