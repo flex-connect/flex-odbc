@@ -45,8 +45,8 @@ history only; no network or `gh`.
 
 .NOTES
 `-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-Checkpoint`, and `-AddTask`
-work without it.
+`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-CompleteTask`, `-Checkpoint`,
+and `-AddTask` work without it.
 A run ignores `-RepoRoot`: lane N always resolves `.worktrees\lane<N>` under
 the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
@@ -59,6 +59,18 @@ dependencies they transitively wait on.
 `-Remove <task-id>` takes the queue lock and drops a task record, refusing a
 claimed task and printing the removed status. It is the locked alternative to
 hand-editing `tasks.json`; use `-Unblock` to retry or `-SetLane` to move a task.
+
+`-CompleteTask <task-id> [-Pr <url>]` takes the queue lock and closes
+a `claimed` or `blocked` task whose PR was merged outside the runner, such as a
+task at stage `pr_open` or a blocked task. It refuses an unknown id and any
+other status. It resolves the PR from `-Pr` when given and otherwise from the
+task's `pr` field, reads the state with `gh pr view <n> --json state`, and
+proceeds only when it is `MERGED`; an `OPEN` or `CLOSED` PR is refused. When
+`gh` cannot be read, it proceeds only when `-Pr` was supplied as an explicitly
+verified URL. It sets `status` to `done` and `stage` to `merged`, records the
+PR, clears the claim and `last_error`, stamps `finished_at`, and appends a
+`merged` progress event. The lock is released before the `gh` call and re-taken
+before the write.
 
 `-AddTask <file>` reads one JSON task record and appends it under the queue
 lock, refusing an existing id and any status other than `pending`. It applies
@@ -192,6 +204,7 @@ New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
+.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
 .\scripts\queue-runner.ps1 -AddTask .\new-task.json
@@ -232,6 +245,8 @@ param(
     [switch]$Progress,
     [string]$Unblock,
     [string]$Remove,
+    [string]$CompleteTask,
+    [string]$Pr,
     [string]$SetLane,
     [string]$AddTask,
     [string]$Checkpoint,
@@ -674,6 +689,138 @@ function Add-QueueTaskRecord($queue, $record) {
     $record.pr = $null
     $queue.tasks = @(Get-Tasks $queue) + $record
     $record
+}
+
+# A merged-outside-the-runner close only applies to a task a runner or architect
+# still holds: blocked (including stage pr_open) or a claimed task at any stage.
+function Test-CompleteTaskStatus([string]$Status) {
+    $Status -eq 'claimed' -or $Status -eq 'blocked'
+}
+
+# Accept a full pull-request URL and return the number gh uses.
+function ConvertTo-PrNumber([string]$Value) {
+    $text = if ($null -eq $Value) { '' } else { ([string]$Value).Trim() }
+    if ($text -match '^https?://\S+/pull/([0-9]+)(?:$|[/?#])') { return $Matches[1] }
+    throw "Could not read a PR number from '$Value'; pass a full pull request URL like https://github.com/owner/repo/pull/123."
+}
+
+# -Pr wins over the task's stored PR; the stored value is trimmed and recorded.
+function Resolve-CompleteTaskPr($Task, [string]$ExplicitPr) {
+    $supplied = -not [string]::IsNullOrWhiteSpace($ExplicitPr)
+    $value = if ($supplied) {
+        $ExplicitPr.Trim()
+    } elseif ($Task -and $Task.PSObject.Properties['pr'] -and $Task.pr) {
+        ([string]$Task.pr).Trim()
+    } else {
+        ''
+    }
+    if (-not $value) {
+        $id = if ($Task -and $Task.PSObject.Properties['id']) { [string]$Task.id } else { '' }
+        throw "Task '$id' has no PR; pass -Pr with the merged pull request URL."
+    }
+    [pscustomobject]@{
+        Number   = ConvertTo-PrNumber $value
+        Value    = $value
+        Supplied = $supplied
+    }
+}
+
+# Returns $null when the PR state allows the close, otherwise a refusal message.
+# Any non-empty state other than MERGED refuses, regardless of gh's exit code;
+# an unreadable (empty) state proceeds only for an explicit -Pr.
+function Get-CompleteTaskStateRefusal([string]$PrNumber, [string]$PrState, [bool]$PrSupplied) {
+    if ($PrState -eq 'MERGED') { return $null }
+    if ($PrState) {
+        return "PR #$PrNumber is $PrState; only a MERGED pull request completes a task."
+    }
+    if ($PrSupplied) { return $null }
+    return "Could not verify PR #$PrNumber with gh; pass -Pr with the merged pull request URL to proceed."
+}
+
+# Apply the close to one task record. The caller owns the queue lock and save.
+function Set-CompleteTaskRecord($Task, [string]$PrValue, [string]$PrNumber) {
+    $detail = "PR #$PrNumber was merged outside the runner"
+    $Task.status = 'done'
+    $Task.stage = 'merged'
+    $Task | Add-Member -NotePropertyName pr -NotePropertyValue $PrValue -Force
+    $Task | Add-Member -NotePropertyName claimed_at -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName claimed_by_pid -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName last_error -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName finished_at -NotePropertyValue (Get-UtcNow) -Force
+    Add-TaskProgressEvent $Task 'merged' $detail
+    $detail
+}
+
+# The -CompleteTask command. The probes exist so the self-tests can drive the
+# real lock/read/validate/resolve/state/apply/save sequence in memory: no gh,
+# no queue file, and no filesystem lock.
+function Invoke-CompleteTaskCommand {
+    param(
+        [string]$TaskId,
+        [string]$ExplicitPr,
+        [scriptblock]$LockProbe = { Enter-QueueLock },
+        [scriptblock]$ReadProbe = { Read-Queue },
+        [scriptblock]$SaveProbe = { param($q) Save-Queue $q },
+        [scriptblock]$StateProbe = {
+            param([string]$Number)
+            $state = ''
+            Push-Location $script:RepoRoot
+            try {
+                $state = ([string](& gh pr view $Number --json state --jq '.state' 2>$null)).Trim()
+            } catch {
+                $state = ''
+            } finally {
+                Pop-Location
+            }
+            $state
+        }
+    )
+
+    # Phase 1: validate the id, status, and PR under the lock, then release it
+    # before gh so a slow network call never blocks the other lane.
+    $lock = & $LockProbe
+    try {
+        $queue = & $ReadProbe
+        $target = Find-Task $queue $TaskId
+        if (-not $target) { throw "No task with id '$TaskId'." }
+        $targetStatus = [string]$target.status
+        if (-not (Test-CompleteTaskStatus $targetStatus)) {
+            throw "Task '$TaskId' is $targetStatus/$($target.stage); -CompleteTask closes only a claimed or blocked task."
+        }
+        $resolvedPr = Resolve-CompleteTaskPr $target $ExplicitPr
+    } finally {
+        $lock.Dispose()
+    }
+
+    # gh runs with no queue lock held. A non-zero exit is not special: any
+    # non-empty state other than MERGED refuses. Only an exception or an empty
+    # stdout is an unreadable state, and only an explicit -Pr may proceed then.
+    $prState = ''
+    try {
+        $prState = ([string](& $StateProbe $resolvedPr.Number)).Trim()
+    } catch {
+        $prState = ''
+    }
+    $refusal = Get-CompleteTaskStateRefusal $resolvedPr.Number $prState $resolvedPr.Supplied
+    if ($refusal) { throw $refusal }
+
+    # Phase 2: re-read and re-validate because the task may have changed while
+    # gh was running, then apply and save.
+    $lock = & $LockProbe
+    try {
+        $queue = & $ReadProbe
+        $target = Find-Task $queue $TaskId
+        if (-not $target) { throw "No task with id '$TaskId'." }
+        $targetStatus = [string]$target.status
+        if (-not (Test-CompleteTaskStatus $targetStatus)) {
+            throw "Task '$TaskId' is now $targetStatus/$($target.stage); -CompleteTask closes only a claimed or blocked task."
+        }
+        $detail = Set-CompleteTaskRecord $target $resolvedPr.Value $resolvedPr.Number
+        & $SaveProbe $queue
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Host ("{0} - done/merged - {1}" -f $TaskId, $detail)
 }
 
 function Get-TaskTouches($Task) {
@@ -3009,6 +3156,113 @@ function Invoke-ToolingSelfTests {
     try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad-lane'; queue = 3 }) } catch { $threw = $true }
     Assert-TlTrue $threw 'add-task-record' 'an invalid lane must be refused'
     Write-Host 'PASS add-task-record'
+
+    # --- complete-task -----------------------------------------------------
+    $claimed = [pscustomobject]@{ id = 'claimed'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/282' }
+    $blocked = [pscustomobject]@{ id = 'blocked'; status = 'blocked'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/283' }
+    $pending = [pscustomobject]@{ id = 'pending'; status = 'pending'; stage = 'fixture' }
+    Assert-TlTrue (Test-CompleteTaskStatus 'claimed') 'complete-task' 'a claimed task may complete'
+    Assert-TlTrue (Test-CompleteTaskStatus 'blocked') 'complete-task' 'a blocked task may complete'
+    Assert-TlTrue (-not (Test-CompleteTaskStatus 'pending')) 'complete-task' 'a pending task is refused'
+    Assert-TlTrue (-not (Test-CompleteTaskStatus 'done')) 'complete-task' 'a done task is refused'
+
+    $resolved = Resolve-CompleteTaskPr $claimed ''
+    Assert-TlEqual $resolved.Number '282' 'complete-task' 'the stored URL yields the PR number'
+    Assert-TlEqual $resolved.Value 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'the stored URL is recorded'
+    Assert-TlEqual $resolved.Supplied $false 'complete-task' 'a stored PR is not an explicit -Pr'
+    $resolved = Resolve-CompleteTaskPr $claimed 'https://github.com/flex-connect/flex-odbc/pull/999'
+    Assert-TlEqual $resolved.Number '999' 'complete-task' '-Pr overrides the stored PR'
+    Assert-TlEqual $resolved.Supplied $true 'complete-task' 'an explicit -Pr is marked supplied'
+    $resolved = Resolve-CompleteTaskPr $blocked ''
+    Assert-TlEqual $resolved.Number '283' 'complete-task' 'the stored URL of a second task yields its number'
+    Assert-TlEqual (ConvertTo-PrNumber 'https://github.com/flex-connect/flex-odbc/pull/123') '123' 'complete-task' 'a URL yields a number'
+    $threw = $false
+    try { ConvertTo-PrNumber '456' | Out-Null } catch { $threw = $true }
+    Assert-TlTrue $threw 'complete-task' 'a bare number is not a pull request URL'
+    $threw = $false
+    try { Resolve-CompleteTaskPr $pending '' | Out-Null } catch { $threw = $true }
+    Assert-TlTrue $threw 'complete-task' 'a task with no PR and no -Pr is refused'
+    $threw = $false
+    try { Resolve-CompleteTaskPr $pending '456' | Out-Null } catch { $threw = $true }
+    Assert-TlTrue $threw 'complete-task' 'an explicit -Pr must be a pull request URL'
+
+    Assert-TlTrue ($null -eq (Get-CompleteTaskStateRefusal '1' 'MERGED' $false)) 'complete-task' 'a MERGED PR is accepted'
+    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' 'OPEN' $false)) 'complete-task' 'an OPEN PR is refused'
+    Assert-TlTrue ((Get-CompleteTaskStateRefusal '1' 'OPEN' $false) -match 'OPEN') 'complete-task' 'a refusal names the PR state'
+    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' 'CLOSED' $false)) 'complete-task' 'a CLOSED PR is refused'
+    Assert-TlTrue ($null -eq (Get-CompleteTaskStateRefusal '1' '' $true)) 'complete-task' 'an unreadable gh result proceeds with -Pr'
+    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' '' $false)) 'complete-task' 'an unreadable gh result without -Pr is refused'
+    Assert-TlTrue ((Get-CompleteTaskStateRefusal '1' '' $false) -match 'Could not verify PR #1') 'complete-task' 'an unreadable refusal names the PR'
+
+    $apply = [pscustomobject]@{
+        id = 'apply'; status = 'blocked'; stage = 'pr_open'; attempts = 2
+        claimed_at = '2026-01-01T00:00:00Z'; claimed_by_pid = 42; last_error = 'boom'; pr = $null
+    }
+    $detail = Set-CompleteTaskRecord $apply 'https://github.com/flex-connect/flex-odbc/pull/282' '282'
+    Assert-TlEqual $apply.status 'done' 'complete-task' 'the completing record is done'
+    Assert-TlEqual $apply.stage 'merged' 'complete-task' 'the completing record is at stage merged'
+    Assert-TlEqual $apply.pr 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'the resolved PR is recorded'
+    Assert-TlEqual $apply.claimed_at $null 'complete-task' 'the claim timestamp is cleared'
+    Assert-TlEqual $apply.claimed_by_pid $null 'complete-task' 'the claim PID is cleared'
+    Assert-TlEqual $apply.last_error $null 'complete-task' 'the error is cleared'
+    Assert-TlTrue ($null -ne $apply.finished_at) 'complete-task' 'finished_at is stamped'
+    Assert-TlEqual (@($apply.progress).Count) 1 'complete-task' 'one progress event is appended'
+    Assert-TlEqual $apply.progress[0].event 'merged' 'complete-task' 'the progress event is merged'
+    Assert-TlEqual $apply.progress[0].detail 'PR #282 was merged outside the runner' 'complete-task' 'the detail names the PR'
+    Assert-TlEqual $detail 'PR #282 was merged outside the runner' 'complete-task' 'the returned detail matches the event'
+
+    # Drive the real dispatch with in-memory seams: no gh, no queue file, and
+    # no filesystem lock. Each case replaces the shared fixture.
+    function Invoke-CompleteTaskCase {
+        param([object[]]$Tasks, [string]$TaskId, [string]$ExplicitPr, [string]$State)
+        $script:CtQueue = [pscustomobject]@{ tasks = @($Tasks) }
+        $script:CtSaved = $null
+        $script:CtState = $State
+        $script:CtError = $null
+        try {
+            Invoke-CompleteTaskCommand -TaskId $TaskId -ExplicitPr $ExplicitPr `
+                -LockProbe { [System.IO.MemoryStream]::new() } `
+                -ReadProbe { $script:CtQueue } `
+                -SaveProbe { param($q) $script:CtSaved = $q } `
+                -StateProbe { param($n) $script:CtState } 6>$null
+        } catch {
+            $script:CtError = $_.Exception.Message
+        }
+    }
+
+    $claimedTask = [pscustomobject]@{ id = 'dispatch-merged'; status = 'claimed'; stage = 'pr_open'; attempts = 1; pr = 'https://github.com/flex-connect/flex-odbc/pull/282' }
+    Invoke-CompleteTaskCase @($claimedTask) 'dispatch-merged' '' 'MERGED'
+    Assert-TlEqual $script:CtError $null 'complete-task' 'a claimed MERGED task completes through the dispatch'
+    $savedTask = @($script:CtSaved.tasks)[0]
+    Assert-TlEqual $savedTask.status 'done' 'complete-task' 'dispatch sets status done'
+    Assert-TlEqual $savedTask.stage 'merged' 'complete-task' 'dispatch sets stage merged'
+    Assert-TlTrue ($null -ne $savedTask.finished_at) 'complete-task' 'dispatch stamps finished_at'
+    Assert-TlEqual $savedTask.pr 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'dispatch records the PR URL'
+    Assert-TlEqual (@($savedTask.progress).Count) 1 'complete-task' 'dispatch appends one progress event'
+    Assert-TlEqual $savedTask.progress[0].event 'merged' 'complete-task' 'dispatch appends the merged event'
+
+    Invoke-CompleteTaskCase @() 'unknown' '' 'MERGED'
+    Assert-TlTrue ($script:CtError -match "No task with id 'unknown'") 'complete-task' 'dispatch refuses an unknown id'
+    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save an unknown id'
+
+    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-pending'; status = 'pending'; stage = 'fixture' }) 'dispatch-pending' '' 'MERGED'
+    Assert-TlTrue ($script:CtError -match 'closes only a claimed or blocked task') 'complete-task' 'dispatch refuses a pending task'
+    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save a pending task'
+
+    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-closed'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/284' }) 'dispatch-closed' '' 'CLOSED'
+    Assert-TlTrue ($script:CtError -match 'CLOSED') 'complete-task' 'dispatch refuses a CLOSED PR'
+    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save a CLOSED PR'
+
+    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-unreadable'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/285' }) 'dispatch-unreadable' '' ''
+    Assert-TlTrue ($script:CtError -match 'Could not verify PR #285') 'complete-task' 'dispatch refuses an unreadable state without -Pr'
+    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save an unreadable state without -Pr'
+
+    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-explicit'; status = 'blocked'; stage = 'pr_open' }) 'dispatch-explicit' 'https://github.com/flex-connect/flex-odbc/pull/286' ''
+    Assert-TlEqual $script:CtError $null 'complete-task' 'dispatch completes an unreadable state with -Pr'
+    $savedTask = @($script:CtSaved.tasks)[0]
+    Assert-TlEqual $savedTask.status 'done' 'complete-task' 'dispatch completes the explicit-PR record'
+    Assert-TlEqual $savedTask.pr 'https://github.com/flex-connect/flex-odbc/pull/286' 'complete-task' 'dispatch records the explicit -Pr'
+    Write-Host 'PASS complete-task'
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -3437,6 +3691,11 @@ if ($Remove) {
     return
 }
 
+if ($CompleteTask) {
+    Invoke-CompleteTaskCommand -TaskId $CompleteTask -ExplicitPr $Pr
+    return
+}
+
 if ($SetLane) {
     if (-not $script:QueueNumberSet) {
         throw '-QueueNumber 1 or 2 is required with -SetLane.'
@@ -3499,7 +3758,7 @@ if ($AddTask) {
 }
 
 if (-not $script:QueueNumberSet) {
-    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -Checkpoint, -AddTask, or -SetLane for the other modes.'
+    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -CompleteTask, -Checkpoint, -AddTask, or -SetLane for the other modes.'
 }
 
 # A first Ctrl+C drains and a second aborts. The handler only sets flags and

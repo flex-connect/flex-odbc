@@ -132,8 +132,9 @@ live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
 ## Commands
 
 `-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, `-Remove`, and `-Checkpoint` work without
-it. `-Progress -QueueNumber N` filters the report to one lane.
+`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-AddTask`, `-CompleteTask`, and
+`-Checkpoint` work without it. `-Progress -QueueNumber N` filters the report to
+one lane.
 `-StopAfterCurrent` is a run-mode switch and needs `-QueueNumber`.
 
 ```powershell
@@ -167,6 +168,13 @@ it. `-Progress -QueueNumber N` filters the report to one lane.
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
 # removed 5-sqlgetcursornamew (was pending/fixture)
 
+# Close a claimed or blocked task whose PR was merged outside the runner.
+.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew
+# 5-sqlgetcursornamew - done/merged - PR #282 was merged outside the runner
+
+# Supply the PR URL when the record has none, for example after a manual merge.
+.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew -Pr 'https://github.com/flex-connect/flex-odbc/pull/282'
+
 # Move one task to the other lane; prints the old and new value.
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 # 5-sqlgetcursornamew: queue 1 (absent) -> 2
@@ -184,6 +192,18 @@ and writes nothing, otherwise drops the record and saves through the same
 temp-file-plus-move path as every other write. It is the locked alternative to
 hand-editing `tasks.json`; it does not check dependents, so re-plan or re-add a
 needed task rather than removing one an open task waits on.
+
+`-CompleteTask <task-id> [-Pr <url>]` takes the queue lock and closes a
+`claimed` or `blocked` task whose pull request was merged outside the runner.
+It sets `status` to `done` and `stage` to `merged`, records the PR, clears the
+claim and `last_error`, stamps `finished_at`, and appends a `merged` progress
+event through `Save-Queue`. It refuses an unknown id and any other status. The
+PR URL comes from `-Pr` when given and otherwise from the task's `pr` field;
+`gh pr view <n> --json state` must report `MERGED`. An `OPEN` or `CLOSED` PR is
+refused, so only a merged PR closes a task. When `gh` cannot be read, the
+command proceeds only if the caller supplied `-Pr` as an explicitly verified
+URL; without `-Pr` it refuses. The lock is released before the `gh` call and
+re-taken before the write.
 
 `-Status -Diagram` draws each lane as a vertical chain in `depends_on` order,
 with a `[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage
