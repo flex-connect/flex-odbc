@@ -615,21 +615,25 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `build` job runs formatting and lint, builds the release
   DLL and setup DLL, the harness CLI, the mock sidecar, and `rust-sidecar.exe`,
-  and uploads all six as the `flex-odbc-binaries` artifact. `build-test`
-  downloads that artifact and runs the host unit, proto contract, ABI, harness
-  conformance, DLL query tier, client simulator, and Driver Manager tiers.
-  Each sample job needs `build`, downloads the artifact, builds only its own
+  and uploads all six as the `flex-odbc-binaries` artifact. `test` downloads
+  that artifact and runs the host unit, proto contract, ABI, client simulator,
+  and Driver Manager tiers, while `conformance` downloads the same artifact and
+  runs the harness conformance suite and the DLL query tier. The two jobs run
+  in parallel after `build`, because the harness suite is the long pole. Each
+  sample job needs `build`, downloads the artifact, builds only its own
   sidecar, and runs the harness in DLL mode against one `--sidecar` command: a
   base lifecycle invocation plus `--replay --queries`. The sample jobs start
-  as soon as `build` finishes instead of waiting for `build-test`.
+  as soon as `build` finishes instead of waiting for the tests.
 
-The DLL query tier over gRPC runs inside `build-test` against the same default
+The DLL query tier over gRPC runs inside `conformance` against the same default
 build; gRPC is the only transport, so it needs no separate job or
-feature-scoped cache. The Rust harness suite in `build-test` covers mutual TLS
-against the mock sidecar, and the C# and Java sample suites cover it in their
-own jobs, so there is no separate mTLS job. Every Rust job shares one
-`cargo-<Cargo.lock hash>` cache key. `build-test` also runs the Driver Manager
-tier.
+feature-scoped cache. The Rust harness suite covers mutual TLS against the mock
+sidecar, and the C# and Java sample suites cover it in their own jobs, so there
+is no separate mTLS job. Each Rust job caches `target` under its own key
+(`cargo-build-`, `cargo-test-`, `cargo-conformance-`) so that the first job to
+finish cannot save a cache that lacks another job's test binaries; the sample
+jobs reuse the `cargo-build-` cache. The restore-keys fall back to
+`cargo-build-` and then to the bare `cargo-` prefix.
 
 Documentation-only pull requests skip the heavy jobs. The always-running
 `changes` job diffs the base against `HEAD` on `pull_request` and `before`
@@ -637,16 +641,16 @@ against `sha` on `push` to `main`, and sets `docs_only` only when every changed
 path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 `scripts/`, and `.github/` always count as code even when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
-count as code. `build` and `build-test` then skip through a job-level `if:` on
-that output, and the sample jobs and `dm-tier` skip because they need `build`
-and `build-test`. `build-test` uses `if: !cancelled()` so that a failed
-`build` still fails the required `build-test` check instead of leaving it
-unreported; the artifact download then fails and the check goes red. The
+count as code. `build`, `test`, and `conformance` then skip through a
+job-level `if:` on that output, and the sample jobs and `dm-tier` skip because
+they need `build` and `test`. `test` and `conformance` use `if: !cancelled()`
+so that a failed `build` still fails those required checks instead of leaving
+them unreported; the artifact download then fails and the check goes red. The
 workflow trigger is never filtered: a skipped job is reported as skipped and
 satisfies branch protection, while a `paths-ignore` trigger would leave the
-required checks unreported. The first post-merge documentation-only pull request is the live
-check that the skip works; any change under `.github/` counts as code, so a
-workflow change still runs the full suite.
+required checks unreported. The first post-merge documentation-only pull
+request is the live check that the skip works; any change under `.github/`
+counts as code, so a workflow change still runs the full suite.
 
 The C# and Java samples implement the same version-1 interface with the same
 layers as the Rust sample:
