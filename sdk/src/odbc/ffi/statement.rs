@@ -5466,7 +5466,8 @@ pub unsafe extern "system" fn SQLGetCursorName(
         // null pointer was handled above.
         let return_code = unsafe { write_ansi_whole_chars(cursor_name, buffer_length, &name) };
         if return_code == SQL_SUCCESS_WITH_INFO {
-            stmt.diags.set("01004", 0, "String data, right truncated");
+            stmt.diags
+                .set_warning("01004", 0, "String data, right truncated");
         }
         return_code
     })
@@ -5532,7 +5533,8 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
         // null pointer was handled above.
         let return_code = unsafe { write_wide_cursor_name(cursor_name, buffer_length, &name) };
         if return_code == SQL_SUCCESS_WITH_INFO {
-            stmt.diags.set("01004", 0, "String data, right truncated");
+            stmt.diags
+                .set_warning("01004", 0, "String data, right truncated");
         }
         return_code
     })
@@ -6193,7 +6195,7 @@ unsafe fn get_desc_field(
             },
         };
         if return_code == SQL_SUCCESS_WITH_INFO {
-            diags.set("01004", 0, "String data, right truncated");
+            diags.set_warning("01004", 0, "String data, right truncated");
         }
         return return_code;
     }
@@ -6396,7 +6398,8 @@ unsafe fn get_desc_rec(
         return SQL_ERROR;
     }
     if name_code == SQL_SUCCESS_WITH_INFO {
-        desc.diags.set("01004", 0, "String data, right truncated");
+        desc.diags
+            .set_warning("01004", 0, "String data, right truncated");
         return_code = SQL_SUCCESS_WITH_INFO;
     }
 

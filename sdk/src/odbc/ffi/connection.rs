@@ -1954,7 +1954,8 @@ pub unsafe extern "system" fn SQLNativeSql(
         }
 
         if full_length >= buffer_length {
-            dbc.diags.set("01004", 0, "String data, right truncated");
+            dbc.diags
+                .set_warning("01004", 0, "String data, right truncated");
             SQL_SUCCESS_WITH_INFO
         } else {
             SQL_SUCCESS
@@ -2069,7 +2070,8 @@ pub unsafe extern "system" fn SQLNativeSqlW(
         }
 
         if full_length >= buffer_length {
-            dbc.diags.set("01004", 0, "String data, right truncated");
+            dbc.diags
+                .set_warning("01004", 0, "String data, right truncated");
             SQL_SUCCESS_WITH_INFO
         } else {
             SQL_SUCCESS

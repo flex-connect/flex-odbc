@@ -77,6 +77,19 @@ impl DiagSink {
         state.last_return_code = SQL_ERROR;
     }
 
+    /// Replace all records with a single warning one, recording
+    /// `SQL_SUCCESS_WITH_INFO` as the operation's return code.
+    pub fn set_warning(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
+        let mut state = self.lock();
+        state.records.clear();
+        state.records.push_back(DiagRecord {
+            sql_state: state_bytes(sql_state),
+            native_error,
+            message: message.into(),
+        });
+        state.last_return_code = SQL_SUCCESS_WITH_INFO;
+    }
+
     /// Append a record, evicting the oldest when the sink is full.
     pub fn push(&self, sql_state: &str, native_error: i32, message: impl Into<String>) {
         let mut state = self.lock();
@@ -91,7 +104,8 @@ impl DiagSink {
         state.last_return_code = SQL_SUCCESS_WITH_INFO;
     }
 
-    /// The return code of the last `clear`, `set`, or `push` on this handle.
+    /// The return code of the last `clear`, `set`, `set_warning`, `push`, or
+    /// `record_return` on this handle.
     pub fn last_return_code(&self) -> SQLRETURN {
         self.lock().last_return_code
     }
@@ -157,6 +171,20 @@ mod tests {
         let records = sink.records();
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].message, "replaced");
+    }
+
+    #[test]
+    fn set_warning_replaces_records_and_reports_success_with_info() {
+        let sink = DiagSink::new();
+        sink.push("HY000", 1, "first");
+        sink.push("08001", 2, "second");
+        sink.set_warning("01004", 0, "String data, right truncated");
+        let records = sink.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "01004");
+        assert_eq!(records[0].native_error, 0);
+        assert_eq!(records[0].message, "String data, right truncated");
+        assert_eq!(sink.last_return_code(), SQL_SUCCESS_WITH_INFO);
     }
 
     #[test]

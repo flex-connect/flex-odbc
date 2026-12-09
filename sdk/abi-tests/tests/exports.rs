@@ -25346,6 +25346,8 @@ fn get_cursor_name_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let set_cursor_name: Symbol<'_, SetCursorNameFn> =
@@ -25423,6 +25425,20 @@ fn get_cursor_name_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"01004"
         );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 
         // BufferLength 1 writes only the NUL; 0 writes nothing; both warn.
         let mut one = [0xFFu8; 8];
@@ -25595,6 +25611,8 @@ fn get_cursor_name_w_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let set_cursor_name_w: Symbol<'_, SetCursorNameWFn> =
@@ -25667,6 +25685,20 @@ fn get_cursor_name_w_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"01004"
         );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 
         // BufferLength 1 writes only the NUL; 0 writes nothing; both warn.
         let mut one = [0xFFFFu16; 8];
@@ -25871,6 +25903,8 @@ fn native_sql_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let disconnect: Symbol<'_, DisconnectFn> =
@@ -26002,6 +26036,20 @@ fn native_sql_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             *b"01004"
         );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_DBC,
+                dbc,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 
         // BufferLength 0 writes no bytes and still warns 01004.
         let mut zero = [0xAAu8; 4];
@@ -26179,6 +26227,8 @@ fn native_sql_w_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let disconnect: Symbol<'_, DisconnectFn> =
@@ -26329,6 +26379,20 @@ fn native_sql_w_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             *b"01004"
         );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_DBC,
+                dbc,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 
         // BufferLength 0 writes no units and still warns 01004.
         let mut zero = [0xAAAAu16; 4];
@@ -28177,6 +28241,8 @@ fn get_desc_field_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let exec_direct: Symbol<'_, ExecDirectFn> =
@@ -28584,6 +28650,40 @@ fn get_desc_field_through_the_dll() {
         );
         assert_eq!(&name[..name_length as usize], b"customer_id");
         assert_eq!(name_length, 11);
+        // A four-byte buffer truncates to "cus" and reports 01004.
+        let mut short = [0u8; 4];
+        let mut short_length: i32 = -1;
+        assert_eq!(
+            get_desc_field(
+                ird,
+                1,
+                SQL_DESC_NAME,
+                short.as_mut_ptr().cast(),
+                4,
+                &mut short_length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(&short, b"cus\0");
+        assert_eq!(short_length, 11);
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01004"
+        );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
         // A negative character buffer length is HY090.
         assert_eq!(
             get_desc_field(
@@ -28723,6 +28823,8 @@ fn get_desc_rec_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let prepare: Symbol<'_, PrepareFn> =
@@ -28867,6 +28969,20 @@ fn get_desc_rec_through_the_dll() {
             &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
             b"01004"
         );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_DESC,
+                ird,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 
         // BufferLength 0 writes no text but still reports truncation.
         name.fill(0xAA);
@@ -29097,6 +29213,8 @@ fn get_desc_rec_w_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let prepare: Symbol<'_, PrepareFn> =
@@ -29244,6 +29362,20 @@ fn get_desc_rec_w_through_the_dll() {
             &diagnostic_state(*get_diag_rec, SQL_HANDLE_DESC, ird),
             b"01004"
         );
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_DESC,
+                ird,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 
         // Zero length writes no text but warns; an odd seven-unit buffer keeps
         // six whole units ("custom").
@@ -30022,6 +30154,8 @@ fn get_desc_field_w_through_the_dll() {
         unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
     let get_diag_rec: Symbol<'_, GetDiagRecFn> =
         unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let get_diag_field: Symbol<'_, GetDiagFieldFn> =
+        unsafe { library.get(b"SQLGetDiagField\0") }.expect("SQLGetDiagField");
     let driver_connect: Symbol<'_, DriverConnectFn> =
         unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
     let exec_direct: Symbol<'_, ExecDirectFn> =
@@ -30120,6 +30254,20 @@ fn get_desc_field_w_through_the_dll() {
         );
         assert_eq!(short_length, 22);
         assert_eq!(&short[..4], &[b'c' as u16, b'u' as u16, b's' as u16, 0]);
+        let mut return_code: i16 = -1;
+        assert_eq!(
+            get_diag_field(
+                SQL_HANDLE_STMT,
+                stmt,
+                0,
+                SQL_DIAG_RETURNCODE,
+                (&mut return_code as *mut i16).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
         assert_eq!(
             get_desc_field_w(
                 ird,
