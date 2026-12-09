@@ -113,8 +113,8 @@ is `replay: n/a`, `portability: n/a`.
 | Case | Tier | File / test | Change | Expected outcome |
 | --- | --- | --- | --- | --- |
 | `grammar_protocol_is_case_insensitive` | unit | `sdk/src/config.rs::tests::registry_grpc_parses_endpoint_and_protocol` | accept `protobuf`, `PROTOBUF`, `Protobuf` with a valid endpoint | config loads; no `IM001` |
-| `grammar_missing_endpoint` | unit + ABI | `sdk/src/config.rs` missing-endpoint test; `sdk/abi-tests/tests/exports.rs::config_grammar_failures_surface_im001_on_connect` | key has `ProtocolType=protobuf` only | config error `IM001`; host-only env; connect `IM001` |
-| `grammar_missing_protocol` | unit + ABI | same files | key has a valid `TransportEndpoint` only | `IM001`; message names `protocol.type` |
+| `grammar_missing_endpoint` | unit + ABI | `sdk/src/config.rs` missing-endpoint test; `sdk/abi-tests/tests/exports.rs::config_grammar_failures_surface_im001_on_connect` | key has `ProtocolType=protobuf` only; the ABI test writes this shape | config error `IM001`; host-only env; connect `IM001` |
+| `grammar_missing_protocol` | unit + ABI | same files | key has a valid `TransportEndpoint` only; the ABI test writes this shape | `IM001`; message names `protocol.type` |
 | `grammar_non_protobuf_protocol` | unit + ABI | `sdk/src/config.rs::registry_non_protobuf_protocol_im001`; ABI matrix | `ProtocolType=carrier-pigeon` | `IM001`; message names `protocol.type` |
 | `grammar_unparseable_endpoint` | unit + ABI | config test; ABI matrix | `TransportEndpoint=not-a-url` | `IM001`; message names the endpoint form |
 | `grammar_plaintext_endpoint` | unit | `sdk/src/config.rs` | `TransportEndpoint=http://127.0.0.1:1` | `IM001`; only `https` accepted |
@@ -124,19 +124,19 @@ is `replay: n/a`, `portability: n/a`.
 | `grammar_transport_env_inert` | harness | `test-harness/tests/grpc_fixture.rs::fixture_ignores_the_retired_transport_variable` | set `FLEX_ODBC_TEST_TRANSPORT=pipe` around `SidecarConfig::new(mock)` | lifecycle green over gRPC; the mock's listening line proves no pipe |
 | `fixture_grpc_only` | harness | `grpc_fixture.rs`; `test-harness/tests/process_lifecycle.rs::process_lifecycle` | no feature, no env var; `SidecarConfig` always gRPC | `run_ok_path` green with report+pid; `fail` mode and 2.x wrappers green |
 | `fixture_registry_key` | harness | `grpc_fixture.rs::fixture_writes_the_grpc_registry_key` | stop writing `TransportType`; keep the five values | five keys present; `TransportType`, `SidecarCommand`, `IpcTimeoutMs` absent |
-| `fixture_one_child_per_environment` | harness | `process_lifecycle.rs` pid assertions | none beyond slice 3 | one child for an environment; the pid file names the live child; no zombie after drop |
-| `mock_grpc_only` | harness | `grpc_fixture.rs::mock_serves_the_lifecycle_with_report_and_pid`, `..._prints_one_listening_line_before_serving`, `..._honors_the_sqlstate_switches` | drop `--grpc`; flags start at argv index 0; reuse handlers and `MOCK_SIDECAR_*` | lifecycle green; exactly one `grpc listening on ` line; `28000` switch honored |
+| `fixture_one_child_per_environment` | harness | `process_lifecycle.rs` pid assertions | `GrpcForwarder` appends `--exit-on-free-env` to each spawned child | one child for an environment; the child exits after `SQLFreeHandle(ENV)` so `run_ok_path`'s pid assertion stays green; the pid file names the live child; no zombie after drop |
+| `mock_grpc_only` | harness | `grpc_fixture.rs::mock_serves_the_lifecycle_with_report_and_pid`, `..._prints_one_listening_line_before_serving`, `..._honors_the_sqlstate_switches` | drop `--grpc`; flags start at argv index 0; `--exit-on-free-env` is a value-less mock-only flag; reuse handlers and `MOCK_SIDECAR_*` | lifecycle green; exactly one `grpc listening on ` line; `28000` switch honored; the direct `MockGrpc` fixture passes the flag so the free-env pid assertion holds |
 | `mock_requires_a_credential` | harness | `grpc_fixture.rs::mock_requires_a_token_or_client_ca` | drop the "`--grpc` first" case | cert/key with neither credential exits non-zero naming `--token-file`/`--client-ca` |
 | `mock_framing_modes_retired` | harness | `grpc_fixture.rs::retired_framing_mode_names_are_ignored` | set `MOCK_SIDECAR_MODE=garbage` (one retired name) | serves the normal lifecycle; no framing fault and no pipe loop |
 | `harness_cli_grpc_flag_removed` | harness | `test-harness/tests/cli_usage.rs`; `grpc_conformance.rs::cli_rejects_the_retired_grpc_flag` | replace the feature-error test | `--grpc` fails with the unknown-argument usage text |
-| `harness_cli_in_process_default` | harness | `grpc_conformance.rs::cli_lifecycle_and_query_waves_pass` | no `--grpc`; no commands | in-process lifecycle and `--replay --queries` green; exit 0 |
-| `harness_cli_sidecars` | harness | `grpc_conformance.rs::cli_starts_each_sidecar_once_over_grpc` | no `--grpc`; `--sidecar` starts once | `PASS <command>`, `all 1 sidecar(s) passed`, replay `0 failed`, queries `0 failed`, exit 0 |
+| `harness_cli_in_process_default` | harness | `grpc_conformance.rs::cli_lifecycle_and_query_waves_pass` | no `--grpc`; no commands; invoke the CLI twice | first `--library` prints `PASS  grpc lifecycle`; second `--library --replay --queries` prints the replay and query summaries ending `0 failed`; both exit 0; the wave invocation does not run the lifecycle |
+| `harness_cli_sidecars` | harness | `grpc_conformance.rs::cli_starts_each_sidecar_once_over_grpc` | no `--grpc`; one `--sidecar` starts once and serves the lifecycle, replay, and query waves; `GrpcCommandServer` omits `--exit-on-free-env` | per command `PASS  <command>`, then `all 1 sidecar(s) passed`; replay summary and query summary each end `0 failed`; exit 0 |
 | `transport_failures_host_only` | harness | `test-harness/tests/transport_failures.rs::transport_failures` | delete the `uses_pipe` branch | `close`, `bad-version`, `wrong-request-id`, `no-response-body` leave a host-only env with `08001`; `alloc-env-fail` fails allocation; request-level faults unchanged |
 | `ipc_deadline_grpc_fate` | harness | `test-harness/tests/ipc_deadline.rs` `slow_reply...`, `query_timeout...`, `login_timeout...`, `connection_timeout_*` | delete the `uses_pipe` guards and the `process_exited` assertions | `HYT00`/`HYT01` on the documented handle, bounded elapsed time, session usable after expiry |
 | `ipc_pipe_fate_tests_deleted` | harness | `ipc_deadline.rs::hung_sidecar_times_out_and_later_calls_fail_fast`, `blocked_frame_write_is_bounded_by_the_deadline`, `freeing_the_environment_reaps_a_wrapper_tree` | delete the tests | the pipe kill/reap and wrapper-tree assertions no longer exist |
 | `pipe_framing_tests_deleted` | harness | `transport_failures.rs::pipe_framing_failures` | delete the test | the six framing modes are not exercised anywhere |
 | `abi_grpc_only` | ABI | `sdk/abi-tests/Cargo.toml`; `exports.rs`, `auth_abi.rs`, `oauth_abi.rs` | delete the `grpc` feature; delete the pipe-only cancel test | the suite is green with no feature and no `FLEX_ODBC_TEST_TRANSPORT`; same SQLSTATEs as slice 3 |
-| `cross_impl_grpc_only` | cross-implementation | `test-harness/src/main.rs`; `grpc_conformance.rs` | no `--grpc` gate; `--sidecar` always starts gRPC servers | Rust, C#, Java base/replay/queries green with zero failures and exit 0 |
+| `cross_impl_grpc_only` | cross-implementation | `test-harness/src/main.rs`; `grpc_conformance.rs` | no `--grpc` gate; `--sidecar` starts each gRPC server once and runs the lifecycle plus the requested waves | Rust, C#, Java base/replay/queries green; per command `PASS  <command>` and `all N sidecar(s) passed`; replay and queries `0 failed`; exit 0 |
 | `rust_sample_grpc_default` | sample | `samples/rust-sample/src/lib.rs`, `grpc.rs`; `src/transport/`, `src/server.rs` | always `grpc::run`; delete the pipe loop/frame codec; `--grpc` is unknown | `cargo test -p flex-odbc-rust-sample` green; TLS flags parse; `--grpc` rejected |
 | `csharp_sample_grpc_default` | sample | `Program.cs`, `Server/GrpcOptions.cs`, `Server/SidecarServer.cs`, `Transport/FrameCodec.cs` | always `GrpcMode.Run`; delete the pipe loop/frame codec; `--odbc` stays a backend flag | `dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj` green; `--grpc` rejected |
 | `java_sample_grpc_default` | sample | `Main.java`, `server/GrpcOptions.java`, `server/SidecarServer.java`, `transport/FrameCodec.java` | always `GrpcOptions.run`; delete the pipe loop/frame codec | `mvn -B -f samples\java-sample\pom.xml verify` green; `--grpc` rejected |
@@ -151,13 +151,19 @@ is `replay: n/a`, `portability: n/a`.
 | `no_pipe_reference_audit` | repository | grep audit below | strip production and test-facility references | only the intended exceptions remain |
 | `no_baseline_change` | repository | `test-data/expected`, `tools/sqlserver-baseline`, replay tables | none | `git diff --stat test-data/expected tools/sqlserver-baseline` empty; `REQUIRED_SCENARIOS`, golden set, `PENDING_REPLAY` unchanged |
 
+`config_grammar_failures_surface_im001_on_connect` covers both missing-value
+shapes in the ABI tier: a key with `ProtocolType=protobuf` and no
+`TransportEndpoint`, and a key with a valid `TransportEndpoint` and no
+`ProtocolType`. Each allocates a host-only environment and returns `IM001` from
+`SQLDriverConnect` and `SQLConnect`, with no sidecar process spawned.
+
 ## Fixture and harness flip in detail
 
 ### Mock
 
 - `test-harness/src/bin/mock_sidecar.rs` loses the stdin/stdout loop and becomes
   gRPC-only. It accepts
-  `--tls-cert <PEM> --tls-key <PEM> [--bind <ADDR>] (--token-file <PATH> | --client-ca <PEM>) [--idle-timeout-ms <N>]`
+  `--tls-cert <PEM> --tls-key <PEM> [--bind <ADDR>] (--token-file <PATH> | --client-ca <PEM>) [--idle-timeout-ms <N>] [--exit-on-free-env]`
   starting at argv index 0. The six pipe framing modes (`garbage`,
   `garbage-after-connect`, `truncated-frame`, `zero-length-frame`,
   `oversized-frame`, `stall-after-alloc-connect`) are removed from the mode list
@@ -166,8 +172,20 @@ is `replay: n/a`, `portability: n/a`.
   `request <name>` lines (connection string redacted), and `MOCK_SIDECAR_PIDFILE`
   writes the process id before serving. The listening line remains
   `mock-sidecar: grpc listening on <addr>`.
-- The child exits on `free_env`; the forwarder kills a child still alive when its
-  channel ends. No zombie remains after the fixture drops.
+- `--exit-on-free-env` is a value-less, mock-only flag: with it, the session
+  exits as soon as it serves `free_env` (except in `hang` mode); without it the
+  process keeps serving later environments on the same listener. `GRPC_USAGE`
+  lists it. It is never a product or sample argument.
+- `GrpcForwarder` appends `--exit-on-free-env` to every per-connection child it
+  spawns, and the direct `MockGrpc` fixture in
+  `test-harness/tests/grpc_fixture.rs` passes it, so `run_ok_path`'s
+  `process_exited` assertion holds after `SQLFreeHandle(ENV)`. This is the flag
+  the forwarder-shaped harness/ABI process-lifecycle assertions rely on.
+- `GrpcCommandServer` never appends the flag, so the start-once mock behind the
+  harness `--sidecar` and cross-implementation tiers stays alive across
+  environments, including the lifecycle wave's `free_env`. The forwarder still
+  kills a child that is alive when its channel ends, and no zombie remains after
+  the fixture drops.
 
 ### `flex-odbc-test-support`
 
@@ -176,8 +194,13 @@ is `replay: n/a`, `portability: n/a`.
   `DriverConfigFixture::with_sidecar_command`; the gRPC path is the only path
   and no longer writes `TransportType`.
 - Keep `GrpcForwarder` (one child per accepted connection, for the mock) and
-  `GrpcCommandServer` (start-once, for the cross-implementation tier). Both are
-  unconditional; `rcgen` is a normal dependency.
+  `GrpcCommandServer` (start-once, for the CLI `--sidecar` and
+  cross-implementation tiers). Both are unconditional; `rcgen` is a normal
+  dependency. The forwarder's per-connection spawn appends
+  `--exit-on-free-env` after the shared gRPC flags; `GrpcCommandServer` uses
+  only the shared flags and never appends it. The direct `MockGrpc` fixture in
+  `test-harness/tests/grpc_fixture.rs` also passes it; no real sample command is
+  ever given the flag.
 - `DriverConfigFixture::unusable()` becomes a present-but-unusable gRPC key:
   `TransportEndpoint=http://127.0.0.1:1` plus `ProtocolType=protobuf` (`IM001`).
   The `registry_value_name` map may keep the former `implementation.cmd` and
@@ -195,6 +218,44 @@ is `replay: n/a`, `portability: n/a`.
 - `sdk/abi-tests`: remove the `grpc` feature; the suite always uses the gRPC
   fixture. Delete `cancel_handle_interrupts_a_hung_connect_through_the_dll`.
   Keep the three timeout tests; they assert SQLSTATE and elapsed time only.
+
+#### CLI output contract
+
+The in-process path (`run_cli`) runs the lifecycle only when neither `--replay`
+nor `--queries` is given; the wave invocation does not run the lifecycle. The
+test invokes the CLI twice:
+
+```text
+flex-odbc-test-harness --library
+    PASS  grpc lifecycle
+
+flex-odbc-test-harness --library --replay --queries
+    <replay PEND/FAIL lines>
+          <passed> passed, <pending> pending, 0 failed
+    <query PASS/FAIL lines>
+          <passed> passed, 0 failed
+```
+
+The sidecar path (`run_cli_sidecars`) starts each command once and runs the
+lifecycle and the requested replay and query waves against that one server. A
+single `--sidecar <command> --replay --queries` invocation prints, for each
+command:
+
+```text
+PASS  <command>                                  # lifecycle wave; FAIL + reason on failure
+replay against: <command>                        # only with --replay
+      <passed> passed, <pending> pending, 0 failed
+queries against: <command>                       # only with --queries
+      <passed> passed, 0 failed
+```
+
+After every command it prints `all <N> sidecar(s) passed` and exits 0 when no
+lifecycle, replay, or query failure was recorded; otherwise it prints
+`<failed> of <N> sidecar(s) failed` and exits 1. The tests assert these lines
+with `contains` and do not require a relative order; `PASS  <command>` is the
+lifecycle result, not a wave summary. Because `GrpcCommandServer` omits
+`--exit-on-free-env`, the lifecycle wave's `free_env` leaves the server alive
+for the replay and query waves.
 
 ### Samples
 
@@ -383,6 +444,12 @@ cargo run -q -p flex-odbc-test-harness -- --library
 cargo run -q -p flex-odbc-test-harness -- --library --replay --queries
 ```
 
+`--library` alone prints `PASS  grpc lifecycle`; `--library --replay --queries`
+prints the wave summaries and does not run the lifecycle. A
+`--sidecar <command> --replay --queries` wave also runs the lifecycle and
+prints `PASS  <command>` and `all N sidecar(s) passed` (see the CLI output
+contract).
+
 DM (requires an elevated shell and staged artifacts):
 
 ```powershell
@@ -404,9 +471,9 @@ These are tier outcomes, not captured scenarios.
 | Tier | Command | Expected |
 | --- | --- | --- |
 | Config unit | `cargo test -p flex-odbc --lib -- --test-threads=1` | every grammar shape maps to `IM001`; stale keys ignored; stale-only `IM002`; protocol is case-insensitive |
-| Harness | `cargo test -p flex-odbc-test-harness -- --test-threads=1` | every former pipe body green over gRPC with no env var; deleted exclusions gone; mock is gRPC-only |
+| Harness | `cargo test -p flex-odbc-test-harness -- --test-threads=1` | every former pipe body green over gRPC with no env var; deleted exclusions gone; mock is gRPC-only and exits on `free_env` only with `--exit-on-free-env` |
 | ABI | `cargo test -p flex-odbc-abi-tests -- --test-threads=1` | green over gRPC; `IM001`/`IM002` config matrix green; cancel report test deleted |
-| Cross-implementation | `--library [--replay --queries]` and `--dll <path> --sidecar <sample> [--replay --queries]` | `PASS` for each sample, replay `0 failed`, queries `0 failed`, exit 0 |
+| Cross-implementation | `--library [--replay --queries]` and `--dll <path> --sidecar <sample> [--replay --queries]` | per command `PASS  <command>` and `all N sidecar(s) passed`; replay `0 failed`, queries `0 failed`, exit 0 |
 | Samples | unit commands above | all three samples green; gRPC is the default; frame tests gone |
 | DM | `test-dm.ps1 -Provision -RequireRun -VerifyCleanup` | exit 0; gRPC-keyed registration; server started and reaped |
 | Gate | `.\scripts\test.ps1` | green; tonic present in the default build; no `grpc` feature; export table unchanged |
@@ -485,6 +552,11 @@ The coder updates `docs/deferred.md` (the architect owns the wording) for:
 
 - No reference or capture conflict: this slice adds no ODBC behavior and no
   baseline scenario.
+- Resolved in this spec: the mock's `free_env` exit is gated on the fixture-only
+  `--exit-on-free-env` flag. `GrpcForwarder` and the direct mock fixture pass
+  it, so the forwarder-shaped process-exit assertions stay valid;
+  `GrpcCommandServer` does not, so the start-once mock and real samples stay
+  alive across environments. The umbrella's historical wording is not edited.
 - Implementation dependencies the coder must supply before these tests go
   green: gRPC-only config validation and the D1/D2 `IM001`/`IM002` split; the
   unconditional tonic build; the mock/harness/ABI/cross-implementation fixture
