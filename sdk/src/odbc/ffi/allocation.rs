@@ -105,7 +105,9 @@ pub unsafe extern "system" fn SQLAllocHandle(
                         SQL_ERROR
                     }
                     Err(error) => {
-                        let sql_state = if error.is_auth_failure() {
+                        let sql_state = if error.is_server_failure() {
+                            "HY000"
+                        } else if error.is_auth_failure() {
                             "08S01"
                         } else {
                             "08001"

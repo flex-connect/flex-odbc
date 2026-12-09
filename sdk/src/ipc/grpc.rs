@@ -294,6 +294,8 @@ impl SessionReceiver for GrpcReceiver {
 
         match results.recv() {
             Ok(result) => {
+                // A server-reported failure is per-request; only a closed
+                // channel, malformed reply, or authentication rejection is fatal.
                 if let Err(IpcError::Closed | IpcError::Protocol(_) | IpcError::Unauthenticated) =
                     &result
                 {
@@ -423,17 +425,33 @@ async fn run_call(mut client: SidecarClient<Channel>, request: Request, shared: 
     }
 }
 
+/// The cross-SDK containment message a server answers when a handler panics.
+const HANDLER_PANIC_MESSAGE: &str = "sidecar handler panicked";
+
 /// Map a gRPC status onto the host's transport errors.
 ///
-/// `Cancelled` is a per-request abort, `Unavailable` means the channel is gone,
-/// and every other status (including tonic's own decode and size failures) is a
-/// protocol error carrying the code and message.
+/// `Cancelled` is a per-request abort and `Unavailable` means the channel is
+/// gone. `FailedPrecondition` and an `Internal` carrying the cross-SDK
+/// containment message are server-reported per-request failures that leave the
+/// channel usable. Every other status (including tonic's own decode and size
+/// failures, which also arrive as `Internal`) is a protocol error carrying the
+/// code and message.
 fn map_status(status: Status) -> IpcError {
     match status.code() {
         Code::Cancelled => IpcError::Aborted,
         Code::Unavailable => IpcError::Closed,
         Code::Unauthenticated | Code::PermissionDenied => IpcError::Unauthenticated,
+        Code::FailedPrecondition => server_failure(status),
+        Code::Internal if status.message() == HANDLER_PANIC_MESSAGE => server_failure(status),
         code => IpcError::Protocol(format!("gRPC {:?}: {}", code, status.message())),
+    }
+}
+
+/// Wrap a status the peer reported for one request.
+fn server_failure(status: Status) -> IpcError {
+    IpcError::Server {
+        code: format!("{:?}", status.code()),
+        message: status.message().to_owned(),
     }
 }
 
@@ -662,7 +680,8 @@ mod tests {
     use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
     use flex_odbc_proto::{
-        CancelResponse, ConnectRequest, HelloRequest, HelloResponse, request, response,
+        CancelResponse, ConnectRequest, HelloRequest, HelloResponse, OperationResponse, request,
+        response,
     };
 
     use super::test_support::{TestServer, WAIT};
@@ -1285,6 +1304,65 @@ mod tests {
         assert!(started.elapsed() < WAIT);
     }
 
+    /// Answer the first data call with the pinned panic status, then echo.
+    struct PanicOnce {
+        calls: AtomicUsize,
+    }
+
+    #[async_trait]
+    impl Sidecar for PanicOnce {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            if let Some(request::Body::Hello(_)) = request.body {
+                return Ok(hello_reply(request.request_id));
+            }
+            if self.calls.fetch_add(1, Ordering::SeqCst) == 0 {
+                return Err(Status::internal(HANDLER_PANIC_MESSAGE));
+            }
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: request.request_id,
+                body: Some(response::Body::Operation(OperationResponse {
+                    success: true,
+                    connection_id: 7,
+                    ..OperationResponse::default()
+                })),
+            }))
+        }
+    }
+
+    #[test]
+    fn server_failure_keeps_the_transport_alive() {
+        let server = TestServer::start(PanicOnce {
+            calls: AtomicUsize::new(0),
+        });
+        let session = Session::connect_grpc_plaintext(server.endpoint()).expect("connect");
+        session.request(0, hello_body(), Some(WAIT)).expect("hello");
+
+        let error = session
+            .request(1, connect_body(7), Some(WAIT))
+            .expect_err("the panicking call fails");
+        match error {
+            IpcError::Server { code, message } => {
+                assert_eq!(code, "Internal");
+                assert_eq!(message, HANDLER_PANIC_MESSAGE);
+            }
+            other => panic!("expected a server failure, got {other:?}"),
+        }
+        assert!(
+            !session.session_is_dead(),
+            "a per-request server failure leaves the transport alive"
+        );
+
+        session
+            .request(2, connect_body(7), Some(WAIT))
+            .expect("the next request round-trips");
+        wait_for_live(&server, 1);
+    }
+
     #[test]
     fn channel_closes_on_shutdown() {
         let server = TestServer::start(Echo);
@@ -1322,6 +1400,36 @@ mod tests {
             map_status(Status::unauthenticated("no token")).to_string(),
             "the sidecar rejected the client credentials"
         );
+
+        match map_status(Status::failed_precondition("the session is closed")) {
+            IpcError::Server { code, message } => {
+                assert_eq!(code, "FailedPrecondition");
+                assert_eq!(message, "the session is closed");
+            }
+            other => panic!("expected a server failure, got {other:?}"),
+        }
+        assert!(
+            map_status(Status::failed_precondition("closed")).is_server_failure(),
+            "a failed precondition is per-request"
+        );
+        assert!(
+            map_status(Status::internal(HANDLER_PANIC_MESSAGE)).is_server_failure(),
+            "the pinned panic containment status is per-request"
+        );
+        assert!(
+            map_status(Status::internal(HANDLER_PANIC_MESSAGE)).transport_applied_fate(),
+            "a server failure must not tear the session down"
+        );
+
+        // Any other `Internal` (tonic's own decode failure, for example) stays a
+        // fatal protocol error.
+        match map_status(Status::internal("some other message")) {
+            IpcError::Protocol(message) => {
+                assert!(message.contains("Internal"), "message: {message}");
+                assert!(message.contains("some other message"), "message: {message}");
+            }
+            other => panic!("expected a protocol error, got {other:?}"),
+        }
 
         match map_status(Status::invalid_argument("bad argument")) {
             IpcError::Protocol(message) => {
