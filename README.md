@@ -109,5 +109,6 @@ Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
 - [BUILD.md](./BUILD.md) — prerequisites, building, testing, and protobuf generation.
 - [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
 - [docs/odbc-support.md](./docs/odbc-support.md) — supported ODBC entrypoints by use case, with status and notes.
+- [docs/sidecar-guide.md](./docs/sidecar-guide.md) — how to write a sidecar: lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
 - [docs/adr/](./docs/adr/) — architecture decisions, including ADR 0010 (scrollable static cursors, `SQLFetchScroll`, and `SQLExtendedFetch`).
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.

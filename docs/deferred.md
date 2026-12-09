@@ -60,7 +60,7 @@ driver behavior to resolve an item silently.
   current-facing surface references a frame vector.
 - Needed: none. Slice 5 removes any remaining current-facing references.
 
-### 2026-12-09 — The three sample READMEs still describe the pipe and `--grpc` surface — open
+### 2026-12-09 — The three sample READMEs still describe the pipe and `--grpc` surface — resolved
 - Found by: odbc-reviewer, while reviewing `7-grpc-only-slice5-docs` (Phase 7)
 - Observed: `samples/rust-sample/README.md`, `samples/csharp-sample/README.md`,
   and `samples/java-sample/README.md` predate slice 4: they document
@@ -68,8 +68,8 @@ driver behavior to resolve an item silently.
   now run a TLS gRPC server by default with no `--grpc` flag.
 - Expected: the gRPC-only sample surface, as linked from `BUILD.md` and
   `docs/grpc-deployment.md`.
-- Needed: the queued `7-sidecar-developer-guide` task owns these READMEs;
-  update them there. Docs only; no code change.
+- Needed: none. `7-sidecar-developer-guide` rewrote all three sample READMEs
+  for the TLS gRPC server surface and linked them to `docs/sidecar-guide.md`.
 
 ### 2026-12-08 — gRPC `cancel-hang` cannot produce the cancel report line — resolved
 - Found by: odbc-coder, while implementing `7-grpc-only-slice3-fixtures` (Phase 7)

@@ -1,0 +1,648 @@
+# 1. Scope and reader
+
+This guide is for the engineer who writes a sidecar for flex-odbc: the server
+that owns the database client, the connection and statement state, and the
+result data, while `flex_odbc.dll` owns the ODBC C ABI. It describes the
+current gRPC-over-TLS transport only. The host is always the gRPC client and
+the sidecar is always the gRPC server.
+
+The normative sources are:
+
+- the protocol schema, `proto/service.proto` and the domain files beside it:
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/service.proto
+- the Rust server SDK, `crates/flex-odbc-server`:
+  https://github.com/flex-connect/flex-odbc/blob/main/crates/flex-odbc-server/src/lib.rs
+- the operator guide, `docs/grpc-deployment.md`:
+  https://github.com/flex-connect/flex-odbc/blob/main/docs/grpc-deployment.md
+- ADR 0002 (cancellation and concurrency), ADR 0004 (typed values), ADR 0007
+  (gRPC transport), ADR 0008 (transport authentication), and ADR 0009
+  (data-source authentication):
+  https://github.com/flex-connect/flex-odbc/tree/main/docs/adr
+
+Read this guide for the contract and the invariants. Read the `.proto` files
+for field-level detail; do not duplicate their schemas by hand. Read the
+deployment guide for operator-facing configuration, TLS provisioning, and
+failure SQLSTATEs.
+
+# 2. What the host owns and what the sidecar owns
+
+| Concern | Host (`flex_odbc.dll`) | Sidecar |
+|---|---|---|
+| ODBC surface | Exports the C ABI, validates handles, arguments, and function sequence | None |
+| Handles | Opaque environment, connection, statement, and descriptor tokens | Receives numeric connection and statement ids on the wire |
+| Diagnostics | Per-handle diagnostic records, return codes, ANSI/wide text | Supplies `sql_state` and `error_message` for its failures |
+| ODBC attributes | Stores and validates stmt/connect/env attributes | Receives `set_env_attr` and the execution-time values it implies |
+| Configuration | Reads the `ODBCINST.INI` driver key, resolves DSNs and connection strings | Receives the final connection string plus optional auth material |
+| Data-source auth | Infers the credential family, resolves secrets, runs OAuth2 and PKCE | Validates received material or parses the string when no material is sent |
+| Transport auth | TLS client, optional client certificate, bearer token metadata | TLS listener, optional mutual TLS, bearer token check |
+| Data transport | One channel per environment, request ids, deadlines, paging policy, cancel scheduling | gRPC service, one application session per channel |
+| Result conversion | Converts typed cells to the application's C targets | Produces typed cells that match each column's SQL type family |
+| Database work | None | Connections, cursors, query execution, catalog semantics, SQLSTATEs |
+
+The boundary is deliberate: the sidecar never sees an ODBC handle, a C data
+buffer, or a descriptor. It sees protocol messages and returns protocol
+messages.
+
+# 3. One-session-per-environment lifecycle
+
+The host opens exactly one TLS channel per ODBC environment at
+`SQLAllocHandle(SQL_HANDLE_ENV)`. It does not spawn the process:
+`SidecarCommand` is not part of the current configuration, so a local sidecar
+is started by the operator (or by the test harness) before the application
+connects. The channel is opened lazily at environment allocation, not at
+`SQLConnect`.
+
+```text
+SQLAllocHandle(ENV)
+  host -> sidecar   hello       (request_id 0)
+  sidecar -> host   HelloResponse
+  host -> sidecar   alloc_env   (request_id 1)
+  sidecar -> host   OperationResponse
+SQLDisconnect
+  host -> sidecar   disconnect
+SQLFreeHandle(DBC)
+  host -> sidecar   disconnect (only if still connected)
+  host -> sidecar   free_connect
+SQLFreeHandle(ENV)
+  host -> sidecar   free_env
+  host closes the channel
+```
+
+The `hello` and `alloc_env` handshake uses a fixed 30-second host deadline.
+Requests sent after the handshake are numbered monotonically from 2.
+
+- `SQLDisconnect` sends `disconnect` and keeps the channel and sidecar session
+  open, so a later `SQLConnect` on the same environment reuses it.
+- `SQLFreeHandle(DBC)` sends a best-effort `disconnect` when the connection is
+  still open, then `free_connect`. A live statement or explicit descriptor
+  handle makes the free `HY010` and sends nothing.
+- `SQLFreeHandle(ENV)` sends `free_env` and closes the channel. The reply and
+  any transport error are ignored because the environment is going away.
+  Freeing a parent with live children is `HY010` and sends nothing.
+
+The server side creates one application session per accepted channel. There is
+no pooling and no session reuse across channels. The session ends exactly
+once, on whichever event arrives first:
+
+- the reply to a routed `free_env` (the handler marks the reply to close);
+- the channel closing for any reason;
+- the idle policy closing a quiet channel;
+- server shutdown.
+
+The Rust server SDK (`SessionHandler::close`), the C# server
+(`ISessionHandler.Close`), and the Java server (`SessionHandler.close`) all
+run that cleanup exactly once. Load per-channel state in the session factory,
+not in process-global mutable state, so a closed channel releases it.
+
+The idle close defaults to 300 seconds without activity and never fires while
+a call is in flight. Setting the idle timeout to zero disables it. There is no
+reconnect: a closed or failed channel makes later calls fail fast, and the
+application must allocate a new environment.
+
+# 4. The gRPC transport and the v1 envelope
+
+`proto/service.proto` defines one unary RPC:
+
+```text
+service Sidecar {
+  rpc Call(Request) returns (Response);
+}
+```
+
+Every operation, including cancellation, is one unary call. HTTP/2 frames the
+messages, so there is no length prefix and no stdin/stdout protocol. The
+envelope is protocol version 1:
+
+```text
+Request  { protocol_version = 1; request_id; oneof body }
+Response { protocol_version = 1; request_id; oneof body }
+```
+
+Rules every sidecar must honor:
+
+- Echo `request_id` exactly. The host validates the echoed id and the reply's
+  `protocol_version`. A mismatch, or a reply with no body, is an envelope-level
+  protocol failure: the host reports `08S01` and shuts the session down.
+- Set `protocol_version` to 1. The host rejects another version with `08S01`.
+- Send exactly one reply per call. The generated service enforces one
+  response. A well-formed envelope that carries an unrelated `oneof` body is a
+  reply-shape error (`HY000`), not a transport failure.
+- The maximum encoded message size is 64 MiB in both directions. The Rust
+  server SDK and both native samples configure the limit; the host checks a
+  request size before sending it.
+- TLS is mandatory. There is no plaintext mode. If a `TransportTokenFile` is
+  configured, the host sends `authorization: Bearer <token>` metadata on every
+  call, including the out-of-band cancel. A token must be a legal gRPC
+  metadata value.
+- Log to stderr only. `stdout` carries no protocol traffic; keeping logs off
+  it preserves the existing deployment guidance and keeps the process usable
+  under a supervisor.
+- Do not put secrets in `error_message`. The host never logs a token, key
+  bytes, or PEM contents, and a sidecar should follow the same rule.
+
+The client imposes an internal one-second connect timeout so an unreachable
+endpoint fails fast. That internal bound is not an ODBC session deadline.
+
+# 5. Capability negotiation and authentication material
+
+The host sends `HelloRequest` with `min_version` and `max_version` set to 1 and
+with all four capability flags set to `true` because it can send each form.
+`HelloResponse.version` must be 1; another version is an establish-time
+transport failure and leaves a host-only environment whose connect reports
+`08001`.
+
+| Field | Meaning |
+|---|---|
+| `supports_cancel` | The sidecar can answer `CancelRequest` and interrupt or acknowledge a call |
+| `supports_auth_material` | The sidecar understands `ConnectRequest.auth` |
+| `supports_auth_config` | The sidecar understands the `auth_config` request |
+| `supports_static_cursor` | The sidecar can retain a bounded snapshot and serve position-addressed pages |
+
+Advertise a capability only when the behavior is implemented. A false bit is
+always safe; a true bit that is not honored produces a host-side failure or a
+degraded cursor.
+
+The data-source authentication exchange (ADR 0009) is gated by the same
+handshake:
+
+1. After `alloc_connect` and before `connect`, the host sends `auth_config`
+   only when both `supports_auth_material` and `supports_auth_config` are true.
+   The request carries the connection id and the raw connection string.
+2. `AuthConfigResponse` reports the accepted `methods`, the `required` family,
+   and optional OAuth2 provider metadata. An empty `methods` list means the
+   sidecar has no auth configuration; the host then uses its own inference.
+3. An explicit family the application selected is never switched. The
+   `required` field is consulted only when the application supplied no family
+   key; `ANONYMOUS` and `OAUTH2` with provider metadata are satisfiable, and a
+   required family with no credential source is `IM001`.
+4. The host sends `ConnectRequest.auth` only when `supports_auth_material` is
+   true. When `auth` is present it is authoritative: the sidecar uses it and
+   does not parse credential keys from `connection_string`. When it is absent,
+   the sidecar parses the string.
+
+`AuthMaterial` carries exactly one family: anonymous, basic, UID-only, bearer,
+API key, or OAuth2. The host validates the material before sending it. A
+material with no kind, an empty required field, an unknown API-key location, or
+a non-`Bearer` OAuth2 token type is `HY000`. A host configuration defect, such
+as a missing token source or `PWD` without `UID`, is `IM001`. A sidecar that
+rejects otherwise well-formed credentials answers `28000`. A malformed
+`auth_config` reply is `HY000`; an authentication transport failure is `08001`
+while establishing and `08S01` after a session exists.
+
+# 6. The request and response contract for every operation
+
+The `oneof body` field selects the operation. An absent body is a protocol
+error. Every operation below is sent by the current host.
+
+| Operation | Request message | Reply message | Owner and notes |
+|---|---|---|---|
+| `hello` | `HelloRequest` | `HelloResponse` | Environment; request id 0, fixed 30 s deadline |
+| `alloc_env` | `AllocEnvRequest` | `OperationResponse` | Environment; request id 1, fixed 30 s deadline |
+| `free_env` | `FreeEnvRequest` | `OperationResponse` | Environment; the reply closes the session |
+| `set_env_attr` | `SetEnvAttrRequest` | `OperationResponse` | Environment; `SQL_ATTR_ODBC_VERSION` |
+| `alloc_connect` | `AllocConnectRequest` | `OperationResponse` | Environment; reply sets nonzero `connection_id` |
+| `auth_config` | `AuthConfigRequest` | `AuthConfigResponse` | Connection; after alloc, before connect |
+| `connect` | `ConnectRequest` | `OperationResponse` | Connection; optional authoritative `auth` |
+| `disconnect` | `DisconnectRequest` | `OperationResponse` | Connection; the session stays open |
+| `free_connect` | `FreeConnectRequest` | `OperationResponse` | Connection; release the connection object |
+| `get_info` | `GetInfoRequest` | `GetInfoResponse` | Connection; text or numeric `oneof` value |
+| `prepare` | `PrepareRequest` | `OperationResponse` | Statement; result metadata, no rows |
+| `execute` | `ExecuteRequest` | `OperationResponse` | Statement; result and first bounded page |
+| `exec_direct` | `ExecDirectRequest` | `OperationResponse` | Statement; result and first bounded page |
+| `fetch` | `FetchRequest` | `OperationResponse` | Statement; next page, or an absolute page |
+| `free_stmt` | `FreeStmtRequest` | `OperationResponse` | Statement; best effort on free |
+| `describe_param` | `DescribeParamRequest` | `DescribeParamResponse` | Statement; one 1-based parameter |
+| `get_tables` | `GetTablesRequest` | `OperationResponse` | Statement; catalog result and first page |
+| `get_columns` | `GetColumnsRequest` | `OperationResponse` | Statement; catalog result and first page |
+| `get_primary_keys` | `GetPrimaryKeysRequest` | `OperationResponse` | Statement; `table` is required |
+| `get_foreign_keys` | `GetForeignKeysRequest` | `OperationResponse` | Statement; at least one table is set |
+| `get_statistics` | `GetStatisticsRequest` | `OperationResponse` | Statement; `table` is required |
+| `get_procedures` | `GetProceduresRequest` | `OperationResponse` | Statement; catalog result and first page |
+| `get_procedure_columns` | `GetProcedureColumnsRequest` | `OperationResponse` | Statement; catalog result and first page |
+| `get_table_privileges` | `GetTablePrivilegesRequest` | `OperationResponse` | Statement; catalog result and first page |
+| `get_column_privileges` | `GetColumnPrivilegesRequest` | `OperationResponse` | Statement; catalog result and first page |
+| `get_special_columns` | `GetSpecialColumnsRequest` | `OperationResponse` | Statement; identifier, scope, nullability |
+| `cancel` | `CancelRequest` | `CancelResponse` | Targets an in-flight `request_id`; no handle |
+
+Field-level definitions:
+
+- envelope and control messages:
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/driver.proto
+- environment:
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/env.proto
+- connection, `get_info`, and the catalog request filters:
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/connection.proto
+  and
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/statement.proto
+- result metadata:
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/result.proto
+- pages and rows:
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/page.proto
+  and
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/row.proto
+- data-source authentication:
+  https://github.com/flex-connect/flex-odbc/blob/main/proto/auth.proto
+
+Presence carries meaning in the catalog requests. A proto3 `optional` filter
+field that is unset is the application's null pointer (unconstrained); a set
+field is the application's text, including a valid zero-length string for a
+name with no characters. The backend owns the literal-versus-pattern
+semantics, and each message in `statement.proto` states which is which. For
+example, `CatalogName` is always a literal value; `SQLTables` and
+`SQLColumns` treat schema and table (and column) filters as search patterns;
+`SQLPrimaryKeys`, `SQLForeignKeys`, `SQLStatistics`, and
+`SQLSpecialColumns` treat every name as a literal; and the procedure and
+privilege requests mix literal and pattern fields as their comments describe.
+
+`ExecuteRequest` and `ExecDirectRequest` carry `repeated Parameter`. Each
+`Parameter` has a 1-based `number`, the application's `sql_type`, and a typed
+`Cell` whose variant must belong to that SQL type family. The host snapshots
+the APD at execution and omits unbound numbers. A sidecar that counts markers
+may reject a count mismatch with `07002`. `max_rows` is the page size; the host
+sends `PAGE_SIZE` (100), and `0` asks the sidecar for its default. When the
+sidecar advertised `supports_static_cursor`, execute requests may also carry
+`static_cursor` and a nonzero `row_limit` (from `SQL_ATTR_MAX_ROWS`).
+
+# 7. Result, Page, Cell, and the type families
+
+A result set is split into metadata and bounded pages so the host can pull
+rows without resending descriptors.
+
+- `OperationResponse.result` is a `Result` whose `columns` carry `name`,
+  `type_code` (an ODBC SQL type), `column_size`, `decimal_digits`, and
+  `nullable`. Send it once, with the prepare, execute, or catalog reply.
+- `OperationResponse.page` is a `Page` with `rows`, `has_more`, `first_row`,
+  and `row_count`. `first_row` is the 1-based row number of `rows[0]` and
+  `row_count` is the total snapshot size. A forward-only cursor ignores both;
+  catalog replies always report them because catalog requests carry no
+  cursor-type flag. A static snapshot uses them with the request's `start_row`.
+- `Page.rows` holds `Row` messages with one `Cell` per result column. The cell
+  count must match the column count; the host rejects a short row with
+  `HY000`.
+- `Cell.null` is explicit. A NULL cell carries no value. A non-NULL cell
+  carries exactly one typed `Value`.
+
+The host drives paging. It sends `max_rows = PAGE_SIZE` and requests the next
+page only when the current page reports `has_more`. A sidecar must return at
+most `max_rows` rows and must set `has_more` correctly. It may return fewer
+rows than `max_rows` before the end, but an incorrect `has_more` either
+truncates the result or causes an unnecessary call.
+
+A non-NULL `Value` variant must belong to the SQL type family of the column's
+`type_code`:
+
+| SQL type family | `Value` variant | Rule |
+|---|---|---|
+| `TINYINT`, `SMALLINT`, `INTEGER`, `BIGINT` | `integer` | Must fit the named type's range |
+| `NUMERIC`, `DECIMAL` | `decimal_value` | `scale` must equal the column's `decimal_digits`, in `0..=38` |
+| `REAL`, `FLOAT`, `DOUBLE` | `double_value` | Must be finite |
+| `BIT` | `bit` | Boolean |
+| `CHAR`, `VARCHAR`, `LONGVARCHAR`, `WCHAR`, `WVARCHAR`, `WLONGVARCHAR` | `text` | UTF-8 |
+| `TYPE_TIMESTAMP` | `timestamp` | Valid calendar fields, no time zone |
+| `BINARY`, `VARBINARY`, `LONGVARBINARY` | `binary` | Raw bytes |
+
+A mismatch, an out-of-range integer, a decimal scale that disagrees with
+`decimal_digits`, a non-finite double, an invalid timestamp, or a missing
+value on a non-NULL cell is a protocol error: the host reports `HY000` when it
+converts the cell. An unknown or out-of-range `type_code` is handled the same
+way. The host's `SQLGetData` and binding conversions then proceed from the
+validated typed value.
+
+# 8. OperationResponse and SQLSTATE ownership
+
+`OperationResponse` is the common reply for most operations. Its fields are:
+
+- `success`: the boolean outcome, used directly when `status` is
+  `UNSPECIFIED`;
+- `sql_state` and `error_message`: the diagnostic for a failure or a warning;
+- `status`: an explicit `OperationStatus`;
+- `result` and `page`: the row metadata and the next bounded page;
+- `connection_id`: set by `alloc_connect`, and it must be nonzero;
+- `affected_rows`: the row count for a searched DML, absent otherwise.
+
+The host resolves the outcome from `status`, falling back to `success` only
+when `status` is `OPERATION_STATUS_UNSPECIFIED`:
+
+| `status` | ODBC return | Diagnostic record |
+|---|---|---|
+| `SUCCESS` | `SQL_SUCCESS` | None |
+| `SUCCESS_WITH_INFO` | `SQL_SUCCESS_WITH_INFO` | `sql_state` (default `01000`) and message |
+| `NO_DATA` | `SQL_NO_DATA` | None |
+| `ERROR` | `SQL_ERROR` | `sql_state` (default `HY000`) and message |
+| `UNSPECIFIED` | From `success` | An error record when `success` is false |
+
+When a sidecar sets a non-`UNSPECIFIED` status it must keep `success`
+consistent: true for `SUCCESS` and `SUCCESS_WITH_INFO`, false for `NO_DATA`
+and `ERROR`. A sidecar may omit `status`, but setting it avoids ambiguity.
+
+SQLSTATE ownership is split:
+
+- The sidecar owns the SQLSTATEs for failures and warnings it detects in the
+  data source: invalid SQL, a missing object, an authentication rejection
+  (`28000`), a parameter-count mismatch (`07002`), an unsupported operation
+  (`HYC00`), or a data-source-specific condition. The host forwards the value
+  and message.
+- The host owns argument and sequence validation before a call: for example
+  `08002` for an already-open connection, `08003` for a closed one, `24000`
+  for an open cursor, `HY009`/`HY090` for invalid pointers and lengths,
+  `HY010` for a function-sequence error, `07009` for a bad column or
+  parameter number, `HYC00` for an unsupported feature, and `IM001` for an
+  unusable configuration.
+- The host owns transport failures: `08001` while establishing and `08S01`
+  after a session exists. A closed channel, an authentication rejection, or a
+  malformed envelope takes one of these and is not a sidecar SQLSTATE.
+- The host maps a missed attribute deadline to `HYT00` or `HYT01` (see
+  section 9), not to `08001`/`08S01`.
+- The host maps an envelope-level protocol failure, such as a mismatched
+  `request_id`, the wrong `protocol_version`, or a reply with no body, to
+  `08S01` and shuts the session down.
+- The host maps a well-formed reply of the wrong shape, a cell that violates
+  its type family, or a missing `describe_param` or `get_info` payload to
+  `HY000`. An absent `Result` on prepare, execute, or a catalog call means no
+  columns. An `alloc_connect` reply whose `connection_id` is 0 is `08001`.
+
+`affected_rows` is optional. Send it for a searched `UPDATE`, `INSERT`, or
+`DELETE` so `SQLRowCount` reports the count; the host rejects a value that
+does not fit `SQLLEN` as `HY000`. Do not send it for a `SELECT`.
+
+# 9. Deadlines, timeout attributes, and cancellation
+
+Each request carries the deadline of the ODBC attribute that governs it. A
+value of zero means no deadline. On expiry the host cancels the in-flight RPC
+and keeps the session; the request is lost, and later calls proceed. The
+timeout is not a transport failure.
+
+| Deadline | Governs | SQLSTATE on expiry | Handle |
+|---|---|---|---|
+| `SQL_ATTR_LOGIN_TIMEOUT` | `connect`, `auth_config` | `HYT00` | DBC |
+| `SQL_ATTR_QUERY_TIMEOUT` | `prepare`, `execute`, `exec_direct`, `fetch` | `HYT00` | Statement |
+| `SQL_ATTR_CONNECTION_TIMEOUT` | catalog calls, `get_info`, `describe_param` | `HYT01` | Calling handle |
+| Fixed 30-second constant | `hello`, `alloc_env`; environment lifecycle requests | `08001` | Environment |
+
+The fixed constant applies because no DBC attribute exists before a connection
+is allocated. A missed `hello` or `alloc_env` deadline leaves a host-only
+environment whose connect entrypoints report the stored `08001`; a transport
+failure on `set_env_attr` or `alloc_connect` also reports `08001`.
+`SQLDisconnect` reports `08S01` for any request error, and teardown
+notifications (`release_connection`, `notify_free_stmt`) discard their errors.
+`SQLFreeHandle(ENV)` drops a `free_env` error and succeeds.
+
+Cancellation is capability-negotiated, not a protocol version bump:
+
+- The host sends `CancelRequest` only when `HelloResponse.supports_cancel` is
+  true and an operation is in flight on the targeted connection or statement.
+- At most one cancel call is outstanding. A concurrent cancel is an advisory
+  success and writes no call.
+- The cancel is a separate unary call; the target's call is still running.
+  `CancelResponse` reports `target_request_id`, `accepted`, `success`,
+  `sql_state`, and `error_message`.
+- A connection-targeted `SQLCancelHandle(SQL_HANDLE_DBC, ...)` sends the call.
+  A statement-targeted `SQLCancel` or `SQLCancelHandle(SQL_HANDLE_STMT, ...)`
+  is an advisory no-op in the current host: with a supported in-flight
+  statement operation it reports success without sending, and with no
+  advertised support it reports `HYC00`.
+- The Rust server SDK, the C# server, and the Java server intercept a cancel
+  before the application handler, signal the in-flight call, and answer it
+  with `HY008` ("operation cancelled"). A handler need not implement cancel
+  when it uses one of those server surfaces. A custom server must do the same.
+- A sidecar that advertises `supports_cancel` should answer promptly even if
+  it cannot interrupt the underlying work, so the client is not left waiting.
+- A missed cancel acknowledgement is a transport failure (`08001`), and the
+  host shuts the session down.
+
+# 10. Configuration and registration
+
+The host reads configuration only from the registered `ODBCINST.INI` driver
+key, resolved under `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` in the 64-bit
+view. There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the process
+current directory is never searched. A value may be `REG_SZ` or
+`REG_EXPAND_SZ`; the host expands `%VAR%` references in an expandable value.
+A deployment test may set `FLEX_ODBC_ODBCINST_ROOT` to a path relative to
+`HKCU`.
+
+Required values:
+
+```text
+TransportEndpoint = https://sidecar.example.internal:443
+ProtocolType      = protobuf
+```
+
+`TransportEndpoint` must be `https://host[:port]` with no userinfo, path,
+query, or fragment. `ProtocolType` is case-insensitive. TLS material is
+required: a client certificate and key for a remote endpoint or mutual TLS, or
+either that pair or a token file for a loopback endpoint.
+
+```text
+TransportTlsCa         = ca.pem
+TransportTlsCert       = client.pem
+TransportTlsKey        = client-key.pem
+TransportTlsServerName = sidecar.example.internal
+TransportTokenFile     = sidecar.token
+```
+
+Paths are absolute or relative to the DLL directory; there is no `~`
+expansion, and environment variables are expanded only when the registry
+value is `REG_EXPAND_SZ`. The token is the first line of the file with
+ASCII whitespace trimmed. Material is read once at
+`SQLAllocHandle(SQL_HANDLE_ENV)`; there is no reload, rotation, or reconnect,
+so a changed certificate or token requires a new environment.
+
+The values `TransportType`, `SidecarCommand`, and `IpcTimeoutMs` are ignored.
+A driver key carrying `transport.token` or `transport.token.env` is ignored;
+`TransportTokenFile` is the only token source. An empty value counts as
+absent.
+
+A minimal registration for a local sidecar:
+
+```powershell
+$key = 'HKLM:\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc'
+$dll = (Resolve-Path 'target\release\flex_odbc.dll').Path
+New-Item -Path $key -Force | Out-Null
+New-ItemProperty -Path $key -Name Driver -Value $dll `
+  -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' `
+  -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name TransportEndpoint `
+  -Value 'https://127.0.0.1:8443' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name TransportTlsCa -Value 'ca.pem' `
+  -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name TransportTokenFile -Value 'sidecar.token' `
+  -PropertyType String -Force | Out-Null
+```
+
+`scripts\build-sdk.ps1 -Register` performs an equivalent registration when
+given the endpoint and trust material. The full key reference, endpoint
+grammar, TLS provisioning, and
+the configuration and transport failure SQLSTATE table are in
+https://github.com/flex-connect/flex-odbc/blob/main/docs/grpc-deployment.md.
+
+# 11. Testing a sidecar
+
+`flex-odbc-test-harness` drives the host through its ODBC lifecycle against a
+sidecar. It can link the SDK library or load a built DLL, and it starts each
+sidecar command once as a gRPC server.
+
+```text
+flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
+                       [--sidecar <command>]...
+```
+
+- `--library` drives the SDK library linked into the harness.
+- `--dll <path>` loads a built `flex_odbc.dll`. Without either flag, the
+  harness loads the newest built DLL under `target` (release or debug,
+  including build-script output), falling back to `--library`.
+- `--sidecar <command>` is a bare gRPC server command line and is repeatable.
+  The harness appends its own `--tls-cert`, `--tls-key`, `--bind
+  127.0.0.1:0`, and `--token-file` flags, waits for the server's
+  `grpc listening on <addr>` stderr line, and then points the driver key at
+  that endpoint. There is no `--grpc` flag in the harness or the samples; a
+  command that expects one is rejected as an unknown flag.
+- If no `--sidecar` is given, the harness reads newline-separated commands from
+  `FLEX_ODBC_CONFORMANCE_SIDECARS`; with neither, it runs an in-process TLS
+  CSV server.
+- `--replay` runs the captured function-baseline scenarios. `--queries` runs
+  the execute, fetch, and `SQLGetData` tier and compares the rows with
+  `test-data/expected/query-baselines.json`. The two combine.
+- `--dm` runs an opt-in tier through the Windows Driver Manager against an
+  already-registered driver and DSN. It cannot be combined with `--library`,
+  `--dll`, `--sidecar`, `--replay`, or `--queries`.
+
+The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every sidecar it
+starts. The CSV samples load their fixtures lazily, once per accepted channel;
+a load failure rejects that channel and the server keeps serving.
+
+A representative run against the Rust sample:
+
+```powershell
+cargo build --release -p flex-odbc
+cargo build -p flex-odbc-rust-sample
+cargo build -p flex-odbc-test-harness
+target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll `
+  --replay --queries --sidecar "target\debug\rust-sidecar.exe"
+```
+
+`--replay` plus `--queries` is the golden suite. It runs against the mock in
+`test-harness/tests` and unchanged against the Rust, C#, and Java samples.
+
+The SDK conformance fixture is `flex-odbc-mock-sidecar.exe`, built by
+`cargo build -p flex-odbc-test-harness`. It is the mock, not a starting point.
+Its behavior is driven by `MOCK_SIDECAR_*` environment variables:
+
+- `MOCK_SIDECAR_MODE` selects a fault or shape: `ok`, `exec-fail`,
+  `fetch-batches`, `wrong-request-id`, `no-response-body`, `hang`,
+  `hang-<operation>`, `slow`, `cancel-hang`, the `auth-*` modes, and the
+  catalog-specific failures. The binary's module comment is the full list.
+- `MOCK_SIDECAR_SQLSTATE` and `MOCK_SIDECAR_MESSAGE` override the failure
+  record for connect, execute, exec-direct, and prepare.
+- `MOCK_SIDECAR_REPORT=<file>` appends one line per received request, the
+  connection strings, and the prepare and free-statement traffic.
+- `MOCK_SIDECAR_PIDFILE=<file>` writes the process id at startup.
+
+Use the mock to learn which host paths exist; use the samples as the shape for
+a real server. The harness library API is documented in
+https://github.com/flex-connect/flex-odbc/blob/main/test-harness/README.md.
+
+# 12. A tour of the Rust, C#, and Java samples
+
+All three samples share one layering:
+
+```text
+entry point -> server -> controller -> backend -> model
+                                      |           |
+                                      +-> view ---+-> data
+```
+
+- `model` is the protobuf-free domain: fixture entities, result metadata,
+  typed row values, cursor and page policy, and normalized-query dispatch.
+- `data` loads and validates the CSV fixtures from `FLEX_ODBC_SAMPLE_DATA`.
+- `view` projects the model onto `Result`, `Page`, `Row`, and `Cell` and builds
+  response envelopes.
+- `backend` is the implementer surface. It owns connection and cursor state
+  and returns `OperationResponse`, `GetInfoResponse`, or
+  `DescribeParamResponse`.
+- `controller` routes each envelope to the environment, connection, or
+  statement handler.
+- `server` owns the TLS listener, per-channel session, authentication, cancel
+  interception, the message bound, and the idle close.
+
+The Rust sample is the reference implementation:
+
+- `samples/rust-sample/src/backend/mod.rs` defines the `Backend` trait.
+- `samples/rust-sample/src/grpc.rs` implements `SessionHandler` and
+  `SessionFactory` on top of the `flex-odbc-server` SDK.
+- `samples/rust-sample/src/controller/` routes the envelope;
+  `src/view/` builds responses.
+
+The `flex-odbc-server` surface is `ServerConfig` (bind address, `TlsIdentity`,
+optional `AuthToken`, idle timeout), `TlsIdentity` (certificate chain,
+unencrypted key, optional client CA), `AuthToken`, `SessionFactory` and
+`SessionHandler` (per-channel application state and `SessionReply`), `bind`,
+`BoundServer`, and `serve_blocking`. `SessionReply.close` marks the reply to
+a `free_env`; the SDK then runs `SessionHandler::close` exactly once.
+
+The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`
+is the implementer surface and `Server/Grpc*.cs` is the server. The Java
+sample uses Netty; `backend/SidecarBackend.java` is the implementer surface and
+`server/Grpc*.java` is the server. Both keep the same model/data/view/backend/
+controller/server split as the Rust sample.
+
+The `Backend` surface, in the order the host uses it:
+
+- `alloc_env`, `free_env`, `set_env_attr`
+- `alloc_connect`, `connect`, `disconnect`, `free_connect`
+- `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`
+- `describe_param`, `get_info`
+- `get_tables`, `get_columns`, `get_primary_keys`, `get_foreign_keys`,
+  `get_statistics`, `get_procedures`, `get_procedure_columns`,
+  `get_table_privileges`, `get_column_privileges`, `get_special_columns`
+
+To add a backend:
+
+1. Implement the backend interface in your language. Return an explicit
+   `OperationStatus` with a consistent `success` and a useful `sql_state` and
+   `error_message` for each failure.
+2. Own one connection map and one statement map per session. `alloc_connect`
+   must return a unique nonzero `connection_id`; statement ids are chosen by
+   the host and passed back on every statement request.
+3. Load per-channel state in the session factory's `create`, and release it in
+   `close` exactly once. Do not share a connection or cursor across channels.
+4. Keep the existing model, data, and view layers; replace only the backend
+   and, if needed, the server's session wiring.
+5. Add the new server command to the harness with `--sidecar`, then run
+   `--queries` and `--replay`. A backend that returns valid typed cells and
+   correct paging passes the same golden suite as the samples.
+
+The implementer-facing guide for the server SDK itself is
+https://github.com/flex-connect/flex-odbc/blob/main/crates/flex-odbc-server/src/lib.rs;
+the SDK's `bind`, `BoundServer`, and `serve_blocking` functions are the entry
+points for a Rust server.
+
+# 13. Implementer checklist
+
+- Echo `protocol_version = 1` and the exact `request_id`; send one reply per
+  call and a matching `oneof` body.
+- Advertise only implemented capabilities. A false capability is safe; a false
+  `supports_auth_material` makes bearer, API-key, and OAuth2 families `IM001`.
+- Set `status` on every operation response and keep `success` consistent.
+  Use `SUCCESS_WITH_INFO` for a warning and `NO_DATA` for a zero-row DML.
+- Return typed cells only for the column's SQL type family. Check integer
+  ranges, decimal scale, finiteness, and timestamp calendar fields before
+  sending.
+- Return bounded pages, no larger than `max_rows`, and set `has_more` exactly.
+  Do not require the host to ask for more than it needs.
+- Keep SQLSTATEs for data-source failures; let the host own argument,
+  sequence, timeout, and transport SQLSTATEs. Never return `08001` or `08S01`
+  for a data-source condition.
+- Log to stderr only and never log the connection string, auth material,
+  token, key bytes, or PEM contents.
+- Clean up a session exactly once: on the `free_env` reply, channel close,
+  idle close, or shutdown. Make `close` idempotent.
+- Answer a cancel promptly if you advertise `supports_cancel`. Do not block a
+  cancel behind the operation it targets; use the server SDK's intercept or
+  an equivalent out-of-band path.
+- Honor the configured TLS listener and bearer token. There is no anonymous or
+  plaintext mode; require a client CA or a token.
+- Register the server's `TransportEndpoint` and `ProtocolType=protobuf` in the
+  driver key, with the trust material or token the host will present.
+- Run the harness with `--replay --queries`, then the lifecycle, before
+  calling the sidecar done.

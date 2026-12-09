@@ -1,14 +1,10 @@
 # Rust sidecar sample
 
-A minimal, working sidecar for the flex-odbc host. It speaks protocol version 1:
-a versioned `Request`/`Response` envelope inside the host's framing,
-
-```
-[u32 little-endian length][Request or Response protobuf]
-```
-
-on stdin/stdout, one request and one response at a time. The host spawns one
-sidecar per ODBC environment and calls `alloc_env` at `SQLAllocEnv`.
+A minimal, working sidecar for the flex-odbc host. It speaks protocol version 1
+over the unary `Sidecar.Call` gRPC method on a TLS listener. The host opens one
+channel per ODBC environment and creates one application session per accepted
+channel. The implementer-facing contract is
+[docs/sidecar-guide.md](../../docs/sidecar-guide.md).
 
 ## Build
 
@@ -17,27 +13,61 @@ cargo build -p flex-odbc-rust-sample
 # -> target\debug\rust-sidecar.exe
 ```
 
-## Use it with the driver
+## Run the server
 
-The driver reads only the registered `ODBCINST.INI` driver key. Register it
-with `scripts\build-sdk.ps1 -Register`, or create
-`HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` by hand and set:
+The host is always the gRPC client and connects to the `TransportEndpoint` in
+the driver key; it does not start the process. Start the server first:
 
-```text
-SidecarCommand = C:\path\to\flex-odbc\target\debug\rust-sidecar.exe
-ProtocolType   = protobuf
+```powershell
+target\debug\rust-sidecar.exe --tls-cert server.pem --tls-key server-key.pem `
+  --client-ca client-ca.pem --bind 127.0.0.1:8443
 ```
 
-There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the process current
-directory is never searched. A relative `SidecarCommand` resolves against the
-DLL directory.
+```text
+rust-sidecar --tls-cert <PEM> --tls-key <PEM>
+    [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
+    [--idle-timeout-ms <N>]
+```
+
+- `--bind` defaults to `127.0.0.1:8443`; `--bind 127.0.0.1:0` asks the OS for
+  an ephemeral port and reports it on stderr
+  (`rust-sidecar: grpc listening on <addr>`).
+- `--tls-cert` and `--tls-key` are required. At least one of `--client-ca`
+  (mutual TLS) or `--token-file` (bearer token; first ASCII-trimmed line) is
+  required; there is no anonymous or plaintext mode.
+- `--idle-timeout-ms` defaults to `300000`; `0` disables the idle close.
+- A missing value, unknown flag, unreadable file, or invalid configuration is
+  a stderr usage error and a nonzero exit.
+- The SDK owns cancel interception. The hello advertises `supports_cancel`, and
+  a cancelled call reports `HY008`. The CSV handler is blocking and cannot
+  interrupt a running query; a late result is discarded and the next call runs
+  after it returns.
+
+## Use it with the driver
+
+The driver reads only the registered `ODBCINST.INI` driver key. Register a
+driver key for the endpoint the server listens on:
+
+```text
+TransportEndpoint  = https://127.0.0.1:8443
+ProtocolType       = protobuf
+TransportTlsCa     = ca.pem
+TransportTlsCert   = client.pem
+TransportTlsKey    = client-key.pem
+```
+
+A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
+`TransportTlsCert`/`TransportTlsKey`. There is no `driver.properties` and no
+`FLEX_ODBC_CONFIG`; the process current directory is never searched. Paths are
+absolute or relative to the DLL directory. `scripts\build-sdk.ps1 -Register
+-TransportEndpoint ... -TlsCa ... -TokenFile ...` writes the same key.
 
 The sidecar accepts any non-empty connection string and rejects strings
 containing `FAIL` so the error path can be exercised. It loads the fixture
 `customers.csv` and `orders.csv` from the directory named by
-`FLEX_ODBC_SAMPLE_DATA` at startup; an unset variable, missing file, or
-malformed CSV is a startup failure on stderr with a non-zero exit. The harness
-sets the variable to `test-data` for every sidecar it spawns.
+`FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset variable
+or a missing or malformed file rejects that channel and is reported on stderr.
+The harness sets the variable to `test-data` for every sidecar it starts.
 
 ## Data-source authentication
 
@@ -47,39 +77,8 @@ as the accepted methods and no required family, and `connect` accepts
 `AnonymousAuth` or `BasicAuth`; any other received family is rejected with
 `28000`. A malformed `AuthMaterial` (no single kind, an empty required field,
 or a non-`Bearer` token type) is `HY000`. When the host sends no `auth` field,
-the sample keeps its legacy connection-string parse. The sidecar never logs
-the connection string or the material.
-
-## gRPC mode
-
-The optional `grpc` feature serves the same backend over the remote transport
-(TLS only) using `crates/flex-odbc-server`. The default build keeps the pipe
-loop and compiles no tonic.
-
-```powershell
-cargo build -p flex-odbc-rust-sample --features grpc
-cargo test -p flex-odbc-rust-sample --features grpc
-```
-
-```text
-rust-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>
-    [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
-    [--idle-timeout-ms <N>]
-```
-
-- `--bind` defaults to `127.0.0.1:8443`; `--bind 127.0.0.1:0` reports the
-  ephemeral port on stderr (`rust-sidecar: grpc listening on <addr>`).
-- `--idle-timeout-ms` defaults to `300000`; `0` disables the idle close.
-- `--tls-cert`/`--tls-key` are required. At least one of `--client-ca`
-  (mutual TLS) or `--token-file` (bearer token; first ASCII-trimmed line) is
-  required; there is no anonymous mode.
-- A missing value, unknown flag, unreadable file, or invalid configuration is
-  a stderr usage error and a failure exit. Without the feature, `--grpc` is a
-  usage error rather than a silent pipe fallback.
-- The SDK owns cancel interception (the hello advertises `supports_cancel` and
-  a cancelled call reports `HY008`). The CSV backend's handler is blocking and
-  cannot interrupt a running query; a late result is discarded and the next
-  call runs after it returns.
+the sample parses credentials from the connection string. The sidecar never
+logs the connection string or the material.
 
 ## Test
 
@@ -95,33 +94,37 @@ harness.
 
 ```powershell
 cargo build -p flex-odbc-rust-sample
-cargo run -p flex-odbc-test-harness -- --library --sidecar "target\debug\rust-sidecar.exe"
+cargo build -p flex-odbc-test-harness
+cargo run -p flex-odbc-test-harness -- --library --sidecar `
+  "target\debug\rust-sidecar.exe"
 cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   --sidecar "target\debug\rust-sidecar.exe"
 cargo run -p flex-odbc-test-harness -- --library --replay --queries `
   --sidecar "target\debug\rust-sidecar.exe"
 ```
 
-`scripts/test.ps1` builds all three samples, runs the lifecycle against this
-one, and runs `--replay --queries` against the Rust, C#, and Java samples.
+The harness appends its own `--tls-cert`, `--tls-key`, `--bind 127.0.0.1:0`,
+and `--token-file` flags to each `--sidecar` command, so pass a bare command
+line. `scripts/test.ps1` builds all three samples, runs the lifecycle against
+this one, and runs `--replay --queries` against the Rust, C#, and Java samples.
 
 ## Extend it
 
 The crate is a library (`src/lib.rs`) plus a thin `src/main.rs`. The layers are:
 
-```
-main  ->  server  ->  controller  ->  backend  ->  model
-                                       |            |
-                                       +-> view ----+-> data
+```text
+main -> server -> controller -> backend -> model
+                                  |          |
+                                  +-> view --+-> data
 ```
 
-- `model` — fixture entities, result metadata, row values, cursor/page policy,
-  and normalized-query dispatch. No protobuf.
+- `model` — fixture entities, result metadata, row values, cursor and page
+  policy, and normalized-query dispatch. No protobuf.
 - `data` — reads `customers.csv` and `orders.csv` from
   `FLEX_ODBC_SAMPLE_DATA` and validates every row. No protobuf.
 - `view` — projects the model onto protobuf `Result`/`Page`/`Row`/`Cell` and
   builds response envelopes.
-- `backend` — `Backend` in `src/backend/mod.rs` is the implementer surface;
+- `backend` — `Backend` in `src/backend/mod.rs` is the implementer surface.
   `CsvBackend` in `src/backend/csv_backend.rs` loads the fixture data and
   answers the sample queries:
   - `alloc_env` / `free_env` — load and release client libraries or other
@@ -129,23 +132,30 @@ main  ->  server  ->  controller  ->  backend  ->  model
   - `set_env_attr` — apply `SQL_ATTR_ODBC_VERSION` and any future environment
     attributes.
   - `alloc_connect` / `free_connect` — create and release connection objects.
-    `alloc_connect` returns the unique `connection_id`.
+    `alloc_connect` returns the unique nonzero `connection_id`.
   - `connect` / `disconnect` — open and close the data source for a connection
     object, mapping failures to `(sql_state, message)`. `connect` receives the
-    optional ADR 0009 `AuthMaterial`; when it is present it is authoritative
-    and the backend must not parse credentials from the string.
+    optional `AuthMaterial`; when it is present it is authoritative and the
+    backend must not parse credentials from the string.
+  - `prepare`, `describe_param`, `execute`, `exec_direct`, `fetch`,
+    `free_stmt` — statement state, typed parameter substitution, result
+    metadata, and bounded pages.
+  - `get_info` and the catalog methods — connection information and catalog
+    results with their filter semantics.
 - `controller` — `RequestRouter` in `src/controller/mod.rs` routes the envelope
   and delegates to the handlers.
-- `transport` — `FrameCodec` in `src/transport/frame.rs` owns the framing.
-- `server` — `src/server.rs` owns the read/decode/route/write loop.
+- `server` — `src/grpc.rs` serves the router through the `flex-odbc-server`
+  SDK: the TLS listener, per-channel session, authentication, cancel
+  interception, the 64 MiB bound, and the idle close.
 
-Every handler returns an `OperationResponse`; the host maps `success`,
-`sql_state`, and `error_message` to ODBC diagnostics.
+Every handler returns an `OperationResponse`, a `GetInfoResponse`, or a
+`DescribeParamResponse`; the host maps the status, `sql_state`, and
+`error_message` to ODBC diagnostics.
 
 ## Notes
 
-- Log to stderr only. stdout is the frame stream; a stray `println!` will be
-  read as a frame header.
-- Keep `MAX_FRAME_BYTES` in sync with the host (64 MiB).
-- Answer every request in order and echo the request id; the host validates
-  both `protocol_version` and `request_id`.
+- Log to stderr only.
+- Echo `protocol_version` and `request_id`; the host validates both.
+- Keep the 64 MiB message bound in sync with the host.
+- One session per channel. Release its state in `close`, which runs once on a
+  `free_env` reply, channel close, idle close, or shutdown.
