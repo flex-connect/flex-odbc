@@ -141,13 +141,15 @@ other flow.
   and a positive integer `expires_in`. `verification_uri_complete` and
   `interval` are optional; an absent `interval` is 5 seconds. A
   non-positive `interval` or `expires_in` is malformed.
-- A missing required field, bad JSON, or a non-success HTTP status is
-  `HY000`; a network or TLS failure or the `OAuth2HttpTimeoutMs` deadline is
-  `08001`. A non-https endpoint is `IM001` before any request.
+- A missing required field, bad JSON, or a non-success HTTP status without an
+  OAuth `error` is `HY000`; a non-success status with an `error` is `28000`,
+  classified by the code. A network or TLS failure or the
+  `OAuth2HttpTimeoutMs` deadline is `08001`. A non-https endpoint is `IM001`
+  before any request.
 - `device_code` is single-use, is never persisted, and is zeroized when the
-  flow ends. It is carried as `Secret<String>`; `user_code` is likewise a
-  `Secret<String>` and `verification_uri_complete` is a `Secret<String>`
-  because it embeds the code.
+  flow ends. It is carried as `Secret<String>`; `user_code`,
+  `verification_uri`, and `verification_uri_complete` are `Secret<String>` too,
+  so a derived `Debug` cannot print them.
 
 ### 4. Polling and bounds (RFC 8628 §3.4-§3.5)
 
@@ -197,7 +199,7 @@ other flow.
 ```rust
 struct DeviceCodePrompt {
     user_code: Secret<String>,
-    verification_uri: String,
+    verification_uri: Secret<String>,
     verification_uri_complete: Option<Secret<String>>,
     expires_in: Duration,
 }
@@ -229,9 +231,9 @@ trait DeviceCodePresenter: Send + Sync {
 
 | Condition | SQLSTATE |
 |---|---|
-| Missing device authorization endpoint, non-https endpoint, configured client secret with `device_code`, unknown flow | `IM001` |
+| Missing explicit device authorization endpoint with no issuer, non-https explicit endpoint, configured client secret with `device_code`, unknown flow | `IM001` |
 | Device authorization, discovery, or token endpoint network/TLS failure or per-request timeout | `08001` |
-| Malformed device authorization response (missing required field, non-positive `expires_in`/`interval`), malformed token response, non-Bearer token type | `HY000` |
+| Malformed device authorization response (missing required field, non-positive `expires_in`/`interval`), discovery metadata missing `device_authorization_endpoint`, malformed token response, non-Bearer token type | `HY000` |
 | Presenter failure | `HY000` |
 | `access_denied` | `28000` |
 | `expired_token`, or the device code `expires_in` reached | `28000` |
@@ -244,7 +246,7 @@ trait DeviceCodePresenter: Send + Sync {
 
 - Never log or place in a diagnostic: `device_code`, `user_code`,
   `verification_uri`, `verification_uri_complete`, access or refresh tokens,
-  or the raw HTTP body.
+  or the raw HTTP body. All four device-flow values are `Secret<String>`.
 - `RecordedHttpRequest` gains `device_code` (and `user_code` if ever sent) to
   `is_secret_form_field`, so the scripted transport keeps the name only, never
   the value.
@@ -268,6 +270,7 @@ Extend `sdk/src/oauth/http.rs`; the names are frozen.
 | `missing-expires-in` | Omits `expires_in` (`HY000`). |
 | `malformed` | Invalid JSON (`HY000`). |
 | `http-error` | Non-success status with no OAuth `error` (`HY000`). |
+| `oauth-error` | Non-success status with `{"error":"invalid_client"}` (`28000`). |
 | `timeout` | Delayed beyond `OAuth2HttpTimeoutMs` (`08001`). |
 
 ### Token modes for the device grant
@@ -344,6 +347,7 @@ Device flow (`sdk/src/oauth/device.rs`):
 | `device_authorization_response_requires_device_code_user_code_verification_uri_and_expires_in` | Each missing field is `HY000`. |
 | `device_authorization_interval_defaults_to_5` | Absent `interval` yields a 5-second wait. |
 | `device_authorization_network_or_tls_failure_is_08001` | Transport failure or timeout is `08001`. |
+| `device_authorization_oauth_error_is_28000` | A non-success status with an `error` member is `28000`, classified by code. |
 | `device_poll_uses_the_device_code_grant_and_client_id` | The poll form is `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `device_code`, `client_id`. |
 | `device_poll_waits_interval_before_the_first_request_and_between_requests` | The recorded waits are `[5 s, 5 s, ...]` for the default interval. |
 | `authorization_pending_keeps_polling` | Pending is not terminal; the next poll happens after another interval. |
@@ -355,7 +359,7 @@ Device flow (`sdk/src/oauth/device.rs`):
 | `device_token_requires_access_token_and_bearer_type` | Missing `access_token` or a non-Bearer type is `HY000`. |
 | `device_token_caches_under_the_device_code_flow` | The partition includes `flow=device_code` and no secret hash. |
 | `device_refresh_token_refreshes_silently` | A cached device token refreshes with `grant_type=refresh_token` and no prompt. |
-| `device_code_and_user_code_never_appear_in_a_diagnostic` | A sentinel `device_code`/`user_code` is absent from every error text and debug output. |
+| `device_flow_values_never_appear_in_a_diagnostic` | Sentinel `device_code`, `user_code`, and both verification URIs are absent from every error text and debug output. |
 
 Presenter (`sdk/src/oauth/device.rs` or `sdk/src/platform.rs`):
 
@@ -393,7 +397,7 @@ pre-network paths.
 | `access_denied_is_28000_end_to_end` | `access_denied` is `28000`. |
 | `cached_device_token_connects_without_a_prompt` | A second connect reuses the cached token; no presenter call. |
 | `device_refresh_token_connects_silently` | The refresh grant runs with no presenter call. |
-| `device_code_and_user_code_never_appear_in_the_mock_report_diagnostics_or_stderr` | Sentinel values are absent from every observable. |
+| `device_flow_values_never_appear_in_the_mock_report_diagnostics_or_stderr` | Sentinel `device_code`, `user_code`, and verification URIs are absent from every observable. |
 | `non_https_device_authorization_endpoint_is_im001_end_to_end` | The configuration is rejected before any request. |
 
 ## Resolved decisions

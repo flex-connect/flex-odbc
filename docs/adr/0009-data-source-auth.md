@@ -381,8 +381,9 @@ for the process lifetime; a new process re-fetches.
 - The response must carry `device_code`, `user_code`, `verification_uri`, and
   a positive `expires_in`; `verification_uri_complete` and `interval` are
   optional, and an absent `interval` means 5 seconds. A missing required
-  field, bad JSON, or a non-success HTTP status is `HY000`; a network or TLS
-  failure is `08001`.
+  field, bad JSON, or a non-success HTTP status without an OAuth `error` is
+  `HY000`; a non-success status with an `error` is classified by its code and
+  is `28000` (decision 8); a network or TLS failure is `08001`.
 - The host presents `user_code` and `verification_uri` (decision 7) and polls
   the token endpoint with
   `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `device_code`,
@@ -472,7 +473,7 @@ the client-credentials flow and a pre-acquired token do not.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no device authorization endpoint or with a configured client secret | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |

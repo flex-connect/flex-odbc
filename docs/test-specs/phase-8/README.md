@@ -5,7 +5,7 @@ Frozen test contract for the coder; the architect owns this file.
 
 There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
 applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
-assertion exists. The oracle is the host tests named in the two specs. ADR 0009
+assertion exists. The oracle is the host tests named in the specs. ADR 0009
 is the frozen design and is normative over any capture; there are no captures
 for this phase. The Microsoft ODBC reference is normative for the connection
 entrypoints and for the SQLSTATE meanings; RFC 6749 §2.3.1, RFC 7636,
@@ -105,8 +105,13 @@ Reference-gap notes (not conflicts; ADR 0009 decides explicitly):
   local cancellation to `HY008`; the specs follow ADR 0009.
 - The reference defines `28000` as the data source rejecting the user
   identifier or authorization string. ADR 0009 §8 uses it for any credential
-  the data source or sidecar rejects, including OAuth2 `access_denied`, a
-  state/PKCE mismatch, and an `invalid_grant` with no permitted fallback.
+  the data source or sidecar rejects, including OAuth2 `access_denied`,
+  `expired_token`, another device-flow OAuth error, a state/PKCE mismatch, and
+  an `invalid_grant` with no permitted fallback.
+- The reference has no device-flow function and is silent on RFC 8628.
+  `oauth-device-code.md` and ADR 0009 decisions 5-10 decide the flow, and the
+  SQLSTATE mapping above applies to it; `HY008` and `28000` keep the ADR 0009
+  meanings described in the other notes.
 
 ## Credential-family precedence (ADR 0009 §1, verbatim)
 
@@ -139,18 +144,18 @@ occurrence wins.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
 | Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
 | Auth-config exchange transport failure | `08001` |
 | Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
-| OAuth2 `access_denied`, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
-| OAuth2 token/discovery endpoint network or TLS failure | `08001` |
-| Malformed OAuth2 HTTP or JSON response, or a missing/non-Bearer token type | `HY000` |
+| OAuth2 `access_denied`, `expired_token`, another device-flow OAuth error, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
+| OAuth2 token, discovery, or device authorization endpoint network or TLS failure | `08001` |
+| Malformed OAuth2 HTTP or JSON response (including a device authorization response missing a required field), or a missing/non-Bearer token type | `HY000` |
 | Interactive consent timeout or local cancellation | `HY008` |
-| Browser launch failure | `HY000` |
+| Browser launch or device-code presenter failure | `HY000` |
 | Token rejected by the data source after connect | `28000` on that call |
 
 `08001` is a connection-establishment failure; `08S01` stays reserved for the
