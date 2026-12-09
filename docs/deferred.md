@@ -626,10 +626,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   seconds; `gh run rerun <id> --failed` then passed.
 - Expected: delivery should rerun failed jobs a bounded number of times before
   counting an attempt as failed, and record the run id so the retry is
-  observable.
-- Needed: change `Invoke-Delivery` in `scripts/queue-runner.ps1`; separately,
-  the Java test should wait for server readiness instead of racing a fixed
-  timeout. No driver or wire change.
+  observable. The runner should also print each task's wall-clock runtime when
+  it finishes; `-Progress` already computes the per-stage intervals, so the
+  data exists and only needs a summary line at completion.
+- Needed: change `Invoke-Delivery` and the task-completion log in
+  `scripts/queue-runner.ps1`; separately, the Java test should wait for server
+  readiness instead of racing a fixed timeout. No driver or wire change.
 
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` treats deadline kill/reap as transport-neutral — open
 - Found by: architect, while refreshing the gRPC status surface
