@@ -91,8 +91,8 @@ live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
 ## Commands
 
 `-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, and `-Checkpoint` work without it.
-`-Progress -QueueNumber N` filters the report to one lane.
+`-Status`, `-Progress`, `-Unblock`, `-Remove`, and `-Checkpoint` work without
+it. `-Progress -QueueNumber N` filters the report to one lane.
 
 ```powershell
 # Run one lane (all runnable tasks) or a single task.
@@ -107,8 +107,16 @@ live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
 .\scripts\queue-runner.ps1 -Status -All
 .\scripts\queue-runner.ps1 -Status -QueueNumber 2
 
+# Draw the lane dependency flow after the task list.
+.\scripts\queue-runner.ps1 -Status -Diagram
+.\scripts\queue-runner.ps1 -Status -Diagram -All
+
 # Retry a blocked task.
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
+
+# Drop a task record under the queue lock. A claimed task is refused.
+.\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
+# removed 5-sqlgetcursornamew (was pending/fixture)
 
 # Move one task to the other lane; prints the old and new value.
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
@@ -119,6 +127,21 @@ live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
 # 5-sqlgetcursornamew - claimed - stage fixture_committed - claimed_at 2026-12-06T...
 ```
 
+`-Remove <id>` takes the queue lock, refuses a `claimed` task with an error
+and writes nothing, otherwise drops the record and saves through the same
+temp-file-plus-move path as every other write. It is the locked alternative to
+hand-editing `tasks.json`; it does not check dependents, so re-plan or re-add a
+needed task rather than removing one an open task waits on.
+
+`-Status -Diagram` draws each lane as a vertical chain in `depends_on` order,
+with `|` and `v` arrows between consecutive entries, a
+`[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage and
+attempt count, and a `CROSS-LANE` section listing dependency edges whose
+endpoints are in different lanes. By default it shows unfinished tasks plus the
+dependencies they transitively wait on; `-All` includes finished tasks, and
+`-QueueNumber N` draws only lane N (a cross-lane dependency is still named in
+`CROSS-LANE`).
+
 `-Plan` is a single planner pass: it instructs the planner to assign lanes and
 validates them afterwards, but it does not select or run a lane. Do not run it
 while a lane is running.
@@ -127,7 +150,7 @@ while a lane is running.
 
 Delivery waits for checks in two sequential budgets. Both default to the
 queue-level `check_wait_minutes` (integer minutes, `15` when absent), so the
-worst case is `2 x n` minutes:
+registration-plus-watch worst case is `2 x n` minutes:
 
 1. **registration** — poll `gh pr checks <pr>` every 10 seconds until a check
    run appears; on expiry the task fails with
@@ -137,13 +160,56 @@ worst case is `2 x n` minutes:
    statusCheckRollup` decides, and only an `Ok` rollup is merged. A timed-out
    watch is logged and is not treated as success by itself.
 
+The rollup is the final verdict. A check that is still `IN_PROGRESS` or
+`QUEUED` when the completion budget expires is pending, not failed: the runner
+keeps polling the rollup every 30 seconds under a hard cap of **one more**
+`n`-minute budget. Only a `COMPLETED` check with a non-success conclusion (or a
+StatusContext `ERROR`/`FAILURE`) is a failure. If checks are still pending at
+the hard cap, the task records `checks-failed` naming the pending checks and
+the attempts policy chooses pending or blocked. This is what prevents a
+green-in-progress build from losing an attempt.
+
+While both waits run, the runner also polls PR mergeability with
+`gh pr view --json mergeable,mergeStateStatus`. A `CONFLICTING` PR (or
+`mergeStateStatus: DIRTY`) stops the wait immediately instead of spending
+`check_wait_minutes` on checks GitHub will not start, records a `pr-conflict`
+event naming the conflicting paths, and repairs the branch.
+
+Conflicting paths are computed locally with
+`git merge-tree --write-tree --name-only origin/main <branch>`, which writes
+tree objects but changes no worktree. Repair is bounded by the queue setting
+`conflict_repair_attempts` (integer, `1` when absent, `0` disables) or the
+`-ConflictRepairAttempts N` override (used when `N` is greater than `0`),
+counted per delivery attempt:
+
+- the runner spawns one fresh `claude -p` repair agent in the lane worktree,
+  bounded by `stage_timeout_minutes`, with the task record, the conflicting
+  paths, and the rule that `git rebase`, `git merge`, and `git reset` are
+  denied;
+- the agent runs `git fetch origin`, records the branch tip, runs
+  `git checkout -B <branch> origin/main`, cherry-picks the reviewed commits
+  oldest first, resolves each conflict keeping the reviewed slice content plus
+  main's changes, verifies with `cargo fmt --all -- --check` and a targeted
+  `cargo check` for the touched crates, and pushes with
+  `git push --force-with-lease`;
+- the agent never edits `test-data` baselines or changes specs or expectations
+  so a check can pass, and never resolves a conflict by dropping reviewed
+  code. A substantive conflict (spec, baseline, or protocol change) is reported
+  instead of resolved;
+- a successful repair appends a `pr-repair` event and the attempt log, and the
+  runner re-polls checks. An exhausted or failed repair records the reason and
+  lets the attempts policy choose pending or blocked.
+
 `-CheckWaitMinutes N` overrides `check_wait_minutes` for one run. The
-`-Plan` skeleton writes `check_wait_minutes = 15`. The deterministic helper
-self-tests need no queue file or network:
+`-Plan` skeleton writes `check_wait_minutes = 15` and
+`conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
+The deterministic helper self-tests need no queue file or network:
 
 ```powershell
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
-# six PASS lines, then: all check-wait self-tests passed
+# eight PASS lines, then: all check-wait self-tests passed
+.\scripts\queue-runner.ps1 -SelfTestTooling
+# five PASS lines, then: all tooling self-tests passed
 ```
 
 ## Locking contract
@@ -154,7 +220,7 @@ architect's checkpoints, and `-Plan`. Every read-modify-write takes
 queue, and re-reads the file after acquiring it:
 
 - the claim loop (stale-claim reset, attempt exhaustion, lane selection, claim);
-- `-Checkpoint`, `-SetLane`, and `-Unblock`;
+- `-Checkpoint`, `-SetLane`, `-Unblock`, and `-Remove`;
 - the delivery writes (`pr-submitted`, `stage: pr_open`, merged, delivery
   failure);
 - `Set-TaskFailure` and the delivery progress events;
@@ -167,7 +233,8 @@ complete file; with the lock, a lost update between the lanes is not possible.
 (The one direct write is the initial empty-queue skeleton in `-Plan`, which
 runs under the lock.)
 
-Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, and `-Unblock`.
+Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, `-Unblock`, and
+`-Remove`.
 
 ## Task order
 

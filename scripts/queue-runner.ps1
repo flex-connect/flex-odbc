@@ -44,12 +44,24 @@ history only; no network or `gh`.
 
 .NOTES
 `-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, and `-Checkpoint` work without it.
+`-Status`, `-Progress`, `-Unblock`, `-Remove`, and `-Checkpoint` work without
+it.
 A run ignores `-RepoRoot`: lane N always resolves `.worktrees\lane<N>` under
 the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
 include finished tasks. `-Status -QueueNumber N` filters to one lane;
-`-Progress -QueueNumber N` filters the report the same way.
+`-Progress -QueueNumber N` filters the report the same way. Add `-Diagram` to
+draw each lane as a vertical dependency chain with status badges, plus a
+cross-lane edge list; without `-All` it shows unfinished tasks and the
+dependencies they transitively wait on.
+
+`-Remove <task-id>` takes the queue lock and drops a task record, refusing a
+claimed task and printing the removed status. It is the locked alternative to
+hand-editing `tasks.json`; use `-Unblock` to retry or `-SetLane` to move a task.
+
+When an attempt ends, the runner prints its wall-clock runtime and the same
+setup/fixture/coder/review/delivery totals as `-Progress`, computed by one
+shared helper.
 
 Use `-Checkpoint <task-id> [-Event <slug>] [-Detail <text>] [-Stage <stage>]`
 for every queue write outside a run: it takes the shared lock, re-reads the
@@ -63,11 +75,26 @@ path would resolve inside each worktree's own `target/`.
 Delivery waits for CI in two sequential budgets: first for a queued check run
 to register, then a fresh budget for it to finish. Each is
 `check_wait_minutes` (default 15) from the queue; `-CheckWaitMinutes N`
-overrides it for one run. The rollup verdict, not the watch exit code, decides
-the merge. `-SelfTestCheckWait` runs the check-wait self-tests (no queue file
-or network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs
-the lane-rebalance self-tests the same way, and `-SelfTestLaneWorktree` runs
-the lane-worktree self-tests against a throwaway repo under `%TEMP%`.
+overrides it for one run. Only completed non-success conclusions fail; a check
+still IN_PROGRESS or QUEUED when the completion budget expires keeps waiting
+under a hard cap of one more `check_wait_minutes`, then fails with the pending
+names. The rollup verdict, not the watch exit code, decides the merge.
+
+While checks are waited for, the runner polls PR mergeability. A CONFLICTING PR
+stops the wait immediately and records a `pr-conflict` event naming the
+conflicting paths (local `git merge-tree`, which changes no worktree). A fresh
+`claude -p` repair agent then replays the reviewed branch commits onto
+`origin/main` and force-pushes with `--force-with-lease`, bounded by
+`conflict_repair_attempts` (default 1, per delivery attempt) or
+`-ConflictRepairAttempts N`. If repair is exhausted or fails, the attempts
+policy chooses pending or blocked.
+
+`-SelfTestCheckWait` runs the check-wait self-tests (no queue file or network)
+and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
+lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
+lane-worktree self-tests against a throwaway repo under `%TEMP%`, and
+`-SelfTestTooling` covers the diagram, attempt-summary, and conflict-path
+helpers.
 
 A lane runner creates its branch from `origin/main` (`git fetch origin` then
 `git checkout -b <branch> origin/main`) and never checks out local `main`.
@@ -90,12 +117,15 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -Status
 .\scripts\queue-runner.ps1 -Status -All
 .\scripts\queue-runner.ps1 -Status -QueueNumber 2
+.\scripts\queue-runner.ps1 -Status -Diagram
 .\scripts\queue-runner.ps1 -Progress
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
+.\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
+.\scripts\queue-runner.ps1 -SelfTestTooling
 #>
 [CmdletBinding()]
 param(
@@ -105,6 +135,7 @@ param(
     [int]$TaskTimeoutMinutes = 0,
     [int]$StageTimeoutMinutes = 0,
     [int]$CheckWaitMinutes = 0,
+    [int]$ConflictRepairAttempts = 0,
     [int]$MaxTasks = 0,
     [ValidateRange(1, 3600)]
     [int]$IdlePollSeconds = 30,
@@ -113,11 +144,14 @@ param(
     [switch]$SelfTestCheckWait,
     [switch]$SelfTestRebalance,
     [switch]$SelfTestLaneWorktree,
+    [switch]$SelfTestTooling,
     [switch]$Once,
     [switch]$Status,
     [switch]$All,
+    [switch]$Diagram,
     [switch]$Progress,
     [string]$Unblock,
+    [string]$Remove,
     [string]$SetLane,
     [string]$Checkpoint,
     [string]$Event,
@@ -391,6 +425,14 @@ function Get-CheckWaitMinutes($queue) {
     return 15
 }
 
+function Get-ConflictRepairAttempts($queue) {
+    if ($ConflictRepairAttempts -gt 0) { return $ConflictRepairAttempts }
+    if ($queue.PSObject.Properties['conflict_repair_attempts'] -and $null -ne $queue.conflict_repair_attempts) {
+        return [Math]::Max(0, [int]$queue.conflict_repair_attempts)
+    }
+    return 1
+}
+
 function Get-LeaseMinutes($queue) {
     if ($queue.PSObject.Properties['lease_minutes'] -and $queue.lease_minutes) { [int]$queue.lease_minutes } else { 120 }
 }
@@ -595,12 +637,13 @@ function Set-TaskFailure($task, [string]$Message) {
 
 function Get-CheckVerdict($Rollup) {
     if ($null -eq $Rollup) {
-        return [pscustomobject]@{ Ok = $false; Failures = @('no checks in rollup') }
+        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
     }
     $checks = @($Rollup)
     if ($checks.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $false; Failures = @('no checks in rollup') }
+        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
     }
+    $pending = @()
     $failures = @()
     foreach ($check in $checks) {
         if ($null -eq $check) {
@@ -614,15 +657,21 @@ function Get-CheckVerdict($Rollup) {
                 $conclusion = [string]$check.conclusion
                 if ([string]$check.status -ne 'COMPLETED') {
                     $status = if ($check.status) { $check.status } else { 'status missing' }
-                    $failures += ('{0} {1}' -f $name, $status)
+                    $pending += ('{0} {1}' -f $name, $status)
                 } elseif ($conclusion -notin @('SUCCESS', 'SKIPPED', 'NEUTRAL')) {
                     $failures += ('{0} {1}' -f $name, $(if ($conclusion) { $conclusion } else { 'conclusion missing' }))
                 }
             }
             'StatusContext' {
                 $state = [string]$check.state
-                if ($state -ne 'SUCCESS') {
-                    $failures += ('{0} {1}' -f $name, $(if ($state) { $state } else { 'state missing' }))
+                if ($state -eq 'PENDING' -or $state -eq 'EXPECTED') {
+                    $pending += ('{0} {1}' -f $name, $state)
+                } elseif ($state -ne 'SUCCESS') {
+                    if ($state -eq 'ERROR' -or $state -eq 'FAILURE') {
+                        $failures += ('{0} {1}' -f $name, $state)
+                    } else {
+                        $pending += ('{0} {1}' -f $name, $(if ($state) { $state } else { 'state missing' }))
+                    }
                 }
             }
             default {
@@ -630,7 +679,11 @@ function Get-CheckVerdict($Rollup) {
             }
         }
     }
-    return [pscustomobject]@{ Ok = ($failures.Count -eq 0); Failures = @($failures) }
+    return [pscustomobject]@{
+        Ok       = ($failures.Count -eq 0 -and $pending.Count -eq 0)
+        Pending  = @($pending)
+        Failures = @($failures)
+    }
 }
 
 function Wait-ForCheckRegistration {
@@ -639,10 +692,14 @@ function Wait-ForCheckRegistration {
         [int]$WaitMinutes,
         [scriptblock]$Probe,
         [scriptblock]$Sleep,
-        [scriptblock]$UtcNow
+        [scriptblock]$UtcNow,
+        [scriptblock]$MergeableProbe = $null
     )
     $deadline = (& $UtcNow).AddMinutes($WaitMinutes)
     while ((& $UtcNow) -lt $deadline) {
+        if ($MergeableProbe -and (& $MergeableProbe)) {
+            return [pscustomobject]@{ Conflict = $true; Output = @(); Code = 0 }
+        }
         $result = & $Probe
         if ($null -eq $result -or -not (@($result.Output) -match 'no checks reported')) {
             return $result
@@ -654,8 +711,117 @@ function Wait-ForCheckRegistration {
     return $null
 }
 
+function Get-MergeConflictState($Json) {
+    if (-not $Json) { return 'UNKNOWN' }
+    try { $view = $Json | ConvertFrom-Json } catch { return 'UNKNOWN' }
+    if ([string]$view.mergeable -eq 'CONFLICTING') { return 'CONFLICTING' }
+    if ([string]$view.mergeStateStatus -eq 'DIRTY') { return 'CONFLICTING' }
+    if ([string]$view.mergeable -eq 'MERGEABLE') { return 'MERGEABLE' }
+    'UNKNOWN'
+}
+
+function Test-PrConflicting([string]$PrNumber) {
+    $json = gh pr view $PrNumber --json mergeable,mergeStateStatus 2>$null
+    if ($LASTEXITCODE -ne 0 -or -not $json) { return $false }
+    (Get-MergeConflictState $json) -eq 'CONFLICTING'
+}
+
+function Get-ConflictPathsFromMergeTree($Output, [int]$ExitCode) {
+    if ($ExitCode -eq 0) { return @() }
+    $lines = @($Output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+    if ($lines.Count -le 1) { return @() }
+    # The first line is the written tree OID; with --name-only the rest are paths.
+    @($lines | Select-Object -Skip 1)
+}
+
+function Get-ConflictingPaths([string]$Branch) {
+    if (-not $Branch) { return @() }
+    try {
+        $output = @(& git -C $script:RepoRoot merge-tree --write-tree --name-only origin/main $Branch 2>$null)
+        if ($LASTEXITCODE -eq 0) { return @() }
+        Get-ConflictPathsFromMergeTree $output $LASTEXITCODE
+    } catch { @() }
+}
+
+function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task) { return [pscustomobject]@{ Ok = $false; Reason = 'task missing' } }
+    $timeout = Get-StageTimeout $queue
+    $branch = [string]$task.branch
+    $pathText = if (@($Paths).Count -gt 0) { @($Paths) -join ', ' } else { '(none reported)' }
+    $taskJson = $task | ConvertTo-Json -Depth 10
+    $brief = @"
+You are the merge-conflict repair agent for queued task '$TaskId' on PR #$PrNumber.
+The runner detected that branch '$branch' conflicts with origin/main.
+Conflicting paths: $pathText
+
+Task record:
+$taskJson
+
+Repo rules. git rebase, git merge, and git reset are denied: do not use them.
+Do not edit test-data/expected/*, function-baselines.json, query-baselines.json,
+specs, or expectations to make a check pass. Never resolve a conflict by dropping
+reviewed code; keep the reviewed slice content plus main's changes.
+If the conflict is substantive (a spec, baseline, or protocol change), or you
+cannot resolve it without dropping reviewed code, stop, do not push, and exit
+with a non-zero status and a one-line reason.
+
+In $script:RepoRoot do exactly this:
+1. git fetch origin
+2. Record the old tip: git rev-parse $branch
+3. git checkout -B $branch origin/main
+4. Cherry-pick the commits from the recorded tip that origin/main does not have,
+   oldest first (git rev-list --reverse origin/main..<old tip>), resolving each
+   conflict as above.
+5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
+   crates touched by the replay.
+6. git push --force-with-lease origin $branch
+
+Report what you did in one short paragraph. Do not merge the PR.
+"@
+    $result = Invoke-Claude $brief $timeout $TaskId
+    Write-ProcessOutput $result
+    Write-Tail $result.Stdout
+    if ($result.TimedOut) {
+        return [pscustomobject]@{ Ok = $false; Reason = $result.Reason }
+    }
+    if ($result.ExitCode -ne 0) {
+        $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
+        return [pscustomobject]@{ Ok = $false; Reason = ("repair agent exited {0}: {1}" -f $result.ExitCode, $firstError) }
+    }
+    [pscustomobject]@{ Ok = $true; Reason = 'conflict repair succeeded' }
+}
+
+function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task) { return 'task missing' }
+    $limit = Get-ConflictRepairAttempts $queue
+    $paths = @(Get-ConflictingPaths ([string]$task.branch))
+    $pathText = if ($paths.Count -gt 0) { $paths -join ', ' } else { '(none reported)' }
+    $detail = 'PR #{0} conflicts with origin/main in: {1}' -f $PrNumber, $pathText
+    Add-DeliveryProgress $TaskId 'pr-conflict' $detail
+    if ($script:ConflictRepairsUsed -ge $limit) {
+        $message = 'conflict repair attempts exhausted ({0}); {1}' -f $limit, $detail
+        Add-DeliveryProgress $TaskId 'pr-repair' $message
+        Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $message)
+        return $message
+    }
+    $script:ConflictRepairsUsed++
+    Write-RunnerLog ('    PR #{0}: conflict repair {1}/{2} for {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $pathText)
+    $result = Invoke-ConflictRepair $TaskId $PrNumber $paths
+    $summary = if ($result.Ok) { 'pushed a replay of the reviewed commits' } else { $result.Reason }
+    Add-DeliveryProgress $TaskId 'pr-repair' ('PR #{0} repair {1}/{2}: {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary)
+    Write-RunnerLog ('    PR #{0}: repair {1}/{2} - {3} (log: {4})' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary, $script:LogPath)
+    if ($result.Ok) { return $null }
+    return $summary
+}
+
 function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
-    $n = Get-CheckWaitMinutes (Read-Queue)
+    $queue = Read-Queue
+    $n = Get-CheckWaitMinutes $queue
+    $script:ConflictRepairsUsed = 0
 
     $probe = {
         $lines = @(gh pr checks $PrNumber 2>&1)
@@ -663,48 +829,93 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     }
     $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
     $utcNow = { [DateTime]::UtcNow }
-    $registration = Wait-ForCheckRegistration -PrNumber $PrNumber -WaitMinutes $n -Probe $probe -Sleep $sleep -UtcNow $utcNow
-    if ($null -eq $registration) {
-        throw "CI checks did not register for PR #$PrNumber within $n minute(s)"
-    }
+    $mergeableProbe = { Test-PrConflicting $PrNumber }
 
     $ghCommand = Get-Command gh -ErrorAction SilentlyContinue
     if (-not $ghCommand) { throw 'gh was not found on PATH.' }
-    $completionDeadline = ([DateTime]::UtcNow).AddMinutes($n)
-    $watchMs = [int][Math]::Max(0, ($completionDeadline - [DateTime]::UtcNow).TotalMilliseconds)
-    $watch = Start-Process -FilePath $ghCommand.Source `
-        -ArgumentList @('pr', 'checks', $PrNumber, '--watch', '--interval', '30') `
-        -NoNewWindow -PassThru
-    $watchExited = if ($watchMs -gt 0) { $watch.WaitForExit($watchMs) } else { $false }
-    if (-not $watchExited) {
-        try { $watch.Kill() } catch { }
-        $watch.WaitForExit()
-        Write-RunnerLog ('    PR #{0}: gh pr checks --watch did not finish within {1} minute(s); checking the rollup' -f $PrNumber, $n)
-    }
-    $watchCode = if ($watchExited) { $watch.ExitCode } else { $null }
 
-    # Keep native output out of this function's return value. The watch runs in
-    # its own process, so nothing it prints reaches this pipeline (the #195 bug).
-    $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
-    $viewCode = $LASTEXITCODE
-    if ($viewCode -ne 0 -or -not $json) {
-        $failure = ('could not read the check rollup (gh pr view exit {0})' -f $viewCode)
-        Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $failure)
-        Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $failure)
-        return $false
+    while ($true) {
+        $registration = Wait-ForCheckRegistration -PrNumber $PrNumber -WaitMinutes $n `
+            -Probe $probe -Sleep $sleep -UtcNow $utcNow -MergeableProbe $mergeableProbe
+        if ($registration -and $registration.PSObject.Properties['Conflict'] -and $registration.Conflict) {
+            $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
+            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            continue
+        }
+        if ($null -eq $registration) {
+            throw "CI checks did not register for PR #$PrNumber within $n minute(s)"
+        }
+
+        $completionDeadline = ([DateTime]::UtcNow).AddMinutes($n)
+        $watch = Start-Process -FilePath $ghCommand.Source `
+            -ArgumentList @('pr', 'checks', $PrNumber, '--watch', '--interval', '30') `
+            -NoNewWindow -PassThru
+        $conflict = $false
+        while (-not $watch.HasExited) {
+            $remainingMs = ($completionDeadline - [DateTime]::UtcNow).TotalMilliseconds
+            if ($remainingMs -le 0) { break }
+            $sliceMs = [int][Math]::Min(10000, $remainingMs)
+            if ($watch.WaitForExit($sliceMs)) { break }
+            if (Test-PrConflicting $PrNumber) { $conflict = $true; break }
+        }
+        $watchExited = $watch.HasExited
+        if (-not $watchExited) {
+            try { $watch.Kill() } catch { }
+            $watch.WaitForExit()
+            Write-RunnerLog ('    PR #{0}: gh pr checks --watch did not finish within {1} minute(s); checking the rollup' -f $PrNumber, $n)
+        }
+        $watchCode = if ($watchExited) { $watch.ExitCode } else { $null }
+
+        if ($conflict) {
+            $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
+            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            continue
+        }
+
+        if ($watchExited -and $watchCode -ne 0) {
+            Write-RunnerLog ('    PR #{0}: gh pr checks --watch exited {1}' -f $PrNumber, $watchCode)
+        }
+
+        # The rollup is the final verdict. A check still IN_PROGRESS or QUEUED
+        # when the watch budget expires is pending, not failed: keep polling
+        # until the hard cap of one more check_wait_minutes.
+        $hardDeadline = ([DateTime]::UtcNow).AddMinutes($n)
+        while ($true) {
+            if (Test-PrConflicting $PrNumber) { $conflict = $true; break }
+            $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
+            $viewCode = $LASTEXITCODE
+            if ($viewCode -ne 0 -or -not $json) {
+                $failure = ('could not read the check rollup (gh pr view exit {0})' -f $viewCode)
+                Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $failure)
+                Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $failure)
+                return $false
+            }
+            $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
+            if ($verdict.Failures.Count -gt 0) {
+                $names = ($verdict.Failures -join ', ')
+                Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
+                Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
+                return $false
+            }
+            if ($verdict.Ok) {
+                Add-DeliveryProgress $TaskId 'checks-passed' ('PR #{0} checks passed' -f $PrNumber)
+                return $true
+            }
+            $remaining = ($hardDeadline - [DateTime]::UtcNow).TotalSeconds
+            if ($remaining -le 0) {
+                $names = (@($verdict.Pending) -join ', ')
+                Write-RunnerLog ('    PR #{0}: checks still pending at the hard cap - {1}' -f $PrNumber, $names)
+                Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks still pending after {1} extra minute(s): {2}' -f $PrNumber, $n, $names)
+                return $false
+            }
+            Start-Sleep -Seconds ([int][Math]::Min(30, [Math]::Max(1, $remaining)))
+        }
+        if ($conflict) {
+            $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
+            if ($null -ne $reason) { throw "merge conflict repair failed for PR #${PrNumber}: $reason" }
+            continue
+        }
     }
-    $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
-    if (-not $verdict.Ok) {
-        $names = ($verdict.Failures -join ', ')
-        Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
-        Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
-        return $false
-    }
-    if ($watchExited -and $watchCode -ne 0) {
-        Write-RunnerLog ('    PR #{0}: gh pr checks --watch exited {1}' -f $PrNumber, $watchCode)
-    }
-    Add-DeliveryProgress $TaskId 'checks-passed' ('PR #{0} checks passed' -f $PrNumber)
-    return $true
 }
 
 function Invoke-Delivery([string]$TaskId) {
@@ -937,9 +1148,64 @@ function Get-TaskSamplesFlag($Task) {
     } catch { return 'unknown' }
 }
 
+function Get-AttemptSummary($Attempt) {
+    $coderEvents = @('sdk-implemented', 'mock-implemented', 'sample-rust', 'sample-csharp', 'sample-java', 'gate-start', 'gate-done')
+    if ($null -eq $Attempt -or $Attempt.Count -eq 0) {
+        return [pscustomobject]@{ Text = ('setup - | fixture - | coder - | review - | delivery - | coder-events 0/{0}' -f $coderEvents.Count) }
+    }
+    $last = $Attempt.Count - 1
+    $testerIndex = Get-FirstProgressIndex $Attempt 'tester-start'
+    $coderIndex = Get-FirstProgressIndex $Attempt 'coder-start'
+    if ($coderIndex -lt 0) { $coderIndex = Get-FirstProgressIndex $Attempt 'fixture-committed' }
+    if ($coderIndex -lt 0) { $coderIndex = Get-FirstProgressIndex $Attempt 'coder-implemented' }
+    $reviewerIndex = Get-FirstProgressIndex $Attempt 'reviewer-start'
+    $reviewedIndex = Get-LastProgressIndex $Attempt 'reviewed'
+    $gateDoneIndex = Get-LastProgressIndex $Attempt 'gate-done'
+    $prIndex = Get-LastProgressIndex $Attempt 'pr-submitted'
+    $mergedIndex = Get-LastProgressIndex $Attempt 'merged'
+    $coderImplementedIndex = Get-LastProgressIndex $Attempt 'coder-implemented'
+
+    $coderEnd = -1
+    foreach ($candidate in @($gateDoneIndex, $reviewerIndex, $coderImplementedIndex, $prIndex, $mergedIndex, $last)) {
+        if ($candidate -gt $coderIndex) { $coderEnd = $candidate; break }
+    }
+    $reviewStart = $reviewerIndex
+    $reviewEnd = -1
+    foreach ($candidate in @($reviewedIndex, $prIndex, $mergedIndex)) {
+        if ($candidate -gt $reviewStart) { $reviewEnd = $candidate; break }
+    }
+    $deliveryEnd = if ($mergedIndex -gt $prIndex) { $mergedIndex } else { -1 }
+
+    $parts = @()
+    $parts += ('setup {0}' -f (Format-TimeSpan (Get-ProgressInterval $Attempt 0 $testerIndex)))
+    $parts += ('fixture {0}' -f (Format-TimeSpan (Get-ProgressInterval $Attempt $testerIndex $coderIndex)))
+    $parts += ('coder {0}' -f (Format-TimeSpan (Get-ProgressInterval $Attempt $coderIndex $coderEnd)))
+    $parts += ('review {0}' -f (Format-TimeSpan (Get-ProgressInterval $Attempt $reviewStart $reviewEnd)))
+    $parts += ('delivery {0}' -f (Format-TimeSpan (Get-ProgressInterval $Attempt $prIndex $deliveryEnd)))
+    $present = @($Attempt | Where-Object { $coderEvents -contains ([string]$_.event) } | ForEach-Object { [string]$_.event } | Sort-Object -Unique).Count
+    $parts += 'coder-events {0}/{1}' -f $present, $coderEvents.Count
+    [pscustomobject]@{ Text = ($parts -join ' | ') }
+}
+
+function Write-CompletionSummary([string]$TaskId, $StartedAt) {
+    try {
+        $task = Find-Task (Read-Queue) $TaskId
+        if (-not $task) { return }
+        $entries = Get-TaskProgress $task
+        $attempt = @()
+        if ($entries.Count -gt 0) {
+            $start = Get-LastProgressIndex $entries 'claimed'
+            if ($start -lt 0) { $start = 0 }
+            $attempt = @($entries[$start..($entries.Count - 1)])
+        }
+        $summary = Get-AttemptSummary $attempt
+        $runtime = if ($StartedAt) { Format-TimeSpan ([DateTime]::UtcNow - $StartedAt) } else { '-' }
+        Write-RunnerLog ('    runtime {0} | {1}' -f $runtime, $summary.Text)
+    } catch { }
+}
+
 function Write-ProgressReport($Tasks, [int]$LaneFilter) {
     if ($Tasks.Count -eq 0) { Write-Host '(queue is empty)'; return }
-    $coderEvents = @('sdk-implemented', 'mock-implemented', 'sample-rust', 'sample-csharp', 'sample-java', 'gate-start', 'gate-done')
     $printed = $false
     foreach ($task in $Tasks) {
         $lane = Get-TaskLane $task
@@ -968,40 +1234,134 @@ function Write-ProgressReport($Tasks, [int]$LaneFilter) {
         $start = Get-LastProgressIndex $entries 'claimed'
         if ($start -lt 0) { $start = 0 }
         $attempt = @($entries[$start..($entries.Count - 1)])
-        $last = $attempt.Count - 1
-        $testerIndex = Get-FirstProgressIndex $attempt 'tester-start'
-        $coderIndex = Get-FirstProgressIndex $attempt 'coder-start'
-        if ($coderIndex -lt 0) { $coderIndex = Get-FirstProgressIndex $attempt 'fixture-committed' }
-        if ($coderIndex -lt 0) { $coderIndex = Get-FirstProgressIndex $attempt 'coder-implemented' }
-        $reviewerIndex = Get-FirstProgressIndex $attempt 'reviewer-start'
-        $reviewedIndex = Get-LastProgressIndex $attempt 'reviewed'
-        $gateDoneIndex = Get-LastProgressIndex $attempt 'gate-done'
-        $prIndex = Get-LastProgressIndex $attempt 'pr-submitted'
-        $mergedIndex = Get-LastProgressIndex $attempt 'merged'
-        $coderImplementedIndex = Get-LastProgressIndex $attempt 'coder-implemented'
-
-        $coderEnd = -1
-        foreach ($candidate in @($gateDoneIndex, $reviewerIndex, $coderImplementedIndex, $prIndex, $mergedIndex, $last)) {
-            if ($candidate -gt $coderIndex) { $coderEnd = $candidate; break }
-        }
-        $reviewStart = $reviewerIndex
-        $reviewEnd = -1
-        foreach ($candidate in @($reviewedIndex, $prIndex, $mergedIndex)) {
-            if ($candidate -gt $reviewStart) { $reviewEnd = $candidate; break }
-        }
-        $deliveryEnd = if ($mergedIndex -gt $prIndex) { $mergedIndex } else { -1 }
-
-        $parts = @()
-        $parts += ('setup {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt 0 $testerIndex)))
-        $parts += ('fixture {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt $testerIndex $coderIndex)))
-        $parts += ('coder {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt $coderIndex $coderEnd)))
-        $parts += ('review {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt $reviewStart $reviewEnd)))
-        $parts += ('delivery {0}' -f (Format-TimeSpan (Get-ProgressInterval $attempt $prIndex $deliveryEnd)))
-        $present = @($attempt | Where-Object { $coderEvents -contains ([string]$_.event) } | ForEach-Object { [string]$_.event } | Sort-Object -Unique).Count
-        $parts += 'coder-events {0}/{1}' -f $present, $coderEvents.Count
-        Write-Host ('  summary: {0}' -f ($parts -join ' | '))
+        $summary = Get-AttemptSummary $attempt
+        Write-Host ('  summary: {0}' -f $summary.Text)
     }
     if (-not $printed) { Write-Host '(no tasks in the selected lane)' }
+}
+
+function Get-DependencyOrder($Tasks) {
+    $remaining = [System.Collections.Generic.List[object]]::new()
+    foreach ($task in @($Tasks)) { [void]$remaining.Add($task) }
+    $laneIds = @{}
+    foreach ($task in @($Tasks)) { $laneIds[[string]$task.id] = $true }
+    $emitted = @{}
+    $ordered = [System.Collections.Generic.List[object]]::new()
+    while ($remaining.Count -gt 0) {
+        $picked = $null
+        foreach ($task in $remaining) {
+            $ready = $true
+            if ($task.PSObject.Properties['depends_on'] -and $task.depends_on) {
+                foreach ($dependency in @($task.depends_on)) {
+                    $depId = [string]$dependency
+                    if ($laneIds.ContainsKey($depId) -and -not $emitted.ContainsKey($depId)) {
+                        $ready = $false
+                        break
+                    }
+                }
+            }
+            if ($ready) { $picked = $task; break }
+        }
+        if (-not $picked) { $picked = $remaining[0] }
+        [void]$ordered.Add($picked)
+        $emitted[[string]$picked.id] = $true
+        [void]$remaining.Remove($picked)
+    }
+    $ordered
+}
+
+function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
+    $allTasks = @($Tasks)
+    $byId = @{}
+    foreach ($task in $allTasks) { if ($task.id) { $byId[[string]$task.id] = $task } }
+
+    $selectedIds = [System.Collections.Generic.List[string]]::new()
+    $selected = @{}
+
+    if ($All) {
+        foreach ($task in $allTasks) {
+            if ($LaneFilter -and (Get-TaskLane $task) -ne $LaneFilter) { continue }
+            $id = [string]$task.id
+            if (-not $id -or $selected.ContainsKey($id)) { continue }
+            $selected[$id] = $true
+            [void]$selectedIds.Add($id)
+        }
+    } else {
+        foreach ($task in $allTasks) {
+            if ($LaneFilter -and (Get-TaskLane $task) -ne $LaneFilter) { continue }
+            if ($task.status -eq 'done') { continue }
+            $id = [string]$task.id
+            if (-not $id -or $selected.ContainsKey($id)) { continue }
+            $selected[$id] = $true
+            [void]$selectedIds.Add($id)
+        }
+        $pending = [System.Collections.Generic.Queue[string]]::new()
+        foreach ($id in @($selectedIds)) { $pending.Enqueue($id) }
+        while ($pending.Count -gt 0) {
+            $id = $pending.Dequeue()
+            $task = $byId[$id]
+            if (-not $task -or -not $task.PSObject.Properties['depends_on'] -or -not $task.depends_on) { continue }
+            foreach ($dependency in @($task.depends_on)) {
+                $depId = [string]$dependency
+                if ($selected.ContainsKey($depId)) { continue }
+                if (-not $byId.ContainsKey($depId)) { continue }
+                $selected[$depId] = $true
+                [void]$selectedIds.Add($depId)
+                $pending.Enqueue($depId)
+            }
+        }
+    }
+
+    $lanes = if ($LaneFilter) { @($LaneFilter) } else { @(1, 2) }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($lane in $lanes) {
+        $laneTasks = @($selectedIds | ForEach-Object { $byId[$_] } |
+            Where-Object { $null -ne $_ -and (Get-TaskLane $_) -eq $lane })
+        $lines.Add(('LANE {0}' -f $lane))
+        if ($laneTasks.Count -eq 0) {
+            $lines.Add('  (no tasks)')
+            $lines.Add('')
+            continue
+        }
+        $ordered = Get-DependencyOrder $laneTasks
+        for ($i = 0; $i -lt $ordered.Count; $i++) {
+            $task = $ordered[$i]
+            $status = if ($task.status) { [string]$task.status } else { 'pending' }
+            $stage = if ($task.stage) { [string]$task.stage } else { '-' }
+            $attempts = if ($null -ne $task.attempts) { [int]$task.attempts } else { 0 }
+            $lines.Add(('  [{0}] {1}  stage {2}  attempts {3}' -f $status, $task.id, $stage, $attempts))
+            if ($i -lt $ordered.Count - 1) {
+                $lines.Add('     |')
+                $lines.Add('     v')
+            }
+        }
+        $lines.Add('')
+    }
+
+    $lines.Add('CROSS-LANE')
+    $edges = 0
+    foreach ($id in $selectedIds) {
+        $task = $byId[$id]
+        if (-not $task.PSObject.Properties['depends_on'] -or -not $task.depends_on) { continue }
+        $lane = Get-TaskLane $task
+        foreach ($dependency in @($task.depends_on)) {
+            $depId = [string]$dependency
+            if (-not $selected.ContainsKey($depId)) { continue }
+            $depTask = $byId[$depId]
+            $depLane = Get-TaskLane $depTask
+            if ($depLane -eq $lane) { continue }
+            $lines.Add(('  {0} (lane {1}) -> {2} (lane {3})' -f $task.id, $lane, $depTask.id, $depLane))
+            $edges++
+        }
+    }
+    if ($edges -eq 0) { $lines.Add('  (none)') }
+    $lines
+}
+
+function Write-StatusDiagram($Tasks, [int]$LaneFilter, [bool]$All) {
+    $lines = Get-DiagramLines $Tasks $LaneFilter $All
+    Write-Host ''
+    foreach ($line in $lines) { Write-Host $line }
 }
 
 # Deterministic check-wait cases: no Pester, gh, real sleep, queue file, or
@@ -1117,20 +1477,53 @@ function Invoke-CheckWaitSelfTests {
     $failure = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'COMPLETED'; conclusion = 'FAILURE' }
     $verdict = Get-CheckVerdict -Rollup @($failure)
     Assert-CwTrue (-not $verdict.Ok) 'completed-failure-blocks' 'COMPLETED/FAILURE must block'
+    Assert-CwEqual (@($verdict.Failures).Count) 1 'completed-failure-blocks' 'COMPLETED/FAILURE must be a failure'
     $success = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'COMPLETED'; conclusion = 'SUCCESS' }
     $verdict = Get-CheckVerdict -Rollup @($success)
     Assert-CwTrue ($verdict.Ok) 'completed-failure-blocks' 'COMPLETED/SUCCESS must pass'
-    $pending = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'IN_PROGRESS'; conclusion = $null }
-    $verdict = Get-CheckVerdict -Rollup @($pending)
-    Assert-CwTrue (-not $verdict.Ok) 'completed-failure-blocks' 'non-COMPLETED must block'
     Write-Host 'PASS completed-failure-blocks'
 
-    # --- missing-rollup-blocks ---------------------------------------------
+    # --- pending-is-not-failed ---------------------------------------------
+    $running = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'IN_PROGRESS'; conclusion = $null }
+    $queued = [pscustomobject]@{ __typename = 'CheckRun'; name = 'test'; status = 'QUEUED'; conclusion = $null }
+    $verdict = Get-CheckVerdict -Rollup @($running, $queued)
+    Assert-CwTrue (-not $verdict.Ok) 'pending-is-not-failed' 'a running check must not pass yet'
+    Assert-CwEqual (@($verdict.Failures).Count) 0 'pending-is-not-failed' 'IN_PROGRESS/QUEUED must not be failures'
+    Assert-CwEqual (@($verdict.Pending).Count) 2 'pending-is-not-failed' 'both checks must be pending'
+    $contextPending = [pscustomobject]@{ __typename = 'StatusContext'; context = 'lint'; state = 'PENDING' }
+    $contextExpected = [pscustomobject]@{ __typename = 'StatusContext'; context = 'docs'; state = 'EXPECTED' }
+    $contextError = [pscustomobject]@{ __typename = 'StatusContext'; context = 'scan'; state = 'ERROR' }
+    $verdict = Get-CheckVerdict -Rollup @($contextPending, $contextExpected, $contextError)
+    Assert-CwEqual (@($verdict.Pending).Count) 2 'pending-is-not-failed' 'PENDING/EXPECTED contexts are pending'
+    Assert-CwEqual (@($verdict.Failures).Count) 1 'pending-is-not-failed' 'an ERROR context is a failure'
+    Write-Host 'PASS pending-is-not-failed'
+
+    # --- conflict-stops-registration-wait ----------------------------------
+    $clock = New-CwClock
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        [pscustomobject]@{ Output = @('no checks reported'); Code = 0 }
+    }.GetNewClosure()
+    $mergeable = { $true }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $result = Wait-ForCheckRegistration -PrNumber '42' -WaitMinutes 1 -Probe $probe -Sleep $sleep -UtcNow $utcNow -MergeableProbe $mergeable
+    Assert-CwTrue ($null -ne $result -and $result.Conflict) 'conflict-stops-registration-wait' 'expected a conflict sentinel'
+    Assert-CwEqual $clock.Sleeps 0 'conflict-stops-registration-wait' 'no sleep before stopping'
+    Write-Host 'PASS conflict-stops-registration-wait'
+
+    # --- missing-rollup-is-pending -----------------------------------------
     $verdict = Get-CheckVerdict -Rollup $null
-    Assert-CwTrue (-not $verdict.Ok) 'missing-rollup-blocks' 'null rollup must block'
+    Assert-CwTrue (-not $verdict.Ok) 'missing-rollup-is-pending' 'null rollup must not pass'
+    Assert-CwEqual (@($verdict.Pending).Count) 1 'missing-rollup-is-pending' 'null rollup is pending, not failed'
     $verdict = Get-CheckVerdict -Rollup @()
-    Assert-CwTrue (-not $verdict.Ok) 'missing-rollup-blocks' 'empty rollup must block'
-    Write-Host 'PASS missing-rollup-blocks'
+    Assert-CwTrue (-not $verdict.Ok) 'missing-rollup-is-pending' 'empty rollup must not pass'
+    Assert-CwEqual (@($verdict.Pending).Count) 1 'missing-rollup-is-pending' 'empty rollup is pending, not failed'
+    Write-Host 'PASS missing-rollup-is-pending'
 }
 
 # Deterministic rebalance cases: no queue file or network.
@@ -1293,6 +1686,120 @@ function Invoke-LaneWorktreeSelfTests {
     }
 }
 
+# Deterministic tooling cases: diagram lines, attempt summary, merge-conflict
+# classification, and setting precedence. No queue file, gh, git, or network.
+function Invoke-ToolingSelfTests {
+    function Assert-TlTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-TlEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function New-DgTask([string]$Id, [int]$Lane, [string]$Status, [string]$Stage, [int]$Attempts, [string[]]$DependsOn = @()) {
+        $task = [pscustomobject]@{ id = $Id; status = $Status; stage = $Stage; attempts = $Attempts; queue = $Lane }
+        if ($DependsOn.Count -gt 0) {
+            $task | Add-Member -NotePropertyName depends_on -NotePropertyValue @($DependsOn)
+        }
+        $task
+    }
+
+    # --- diagram-order-and-badges ------------------------------------------
+    $tasks = @(
+        (New-DgTask 'dependent' 1 'pending' 'fixture' 0 @('dependency')),
+        (New-DgTask 'dependency' 1 'done' 'merged' 1),
+        (New-DgTask 'unrelated' 2 'done' 'merged' 1)
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue ($text.Contains('[done] dependency  stage merged  attempts 1')) 'diagram-order-and-badges' ('done badge with stage and attempts; got: ' + $text)
+    Assert-TlTrue ($text.Contains('[pending] dependent  stage fixture  attempts 0')) 'diagram-order-and-badges' 'pending badge with stage and attempts'
+    Assert-TlTrue ($text.IndexOf('dependency  stage merged') -lt $text.IndexOf('dependent  stage fixture')) 'diagram-order-and-badges' 'a dependency must precede its dependent'
+    Assert-TlTrue ($text -match '\|\s*\r?\n\s*v') 'diagram-order-and-badges' 'expected | and v arrows between the chain entries'
+    Assert-TlTrue (-not $text.Contains('[done] unrelated')) 'diagram-order-and-badges' 'finished tasks with no unfinished dependent are hidden by default'
+    Write-Host 'PASS diagram-order-and-badges'
+
+    # --- diagram-cross-lane-and-filters ------------------------------------
+    $tasks = @(
+        (New-DgTask 'code' 2 'pending' 'fixture' 0 @('spec')),
+        (New-DgTask 'spec' 1 'done' 'merged' 1),
+        (New-DgTask 'other' 1 'done' 'merged' 1)
+    )
+    $text = (@(Get-DiagramLines $tasks 0 $false)) -join "`n"
+    Assert-TlTrue ($text.Contains('code (lane 2) -> spec (lane 1)')) 'diagram-cross-lane-and-filters' 'expected the cross-lane dependency edge'
+    Assert-TlTrue (-not $text.Contains('other (lane 1)')) 'diagram-cross-lane-and-filters' 'unrelated done tasks are not selected'
+    $text = (@(Get-DiagramLines $tasks 2 $false)) -join "`n"
+    Assert-TlTrue (-not $text.Contains('LANE 1')) 'diagram-cross-lane-and-filters' '-QueueNumber 2 draws only lane 2'
+    Assert-TlTrue ($text.Contains('LANE 2')) 'diagram-cross-lane-and-filters' 'lane 2 section is present'
+    $text = (@(Get-DiagramLines $tasks 0 $true)) -join "`n"
+    Assert-TlTrue ($text.Contains('[done] other  stage merged  attempts 1')) 'diagram-cross-lane-and-filters' '-All includes finished tasks'
+    Write-Host 'PASS diagram-cross-lane-and-filters'
+
+    # --- attempt-summary----------------------------------------------------
+    $t0 = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    $entries = @(
+        [pscustomobject]@{ event = 'claimed'; at = $t0 },
+        [pscustomobject]@{ event = 'tester-start'; at = $t0.AddSeconds(120) },
+        [pscustomobject]@{ event = 'coder-start'; at = $t0.AddSeconds(600) },
+        [pscustomobject]@{ event = 'sdk-implemented'; at = $t0.AddSeconds(900) },
+        [pscustomobject]@{ event = 'mock-implemented'; at = $t0.AddSeconds(1000) },
+        [pscustomobject]@{ event = 'sample-rust'; at = $t0.AddSeconds(1100) },
+        [pscustomobject]@{ event = 'sample-csharp'; at = $t0.AddSeconds(1200) },
+        [pscustomobject]@{ event = 'sample-java'; at = $t0.AddSeconds(1300) },
+        [pscustomobject]@{ event = 'gate-start'; at = $t0.AddSeconds(1400) },
+        [pscustomobject]@{ event = 'gate-done'; at = $t0.AddSeconds(1800) },
+        [pscustomobject]@{ event = 'reviewer-start'; at = $t0.AddSeconds(2100) },
+        [pscustomobject]@{ event = 'reviewed'; at = $t0.AddSeconds(2700) },
+        [pscustomobject]@{ event = 'pr-submitted'; at = $t0.AddSeconds(3000) },
+        [pscustomobject]@{ event = 'merged'; at = $t0.AddSeconds(3600) }
+    )
+    $summary = Get-AttemptSummary $entries
+    Assert-TlEqual $summary.Text 'setup 02:00 | fixture 08:00 | coder 20:00 | review 10:00 | delivery 10:00 | coder-events 7/7' 'attempt-summary' 'stage totals'
+    $empty = Get-AttemptSummary @()
+    Assert-TlEqual $empty.Text 'setup - | fixture - | coder - | review - | delivery - | coder-events 0/7' 'attempt-summary' 'an empty attempt prints dashes'
+    Write-Host 'PASS attempt-summary'
+
+    # --- conflict-classification -------------------------------------------
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}') 'CONFLICTING' 'conflict-classification' 'CONFLICTING mergeable'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}') 'CONFLICTING' 'conflict-classification' 'DIRTY merge state'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}') 'MERGEABLE' 'conflict-classification' 'mergeable PR'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"BLOCKED"}') 'UNKNOWN' 'conflict-classification' 'unknown mergeability'
+    Assert-TlEqual (Get-MergeConflictState 'not json') 'UNKNOWN' 'conflict-classification' 'invalid JSON'
+    $paths = @(Get-ConflictPathsFromMergeTree @('0123456789abcdef', 'docs/a.md', 'sdk/b.rs') 1)
+    Assert-TlEqual $paths.Count 2 'conflict-classification' 'two conflicted paths'
+    Assert-TlEqual $paths[0] 'docs/a.md' 'conflict-classification' 'first path'
+    Assert-TlEqual $paths[1] 'sdk/b.rs' 'conflict-classification' 'second path'
+    Assert-TlEqual (@(Get-ConflictPathsFromMergeTree @('0123456789abcdef') 0)).Count 0 'conflict-classification' 'a clean merge has no paths'
+    Write-Host 'PASS conflict-classification'
+
+    # --- conflict-repair-setting -------------------------------------------
+    $savedVar = Get-Variable -Name ConflictRepairAttempts -Scope Script -ErrorAction SilentlyContinue
+    $savedExists = $null -ne $savedVar
+    $saved = if ($savedExists) { $savedVar.Value } else { $null }
+    try {
+        $script:ConflictRepairAttempts = 0
+        $queue = [pscustomobject]@{ tasks = @() }
+        Assert-TlEqual (Get-ConflictRepairAttempts $queue) 1 'conflict-repair-setting' 'default when absent'
+        $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 2 }
+        Assert-TlEqual (Get-ConflictRepairAttempts $queue) 2 'conflict-repair-setting' 'queue conflict_repair_attempts'
+        $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 0 }
+        Assert-TlEqual (Get-ConflictRepairAttempts $queue) 0 'conflict-repair-setting' 'an explicit zero disables repair'
+        $script:ConflictRepairAttempts = 3
+        Assert-TlEqual (Get-ConflictRepairAttempts $queue) 3 'conflict-repair-setting' 'CLI override wins'
+    } finally {
+        if ($savedExists) {
+            $script:ConflictRepairAttempts = $saved
+        } else {
+            Remove-Variable -Name ConflictRepairAttempts -Scope Script -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Host 'PASS conflict-repair-setting'
+}
+
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
@@ -1329,6 +1836,17 @@ if ($SelfTestLaneWorktree) {
     }
 }
 
+if ($SelfTestTooling) {
+    try {
+        Invoke-ToolingSelfTests
+        Write-Host 'all tooling self-tests passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
 if ($script:QueueNumberSet) { Assert-QueueNumber $QueueNumber }
 
 if ($Plan) {
@@ -1343,6 +1861,7 @@ if ($Plan) {
                 version = 1; updated_at = (Get-UtcNow); lease_minutes = 120
                 task_timeout_minutes = 90; stage_timeout_minutes = 40
                 check_wait_minutes = 15
+                conflict_repair_attempts = 1
                 max_attempts = 3; tasks = @()
             } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $QueuePath -Encoding utf8
         }
@@ -1414,6 +1933,7 @@ if ($Status) {
     if (-not $printed) {
         if ($All) { Write-Host '(no tasks in the selected lane)' } else { Write-Host '(no unfinished tasks)' }
     }
+    if ($Diagram) { Write-StatusDiagram $tasks $laneFilter ([bool]$All) }
     return
 }
 
@@ -1442,6 +1962,26 @@ if ($Unblock) {
         $lock.Dispose()
     }
     Write-Host "unblocked $Unblock"
+    return
+}
+
+if ($Remove) {
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $Remove
+        if (-not $task) { throw "No task with id '$Remove'." }
+        if ($task.status -eq 'claimed') {
+            throw "Task '$Remove' is claimed (attempt $($task.attempts)); wait for the runner to release it before removing."
+        }
+        $removedStatus = [string]$task.status
+        $removedStage = [string]$task.stage
+        $queue.tasks = @(Get-Tasks $queue | Where-Object { $_.id -ne $Remove })
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Host ('removed {0} (was {1}/{2})' -f $Remove, $removedStatus, $removedStage)
     return
 }
 
@@ -1487,7 +2027,7 @@ if ($Checkpoint) {
 }
 
 if (-not $script:QueueNumberSet) {
-    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Unblock, -Checkpoint, or -SetLane for the other modes.'
+    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -Checkpoint, or -SetLane for the other modes.'
 }
 
 Use-LaneWorktree $QueueNumber
@@ -1510,6 +2050,7 @@ $lastIdleSignature = $null
 $runTimer = [System.Diagnostics.Stopwatch]::StartNew()
 while ($true) {
     $task = $null
+    $attemptStarted = $null
     $lock = Enter-QueueLock
     try {
         $queue = Read-Queue
@@ -1542,6 +2083,7 @@ while ($true) {
             $task.claimed_by_pid = $PID
             $task.attempts = [int]$task.attempts + 1
             $task.last_error = $null
+            $attemptStarted = [DateTime]::UtcNow
             Add-TaskProgressEvent $task 'claimed' ('attempt {0} at stage {1}' -f $task.attempts, $task.stage)
             Save-Queue $queue
         }
@@ -1582,6 +2124,7 @@ while ($true) {
     if ($deliveryStage) {
         Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $task.stage)
         $delivery = Invoke-Delivery $task.id
+        Write-CompletionSummary $task.id $attemptStarted
         if ($delivery.Ok) {
             Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
         } else {
@@ -1610,6 +2153,7 @@ Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other ag
     $ran++
 
     $after = Find-Task (Read-Queue) $task.id
+    Write-CompletionSummary $task.id $attemptStarted
     if ($after -and $after.status -eq 'done') {
         Write-RunnerLog ('<== {0} done; pr {1} (log: {2})' -f $task.id, $after.pr, $script:LogPath)
     } elseif ($after -and $after.status -eq 'blocked') {
