@@ -315,12 +315,10 @@ in #22. The Windows Job Object
 
 - Timeouts, the reader/dispatcher, and cancellation: landed on the host
   (slice 1 deadline; slice 2a protocol/exports; slice 2b mock worker and an
-  end-to-end test). Sample-level cancellation is deferred until a gRPC /
-  out-of-band transport (user decision, 2026-12-05); all samples advertise
-  `supports_cancel=false`.
-- Sidecar reuse and idle shutdown: **deferred as option C** (user decision,
-  2026-12-05). The Windows Job Object has landed; one sidecar per environment
-  stays, and reuse would need a `free_env` full-reset contract first.
+  end-to-end test). The gRPC server SDK advertises `supports_cancel=true` and
+  the three samples implement the server contract; a backend whose handler
+  cannot be interrupted answers `HY008` and discards the late result.
+- Sidecar reuse and idle shutdown: **obsolete** (the pipe process was removed
+  by ADR 0007 decision 6; #22 is closed as option C).
 - ODBC asynchronous execution: not scheduled; out of scope in #1.
-- Remote/gRPC transport: the destination for out-of-band cancellation; requires
-  a separate ADR.
+- Remote/gRPC transport: landed as ADR 0007; gRPC is the only transport.

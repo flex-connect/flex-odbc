@@ -346,8 +346,10 @@ TransportTokenFile                       # optional authentication material
   `ProtocolType`, is a present-but-unusable configuration: the environment is
   host-only and the connect entrypoints report `IM001`.
 - `sdk/src/ipc/frame.rs`, `sdk/src/ipc/pipe.rs`, `sdk/src/supervisor.rs`, the
-  `ProcessSupervisor`, the Job Object path, and `Sidecar::spawn` are deleted.
-  The `grpc` Cargo feature is deleted; tonic is always built.
+  `ProcessSupervisor`, the sidecar Job Object path, and `Sidecar::spawn` are
+  deleted. The setup-provider Job Object remains (`platform.rs`), because the
+  setup provider is still a spawned process. The `grpc` Cargo feature is
+  deleted; tonic is always built.
 - There is no local-process production mode. Loopback endpoints are still
   authenticated (decision 4).
 - The version-1 envelope, the unary `Sidecar.Call` service, the 64 MiB bound,
@@ -463,7 +465,7 @@ substitute a private default.
   accepted channel, cancel interception that reports `HY008` on the cancelled
   call, the 64 MiB message bound, a bounded idle close, exactly-once session
   cleanup, and stderr-only logging. The Rust sample serves its unchanged
-  `CsvBackend` + `RequestRouter` through it with `--grpc`.
+  `CsvBackend` + `RequestRouter` through it.
 - **End-to-end conformance, landed (`7-grpc-conformance`):**
   `test-harness/tests/grpc_conformance.rs` starts an in-process TLS server with
   minted PKI and drives the same `DriverApi` lifecycle, query, and
@@ -480,8 +482,8 @@ substitute a private default.
   message bound, a bounded idle close, exactly-once session cleanup, and
   stderr-only logging. The C# sample uses Kestrel/ASP.NET Core gRPC and the
   Java sample `NettyServerBuilder`; both keep their unchanged
-  `RequestRouter`/backend and expose the same `--grpc` flag surface as the Rust
-  sample. A minimal handshake/`alloc_env`/`free_env` conformance run per
+  `RequestRouter`/backend and expose the same TLS/token flag surface as the
+  Rust sample. A minimal handshake/`alloc_env`/`free_env` conformance run per
   language is in each sample's test suite.
 - **Deployment guide, documented (`7-grpc-deployment-docs`):**
   [docs/grpc-deployment.md](../grpc-deployment.md) is the operator reference:
