@@ -2238,20 +2238,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLGetDescField (Phase 5)
 
-### 2026-12-05 — Binding an explicit descriptor as APP_ROW_DESC/APP_PARAM_DESC is deferred — open
+### 2026-12-05 — Binding an explicit descriptor as APP_ROW_DESC/APP_PARAM_DESC — resolved
 - Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
 - Observed: `SQLSetStmtAttr(SQL_ATTR_APP_ROW_DESC/APP_PARAM_DESC)` with an
   explicitly allocated descriptor returns `SQL_SUCCESS` from SQLSRV32
-  (`set_stmt_attr_app_descriptor_assignment`), but the host rejects the
-  assignment with `HYC00` because explicit-descriptor binding is not
+  (`set_stmt_attr_app_descriptor_assignment`), but the host rejected the
+  assignment with `HYC00` because explicit-descriptor binding was not
   implemented.
 - Expected: the reference allows an explicit descriptor to be assigned as an
-  application descriptor; ADR 0006 scopes that to the `SQLSetStmtAttr` /
-  `SQLSetDescField` work. The scenario is in `PENDING_REPLAY` with this
-  reason, so the replay coverage test still sees it fail.
-- Needed: implement explicit-descriptor assignment (and the
-  `SQLSetDescField`/`SQLSetDescRec` write path) in a later queued task, then
-  remove the `PENDING_REPLAY` entry.
+  application descriptor; ADR 0006 scoped that to the `SQLSetStmtAttr` /
+  `SQLSetDescField` work. The scenario was in `PENDING_REPLAY` with this
+  reason.
+- Resolved 2026-12-08 by `5-sql-set-stmt-attr-app-desc`: the host associates an
+  explicit descriptor on the statement's connection, reports it from
+  `SQLGetStmtAttr`, routes the ARD/APD binds and header attributes through it,
+  and reverts on `SQL_NULL_DESC`, the original implicit handle, or descriptor
+  free. `set_stmt_attr_app_descriptor_assignment` replays green and is out of
+  `PENDING_REPLAY`.
 
 ### 2026-12-05 — SQLSRV32 reports UTF-16 byte lengths from ANSI SQLGetDescField — open
 - Found by: odbc-tester, while capturing `SQLGetDescField` (Phase 5)
@@ -2720,6 +2723,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `PENDING_REPLAY` entry recording the captured HY009.
 
 ## Statement and connection attributes (Phase 5)
+
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — open
+- Found by: odbc-tester, while capturing the explicit application-descriptor
+  assignment (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr` bullet says the
+  explicit-descriptor attributes are `HYC00` and that
+  `SQL_ATTR_ROW_BIND_TYPE` above `SQL_BIND_BY_COLUMN` is rejected. The host now
+  associates an explicitly allocated descriptor as
+  `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` (HY017 for another implicit
+  handle, HY024 off the connection) and row-wise binding has landed; only the
+  implementation-descriptor attributes stay HY017 on set.
+- Expected: the rule file tracks the landed surface.
+- Needed: apply the update when writes under `.claude/` are permitted; the
+  harness's sensitive-file guard denies architect writes. No code change.
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open
 - Found by: reviewer, while reviewing `SQLForeignKeys` (Phase 5); extended by

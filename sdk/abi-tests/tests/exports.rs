@@ -21112,6 +21112,166 @@ fn attributes_through_the_dll() {
     }
 }
 
+/// `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` accept an explicitly
+/// allocated descriptor on the statement's connection, report it back through
+/// `SQLGetStmtAttr`, and revert to the implicit descriptor for `SQL_NULL_DESC`.
+#[test]
+fn set_stmt_attr_app_descriptor_assignment_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let set_stmt_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let set_desc_field: Symbol<'_, SetDescFieldFn> =
+        unsafe { library.get(b"SQLSetDescField\0") }.expect("SQLSetDescField");
+    let get_desc_field: Symbol<'_, GetDescFieldFn> =
+        unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut desc: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_DESC, dbc, &mut desc), SQL_SUCCESS);
+
+        assert_eq!(
+            set_desc_field(desc, 0, SQL_DESC_ARRAY_SIZE, descriptor_integer(4), 0),
+            SQL_SUCCESS
+        );
+
+        // The explicit descriptor associates with both application attributes.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_APP_ROW_DESC, desc, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_APP_PARAM_DESC, desc, 0),
+            SQL_SUCCESS
+        );
+
+        for attribute in [SQL_ATTR_APP_ROW_DESC, SQL_ATTR_APP_PARAM_DESC] {
+            let mut assigned: SqlHandle = std::ptr::null_mut();
+            assert_eq!(
+                get_stmt_attr(
+                    stmt,
+                    attribute,
+                    (&mut assigned as *mut SqlHandle).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(assigned, desc, "attribute {attribute} handle");
+            let mut array_size: usize = 0;
+            assert_eq!(
+                get_desc_field(
+                    assigned,
+                    0,
+                    SQL_DESC_ARRAY_SIZE,
+                    (&mut array_size as *mut usize).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(array_size, 4, "attribute {attribute} array size");
+        }
+
+        // SQL_NULL_DESC reverts both attributes to the implicit descriptors.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_APP_ROW_DESC, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_APP_PARAM_DESC, std::ptr::null_mut(), 0),
+            SQL_SUCCESS
+        );
+        for attribute in [SQL_ATTR_APP_ROW_DESC, SQL_ATTR_APP_PARAM_DESC] {
+            let mut implicit: SqlHandle = std::ptr::null_mut();
+            assert_eq!(
+                get_stmt_attr(
+                    stmt,
+                    attribute,
+                    (&mut implicit as *mut SqlHandle).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert!(!implicit.is_null(), "attribute {attribute} implicit handle");
+            assert_ne!(implicit, desc, "attribute {attribute} reverted");
+            let mut array_size: usize = 0;
+            assert_eq!(
+                get_desc_field(
+                    implicit,
+                    0,
+                    SQL_DESC_ARRAY_SIZE,
+                    (&mut array_size as *mut usize).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(array_size, 1, "attribute {attribute} implicit array size");
+        }
+
+        assert_eq!(free(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
 /// `SQL_ATTR_ROW_BIND_TYPE` is stored in the ARD header and read back at
 /// `SQLUINTEGER` width. A positive row size selects row-wise binding; negative
 /// is `HY024`; a stored value above `SQLUINTEGER::MAX` reads back its low 32

@@ -149,7 +149,8 @@ fn exec_direct(
     // failure is a validation failure and leaves the previous state alone.
     // SAFETY: SQLBindParameter requires the application buffers to remain
     // valid until the statement is executed.
-    let parameters = match unsafe { parameter::parameter_values(&stmt.apd.bound_parameters()) } {
+    let apd = stmt.effective_apd();
+    let parameters = match unsafe { parameter::parameter_values(&apd.bound_parameters()) } {
         Ok(parameters) => parameters,
         Err(error) => {
             stmt.diags.set(error.sql_state, 0, error.message);
@@ -671,8 +672,8 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         // failure is a validation failure and leaves the previous state alone.
         // SAFETY: SQLBindParameter requires the application buffers to remain
         // valid until the statement is executed.
-        let parameters = match unsafe { parameter::parameter_values(&stmt.apd.bound_parameters()) }
-        {
+        let apd = stmt.effective_apd();
+        let parameters = match unsafe { parameter::parameter_values(&apd.bound_parameters()) } {
             Ok(parameters) => parameters,
             Err(error) => {
                 stmt.diags.set(error.sql_state, 0, error.message);
@@ -936,7 +937,8 @@ pub unsafe extern "system" fn SQLBindParameter(
             column_size,
             decimal_digits: SQLLEN::from(decimal_digits),
         };
-        stmt.apd.bind_parameter(parameter_number, binding);
+        let apd = stmt.effective_apd();
+        apd.bind_parameter(parameter_number, binding);
         // The IPD mirrors the parameter's SQL description. Its record carries
         // the parameter type and kind; the count follows the same number.
         stmt.ipd.bind_parameter(parameter_number, binding);
@@ -1165,8 +1167,9 @@ pub unsafe extern "system" fn SQLBindCol(
 
         // The reference ignores TargetType and BufferLength when the target
         // pointer is null: the call unbinds the column.
+        let ard = stmt.effective_ard();
         if target_value.is_null() {
-            stmt.ard.unbind_column(column_number);
+            ard.unbind_column(column_number);
             return SQL_SUCCESS;
         }
 
@@ -1200,7 +1203,7 @@ pub unsafe extern "system" fn SQLBindCol(
 
         // A failed bind leaves the earlier binding and SQL_DESC_COUNT alone;
         // only a validated bind replaces the column's entry.
-        stmt.ard.bind_column(
+        ard.bind_column(
             column_number,
             ColumnBinding {
                 target_type,
@@ -1338,11 +1341,12 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
         // including rows that arrive from a later page. The ARD stores the
         // bindings and the array size; the output pointers come from the IRD
         // for the 3.x entrypoints and from the call for `SQLExtendedFetch`.
-        let rowset_size = usize::try_from(stmt.ard.array_size()).unwrap_or(1).max(1);
+        let ard = stmt.effective_ard();
+        let rowset_size = usize::try_from(ard.array_size()).unwrap_or(1).max(1);
         let status_pointer = contract.row_status_pointer(&stmt);
         let rows_fetched_pointer = contract.row_count_pointer(&stmt);
-        let bindings = stmt.ard.bound_columns();
-        let bind_type = stmt.ard.bind_type();
+        let bindings = ard.bound_columns();
+        let bind_type = ard.bind_type();
         // `SQLExtendedFetch` ignores the row-wise bind offset (ADR 0010
         // decision 7). Otherwise the offset is read once per fetch and never
         // held under a lock. A column-wise binding (0) or no binding at all
@@ -1353,7 +1357,7 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
             // SAFETY: in row-wise mode the application owns the offset cell and
             // the reference makes the resulting buffer addresses its
             // responsibility.
-            unsafe { result_set::bind_offset(bind_type, stmt.ard.bind_offset_ptr()) }
+            unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
         };
 
         // Consume up to `rowset_size` rows, writing each row into the
@@ -1782,16 +1786,17 @@ unsafe fn fetch_static(
     orientation: FetchOrientation,
     contract: FetchContract,
 ) -> SQLRETURN {
-    let rowset_size = usize::try_from(stmt.ard.array_size()).unwrap_or(1).max(1);
+    let ard = stmt.effective_ard();
+    let rowset_size = usize::try_from(ard.array_size()).unwrap_or(1).max(1);
     let status_pointer = contract.row_status_pointer(stmt);
     let rows_fetched_pointer = contract.row_count_pointer(stmt);
-    let bindings = stmt.ard.bound_columns();
-    let bind_type = stmt.ard.bind_type();
+    let bindings = ard.bound_columns();
+    let bind_type = ard.bind_type();
     let bind_offset = if contract.is_extended() || bindings.is_empty() {
         0
     } else {
         // SAFETY: in row-wise mode the application owns the offset cell.
-        unsafe { result_set::bind_offset(bind_type, stmt.ard.bind_offset_ptr()) }
+        unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
     };
 
     // Resolve the new rowset start from the positioned state.
@@ -2114,7 +2119,7 @@ pub unsafe extern "system" fn SQLGetData(
         // a rowset larger than one cannot read a positioned row. The gate runs
         // after the executed-state checks but before the column and C-type
         // checks.
-        let rowset_size = usize::try_from(stmt.ard.array_size()).unwrap_or(1);
+        let rowset_size = usize::try_from(stmt.effective_ard().array_size()).unwrap_or(1);
         if result_set.getdata_blocked(rowset_size) {
             // ADR 0010 decision 5: a forward-only block rowset is HY109 (the
             // reference's invalid cursor position); a scrollable block rowset
@@ -5594,13 +5599,13 @@ pub unsafe extern "system" fn SQLFreeStmt(
             }
             // Unbind every column; with nothing bound this still succeeds.
             SQL_UNBIND => {
-                stmt.ard.clear_bindings();
+                stmt.effective_ard().clear_bindings();
                 SQL_SUCCESS
             }
             // Release every parameter binding; with nothing bound this still
             // succeeds. `SQL_DESC_COUNT` of the APD returns to 0.
             SQL_RESET_PARAMS => {
-                stmt.apd.clear_parameters();
+                stmt.effective_apd().clear_parameters();
                 stmt.ipd.clear_parameters();
                 SQL_SUCCESS
             }
@@ -5654,6 +5659,62 @@ pub unsafe extern "system" fn SQLSetStmtAttrW(
     })
 }
 
+/// Apply `SQLSetStmtAttr` to `SQL_ATTR_APP_ROW_DESC` or
+/// `SQL_ATTR_APP_PARAM_DESC`.
+///
+/// `ValuePtr` is an `SQLHDESC`. `SQL_NULL_DESC` (the null handle) or the
+/// statement's own implicit descriptor for that attribute reverts to the
+/// implicit descriptor. Any other implicitly allocated descriptor is `HY017`,
+/// and an explicitly allocated descriptor not on the statement's connection is
+/// `HY024`. An explicit descriptor on the connection is associated with the
+/// statement and reported by `SQLGetStmtAttr`.
+fn set_app_descriptor(
+    stmt: &handles::Statement,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+) -> SQLRETURN {
+    let Some(implicit) = stmt.implicit_descriptor_handle(attribute) else {
+        return SQL_INVALID_HANDLE;
+    };
+    // SQL_NULL_DESC is the null handle: revert to the implicit descriptor.
+    let Some(handle) = handles::from_handle(value_pointer as SQLHANDLE) else {
+        stmt.clear_app_descriptor(attribute);
+        return SQL_SUCCESS;
+    };
+    let Some(descriptor) = handles::get_desc(handle) else {
+        stmt.diags.set(
+            "HY024",
+            0,
+            "Invalid attribute value: ValuePtr is not a descriptor handle",
+        );
+        return SQL_ERROR;
+    };
+    if descriptor.kind().is_some() {
+        // The statement's own implicit descriptor is the revert target; every
+        // other implicitly allocated descriptor cannot be associated.
+        if handle == implicit {
+            stmt.clear_app_descriptor(attribute);
+            return SQL_SUCCESS;
+        }
+        stmt.diags.set(
+            "HY017",
+            0,
+            "Invalid use of an automatically allocated descriptor handle",
+        );
+        return SQL_ERROR;
+    }
+    if descriptor.parent() != stmt.connection {
+        stmt.diags.set(
+            "HY024",
+            0,
+            "Invalid attribute value: the descriptor is not on the statement's connection",
+        );
+        return SQL_ERROR;
+    }
+    stmt.associate_app_descriptor(attribute, handle, descriptor);
+    SQL_SUCCESS
+}
+
 /// Shared body of `SQLSetStmtAttr` / `SQLSetStmtAttrW`.
 unsafe fn set_stmt_attr(
     statement_handle: SQLHSTMT,
@@ -5684,6 +5745,14 @@ unsafe fn set_stmt_attr(
             "Invalid use of an automatically allocated descriptor handle",
         );
         return SQL_ERROR;
+    }
+
+    // The application descriptors accept an explicitly allocated descriptor on
+    // the statement's connection. A null handle or the statement's own implicit
+    // handle reverts to the implicit descriptor; any other implicit descriptor
+    // is HY017 and an explicit descriptor from another connection is HY024.
+    if matches!(attribute, SQL_ATTR_APP_ROW_DESC | SQL_ATTR_APP_PARAM_DESC) {
+        return set_app_descriptor(&stmt, attribute, value_pointer);
     }
 
     // The reference forbids changing these cursor-shaping attributes while
@@ -5717,12 +5786,15 @@ unsafe fn set_stmt_attr(
     }
 
     // The row binding orientation, its offset, the rowset size, and the two
-    // rowset output pointers live in the statement's implicit descriptors, so
-    // `SQLSetStmtAttr` and `SQLSetDescField` share one store. All take effect
-    // on the next fetch and have no cursor/prepared gate.
+    // rowset output pointers live in the statement's application descriptors,
+    // so `SQLSetStmtAttr` and `SQLSetDescField` share one store. The ARD
+    // attributes follow the currently associated ARD; the IRD output pointers
+    // stay on the implicit IRD. All take effect on the next fetch and have no
+    // cursor/prepared gate.
+    let ard = stmt.effective_ard();
     match attribute {
         SQL_ATTR_ROW_BIND_TYPE => {
-            return match attributes::set_row_bind_type(&stmt.ard, value_pointer as isize) {
+            return match attributes::set_row_bind_type(&ard, value_pointer as isize) {
                 Ok(AttributeSet::Applied) => SQL_SUCCESS,
                 Ok(AttributeSet::Substituted(message)) => {
                     stmt.diags.push("01S02", 0, message);
@@ -5732,11 +5804,11 @@ unsafe fn set_stmt_attr(
             };
         }
         SQL_ATTR_ROW_BIND_OFFSET_PTR => {
-            attributes::set_row_bind_offset_ptr(&stmt.ard, value_pointer as usize);
+            attributes::set_row_bind_offset_ptr(&ard, value_pointer as usize);
             return SQL_SUCCESS;
         }
         SQL_ATTR_ROW_ARRAY_SIZE | SQL_ROWSET_SIZE => {
-            return match attributes::set_row_array_size(&stmt.ard, value_pointer as isize) {
+            return match attributes::set_row_array_size(&ard, value_pointer as isize) {
                 Ok(_) => SQL_SUCCESS,
                 Err(error) => set_attribute_error(&stmt.diags, error),
             };
@@ -5862,11 +5934,11 @@ unsafe fn get_stmt_attr(
     let value = if attribute == SQL_ATTR_ROW_BIND_TYPE {
         // The statement getter writes SQLUINTEGER (4 bytes), so a stored value
         // above SQLUINTEGER::MAX reads back its low 32 bits.
-        AttributeValue::Integer(stmt.ard.bind_type())
+        AttributeValue::Integer(stmt.effective_ard().bind_type())
     } else if attribute == SQL_ATTR_ROW_BIND_OFFSET_PTR {
-        AttributeValue::Integer(stmt.ard.bind_offset_ptr() as isize)
+        AttributeValue::Integer(stmt.effective_ard().bind_offset_ptr() as isize)
     } else if attribute == SQL_ATTR_ROW_ARRAY_SIZE || attribute == SQL_ROWSET_SIZE {
-        AttributeValue::Integer(stmt.ard.array_size())
+        AttributeValue::Integer(stmt.effective_ard().array_size())
     } else if attribute == SQL_ATTR_ROW_STATUS_PTR {
         AttributeValue::Integer(stmt.ird.array_status_ptr() as isize)
     } else if attribute == SQL_ATTR_ROWS_FETCHED_PTR {
