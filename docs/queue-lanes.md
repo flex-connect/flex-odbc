@@ -37,6 +37,16 @@ or whose siblings do not declare them, are never moved: the runner cannot prove
 they are conflict-free. The planner emits `touches` for every task, and `-Plan`
 warns when one is missing.
 
+## Idle watching
+
+A lane runner with no runnable task does not exit. It sleeps
+`-IdlePollSeconds` (default 30), re-reads the queue, and claims the next task
+that becomes runnable — a dependency reaching `done`, a `-SetLane` move into
+the lane, an `-Unblock`, or a task the planner adds. It logs the idle counts
+when they change and every tenth minute, so a long wait stays visible without
+spamming the console. Stop a lane with Ctrl+C or TaskStop; `-Once` and
+`-MaxTasks` keep their one-shot exit behavior.
+
 ### Phase 8 auth policy
 
 The Phase 8 data-source authentication chain mixes documentation and code, so
