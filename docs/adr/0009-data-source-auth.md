@@ -618,8 +618,10 @@ implementation, and each remains a v1 limitation:
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
   selection.
 - OAuth2 proxy authentication and proxy-credential storage. The contract
-  (decisions 5-6) supports `system`, `none`, and an unauthenticated explicit
-  proxy only; a proxy that requires credentials is `08001` in v1.
+  (decisions 5-6) supports `system`, `none`, and an explicit proxy with no
+  host-configured credentials; under `system`, ambient system authentication
+  is inherited. A proxy that requires credentials the system cannot supply is
+  `08001`; an explicit proxy that answers 407 is `08001`.
 - Non-PEM OAuth2 trust material and CA rotation or reload: v1 reads a PEM
   bundle once per connection, does not read DER or PKCS#12, and adds no
   certificate-store selection key (the Windows system store remains the
