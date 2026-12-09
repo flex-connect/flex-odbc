@@ -116,7 +116,7 @@ function Get-FunctionNames {
         foreach ($part in ($raw -split '[/,]')) {
             $name = $part.Trim()
             $name = ($name -split '\(')[0].Trim()
-            if ($name -match $FunctionShapePattern) {
+            if ($name -cmatch $FunctionShapePattern) {
                 $names.Add($name)
             }
         }
