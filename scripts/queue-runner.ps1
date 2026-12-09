@@ -22,8 +22,10 @@ lanes and the architect's `-Checkpoint` calls cannot lose an update. A run
 with nothing runnable sleeps `-IdlePollSeconds` (default 30) and re-reads the
 queue, so a lane stays up until it is stopped and picks up tasks that become
 runnable later (a dependency completing, an `-Unblock`, a `-SetLane` move, or
-a newly planned task); `-Once` and `-MaxTasks` still exit at their limit. See
-docs/queue-lanes.md.
+a newly planned task); `-Once` and `-MaxTasks` still exit at their limit. A run
+stops cleanly with `-StopAfterCurrent`, a lane-scoped `lane<N>.stop` sentinel
+beside the queue file, or Ctrl+C: it finishes the in-flight task and its
+delivery before exiting. See docs/queue-lanes.md.
 
 The queue lives under `target/queue/` because the harness guards `.claude/`
 against writes. A task is killed at `task_timeout_minutes`; a stage that makes
@@ -108,9 +110,22 @@ policy chooses pending or blocked.
 `-SelfTestCheckWait` runs the check-wait self-tests (no queue file or network)
 and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
-lane-worktree self-tests against a throwaway repo under `%TEMP%`, and
+lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestTooling` covers the diagram, attempt-summary, and conflict-path
-helpers.
+helpers, and `-SelfTestGracefulStop` covers the pure drain decision and the
+lane-scoped sentinel path.
+
+A run stops in three ways. `-StopAfterCurrent` exits after the current task's
+delivery (or immediately when nothing is runnable). A `lane<N>.stop` file
+beside the queue — `Join-Path (Split-Path -Parent $QueuePath) 'lane1.stop'` —
+is checked every iteration, including while idle; the runner prints that it is
+draining, removes the file, and exits after the in-flight task and its delivery
+complete. The other lane's file is ignored and left in place. Ctrl+C drains the
+same way: the first press prints `finishing <task-id> then exiting; press
+Ctrl+C again to abort` and the second press aborts. The handler never kills the
+architect process or abandons a claimed task, and delivery always completes
+before exit. A hard-killed claim is reclaimed after `lease_minutes` or once the
+owner PID is gone; a clean drain leaves no claim.
 
 A lane runner creates its branch from `origin/main` (`git fetch origin` then
 `git checkout -b <branch> origin/main`) and never checks out local `main`.
@@ -130,6 +145,8 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -Plan
 .\scripts\queue-runner.ps1 -QueueNumber 1
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
+.\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
+New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
 .\scripts\queue-runner.ps1 -Status
 .\scripts\queue-runner.ps1 -Status -All
 .\scripts\queue-runner.ps1 -Status -QueueNumber 2
@@ -143,6 +160,7 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -AddTask .\new-task.json
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
 .\scripts\queue-runner.ps1 -SelfTestTooling
+.\scripts\queue-runner.ps1 -SelfTestGracefulStop
 #>
 [CmdletBinding()]
 param(
@@ -162,6 +180,8 @@ param(
     [switch]$SelfTestRebalance,
     [switch]$SelfTestLaneWorktree,
     [switch]$SelfTestTooling,
+    [switch]$SelfTestGracefulStop,
+    [switch]$StopAfterCurrent,
     [switch]$Once,
     [switch]$Status,
     [switch]$All,
@@ -182,6 +202,9 @@ param(
 $ErrorActionPreference = 'Stop'
 $script:LogPath = ''
 $script:PrCommitCache = @{}
+$script:DrainRequested = $false
+$script:InterruptCount = 0
+$script:CurrentTaskId = ''
 # Resolve against the caller's PowerShell location, not the process working
 # directory (where the shell was started), so a relative -QueuePath or
 # -RepoRoot works. .NET's GetFullPath uses the process CWD and would resolve
@@ -214,6 +237,29 @@ function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
 function Get-Stamp { '[' + (Get-Date).ToString('HH:mm:ss') + ']' }
 
 function Write-Stamped([string]$Text) { Write-Host ("{0} {1}" -f (Get-Stamp), $Text) }
+
+function Get-LaneStopPath([string]$Path, [int]$Lane) {
+    # The sentinel lives beside the queue file and names one lane, so a drain
+    # for lane 1 never stops lane 2.
+    Join-Path (Split-Path -Parent $Path) ("lane{0}.stop" -f $Lane)
+}
+
+function Get-GracefulStopDecision {
+    param(
+        [bool]$StopSignal,
+        [bool]$StopAfterCurrent,
+        [bool]$TaskInFlight,
+        [int]$InterruptCount
+    )
+    # continue: keep claiming; drain: finish the in-flight task and its delivery
+    # before exiting; exit: stop now, nothing is in flight; abort: the second
+    # interruption falls through to the default console abort.
+    if ($InterruptCount -ge 2) { return 'abort' }
+    $stop = $StopSignal -or $StopAfterCurrent -or ($InterruptCount -ge 1)
+    if (-not $stop) { return 'continue' }
+    if ($TaskInFlight) { return 'drain' }
+    return 'exit'
+}
 
 function Sync-LocalSettings([string]$MainRoot, [string]$LaneRoot) {
     # A linked worktree is its own Claude Code project root, so the git-ignored
@@ -2304,6 +2350,66 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS add-task-record'
 }
 
+# Deterministic drain cases: the pure decision and the lane-scoped sentinel
+# path, with no queue file and no network.
+function Invoke-GracefulStopSelfTests {
+    function Assert-GsEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function Get-GsDecision([bool]$Signal, [bool]$After, [bool]$InFlight, [int]$Interrupts) {
+        Get-GracefulStopDecision -StopSignal $Signal -StopAfterCurrent $After -TaskInFlight $InFlight -InterruptCount $Interrupts
+    }
+
+    # --- continue-when-idle -------------------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $false $false 0) 'continue' 'continue-when-idle' 'no signal and no task keeps claiming'
+    Write-Host 'PASS continue-when-idle'
+
+    # --- continue-with-task -------------------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $false $true 0) 'continue' 'continue-with-task' 'a task in flight does not stop the loop'
+    Write-Host 'PASS continue-with-task'
+
+    # --- signal-no-task-exits -----------------------------------------------
+    Assert-GsEqual (Get-GsDecision $true $false $false 0) 'exit' 'signal-no-task-exits' 'a stop file with nothing in flight exits at the loop check'
+    Write-Host 'PASS signal-no-task-exits'
+
+    # --- signal-in-flight-drains --------------------------------------------
+    Assert-GsEqual (Get-GsDecision $true $false $true 0) 'drain' 'signal-in-flight-drains' 'a stop file with a task in flight drains'
+    Write-Host 'PASS signal-in-flight-drains'
+
+    # --- stop-after-current-no-task-exits -----------------------------------
+    Assert-GsEqual (Get-GsDecision $false $true $false 0) 'exit' 'stop-after-current-no-task-exits' '-StopAfterCurrent with nothing runnable does not idle-watch'
+    Write-Host 'PASS stop-after-current-no-task-exits'
+
+    # --- stop-after-current-in-flight-drains --------------------------------
+    Assert-GsEqual (Get-GsDecision $false $true $true 0) 'drain' 'stop-after-current-in-flight-drains' '-StopAfterCurrent finishes the in-flight task and its delivery'
+    Write-Host 'PASS stop-after-current-in-flight-drains'
+
+    # --- first-interrupt-drains ---------------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $false $true 1) 'drain' 'first-interrupt-drains' 'the first Ctrl+C drains an in-flight task'
+    Write-Host 'PASS first-interrupt-drains'
+
+    # --- first-interrupt-idle-exits -----------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $false $false 1) 'exit' 'first-interrupt-idle-exits' 'the first Ctrl+C exits an idle lane'
+    Write-Host 'PASS first-interrupt-idle-exits'
+
+    # --- second-interrupt-aborts --------------------------------------------
+    Assert-GsEqual (Get-GsDecision $false $false $true 2) 'abort' 'second-interrupt-aborts' 'the second Ctrl+C aborts an in-flight task'
+    Assert-GsEqual (Get-GsDecision $false $false $false 2) 'abort' 'second-interrupt-aborts' 'the second Ctrl+C aborts an idle lane'
+    Write-Host 'PASS second-interrupt-aborts'
+
+    # --- lane-stop-path -----------------------------------------------------
+    $queuePath = Join-Path ([System.IO.Path]::GetTempPath()) 'tasks.json'
+    $queueDir = Split-Path -Parent $queuePath
+    Assert-GsEqual (Get-LaneStopPath $queuePath 1) (Join-Path $queueDir 'lane1.stop') 'lane-stop-path' 'lane 1 sentinel beside the queue'
+    Assert-GsEqual (Get-LaneStopPath $queuePath 2) (Join-Path $queueDir 'lane2.stop') 'lane-stop-path' 'lane 2 sentinel beside the queue'
+    Assert-GsEqual (Get-LaneStopPath $queuePath 1) (Get-LaneStopPath $queuePath 1) 'lane-stop-path' 'the path is stable'
+    Write-Host 'PASS lane-stop-path'
+}
+
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
@@ -2344,6 +2450,17 @@ if ($SelfTestTooling) {
     try {
         Invoke-ToolingSelfTests
         Write-Host 'all tooling self-tests passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
+if ($SelfTestGracefulStop) {
+    try {
+        Invoke-GracefulStopSelfTests
+        Write-Host 'all graceful-stop self-tests passed'
         exit 0
     } catch {
         Write-Host $_.Exception.Message
@@ -2554,113 +2671,158 @@ if (-not $script:QueueNumberSet) {
     throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -Checkpoint, -AddTask, or -SetLane for the other modes.'
 }
 
-Use-LaneWorktree $QueueNumber
-
-$queue = Read-Queue
-if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run with -Plan or /queue init.' }
-foreach ($task in (Get-Tasks $queue)) { [void](Get-TaskLane $task) }
-$timeout = Get-TaskTimeout $queue
-$stageTimeout = Get-StageTimeout $queue
-$lease = Get-LeaseMinutes $queue
-if ($stageTimeout -ge $timeout) {
-    Write-Warning "stage_timeout_minutes ($stageTimeout) should be below task_timeout_minutes ($timeout)."
+# A first Ctrl+C drains and a second aborts. The handler only sets flags and
+# writes one message: it never kills the architect process, never exits, and
+# never takes the queue lock, so a claimed task always finishes its delivery.
+$stopPath = Get-LaneStopPath $QueuePath $QueueNumber
+$cancelHandler = [ConsoleCancelEventHandler] {
+    param($sender, $e)
+    $script:InterruptCount++
+    if ($script:InterruptCount -ge 2) {
+        $e.Cancel = $false
+        return
+    }
+    $e.Cancel = $true
+    $script:DrainRequested = $true
+    $taskId = [string]$script:CurrentTaskId
+    if ($taskId) {
+        Write-Stamped ("finishing {0} then exiting; press Ctrl+C again to abort" -f $taskId)
+    } else {
+        Write-Stamped "finishing the current queue check then exiting; press Ctrl+C again to abort"
+    }
 }
-if ($lease -le $timeout) {
-    Write-Warning "lease_minutes ($lease) should exceed task_timeout_minutes ($timeout)."
-}
+[Console]::add_CancelKeyPress($cancelHandler)
 
-$ran = 0
-$lastIdleSignature = $null
-$runTimer = [System.Diagnostics.Stopwatch]::StartNew()
-while ($true) {
-    $task = $null
-    $attemptStarted = $null
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-        foreach ($queued in (Get-Tasks $queue)) { [void](Get-TaskLane $queued) }
-        Reset-StaleClaims $queue
-        $queue = Read-Queue
-        Block-Exhausted $queue
-        $queue = Read-Queue
-        $task = Get-RunnableTask $queue $QueueNumber
-        if (-not $task) {
-            $task = Get-StealableTask $queue $QueueNumber
-            if ($task) {
-                $fromLane = Get-TaskLane $task
-                $task.queue = $QueueNumber
-                Add-TaskProgressEvent $task 'rebalanced' ('moved from lane {0} to lane {1}: touches disjoint from the unfinished tasks there' -f $fromLane, $QueueNumber)
-                Write-Stamped ('rebalanced {0}: lane {1} -> {2}' -f $task.id, $fromLane, $QueueNumber)
-            }
-        }
-        if ($task) {
-            if ($task.branch -and ([string]$task.branch) -notmatch '^feat/') {
-                $task.status = 'blocked'
-                $task.last_error = "branch '$($task.branch)' is not a feat/ branch"
-                Save-Queue $queue
-                Write-Stamped ('<== {0} blocked: invalid branch {1}' -f $task.id, $task.branch)
-                $task = $null
-                continue
-            }
-            $task.status = 'claimed'
-            $task.claimed_at = Get-UtcNow
-            $task.claimed_by_pid = $PID
-            $task.attempts = [int]$task.attempts + 1
-            $task.last_error = $null
-            $attemptStarted = [DateTime]::UtcNow
-            Add-TaskProgressEvent $task 'claimed' ('attempt {0} at stage {1}' -f $task.attempts, $task.stage)
-            Save-Queue $queue
-        }
-    } finally {
-        $lock.Dispose()
+try {
+    Use-LaneWorktree $QueueNumber
+
+    $queue = Read-Queue
+    if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run with -Plan or /queue init.' }
+    foreach ($task in (Get-Tasks $queue)) { [void](Get-TaskLane $task) }
+    $timeout = Get-TaskTimeout $queue
+    $stageTimeout = Get-StageTimeout $queue
+    $lease = Get-LeaseMinutes $queue
+    if ($stageTimeout -ge $timeout) {
+        Write-Warning "stage_timeout_minutes ($stageTimeout) should be below task_timeout_minutes ($timeout)."
+    }
+    if ($lease -le $timeout) {
+        Write-Warning "lease_minutes ($lease) should exceed task_timeout_minutes ($timeout)."
     }
 
-    if (-not $task) {
-        $queue = Read-Queue
-        $tasks = @(Get-Tasks $queue | Where-Object { (Get-TaskLane $_) -eq $QueueNumber })
-        $pending = @($tasks | Where-Object { $_.status -eq 'pending' }).Count
-        $blocked = @($tasks | Where-Object { $_.status -eq 'blocked' }).Count
-        $done = @($tasks | Where-Object { $_.status -eq 'done' }).Count
-        $running = @($tasks | Where-Object { $_.status -eq 'claimed' }).Count
-        $idleMessage = "lane $QueueNumber idle: $done done, $blocked blocked, $pending pending, $running running (check depends_on or attempts)"
-        if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) {
-            Write-Stamped $idleMessage
+    $ran = 0
+    $lastIdleSignature = $null
+    $runTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($true) {
+        $task = $null
+        $attemptStarted = $null
+
+        # The sentinel is lane-scoped and is checked every iteration, including
+        # while idle. A drain never claims or steals another task.
+        if (Test-Path -LiteralPath $stopPath) {
+            Remove-Item -LiteralPath $stopPath -Force -ErrorAction SilentlyContinue
+            $script:DrainRequested = $true
+            Write-Stamped ("lane {0} stop file detected; draining" -f $QueueNumber)
+        }
+        # -StopAfterCurrent still has to claim its one task, so only an external
+        # drain (sentinel or Ctrl+C) stops the loop before the claim attempt.
+        $decision = Get-GracefulStopDecision -StopSignal $script:DrainRequested -StopAfterCurrent $false -TaskInFlight $false -InterruptCount $script:InterruptCount
+        if ($decision -eq 'abort') { break }
+        if ($decision -eq 'exit') {
+            Write-Stamped ("lane {0} drained; exiting" -f $QueueNumber)
             break
         }
-        $watchMessage = if ($running -eq 0) {
-            "$idleMessage; checking every $IdlePollSeconds seconds"
-        } else {
-            $idleMessage
-        }
-        $idleSignature = "$done/$blocked/$pending/$running"
-        if ($idleSignature -ne $lastIdleSignature) {
-            Write-Stamped $watchMessage
-        }
-        $lastIdleSignature = $idleSignature
-        Start-Sleep -Seconds $IdlePollSeconds
-        continue
-    }
-    $lastIdleSignature = $null
 
-    Start-TaskLog $task.id ([int]$task.attempts)
-
-    $deliveryStage = ([string]$task.stage) -in @('reviewed', 'pr_open')
-    if ($deliveryStage) {
-        Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $task.stage)
-        $delivery = Invoke-Delivery $task.id
-        if ($delivery.Ok) {
-            Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
-        } else {
-            Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+        $lock = Enter-QueueLock
+        try {
+            $queue = Read-Queue
+            foreach ($queued in (Get-Tasks $queue)) { [void](Get-TaskLane $queued) }
+            Reset-StaleClaims $queue
+            $queue = Read-Queue
+            Block-Exhausted $queue
+            $queue = Read-Queue
+            $task = Get-RunnableTask $queue $QueueNumber
+            if (-not $task -and -not $StopAfterCurrent) {
+                $task = Get-StealableTask $queue $QueueNumber
+                if ($task) {
+                    $fromLane = Get-TaskLane $task
+                    $task.queue = $QueueNumber
+                    Add-TaskProgressEvent $task 'rebalanced' ('moved from lane {0} to lane {1}: touches disjoint from the unfinished tasks there' -f $fromLane, $QueueNumber)
+                    Write-Stamped ('rebalanced {0}: lane {1} -> {2}' -f $task.id, $fromLane, $QueueNumber)
+                }
+            }
+            if ($task) {
+                if ($task.branch -and ([string]$task.branch) -notmatch '^feat/') {
+                    $task.status = 'blocked'
+                    $task.last_error = "branch '$($task.branch)' is not a feat/ branch"
+                    Save-Queue $queue
+                    Write-Stamped ('<== {0} blocked: invalid branch {1}' -f $task.id, $task.branch)
+                    $task = $null
+                    if ($StopAfterCurrent) { break }
+                    continue
+                }
+                $task.status = 'claimed'
+                $task.claimed_at = Get-UtcNow
+                $task.claimed_by_pid = $PID
+                $task.attempts = [int]$task.attempts + 1
+                $task.last_error = $null
+                $attemptStarted = [DateTime]::UtcNow
+                Add-TaskProgressEvent $task 'claimed' ('attempt {0} at stage {1}' -f $task.attempts, $task.stage)
+                Save-Queue $queue
+            }
+        } finally {
+            $lock.Dispose()
         }
-        Write-CompletionSummary $task.id $attemptStarted
-        $ran++
-        if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
-        continue
-    }
 
-    Write-RunnerLog ('==> {0} attempt {1} at stage {2}' -f $task.id, $task.attempts, $task.stage)
-    $brief = @"
+        if (-not $task) {
+            $queue = Read-Queue
+            $tasks = @(Get-Tasks $queue | Where-Object { (Get-TaskLane $_) -eq $QueueNumber })
+            $pending = @($tasks | Where-Object { $_.status -eq 'pending' }).Count
+            $blocked = @($tasks | Where-Object { $_.status -eq 'blocked' }).Count
+            $done = @($tasks | Where-Object { $_.status -eq 'done' }).Count
+            $running = @($tasks | Where-Object { $_.status -eq 'claimed' }).Count
+            $idleMessage = "lane $QueueNumber idle: $done done, $blocked blocked, $pending pending, $running running (check depends_on or attempts)"
+            $idleDecision = Get-GracefulStopDecision -StopSignal $script:DrainRequested -StopAfterCurrent ([bool]$StopAfterCurrent) -TaskInFlight $false -InterruptCount $script:InterruptCount
+            if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks) -or $idleDecision -eq 'exit' -or $idleDecision -eq 'abort') {
+                Write-Stamped $idleMessage
+                break
+            }
+            $watchMessage = if ($running -eq 0) {
+                "$idleMessage; checking every $IdlePollSeconds seconds"
+            } else {
+                $idleMessage
+            }
+            $idleSignature = "$done/$blocked/$pending/$running"
+            if ($idleSignature -ne $lastIdleSignature) {
+                Write-Stamped $watchMessage
+            }
+            $lastIdleSignature = $idleSignature
+            Start-Sleep -Seconds $IdlePollSeconds
+            continue
+        }
+        $lastIdleSignature = $null
+        $script:CurrentTaskId = [string]$task.id
+
+        Start-TaskLog $task.id ([int]$task.attempts)
+
+        $deliveryStage = ([string]$task.stage) -in @('reviewed', 'pr_open')
+        if ($deliveryStage) {
+            Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $task.stage)
+            $delivery = Invoke-Delivery $task.id
+            if ($delivery.Ok) {
+                Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+            } else {
+                Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+            }
+            Write-CompletionSummary $task.id $attemptStarted
+            $ran++
+            $script:CurrentTaskId = ''
+            if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
+            if ($script:DrainRequested -or $StopAfterCurrent) { break }
+            continue
+        }
+
+        Write-RunnerLog ('==> {0} attempt {1} at stage {2}' -f $task.id, $task.attempts, $task.stage)
+        $brief = @"
 You are the task architect for queued task '$($task.id)' on queue lane $QueueNumber.
 Read .claude/agents/task-architect.md and follow it, except where this brief overrides it.
 Read and checkpoint the task record at: $QueuePath
@@ -2672,45 +2834,50 @@ Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other agents.
 "@
-    $result = Invoke-Claude $brief $timeout $task.id $stageTimeout
-    Write-ProcessOutput $result
-    $ran++
+        $result = Invoke-Claude $brief $timeout $task.id $stageTimeout
+        Write-ProcessOutput $result
+        $ran++
 
-    $after = Find-Task (Read-Queue) $task.id
-    if ($after -and $after.status -eq 'done') {
-        Write-RunnerLog ('<== {0} done; pr {1} (log: {2})' -f $task.id, $after.pr, $script:LogPath)
-    } elseif ($after -and $after.status -eq 'blocked') {
-        Write-RunnerLog ('<== {0} blocked: {1} (log: {2})' -f $task.id, $after.last_error, $script:LogPath)
-        Write-Tail $result.Stdout
-    } elseif ($after -and (([string]$after.stage) -in @('reviewed', 'pr_open')) -and $after.status -ne 'done') {
-        Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $after.stage)
-        $delivery = Invoke-Delivery $task.id
-        if ($delivery.Ok) {
-            Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+        $after = Find-Task (Read-Queue) $task.id
+        if ($after -and $after.status -eq 'done') {
+            Write-RunnerLog ('<== {0} done; pr {1} (log: {2})' -f $task.id, $after.pr, $script:LogPath)
+        } elseif ($after -and $after.status -eq 'blocked') {
+            Write-RunnerLog ('<== {0} blocked: {1} (log: {2})' -f $task.id, $after.last_error, $script:LogPath)
+            Write-Tail $result.Stdout
+        } elseif ($after -and (([string]$after.stage) -in @('reviewed', 'pr_open')) -and $after.status -ne 'done') {
+            Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $after.stage)
+            $delivery = Invoke-Delivery $task.id
+            if ($delivery.Ok) {
+                Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+            } else {
+                Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+            }
+        } elseif ($result.TimedOut) {
+            Set-TaskFailure $task $result.Reason
+            Write-RunnerLog ('<== {0} {1} (log: {2})' -f $task.id, $result.Reason, $script:LogPath)
+            Write-Tail $result.Stdout
+        } elseif ($result.ExitCode -ne 0) {
+            $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
+            Set-TaskFailure $task "claude exit $($result.ExitCode): $firstError"
+            Write-RunnerLog ('<== {0} failed: {1} (log: {2})' -f $task.id, $firstError, $script:LogPath)
+            Write-Tail $result.Stdout
         } else {
-            Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+            $stage = if ($after) { $after.stage } else { 'unknown' }
+            Set-TaskFailure $task "clean exit without reaching reviewed/done (stage $stage)"
+            Write-RunnerLog ('<== {0} stopped at {1} (log: {2})' -f $task.id, $stage, $script:LogPath)
+            Write-Tail $result.Stdout
         }
-    } elseif ($result.TimedOut) {
-        Set-TaskFailure $task $result.Reason
-        Write-RunnerLog ('<== {0} {1} (log: {2})' -f $task.id, $result.Reason, $script:LogPath)
-        Write-Tail $result.Stdout
-    } elseif ($result.ExitCode -ne 0) {
-        $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
-        Set-TaskFailure $task "claude exit $($result.ExitCode): $firstError"
-        Write-RunnerLog ('<== {0} failed: {1} (log: {2})' -f $task.id, $firstError, $script:LogPath)
-        Write-Tail $result.Stdout
-    } else {
-        $stage = if ($after) { $after.stage } else { 'unknown' }
-        Set-TaskFailure $task "clean exit without reaching reviewed/done (stage $stage)"
-        Write-RunnerLog ('<== {0} stopped at {1} (log: {2})' -f $task.id, $stage, $script:LogPath)
-        Write-Tail $result.Stdout
+        # One summary per attempt, after the final outcome (including delivery
+        # when the architect reached reviewed/pr_open).
+        Write-CompletionSummary $task.id $attemptStarted
+        $script:CurrentTaskId = ''
+
+        if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
+        if ($script:DrainRequested -or $StopAfterCurrent) { break }
     }
-    # One summary per attempt, after the final outcome (including delivery when
-    # the architect reached reviewed/pr_open).
-    Write-CompletionSummary $task.id $attemptStarted
 
-    if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
+    $runTimer.Stop()
+    Write-Host ("total elapsed {0} ({1} tasks processed)" -f $runTimer.Elapsed.ToString('hh\:mm\:ss'), $ran)
+} finally {
+    [Console]::remove_CancelKeyPress($cancelHandler)
 }
-
-$runTimer.Stop()
-Write-Host ("total elapsed {0} ({1} tasks processed)" -f $runTimer.Elapsed.ToString('hh\:mm\:ss'), $ran)
