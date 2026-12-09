@@ -28,6 +28,7 @@ use super::common::{
     guard_with_handle, handle_operation, handle_operation_ref, handle_request_failure,
     operation_status, operation_succeeded, set_attribute_error, write_attribute_output,
 };
+use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
     read_string, read_wide_string, write_desc_rec_name, write_desc_rec_name_wide,
     write_output_string, write_output_string_whole_chars, write_wide_output_string,
@@ -54,7 +55,8 @@ fn handle_statement_operation(
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
 ///
 /// The reply and any IPC error are ignored; the local handle free decides the
-/// return code.
+/// return code. The send runs under the fixed teardown deadline, not the DBC
+/// connection timeout, because the reply is discarded.
 pub(super) fn notify_free_stmt(statement_id: usize) {
     let Some(stmt) = handles::get_stmt(statement_id) else {
         return;
@@ -70,7 +72,7 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
             connection_id: dbc.connection_id,
             statement_id: statement_id as u64,
         }),
-        dbc.attributes.connection_timeout(),
+        Some(TEARDOWN_TIMEOUT),
     );
 }
 

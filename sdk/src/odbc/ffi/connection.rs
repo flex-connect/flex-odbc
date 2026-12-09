@@ -18,6 +18,7 @@ use super::common::{
     guard, guard_with_handle, handle_operation, handle_operation_ref, handle_request_failure,
     operation_succeeded, set_attribute_error, write_attribute_output,
 };
+use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
     MAX_STRING_UNITS, quote_value, read_bytes, read_string, read_wide_string, write_output_string,
     write_wide_output_string, write_wide_output_string_bytes,
@@ -1371,7 +1372,9 @@ fn missing_required_message(keys: &[String]) -> String {
 /// Best-effort release of a connection object before the host forgets it.
 ///
 /// A host-only connection (connection id 0, from a config-failed environment)
-/// has no sidecar session, so nothing is sent.
+/// has no sidecar session, so nothing is sent. Both sends discard their
+/// replies and run under the fixed teardown deadline, not the DBC connection
+/// timeout.
 pub(super) fn release_connection(dbc: &Connection) {
     if dbc.connection_id == 0 {
         return;
@@ -1379,7 +1382,7 @@ pub(super) fn release_connection(dbc: &Connection) {
     let Some(env) = handles::get_env(dbc.env) else {
         return;
     };
-    let teardown_deadline = dbc.attributes.connection_timeout();
+    let teardown_deadline = Some(TEARDOWN_TIMEOUT);
     if dbc.connected.swap(false, Ordering::AcqRel) {
         let _ = env.request(
             request::Body::Disconnect(DisconnectRequest {

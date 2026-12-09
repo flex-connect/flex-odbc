@@ -23,6 +23,14 @@ use super::common::{
 /// (ADR 0007 decision 7).
 pub(super) const ENV_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
+/// The fixed host deadline for notification-only teardown frees (`free_stmt`,
+/// and the `disconnect`/`free_connect` pair sent while freeing a DBC).
+///
+/// No ODBC attribute applies: the application never observes these replies, and
+/// a user-set `SQL_ATTR_CONNECTION_TIMEOUT` of 0 must not make the notification
+/// unbounded (ADR 0007 decision 7; architecture finding F1).
+pub(super) const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+
 #[cfg(test)]
 thread_local! {
     static ENV_HANDSHAKE_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> =
@@ -1082,6 +1090,11 @@ mod tests {
     fn environment_handshake_timeout_is_thirty_seconds() {
         assert_eq!(ENV_HANDSHAKE_TIMEOUT, Duration::from_secs(30));
         assert_eq!(env_handshake_deadline(), ENV_HANDSHAKE_TIMEOUT);
+    }
+
+    #[test]
+    fn teardown_timeout_is_one_second() {
+        assert_eq!(TEARDOWN_TIMEOUT, Duration::from_secs(1));
     }
 
     /// Holds every `hello` for an hour; only the host's handshake deadline
