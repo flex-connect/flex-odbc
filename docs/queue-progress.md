@@ -130,10 +130,10 @@ when one of them changes:
 [10:05:42] lane 1 idle: 12 done, 1 blocked, 3 pending, 1 running (check depends_on or attempts)
 ```
 
-The line always ends with `(check depends_on or attempts)`. The signature is
+The line always contains `(check depends_on or attempts)`. The signature is
 `done/blocked/pending/running`; a change prints a new line and an unchanged
-poll prints nothing. While the lane has nothing running, the line also ends
-with `checking every <n> seconds` so the poll interval is visible; while a task
+poll prints nothing. While the lane has nothing running, the line then appends
+`; checking every <n> seconds` so the poll interval is visible; while a task
 is running there is nothing to poll for and that suffix is omitted. Stop a lane
 with Ctrl+C or TaskStop. `-Once` and `-MaxTasks` keep their one-shot exit
 behavior: they print the idle line once, without the trailing
