@@ -245,10 +245,10 @@ The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
   hello advertises `supports_cancel`; a server that does not advertise it never
   receives a cancel call. At most one cancel is outstanding; a concurrent cancel
   is an advisory success with no call.
-- ADR 0008 §6 fixes a five-second `ABORT_GRACE` backstop before the channel is
-  torn down. Its deterministic trigger is deferred in v1: `abort` cancels the
-  in-flight tokens and pushes an `Aborted` sentinel so `recv` returns
-  deterministically. See [docs/deferred.md](deferred.md).
+- A timed-out request is abandoned and the session stays usable (ADR 0007 §3).
+  The gRPC `abort` cancels the in-flight tokens and enqueues an `Aborted`
+  sentinel, so `recv` returns deterministically; there is no five-second grace
+  or channel-teardown backstop (ADR 0008 §6).
 - The client imposes an internal 1-second connect timeout so an unreachable
   endpoint fails fast. The 64 MiB message bound applies in both directions.
 - There is no reconnect and no pooling. `SQLFreeHandle(ENV)` sends `free_env`

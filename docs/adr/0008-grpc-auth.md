@@ -40,7 +40,8 @@ forbids inventing key names before this ADR lands.
 Scope of this ADR is the **host-side client material and its configuration
 shape**: trust roots, client certificate and key, server-name override, bearer
 token sources, endpoint scheme rules, local-versus-remote defaults, the
-authentication-to-SQLSTATE mapping, and the abort grace period. Server-side
+authentication-to-SQLSTATE mapping, and how a per-request abort unblocks the
+host receive. Server-side
 listener configuration, provisioning mechanics, authorization policy, and
 audit shipping stay deferred (decision 9).
 
@@ -220,43 +221,38 @@ SQLSTATE purposes; no session exists until both succeed.
   authorization header, token, key bytes, and file contents are never copied
   into a diagnostic record.
 
-### 6. Abort grace period
+### 6. Abort unblocks the receive synchronously
 
-ADR 0007 §3 splits a per-request timeout from session death and allows a
-bounded grace before the transport tears the channel down. This ADR fixes the
-bound and the sequence:
+ADR 0007 §3 splits a per-request timeout from session death. In the v1 gRPC
+transport the host-side receive cannot outlive the abort, so there is no grace
+window and no channel-teardown backstop:
 
-- On `ipc.timeout.ms` expiry, the gRPC transport cancels the in-flight RPC
-  (through its deadline or cancellation token). The runtime task ends; the
-  blocking adapter behind `recv` wakes when that completion is observed. The
-  timed-out request reports the transport-failure SQLSTATE for its phase —
-  `08001` establishing, `08S01` on an established connection (ADR 0002 §2).
-- The transport waits up to **5 seconds** (`ABORT_GRACE`) for `recv` to
-  return. If it returns within the grace, the session stays alive and later
-  requests proceed.
-- If `recv` has not returned after the grace, the transport closes the
-  channel and shuts down the runtime task, which unblocks `recv`
-  unconditionally, and marks the environment dead. Subsequent calls fail fast
-  with `08S01`; there is no reconnect.
-- **User-issued cancel backstop.** A user's `SQLCancel`/`SQLCancelHandle`
-  (ADR 0002 §4) whose target is still in flight is a second unary `Call` with
-  the same `ipc.timeout.ms` deadline. If it cannot be delivered or
-  acknowledged within that deadline plus `ABORT_GRACE`, the host follows
-  ADR 0002 §4's cancel-ack-timeout row: the original in-flight call and the
-  cancel call report `08001`, and the session is torn down. This does not
+- On a missed request deadline, the session calls `SessionAbort::abort`.
+  `GrpcAbort::abort` cancels every registered in-flight RPC token and,
+  independently, enqueues `IpcError::Aborted` on the transport's blocking result
+  channel before it returns. `recv` blocks on that channel, not on the RPC, so
+  it returns unconditionally; no runtime completion has to be observed.
+- The reader loop treats `IpcError::Aborted` as a per-request event: it discards
+  it and keeps receiving, so the session stays alive and later requests proceed
+  (ADR 0007 §3). The timed-out request reports the transport-failure SQLSTATE
+  for its phase — `08001` establishing, `08S01` on an established connection
+  (ADR 0002 §2).
+- A truly closed channel, a malformed reply, or a failed authentication stays
+  fatal: `recv` reports it, the reader loop stops, and the environment is
+  marked dead. Subsequent calls fail fast with `08S01`; there is no reconnect.
+- **User-issued cancel.** A user's `SQLCancel`/`SQLCancelHandle` (ADR 0002 §4)
+  whose target is still in flight is a second unary `Call` under the deadline
+  of the operation it targets. A missed acknowledgement follows ADR 0002 §4's
+  cancel-ack-timeout row: the cancel call reports `08001`, the transport
+  abandons the in-flight calls, and the session stays usable. This does not
   change the SQLSTATE of a request that timed out on its own: the transport's
   internal post-timeout cancellation has no ODBC call of its own, and the
   timed-out request keeps the phase-based `08001` or `08S01` from the first
   bullet.
-
-Note (2026-12-09, `7-sqlcancel-statement`): ADR 0002 §4's cancel-ack-timeout
-row is amended. A missed cancel acknowledgement still reports `08001`, but the
-transport abandons the in-flight calls and the session stays usable, so it is
-not torn down. Everything else in this section is unchanged.
-- `ABORT_GRACE` is a fixed 5-second transport constant in v1, not a property
-  key. It is independent of `ipc.timeout.ms`; when `ipc.timeout.ms=0` disables
-  the deadline, the grace never starts. A deployment-tunable key can be added
-  later if operation shows a need.
+- There is no `ABORT_GRACE` constant and no watchdog. The seam contract —
+  `SessionAbort` MUST unblock an in-progress `recv` — is met synchronously by
+  the sentinel enqueue, so a grace timer could fire only for a transport that
+  violates that contract. A deployment-tunable key is therefore not warranted.
 
 ### 7. Secret handling and redaction
 
@@ -325,8 +321,9 @@ implement the host client:
   change (ADR 0007 decision 1a). Only paths and non-secret names go in the
   driver key; the certificate, key, trust-root, and token contents stay in
   files.
-- **An `ipc.abort.grace.ms` key.** Rejected for v1: one fixed bound keeps the
-  surface small; the value is not deployment-sensitive.
+- **An `ipc.abort.grace.ms` key.** Rejected for v1: the abort sentinel makes
+  `recv` return deterministically, so there is no grace window to tune
+  (decision 6).
 
 ## Consequences and risks
 
@@ -364,9 +361,9 @@ implement the host client:
   proves the client contract end to end: a wrong token is an establish failure
   (`08001`), a missing loopback credential is `IM001`, mutual TLS without a
   client certificate is `08001`, and the in-process CSV session runs the
-  lifecycle and golden tiers. The ADR 0008 §6 five-second `ABORT_GRACE`
-  channel-teardown backstop is not implemented in v1 (see
-  `docs/deferred.md`).
+  lifecycle and golden tiers. The §6 abort guarantee is implemented by the
+  `IpcError::Aborted` sentinel; there is no grace watchdog, which
+  `7-grpc-abort-grace` retired.
 - **Server side (C# and Java), landed (`7-grpc-server-sdks-csharp-java`).**
   Each sample implements the same server contract over a TLS-only listener:
   bearer-token and/or mutual-TLS authentication before dispatch, one session
@@ -382,5 +379,3 @@ implement the host client:
   framing, session fate, and the security model.
 - **Queued:** deployment automation (endpoint provisioning, certificate and
   token distribution, rotation), authorization policy, and audit shipping.
-  The ADR 0008 §6 `ABORT_GRACE` channel-teardown backstop remains deferred in
-  v1.
