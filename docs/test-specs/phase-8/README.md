@@ -28,6 +28,8 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 | `8-auth-docs-status` | — | Status, guides, deferred log; no tests |
 | `8-oauth-device-code-contract` | `oauth-device-code.md` | RFC 8628 contract in ADR 0009 decisions 5-10; docs only, no code |
 | `8-oauth-device-code` | `oauth-device-code.md` | Device authorization grant: key surface, device request/polling, presenter, cache, connect wiring |
+| `8-oauth-ca-proxy-contract` | `oauth-flows.md`, ADR 0009 decisions 5, 6, 8, 10 | Custom CA and proxy contract; docs only, no code |
+| `8-oauth-ca-proxy` | `oauth-flows.md` | CA/proxy parsing and validation, transport policy, hermetic policy tests |
 
 ## Normative sources and Reference digest
 
@@ -42,6 +44,11 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
   surface, polling rules, presenter, and SQLSTATEs in `oauth-device-code.md`
   and ADR 0009 decisions 5-10. The ODBC reference is silent on the device
   flow, so ADR 0009 decides it.
+- WinHTTP proxy and TLS behavior for `OAuth2Proxy`/`OAuth2CaFile`:
+  https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview
+  and https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ns-winhttp-winhttp_proxy_info.
+  ADR 0009 decisions 5-6 decide the host policy; the API reference settles
+  only what the transport can express.
 
 Verbatim from the pages above. Do not paraphrase.
 
@@ -144,7 +151,7 @@ occurrence wins.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable or malformed `OAuth2CaFile`/`OAuth2CaCert`, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -152,7 +159,7 @@ occurrence wins.
 | Auth-config exchange transport failure | `08001` |
 | Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
 | OAuth2 `access_denied`, `expired_token`, another device-flow OAuth error, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
-| OAuth2 token, discovery, or device authorization endpoint network or TLS failure | `08001` |
+| OAuth2 token, discovery, or device authorization endpoint network or TLS failure, including a failure or 407 at the configured proxy and a TLS failure under the selected root set | `08001` |
 | Malformed OAuth2 HTTP or JSON response (including a device authorization response missing a required field), or a missing/non-Bearer token type | `HY000` |
 | Interactive consent timeout or local cancellation | `HY008` |
 | Browser launch or device-code presenter failure | `HY000` |
@@ -231,11 +238,15 @@ instead):
 
 ### `HttpTransport` and `BrowserLauncher` seams
 
-- `HttpTransport` exposes `get_json(url, timeout)` and
-  `post_form(url, fields, timeout)` returning status, headers, and body.
-  Production uses HTTPS, the Windows system trust store, and the system proxy
-  (ADR 0009 §10 defers a custom CA or proxy key). Tests inject a scripted
-  transport or point at the mock OIDC server.
+- `HttpTransport` exposes `get_json(url, policy, timeout)` and
+  `post_form(request, policy, timeout)` returning status, headers, and body.
+  `policy` is `HttpPolicy { tls: System | CustomRoots, proxy: System | None |
+  Explicit }`; there is no insecure or plaintext variant. Production applies
+  the configured `OAuth2CaFile`/`OAuth2CaCert` roots (which replace the system
+  store) and the `OAuth2Proxy` selection (system, direct, or explicit) under
+  ADR 0009 decisions 5-6. Tests inject a scripted transport or point at the
+  mock OIDC server; `ScriptedTransport` records the policy as system/custom
+  root fingerprints and system/none/explicit proxy, never PEM bytes.
 - `BrowserLauncher` exposes `launch(url)`. Production opens the system browser.
   The test launcher records the URL, extracts `state`/`code_challenge`/
   `redirect_uri`, and drives exactly one loopback callback; a failing launcher
@@ -257,8 +268,11 @@ instead):
 
 ### Determinism rules
 
-- No real network; the mock OIDC server binds an ephemeral port and the test CA
-  is installed and removed by the harness.
+- No real network and no real TLS in the default gate; the in-process
+  `ScriptedTransport` binds no port and the harness installs no trust root. A
+  real HTTPS listener and a provisioned test CA are a GH-runner-only tier
+  (ADR 0009 decision 10; `docs/deferred.md`). The CA/proxy policy is asserted
+  at the seam, including the custom-root fingerprints and the proxy selection.
 - No real browser; only the `BrowserLauncher` seam.
 - Ephemeral ports only; a test that fixes a redirect port does so explicitly
   through `OAuth2RedirectUri`.
@@ -300,8 +314,13 @@ From ADR 0009 §9:
   certificate-based data-source authentication.
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
   selection.
-- A custom CA or proxy configuration for the OAuth2 HTTP client; v1 uses the
-  system trust store and system proxy.
+- OAuth2 proxy authentication and proxy-credential storage; the frozen CA and
+  proxy contract supports `system`, `none`, and an unauthenticated explicit
+  proxy only.
+- Non-PEM OAuth2 trust material and CA rotation or reload; v1 reads a PEM
+  bundle once per connection.
+- A real TLS OAuth2 test in the default gate; the hermetic gate uses
+  `ScriptedTransport`, and a GH-runner-only tier provisions a test CA.
 - A discovery-metadata TTL; v1 caches per issuer for the process lifetime.
 - Cancel-during-connect for the interactive consent wait; v1 uses
   `OAuth2InteractiveTimeoutMs`.
@@ -314,6 +333,10 @@ From ADR 0009 §9:
 - Unit tests in `sdk/src/**` for inference, secret resolution, wire
   construction, capability negotiation, config validation, PKCE, discovery,
   cache, refresh, and the interactive listener.
+- Unit and SDK-conformance tests for the CA/proxy keys and the transport
+  policy: PEM parsing and replacement semantics, the proxy grammar, the
+  recorded policy on every request, and the `IM001`/`08001` mapping. Real TLS
+  is a GH-runner-only tier; the default gate stays hermetic.
 - ABI tests in `sdk/abi-tests/tests/` that load the DLL and assert return codes
   and SQLSTATEs through `SQLConnect`/`SQLDriverConnect` and `SQLGetDiagRec`.
 - SDK conformance tests in `test-harness/tests/` against the mock sidecar and

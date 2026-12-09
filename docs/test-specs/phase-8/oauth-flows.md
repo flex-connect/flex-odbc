@@ -1,12 +1,15 @@
 # OAuth2 engine, interactive flow, and connect integration (Phase 8)
 
-Tasks: `8-oauth-engine`, `8-oauth-interactive`, `8-oauth-host`.
+Tasks: `8-oauth-engine`, `8-oauth-interactive`, `8-oauth-host`, and
+`8-oauth-ca-proxy`.
 Frozen contract for the coder; the architect owns this file.
 
 Normative sources: ADR 0009 decisions 4-8 (frozen design), the Reference digest
 and shared contract in `README.md`, RFC 6749 §2.3.1, RFC 7636, RFC 8252, and
 OpenID Connect Discovery 1.0. There is no SQL Server capture. Static inference,
-secret sources, and the auth-config wire shape are `auth-wire.md`.
+secret sources, and the auth-config wire shape are `auth-wire.md`. The WinHTTP
+proxy and TLS behavior used by the production transport is documented at
+https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview.
 
 ## Scope
 
@@ -16,6 +19,9 @@ secret sources, and the auth-config wire shape are `auth-wire.md`.
   timeout, and NOPROMPT/completion-mode policy.
 - `8-oauth-host`: wiring auth into `SQLConnect`/`SQLDriverConnect`, the
   auth-config merge, and the SQLSTATE mapping.
+- `8-oauth-ca-proxy`: `OAuth2CaFile`/`OAuth2CaCert`/`OAuth2Proxy` parsing,
+  validation, the transport policy, and the hermetic policy tests. The
+  contract itself is the docs-only `8-oauth-ca-proxy-contract`.
 
 ## Frozen design
 
@@ -40,6 +46,9 @@ connection-string/DSN attributes.
 | `OAuth2RefreshToken` / `OAuth2RefreshTokenFile` / `OAuth2RefreshTokenEnv` | no | refresh token sources (decision 2) |
 | `OAuth2HttpTimeoutMs` | no | HTTP deadline; default 30000 |
 | `OAuth2InteractiveTimeoutMs` | no | consent wait; default 300000 |
+| `OAuth2CaFile` | no | PEM trust bundle; absolute, or relative to the DLL directory |
+| `OAuth2CaCert` | no | inline PEM trust bundle |
+| `OAuth2Proxy` | no | `system` (default), `none`, or `http://host:port` / `https://host:port` |
 
 Presets supply only non-secret defaults:
 
@@ -67,6 +76,48 @@ Presets supply only non-secret defaults:
   endpoint and a client id (plus a secret when the client is confidential).
 - There is no vendor preset catalog in v1.
 
+**Enterprise HTTP keys (ADR 0009 §5-§6).**
+
+- `OAuth2CaFile` and `OAuth2CaCert` are PEM-only trust bundles. Both may be
+  set; the trust set is the union of their certificates. `OAuth2CaFile` is
+  absolute or relative to the DLL directory (ADR 0008 §1); the CWD is never
+  the base. Empty counts as absent. A CA source is `IM001` when it is larger
+  than 1 MiB, contains a malformed PEM block or a PEM block that is not a
+  certificate, or yields no certificate; `OAuth2CaFile` is also `IM001` when
+  it is unreadable or the file is empty. The inline value is the PEM text
+  verbatim; no escape processing. A
+  connection-string value that contains line breaks is enclosed in ODBC
+  braces (`{...}`); the braces are not part of the value.
+- When either CA key is set, the chain is validated against exactly the
+  configured roots; the Windows system trust store is **not** consulted
+  (replace, not augment). Hostname, validity, key usage, and chain building
+  are still enforced. There is no skip-verify, ignore-unknown-CA, plaintext,
+  or other relax-validation option, and none may be added.
+- `OAuth2Proxy` is `system` (default when absent or empty), `none`, or an
+  explicit `http://host:port` / `https://host:port`. The scheme is
+  case-insensitive, the port is required and `1..=65535`, and a DNS name, an
+  IPv4 literal, or a bracketed IPv6 literal is accepted. Userinfo, a path
+  (including a trailing `/`), a query, a fragment, or any other value is
+  `IM001`. An explicit proxy applies to every OAuth2 request and has no
+  bypass list; `system` uses the machine/user WinHTTP configuration, PAC/WPAD,
+  and the system bypass list; `none` is direct.
+- An `https` proxy is reached over TLS under the same TLS policy as the
+  endpoint (a configured CA must also trust the proxy). The endpoint stays
+  `https` end to end inside the CONNECT tunnel.
+- Every endpoint, explicit or discovered, is an absolute `https` URL with a
+  non-empty host; the scheme is case-insensitive and the port defaults to 443.
+  A userinfo component is `IM001`; a query component is preserved as part of
+  the request target. A proxy never relaxes this: an `http` endpoint is
+  `IM001` even with a proxy, and the endpoint is never plaintext.
+- Proxy authentication is not part of v1. No `Proxy-Authorization` is sent,
+  no credential key exists, and no prompt is shown. A 407 or a refused CONNECT
+  tunnel is `08001`.
+- The keys are transport policy only. They do not change the cache partition
+  key or any request field. They are validated whenever present, even when
+  the flow makes no HTTP request (a pre-acquired access token), so a bad value
+  is `IM001`. Any `OAuth2*` key selects the OAuth2 family, so a CA or proxy
+  key alone still requires a satisfiable flow.
+
 ### 2. Discovery (ADR 0009 §6)
 
 - When an endpoint is absent and `OAuth2Issuer` is known, fetch
@@ -77,6 +128,9 @@ Presets supply only non-secret defaults:
   malformed metadata is `HY000`; a network or TLS failure is `08001`.
 - Metadata is cached per issuer for the process lifetime; a new process
   re-fetches.
+- The request uses the enterprise HTTP policy from §1: the selected trust
+  roots and the selected proxy. A TLS failure under the selected roots, or a
+  proxy/network failure, is `08001`.
 
 ### 3. Token requests and PKCE (ADR 0009 §6)
 
@@ -98,6 +152,9 @@ Presets supply only non-secret defaults:
   `error` code, never by echoing the raw body.
 - RFC 7636 §4.1 defines the verifier alphabet as the unreserved characters
   `[A-Za-z0-9-._~]`.
+- Every token request uses the enterprise HTTP policy from §1; a TLS, proxy,
+  or network failure is `08001`. The policy is not part of the cache partition
+  key.
 
 ### 4. Cache, refresh, and single-flight (ADR 0009 §6)
 
@@ -169,14 +226,14 @@ sidecar does not list is rejected `28000` without switching families.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, non-https endpoint, non-loopback redirect, issuer mismatch, unreadable/unset selected source, invalid timeout | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, non-https endpoint, non-loopback redirect, issuer mismatch, unreadable/unset selected source, invalid timeout, invalid `OAuth2Proxy`, unreadable or malformed CA bundle | `IM001` |
 | Inferred OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the OAuth2 material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
 | Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
 | Auth-config exchange transport failure | `08001` |
 | OAuth2 `access_denied`, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
-| OAuth2 token/discovery endpoint network or TLS failure | `08001` |
+| OAuth2 token/discovery endpoint network or TLS failure, including a TLS failure under the selected roots, a proxy DNS/TCP/TLS failure, and a proxy 407 or refused CONNECT | `08001` |
 | Malformed OAuth2 HTTP or JSON response, or a missing/non-Bearer token type | `HY000` |
 | Interactive consent timeout or local cancellation | `HY008` |
 | Browser launch failure | `HY000` |
@@ -213,19 +270,42 @@ transport instead):
 
 ## Test seams
 
-- `HttpTransport`: `get_json(url, timeout)` and `post_form(url, fields,
-  timeout)` returning status, headers, and body. Production uses HTTPS, the
-  Windows system trust store, and the system proxy. Tests inject a scripted
-  transport or use the mock OIDC server.
+- `HttpTransport`: `get_json(url, policy, timeout)` and
+  `post_form(request, policy, timeout)` returning status, headers, and body.
+  `policy` is `HttpPolicy { tls: TlsPolicy, proxy: ProxyPolicy }`:
+  `TlsPolicy` is `System` or `CustomRoots(Vec<Certificate>)`, and
+  `ProxyPolicy` is `System`, `None`, or
+  `Explicit { scheme: Http | Https, host: String, port: u16 }`. Neither enum
+  has an insecure, plaintext, or system-plus-custom variant. Production applies
+  the policy to WinHTTP; tests inject a scripted transport or use the mock OIDC
+  server.
+- `ScriptedTransport` records each request's policy. `RecordedHttpRequest`
+  gains `policy: RecordedHttpPolicy`, where a custom TLS policy records the
+  sorted SHA-256 fingerprints of the roots (never the PEM bytes) and the proxy
+  records `System`, `None`, or the explicit scheme/host/port. Policy `Debug`
+  prints the same summary. Tests assert the selected policy on discovery and
+  token requests; the ABI tier cannot install the seam, so policy cases are
+  SDK conformance only.
 - `BrowserLauncher`: `launch(url)`. Production opens the system browser. The
   test launcher records the URL, extracts `state`/`code_challenge`/
   `redirect_uri`, and drives exactly one loopback callback; a failing launcher
   returns an error. No real browser is opened.
-- Both are test-only constructor parameters. The ABI tier cannot install
+- These are test-only constructor parameters. The ABI tier cannot install
   `HttpTransport` or `BrowserLauncher`, so any case needing either seam
   (interactive or scripted HTTP) is SDK conformance only.
 - Time is a parameter to the cache/refresh API (a `now` argument or test
   clock); no test sleeps for expiry.
+
+**Real TLS and real proxy tier (GH-runner only).** The default gate stays
+hermetic and uses `ScriptedTransport`; it never installs a trust root and never
+opens a real TLS connection. A real transport test runs only on a GH runner
+that provisions a test CA (per `docs/deferred.md`): the runner generates and
+installs the CA in the machine Root store, serves discovery and token endpoints
+from a real HTTPS listener, and runs a local CONNECT proxy. The `system` policy
+case validates the listener through the provisioned store; the custom-root case
+passes the same CA PEM through `OAuth2CaCert` and asserts the store is not
+consulted. The proxy cases assert the explicit proxy is used, no
+`Proxy-Authorization` is sent, and a 407 or refused CONNECT is `08001`.
 
 ## Required tests
 
@@ -250,6 +330,16 @@ Configuration (`sdk/src/oauth/config.rs`):
 | `client_auth_defaults_to_basic_and_accepts_post` | Absent is Basic; `post` is accepted; any other value is `IM001`. |
 | `pre_acquired_access_token_requires_no_issuer_endpoints_or_client_id` | The OAuth2 family is satisfiable from the token source alone; no discovery or token request is made. |
 | `pre_acquired_refresh_token_requires_a_token_endpoint_and_client_id` | A silent refresh is allowed with them; a missing token endpoint or client id is `IM001`; a confidential client also needs a secret. |
+| `ca_keys_accept_pem_bundles_and_union_when_both_are_set` | `OAuth2CaFile` alone, `OAuth2CaCert` alone, and both together each yield the union of all certificates. |
+| `relative_ca_file_resolves_against_the_dll_directory` | A relative path is based on the DLL directory; the CWD is never searched. |
+| `unreadable_empty_or_oversized_ca_file_is_im001` | Missing, unreadable, zero-byte, and over-1-MiB files are host configuration defects. |
+| `non_pem_or_non_certificate_ca_material_is_im001` | Bad base64/DER, a private-key block, and a bundle with no certificate are `IM001`. |
+| `ca_policy_replaces_the_system_store` | The policy is `CustomRoots` containing exactly the configured roots; there is no system-store fallback variant. |
+| `proxy_defaults_to_system_and_accepts_none_and_explicit` | Absent/empty and `system` are System; `none` is direct; `http://host:port` and `https://host:port` are explicit (scheme case-insensitive). |
+| `proxy_requires_a_valid_port_and_rejects_userinfo_path_query_fragment` | A missing/zero/out-of-range port, userinfo, path (including `/`), query, or fragment is `IM001`. |
+| `unknown_proxy_value_is_im001` | Any other value is a host configuration defect. |
+| `ca_and_proxy_are_validated_without_an_http_request` | With a pre-acquired access token, a bad CA or proxy value is still `IM001`. |
+| `ca_and_proxy_do_not_change_the_cache_partition_key` | The key is identical with and without the policy. |
 
 Discovery (`sdk/src/oauth/discovery.rs`):
 
@@ -299,6 +389,14 @@ Interactive (`sdk/src/oauth/interactive.rs`):
 | `browser_launch_failure_is_hy000` | A failing launcher is `HY000`. |
 | `consent_returns_a_minimal_html_page_and_closes` | A successful callback returns a minimal HTML page and closes. |
 
+Transport policy (`sdk/src/oauth/http.rs`):
+
+| Test | Contract |
+|---|---|
+| `scripted_transport_records_the_tls_and_proxy_policy` | Every request records the policy it was given; discovery and token requests both carry it. |
+| `recorded_policy_exposes_root_fingerprints_not_pem` | A custom-root policy records the root count and sorted SHA-256 fingerprints; `Debug` and the record never contain PEM bytes. |
+| `tls_and_proxy_policy_have_no_insecure_variant` | Exhaustively matching the two enums yields only `System`/`CustomRoots` and `System`/`None`/`Explicit`; no relax-validation or plaintext value exists. |
+
 ### ABI (`sdk/abi-tests/tests/oauth_abi.rs`)
 
 | Test | Contract |
@@ -306,6 +404,8 @@ Interactive (`sdk/src/oauth/interactive.rs`):
 | `oauth2_noprompt_without_a_token_reports_28000_via_diag_rec` | Mock OIDC `success` is not reached; NOPROMPT with no cache is `SQL_ERROR`/`28000`. |
 | `oauth2_discovery_network_failure_reports_08001_via_diag_rec` | Unreachable discovery is `SQL_ERROR`/`08001`. |
 | `pre_acquired_access_token_connects_without_network` | `OAuth2AccessToken` connects with the mock sidecar and no OIDC request. |
+| `unreadable_ca_file_reports_im001_via_diag_rec` | An `OAuth2CaFile` at a missing path is `SQL_ERROR`/`IM001` on the DBC before any network request. |
+| `invalid_proxy_value_reports_im001_via_diag_rec` | A malformed `OAuth2Proxy` is `SQL_ERROR`/`IM001` on the DBC before any network request. |
 
 ### SDK conformance (`test-harness/tests/oauth_flows.rs`; completion modes also in `connection_driver_connect_prompt.rs`)
 
@@ -329,6 +429,24 @@ Interactive (`sdk/src/oauth/interactive.rs`):
 | `access_denied_is_28000_end_to_end` | Mock OIDC `access_denied` is `28000`. |
 | `non_bearer_token_type_is_hy000_end_to_end` | Mock OIDC `non-bearer-type` is `HY000`. |
 | `malformed_token_response_reports_hy000_via_diag_rec` | A scripted `HttpTransport` returns `malformed-token`; `SQLDriverConnect` is `SQL_ERROR`/`HY000` on the DBC. |
+| `custom_ca_policy_reaches_the_transport` | `OAuth2CaCert` is parsed and every discovery/token request records `CustomRoots` with the CA's fingerprint; the recorded policy has no system-store fallback. |
+| `explicit_proxy_policy_reaches_the_transport` | `OAuth2Proxy=http://127.0.0.1:3128` records an explicit proxy on every request; `https://` records the TLS proxy scheme. |
+| `system_and_none_proxy_policies_reach_the_transport` | Absence and `system` record `System`; `none` records direct. |
+| `tls_failure_under_a_custom_ca_policy_is_08001` | The scripted `untrusted-certificate` mode still maps to `SQL_ERROR`/`08001` when a custom CA is configured. |
+| `proxy_connect_failure_is_08001` | A scripted transport error (proxy refused or 407) maps to `SQL_ERROR`/`08001`, not `HY000`. |
+
+### Real TLS and proxy (GH runner only; not in the default gate)
+
+| Test | Contract |
+|---|---|
+| `system_policy_validates_a_provisioned_test_ca` | The production transport reaches a real HTTPS listener whose CA the runner installed in the machine Root store. |
+| `custom_ca_policy_validates_the_test_ca_without_the_store` | The same listener succeeds with `OAuth2CaCert` while the CA is absent from the store, proving replace semantics rather than an added root. |
+| `custom_ca_policy_rejects_an_unrelated_ca` | The same listener fails `08001` when the configured bundle holds a different CA. |
+| `explicit_proxy_tunnels_https_without_credentials` | A local CONNECT proxy is used for discovery and token requests; no `Proxy-Authorization` is sent; a 407 is `08001`. |
+
+These cases need a real TLS listener and a provisioned test CA, so they run
+only on a GH runner. The default gate stays hermetic and must not require the
+certificate store.
 
 ## Connect-wiring conformance cases
 
@@ -382,6 +500,32 @@ the mock sidecar and mock OIDC server:
   endpoint and a client id, plus a secret when the client is confidential.
   Rationale: §6's refresh grant posts to the token endpoint with the client
   identity.
+- **CA replaces, not augments.** A configured CA bundle is the whole trust
+  set; the Windows store is not also consulted. Rationale: consistency with
+  `TransportTlsCa` in ADR 0008 §2 ("the key selects the root set; it does not
+  add to it") and a deterministic enterprise posture. The alternative, adding
+  private roots to the public store, would keep every public root trusted.
+- **Both CA keys union.** `OAuth2CaFile` and `OAuth2CaCert` may be set
+  together; the roots are combined. Rationale: the task surface is
+  "and/or", and a file plus an inline root is unambiguous.
+- **CA/proxy are transport-only.** They do not enter the cache partition key
+  and do not change request fields. Rationale: the token is bound to the
+  issuer and client, not the route to it; a proxy or trust change must not
+  discard a valid token.
+- **Validate even without a request.** A bad CA or proxy value is `IM001`
+  under a pre-acquired token. Rationale: a configuration defect must not be
+  silently ignored (decision 1's no-fall-through rule).
+- **Proxy grammar rejects a path.** `http://proxy:8080/` is `IM001`; the
+  grammar is exactly `scheme://host:port`. Rationale: a proxy URL has no
+  path, query, or fragment, and accepting a trailing slash would invent a
+  normalization rule.
+- **An `https` proxy uses the endpoint TLS policy.** A configured CA must also
+  trust the proxy certificate. Rationale: one policy, no hidden second trust
+  store.
+- **No proxy authentication.** No credential key, no prompt, no
+  `Proxy-Authorization`; 407 is `08001`. Rationale: the task forbids adding
+  proxy credentials in v1, and an unauthenticated proxy is the only mode that
+  needs no secret-handling design.
 
 ## Conflicts / pending (reference gaps)
 
@@ -389,3 +533,17 @@ the mock sidecar and mock OIDC server:
   `HY008` for asynchronous cancellation (see `README.md`); ADR 0009 §7/§8
   explicitly reuses it for a consent timeout. This is a reference gap, not a
   design conflict; follow ADR 0009.
+- **WinHTTP has no per-session custom-root option.** The public WinHTTP API
+  exposes the proxy configuration and security flags but not a per-session
+  root set. The production transport must satisfy the replace semantics
+  without setting `SECURITY_FLAG_IGNORE_UNKNOWN_CA` or any other
+  relax-validation flag. If the current WinHTTP helper cannot express a
+  configured `CustomRoots` policy, the lane-1 coder blocks the task rather
+  than weakening TLS or silently falling back to the system store; the
+  hermetic tests still freeze and assert the policy at the `ScriptedTransport`
+  seam. The `http`/`none`/`system` proxy keys are expressible through
+  `WINHTTP_OPTION_PROXY` and the `WINHTTP_ACCESS_TYPE_*` session types.
+- **Real TLS needs a provisioned test CA.** The default gate is hermetic and
+  installs no trust root (see `docs/deferred.md`). A real HTTPS listener is a
+  GH-runner-only tier that provisions the test CA; the contract is still
+  tested hermetically at the seam.

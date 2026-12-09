@@ -394,16 +394,36 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: choose DPAPI, Credential Manager, or none in a later ADR; no Phase 8
   behavior depends on it.
 
-### 2026-12-07 — OAuth2 HTTP proxy and custom CA configuration are deferred — open
+### 2026-12-07 — OAuth2 HTTP proxy and custom CA configuration were deferred — open
 - Found by: architect, while writing ADR 0009
 - Observed: the OAuth2 HTTP client uses the Windows system trust store and
-  system proxy, and endpoints must be https. There is no `OAuth2Proxy` or
-  `OAuth2TlsCa` key. The tests use the in-process `ScriptedTransport` seam
-  instead of a local HTTPS server, so no test CA is installed.
-- Expected: ADR 0009 decision 6 and the deferred list; enterprise IdPs with a
-  private CA or a required proxy need a key.
-- Needed: add the keys with a certificate-validation design; do not add an
-  insecure or plaintext mode.
+  system proxy, and endpoints must be https. There was no `OAuth2Proxy` or CA
+  key, and the tests use the in-process `ScriptedTransport` seam instead of a
+  local HTTPS server, so no test CA is installed.
+- Expected: ADR 0009 decisions 5-6 (amended 2026-12-09 by
+  `8-oauth-ca-proxy-contract`) and `docs/test-specs/phase-8/oauth-flows.md`
+  freeze `OAuth2CaFile`, `OAuth2CaCert`, and `OAuth2Proxy`; the lane-1
+  follow-up `8-oauth-ca-proxy` implements them.
+- Needed: close this entry when that task lands. Still deferred: proxy
+  authentication and proxy-credential storage, non-PEM trust material and CA
+  reload/rotation, and a real-TLS test tier (GH-runner-only provisioned test
+  CA; the default gate stays hermetic). Do not add an insecure, plaintext, or
+  skip-verify mode.
+
+### 2026-12-09 — OAuth2 CA and proxy contract frozen; implementation pending — open
+- Found by: architect, task `8-oauth-ca-proxy-contract`
+- Observed: ADR 0009 decisions 5, 6, 8, and 10 and
+  `docs/test-specs/phase-8/oauth-flows.md` freeze the enterprise HTTP surface:
+  PEM-only `OAuth2CaFile`/`OAuth2CaCert` roots that replace the Windows trust
+  store, `OAuth2Proxy` as `system`/`none`/explicit, no proxy credentials, the
+  https-endpoint rules, and the `IM001`/`08001` mapping. `sdk/src/oauth` has
+  no CA or proxy key yet.
+- Expected: the contract is normative; the lane-1 follow-up
+  `8-oauth-ca-proxy` implements it without editing docs. WinHTTP has no
+  per-session custom-root API, so the transport must express the policy
+  without any relax-validation flag; if it cannot, the task blocks rather than
+  weakening TLS.
+- Needed: close this entry when that task lands; no further design work.
 
 ### 2026-12-08 — The mock OIDC server is an in-process transport, not a local HTTPS server — resolved
 - Found by: architect, while planning `8-oauth-host`

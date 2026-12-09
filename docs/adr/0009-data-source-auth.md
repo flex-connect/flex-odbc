@@ -305,6 +305,9 @@ defined; all are ASCII case-insensitive connection-string/DSN attributes.
 | `OAuth2RefreshToken` / `OAuth2RefreshTokenFile` / `OAuth2RefreshTokenEnv` | no | refresh token sources (decision 2) |
 | `OAuth2HttpTimeoutMs` | no | HTTP deadline; default 30000 |
 | `OAuth2InteractiveTimeoutMs` | no | consent wait; default 300000 |
+| `OAuth2CaFile` | no | PEM bundle of trust roots; absolute, or relative to the DLL directory |
+| `OAuth2CaCert` | no | inline PEM bundle of trust roots |
+| `OAuth2Proxy` | no | `system` (default), `none`, or an explicit `http://host:port` / `https://host:port` |
 
 Presets supply only non-secret defaults:
 
@@ -338,6 +341,27 @@ Presets supply only non-secret defaults:
 - A vendor preset catalog is not part of v1: provider metadata comes from the
   sidecar's auth-config (decision 4) or explicit keys. It is deferred
   (decision 10).
+- `OAuth2CaFile` and `OAuth2CaCert` are PEM-only trust bundles and may be set
+  together; the trust set is the union of their certificates. An empty value
+  counts as absent. A relative `OAuth2CaFile` resolves against the DLL
+  directory (ADR 0008 decision 1); the process CWD is never the base, and no
+  environment-variable or `~` expansion is performed. Inline `OAuth2CaCert` is
+  the PEM text verbatim; the host performs no escape processing. A CA source
+  is `IM001` when it is larger than 1 MiB, contains a malformed PEM block or a
+  PEM block that is not a certificate, or yields no certificate; an
+  `OAuth2CaFile` is also `IM001` when it cannot be read or the file is empty.
+- `OAuth2Proxy` is `system` (the default when absent or empty), `none`, or an
+  explicit `http://host:port` / `https://host:port`. The scheme is
+  case-insensitive; the port is required and must be `1..=65535`; a DNS name,
+  an IPv4 literal, or a bracketed IPv6 literal is accepted. Userinfo, a path
+  (including a trailing `/`), a query, or a fragment is `IM001`, and any other
+  value is `IM001`. There is no proxy-credential key in v1.
+- The CA and proxy keys are transport policy only: they do not enter the token
+  cache partition key (decision 6) and do not change any request field. They
+  are validated whenever present, even when the selected flow makes no HTTP
+  request (a pre-acquired access token), so a bad value is `IM001` rather than
+  an ignored key. Because any `OAuth2*` key selects the OAuth2 family
+  (decision 1), a CA or proxy key alone still requires a satisfiable flow.
 
 ### 6. OAuth2 acquisition, cache, and refresh
 
@@ -400,6 +424,53 @@ for the process lifetime; a new process re-fetches.
   is retried after the bound.
 - A successful token response follows the token-response rules above. The
   `device_code` is single-use and is neither reused nor persisted.
+
+**Enterprise HTTP policy.** Every OAuth2 HTTP request (discovery, token,
+device authorization, and polling) uses one TLS policy and one proxy policy,
+built once from the validated keys and passed to the `HttpTransport` seam with
+each request.
+
+- **TLS.** When `OAuth2CaFile` or `OAuth2CaCert` is set, the server
+  certificate chain is validated against exactly the configured roots; the
+  Windows system trust store is not also consulted. The key selects the root
+  set; it does not add to it, the same rule as `TransportTlsCa` in ADR 0008
+  decision 2. When neither is set, the Windows system trust store is used.
+  The policy changes only the root set: hostname verification, certificate
+  validity, key usage, and chain building are still enforced. There is no
+  skip-verify flag, no ignore-unknown-CA or other relax-validation flag, no
+  plaintext mode, and no configuration that disables validation. A server
+  certificate that does not chain to the selected roots, does not match the
+  endpoint host, or is otherwise invalid is `08001`.
+- **Proxy.** `system` uses WinHTTP's automatic proxy configuration (the
+  machine or user WinHTTP settings, a PAC file or WPAD, and the system bypass
+  list). `none` connects directly and ignores that configuration. An explicit
+  proxy is used for every OAuth2 request and has no bypass list. `http://` and
+  `https://` name the proxy-transport scheme: an `https` proxy is reached over
+  TLS, and the TLS policy above (including a configured CA) applies to the
+  proxy certificate as well as to the endpoint certificate inside the CONNECT
+  tunnel. The endpoint stays `https` end to end; a proxy never terminates the
+  endpoint TLS and never downgrades it to plaintext.
+- **Endpoints.** Every endpoint, explicit or discovered, is an absolute
+  `https` URL with a non-empty host; the scheme is case-insensitive and the
+  port defaults to 443. A userinfo component is `IM001`. A query component is
+  preserved as part of the request target (RFC 6749 §3.1 permits an endpoint
+  with a query component). A configured proxy never relaxes this: an `http`
+  endpoint is `IM001` even when a proxy is set, and the endpoint is never
+  reached in plaintext.
+- **Proxy authentication.** None in v1. The host sends no
+  `Proxy-Authorization` header, adds no proxy-credential key or source, and
+  never prompts. A proxy that answers 407 or refuses the CONNECT tunnel is
+  `08001`, as are a DNS, TCP, TLS, or timeout failure at the proxy or endpoint.
+  A non-success HTTP status from the endpoint itself keeps the flow's ordinary
+  mapping (decision 8).
+- **Transport requirement.** The production transport must honor the selected
+  policy. It must not fall back to the system store or relax validation when
+  it cannot express a configured policy; that case is `IM001` (the driver
+  does not support the configuration), not a silent downgrade. The seam has
+  no insecure or plaintext policy variant. `ScriptedTransport` observes the
+  policy on every request as `System` or the sorted SHA-256 fingerprints of
+  the configured roots, and as `System`, `None`, or the explicit scheme, host,
+  and port; it never records the PEM bytes.
 
 **Cache.** The token cache is in-memory and process-global; nothing is
 persisted. An entry is partitioned by a SHA-256 key over the client identity
@@ -473,7 +544,7 @@ the client-credentials flow and a pre-acquired token do not.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable or malformed `OAuth2CaFile`/`OAuth2CaCert`, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -481,7 +552,7 @@ the client-credentials flow and a pre-acquired token do not.
 | Auth-config exchange transport failure | `08001` |
 | Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
 | OAuth2 `access_denied`, `expired_token`, another device-flow OAuth error, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
-| OAuth2 token, discovery, or device authorization endpoint network or TLS failure | `08001` |
+| OAuth2 token, discovery, or device authorization endpoint network or TLS failure, including a failure or 407 at the configured proxy and a TLS failure under the selected root set | `08001` |
 | Malformed OAuth2 HTTP or JSON response (including a device authorization response missing a required field), or a missing/non-Bearer token type | `HY000` |
 | Interactive consent timeout or local cancellation | `HY008` |
 | Browser launch or device-code presenter failure | `HY000` |
@@ -541,8 +612,16 @@ implementation, and each remains a v1 limitation:
   certificate-based data-source authentication.
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
   selection.
-- A custom CA or proxy configuration for the OAuth2 HTTP client; v1 uses the
-  Windows system trust store and system proxy.
+- OAuth2 proxy authentication and proxy-credential storage. The contract
+  (decisions 5-6) supports `system`, `none`, and an unauthenticated explicit
+  proxy only; a proxy that requires credentials is `08001` in v1.
+- Non-PEM OAuth2 trust material and CA rotation or reload: v1 reads a PEM
+  bundle once per connection and does not read DER, PKCS#12, or the Windows
+  certificate store, and a changed bundle needs a new connection.
+- A real TLS OAuth2 test in the default gate. The hermetic gate drives the
+  `ScriptedTransport` seam; a GH-runner-only tier provisions a test CA when a
+  real HTTPS server is needed (see `docs/deferred.md`), and the default gate
+  stays hermetic.
 - A discovery-metadata TTL; v1 caches per issuer for the process lifetime.
 - Cancel-during-connect for the interactive consent wait; v1 bounds it by
   `OAuth2InteractiveTimeoutMs`.
@@ -614,6 +693,9 @@ implementation, and each remains a v1 limitation:
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
 - RFC 6749 (OAuth 2.0), RFC 7636 (PKCE), RFC 8252 (native apps and loopback
   redirects), and OpenID Connect Discovery 1.0.
+- WinHTTP proxy and TLS behavior used by the OAuth2 client:
+  https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview
+  and https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ns-winhttp-winhttp_proxy_info.
 
 ## Implementation status
 
@@ -652,6 +734,12 @@ There is no SQL Server capture for this phase; the frozen host contract is
   endpoint, polling, presenter, cache, and SQLSTATE contract. The follow-up
   lane-1 task `8-oauth-device-code` implements it; no code is part of this
   contract task.
+- **`8-oauth-ca-proxy-contract` — frozen.** Decisions 5, 6, 8, and 10 and
+  `docs/test-specs/phase-8/oauth-flows.md` freeze `OAuth2CaFile`,
+  `OAuth2CaCert`, and `OAuth2Proxy`: PEM-only replace-the-store trust roots,
+  the system/none/explicit proxy grammar, no proxy credentials, and the
+  `IM001`/`08001` mapping. The follow-up lane-1 task `8-oauth-ca-proxy`
+  implements it; no code is part of this contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs` and `sdk/src/oauth/**`;
 ABI tests in `sdk/abi-tests/tests/auth_abi.rs` and `oauth_abi.rs`; SDK
@@ -665,6 +753,6 @@ Unchanged v1 limits (all recorded in `docs/deferred.md`): vendor OAuth2
 presets, a persistent protected token cache, mid-session token refresh,
 JWT-bearer/token-exchange/DPoP grants, Windows integrated and
 certificate data-source authentication, encrypted client secrets and the
-Windows Credential Manager, a custom OAuth2 CA or proxy, a discovery-metadata
-TTL, cancel-during-connect, custom-scheme redirect URIs, and sidecar-owned
-authorization policy and audit.
+Windows Credential Manager, OAuth2 proxy authentication, non-PEM trust
+material and CA rotation, a discovery-metadata TTL, cancel-during-connect,
+custom-scheme redirect URIs, and sidecar-owned authorization policy and audit.
