@@ -25,7 +25,7 @@ use flex_odbc_server::{
     AuthToken, BoundServer, MAX_MESSAGE_SIZE, ServerConfig, ServerError, SessionFactory,
     SessionHandler, SessionReply, TlsIdentity, bind,
 };
-use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
+use flex_odbc_test_support::{DriverConfigFixture, EnvGuard, GrpcCommandServer};
 
 use crate::query_baselines::data_dir;
 use crate::{
@@ -648,6 +648,142 @@ pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<b
             );
             Ok(false)
         }
+    }
+}
+
+/// A lifecycle config for a sidecar that has no report or pid file.
+struct NoLifecycle;
+
+impl LifecycleConfig for NoLifecycle {
+    fn read_pid(&self) -> u32 {
+        unreachable!("the CLI sidecar wave has no pid file")
+    }
+
+    fn reported(&self) -> String {
+        unreachable!("the CLI sidecar wave has no report")
+    }
+}
+
+/// The registry key that points the driver at a started gRPC server.
+fn grpc_registry(server: &GrpcCommandServer) -> DriverConfigFixture {
+    let config = DriverConfigFixture::new();
+    config.set("TransportType", "grpc");
+    config.set("ProtocolType", "protobuf");
+    config.set("TransportEndpoint", &server.endpoint());
+    config.set("TransportTlsCa", &server.ca_path().display().to_string());
+    config.set("TransportTlsServerName", "localhost");
+    config.set(
+        "TransportTokenFile",
+        &server.token_path().display().to_string(),
+    );
+    config
+}
+
+/// The CLI `--grpc --sidecar` path: start each command once as a gRPC server,
+/// install its registry key, and run the requested waves against that one
+/// server. The process is stopped and reaped when the iteration ends.
+pub fn run_cli_sidecars(
+    mode: &DriverMode,
+    commands: &[String],
+    do_replay: bool,
+    do_queries: bool,
+) -> Result<bool, String> {
+    let driver = mode
+        .driver()
+        .map_err(|error| format!("could not create the driver: {error}"))?;
+    let mut all_passed = true;
+
+    if do_replay || do_queries {
+        let document = if do_replay {
+            Some(function_baselines::load(
+                &function_baselines::baselines_path(),
+            )?)
+        } else {
+            None
+        };
+        let cases = if do_queries {
+            Some(query_baselines::query_cases()?)
+        } else {
+            None
+        };
+        for command in commands {
+            let env = EnvGuard::new();
+            env.set(crate::SAMPLE_DATA_ENV, data_dir());
+            let server = GrpcCommandServer::start(command)
+                .map_err(|error| format!("could not start {command}: {error}"))?;
+            let _config = grpc_registry(&server);
+            if let Some(document) = &document {
+                let summary = function_baseline_replay::replay_document(driver.as_ref(), document);
+                println!("replay against: {command}");
+                for (name, reason) in &summary.pending {
+                    println!("PEND  {name}\n      {reason}");
+                }
+                for (name, error) in &summary.failed {
+                    println!("FAIL  {name}\n      {error}");
+                }
+                println!(
+                    "      {} passed, {} pending, {} failed",
+                    summary.passed.len(),
+                    summary.pending.len(),
+                    summary.failed.len()
+                );
+                all_passed &= summary.failed.is_empty();
+            }
+            if let Some(cases) = &cases {
+                println!("queries against: {command}");
+                let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), cases);
+                let mut passed = 0;
+                let mut failed = 0;
+                for outcome in outcomes {
+                    match outcome.result {
+                        Ok(()) => {
+                            println!("PASS  {}", outcome.name);
+                            passed += 1;
+                        }
+                        Err(error) => {
+                            println!("FAIL  {}\n      {error}", outcome.name);
+                            failed += 1;
+                        }
+                    }
+                }
+                println!("      {passed} passed, {failed} failed");
+                all_passed &= failed == 0;
+            }
+        }
+        return Ok(all_passed);
+    }
+
+    let mut failures = 0;
+    for command in commands {
+        let env = EnvGuard::new();
+        env.set(crate::SAMPLE_DATA_ENV, data_dir());
+        let server = GrpcCommandServer::start(command)
+            .map_err(|error| format!("could not start {command}: {error}"))?;
+        let _config = grpc_registry(&server);
+        let outcome = catch_unwind(AssertUnwindSafe(|| {
+            run_ok_path(
+                driver.as_ref(),
+                &NoLifecycle,
+                Expectations {
+                    report: false,
+                    pidfile: false,
+                },
+            )
+        }));
+        match outcome {
+            Ok(()) => println!("PASS  {command}"),
+            Err(payload) => {
+                failures += 1;
+                println!("FAIL  {command}\n      {}", panic_message(payload.as_ref()));
+            }
+        }
+    }
+    if failures == 0 {
+        println!("all {} sidecar(s) passed", commands.len());
+        Ok(true)
+    } else {
+        println!("{failures} of {} sidecar(s) failed", commands.len());
+        Ok(false)
     }
 }
 

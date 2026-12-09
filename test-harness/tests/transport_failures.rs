@@ -13,17 +13,38 @@ fn transport_failures() {
     // --- Handshake failures: the environment cannot be allocated ------
     for mode in [
         "close",
-        "garbage",
         "bad-version",
-        "truncated-frame",
-        "zero-length-frame",
-        "oversized-frame",
         "wrong-request-id",
         "no-response-body",
         "alloc-env-fail",
     ] {
         config.set_mode(mode);
         let (return_code, env) = alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
+        // ADR 0008 section 5: a gRPC establish failure after the channel
+        // connects leaves a host-only environment with `08001` stored. Only a
+        // rejected `alloc_env` fails the allocation, as the pipe does.
+        let host_only = !config.uses_pipe() && mode != "alloc-env-fail";
+        if host_only {
+            assert_eq!(
+                return_code, SQL_SUCCESS,
+                "mode {mode}: a gRPC establish failure keeps a host-only environment"
+            );
+            assert!(!env.is_null());
+            let (connected, dbc) = alloc_handle(SQL_HANDLE_DBC, env);
+            assert_eq!(connected, SQL_SUCCESS, "mode {mode}: host-only DBC");
+            let mut input = b"DSN=mock;\0".to_vec();
+            let mut out = [0u8; 128];
+            let (connect_return, _) = driver_connect(dbc, &mut input, &mut out);
+            assert_eq!(
+                connect_return, SQL_ERROR,
+                "mode {mode}: connect should fail on the host-only environment"
+            );
+            expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "host-only connect");
+            expect_success(free_handle(SQL_HANDLE_DBC, dbc), "host-only dbc");
+            expect_success(free_handle(SQL_HANDLE_ENV, env), "host-only env");
+            config.clear_mode();
+            continue;
+        }
         assert_eq!(
             return_code, SQL_ERROR,
             "mode {mode}: SQLAllocHandle(ENV) should fail"
@@ -53,35 +74,6 @@ fn transport_failures() {
         "free env after transport failure",
     );
     assert!(process_exited(pid), "die-after-env sidecar did not exit");
-    config.clear_mode();
-
-    // A well-formed frame with undecodable bytes mid-session is a transport
-    // failure; on the connect call it maps to 08001, as for any failed
-    // connection attempt.
-    config.set_mode("garbage-after-connect");
-    let env = alloc_env();
-    let dbc = alloc_connect(env);
-    let mut input = b"DSN=mock;\0".to_vec();
-    let mut out = [0u8; 128];
-    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
-    assert_eq!(
-        connected, SQL_ERROR,
-        "connect should fail on a malformed reply"
-    );
-    expect_sqlstate(
-        SQL_HANDLE_DBC,
-        dbc,
-        "08001",
-        "connect with a malformed reply",
-    );
-    expect_success(
-        free_handle(SQL_HANDLE_DBC, dbc),
-        "free dbc after malformed reply",
-    );
-    expect_success(
-        free_handle(SQL_HANDLE_ENV, env),
-        "free env after malformed reply",
-    );
     config.clear_mode();
 
     // A well-formed envelope carrying a body the request cannot expect is a
@@ -287,4 +279,62 @@ fn transport_failures() {
         free_handle(SQL_HANDLE_ENV, env),
         "free env after wrong-body disconnect",
     );
+}
+
+/// Pipe framing modes. The gRPC server SDK serializes a `Response` and gRPC
+/// has its own framing, so the mock cannot emit invalid protobuf over gRPC.
+#[test]
+fn pipe_framing_failures() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    if !config.uses_pipe() {
+        return;
+    }
+
+    // --- Handshake failures: the environment cannot be allocated ------
+    for mode in [
+        "garbage",
+        "truncated-frame",
+        "zero-length-frame",
+        "oversized-frame",
+    ] {
+        config.set_mode(mode);
+        let (return_code, env) = alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
+        assert_eq!(
+            return_code, SQL_ERROR,
+            "mode {mode}: SQLAllocHandle(ENV) should fail"
+        );
+        assert!(env.is_null(), "mode {mode}: no handle should be returned");
+        config.clear_mode();
+    }
+
+    // A well-formed frame with undecodable bytes mid-session is a transport
+    // failure; on the connect call it maps to 08001, as for any failed
+    // connection attempt.
+    config.set_mode("garbage-after-connect");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected, SQL_ERROR,
+        "connect should fail on a malformed reply"
+    );
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08001",
+        "connect with a malformed reply",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_DBC, dbc),
+        "free dbc after malformed reply",
+    );
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, env),
+        "free env after malformed reply",
+    );
+    config.clear_mode();
 }

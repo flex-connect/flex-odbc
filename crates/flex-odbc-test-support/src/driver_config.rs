@@ -16,10 +16,12 @@ use std::sync::{Mutex, MutexGuard};
 use windows_sys::Win32::Foundation::{ERROR_FILE_NOT_FOUND, ERROR_SUCCESS, WIN32_ERROR};
 use windows_sys::Win32::System::Registry::{
     HKEY, HKEY_CURRENT_USER, KEY_READ, KEY_WOW64_64KEY, KEY_WRITE, REG_DWORD, REG_SZ, RegCloseKey,
-    RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegSetValueExW,
+    RegCreateKeyExW, RegDeleteKeyExW, RegDeleteTreeW, RegQueryValueExW, RegSetValueExW,
 };
 
 use crate::EnvGuard;
+#[cfg(feature = "grpc")]
+use crate::grpc_fixture::GrpcForwarder;
 
 /// The test/deployment registry-base override, relative to `HKCU`.
 pub const ODBCINST_ROOT_ENV: &str = "FLEX_ODBC_ODBCINST_ROOT";
@@ -164,6 +166,10 @@ pub struct DriverConfigFixture {
     base: String,
     ini_base: String,
     key: Option<Key>,
+    // Dropped before `dir`, so every spawned child is reaped before its
+    // certificate and token files disappear.
+    #[cfg(feature = "grpc")]
+    grpc: Option<GrpcForwarder>,
     dir: tempfile::TempDir,
 }
 
@@ -192,11 +198,49 @@ impl DriverConfigFixture {
     }
 
     /// A base whose `flex-odbc` key runs the full `command` line over protobuf.
+    ///
+    /// The transport is selected by [`crate::TEST_TRANSPORT_ENV`] when the
+    /// fixture is constructed: the pipe writes `SidecarCommand`, while `grpc`
+    /// starts a forwarder and writes the endpoint and TLS material instead.
     pub fn with_sidecar_command(command: &str) -> Self {
-        let fixture = Self::new();
-        fixture.set("SidecarCommand", command);
+        match crate::test_transport() {
+            crate::TestTransport::Pipe => {
+                let fixture = Self::new();
+                fixture.set("SidecarCommand", command);
+                fixture.set("ProtocolType", "protobuf");
+                fixture
+            }
+            crate::TestTransport::Grpc => Self::with_grpc_sidecar(command),
+        }
+    }
+
+    #[cfg(feature = "grpc")]
+    fn with_grpc_sidecar(command: &str) -> Self {
+        let mut fixture = Self::new();
+        let forwarder = GrpcForwarder::start(command, fixture.dir())
+            .unwrap_or_else(|error| panic!("gRPC fixture for {command}: {error}"));
+        fixture.set("TransportType", "grpc");
         fixture.set("ProtocolType", "protobuf");
+        fixture.set(
+            "TransportEndpoint",
+            &format!("https://127.0.0.1:{}", forwarder.port()),
+        );
+        fixture.set("TransportTlsCa", &forwarder.ca_path().display().to_string());
+        fixture.set("TransportTlsServerName", "localhost");
+        fixture.set(
+            "TransportTokenFile",
+            &forwarder.token_path().display().to_string(),
+        );
+        fixture.grpc = Some(forwarder);
         fixture
+    }
+
+    #[cfg(not(feature = "grpc"))]
+    fn with_grpc_sidecar(_command: &str) -> Self {
+        panic!(
+            "FLEX_ODBC_TEST_TRANSPORT=grpc requires the `grpc` feature of \
+             flex-odbc-test-support"
+        );
     }
 
     fn create(create_driver: bool) -> Self {
@@ -234,6 +278,8 @@ impl DriverConfigFixture {
             base,
             ini_base,
             key,
+            #[cfg(feature = "grpc")]
+            grpc: None,
             dir,
         }
     }
@@ -262,6 +308,54 @@ impl DriverConfigFixture {
         let name = registry_value_name(property)
             .unwrap_or_else(|| panic!("unknown former property key {property}"));
         self.set(name, value);
+    }
+
+    /// Read a `REG_SZ` value under the driver key, or `None` when absent.
+    pub fn get(&self, name: &str) -> Option<String> {
+        let key = self.key.as_ref().expect("the fixture driver key is open");
+        let name = wide(name);
+        let mut kind = 0u32;
+        let mut bytes = 0u32;
+        // SAFETY: `name` is NUL-terminated and both size out-parameters are
+        // writable. A null data pointer asks only for the size.
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                std::ptr::null_mut(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        let mut data = vec![0u8; bytes as usize];
+        // SAFETY: `data` has `bytes` writable bytes and the name is unchanged.
+        let status = unsafe {
+            RegQueryValueExW(
+                key.0,
+                name.as_ptr(),
+                std::ptr::null_mut(),
+                &mut kind,
+                data.as_mut_ptr(),
+                &mut bytes,
+            )
+        };
+        if status != ERROR_SUCCESS {
+            return None;
+        }
+        data.truncate(bytes as usize);
+        if kind != REG_SZ {
+            return None;
+        }
+        let units: Vec<u16> = data
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        let text = String::from_utf16_lossy(&units);
+        Some(text.trim_end_matches('\0').to_owned())
     }
 
     /// A directory the test may use for setup schemas and material files.

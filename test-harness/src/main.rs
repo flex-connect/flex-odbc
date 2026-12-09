@@ -83,12 +83,6 @@ fn run() -> Result<bool, String> {
         }
         #[cfg(feature = "grpc")]
         {
-            if explicit_sidecar {
-                return Err(format!(
-                    "--grpc cannot be combined with --sidecar; the in-process server replaces it\n\n{}",
-                    usage()
-                ));
-            }
             if do_dm {
                 return Err(format!(
                     "--grpc cannot be combined with --dm\n\n{}",
@@ -108,7 +102,20 @@ fn run() -> Result<bool, String> {
                 ));
             };
             println!("mode: {mode:?}");
-            return grpc_conformance::run_cli(&mode, do_replay, do_queries);
+            let grpc_commands = if commands.is_empty() {
+                configured_sidecar_commands()
+            } else {
+                commands
+            };
+            if grpc_commands.is_empty() {
+                return grpc_conformance::run_cli(&mode, do_replay, do_queries);
+            }
+            return grpc_conformance::run_cli_sidecars(
+                &mode,
+                &grpc_commands,
+                do_replay,
+                do_queries,
+            );
         }
     }
 
@@ -296,7 +303,7 @@ fn newest_driver_dll() -> Option<PathBuf> {
 
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
-       flex-odbc-test-harness [--library | --dll <path>] --grpc [--replay] [--queries]
+       flex-odbc-test-harness [--library | --dll <path>] --grpc [--replay] [--queries] [--sidecar <command>]...
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
 
 Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
@@ -320,10 +327,14 @@ transport instead of spawning sidecars.
   --sidecar <command>  Sidecar command line; repeat for multiple implementations.
                        If omitted, reads newline-separated commands from
                        FLEX_ODBC_CONFORMANCE_SIDECARS.
-  --grpc               Run against the in-process gRPC TLS server (one CSV
-                       session per channel). Requires --library or --dll and a
-                       build with the `grpc` feature; cannot be combined with
-                       --sidecar, --dm, or --dsn. Honors --replay and --queries.
+  --grpc               Run against a gRPC TLS server. Without --sidecar and
+                       with no FLEX_ODBC_CONFORMANCE_SIDECARS commands, runs
+                       the in-process CSV server (one session per channel).
+                       With commands, starts each command once as a gRPC
+                       server with freshly minted PKI and a token, and runs
+                       the lifecycle, --replay, and --queries tiers against it.
+                       Requires --library or --dll and a build with the `grpc`
+                       feature; cannot be combined with --dm or --dsn.
   --dm                 Run the Driver Manager lifecycle through odbc32.dll:
                        allocate the environment, set SQL_ATTR_ODBC_VERSION,
                        allocate and connect the DBC with SQLConnectW, then run

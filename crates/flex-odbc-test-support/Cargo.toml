@@ -13,12 +13,23 @@ name = "flex_odbc_test_support"
 # has no unit-test harness.
 test = false
 
+[features]
+default = []
+# The `FLEX_ODBC_TEST_TRANSPORT=grpc` fixture: minted PKI, a loopback
+# forwarder that spawns one mock child per accepted connection, and the
+# start-once command server the cross-implementation CLI uses. The default
+# build compiles no rcgen.
+grpc = ["dep:rcgen"]
+
 [dependencies]
 tempfile.workspace = true
+rcgen = { version = "0.14", optional = true }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Foundation",
     "Win32_Security",
     "Win32_System_Registry",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
 ] }

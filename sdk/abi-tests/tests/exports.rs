@@ -1472,6 +1472,11 @@ fn environment_attributes_through_a_host_only_dll() {
 /// `SQL_SUCCESS` and writes no frame.
 #[test]
 fn cancel_handle_interrupts_a_hung_connect_through_the_dll() {
+    // The gRPC server SDK intercepts `CancelRequest` before the handler, so
+    // the mock never writes the `request cancel` report line this test counts.
+    if !flex_odbc_test_support::uses_pipe_transport() {
+        return;
+    }
     let mock = mock_sidecar_path();
     assert!(
         mock.is_file(),
