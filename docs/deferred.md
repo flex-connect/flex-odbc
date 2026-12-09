@@ -28,6 +28,18 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-09 — `.claude/rules/odbc-behavior.md` still calls statement cancel an advisory no-op — open
+- Found by: odbc-coder, while implementing `7-sqlcancel-statement` (Phase 7)
+- Observed: the path-scoped rule ends its cancellation bullet with "A statement
+  cancel is an advisory no-op `SQL_SUCCESS` until sidecar workers can
+  interrupt" and says a transport failure "kills the sidecar". The host now
+  sends `CancelRequest` for a matching in-flight statement and a missed cancel
+  acknowledgement reports `08001` without shutting the environment down
+  (`sdk/src/session.rs`, `sdk/src/odbc/ffi/cancel.rs`).
+- Expected: the rule matches ADR 0002 §4 as amended and `docs/odbc-support.md`.
+- Needed: an interactive session outside the queue; the queue brief forbids
+  writes under `.claude/`.
+
 ### 2026-12-09 — Architecture audit accepted findings need fix PRs — open
 - Found by: architect, while running `7-code-map-evaluation` (Phase 7)
 - Observed: the refreshed two-agent audit accepted five findings against
@@ -3039,6 +3051,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   docs and CI use 21; the POM targets 17. Unrelated to this work.
 
 ## IPC and concurrency (cross-cutting)
+
+### 2026-12-09 — The Rust, C#, and Java CSV backends remain non-interruptible under statement cancel — open
+- Found by: odbc-coder, while implementing `7-sqlcancel-statement` (Phase 7)
+- Observed: a matching statement cancel now sends `CancelRequest`. The gRPC
+  server SDK intercepts it, answers the in-flight execute/fetch with `HY008`,
+  and the CSV backends keep running the query; the late result is discarded.
+  The observable behavior is correct without a backend cancel hook.
+- Expected: ADR 0002 §4/§5; the SDK owns cancel interception, so a backend that
+  cannot interrupt is still conformant from the application's view.
+- Needed: none for v1. A backend-side interrupt would only save wasted work;
+  revisit if a backend gains expensive or side-effecting operations.
 
 - **A second in-flight data request blocks on the server handler lock instead
   of returning `HY010` (2026-12-09).** ADR 0002 §5 says a second data request

@@ -183,7 +183,7 @@ Semantics:
 | Finished first | normal result | `SQL_SUCCESS` (advisory) |
 | Idle or wrong handle | unchanged | `SQL_SUCCESS`, no frame written |
 | Sidecar lacks support, operation in flight | unchanged until deadline | `SQL_ERROR`/`HYC00` |
-| Cancel ack timeout or transport failure | `08001` after kill | `SQL_ERROR`/`08001` |
+| Cancel ack timeout or transport failure | `08001`; only the cancel RPC is aborted, so the session stays usable | `SQL_ERROR`/`08001` |
 | Request timeout | `SQL_ERROR`/`08001` (establishing) or `08S01` (mid-operation) | n/a |
 | Valid `SQL_HANDLE_ENV` / `SQL_HANDLE_DESC` | n/a | `SQL_ERROR`/`HY092` |
 | Invalid handle of the named type | n/a | `SQL_INVALID_HANDLE` |
@@ -195,12 +195,18 @@ a handle that is not valid for the named type is `SQL_INVALID_HANDLE`.
 
 `SQLCancelHandle(DBC)` targets the in-flight request for that connection.
 `SQLCancelHandle(STMT)` targets a statement request, and `SQLCancel(stmt)`
-delegates to the statement form. Until cancellation is implemented, a statement
-cancel is a no-op success. The testable cancel path
-today is `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a hung connect or
-disconnect.
+delegates to the statement form. When the target matches the in-flight record
+and the sidecar advertised `supports_cancel`, the statement form sends the same
+`CancelRequest` as the connection form; the sidecar worker interrupts the
+operation (or the server SDK intercepts the cancel) and the original call
+reports `SQL_ERROR`/`HY008` when the cancel wins. A matching in-flight request
+on a sidecar that did not advertise support is `SQL_ERROR`/`HYC00`, with no
+frame. A statement cancel is no longer an advisory no-op.
 
-The cancel ack uses the same per-request deadline (`ipc.timeout.ms`).
+The cancel ack uses the same per-request deadline (`ipc.timeout.ms`). On a
+missed acknowledgement the host reports `SQL_ERROR`/`08001` and abandons only
+the cancel RPC; the gRPC transport's per-request fate leaves the session usable,
+and a truly closed channel is marked dead by the transport on its own.
 
 ### 5. Sidecar responsibilities
 

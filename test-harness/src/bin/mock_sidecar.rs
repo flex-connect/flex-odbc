@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
 //!
 //! `hang` serves the handshake, `alloc_env`, `set_env_attr`, `alloc_connect`,
 //! and `free_env`, then holds each later request; `hang-<operation>` (for
@@ -17,6 +17,12 @@
 //! matching `cancel` is acknowledged with `success` and the held connect then
 //! fails with `HY008`, while a non-matching cancel is rejected with `HY010`.
 //! A second connect while one is held is `HY010` rather than queued.
+//! `cancel-exec-direct`, `cancel-execute`, and `cancel-fetch` advertise
+//! `supports_cancel` and hold the named operation (a direct execute, an execute
+//! of a prepared statement, or a `fetch` after a `has_more` first page). The
+//! gRPC server SDK intercepts a matching cancel and answers the held call with
+//! `HY008`, so the mock only has to keep the operation in flight; a
+//! non-matching cancel is rejected in the mock's own handler.
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`,
 //!   `exec-no-data` answers an `exec_direct` with status `NO_DATA` and
 //!   `success = false`, `exec-success-with-info` answers it with status
@@ -2660,7 +2666,7 @@ fn exec_direct_response(
             result_operation(request_id, exec.connection_id, demo_result(query), page)
         } else if matches!(
             mode,
-            "fetch-batches" | "fetch-wrong-body" | "fetch-success-no-page"
+            "fetch-batches" | "fetch-wrong-body" | "fetch-success-no-page" | "cancel-fetch"
         ) && !query.contains("where 1 = 0")
         {
             let mut full = demo_page(query);
@@ -3374,14 +3380,19 @@ struct MockState {
     session: Session,
     env_live: bool,
     held_connect: Option<(u64, u64)>,
+    /// The request id a `cancel-*` mode last held, so a direct-frame cancel can
+    /// be matched. The gRPC server SDK intercepts cancels first.
+    held_operation: Option<u64>,
     hang: HangMode,
 }
 
 /// How long a `hang` mode withholds its reply: past the tested deadlines, then
-/// the session mutex is released so teardown can proceed.
+/// the session mutex is released so teardown can proceed. A cancel hold only
+/// has to outlast the cancel call, so it releases sooner for the follow-up.
 #[derive(Clone, Copy)]
 enum HangMode {
     Bounded,
+    Cancel,
 }
 
 /// One dispatch result.
@@ -3417,6 +3428,7 @@ impl MockState {
             session: Session::new(),
             env_live: false,
             held_connect: None,
+            held_operation: None,
             hang,
         }
     }
@@ -3452,6 +3464,7 @@ impl MockState {
         let mut session = std::mem::replace(&mut self.session, Session::new());
         let mut env_live = self.env_live;
         let mut held_connect = self.held_connect;
+        let mut held_operation = self.held_operation;
 
         if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
             let _ = std::fs::OpenOptions::new()
@@ -3482,6 +3495,14 @@ impl MockState {
             };
             if hang_here {
                 hold(self.hang);
+            } else if let Some(operation) = mode.strip_prefix("cancel-") {
+                // Hold the named operation so its cancel can arrive while it is
+                // in flight. The server SDK acknowledges the cancel and answers
+                // the held call with HY008; the mock only keeps it running.
+                if operation.replace('-', "_") == request_name(&body) {
+                    held_operation = Some(request_id);
+                    hold(HangMode::Cancel);
+                }
             }
         }
         if mode == "slow" {
@@ -3519,7 +3540,7 @@ impl MockState {
                     response::Body::Hello(HelloResponse {
                         version,
                         implementation: "mock-sidecar".to_owned(),
-                        supports_cancel: mode == "cancel-hang",
+                        supports_cancel: mode == "cancel-hang" || mode.starts_with("cancel-"),
                         supports_auth_material,
                         supports_auth_config,
                         // `no-static-cursor` omits the capability so the
@@ -4605,7 +4626,10 @@ impl MockState {
                     operation(request_id, true, "", "", free.connection_id, None)
                 }
             }
-            // No worker here, so cancellation is never advertised or accepted.
+            // The server SDK intercepts a matching cancel before this handler
+            // and answers the held call with HY008. These branches cover a
+            // direct-frame client: a matching cancel is acknowledged, and one
+            // with no held operation is rejected.
             request::Body::Cancel(cancel) => {
                 if mode == "cancel-hang" {
                     match held_connect {
@@ -4635,6 +4659,30 @@ impl MockState {
                             }),
                         ),
                     }
+                } else if mode.starts_with("cancel-") {
+                    if held_operation == Some(cancel.target_request_id) {
+                        response(
+                            request_id,
+                            response::Body::Cancel(CancelResponse {
+                                target_request_id: cancel.target_request_id,
+                                accepted: true,
+                                success: true,
+                                sql_state: String::new(),
+                                error_message: String::new(),
+                            }),
+                        )
+                    } else {
+                        response(
+                            request_id,
+                            response::Body::Cancel(CancelResponse {
+                                target_request_id: cancel.target_request_id,
+                                accepted: false,
+                                success: false,
+                                sql_state: "HY010".to_owned(),
+                                error_message: "no matching operation in flight".to_owned(),
+                            }),
+                        )
+                    }
                 } else {
                     response(
                         request_id,
@@ -4653,6 +4701,7 @@ impl MockState {
         self.session = session;
         self.env_live = env_live;
         self.held_connect = held_connect;
+        self.held_operation = held_operation;
 
         // Reply-level faults live in the transport-neutral dispatch.
         if mode == "wrong-request-id" {
@@ -4675,6 +4724,7 @@ impl MockState {
 fn hold(hang: HangMode) {
     match hang {
         HangMode::Bounded => std::thread::sleep(std::time::Duration::from_secs(2)),
+        HangMode::Cancel => std::thread::sleep(std::time::Duration::from_millis(750)),
     }
 }
 

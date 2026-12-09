@@ -286,6 +286,8 @@ pub enum StubCall {
     Disconnect,
     FreeConnect,
     ExecDirect,
+    Execute,
+    Fetch,
     FreeEnv,
 }
 
@@ -299,6 +301,8 @@ impl StubCall {
             Some(request::Body::Disconnect(_)) => Self::Disconnect,
             Some(request::Body::FreeConnect(_)) => Self::FreeConnect,
             Some(request::Body::ExecDirect(_)) => Self::ExecDirect,
+            Some(request::Body::Execute(_)) => Self::Execute,
+            Some(request::Body::Fetch(_)) => Self::Fetch,
             Some(request::Body::FreeEnv(_)) => Self::FreeEnv,
             _ => return None,
         })
@@ -341,6 +345,8 @@ impl StubAction {
 
 struct StubState {
     action: Mutex<Option<StubAction>>,
+    /// A `has_more` first page for the `ExecDirect` reply, so a `Fetch` follows.
+    exec_direct_result: Option<OperationResponse>,
 }
 
 impl StubState {
@@ -374,6 +380,7 @@ impl StubFactory {
         Self {
             state: Arc::new(StubState {
                 action: Mutex::new(action),
+                exec_direct_result: None,
             }),
         }
     }
@@ -403,6 +410,38 @@ impl StubFactory {
             started: started_tx,
             release: release_rx,
         }));
+        (
+            factory,
+            BlockControl {
+                started: started_rx,
+                release: Some(release_tx),
+            },
+        )
+    }
+
+    /// Answer `ExecDirect` with a `has_more` page, then hold the first `Fetch`
+    /// until the control releases it.
+    pub fn page_before_blocked_fetch(
+        result: flex_odbc_proto::Result,
+        page: flex_odbc_proto::Page,
+    ) -> (Self, BlockControl) {
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let factory = Self {
+            state: Arc::new(StubState {
+                action: Mutex::new(Some(StubAction::Block {
+                    target: StubCall::Fetch,
+                    started: started_tx,
+                    release: release_rx,
+                })),
+                exec_direct_result: Some(OperationResponse {
+                    success: true,
+                    result: Some(result),
+                    page: Some(page),
+                    ..Default::default()
+                }),
+            }),
+        };
         (
             factory,
             BlockControl {
@@ -463,6 +502,13 @@ impl SessionHandler for StubSession {
                 connection_id: 1,
                 ..Default::default()
             }),
+            Some(StubCall::ExecDirect) => match &self.state.exec_direct_result {
+                Some(operation) => response::Body::Operation(operation.clone()),
+                None => response::Body::Operation(OperationResponse {
+                    success: true,
+                    ..Default::default()
+                }),
+            },
             _ => response::Body::Operation(OperationResponse {
                 success: true,
                 ..Default::default()

@@ -615,6 +615,80 @@ mod tests {
             "a missed acknowledgement must not kill the session"
         );
     }
+
+    #[test]
+    fn a_statement_cancel_sends_the_in_flight_request_id() {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
+        sidecar.set_supports_cancel(true);
+        sidecar.session.publish_in_flight(InFlight {
+            request_id: 41,
+            connection_id: Some(7),
+            statement_id: Some(9),
+            deadline: Some(Duration::from_millis(20)),
+        });
+
+        let outcome = sidecar.cancel(
+            2,
+            CancelTarget::Statement {
+                connection_id: 7,
+                statement_id: 9,
+            },
+        );
+
+        assert_eq!(outcome, CancelOutcome::Transport);
+        assert_eq!(outcome.sql_state(), Some("08001"));
+        let sent = requests
+            .recv()
+            .expect("the cancel frame reaches the writer");
+        match sent.body {
+            Some(request::Body::Cancel(cancel)) => {
+                assert_eq!(cancel.target_request_id, 41);
+            }
+            other => panic!("expected a cancel frame, got {other:?}"),
+        }
+        assert_eq!(
+            aborts.load(Ordering::SeqCst),
+            1,
+            "the missed acknowledgement aborts exactly once through the seam"
+        );
+        assert!(
+            !sidecar.session.is_dead(),
+            "a missed statement acknowledgement must not kill the session"
+        );
+    }
+
+    #[test]
+    fn a_concurrent_statement_cancel_is_advisory_and_writes_no_frame() {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
+        sidecar.set_supports_cancel(true);
+        sidecar.session.publish_in_flight(InFlight {
+            request_id: 41,
+            connection_id: Some(7),
+            statement_id: Some(9),
+            deadline: Some(Duration::from_millis(20)),
+        });
+
+        let _slot = sidecar
+            .session
+            .try_cancel_slot()
+            .expect("the first cancel takes the slot");
+        let outcome = sidecar.cancel(
+            2,
+            CancelTarget::Statement {
+                connection_id: 7,
+                statement_id: 9,
+            },
+        );
+
+        assert_eq!(outcome, CancelOutcome::NoOperation);
+        assert!(
+            requests.try_recv().is_err(),
+            "a concurrent cancel writes no frame"
+        );
+        assert_eq!(aborts.load(Ordering::SeqCst), 0);
+    }
 }
 
 #[cfg(test)]
