@@ -28,6 +28,22 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-08 — gRPC-only transport is split into ordered slices — open
+- Found by: architect, while queue task `7-grpc-only-transport` (Phase 7)
+- Observed: removing the pipe from `sdk/` breaks the harness, ABI tests, mock,
+  and samples in the same change; about 1,600 lines of host pipe/config code,
+  a 5,900-line pipe mock used by 40 harness fixtures, the ABI export fixture,
+  and three sample pipe transports must move together, and the timeout
+  refactor reaches every `Environment::request` call site.
+- Expected: one green PR per slice, per the task's own instruction.
+- Needed: land the four slices in
+  `docs/test-specs/phase-7/grpc-only-transport.md`, in order: (1)
+  attribute-derived deadlines and `IpcTimeoutMs` retirement; (2) gRPC fixture
+  infrastructure for the mock, harness, ABI tests, and samples; (3) the pipe
+  removal and registry-grammar flip; (4) current-facing documentation. The
+  umbrella task stays blocked until slice 4 merges; then
+  `7-sidecar-developer-guide` unblocks. ADR 0007 decisions 6 and 7 are frozen.
+
 ### 2026-12-08 — `wire-protocol.md` rule omits the scroll fields — open
 - Found by: architect, while landing `9-scroll-cursor-wire` (Phase 9)
 - Observed: `.claude/rules/wire-protocol.md` lists the version-1 envelope and
