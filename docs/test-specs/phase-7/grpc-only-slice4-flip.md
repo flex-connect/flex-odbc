@@ -116,7 +116,7 @@ is `replay: n/a`, `portability: n/a`.
 | `grammar_missing_endpoint` | unit + ABI | `sdk/src/config.rs` missing-endpoint test; `sdk/abi-tests/tests/exports.rs::config_grammar_failures_surface_im001_on_connect` | key has `ProtocolType=protobuf` only; the ABI test writes this shape | config error `IM001`; host-only env; connect `IM001` |
 | `grammar_missing_protocol` | unit + ABI | same files | key has a valid `TransportEndpoint` only; the ABI test writes this shape | `IM001`; message names `protocol.type` |
 | `grammar_non_protobuf_protocol` | unit + ABI | `sdk/src/config.rs::registry_non_protobuf_protocol_im001`; ABI matrix | `ProtocolType=carrier-pigeon` | `IM001`; message names `protocol.type` |
-| `grammar_unparseable_endpoint` | unit + ABI | config test; ABI matrix | `TransportEndpoint=not-a-url` | `IM001`; message names the endpoint form |
+| `grammar_unparseable_endpoint` | unit + ABI | `sdk/src/config.rs::tests::registry_unparseable_endpoint_im001`; ABI `config_grammar_failures_surface_im001_on_connect` adds a `not-a-url` shape | `TransportEndpoint=not-a-url` | `IM001`; message contains `transport.endpoint` |
 | `grammar_plaintext_endpoint` | unit | `sdk/src/config.rs` | `TransportEndpoint=http://127.0.0.1:1` | `IM001`; only `https` accepted |
 | `grammar_missing_credential` | unit | `sdk/src/config.rs`; `sdk/src/transport.rs` tests | loopback with no token/client identity; remote with no client cert | `IM001` (`LoopbackCredentialRequired` / `RemoteMutualTlsRequired`) |
 | `grammar_stale_keys_ignored` | unit + ABI | config test; ABI `config_stale_keys_are_ignored_on_connect` | valid fixture key plus `TransportType=pipe`, `SidecarCommand=C:\nope.exe`, `IpcTimeoutMs=1` | loads and connects over gRPC; no process is spawned; report has no `request hello` from a second child |
@@ -124,8 +124,8 @@ is `replay: n/a`, `portability: n/a`.
 | `grammar_transport_env_inert` | harness | `test-harness/tests/grpc_fixture.rs::fixture_ignores_the_retired_transport_variable` | set `FLEX_ODBC_TEST_TRANSPORT=pipe` around `SidecarConfig::new(mock)` | lifecycle green over gRPC; the mock's listening line proves no pipe |
 | `fixture_grpc_only` | harness | `grpc_fixture.rs`; `test-harness/tests/process_lifecycle.rs::process_lifecycle` | no feature, no env var; `SidecarConfig` always gRPC | `run_ok_path` green with report+pid; `fail` mode and 2.x wrappers green |
 | `fixture_registry_key` | harness | `grpc_fixture.rs::fixture_writes_the_grpc_registry_key` | stop writing `TransportType`; keep the five values | five keys present; `TransportType`, `SidecarCommand`, `IpcTimeoutMs` absent |
-| `fixture_one_child_per_environment` | harness | `process_lifecycle.rs` pid assertions | `GrpcForwarder` appends `--exit-on-free-env` to each spawned child | one child for an environment; the child exits after `SQLFreeHandle(ENV)` so `run_ok_path`'s pid assertion stays green; the pid file names the live child; no zombie after drop |
-| `mock_grpc_only` | harness | `grpc_fixture.rs::mock_serves_the_lifecycle_with_report_and_pid`, `..._prints_one_listening_line_before_serving`, `..._honors_the_sqlstate_switches` | drop `--grpc`; flags start at argv index 0; `--exit-on-free-env` is a value-less mock-only flag; reuse handlers and `MOCK_SIDECAR_*` | lifecycle green; exactly one `grpc listening on ` line; `28000` switch honored; the direct `MockGrpc` fixture passes the flag so the free-env pid assertion holds |
+| `fixture_one_child_per_environment` | harness | `process_lifecycle.rs` pid assertions | the mock forwarder is built with `exit_on_free_env = true`, so `GrpcForwarder` appends `--exit-on-free-env` to each child it spawns | one child for an environment; the child exits after `SQLFreeHandle(ENV)` so `run_ok_path`'s pid assertion stays green; the pid file names the live child; no zombie after drop |
+| `mock_grpc_only` | harness | `grpc_fixture.rs::mock_serves_the_lifecycle_with_report_and_pid`, `..._prints_one_listening_line_before_serving`, `..._honors_the_sqlstate_switches` | drop `--grpc`; flags start at argv index 0; `--exit-on-free-env` is a value-less mock-only flag; reuse handlers and `MOCK_SIDECAR_*` | lifecycle green; exactly one `grpc listening on ` line; `28000` switch honored; the direct `MockGrpc` fixture passes the flag, and the forwarder gets it only for the mock constructors (`with_sidecar`, `with_mock_sidecar_command`, `SidecarConfig::new`), never for a real sample command |
 | `mock_requires_a_credential` | harness | `grpc_fixture.rs::mock_requires_a_token_or_client_ca` | drop the "`--grpc` first" case | cert/key with neither credential exits non-zero naming `--token-file`/`--client-ca` |
 | `mock_framing_modes_retired` | harness | `grpc_fixture.rs::retired_framing_mode_names_are_ignored` | set `MOCK_SIDECAR_MODE=garbage` (one retired name) | serves the normal lifecycle; no framing fault and no pipe loop |
 | `harness_cli_grpc_flag_removed` | harness | `test-harness/tests/cli_usage.rs`; `grpc_conformance.rs::cli_rejects_the_retired_grpc_flag` | replace the feature-error test | `--grpc` fails with the unknown-argument usage text |
@@ -151,11 +151,13 @@ is `replay: n/a`, `portability: n/a`.
 | `no_pipe_reference_audit` | repository | grep audit below | strip production and test-facility references | only the intended exceptions remain |
 | `no_baseline_change` | repository | `test-data/expected`, `tools/sqlserver-baseline`, replay tables | none | `git diff --stat test-data/expected tools/sqlserver-baseline` empty; `REQUIRED_SCENARIOS`, golden set, `PENDING_REPLAY` unchanged |
 
-`config_grammar_failures_surface_im001_on_connect` covers both missing-value
-shapes in the ABI tier: a key with `ProtocolType=protobuf` and no
-`TransportEndpoint`, and a key with a valid `TransportEndpoint` and no
-`ProtocolType`. Each allocates a host-only environment and returns `IM001` from
-`SQLDriverConnect` and `SQLConnect`, with no sidecar process spawned.
+`config_grammar_failures_surface_im001_on_connect` covers three shapes in the
+ABI tier: a key with `ProtocolType=protobuf` and no `TransportEndpoint`; a key
+with a valid `TransportEndpoint` and no `ProtocolType`; and a key with
+`TransportEndpoint=not-a-url`. Each allocates a host-only environment and
+returns `IM001` from `SQLDriverConnect` and `SQLConnect`, with no sidecar
+process spawned; the message names `transport.endpoint` for the first and third
+shapes and `protocol.type` for the second.
 
 ## Fixture and harness flip in detail
 
@@ -176,11 +178,18 @@ shapes in the ABI tier: a key with `ProtocolType=protobuf` and no
   exits as soon as it serves `free_env` (except in `hang` mode); without it the
   process keeps serving later environments on the same listener. `GRPC_USAGE`
   lists it. It is never a product or sample argument.
-- `GrpcForwarder` appends `--exit-on-free-env` to every per-connection child it
-  spawns, and the direct `MockGrpc` fixture in
-  `test-harness/tests/grpc_fixture.rs` passes it, so `run_ok_path`'s
-  `process_exited` assertion holds after `SQLFreeHandle(ENV)`. This is the flag
-  the forwarder-shaped harness/ABI process-lifecycle assertions rely on.
+- `GrpcForwarder::start(command, dir, exit_on_free_env: bool)` appends
+  `--exit-on-free-env` to each per-connection child only when
+  `exit_on_free_env` is `true`. The mock constructors pass `true`:
+  `DriverConfigFixture::with_sidecar` (the quoted path form the ABI tests use),
+  `DriverConfigFixture::with_mock_sidecar_command` (the command-line mock form),
+  and `SidecarConfig::new` (the harness mock path). `with_sidecar_command` and
+  `SidecarConfig::from_command` pass `false`, so a real sample or
+  client-simulator command never receives the flag. The direct `MockGrpc`
+  fixture in `test-harness/tests/grpc_fixture.rs` passes it explicitly, so
+  `run_ok_path`'s `process_exited` assertion holds after `SQLFreeHandle(ENV)`.
+  This is the flag the forwarder-shaped harness/ABI process-lifecycle assertions
+  rely on.
 - `GrpcCommandServer` never appends the flag, so the start-once mock behind the
   harness `--sidecar` and cross-implementation tiers stays alive across
   environments, including the lifecycle wave's `free_env`. The forwarder still
@@ -196,11 +205,17 @@ shapes in the ABI tier: a key with `ProtocolType=protobuf` and no
 - Keep `GrpcForwarder` (one child per accepted connection, for the mock) and
   `GrpcCommandServer` (start-once, for the CLI `--sidecar` and
   cross-implementation tiers). Both are unconditional; `rcgen` is a normal
-  dependency. The forwarder's per-connection spawn appends
-  `--exit-on-free-env` after the shared gRPC flags; `GrpcCommandServer` uses
-  only the shared flags and never appends it. The direct `MockGrpc` fixture in
-  `test-harness/tests/grpc_fixture.rs` also passes it; no real sample command is
-  ever given the flag.
+  dependency. `GrpcForwarder::start(command, dir, exit_on_free_env: bool)` adds
+  `--exit-on-free-env` after the shared gRPC flags only when the argument is
+  `true`. `DriverConfigFixture::with_sidecar` and the new
+  `DriverConfigFixture::with_mock_sidecar_command` pass `true`;
+  `DriverConfigFixture::with_sidecar_command` passes `false`. `SidecarConfig::new`
+  builds its path through `with_sidecar`, so the harness mock gets `true`;
+  `SidecarConfig::from_command` keeps `false` for real samples and the
+  client-simulator. `GrpcCommandServer` uses only the shared flags and never
+  appends it. The direct `MockGrpc` fixture in
+  `test-harness/tests/grpc_fixture.rs` passes it explicitly; no real sample
+  command is ever given the flag.
 - `DriverConfigFixture::unusable()` becomes a present-but-unusable gRPC key:
   `TransportEndpoint=http://127.0.0.1:1` plus `ProtocolType=protobuf` (`IM001`).
   The `registry_value_name` map may keep the former `implementation.cmd` and
@@ -553,10 +568,14 @@ The coder updates `docs/deferred.md` (the architect owns the wording) for:
 - No reference or capture conflict: this slice adds no ODBC behavior and no
   baseline scenario.
 - Resolved in this spec: the mock's `free_env` exit is gated on the fixture-only
-  `--exit-on-free-env` flag. `GrpcForwarder` and the direct mock fixture pass
-  it, so the forwarder-shaped process-exit assertions stay valid;
-  `GrpcCommandServer` does not, so the start-once mock and real samples stay
-  alive across environments. The umbrella's historical wording is not edited.
+  `--exit-on-free-env` flag. `GrpcForwarder` is constructed with the flag only
+  for the mock (`DriverConfigFixture::with_sidecar`,
+  `DriverConfigFixture::with_mock_sidecar_command`, `SidecarConfig::new`) and the
+  direct mock fixture, so the forwarder-shaped process-exit assertions stay
+  valid; `GrpcCommandServer` and every real sample or client-simulator command
+  (`with_sidecar_command`, `SidecarConfig::from_command`) omit it, so the
+  start-once mock and real samples stay alive across environments. The
+  umbrella's historical wording is not edited.
 - Implementation dependencies the coder must supply before these tests go
   green: gRPC-only config validation and the D1/D2 `IM001`/`IM002` split; the
   unconditional tonic build; the mock/harness/ABI/cross-implementation fixture
