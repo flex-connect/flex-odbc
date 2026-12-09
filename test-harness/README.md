@@ -10,8 +10,9 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
 ```
 
 - `--library` — drive the SDK library linked into the harness.
-- `--dll <path>` — load a built driver DLL. Without either flag, the harness uses
-  `target/release/flex_odbc.dll` when it exists, else `--library`.
+- `--dll <path>` — load a built driver DLL. Without either flag, the harness
+  loads the newest built DLL under `target` (release or debug), else
+  `--library`.
 - `--sidecar <command>` — repeat for multiple implementations. If omitted, the
   harness reads newline-separated command lines from
   `FLEX_ODBC_CONFORMANCE_SIDECARS`.
