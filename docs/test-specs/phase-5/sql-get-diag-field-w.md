@@ -485,9 +485,12 @@ A following `SQLGetDiagField`/`SQLGetDiagFieldW` with `DiagIdentifier`
 `SQL_DIAG_RETURNCODE` and `RecNumber` 0 returns `SQL_SUCCESS` and writes
 `SQL_SUCCESS_WITH_INFO`; the read posts no record (item 10).
 
-The record and return code live on the handle the function was called on: the
-DBC for `SQLNativeSql*`, the STMT for `SQLGetCursorName*`, and the DESC handle
-for the descriptor helpers.
+The record and return code live on the sink the call posts to: the DBC for
+`SQLNativeSql*`, the STMT for `SQLGetCursorName*`, the parent statement for
+`SQLGetDescField`/`SQLGetDescFieldW` (an implicit descriptor's diagnostics
+route to its statement, matching the existing `HY090` read in that test; a
+standalone explicit descriptor keeps its own DESC sink), and the DESC handle for
+`SQLGetDescRec`/`SQLGetDescRecW`.
 
 The reference says the Driver Manager normally implements
 `SQL_DIAG_RETURNCODE` ("it is always implemented by the Driver Manager"). The
@@ -582,8 +585,8 @@ F2 rows are exercised in the entrypoint test named in the last column.
 | `get_cursor_name_w_truncation_records_warning` | The wide form does the same on the STMT. | none / portable | `get_cursor_name_w_through_the_dll` |
 | `native_sql_truncation_records_warning` | A truncated `SQLNativeSql` posts `01004` and leaves `SQL_DIAG_RETURNCODE` `SQL_SUCCESS_WITH_INFO` on the DBC. | none / portable | `native_sql_through_the_dll` |
 | `native_sql_w_truncation_records_warning` | The wide form does the same on the DBC. | none / portable | `native_sql_w_through_the_dll` |
-| `get_desc_field_truncation_records_warning` | A truncated `SQLGetDescField` character field posts `01004` and leaves `SQL_DIAG_RETURNCODE` `SQL_SUCCESS_WITH_INFO` on the DESC handle. | none / portable | `get_desc_field_through_the_dll` |
-| `get_desc_field_w_truncation_records_warning` | The wide form does the same on the DESC handle. | none / portable | `get_desc_field_w_through_the_dll` |
+| `get_desc_field_truncation_records_warning` | A truncated `SQLGetDescField` character field posts `01004` and leaves `SQL_DIAG_RETURNCODE` `SQL_SUCCESS_WITH_INFO` on the parent STMT of the implicit IRD. | none / portable | `get_desc_field_through_the_dll` |
+| `get_desc_field_w_truncation_records_warning` | The wide form does the same on the parent STMT of the implicit IRD. | none / portable | `get_desc_field_w_through_the_dll` |
 | `get_desc_rec_truncation_records_warning` | A truncated `SQLGetDescRec` name posts `01004` and leaves `SQL_DIAG_RETURNCODE` `SQL_SUCCESS_WITH_INFO` on the DESC handle. | none / portable | `get_desc_rec_through_the_dll` |
 | `get_desc_rec_w_truncation_records_warning` | The wide form does the same on the DESC handle. | none / portable | `get_desc_rec_w_through_the_dll` |
 
@@ -640,8 +643,8 @@ sidecar `42S02` record from `select 1 FAIL` with `MOCK_SIDECAR_MESSAGE=ab😀cd`
 | `SQLGetDiagField` (STMT, header) | after `SQLGetCursorNameW` truncation | `SQL_SUCCESS` | `01004` on the STMT | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
 | `SQLGetDiagField` (DBC, header) | after `SQLNativeSql` truncation | `SQL_SUCCESS` | `01004` on the DBC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
 | `SQLGetDiagField` (DBC, header) | after `SQLNativeSqlW` truncation | `SQL_SUCCESS` | `01004` on the DBC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
-| `SQLGetDiagField` (DESC, header) | after `SQLGetDescField` truncation | `SQL_SUCCESS` | `01004` on the DESC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
-| `SQLGetDiagField` (DESC, header) | after `SQLGetDescFieldW` truncation | `SQL_SUCCESS` | `01004` on the DESC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (STMT, header) | after `SQLGetDescField` truncation | `SQL_SUCCESS` | `01004` on the parent STMT | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (STMT, header) | after `SQLGetDescFieldW` truncation | `SQL_SUCCESS` | `01004` on the parent STMT | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
 | `SQLGetDiagField` (DESC, header) | after `SQLGetDescRec` truncation | `SQL_SUCCESS` | `01004` on the DESC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
 | `SQLGetDiagField` (DESC, header) | after `SQLGetDescRecW` truncation | `SQL_SUCCESS` | `01004` on the DESC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
 
@@ -792,7 +795,8 @@ assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 - `native_sql_w_through_the_dll` (26161): after 26311-26331, on
   `SQL_HANDLE_DBC`/`dbc`.
 - `get_desc_field_w_through_the_dll` (30004): after the 8-byte truncation at
-  30111-30119, on `SQL_HANDLE_DESC`/`ird`.
+  30111-30119, on `SQL_HANDLE_STMT`/`stmt` (the implicit IRD's diagnostics post
+  to its parent statement).
 - `get_desc_rec_through_the_dll` (28705): after the 4-byte name truncation at
   28848-28869, on `SQL_HANDLE_DESC`/`ird`.
 - `get_desc_rec_w_through_the_dll` (29079): after 29225-29246, on
@@ -802,7 +806,8 @@ assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
   (`BufferLength` 4) `SQL_DESC_NAME` read that returns
   `SQL_SUCCESS_WITH_INFO`/`01004` (mirroring the ANSI `col_attribute` and
   `get_desc_rec` four-byte cases), then assert the header on
-  `SQL_HANDLE_DESC`/`ird`.
+  `SQL_HANDLE_STMT`/`stmt` (the implicit IRD's diagnostics post to its parent
+  statement, matching the existing `HY090` read in that test).
 
 `get_desc_field` and `get_desc_rec` are shared helpers with one ANSI export and
 one W export each, so the wide tests need their own assertion: the helper's code
