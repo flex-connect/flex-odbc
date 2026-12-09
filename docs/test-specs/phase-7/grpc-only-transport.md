@@ -191,6 +191,8 @@ Make every test tier able to run against gRPC while the pipe still exists:
   replay/query golden tiers pass over gRPC for all three samples.
 - Add the gRPC fixture tiers to `scripts/test.ps1` and CI without removing the
   pipe tiers.
+- The test contract for this slice, including the pipe-only exclusions, is
+  `docs/test-specs/phase-7/grpc-only-slice3-fixtures.md`.
 
 Acceptance: the full gate, the ABI suite, and all three samples pass over
 gRPC; the pipe tiers are still green.

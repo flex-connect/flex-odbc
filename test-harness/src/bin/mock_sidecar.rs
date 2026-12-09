@@ -3366,7 +3366,32 @@ fn redact_segment(segment: &str) -> String {
     }
 }
 
+const GRPC_USAGE: &str = "\
+usage: flex-odbc-mock-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>
+           [--bind <ADDR>] (--token-file <PATH> | --client-ca <PEM>)
+           [--idle-timeout-ms <N>]";
+
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.iter().any(|arg| arg == "--grpc") {
+        if args.first().is_some_and(|first| first == "--grpc") {
+            #[cfg(feature = "grpc")]
+            {
+                grpc_mode::run(&args);
+                return;
+            }
+            #[cfg(not(feature = "grpc"))]
+            {
+                eprintln!(
+                    "mock-sidecar: `--grpc` requires a build with the `grpc` feature\n{GRPC_USAGE}"
+                );
+                std::process::exit(2);
+            }
+        }
+        eprintln!("mock-sidecar: `--grpc` must be the first argument\n{GRPC_USAGE}");
+        std::process::exit(2);
+    }
+
     let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
 
     if let Some(pidfile) = env_var("MOCK_SIDECAR_PIDFILE") {
@@ -3382,15 +3407,8 @@ fn main() {
     let stdout = std::io::stdout();
     let mut writer = stdout.lock();
 
-    let mut session = Session::new();
+    let mut state = MockState::new(mode, HangMode::Forever);
     let mut first_request = true;
-    let mut env_live = false;
-    // Set after serving `alloc_connect`: the loop then stops reading so a
-    // large following frame fills the pipe.
-    let mut stall = false;
-    // The held `connect` in `cancel-hang` mode: its request id and the
-    // connection id the host sent.
-    let mut held_connect: Option<(u64, u64)> = None;
 
     loop {
         let payload = match read_frame(&mut reader) {
@@ -3402,7 +3420,7 @@ fn main() {
             }
         };
 
-        if mode == "garbage" && first_request {
+        if state.mode == "garbage" && first_request {
             // A well-formed frame carrying bytes that are not valid protobuf,
             // so the host fails while decoding rather than while framing.
             let _ = write_frame(&mut writer, &[0xFF]);
@@ -3417,29 +3435,161 @@ fn main() {
                 break;
             }
         };
+        let is_connect = matches!(&request.body, Some(request::Body::Connect(_)));
+        let dispatch = state.dispatch(request);
+
+        if dispatch.skip_reply {
+            for frame in dispatch.extra_frames {
+                let _ = write_frame(&mut writer, &frame.encode_to_vec());
+            }
+            continue;
+        }
+        if dispatch.direct {
+            let _ = write_frame(&mut writer, &dispatch.reply.encode_to_vec());
+            continue;
+        }
+
+        // Framing-level faults: write a deliberately malformed length prefix
+        // (or nothing) and exit, so the host fails before decoding a reply.
+        if state.mode == "garbage-after-connect" && is_connect {
+            let _ = write_frame(&mut writer, &[0xFF]);
+            break;
+        }
+        if state.mode == "truncated-frame" {
+            let _ = writer.write_all(&[0u8, 0u8]);
+            break;
+        }
+        if state.mode == "zero-length-frame" {
+            let _ = writer.write_all(&0u32.to_le_bytes());
+            break;
+        }
+        if state.mode == "oversized-frame" {
+            let _ = writer.write_all(&(MAX_FRAME_BYTES as u32 + 1).to_le_bytes());
+            break;
+        }
+
+        let reply = dispatch.reply;
+
+        if write_frame(&mut writer, &reply.encode_to_vec()).is_err() {
+            break;
+        }
+        if dispatch.stall {
+            // Stop reading entirely. The host's next request (a large connect
+            // string) fills the pipe; only a deadline can bound it.
+            loop {
+                std::thread::sleep(std::time::Duration::from_secs(3600));
+            }
+        }
+        if dispatch.die_after || (dispatch.free_env && state.mode != "hang") {
+            break;
+        }
+    }
+}
+
+/// The per-session mock state shared by the pipe loop and the gRPC session.
+struct MockState {
+    mode: String,
+    session: Session,
+    env_live: bool,
+    held_connect: Option<(u64, u64)>,
+    stall: bool,
+    hang: HangMode,
+}
+
+/// How long a `hang` mode withholds its reply.
+#[derive(Clone, Copy)]
+enum HangMode {
+    /// The pipe holds until the host deadline kills the process.
+    Forever,
+    /// gRPC holds past the tested deadlines, then releases the session mutex
+    /// so teardown can proceed.
+    #[cfg(feature = "grpc")]
+    Bounded,
+}
+
+/// One dispatch result, consumed by whichever transport is driving.
+struct Dispatch {
+    reply: Response,
+    free_env: bool,
+    die_after: bool,
+    stall: bool,
+    extra_frames: Vec<Response>,
+    skip_reply: bool,
+    direct: bool,
+}
+
+impl Dispatch {
+    fn new(reply: Response) -> Self {
+        Self {
+            reply,
+            free_env: false,
+            die_after: false,
+            stall: false,
+            extra_frames: Vec::new(),
+            skip_reply: false,
+            direct: false,
+        }
+    }
+
+    fn exit_after(reply: Response) -> Self {
+        Self {
+            die_after: true,
+            ..Self::new(reply)
+        }
+    }
+
+    fn direct(reply: Response) -> Self {
+        Self {
+            direct: true,
+            ..Self::new(reply)
+        }
+    }
+}
+
+impl MockState {
+    fn new(mode: String, hang: HangMode) -> Self {
+        Self {
+            mode,
+            session: Session::new(),
+            env_live: false,
+            held_connect: None,
+            stall: false,
+            hang,
+        }
+    }
+
+    fn dispatch(&mut self, request: Request) -> Dispatch {
         let request_id = request.request_id;
 
         if request.protocol_version != PROTOCOL_VERSION {
-            let reply = operation(
+            return Dispatch::exit_after(operation(
                 request_id,
                 false,
                 "08001",
                 "unsupported protocol version",
                 0,
                 None,
-            );
-            let _ = write_frame(&mut writer, &reply.encode_to_vec());
-            break;
+            ));
         }
 
         let Some(body) = request.body else {
-            let _ = write_frame(
-                &mut writer,
-                &operation(request_id, false, "08001", "request had no body", 0, None)
-                    .encode_to_vec(),
-            );
-            break;
+            return Dispatch::exit_after(operation(
+                request_id,
+                false,
+                "08001",
+                "request had no body",
+                0,
+                None,
+            ));
         };
+
+        // Take the mutable state out so the shared match can keep using the
+        // same local names the pipe loop used.
+        let mode = self.mode.clone();
+        let mut session = std::mem::replace(&mut self.session, Session::new());
+        let mut env_live = self.env_live;
+        let mut held_connect = self.held_connect;
+        let mut stall = self.stall;
 
         if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
             let _ = std::fs::OpenOptions::new()
@@ -3456,9 +3606,6 @@ fn main() {
             // the process). `hang-<operation>` holds only that operation, so a
             // test can reach a catalog or statement call before it stalls.
             let hang_here = if mode == "hang" {
-                // Serve the pre-connect lifecycle the host needs to reach a
-                // DBC: `alloc_connect` and `set_env_attr`; serve `free_env` so
-                // the host's shutdown can reap the process.
                 !matches!(
                     &body,
                     request::Body::AllocConnect(_)
@@ -3472,11 +3619,7 @@ fn main() {
                     .is_some_and(|operation| operation.replace('-', "_") == request_name(&body))
             };
             if hang_here {
-                // The request was read; never answer it. The host deadline kills
-                // this process.
-                loop {
-                    std::thread::sleep(std::time::Duration::from_secs(3600));
-                }
+                hold(self.hang);
             }
         }
         if mode == "slow" {
@@ -3492,18 +3635,18 @@ fn main() {
                 | request::Body::Fetch(_)
         ) && let Some((state, message)) = session.late_reject.take()
         {
-            let reply = operation(request_id, false, &state, &message, 0, None);
-            let _ = write_frame(&mut writer, &reply.encode_to_vec());
-            continue;
+            self.session = session;
+            self.env_live = env_live;
+            self.held_connect = held_connect;
+            self.stall = stall;
+            return Dispatch::direct(operation(request_id, false, &state, &message, 0, None));
         }
 
         let mut free_env = false;
         let mut die_after = false;
-        // A match arm wrote its own frames (or deliberately held the request),
-        // so the common reply write below must be skipped.
         let mut skip_reply = false;
-        let is_connect = matches!(&body, request::Body::Connect(_));
-        let reply = match body {
+        let mut extra_frames: Vec<Response> = Vec::new();
+        let mut reply = match body {
             request::Body::Hello(_) => {
                 let version = if mode == "bad-version" {
                     PROTOCOL_VERSION + 1
@@ -3581,10 +3724,13 @@ fn main() {
             }
             request::Body::AuthConfig(_) => {
                 if mode == "auth-config-hang" {
-                    // The host's bounded deadline kills this process.
-                    loop {
-                        std::thread::sleep(std::time::Duration::from_secs(3600));
-                    }
+                    // The pipe's deadline kills the process; a gRPC session is
+                    // kept, so bound the hold and answer the abandoned call.
+                    hold(self.hang);
+                    response(
+                        request_id,
+                        response::Body::AuthConfig(auth_config_reply(&mode)),
+                    )
                 } else if mode == "auth-config-malformed" {
                     unexpected_body(request_id)
                 } else {
@@ -4632,8 +4778,8 @@ fn main() {
                                 held_connection_id,
                                 None,
                             );
-                            let _ = write_frame(&mut writer, &acknowledgement.encode_to_vec());
-                            let _ = write_frame(&mut writer, &cancelled.encode_to_vec());
+                            extra_frames.push(acknowledgement);
+                            extra_frames.push(cancelled);
                             skip_reply = true;
                             operation(request_id, true, "", "", held_connection_id, None)
                         }
@@ -4666,48 +4812,257 @@ fn main() {
             }
         };
 
-        if skip_reply {
-            continue;
-        }
+        self.session = session;
+        self.env_live = env_live;
+        self.held_connect = held_connect;
+        self.stall = stall;
 
-        // Framing-level faults: write a deliberately malformed length prefix
-        // (or nothing) and exit, so the host fails before decoding a reply.
-        if mode == "garbage-after-connect" && is_connect {
-            let _ = write_frame(&mut writer, &[0xFF]);
-            break;
-        }
-        if mode == "truncated-frame" {
-            let _ = writer.write_all(&[0u8, 0u8]);
-            break;
-        }
-        if mode == "zero-length-frame" {
-            let _ = writer.write_all(&0u32.to_le_bytes());
-            break;
-        }
-        if mode == "oversized-frame" {
-            let _ = writer.write_all(&(MAX_FRAME_BYTES as u32 + 1).to_le_bytes());
-            break;
-        }
-
-        let mut reply = reply;
+        // Reply-level faults live in the transport-neutral dispatch so the
+        // gRPC session reproduces them, not only the pipe loop.
         if mode == "wrong-request-id" {
             reply.request_id = reply.request_id.wrapping_add(1);
         } else if mode == "no-response-body" {
             reply.body = None;
         }
 
-        if write_frame(&mut writer, &reply.encode_to_vec()).is_err() {
-            break;
+        Dispatch {
+            reply,
+            free_env,
+            die_after,
+            stall,
+            extra_frames,
+            skip_reply,
+            direct: false,
         }
-        if stall {
-            // Stop reading entirely. The host's next request (a large connect
-            // string) fills the pipe; only a deadline can bound it.
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(3600));
+    }
+}
+
+/// Withhold a reply. The pipe holds until the host deadline kills the process;
+/// a gRPC session is kept after a deadline, so the hold is bounded and the
+/// abandoned call still answers.
+fn hold(hang: HangMode) {
+    match hang {
+        HangMode::Forever => loop {
+            std::thread::sleep(std::time::Duration::from_secs(3600));
+        },
+        #[cfg(feature = "grpc")]
+        HangMode::Bounded => std::thread::sleep(std::time::Duration::from_secs(2)),
+    }
+}
+
+#[cfg(feature = "grpc")]
+mod grpc_mode {
+    use std::net::SocketAddr;
+    use std::path::PathBuf;
+    use std::time::Duration;
+
+    use flex_odbc_server::{
+        AuthToken, DEFAULT_IDLE_TIMEOUT, ServerConfig, SessionFactory, SessionHandler,
+        SessionReply, TlsIdentity,
+    };
+
+    use super::{GRPC_USAGE, HangMode, MockState, Request, env_var, hold};
+
+    pub(super) fn run(args: &[String]) {
+        let options = match Options::parse(args) {
+            Ok(options) => options,
+            Err(message) => usage_error(&message),
+        };
+
+        if let Some(pidfile) = env_var("MOCK_SIDECAR_PIDFILE") {
+            let _ = std::fs::write(pidfile, std::process::id().to_string());
+        }
+        let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
+        if mode == "close" {
+            return;
+        }
+
+        let cert_pem = match std::fs::read(&options.tls_cert) {
+            Ok(pem) => pem,
+            Err(error) => usage_error(&format!(
+                "could not read --tls-cert {}: {error}",
+                options.tls_cert.display()
+            )),
+        };
+        let key_pem = match std::fs::read(&options.tls_key) {
+            Ok(pem) => pem,
+            Err(error) => usage_error(&format!(
+                "could not read --tls-key {}: {error}",
+                options.tls_key.display()
+            )),
+        };
+        let token = match &options.token_file {
+            Some(path) => {
+                let bytes = match std::fs::read(path) {
+                    Ok(bytes) => bytes,
+                    Err(error) => usage_error(&format!(
+                        "could not read --token-file {}: {error}",
+                        path.display()
+                    )),
+                };
+                match AuthToken::from_first_line(&bytes) {
+                    Ok(token) => Some(token),
+                    Err(error) => usage_error(&format!("--token-file {}: {error}", path.display())),
+                }
             }
+            None => None,
+        };
+        let client_ca_pem = match &options.client_ca {
+            Some(path) => match std::fs::read(path) {
+                Ok(pem) => Some(pem),
+                Err(error) => usage_error(&format!(
+                    "could not read --client-ca {}: {error}",
+                    path.display()
+                )),
+            },
+            None => None,
+        };
+
+        let config = ServerConfig {
+            bind: options.bind,
+            tls: TlsIdentity {
+                cert_pem,
+                key_pem,
+                client_ca_pem,
+            },
+            token,
+            idle_timeout: options.idle_timeout,
+        };
+        let bound = match flex_odbc_server::bind(config, MockFactory { mode }) {
+            Ok(bound) => bound,
+            Err(error) => {
+                eprintln!("mock-sidecar: {error}");
+                std::process::exit(1);
+            }
+        };
+        // Exactly one line carries this marker; the fixtures parse the address
+        // from it and require it before the first request is served.
+        eprintln!("mock-sidecar: grpc listening on {}", bound.local_addr());
+        if let Err(error) = bound.serve_blocking() {
+            eprintln!("mock-sidecar: {error}");
+            std::process::exit(1);
         }
-        if die_after || (free_env && mode != "hang") {
-            break;
+    }
+
+    fn usage_error(message: &str) -> ! {
+        eprintln!("mock-sidecar: {message}\n{GRPC_USAGE}");
+        std::process::exit(2);
+    }
+
+    /// The parsed `--grpc` arguments.
+    struct Options {
+        tls_cert: PathBuf,
+        tls_key: PathBuf,
+        bind: SocketAddr,
+        token_file: Option<PathBuf>,
+        client_ca: Option<PathBuf>,
+        idle_timeout: Duration,
+    }
+
+    impl Options {
+        fn parse(args: &[String]) -> Result<Self, String> {
+            let mut tls_cert = None;
+            let mut tls_key = None;
+            let mut bind = None;
+            let mut token_file = None;
+            let mut client_ca = None;
+            let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
+
+            let mut index = 1;
+            while index < args.len() {
+                let flag = args[index].as_str();
+                let value = args
+                    .get(index + 1)
+                    .ok_or_else(|| format!("{flag} needs a value"))?;
+                index += 2;
+                match flag {
+                    "--tls-cert" => tls_cert = Some(PathBuf::from(value)),
+                    "--tls-key" => tls_key = Some(PathBuf::from(value)),
+                    "--bind" => {
+                        bind = Some(
+                            value
+                                .parse()
+                                .map_err(|error| format!("--bind {value:?}: {error}"))?,
+                        )
+                    }
+                    "--token-file" => token_file = Some(PathBuf::from(value)),
+                    "--client-ca" => client_ca = Some(PathBuf::from(value)),
+                    "--idle-timeout-ms" => {
+                        let millis: u64 = value
+                            .parse()
+                            .map_err(|error| format!("--idle-timeout-ms {value:?}: {error}"))?;
+                        idle_timeout = Duration::from_millis(millis);
+                    }
+                    other => return Err(format!("unknown argument {other:?}")),
+                }
+            }
+
+            let tls_cert = tls_cert.ok_or_else(|| "--tls-cert <PEM> is required".to_owned())?;
+            let tls_key = tls_key.ok_or_else(|| "--tls-key <PEM> is required".to_owned())?;
+            if token_file.is_none() && client_ca.is_none() {
+                return Err(
+                    "a credential is required: --token-file <PATH> or --client-ca <PEM>".to_owned(),
+                );
+            }
+            Ok(Self {
+                tls_cert,
+                tls_key,
+                bind: bind.unwrap_or_else(|| "127.0.0.1:0".parse().expect("loopback address")),
+                token_file,
+                client_ca,
+                idle_timeout,
+            })
+        }
+    }
+
+    struct MockFactory {
+        mode: String,
+    }
+
+    impl SessionFactory for MockFactory {
+        type Session = MockSession;
+
+        fn create(&self) -> Result<Self::Session, String> {
+            Ok(MockSession {
+                state: MockState::new(self.mode.clone(), HangMode::Bounded),
+                die_after: false,
+            })
+        }
+    }
+
+    /// One channel's mock session. The server SDK serializes calls, so the
+    /// state needs no lock of its own.
+    struct MockSession {
+        state: MockState,
+        die_after: bool,
+    }
+
+    impl SessionHandler for MockSession {
+        fn call(&mut self, request: Request) -> SessionReply {
+            // A `die-after-*` reply is already on its way; the next request
+            // finds a dead transport, as it does when the pipe loop exits.
+            if self.die_after {
+                std::process::exit(0);
+            }
+            let dispatch = self.state.dispatch(request);
+            if dispatch.skip_reply {
+                // `cancel-hang` holds the connect. The server SDK intercepts
+                // the cancel, so bound the hold and let teardown proceed.
+                hold(self.state.hang);
+            }
+            if dispatch.die_after {
+                self.die_after = true;
+            }
+            if dispatch.free_env && self.state.mode != "hang" {
+                // The host ignores the `free_env` reply; exiting here makes
+                // the environment free observable as process death, as the
+                // pipe loop's exit does.
+                std::process::exit(0);
+            }
+            SessionReply {
+                response: dispatch.reply,
+                close: false,
+            }
         }
     }
 }

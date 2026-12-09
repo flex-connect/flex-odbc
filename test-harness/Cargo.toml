@@ -30,6 +30,7 @@ default = []
 # default build compiles no tonic, rustls, or rcgen.
 grpc = [
     "flex-odbc/grpc",
+    "flex-odbc-test-support/grpc",
     "dep:flex-odbc-server",
     "flex-odbc-server/grpc",
     "dep:flex-odbc-rust-sample",

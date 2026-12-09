@@ -10,6 +10,49 @@ pub use driver_config::{
     DRIVER_NAME, DriverConfigFixture, ODBCINI_ROOT_ENV, ODBCINST_ROOT_ENV, registry_value_name,
 };
 
+#[cfg(all(windows, feature = "grpc"))]
+mod grpc_fixture;
+#[cfg(all(windows, feature = "grpc"))]
+pub use grpc_fixture::{GrpcCommandServer, GrpcForwarder, split_command_line};
+
+/// Selects the fixture transport for the process.
+pub const TEST_TRANSPORT_ENV: &str = "FLEX_ODBC_TEST_TRANSPORT";
+
+/// The transport a fixture should use, read from [`TEST_TRANSPORT_ENV`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TestTransport {
+    /// The sidecar command is written as `SidecarCommand` and spawned by the
+    /// host over the pipe.
+    Pipe,
+    /// The fixture mints TLS material and proxies to a per-connection gRPC
+    /// child.
+    Grpc,
+}
+
+/// Read the transport selection.
+///
+/// Unset or `pipe` selects the pipe; `grpc` selects the gRPC fixture. Any
+/// other value is an error, never a silent pipe fallback.
+pub fn test_transport() -> TestTransport {
+    match std::env::var_os(TEST_TRANSPORT_ENV) {
+        None => TestTransport::Pipe,
+        Some(value) if value == OsStr::new("pipe") => TestTransport::Pipe,
+        Some(value) if value == OsStr::new("grpc") => TestTransport::Grpc,
+        Some(value) => panic!(
+            "{TEST_TRANSPORT_ENV}={:?} is not supported; use `pipe` or `grpc`",
+            value.to_string_lossy()
+        ),
+    }
+}
+
+/// Whether the selected fixture transport is the pipe.
+///
+/// Pipe-only tests call this to skip their pipe-framing assertions under the
+/// gRPC fixture.
+pub fn uses_pipe_transport() -> bool {
+    test_transport() == TestTransport::Pipe
+}
+
 /// Saves the prior value of each environment variable on its first mutation
 /// and restores every saved variable in reverse order when dropped.
 ///

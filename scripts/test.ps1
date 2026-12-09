@@ -80,6 +80,8 @@ $savedEnv = @{
     CARGO_TERM_COLOR = [Environment]::GetEnvironmentVariable("CARGO_TERM_COLOR")
     CARGO_TERM_PROGRESS_WHEN = [Environment]::GetEnvironmentVariable("CARGO_TERM_PROGRESS_WHEN")
     RUST_BACKTRACE = [Environment]::GetEnvironmentVariable("RUST_BACKTRACE")
+    FLEX_ODBC_TEST_TRANSPORT = [Environment]::GetEnvironmentVariable("FLEX_ODBC_TEST_TRANSPORT")
+    FLEX_ODBC_DLL = [Environment]::GetEnvironmentVariable("FLEX_ODBC_DLL")
 }
 $env:CARGO_TERM_COLOR = "never"
 $env:CARGO_TERM_PROGRESS_WHEN = "never"
@@ -220,6 +222,59 @@ try {
         cargo run -q -p flex-odbc-test-harness -- --dll $Dll --replay --queries --sidecar "`"$Sidecar`""
         if ($LASTEXITCODE -ne 0) {
             throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
+        }
+
+        # Every pipe tier above has finished: the feature build replaces the
+        # release DLL and the debug mock the pipe tiers used.
+        Write-Host "Building the gRPC feature driver and harness..." -ForegroundColor Cyan
+        cargo build -q --release -p flex-odbc --features grpc
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build --release -p flex-odbc --features grpc failed with exit code $LASTEXITCODE"
+        }
+        cargo build -q -p flex-odbc-test-harness --features grpc
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build -p flex-odbc-test-harness --features grpc failed with exit code $LASTEXITCODE"
+        }
+        # The Rust sample's `--grpc` server mode is behind the same feature.
+        cargo build -q -p flex-odbc-rust-sample --features grpc
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build -p flex-odbc-rust-sample --features grpc failed with exit code $LASTEXITCODE"
+        }
+
+        Write-Host "Running the SDK harness over gRPC..." -ForegroundColor Cyan
+        $env:FLEX_ODBC_TEST_TRANSPORT = "grpc"
+        cargo test -q -p flex-odbc-test-harness --features grpc -- --test-threads=1
+        if ($LASTEXITCODE -ne 0) {
+            throw "Harness gRPC suite failed with exit code $LASTEXITCODE"
+        }
+
+        Write-Host "Running the ABI suite over gRPC..." -ForegroundColor Cyan
+        $env:FLEX_ODBC_DLL = $Dll
+        cargo test -q -p flex-odbc-abi-tests --features grpc -- --test-threads=1
+        if ($LASTEXITCODE -ne 0) {
+            throw "ABI gRPC suite failed with exit code $LASTEXITCODE"
+        }
+
+        Write-Host "Running the harness against the samples over gRPC..." -ForegroundColor Cyan
+        foreach ($Sample in $SampleCommands) {
+            cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $Dll --grpc --sidecar $Sample
+            if ($LASTEXITCODE -ne 0) {
+                throw "Harness gRPC base wave failed for $Sample"
+            }
+            cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $Dll --grpc --replay --queries --sidecar $Sample
+            if ($LASTEXITCODE -ne 0) {
+                throw "Harness gRPC replay/query tier failed for $Sample"
+            }
+        }
+
+        Write-Host "Running the in-process gRPC waves..." -ForegroundColor Cyan
+        cargo run -q -p flex-odbc-test-harness --features grpc -- --library --grpc
+        if ($LASTEXITCODE -ne 0) {
+            throw "In-process gRPC lifecycle failed with exit code $LASTEXITCODE"
+        }
+        cargo run -q -p flex-odbc-test-harness --features grpc -- --library --grpc --replay --queries
+        if ($LASTEXITCODE -ne 0) {
+            throw "In-process gRPC replay/query tier failed with exit code $LASTEXITCODE"
         }
     } finally {
         if ($pushed) {

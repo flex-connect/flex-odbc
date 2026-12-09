@@ -36,6 +36,11 @@ fn allocate_stmt(dbc: SQLHDBC) -> SQLHSTMT {
 #[test]
 fn hung_sidecar_times_out_and_later_calls_fail_fast() {
     let config = SidecarConfig::new(mock());
+    if !config.uses_pipe() {
+        // Pipe expiry kills and reaps the session and later calls fail fast;
+        // gRPC expiry cancels the RPC and keeps the session.
+        return;
+    }
     config.set_mode("hang");
 
     let env = alloc_env();
@@ -134,6 +139,11 @@ fn blocked_frame_write_is_bounded_by_the_deadline() {
     // connection string larger than any pipe buffer makes the frame write
     // itself block; the login deadline must still end the call (F1).
     let config = SidecarConfig::new(mock());
+    if !config.uses_pipe() {
+        // `stall-after-alloc-connect` is a pipe framing behavior, and gRPC
+        // has no process to kill and reap.
+        return;
+    }
     config.set_mode("stall-after-alloc-connect");
 
     let env = alloc_env();
@@ -252,7 +262,9 @@ fn query_timeout_expiry_reports_hyt00_on_the_statement() {
         started.elapsed()
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYT00", "exec_direct query deadline");
-    assert!(process_exited(pid), "the timed-out sidecar was not reaped");
+    if config.uses_pipe() {
+        assert!(process_exited(pid), "the timed-out sidecar was not reaped");
+    }
 
     config.clear_mode();
 }
@@ -289,7 +301,9 @@ fn login_timeout_expiry_reports_hyt00_on_the_connection() {
         "HYT00",
         "driver_connect login deadline",
     );
-    assert!(process_exited(pid), "the timed-out sidecar was not reaped");
+    if config.uses_pipe() {
+        assert!(process_exited(pid), "the timed-out sidecar was not reaped");
+    }
 
     config.clear_mode();
 }
@@ -344,7 +358,9 @@ fn connection_timeout_catalog_reports_hyt01_on_the_statement() {
         "HYT01",
         "SQLTables connection deadline",
     );
-    assert!(process_exited(pid), "the timed-out sidecar was not reaped");
+    if config.uses_pipe() {
+        assert!(process_exited(pid), "the timed-out sidecar was not reaped");
+    }
 
     config.clear_mode();
 }
@@ -388,7 +404,9 @@ fn connection_timeout_info_reports_hyt01_on_the_connection() {
         "HYT01",
         "SQLGetInfo connection deadline",
     );
-    assert!(process_exited(pid), "the timed-out sidecar was not reaped");
+    if config.uses_pipe() {
+        assert!(process_exited(pid), "the timed-out sidecar was not reaped");
+    }
 
     config.clear_mode();
 }
@@ -400,6 +418,11 @@ fn freeing_the_environment_reaps_a_wrapper_tree() {
     // the per-environment Job Object must reap the whole tree (F2).
     let command = format!("cmd /c \"{}\"", mock().display());
     let config = SidecarConfig::from_command(&command);
+    if !config.uses_pipe() {
+        // The per-environment Job Object and wrapper tree are pipe supervisor
+        // behavior; gRPC has no local process supervisor.
+        return;
+    }
     config.set_mode("hang");
 
     let env = alloc_env();

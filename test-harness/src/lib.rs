@@ -168,6 +168,12 @@ impl SidecarConfig {
         self.env.remove("MOCK_SIDECAR_MODE");
     }
 
+    /// Whether this fixture drives the pipe transport. Pipe-only tests use it
+    /// to skip under the gRPC fixture.
+    pub fn uses_pipe(&self) -> bool {
+        flex_odbc_test_support::uses_pipe_transport()
+    }
+
     pub fn read_pid(&self) -> u32 {
         std::fs::read_to_string(&self.pidfile)
             .expect("sidecar pid file")
@@ -6259,6 +6265,14 @@ pub fn run_ok_path<C: LifecycleConfig>(
         "SQLFreeHandle(ENV)",
     );
     if let Some(pid) = pid {
+        // A process that exited after `free_env` is signaled asynchronously: a
+        // gRPC peer observes the connection close just before the OS marks the
+        // process exited. Wait briefly so the assertion is about termination,
+        // not scheduler timing.
+        let started = std::time::Instant::now();
+        while !process_exited(pid) && started.elapsed() < std::time::Duration::from_millis(200) {
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
         assert!(
             process_exited(pid),
             "sidecar process {pid} is still running after SQLFreeHandle(ENV)"

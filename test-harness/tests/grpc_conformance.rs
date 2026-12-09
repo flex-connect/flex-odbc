@@ -630,7 +630,6 @@ fn run_cli(args: &[&str]) -> (bool, String) {
 fn grpc_cli_usage_requires_the_feature_and_rejects_pipe_flags() {
     // The default-build half of this scenario lives in `tests/cli_usage.rs`.
     let cases: &[(&[&str], &str)] = &[
-        (&["--grpc", "--sidecar", "sidecar.exe"], "--sidecar"),
         (&["--grpc", "--dm", "--dsn", "name"], "--dm"),
         (&["--grpc", "--dsn", "name"], "--dsn"),
         (&["--grpc"], "--library"),
@@ -643,6 +642,12 @@ fn grpc_cli_usage_requires_the_feature_and_rejects_pipe_flags() {
             "{args:?} should name {expected}: {stderr}"
         );
     }
+
+    // A sidecar command is accepted: it starts once as a gRPC server.
+    let mock = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
+    let sidecar = format!("\"{mock}\"");
+    let (success, stderr) = run_cli(&["--library", "--grpc", "--sidecar", &sidecar]);
+    assert!(success, "--grpc --sidecar should run the mock: {stderr}");
 }
 
 #[test]

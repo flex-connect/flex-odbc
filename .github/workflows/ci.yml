@@ -212,6 +212,12 @@ jobs:
       - name: Lint harness with grpc
         run: cargo clippy -p flex-odbc-test-harness --features grpc --all-targets -- -D warnings
 
+      - name: Lint test support with grpc
+        run: cargo clippy -p flex-odbc-test-support --features grpc --all-targets -- -D warnings
+
+      - name: Lint ABI tests with grpc
+        run: cargo clippy -p flex-odbc-abi-tests --features grpc --all-targets -- -D warnings
+
       - name: End-to-end gRPC conformance
         run: cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance -- --test-threads=1
 
@@ -273,6 +279,60 @@ jobs:
 
       - name: Java mutual-TLS conformance
         run: mvn -B -f samples/java-sample/pom.xml -Dtest=GrpcServerTest#mutualTlsRequiresATrustedClientCertificate test
+
+  grpc-fixtures:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+
+      # The feature build replaces the release DLL and the debug mock the pipe
+      # tiers use, so it gets its own target cache.
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-grpc-fixtures-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-grpc-fixtures-
+            ${{ runner.os }}-cargo-grpc-
+            ${{ runner.os }}-cargo-
+
+      - name: Build driver with grpc
+        run: cargo build --release -p flex-odbc --features grpc
+
+      - name: Build harness and mock with grpc
+        run: cargo build -p flex-odbc-test-harness --features grpc
+
+      - name: Build Rust sample with grpc
+        run: cargo build -p flex-odbc-rust-sample --features grpc
+
+      - name: SDK harness over gRPC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:FLEX_ODBC_TEST_TRANSPORT = "grpc"
+          cargo test -q -p flex-odbc-test-harness --features grpc -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "harness gRPC suite failed" }
+
+      - name: ABI suite over gRPC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $env:FLEX_ODBC_TEST_TRANSPORT = "grpc"
+          $env:FLEX_ODBC_DLL = Join-Path "${{ github.workspace }}" "target\release\flex_odbc.dll"
+          cargo test -q -p flex-odbc-abi-tests --features grpc -- --test-threads=1
+          if ($LASTEXITCODE -ne 0) { throw "ABI gRPC suite failed" }
 
   dm-tier:
     name: Driver Manager tier (provisioned)
@@ -353,6 +413,25 @@ jobs:
               }
           }
 
+      - name: Build feature driver, harness, and sample for gRPC
+        run: |
+          cargo build --release -p flex-odbc --features grpc
+          cargo build -p flex-odbc-test-harness --features grpc
+          cargo build -p flex-odbc-rust-sample --features grpc
+
+      - name: Cross-implementation conformance over gRPC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $workspace = "${{ github.workspace }}"
+          $dll = Join-Path $workspace "target\release\flex_odbc.dll"
+          $sidecar = "`"$(Join-Path $workspace 'target\debug\rust-sidecar.exe')`""
+          cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --sidecar $sidecar
+          if ($LASTEXITCODE -ne 0) { throw "grpc base conformance failed" }
+          cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --replay --queries --sidecar $sidecar
+          if ($LASTEXITCODE -ne 0) { throw "grpc replay/query conformance failed" }
+
   csharp-sample:
     needs: build-test
     runs-on: windows-latest
@@ -417,6 +496,42 @@ jobs:
               }
           }
 
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-csharp-grpc-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-csharp-grpc-
+            ${{ runner.os }}-cargo-grpc-
+            ${{ runner.os }}-cargo-
+
+      - name: Build feature driver and harness for gRPC
+        run: |
+          cargo build --release -p flex-odbc --features grpc
+          cargo build -p flex-odbc-test-harness --features grpc
+
+      - name: Cross-implementation conformance over gRPC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $workspace = "${{ github.workspace }}"
+          $dll = Join-Path $workspace "target\release\flex_odbc.dll"
+          $sidecar = "dotnet `"$(Join-Path $workspace 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll')`""
+          cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --sidecar $sidecar
+          if ($LASTEXITCODE -ne 0) { throw "grpc base conformance failed" }
+          cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --replay --queries --sidecar $sidecar
+          if ($LASTEXITCODE -ne 0) { throw "grpc replay/query conformance failed" }
+
   java-sample:
     needs: build-test
     runs-on: windows-latest
@@ -474,3 +589,39 @@ jobs:
                   throw "dll $($run.Wave) conformance failed with exit code $($run.Process.ExitCode)"
               }
           }
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-java-grpc-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-java-grpc-
+            ${{ runner.os }}-cargo-grpc-
+            ${{ runner.os }}-cargo-
+
+      - name: Build feature driver and harness for gRPC
+        run: |
+          cargo build --release -p flex-odbc --features grpc
+          cargo build -p flex-odbc-test-harness --features grpc
+
+      - name: Cross-implementation conformance over gRPC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          $workspace = "${{ github.workspace }}"
+          $dll = Join-Path $workspace "target\release\flex_odbc.dll"
+          $sidecar = "java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$(Join-Path $workspace 'samples\java-sample\target\java-sidecar.jar')`""
+          cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --sidecar $sidecar
+          if ($LASTEXITCODE -ne 0) { throw "grpc base conformance failed" }
+          cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --replay --queries --sidecar $sidecar
+          if ($LASTEXITCODE -ne 0) { throw "grpc replay/query conformance failed" }
