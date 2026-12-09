@@ -75,6 +75,9 @@ pub enum ConfigError {
     #[error("{path} is not valid PEM material")]
     InvalidTlsMaterial { path: PathBuf },
 
+    #[error("the certificate {cert} and private key {key} do not form a pair")]
+    TlsIdentityMismatch { cert: PathBuf, key: PathBuf },
+
     #[error("could not resolve the endpoint host '{host}'")]
     EndpointResolution { host: String },
 
@@ -108,6 +111,7 @@ impl ConfigError {
             | ConfigError::EmptyTokenFile { .. }
             | ConfigError::InvalidTokenValue { .. }
             | ConfigError::InvalidTlsMaterial { .. }
+            | ConfigError::TlsIdentityMismatch { .. }
             | ConfigError::EndpointResolution { .. }
             | ConfigError::SystemTrustRoots => "IM001",
         }

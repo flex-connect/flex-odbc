@@ -16,6 +16,7 @@ flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
 getrandom.workspace = true
 prost.workspace = true
 sha2.workspace = true
+rustls.workspace = true
 rustls-native-certs = "0.8"
 rustls-pemfile.workspace = true
 serde.workspace = true

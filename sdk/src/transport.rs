@@ -350,14 +350,21 @@ mod plan {
             Some(path) => Some(read_pem_certs(&resolve_path(base, path))?),
             None => None,
         };
-        let cert_pem = match &auth.cert {
-            Some(path) => Some(read_pem_certs(&resolve_path(base, path))?),
+        let cert_path = auth.cert.as_ref().map(|path| resolve_path(base, path));
+        let key_path = auth.key.as_ref().map(|path| resolve_path(base, path));
+        let cert_pem = match &cert_path {
+            Some(path) => Some(read_pem_certs(path)?),
             None => None,
         };
-        let key_pem = match &auth.key {
-            Some(path) => Some(read_pem_key(&resolve_path(base, path))?),
+        let key_pem = match &key_path {
+            Some(path) => Some(read_pem_key(path)?),
             None => None,
         };
+        if let (Some(cert_pem), Some(key_pem), Some(cert_path), Some(key_path)) =
+            (&cert_pem, &key_pem, &cert_path, &key_path)
+        {
+            validate_identity_pair(cert_pem.expose(), key_pem.expose(), cert_path, key_path)?;
+        }
         let token = match &auth.token_file {
             Some(path) => Some(read_token_file(&resolve_path(base, path))?),
             None => None,
@@ -489,6 +496,51 @@ mod plan {
                 path: path.to_owned(),
             }),
         }
+    }
+
+    /// Check that the leaf certificate and the private key form a pair.
+    ///
+    /// The leaf is the first certificate in the client chain, which is
+    /// leaf-first. The key is loaded through the ring provider the transport
+    /// uses, and the certificate's SubjectPublicKeyInfo is compared with the
+    /// signing key's public key. Both sides of the comparison are held in
+    /// memory and no network I/O is performed.
+    fn validate_identity_pair(
+        cert_pem: &[u8],
+        key_pem: &[u8],
+        cert_path: &Path,
+        key_path: &Path,
+    ) -> Result<(), ConfigError> {
+        let invalid_cert = || ConfigError::InvalidTlsMaterial {
+            path: cert_path.to_owned(),
+        };
+        let invalid_key = || ConfigError::InvalidTlsMaterial {
+            path: key_path.to_owned(),
+        };
+        let mut cert_reader = BufReader::new(cert_pem);
+        let leaf = match rustls_pemfile::certs(&mut cert_reader).next() {
+            Some(Ok(leaf)) => leaf,
+            _ => return Err(invalid_cert()),
+        };
+        let leaf =
+            rustls::server::ParsedCertificate::try_from(&leaf).map_err(|_| invalid_cert())?;
+
+        let mut key_reader = BufReader::new(key_pem);
+        let key = match rustls_pemfile::private_key(&mut key_reader) {
+            Ok(Some(key)) => key,
+            _ => return Err(invalid_key()),
+        };
+        let signing =
+            rustls::crypto::ring::sign::any_supported_type(&key).map_err(|_| invalid_key())?;
+        let public = signing.public_key().ok_or_else(invalid_key)?;
+
+        if leaf.subject_public_key_info().as_ref() != public.as_ref() {
+            return Err(ConfigError::TlsIdentityMismatch {
+                cert: cert_path.to_owned(),
+                key: key_path.to_owned(),
+            });
+        }
+        Ok(())
     }
 
     fn read_token_file(path: &Path) -> Result<Secret<String>, ConfigError> {
@@ -819,6 +871,152 @@ mod tests {
                 config.grpc_client_plan(temp.path()),
                 Err(ConfigError::EmptyMaterialFile { .. })
             ));
+        }
+
+        fn identity_config(cert: PathBuf, key: PathBuf) -> DriverConfig {
+            grpc_config(
+                "https://example.com",
+                GrpcAuthKeys {
+                    cert: Some(cert),
+                    key: Some(key),
+                    ..GrpcAuthKeys::default()
+                },
+            )
+        }
+
+        #[test]
+        fn mismatched_certificate_and_key_are_im001() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let cert_identity = TlsIdentity::generate();
+            let key_identity = TlsIdentity::generate();
+            let cert = write(
+                temp.path(),
+                "client.pem",
+                cert_identity.client_cert.as_bytes(),
+            );
+            let key = write(
+                temp.path(),
+                "client.key",
+                key_identity.client_key.as_bytes(),
+            );
+
+            let error = identity_config(cert.clone(), key.clone())
+                .grpc_client_plan(temp.path())
+                .expect_err("mismatched pair");
+            assert!(matches!(&error, ConfigError::TlsIdentityMismatch { .. }));
+            let message = error.to_string();
+            assert!(message.contains(&cert.display().to_string()), "{message}");
+            assert!(message.contains(&key.display().to_string()), "{message}");
+            assert!(!message.contains("BEGIN"), "{message}");
+            assert!(
+                !message.contains(cert_identity.client_cert.as_str()),
+                "{message}"
+            );
+            assert!(
+                !message.contains(key_identity.client_key.as_str()),
+                "{message}"
+            );
+            assert_im001(error);
+        }
+
+        #[test]
+        fn matching_certificate_and_key_resolve_the_plan() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let identity = TlsIdentity::generate();
+            write_identity(temp.path(), &identity);
+
+            let plan = identity_config(
+                temp.path().join("client.pem"),
+                temp.path().join("client.key"),
+            )
+            .grpc_client_plan(temp.path())
+            .expect("matching pair");
+            assert_eq!(
+                plan.cert_pem
+                    .as_ref()
+                    .expect("certificate")
+                    .expose()
+                    .as_slice(),
+                identity.client_cert.as_bytes()
+            );
+            assert_eq!(
+                plan.key_pem.as_ref().expect("key").expose().as_slice(),
+                identity.client_key.as_bytes()
+            );
+        }
+
+        #[test]
+        fn pair_check_uses_the_leaf_certificate() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let matching = TlsIdentity::generate();
+            let unrelated = TlsIdentity::generate();
+            let key = write(temp.path(), "client.key", matching.client_key.as_bytes());
+
+            let leaf_first = write(
+                temp.path(),
+                "leaf-first.pem",
+                format!("{}{}", matching.client_cert, unrelated.client_cert).as_bytes(),
+            );
+            identity_config(leaf_first, key.clone())
+                .grpc_client_plan(temp.path())
+                .expect("the leaf matches the key");
+
+            let mismatched_first = write(
+                temp.path(),
+                "mismatched-first.pem",
+                format!("{}{}", unrelated.client_cert, matching.client_cert).as_bytes(),
+            );
+            let error = identity_config(mismatched_first, key)
+                .grpc_client_plan(temp.path())
+                .expect_err("the leaf does not match the key");
+            assert!(matches!(&error, ConfigError::TlsIdentityMismatch { .. }));
+            assert_im001(error);
+        }
+
+        #[test]
+        fn material_is_reread_at_the_next_allocation() {
+            let temp = tempfile::tempdir().expect("tempdir");
+            let first = TlsIdentity::generate();
+            let second = TlsIdentity::generate();
+            write_identity(temp.path(), &first);
+
+            let cert = temp.path().join("client.pem");
+            let key = temp.path().join("client.key");
+            let first_plan = identity_config(cert.clone(), key.clone())
+                .grpc_client_plan(temp.path())
+                .expect("first plan");
+            assert_eq!(
+                first_plan
+                    .cert_pem
+                    .as_ref()
+                    .expect("certificate")
+                    .expose()
+                    .as_slice(),
+                first.client_cert.as_bytes()
+            );
+
+            write_identity(temp.path(), &second);
+            let second_plan = identity_config(cert, key)
+                .grpc_client_plan(temp.path())
+                .expect("second plan");
+            assert_eq!(
+                second_plan
+                    .cert_pem
+                    .as_ref()
+                    .expect("certificate")
+                    .expose()
+                    .as_slice(),
+                second.client_cert.as_bytes()
+            );
+            assert_eq!(
+                second_plan
+                    .key_pem
+                    .as_ref()
+                    .expect("key")
+                    .expose()
+                    .as_slice(),
+                second.client_key.as_bytes()
+            );
         }
 
         #[test]
