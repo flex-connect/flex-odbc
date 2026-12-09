@@ -329,6 +329,9 @@ enum StubAction {
     Oversize {
         target: StubCall,
     },
+    Panic {
+        target: StubCall,
+    },
 }
 
 impl StubAction {
@@ -338,7 +341,8 @@ impl StubAction {
             | Self::Block { target, .. }
             | Self::MismatchedId { target }
             | Self::WrongBody { target }
-            | Self::Oversize { target } => *target,
+            | Self::Oversize { target }
+            | Self::Panic { target } => *target,
         }
     }
 }
@@ -465,6 +469,12 @@ impl StubFactory {
     pub fn oversize_reply(target: StubCall) -> Self {
         Self::with_action(Some(StubAction::Oversize { target }))
     }
+
+    /// Panic the first matching call's handler; the server catches the unwind
+    /// and answers the pinned `internal("sidecar handler panicked")` status.
+    pub fn panic(target: StubCall) -> Self {
+        Self::with_action(Some(StubAction::Panic { target }))
+    }
 }
 
 impl SessionFactory for StubFactory {
@@ -551,6 +561,7 @@ impl SessionHandler for StubSession {
                     ..Default::default()
                 });
             }
+            Some(StubAction::Panic { .. }) => panic!("stub handler panicked"),
             None => {}
         }
 

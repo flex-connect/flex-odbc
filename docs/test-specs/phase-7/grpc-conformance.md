@@ -743,6 +743,40 @@ The C# and Java suites require their toolchains (.NET 10, JDK 21, Maven). If a
 toolchain is unavailable, the coder reports the skipped command; the CI leg is
 the backstop. Do not weaken or skip a test to make a local run pass.
 
+## Server-reported per-request failures (`arch-f3-server-panic`)
+
+This section is the frozen cross-tier contract for this task; the landed
+sections above stay unchanged. The contract itself is in
+`grpc-transport-client.md` ("Server-reported per-request failures"). There is
+no ODBC entrypoint and no SQL Server capture, so `odbc-tester` contributes no
+baseline change; the oracle is the harness case below plus the host transport
+test in `sdk/src/ipc/grpc.rs`.
+
+- Stub fault: add a `panic` action for a named `StubCall` to
+  `test-harness/src/grpc_conformance.rs`. The stub handler panics on that call;
+  the real `flex-odbc-server` session catches it and answers the pinned
+  `Status::internal("sidecar handler panicked")`. This is the cross-implementation
+  point: the host sees exactly what a panicking production handler produces.
+- Scenario `handler_panic_is_a_per_request_hy000_and_keeps_the_session` in
+  `test-harness/tests/grpc_conformance.rs`: panic the first `exec_direct`.
+  That call is `SQL_ERROR`/`HY000` on the statement (not `08S01`); a second
+  `exec_direct` succeeds; `live_connections()` stays 1 (no channel teardown).
+- The existing `malformed_reply_is_a_transport_failure_and_kills_the_session`
+  and `oversize_reply_is_rejected_without_allocation_panic` stay as they are:
+  an in-band echo mismatch and an oversize reply are still fatal `Protocol` ->
+  `08S01` with a dead session. Only the pinned handler-containment status and
+  `FailedPrecondition` become the non-fatal `HY000` case.
+
+| Call | Return | SQLSTATE | Session / channel |
+|---|---|---|---|
+| `exec_direct` #1, handler panics | `SQL_ERROR` | `HY000` | session alive |
+| `exec_direct` #2, after the panic | `SQL_SUCCESS` | none | `live_connections()` stays 1 |
+
+Gate: default gate unchanged; run the conformance tier with
+`cargo test -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1`
+(the `grpc` feature has been removed; the suite is unconditional) and the SDK
+tests with `cargo test -p flex-odbc --lib -- --test-threads=1`.
+
 ## Cross-language host tiers (7-grpc-csharp-java-host-tiers)
 
 Task: `7-grpc-csharp-java-host-tiers`. Branch:

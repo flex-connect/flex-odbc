@@ -188,9 +188,11 @@ pub(super) fn operation_succeeded(operation: &OperationResponse) -> bool {
 ///
 /// A missed deadline is not a transport failure: it posts `timeout_state`
 /// (`HYT00` for a query or login deadline, `HYT01` for a connection deadline).
-/// Any other failure posts `transport_state` (`08S01` after establishment,
-/// `08001` while establishing) and shuts the sidecar down unless the transport
-/// already applied the error's fate.
+/// A server-reported per-request failure posts `HY000`: the channel is intact
+/// and the peer rejected this one request. Any other failure posts
+/// `transport_state` (`08S01` after establishment, `08001` while establishing)
+/// and shuts the sidecar down unless the transport already applied the error's
+/// fate.
 pub(super) fn handle_request_failure(
     diags: &DiagSink,
     env: &handles::Environment,
@@ -201,6 +203,8 @@ pub(super) fn handle_request_failure(
 ) -> SQLRETURN {
     let state = if matches!(error, IpcError::Timeout { .. }) {
         timeout_state
+    } else if error.is_server_failure() {
+        "HY000"
     } else {
         transport_state
     };

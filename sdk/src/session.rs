@@ -40,7 +40,7 @@ use flex_odbc_proto::{Response, request, response};
 use crate::error::IpcError;
 use crate::ipc::PROTOCOL_VERSION;
 
-type Waiter = Sender<Response>;
+type Waiter = Sender<Result<Response, IpcError>>;
 
 /// Responses awaiting their waiter, keyed by the request id they answer.
 type Pending = Mutex<HashMap<u64, Waiter>>;
@@ -275,7 +275,7 @@ impl Session {
     }
 
     /// Register a waiter for `request_id` and return its response channel.
-    pub(crate) fn register(&self, request_id: u64) -> Receiver<Response> {
+    pub(crate) fn register(&self, request_id: u64) -> Receiver<Result<Response, IpcError>> {
         let (sender, receiver) = mpsc::channel();
         lock(&self.pending).insert(request_id, sender);
         receiver
@@ -304,7 +304,7 @@ impl Session {
     /// request's deadline; `None` waits without a deadline.
     pub(crate) fn wait(
         &self,
-        receiver: &Receiver<Response>,
+        receiver: &Receiver<Result<Response, IpcError>>,
         deadline: Option<Duration>,
     ) -> Result<Response, IpcError> {
         wait_for(receiver, deadline)
@@ -340,6 +340,22 @@ impl Session {
         self.clear_in_flight_if(response.request_id);
         let mut waiters = lock(&self.pending);
         dispatch_response(&mut waiters, response);
+    }
+
+    /// Route a per-request transport failure to the request it names.
+    ///
+    /// The session stays usable: only that request fails, and a later call
+    /// proceeds. The in-flight record and its waiter are cleared only when they
+    /// belong to the failing id, so a failure that arrives after its waiter
+    /// timed out cannot be delivered to the request now occupying the slot.
+    pub(crate) fn dispatch_failure(&self, error: IpcError) {
+        let Some(request_id) = error.failed_request_id() else {
+            return;
+        };
+        self.clear_in_flight_if(request_id);
+        if let Some(sender) = lock(&self.pending).remove(&request_id) {
+            let _ = sender.send(Err(error));
+        }
     }
 
     /// Mark the transport dead and wake every waiter.
@@ -382,18 +398,18 @@ impl Session {
 
 /// Wait for a response on `receiver` under the per-request deadline.
 fn wait_for(
-    receiver: &Receiver<Response>,
+    receiver: &Receiver<Result<Response, IpcError>>,
     timeout: Option<Duration>,
 ) -> Result<Response, IpcError> {
     match timeout {
         Some(deadline) => match receiver.recv_timeout(deadline) {
-            Ok(response) => Ok(response),
+            Ok(result) => result,
             Err(RecvTimeoutError::Timeout) => Err(IpcError::Timeout {
                 deadline_ms: u64::try_from(deadline.as_millis()).unwrap_or(u64::MAX),
             }),
             Err(RecvTimeoutError::Disconnected) => Err(IpcError::Closed),
         },
-        None => receiver.recv().map_err(|_| IpcError::Closed),
+        None => receiver.recv().unwrap_or(Err(IpcError::Closed)),
     }
 }
 
@@ -403,7 +419,7 @@ fn wait_for(
 /// and the next request may have registered by then.
 fn dispatch_response(waiters: &mut HashMap<u64, Waiter>, response: Response) {
     if let Some(sender) = waiters.remove(&response.request_id) {
-        let _ = sender.send(response);
+        let _ = sender.send(Ok(response));
     }
 }
 
@@ -632,6 +648,41 @@ mod tests {
     }
 
     #[test]
+    fn a_failure_for_a_stale_request_id_does_not_reach_the_current_request() {
+        let session = Session::new();
+        let receiver = session.register(7);
+        session.publish_in_flight(in_flight(7, 7, None));
+
+        // Request 6 timed out, its waiter is gone, and its slot was reused by
+        // request 7. A late failure for request 6 must not be misrouted.
+        session.dispatch_failure(IpcError::Server {
+            request_id: 6,
+            code: "Internal".to_owned(),
+            message: "sidecar handler panicked".to_owned(),
+        });
+        assert!(
+            receiver.try_recv().is_err(),
+            "the stale failure must not reach the current waiter"
+        );
+        assert!(
+            !session.in_flight_is_none(),
+            "the current request keeps its in-flight record"
+        );
+
+        session.dispatch(Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 7,
+            body: Some(response::Body::Operation(Default::default())),
+        });
+        let delivered = receiver
+            .try_recv()
+            .expect("the current waiter receives its response")
+            .expect("the reply is a response");
+        assert_eq!(delivered.request_id, 7);
+        assert!(session.in_flight_is_none());
+    }
+
+    #[test]
     fn cancel_responses_route_by_their_request_id() {
         let mut waiters = HashMap::new();
         let (data_sender, data_receiver) = mpsc::channel();
@@ -647,7 +698,8 @@ mod tests {
         );
         let routed = cancel_receiver
             .try_recv()
-            .expect("the cancel waiter receives its response");
+            .expect("the cancel waiter receives its response")
+            .expect("the cancel reply is a response");
         assert_eq!(routed.request_id, 2);
         assert_eq!(cancel_outcome(Ok(routed), 2, 1), CancelOutcome::Accepted);
     }
@@ -683,6 +735,7 @@ mod tests {
             receiver
                 .try_recv()
                 .expect("the registered waiter gets its response")
+                .expect("the reply is a response")
                 .request_id,
             5
         );
@@ -691,7 +744,7 @@ mod tests {
 
     #[test]
     fn a_cancel_ack_timeout_is_a_transport_failure() {
-        let (_sender, receiver) = mpsc::channel::<Response>();
+        let (_sender, receiver) = mpsc::channel::<Result<Response, IpcError>>();
         let error =
             wait_for(&receiver, Some(Duration::from_millis(5))).expect_err("the ack must time out");
         assert!(matches!(error, IpcError::Timeout { .. }));
@@ -703,16 +756,16 @@ mod tests {
 
     #[test]
     fn a_none_deadline_waits_for_the_response() {
-        let (sender, receiver) = mpsc::channel::<Response>();
+        let (sender, receiver) = mpsc::channel::<Result<Response, IpcError>>();
         let responder = std::thread::spawn(move || {
             // Longer than any small test deadline, so a default deadline would
             // have failed this wait.
             std::thread::sleep(Duration::from_millis(100));
-            let _ = sender.send(Response {
+            let _ = sender.send(Ok(Response {
                 protocol_version: PROTOCOL_VERSION,
                 request_id: 7,
                 body: Some(response::Body::Operation(Default::default())),
-            });
+            }));
         });
 
         let response = wait_for(&receiver, None).expect("no deadline waits for the reply");

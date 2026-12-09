@@ -99,6 +99,9 @@ enum EstablishFailure {
     /// The handshake deadline expired. It follows the establish-time rule
     /// rather than failing the allocation.
     Timeout(String),
+    /// The peer reported a per-request server failure. The response is a
+    /// `HY000` failure of the establishing call, not a dead channel.
+    Server(String),
     /// The sidecar answered `alloc_env` but rejected it.
     Rejected(String),
 }
@@ -108,6 +111,8 @@ impl EstablishFailure {
         let message = format!("{context}: {error}");
         if matches!(error, IpcError::Timeout { .. }) {
             Self::Timeout(message)
+        } else if error.is_server_failure() {
+            Self::Server(message)
         } else {
             Self::Transport(message)
         }
@@ -118,7 +123,9 @@ impl EstablishFailure {
 ///
 /// Any transport-level failure before the session exists leaves a host-only
 /// environment with `08001` stored for the connect entrypoints (ADR 0008 §5).
-/// An `alloc_env` rejection is an allocation error with no handle.
+/// A server-reported per-request failure leaves a host-only environment with
+/// `HY000`: the channel was intact, but no session was installed. An
+/// `alloc_env` rejection is an allocation error with no handle.
 fn finish_alloc_env(sidecar: Sidecar, env: &Environment) -> Result<(), String> {
     match run_handshake(&sidecar) {
         Ok(()) => {
@@ -128,6 +135,13 @@ fn finish_alloc_env(sidecar: Sidecar, env: &Environment) -> Result<(), String> {
         Err(EstablishFailure::Transport(message) | EstablishFailure::Timeout(message)) => {
             sidecar.shutdown();
             env.record_config_state("08001", message);
+            Ok(())
+        }
+        Err(EstablishFailure::Server(message)) => {
+            // The uninstalled transport is cleaned up; there is no environment
+            // session to keep alive.
+            sidecar.shutdown();
+            env.record_config_state("HY000", message);
             Ok(())
         }
         Err(EstablishFailure::Rejected(message)) => {
@@ -276,7 +290,9 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                         SQL_ERROR
                     }
                     Err(error) => {
-                        let sql_state = if error.is_auth_failure() {
+                        let sql_state = if error.is_server_failure() {
+                            "HY000"
+                        } else if error.is_auth_failure() {
                             "08S01"
                         } else {
                             "08001"

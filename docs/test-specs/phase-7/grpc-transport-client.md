@@ -82,10 +82,55 @@ Implement `sdk/src/ipc/grpc.rs` as a blocking `SessionTransport` over the unary
      `recv` returns queued results, then `Closed`, without blocking.
    - No SQLSTATE string is produced by the transport. The existing call sites
      keep mapping an establishing failure to `08001` and an established-
-     connection failure to `08S01`; composition owns that choice.
+     connection failure to `08S01`; composition owns that choice. The
+     exception is the non-fatal server failure below, which is `HY000`.
 8. **Byte-identical pipe.** No change to pipe framing, pipe behavior, or
    `PROTOCOL_VERSION`. The envelope is carried directly; do not add a 4-byte
    prefix or wrap it in `bytes` (ADR 0007 §2).
+
+### Server-reported per-request failures (`arch-f3-server-panic`)
+
+The server SDKs deliberately contain a handler panic: the session stays usable
+and the call answers the pinned status `internal("sidecar handler panicked")`
+(`grpc-server-sdk-rust.md:146-148`; the C#/Java SDKs pin the same message). A
+closed session and a duplicate in-flight request id answer
+`failed_precondition`. The host must treat both as a failure of one request,
+not as an unrecoverable transport failure (ADR 0007 §3: only a closed channel,
+an authentication failure, an unsupported protocol version, or a malformed
+reply kills the session).
+
+Frozen contract:
+
+- Add a non-fatal `IpcError` variant for a server-reported per-request failure.
+  It must carry the peer's status code and message; the exact name and shape
+  are the coder's choice (`Server` below).
+- `map_status` mapping:
+  - `Code::Cancelled` -> `Aborted`, `Code::Unavailable` -> `Closed`,
+    `Code::Unauthenticated`/`Code::PermissionDenied` -> `Unauthenticated`:
+    unchanged.
+  - `Code::FailedPrecondition` -> `Server`.
+  - `Code::Internal` -> `Server` **only** when the status message is exactly
+    `sidecar handler panicked`, the cross-SDK containment message.
+  - Every other status, including an `Internal` with any other message, stays
+    `Protocol` and fatal. This keeps tonic's client-side response-decode
+    failure, which also arrives as `Internal`, on the fatal path (ADR 0007 §3
+    "the reply is malformed").
+- `Server` is not fatal: it must not mark the transport dead, `send` must not
+  fail fast after it, and later requests must round-trip.
+- The FFI boundary reports `Server` as `SQL_ERROR`/`HY000` on the calling
+  handle in every phase (establishing or established), and does **not** call
+  `env.shutdown()`. This deliberately differs from `08001`/`08S01`: the
+  channel is intact and the peer rejected one request. Extend the
+  `transport_applied_fate` shutdown gate (or add a sibling predicate) so every
+  direct transport-error call site picks up both behaviors; the coder chooses
+  the minimal mechanism.
+- The advisory-cancel semantics and the cancel-ack `08001` rule are unchanged
+  and out of scope (ADR 0002 §4/§5).
+- Evidence on both sides: a host transport test that a server failure leaves
+  the transport usable, and an end-to-end harness case where the real server
+  SDK contains a panicking handler. The existing
+  `handler_panic_returns_internal_and_keeps_the_session` server test stays
+  green.
 
 ## Required unit tests (behind `#[cfg(all(test, feature = "grpc"))]`)
 
@@ -99,7 +144,8 @@ Implement `sdk/src/ipc/grpc.rs` as a blocking `SessionTransport` over the unary
 | `wrong_protocol_version_is_a_protocol_error` | server replies with `protocol_version` 2; recv returns `Protocol` and later sends fail fast. |
 | `closed_endpoint_fails_fast` | connect to a port with no listener returns `Closed` within a bounded time. |
 | `dropped_channel_fails_fast` | round trip succeeds, server shuts down, then send/recv fail with `Closed` within a bounded time and a later send returns immediately. |
-| `status_mapping_is_explicit` | the tonic `Status`/error mapping helper maps `Cancelled` -> `Aborted`, `Unavailable` -> `Closed`, and other statuses -> `Protocol`. |
+| `status_mapping_is_explicit` | the tonic `Status`/error mapping helper maps `Cancelled` -> `Aborted`, `Unavailable` -> `Closed`, `FailedPrecondition` -> `Server`, `Internal("sidecar handler panicked")` -> `Server`, any other `Internal` (for example tonic's decode failure) -> `Protocol`, and other statuses -> `Protocol`. |
+| `server_failure_keeps_the_transport_alive` | a handler answers one call with `internal("sidecar handler panicked")`: `recv` returns `Server`, the transport is not dead, `send` does not fail fast, and the next request round-trips. |
 
 Tests use a real loopback listener with the generated `SidecarServer` on its
 own runtime thread, never a live sidecar process. Bound every wait (2 s) so a

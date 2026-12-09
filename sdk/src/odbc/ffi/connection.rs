@@ -551,7 +551,9 @@ unsafe fn get_info(
             SQL_ERROR
         }
         Err(InfoError::Transport(error)) => {
-            let state = if matches!(error, crate::error::IpcError::Timeout { .. }) {
+            let state = if error.is_server_failure() {
+                "HY000"
+            } else if matches!(error, crate::error::IpcError::Timeout { .. }) {
                 "HYT01"
             } else {
                 "08S01"
@@ -723,7 +725,11 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
             }
             Err(error) => {
                 dbc.diags.set(
-                    "08S01",
+                    if error.is_server_failure() {
+                        "HY000"
+                    } else {
+                        "08S01"
+                    },
                     0,
                     format!("Sidecar communication failed during disconnect: {error}"),
                 );
@@ -1521,7 +1527,9 @@ fn allocate_test_connection(
                 env.shutdown();
             }
             Err(test_failed(
-                Some(if error.is_auth_failure() {
+                Some(if error.is_server_failure() {
+                    "HY000"
+                } else if error.is_auth_failure() {
                     "08S01"
                 } else {
                     "08001"
