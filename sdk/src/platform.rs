@@ -912,6 +912,100 @@ pub fn open_browser(_url: &str) -> Result<(), PlatformError> {
     ))
 }
 
+/// A Win32 message box shown on a dedicated thread, used for the device-code
+/// prompt.
+///
+/// `present` returns once the thread has started; `dismiss` posts `WM_CLOSE`
+/// so a completed flow closes the box. The text is copied into the thread, so
+/// the caller may drop its buffers. This is the only OS-specific part of the
+/// device-code presenter; `oauth/device.rs` keeps the flow and the prompt text.
+#[cfg(windows)]
+pub(crate) mod device_prompt {
+    use std::sync::atomic::{AtomicU32, Ordering};
+    use std::sync::{Arc, Mutex};
+    use std::thread;
+
+    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        EnumThreadWindows, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW,
+        WM_CLOSE,
+    };
+
+    use crate::error::PlatformError;
+
+    /// A message box that stays open until it is dismissed or the user closes
+    /// it.
+    #[derive(Default)]
+    pub(crate) struct Presenter {
+        thread: Mutex<Option<(Arc<AtomicU32>, thread::JoinHandle<()>)>>,
+    }
+
+    impl Presenter {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+
+        /// Show `text` with `caption` and return once the thread has started.
+        pub(crate) fn present(&self, text: &str, caption: &str) -> Result<(), PlatformError> {
+            let message: Vec<u16> = text.encode_utf16().chain(Some(0)).collect();
+            let caption: Vec<u16> = caption.encode_utf16().chain(Some(0)).collect();
+            let thread_id = Arc::new(AtomicU32::new(0));
+            let published = Arc::clone(&thread_id);
+            // SAFETY: `GetCurrentThreadId` has no preconditions, and
+            // `MessageBoxW` receives NUL-terminated UTF-16 buffers owned by the
+            // thread for the duration of the call.
+            let handle = thread::Builder::new()
+                .name("flex-odbc-device-code".to_owned())
+                .spawn(move || unsafe {
+                    published.store(GetCurrentThreadId(), Ordering::SeqCst);
+                    MessageBoxW(
+                        std::ptr::null_mut(),
+                        message.as_ptr(),
+                        caption.as_ptr(),
+                        MB_OK | MB_ICONINFORMATION | MB_SETFOREGROUND,
+                    );
+                })
+                .map_err(|error| PlatformError::DevicePrompt(error.to_string()))?;
+            *self
+                .thread
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some((thread_id, handle));
+            Ok(())
+        }
+
+        /// Post `WM_CLOSE` to the box, if one is open.
+        pub(crate) fn dismiss(&self) {
+            let taken = self
+                .thread
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take();
+            let Some((thread_id, _handle)) = taken else {
+                return;
+            };
+            let id = thread_id.load(Ordering::SeqCst);
+            if id != 0 {
+                // SAFETY: `EnumThreadWindows` enumerates the live top-level
+                // windows of `id`; the callback only posts a close message.
+                unsafe {
+                    EnumThreadWindows(id, Some(post_close), 0);
+                }
+            }
+        }
+    }
+
+    /// Post `WM_CLOSE` to one enumerated window.
+    unsafe extern "system" fn post_close(hwnd: HWND, _lparam: LPARAM) -> BOOL {
+        // SAFETY: `hwnd` is supplied by `EnumThreadWindows` and is a live
+        // top-level window.
+        unsafe {
+            PostMessageW(hwnd, WM_CLOSE, 0, 0);
+        }
+        1
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

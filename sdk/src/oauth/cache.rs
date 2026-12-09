@@ -46,6 +46,7 @@ impl CacheKey {
             match flow {
                 Flow::AuthorizationCode => b"authorization_code",
                 Flow::ClientCredentials => b"client_credentials",
+                Flow::DeviceCode => b"device_code",
             },
         );
         match client_secret {
@@ -245,7 +246,7 @@ impl TokenCache {
             .cloned()
     }
 
-    fn insert(&self, key: CacheKey, entry: CacheEntry) {
+    pub(crate) fn insert(&self, key: CacheKey, entry: CacheEntry) {
         self.entries
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())

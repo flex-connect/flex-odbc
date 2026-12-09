@@ -18,8 +18,9 @@ use crate::odbc::auth::AuthError;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiscoveryMetadata {
     pub issuer: String,
-    pub authorization_endpoint: String,
+    pub authorization_endpoint: Option<String>,
     pub token_endpoint: String,
+    pub device_authorization_endpoint: Option<String>,
 }
 
 /// A per-issuer metadata cache. The engine uses [`global_cache`]; tests build a
@@ -109,15 +110,23 @@ fn parse(configured_issuer: &str, body: &[u8]) -> Result<DiscoveryMetadata, Auth
         .ok_or_else(|| AuthError::protocol("the OIDC discovery document is not a JSON object"))?;
 
     let issuer = required_string(object, "issuer")?;
-    let authorization_endpoint = required_string(object, "authorization_endpoint")?;
+    let authorization_endpoint = optional_string(object, "authorization_endpoint");
     let token_endpoint = required_string(object, "token_endpoint")?;
+    let device_authorization_endpoint = optional_string(object, "device_authorization_endpoint");
 
     if strip_one_trailing_slash(&issuer) != strip_one_trailing_slash(configured_issuer) {
         return Err(AuthError::config(
             "the OIDC discovery issuer does not match the configured OAuth2Issuer",
         ));
     }
-    for endpoint in [&authorization_endpoint, &token_endpoint] {
+    for endpoint in [
+        authorization_endpoint.as_deref(),
+        Some(token_endpoint.as_str()),
+        device_authorization_endpoint.as_deref(),
+    ]
+    .into_iter()
+    .flatten()
+    {
         if !endpoint.to_ascii_lowercase().starts_with("https://") {
             return Err(AuthError::protocol(
                 "the OIDC discovery endpoints must use https",
@@ -129,7 +138,26 @@ fn parse(configured_issuer: &str, body: &[u8]) -> Result<DiscoveryMetadata, Auth
         issuer,
         authorization_endpoint,
         token_endpoint,
+        device_authorization_endpoint,
     })
+}
+
+/// The device authorization endpoint a device-flow discovery document must
+/// supply (RFC 8628 §4; ADR 0009 decision 6).
+pub(crate) fn device_authorization_endpoint(endpoint: Option<&str>) -> Result<&str, AuthError> {
+    endpoint.ok_or_else(|| {
+        AuthError::protocol(
+            "the OIDC discovery document is missing the required 'device_authorization_endpoint' field",
+        )
+    })
+}
+
+fn optional_string(object: &Map<String, Value>, field: &str) -> Option<String> {
+    object
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(str::to_owned)
 }
 
 fn required_string(object: &Map<String, Value>, field: &str) -> Result<String, AuthError> {
@@ -296,6 +324,45 @@ mod tests {
         let transport = FakeTransport::failing();
         let error = discover(&transport, "https://issuer.example").expect_err("transport");
         assert_eq!(error.sql_state, "08001");
+    }
+
+    #[test]
+    fn discovery_supplies_the_device_authorization_endpoint() {
+        let transport = FakeTransport::responding(
+            r#"{"issuer":"https://issuer.example","token_endpoint":"https://issuer.example/token","device_authorization_endpoint":"https://issuer.example/device"}"#,
+        );
+        let metadata = discover(&transport, "https://issuer.example").expect("discovery");
+        assert_eq!(
+            metadata.device_authorization_endpoint.as_deref(),
+            Some("https://issuer.example/device")
+        );
+        assert_eq!(
+            device_authorization_endpoint(metadata.device_authorization_endpoint.as_deref())
+                .expect("device endpoint"),
+            "https://issuer.example/device"
+        );
+    }
+
+    #[test]
+    fn discovery_without_a_device_authorization_endpoint_is_hy000() {
+        let transport = FakeTransport::responding(
+            r#"{"issuer":"https://issuer.example","token_endpoint":"https://issuer.example/token"}"#,
+        );
+        let metadata = discover(&transport, "https://issuer.example")
+            .expect("the device endpoint is optional in the document");
+        let error =
+            device_authorization_endpoint(metadata.device_authorization_endpoint.as_deref())
+                .expect_err("missing device endpoint");
+        assert_eq!(error.sql_state, "HY000");
+    }
+
+    #[test]
+    fn discovery_non_https_device_authorization_endpoint_is_hy000() {
+        let transport = FakeTransport::responding(
+            r#"{"issuer":"https://issuer.example","token_endpoint":"https://issuer.example/token","device_authorization_endpoint":"http://issuer.example/device"}"#,
+        );
+        let error = discover(&transport, "https://issuer.example").expect_err("http endpoint");
+        assert_eq!(error.sql_state, "HY000");
     }
 
     #[test]

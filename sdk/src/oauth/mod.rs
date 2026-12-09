@@ -11,6 +11,7 @@
 pub(crate) mod browser;
 pub(crate) mod cache;
 pub(crate) mod config;
+pub(crate) mod device;
 pub(crate) mod discovery;
 pub(crate) mod http;
 pub(crate) mod interactive;

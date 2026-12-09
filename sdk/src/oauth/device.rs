@@ -1,0 +1,1250 @@
+//! The OAuth2 device authorization grant (RFC 8628; ADR 0009 decisions 5-10).
+//!
+//! The host requests a device code, presents `user_code` and the verification
+//! URI through a [`DeviceCodePresenter`], polls the token endpoint at the
+//! server's interval, and honors both the device code's `expires_in` and the
+//! interactive consent bound. Every device-flow value is a [`Secret`], so a
+//! derived `Debug` cannot print one. The clock, presenter, and browser are
+//! seams: production sleeps, shows a message box, and opens the complete URI;
+//! tests install scripted replacements.
+
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use serde_json::{Map, Value};
+
+use crate::oauth::browser::BrowserLauncher;
+use crate::oauth::config::OAuth2Config;
+use crate::oauth::http::{DEVICE_GRANT_TYPE, FormRequest, HttpResponse, HttpTransport};
+use crate::oauth::token::{self, AccessToken};
+use crate::odbc::auth::AuthError;
+use crate::secret::Secret;
+
+/// The default poll interval when the device authorization response omits
+/// `interval` (RFC 8628 §3.2).
+const DEFAULT_INTERVAL: Duration = Duration::from_secs(5);
+/// The `slow_down` increment (RFC 8628 §3.5).
+const SLOW_DOWN_INCREMENT: Duration = Duration::from_secs(5);
+
+/// The prompt a [`DeviceCodePresenter`] shows. Every device-flow value is a
+/// [`Secret`]; `expires_in` is the code's lifetime.
+#[derive(Clone, Debug)]
+pub struct DeviceCodePrompt {
+    pub user_code: Secret<String>,
+    pub verification_uri: Secret<String>,
+    pub verification_uri_complete: Option<Secret<String>>,
+    pub expires_in: Duration,
+}
+
+/// The interactive device-code presentation seam (ADR 0009 decision 7).
+pub(crate) trait DeviceCodePresenter: Send + Sync {
+    /// Show the prompt. Returns promptly; the presentation may outlive the
+    /// call. A presenter that cannot display the prompt fails the connect.
+    fn present(&self, prompt: &DeviceCodePrompt) -> Result<(), AuthError>;
+    /// Best-effort dismissal after polling ends.
+    fn dismiss(&self);
+}
+
+/// The monotonic clock seam. Production sleeps; tests advance `now` and record
+/// the requested interval.
+pub(crate) trait DeviceCodeClock: Send + Sync {
+    /// Monotonic time since the flow started.
+    fn now(&self) -> Duration;
+    /// Wait for `interval`.
+    fn sleep(&self, interval: Duration);
+}
+
+/// The production clock: elapsed time from construction and a real sleep.
+pub(crate) struct SystemDeviceCodeClock {
+    origin: std::time::Instant,
+}
+
+impl SystemDeviceCodeClock {
+    pub(crate) fn start() -> Self {
+        Self {
+            origin: std::time::Instant::now(),
+        }
+    }
+}
+
+impl DeviceCodeClock for SystemDeviceCodeClock {
+    fn now(&self) -> Duration {
+        self.origin.elapsed()
+    }
+
+    fn sleep(&self, interval: Duration) {
+        std::thread::sleep(interval);
+    }
+}
+
+/// The production presenter: the platform message box on a dedicated thread.
+#[cfg(windows)]
+pub(crate) struct SystemDeviceCodePresenter {
+    inner: crate::platform::device_prompt::Presenter,
+}
+
+#[cfg(windows)]
+impl SystemDeviceCodePresenter {
+    pub(crate) fn new() -> Self {
+        Self {
+            inner: crate::platform::device_prompt::Presenter::new(),
+        }
+    }
+}
+
+#[cfg(windows)]
+impl DeviceCodePresenter for SystemDeviceCodePresenter {
+    fn present(&self, prompt: &DeviceCodePrompt) -> Result<(), AuthError> {
+        let text = format!(
+            "To sign in, open\n{}\nand enter the code\n{}",
+            prompt.verification_uri.expose(),
+            prompt.user_code.expose()
+        );
+        self.inner
+            .present(&text, "flex-odbc sign-in")
+            .map_err(|error| {
+                AuthError::protocol(format!("the device-code prompt could not start: {error}"))
+            })
+    }
+
+    fn dismiss(&self) {
+        self.inner.dismiss();
+    }
+}
+
+/// The host is Windows-only; the message box is unavailable elsewhere.
+#[cfg(not(windows))]
+pub(crate) struct SystemDeviceCodePresenter;
+
+#[cfg(not(windows))]
+impl SystemDeviceCodePresenter {
+    pub(crate) fn new() -> Self {
+        Self
+    }
+}
+
+#[cfg(not(windows))]
+impl DeviceCodePresenter for SystemDeviceCodePresenter {
+    fn present(&self, _prompt: &DeviceCodePrompt) -> Result<(), AuthError> {
+        Err(AuthError::protocol(
+            "the device-code prompt requires Windows",
+        ))
+    }
+
+    fn dismiss(&self) {}
+}
+
+/// A parsed device authorization response (RFC 8628 §3.2).
+#[derive(Debug)]
+pub(crate) struct DeviceAuthorization {
+    pub device_code: Secret<String>,
+    pub user_code: Secret<String>,
+    pub verification_uri: Secret<String>,
+    pub verification_uri_complete: Option<Secret<String>>,
+    pub expires_in: Duration,
+    pub interval: Duration,
+}
+
+/// The test and production seams one device flow uses.
+pub(crate) struct DeviceRunner<'a> {
+    pub presenter: &'a dyn DeviceCodePresenter,
+    /// `None` asks production to start its clock from the device authorization
+    /// response time, which is where RFC 8628 measures both bounds.
+    pub clock: Option<&'a dyn DeviceCodeClock>,
+    pub browser: &'a dyn BrowserLauncher,
+}
+
+/// Request a device code and parse the response.
+pub(crate) fn request_authorization(
+    config: &OAuth2Config,
+    transport: &dyn HttpTransport,
+    device_endpoint: &str,
+) -> Result<DeviceAuthorization, AuthError> {
+    let client_id = config
+        .client_id
+        .as_deref()
+        .filter(|client_id| !client_id.is_empty())
+        .ok_or_else(|| AuthError::config("the device_code flow requires OAuth2ClientId"))?;
+    let mut fields = vec![("client_id".to_owned(), client_id.to_owned())];
+    if let Some(scope) = config.scope.as_deref().filter(|scope| !scope.is_empty()) {
+        fields.push(("scope".to_owned(), scope.to_owned()));
+    }
+    let request = FormRequest {
+        url: device_endpoint.to_owned(),
+        fields,
+        basic_authorization: None,
+    };
+    let response = transport
+        .post_form(&request, config.http_timeout)
+        .map_err(|error| {
+            AuthError::connection(format!(
+                "the OAuth2 device authorization request failed: {}",
+                error.message
+            ))
+        })?;
+    parse_authorization_response(&response)
+}
+
+/// Present the code and poll until the token endpoint answers.
+pub(crate) fn poll(
+    config: &OAuth2Config,
+    transport: &dyn HttpTransport,
+    token_endpoint: &str,
+    authorization: &DeviceAuthorization,
+    runner: DeviceRunner<'_>,
+) -> Result<AccessToken, AuthError> {
+    let prompt = DeviceCodePrompt {
+        user_code: authorization.user_code.clone(),
+        verification_uri: authorization.verification_uri.clone(),
+        verification_uri_complete: authorization.verification_uri_complete.clone(),
+        expires_in: authorization.expires_in,
+    };
+    runner.presenter.present(&prompt)?;
+    if let Some(complete) = &prompt.verification_uri_complete {
+        // The message box already shows the base URI and code, so a failed
+        // launch is not fatal (ADR 0009 decision 7).
+        let _ = runner.browser.launch(complete.expose());
+    }
+
+    // Production starts its clock here, after the device authorization
+    // response; the scripted clock is installed before the flow and its origin
+    // is the flow's start either way.
+    let system_clock;
+    let clock: &dyn DeviceCodeClock = match runner.clock {
+        Some(clock) => clock,
+        None => {
+            system_clock = SystemDeviceCodeClock::start();
+            &system_clock
+        }
+    };
+
+    let result = poll_until_token(config, transport, token_endpoint, authorization, clock);
+    runner.presenter.dismiss();
+    result
+}
+
+/// Request a code and poll in one step.
+pub(crate) fn acquire(
+    config: &OAuth2Config,
+    transport: &dyn HttpTransport,
+    device_endpoint: &str,
+    token_endpoint: &str,
+    runner: DeviceRunner<'_>,
+) -> Result<AccessToken, AuthError> {
+    let authorization = request_authorization(config, transport, device_endpoint)?;
+    poll(config, transport, token_endpoint, &authorization, runner)
+}
+
+fn poll_until_token(
+    config: &OAuth2Config,
+    transport: &dyn HttpTransport,
+    token_endpoint: &str,
+    authorization: &DeviceAuthorization,
+    clock: &dyn DeviceCodeClock,
+) -> Result<AccessToken, AuthError> {
+    let client_id = config
+        .client_id
+        .as_deref()
+        .filter(|client_id| !client_id.is_empty())
+        .ok_or_else(|| AuthError::config("the device_code flow requires OAuth2ClientId"))?;
+
+    // The earlier bound wins: the device code's lifetime is `28000`, the
+    // consent bound is `HY008`.
+    let (bound, expired) = if authorization.expires_in <= config.interactive_timeout {
+        (
+            authorization.expires_in,
+            AuthError::authorization("the device code expired before the user completed consent"),
+        )
+    } else {
+        (
+            config.interactive_timeout,
+            AuthError::timeout("the interactive device authorization timed out"),
+        )
+    };
+
+    let mut interval = authorization.interval;
+    loop {
+        // RFC 8628 §3.5: wait one interval before every request, including the
+        // first. No poll may land on or past a bound.
+        if clock.now().saturating_add(interval) >= bound {
+            return Err(expired);
+        }
+        clock.sleep(interval);
+
+        let request = FormRequest {
+            url: token_endpoint.to_owned(),
+            fields: vec![
+                ("grant_type".to_owned(), DEVICE_GRANT_TYPE.to_owned()),
+                (
+                    "device_code".to_owned(),
+                    authorization.device_code.expose().clone(),
+                ),
+                ("client_id".to_owned(), client_id.to_owned()),
+            ],
+            basic_authorization: None,
+        };
+        let response = transport
+            .post_form(&request, config.http_timeout)
+            .map_err(|error| {
+                AuthError::connection(format!(
+                    "the OAuth2 device token request failed: {}",
+                    error.message
+                ))
+            })?;
+
+        match parse_poll_response(&response)? {
+            PollOutcome::Pending => {}
+            PollOutcome::SlowDown => interval = interval.saturating_add(SLOW_DOWN_INCREMENT),
+            PollOutcome::Token(token) => return Ok(token),
+        }
+    }
+}
+
+/// One poll's meaning.
+#[derive(Debug)]
+enum PollOutcome {
+    /// `authorization_pending`: keep polling at the current interval.
+    Pending,
+    /// `slow_down`: add five seconds and keep polling.
+    SlowDown,
+    /// A token response.
+    Token(AccessToken),
+}
+
+fn parse_poll_response(response: &HttpResponse) -> Result<PollOutcome, AuthError> {
+    let error_code = serde_json::from_slice::<Value>(&response.body)
+        .ok()
+        .and_then(|value| {
+            value
+                .get("error")
+                .and_then(Value::as_str)
+                .map(str::to_owned)
+        });
+
+    if !(200..300).contains(&response.status) {
+        return match error_code.as_deref() {
+            Some("authorization_pending") => Ok(PollOutcome::Pending),
+            Some("slow_down") => Ok(PollOutcome::SlowDown),
+            Some(code) => Err(device_error(code)),
+            None => Err(AuthError::protocol(format!(
+                "the OAuth2 device token endpoint returned HTTP {} without an OAuth error",
+                response.status
+            ))),
+        };
+    }
+
+    if let Some(code) = error_code {
+        return match code.as_str() {
+            "authorization_pending" => Ok(PollOutcome::Pending),
+            "slow_down" => Ok(PollOutcome::SlowDown),
+            other => Err(device_error(other)),
+        };
+    }
+
+    token::parse_token_response(response).map(PollOutcome::Token)
+}
+
+/// Any terminal OAuth error is `28000`, classified by the code only.
+fn device_error(code: &str) -> AuthError {
+    AuthError::authorization(format!(
+        "the authorization server rejected the device grant: {code}"
+    ))
+}
+
+fn parse_authorization_response(response: &HttpResponse) -> Result<DeviceAuthorization, AuthError> {
+    if !(200..300).contains(&response.status) {
+        if let Ok(value) = serde_json::from_slice::<Value>(&response.body)
+            && let Some(code) = value.get("error").and_then(Value::as_str)
+        {
+            return Err(device_error(code));
+        }
+        return Err(AuthError::protocol(format!(
+            "the OAuth2 device authorization endpoint returned HTTP {}",
+            response.status
+        )));
+    }
+
+    let value: Value = serde_json::from_slice(&response.body)
+        .map_err(|_| AuthError::protocol("the device authorization response is not valid JSON"))?;
+    let object = value.as_object().ok_or_else(|| {
+        AuthError::protocol("the device authorization response is not a JSON object")
+    })?;
+
+    let device_code = required_secret(object, "device_code")?;
+    let user_code = required_secret(object, "user_code")?;
+    let verification_uri = required_secret(object, "verification_uri")?;
+    let expires_in = positive_seconds(object, "expires_in")?.ok_or_else(|| {
+        AuthError::protocol(
+            "the device authorization response is missing the required 'expires_in' field",
+        )
+    })?;
+    let interval = positive_seconds(object, "interval")?.unwrap_or(DEFAULT_INTERVAL);
+
+    Ok(DeviceAuthorization {
+        device_code,
+        user_code,
+        verification_uri,
+        verification_uri_complete: optional_secret(object, "verification_uri_complete"),
+        expires_in,
+        interval,
+    })
+}
+
+fn required_secret(object: &Map<String, Value>, field: &str) -> Result<Secret<String>, AuthError> {
+    object
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(|value| Secret::new(value.to_owned()))
+        .ok_or_else(|| {
+            AuthError::protocol(format!(
+                "the device authorization response is missing the required '{field}' field"
+            ))
+        })
+}
+
+fn optional_secret(object: &Map<String, Value>, field: &str) -> Option<Secret<String>> {
+    object
+        .get(field)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(|value| Secret::new(value.to_owned()))
+}
+
+fn positive_seconds(
+    object: &Map<String, Value>,
+    field: &str,
+) -> Result<Option<Duration>, AuthError> {
+    match object.get(field) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(seconds) if seconds > 0 => Ok(Some(Duration::from_secs(seconds))),
+            _ => Err(AuthError::protocol(format!(
+                "the device authorization response '{field}' is not a positive integer"
+            ))),
+        },
+        Some(_) => Err(AuthError::protocol(format!(
+            "the device authorization response '{field}' is not a positive integer"
+        ))),
+    }
+}
+
+/// A headless presenter for tests and the conformance harness.
+pub struct ScriptedDeviceCodePresenter {
+    fail: bool,
+    prompts: Mutex<Vec<DeviceCodePrompt>>,
+}
+
+impl Default for ScriptedDeviceCodePresenter {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScriptedDeviceCodePresenter {
+    /// A presenter that records every prompt and returns immediately.
+    pub fn new() -> Self {
+        Self {
+            fail: false,
+            prompts: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// A presenter whose `present` fails (`HY000`).
+    pub fn failing() -> Self {
+        Self {
+            fail: true,
+            ..Self::new()
+        }
+    }
+
+    /// Every prompt this presenter observed, in order.
+    pub fn presented(&self) -> Vec<DeviceCodePrompt> {
+        self.prompts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
+impl DeviceCodePresenter for ScriptedDeviceCodePresenter {
+    fn present(&self, prompt: &DeviceCodePrompt) -> Result<(), AuthError> {
+        if self.fail {
+            return Err(AuthError::protocol(
+                "the scripted device-code presenter was configured to fail",
+            ));
+        }
+        self.prompts
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(prompt.clone());
+        Ok(())
+    }
+
+    fn dismiss(&self) {}
+}
+
+impl DeviceCodePresenter for Arc<ScriptedDeviceCodePresenter> {
+    fn present(&self, prompt: &DeviceCodePrompt) -> Result<(), AuthError> {
+        (**self).present(prompt)
+    }
+
+    fn dismiss(&self) {
+        (**self).dismiss();
+    }
+}
+
+/// A clock that advances on `sleep` without waiting.
+pub struct ScriptedDeviceCodeClock {
+    now: Mutex<Duration>,
+    sleeps: Mutex<Vec<Duration>>,
+}
+
+impl Default for ScriptedDeviceCodeClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScriptedDeviceCodeClock {
+    /// A clock starting at zero.
+    pub fn new() -> Self {
+        Self {
+            now: Mutex::new(Duration::ZERO),
+            sleeps: Mutex::new(Vec::new()),
+        }
+    }
+
+    /// Every requested wait, in order.
+    pub fn sleeps(&self) -> Vec<Duration> {
+        self.sleeps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+
+    /// The advanced monotonic time.
+    pub fn now(&self) -> Duration {
+        *self
+            .now
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+impl DeviceCodeClock for ScriptedDeviceCodeClock {
+    fn now(&self) -> Duration {
+        ScriptedDeviceCodeClock::now(self)
+    }
+
+    fn sleep(&self, interval: Duration) {
+        self.sleeps
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(interval);
+        let mut now = self
+            .now
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *now = now.saturating_add(interval);
+    }
+}
+
+impl DeviceCodeClock for Arc<ScriptedDeviceCodeClock> {
+    fn now(&self) -> Duration {
+        (**self).now()
+    }
+
+    fn sleep(&self, interval: Duration) {
+        (**self).sleep(interval)
+    }
+}
+
+/// Test seam: the presenter the device flow uses instead of a message box.
+static SCRIPTED_PRESENTER: Mutex<Option<Arc<ScriptedDeviceCodePresenter>>> = Mutex::new(None);
+/// Test seam: the clock the device flow uses instead of a real sleep.
+static SCRIPTED_CLOCK: Mutex<Option<Arc<ScriptedDeviceCodeClock>>> = Mutex::new(None);
+
+/// Install a scripted device-code presenter and return a handle the caller
+/// keeps to inspect what it recorded.
+pub fn install_scripted_device_code_presenter(
+    presenter: ScriptedDeviceCodePresenter,
+) -> Arc<ScriptedDeviceCodePresenter> {
+    let presenter = Arc::new(presenter);
+    *SCRIPTED_PRESENTER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&presenter));
+    presenter
+}
+
+/// Remove and return the installed scripted device-code presenter, if any.
+pub fn take_scripted_device_code_presenter() -> Option<Arc<ScriptedDeviceCodePresenter>> {
+    SCRIPTED_PRESENTER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
+
+/// Install a scripted device-code clock and return a handle the caller keeps to
+/// inspect what it recorded.
+pub fn install_scripted_device_code_clock(
+    clock: ScriptedDeviceCodeClock,
+) -> Arc<ScriptedDeviceCodeClock> {
+    let clock = Arc::new(clock);
+    *SCRIPTED_CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&clock));
+    clock
+}
+
+/// Remove and return the installed scripted device-code clock, if any.
+pub fn take_scripted_device_code_clock() -> Option<Arc<ScriptedDeviceCodeClock>> {
+    SCRIPTED_CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
+}
+
+/// The presenter the flow uses: the installed scripted one in tests, otherwise
+/// the Win32 message box.
+pub(crate) fn device_code_presenter() -> Box<dyn DeviceCodePresenter> {
+    let scripted = SCRIPTED_PRESENTER
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    match scripted {
+        Some(presenter) => Box::new(presenter),
+        None => Box::new(SystemDeviceCodePresenter::new()),
+    }
+}
+
+/// The clock seam: the installed scripted clock, or `None` so production starts
+/// its clock when the device authorization response arrives.
+pub(crate) fn device_code_clock() -> Option<Box<dyn DeviceCodeClock>> {
+    let scripted = SCRIPTED_CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone();
+    scripted.map(|clock| Box::new(clock) as Box<dyn DeviceCodeClock>)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::oauth::browser::ScriptedBrowser;
+    use crate::oauth::cache::{CacheEntry, CacheKey, TokenCache};
+    use crate::oauth::config::Flow;
+    use crate::oauth::http::{DeviceAuthorizationMode, ScriptedTransport, TokenMode};
+    use crate::odbc::auth::{DeviceFlowSeams, acquire_oauth2};
+    use crate::setup::dsn::ConnectionString;
+
+    fn device_config(interactive_ms: u64) -> OAuth2Config {
+        let text = format!(
+            "OAuth2Flow=device_code;OAuth2ClientId=client;OAuth2DeviceAuthorizationEndpoint=https://device.example/device;OAuth2TokenEndpoint=https://token.example/token;OAuth2Scope=read write;OAuth2HttpTimeoutMs=2000;OAuth2InteractiveTimeoutMs={interactive_ms}"
+        );
+        parse(&text)
+    }
+
+    fn parse(text: &str) -> OAuth2Config {
+        OAuth2Config::parse(
+            &ConnectionString::parse(text).expect("connection string"),
+            None,
+        )
+        .expect("config")
+    }
+
+    fn scripted(mode: DeviceAuthorizationMode, token: TokenMode) -> ScriptedTransport {
+        ScriptedTransport::new()
+            .device_authorization(mode)
+            .token(token)
+    }
+
+    fn runner<'a>(
+        presenter: &'a ScriptedDeviceCodePresenter,
+        clock: &'a ScriptedDeviceCodeClock,
+        browser: &'a ScriptedBrowser,
+    ) -> DeviceRunner<'a> {
+        DeviceRunner {
+            presenter,
+            clock: Some(clock),
+            browser,
+        }
+    }
+
+    /// Run the whole flow through `acquire_oauth2` with a local cache.
+    fn acquire(
+        config: &OAuth2Config,
+        transport: &ScriptedTransport,
+        presenter: &ScriptedDeviceCodePresenter,
+        clock: &ScriptedDeviceCodeClock,
+        browser: &ScriptedBrowser,
+    ) -> Result<crate::odbc::auth::ResolvedAuth, AuthError> {
+        acquire_with_cache(
+            config,
+            transport,
+            &TokenCache::new(),
+            0,
+            true,
+            presenter,
+            clock,
+            browser,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn acquire_with_cache(
+        config: &OAuth2Config,
+        transport: &ScriptedTransport,
+        cache: &TokenCache,
+        now: u64,
+        allow_interactive: bool,
+        presenter: &ScriptedDeviceCodePresenter,
+        clock: &ScriptedDeviceCodeClock,
+        browser: &ScriptedBrowser,
+    ) -> Result<crate::odbc::auth::ResolvedAuth, AuthError> {
+        let seams = DeviceFlowSeams {
+            presenter,
+            clock: Some(clock),
+            browser,
+        };
+        acquire_oauth2(
+            config,
+            transport,
+            cache,
+            now,
+            None,
+            allow_interactive,
+            crate::odbc::auth::AcquisitionSeams {
+                interactive: None,
+                device: Some(seams),
+            },
+        )
+        .map(|acquisition| acquisition.auth)
+    }
+
+    fn authorization(config: &OAuth2Config, transport: &ScriptedTransport) -> DeviceAuthorization {
+        request_authorization(config, transport, "https://device.example/device")
+            .expect("device authorization")
+    }
+
+    /// The token-endpoint requests only (the device authorization request also
+    /// POSTs to a different URL).
+    fn polls(transport: &ScriptedTransport) -> Vec<crate::oauth::http::RecordedHttpRequest> {
+        transport
+            .requests()
+            .into_iter()
+            .filter(|request| request.url == "https://token.example/token")
+            .collect()
+    }
+
+    #[test]
+    fn device_authorization_request_posts_client_id_and_scope() {
+        let config = device_config(300_000);
+        let transport = ScriptedTransport::new();
+        let authorization = authorization(&config, &transport);
+        assert_eq!(authorization.interval, Duration::from_secs(5));
+
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        let request = &requests[0];
+        assert_eq!(request.method, "POST");
+        assert_eq!(request.url, "https://device.example/device");
+        assert_eq!(request.field("client_id"), Some("client"));
+        assert_eq!(request.field("scope"), Some("read write"));
+        assert!(!request.has_field("client_secret"));
+        assert!(!request.has_field("code_verifier"));
+        assert!(!request.has_field("redirect_uri"));
+    }
+
+    #[test]
+    fn device_authorization_response_requires_device_code_user_code_verification_uri_and_expires_in()
+     {
+        for mode in [
+            DeviceAuthorizationMode::MissingDeviceCode,
+            DeviceAuthorizationMode::MissingUserCode,
+            DeviceAuthorizationMode::MissingVerificationUri,
+            DeviceAuthorizationMode::MissingExpiresIn,
+        ] {
+            let config = device_config(300_000);
+            let transport = ScriptedTransport::new().device_authorization(mode);
+            let error = request_authorization(&config, &transport, "https://device.example/device")
+                .expect_err("missing required field");
+            assert_eq!(error.sql_state, "HY000", "{mode:?}");
+        }
+    }
+
+    #[test]
+    fn device_authorization_interval_defaults_to_5() {
+        let config = device_config(300_000);
+        let transport =
+            ScriptedTransport::new().device_authorization(DeviceAuthorizationMode::Minimal);
+        let authorization = authorization(&config, &transport);
+        assert_eq!(authorization.interval, Duration::from_secs(5));
+        assert!(authorization.verification_uri_complete.is_none());
+        assert_eq!(authorization.expires_in, Duration::from_secs(3600));
+    }
+
+    #[test]
+    fn device_authorization_network_or_tls_failure_is_08001() {
+        let config = device_config(300_000);
+        let transport =
+            ScriptedTransport::new().device_authorization(DeviceAuthorizationMode::Timeout);
+        let error = request_authorization(&config, &transport, "https://device.example/device")
+            .expect_err("timeout");
+        assert_eq!(error.sql_state, "08001");
+    }
+
+    #[test]
+    fn device_authorization_oauth_error_is_28000() {
+        let config = device_config(300_000);
+        let transport =
+            ScriptedTransport::new().device_authorization(DeviceAuthorizationMode::OAuthError);
+        let error = request_authorization(&config, &transport, "https://device.example/device")
+            .expect_err("oauth error");
+        assert_eq!(error.sql_state, "28000");
+        assert!(
+            error.message.contains("invalid_client"),
+            "{}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn device_poll_uses_the_device_code_grant_and_client_id() {
+        let config = device_config(300_000);
+        let transport = ScriptedTransport::new();
+        let authorization = authorization(&config, &transport);
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect("token");
+
+        let polls = polls(&transport);
+        assert_eq!(polls.len(), 1);
+        let poll = &polls[0];
+        assert_eq!(poll.field("grant_type"), Some(DEVICE_GRANT_TYPE));
+        assert_eq!(poll.field("client_id"), Some("client"));
+        assert!(poll.has_field("device_code"));
+        assert_eq!(poll.field("device_code"), None);
+        assert!(poll.secret_fields.iter().any(|name| name == "device_code"));
+    }
+
+    #[test]
+    fn device_poll_waits_interval_before_the_first_request_and_between_requests() {
+        let config = device_config(300_000);
+        let transport = scripted(
+            DeviceAuthorizationMode::Success,
+            TokenMode::DevicePendingThenSuccess,
+        );
+        let authorization = authorization(&config, &transport);
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect("token");
+        assert_eq!(
+            clock.sleeps(),
+            vec![Duration::from_secs(5), Duration::from_secs(5)]
+        );
+    }
+
+    #[test]
+    fn authorization_pending_keeps_polling() {
+        let config = device_config(300_000);
+        let transport = scripted(
+            DeviceAuthorizationMode::Success,
+            TokenMode::DevicePendingThenSuccess,
+        );
+        let authorization = authorization(&config, &transport);
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect("token");
+        assert_eq!(
+            polls(&transport).len(),
+            2,
+            "pending is followed by a second poll"
+        );
+    }
+
+    #[test]
+    fn slow_down_adds_5_seconds_to_the_interval() {
+        let config = device_config(300_000);
+        let transport = scripted(
+            DeviceAuthorizationMode::Success,
+            TokenMode::DeviceSlowDownThenSuccess,
+        );
+        let authorization = authorization(&config, &transport);
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect("token");
+        assert_eq!(
+            clock.sleeps(),
+            vec![
+                Duration::from_secs(5),
+                Duration::from_secs(10),
+                Duration::from_secs(10),
+            ]
+        );
+        assert_eq!(polls(&transport).len(), 3);
+    }
+
+    #[test]
+    fn access_denied_is_28000() {
+        let config = device_config(300_000);
+        let transport = scripted(DeviceAuthorizationMode::Success, TokenMode::AccessDenied);
+        let authorization = authorization(&config, &transport);
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        let error = poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect_err("access denied");
+        assert_eq!(error.sql_state, "28000");
+        assert_eq!(polls(&transport).len(), 1);
+    }
+
+    #[test]
+    fn expired_token_is_28000() {
+        let config = device_config(300_000);
+        let transport = scripted(DeviceAuthorizationMode::Success, TokenMode::ExpiredToken);
+        let authorization = authorization(&config, &transport);
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        let error = poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect_err("expired_token");
+        assert_eq!(error.sql_state, "28000");
+        assert_eq!(polls(&transport).len(), 1);
+    }
+
+    fn short_authorization(expires_in: Duration) -> DeviceAuthorization {
+        DeviceAuthorization {
+            device_code: Secret::new("device-code-value".to_owned()),
+            user_code: Secret::new("USER-CODE".to_owned()),
+            verification_uri: Secret::new("https://verify.example/device".to_owned()),
+            verification_uri_complete: None,
+            expires_in,
+            interval: Duration::from_secs(5),
+        }
+    }
+
+    #[test]
+    fn device_code_expiry_stops_polling_as_28000() {
+        let config = device_config(300_000);
+        let transport = scripted(
+            DeviceAuthorizationMode::Success,
+            TokenMode::DevicePendingThenSuccess,
+        );
+        let authorization = short_authorization(Duration::from_secs(8));
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        let error = poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect_err("expired");
+        assert_eq!(error.sql_state, "28000");
+        assert_eq!(
+            polls(&transport).len(),
+            1,
+            "no poll is sent past the expiry bound"
+        );
+    }
+
+    #[test]
+    fn interactive_timeout_stops_polling_as_hy008() {
+        let config = device_config(7_000);
+        let transport = scripted(
+            DeviceAuthorizationMode::Success,
+            TokenMode::DevicePendingThenSuccess,
+        );
+        let authorization = short_authorization(Duration::from_secs(3600));
+        let (presenter, clock, browser) = (
+            ScriptedDeviceCodePresenter::new(),
+            ScriptedDeviceCodeClock::new(),
+            ScriptedBrowser::new(),
+        );
+        let error = poll(
+            &config,
+            &transport,
+            "https://token.example/token",
+            &authorization,
+            runner(&presenter, &clock, &browser),
+        )
+        .expect_err("interactive timeout");
+        assert_eq!(error.sql_state, "HY008");
+        assert_eq!(polls(&transport).len(), 1);
+        assert!(clock.now() < Duration::from_secs(15));
+    }
+
+    #[test]
+    fn device_token_requires_access_token_and_bearer_type() {
+        for mode in [
+            TokenMode::NonBearerType,
+            TokenMode::DeviceMalformedError,
+            TokenMode::MalformedToken,
+        ] {
+            let config = device_config(300_000);
+            let transport = scripted(DeviceAuthorizationMode::Success, mode);
+            let authorization = authorization(&config, &transport);
+            let (presenter, clock, browser) = (
+                ScriptedDeviceCodePresenter::new(),
+                ScriptedDeviceCodeClock::new(),
+                ScriptedBrowser::new(),
+            );
+            let error = poll(
+                &config,
+                &transport,
+                "https://token.example/token",
+                &authorization,
+                runner(&presenter, &clock, &browser),
+            )
+            .expect_err("malformed token");
+            assert_eq!(error.sql_state, "HY000", "{mode:?}");
+        }
+
+        // A success status without an access token is HY000.
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"token_type":"Bearer"}"#.to_vec(),
+        };
+        let error = parse_poll_response(&response).expect_err("missing access token");
+        assert_eq!(error.sql_state, "HY000");
+    }
+
+    #[test]
+    fn device_token_caches_under_the_device_code_flow() {
+        let config = device_config(300_000);
+        let transport = ScriptedTransport::new();
+        let cache = TokenCache::new();
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+
+        let first = acquire_with_cache(
+            &config, &transport, &cache, 0, true, &presenter, &clock, &browser,
+        )
+        .expect("first acquisition");
+        let second = acquire_with_cache(
+            &config, &transport, &cache, 0, true, &presenter, &clock, &browser,
+        )
+        .expect("second acquisition");
+        assert_eq!(first, second, "the cached token is reused");
+        assert_eq!(
+            transport.requests().len(),
+            2,
+            "one device authorization and one poll"
+        );
+
+        let device = CacheKey::new(
+            "https://token.example/token",
+            "client",
+            "read write",
+            Flow::DeviceCode,
+            None,
+            None,
+        );
+        let authorization_code = CacheKey::new(
+            "https://token.example/token",
+            "client",
+            "read write",
+            Flow::AuthorizationCode,
+            None,
+            None,
+        );
+        assert_ne!(device, authorization_code);
+    }
+
+    #[test]
+    fn device_refresh_token_refreshes_silently() {
+        let config = parse(
+            "OAuth2Flow=device_code;OAuth2ClientId=client;OAuth2DeviceAuthorizationEndpoint=https://device.example/device;OAuth2TokenEndpoint=https://token.example/token;OAuth2Scope=read write;OAuth2RefreshToken=seed-refresh",
+        );
+        let key = CacheKey::new(
+            "https://token.example/token",
+            "client",
+            "read write",
+            Flow::DeviceCode,
+            None,
+            None,
+        );
+        let cache = TokenCache::new();
+        cache.insert(key, CacheEntry::test(10, Some("cached-refresh")));
+
+        let transport = ScriptedTransport::new();
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+        acquire_with_cache(
+            &config, &transport, &cache, 100, false, &presenter, &clock, &browser,
+        )
+        .expect("silent refresh");
+
+        assert!(presenter.presented().is_empty());
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].field("grant_type"), Some("refresh_token"));
+        assert!(requests[0].has_field("refresh_token"));
+    }
+
+    #[test]
+    fn device_flow_values_never_appear_in_a_diagnostic() {
+        let config = device_config(300_000);
+        let transport = scripted(
+            DeviceAuthorizationMode::Success,
+            TokenMode::DeviceMalformedError,
+        );
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+        let error = acquire(&config, &transport, &presenter, &clock, &browser)
+            .expect_err("malformed token");
+
+        let prompt = presenter.presented().remove(0);
+        let values = [
+            prompt.user_code.expose().clone(),
+            prompt.verification_uri.expose().clone(),
+            prompt
+                .verification_uri_complete
+                .as_ref()
+                .expect("complete URI")
+                .expose()
+                .clone(),
+        ];
+        let requests = format!("{:?}", transport.requests());
+        let prompt_debug = format!("{prompt:?}");
+        for value in values {
+            assert!(!error.message.contains(&value), "{}", error.message);
+            assert!(!requests.contains(&value), "{requests}");
+            assert!(!prompt_debug.contains(&value), "{prompt_debug}");
+        }
+        assert!(!error.message.contains("scripted-device-code"));
+    }
+
+    #[test]
+    fn presenter_shows_user_code_and_verification_uri() {
+        let config = device_config(300_000);
+        let transport = ScriptedTransport::new();
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+        acquire(&config, &transport, &presenter, &clock, &browser).expect("token");
+
+        let prompts = presenter.presented();
+        assert_eq!(prompts.len(), 1);
+        assert_eq!(prompts[0].user_code.expose(), "ABCD-1234");
+        assert_eq!(
+            prompts[0].verification_uri.expose(),
+            "https://verify.flex-odbc.test/device"
+        );
+        assert!(prompts[0].expires_in > Duration::ZERO);
+    }
+
+    #[test]
+    fn verification_uri_complete_launches_the_browser() {
+        let config = device_config(300_000);
+        let transport = ScriptedTransport::new();
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+        acquire(&config, &transport, &presenter, &clock, &browser).expect("token");
+
+        let complete = presenter.presented()[0]
+            .verification_uri_complete
+            .as_ref()
+            .expect("complete URI")
+            .expose()
+            .clone();
+        let launched = browser.launched();
+        assert_eq!(launched.len(), 1);
+        assert_eq!(launched[0].url, complete);
+    }
+
+    #[test]
+    fn presenter_failure_is_hy000() {
+        let config = device_config(300_000);
+        let transport = ScriptedTransport::new();
+        let presenter = ScriptedDeviceCodePresenter::failing();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::new();
+        let error = acquire(&config, &transport, &presenter, &clock, &browser)
+            .expect_err("presenter failure");
+        assert_eq!(error.sql_state, "HY000");
+        assert!(
+            polls(&transport).is_empty(),
+            "no poll starts before the prompt renders"
+        );
+    }
+
+    #[test]
+    fn verification_uri_complete_launch_failure_falls_back_to_the_base_uri() {
+        let config = device_config(300_000);
+        let transport = ScriptedTransport::new();
+        let presenter = ScriptedDeviceCodePresenter::new();
+        let clock = ScriptedDeviceCodeClock::new();
+        let browser = ScriptedBrowser::failing();
+        acquire(&config, &transport, &presenter, &clock, &browser)
+            .expect("a failed launch is not fatal");
+        assert_eq!(presenter.presented().len(), 1);
+        assert_eq!(polls(&transport).len(), 1);
+    }
+}

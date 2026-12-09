@@ -140,7 +140,24 @@ impl ScriptedBrowser {
 
 impl BrowserLauncher for ScriptedBrowser {
     fn launch(&self, url: &str) -> Result<(), AuthError> {
-        let parameters = authorization_parameters(url)?;
+        if self.fail {
+            return Err(AuthError::protocol(
+                "the scripted browser launcher was configured to fail",
+            ));
+        }
+        let Ok(parameters) = authorization_parameters(url) else {
+            // The device flow opens a `verification_uri_complete`, which is not
+            // an authorization-code URL. Record the launch without a callback.
+            self.record(LaunchRecord {
+                url: url.to_owned(),
+                state: String::new(),
+                code_challenge: String::new(),
+                redirect_uri: String::new(),
+                response: None,
+                closed: false,
+            });
+            return Ok(());
+        };
         let mut record = LaunchRecord {
             url: url.to_owned(),
             state: parameters.state.clone(),
@@ -149,30 +166,24 @@ impl BrowserLauncher for ScriptedBrowser {
             response: None,
             closed: false,
         };
-        let result = if self.fail {
-            Err(AuthError::protocol(
-                "the scripted browser launcher was configured to fail",
-            ))
-        } else {
-            match &self.callback {
-                BrowserCallback::Silent => {
-                    self.record(record);
-                    return Ok(());
-                }
-                BrowserCallback::Dribble => {
-                    drive_dribble(&parameters);
-                    self.record(record);
-                    return Ok(());
-                }
-                BrowserCallback::Success => drive_callback(&parameters, None, None),
-                BrowserCallback::State(state) => drive_callback(&parameters, Some(state), None),
-                BrowserCallback::Error(error) => drive_callback(&parameters, None, Some(error)),
+        let result = match &self.callback {
+            BrowserCallback::Silent => {
+                self.record(record);
+                return Ok(());
             }
-            .map(|outcome| {
-                record.response = Some(outcome.response);
-                record.closed = outcome.closed;
-            })
-        };
+            BrowserCallback::Dribble => {
+                drive_dribble(&parameters);
+                self.record(record);
+                return Ok(());
+            }
+            BrowserCallback::Success => drive_callback(&parameters, None, None),
+            BrowserCallback::State(state) => drive_callback(&parameters, Some(state), None),
+            BrowserCallback::Error(error) => drive_callback(&parameters, None, Some(error)),
+        }
+        .map(|outcome| {
+            record.response = Some(outcome.response);
+            record.closed = outcome.closed;
+        });
         self.record(record);
         result
     }

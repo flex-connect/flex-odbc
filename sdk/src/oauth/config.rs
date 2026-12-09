@@ -24,6 +24,7 @@ pub(crate) const DEFAULT_REDIRECT_URI: &str = "http://127.0.0.1:0/callback";
 pub(crate) enum Flow {
     AuthorizationCode,
     ClientCredentials,
+    DeviceCode,
 }
 
 /// How a configured client secret is presented at the token endpoint.
@@ -40,6 +41,7 @@ enum Preset {
     Oidc,
     AuthorizationCode,
     ClientCredentials,
+    DeviceCode,
 }
 
 impl Preset {
@@ -47,6 +49,7 @@ impl Preset {
         match self {
             Self::Oidc | Self::AuthorizationCode => Flow::AuthorizationCode,
             Self::ClientCredentials => Flow::ClientCredentials,
+            Self::DeviceCode => Flow::DeviceCode,
         }
     }
 }
@@ -61,6 +64,7 @@ pub(crate) struct OAuth2Config {
     pub issuer: Option<String>,
     pub authorization_endpoint: Option<String>,
     pub token_endpoint: Option<String>,
+    pub device_authorization_endpoint: Option<String>,
     pub scope: Option<String>,
     pub redirect_uri: String,
     pub access_token: Option<Secret<String>>,
@@ -85,9 +89,10 @@ impl OAuth2Config {
             Some(value) if value.eq_ignore_ascii_case("client_credentials") => {
                 Some(Preset::ClientCredentials)
             }
+            Some(value) if value.eq_ignore_ascii_case("device_code") => Some(Preset::DeviceCode),
             Some(value) => {
                 return Err(AuthError::config(format!(
-                    "unknown OAuth2Preset '{value}'; expected 'oidc', 'authorization_code', or 'client_credentials'"
+                    "unknown OAuth2Preset '{value}'; expected 'oidc', 'authorization_code', 'client_credentials', or 'device_code'"
                 )));
             }
         };
@@ -100,9 +105,10 @@ impl OAuth2Config {
             Some(value) if value.eq_ignore_ascii_case("client_credentials") => {
                 Some(Flow::ClientCredentials)
             }
+            Some(value) if value.eq_ignore_ascii_case("device_code") => Some(Flow::DeviceCode),
             Some(value) => {
                 return Err(AuthError::config(format!(
-                    "unknown OAuth2Flow '{value}'; expected 'authorization_code' or 'client_credentials'"
+                    "unknown OAuth2Flow '{value}'; expected 'authorization_code', 'client_credentials', or 'device_code'"
                 )));
             }
         };
@@ -151,14 +157,23 @@ impl OAuth2Config {
         let authorization_endpoint =
             value(connection_string, "OAuth2AuthorizationEndpoint").map(str::to_owned);
         let token_endpoint = value(connection_string, "OAuth2TokenEndpoint").map(str::to_owned);
-        for endpoint in [&authorization_endpoint, &token_endpoint]
-            .into_iter()
-            .flatten()
+        let device_authorization_endpoint =
+            value(connection_string, "OAuth2DeviceAuthorizationEndpoint").map(str::to_owned);
+        for endpoint in [
+            &authorization_endpoint,
+            &token_endpoint,
+            &device_authorization_endpoint,
+        ]
+        .into_iter()
+        .flatten()
         {
             require_https(endpoint)?;
         }
 
+        // The device flow never opens a loopback listener, so `OAuth2RedirectUri`
+        // is ignored rather than validated or normalized.
         let redirect_uri = match value(connection_string, "OAuth2RedirectUri") {
+            Some(value) if flow == Flow::DeviceCode => value.to_owned(),
             Some(value) => validate_redirect(value)?,
             None => DEFAULT_REDIRECT_URI.to_owned(),
         };
@@ -176,6 +191,7 @@ impl OAuth2Config {
             issuer,
             authorization_endpoint,
             token_endpoint,
+            device_authorization_endpoint,
             scope,
             redirect_uri,
             access_token,
@@ -204,6 +220,11 @@ impl OAuth2Config {
             // issuer, endpoints, and client id are not required (decision 5).
             return Ok(());
         }
+        if self.flow == Flow::DeviceCode && self.client_secret.is_some() {
+            return Err(AuthError::config(
+                "the device_code flow supports only a public client; OAuth2ClientSecret must not be set",
+            ));
+        }
         if self.refresh_token.is_some() {
             // A silent refresh needs the token endpoint and the client identity.
             self.require_client_id()?;
@@ -224,6 +245,11 @@ impl OAuth2Config {
             Flow::AuthorizationCode => {
                 self.require_client_id()?;
                 self.require_authorization_endpoint()?;
+                self.require_token_endpoint()?;
+            }
+            Flow::DeviceCode => {
+                self.require_client_id()?;
+                self.require_device_authorization_endpoint()?;
                 self.require_token_endpoint()?;
             }
         }
@@ -259,6 +285,15 @@ impl OAuth2Config {
         if self.token_endpoint.is_none() && self.issuer.is_none() {
             return Err(AuthError::config(
                 "the OAuth2 flow requires OAuth2TokenEndpoint or OAuth2Issuer",
+            ));
+        }
+        Ok(())
+    }
+
+    fn require_device_authorization_endpoint(&self) -> Result<(), AuthError> {
+        if self.device_authorization_endpoint.is_none() && self.issuer.is_none() {
+            return Err(AuthError::config(
+                "the device_code flow requires OAuth2DeviceAuthorizationEndpoint or OAuth2Issuer",
             ));
         }
         Ok(())
@@ -385,7 +420,7 @@ mod tests {
     use super::*;
     use crate::oauth::cache::TokenCache;
     use crate::oauth::http::HttpError;
-    use crate::odbc::auth::acquire_oauth2;
+    use crate::odbc::auth::{AcquisitionSeams, acquire_oauth2};
 
     fn cs(text: &str) -> ConnectionString {
         ConnectionString::parse(text).expect("connection string")
@@ -483,6 +518,83 @@ mod tests {
             let error = parse(text).expect_err(text);
             assert_eq!(error.sql_state, "IM001", "{text}");
         }
+    }
+
+    #[test]
+    fn device_code_is_a_valid_flow_and_preset() {
+        let config = parse(
+            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t",
+        )
+        .expect("device_code flow");
+        assert_eq!(config.flow, Flow::DeviceCode);
+
+        let config = parse(
+            "OAuth2Preset=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t",
+        )
+        .expect("device_code preset");
+        assert_eq!(config.flow, Flow::DeviceCode);
+    }
+
+    #[test]
+    fn device_code_requires_device_and_token_endpoints_and_client_id() {
+        for text in [
+            "OAuth2Flow=device_code;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t",
+            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2TokenEndpoint=https://t",
+            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d",
+        ] {
+            let error = parse(text).expect_err(text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+        }
+
+        // Discovery supplies an absent endpoint.
+        parse("OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2Issuer=https://issuer")
+            .expect("discovery supplies both endpoints");
+    }
+
+    #[test]
+    fn device_code_rejects_a_configured_client_secret() {
+        let error = parse(
+            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t",
+        )
+        .expect_err("a public client only");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn device_code_accepts_an_explicit_device_authorization_endpoint() {
+        let config = parse(
+            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://device.example/device;OAuth2TokenEndpoint=https://token.example/token;OAuth2Issuer=https://issuer.example",
+        )
+        .expect("explicit device endpoint");
+        assert_eq!(
+            config.device_authorization_endpoint.as_deref(),
+            Some("https://device.example/device")
+        );
+        assert_eq!(
+            config.token_endpoint.as_deref(),
+            Some("https://token.example/token")
+        );
+    }
+
+    #[test]
+    fn device_code_bad_device_endpoint_is_im001() {
+        for endpoint in ["http://device.example/device", "device.example/device"] {
+            let text = format!(
+                "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint={endpoint};OAuth2TokenEndpoint=https://token.example/token"
+            );
+            let error = parse(&text).expect_err(&text);
+            assert_eq!(error.sql_state, "IM001", "{endpoint}");
+        }
+    }
+
+    #[test]
+    fn device_code_ignores_the_redirect_uri() {
+        // A value the other flows reject is ignored, not validated, here.
+        let config = parse(
+            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t;OAuth2RedirectUri=https://example.com/not-loopback",
+        )
+        .expect("the redirect URI does not apply");
+        assert_eq!(config.flow, Flow::DeviceCode);
     }
 
     #[test]
@@ -589,8 +701,19 @@ mod tests {
         // The acquisition path short-circuits before discovery or a token
         // request; a transport that panics proves no network call happens.
         let cache = TokenCache::new();
-        let resolved = acquire_oauth2(&config, &PanicTransport, &cache, 0, None, false, None)
-            .expect("pre-acquired token");
+        let resolved = acquire_oauth2(
+            &config,
+            &PanicTransport,
+            &cache,
+            0,
+            None,
+            false,
+            AcquisitionSeams {
+                interactive: None,
+                device: None,
+            },
+        )
+        .expect("pre-acquired token");
         match resolved.auth {
             crate::odbc::auth::ResolvedAuth::OAuth2 {
                 expires_at_unix_seconds,

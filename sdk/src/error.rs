@@ -134,6 +134,9 @@ pub enum PlatformError {
 
     #[error("could not open the system browser: {0}")]
     OpenBrowser(String),
+
+    #[error("could not show the device-code prompt: {0}")]
+    DevicePrompt(String),
 }
 
 #[derive(Debug, thiserror::Error)]
