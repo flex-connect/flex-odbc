@@ -526,7 +526,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $workspace = "${{ github.workspace }}"
           $dll = Join-Path $workspace "target\release\flex_odbc.dll"
-          $sidecar = "`"dotnet `"$(Join-Path $workspace 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll')`"`""
+          $sidecar = "dotnet `"$(Join-Path $workspace 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll')`""
           cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --sidecar $sidecar
           if ($LASTEXITCODE -ne 0) { throw "grpc base conformance failed" }
           cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --replay --queries --sidecar $sidecar
@@ -620,7 +620,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $workspace = "${{ github.workspace }}"
           $dll = Join-Path $workspace "target\release\flex_odbc.dll"
-          $sidecar = "`"java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$(Join-Path $workspace 'samples\java-sample\target\java-sidecar.jar')`"`""
+          $sidecar = "java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$(Join-Path $workspace 'samples\java-sample\target\java-sidecar.jar')`""
           cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --sidecar $sidecar
           if ($LASTEXITCODE -ne 0) { throw "grpc base conformance failed" }
           cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $dll --grpc --replay --queries --sidecar $sidecar
