@@ -2411,7 +2411,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_MAX_IDENTIFIER_LEN` InfoType (D18 keeps that entrypoint out of this
   change); 128 is the value a later implementation must report.
 
-### 2026-12-06 — SQLSetDescField writable record field set — scenarios added; implementation pending
+### 2026-12-06 — SQLSetDescField writable record field set — resolved (2026-12-09)
 - Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
 - Observed: only `SQL_DESC_CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, the
   data/indicator/octet-length pointers, IPD `SQL_DESC_NAME`, and the header
@@ -2435,8 +2435,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_DESC_NUM_PREC_RADIX` on the ARD, APD, and IPD although the reference
   marks it R/W. The host follows the reference; the two capture scenarios
   become explicit `PENDING_REPLAY` entries (spec conflict 13).
-- Needed: implement the writable record fields and move the round-trip
-  scenarios to the golden replay set.
+- Resolved (task `5-sql-set-desc-field-field-set`, implementation commit
+  `e129921`): the host stores and reads back PRECISION, SCALE, NUM_PREC_RADIX,
+  LENGTH, and DATETIME_INTERVAL_CODE on explicit/ARD/APD/IPD records and
+  PARAMETER_TYPE/UNNAMED on the IPD, with the documented GET widths. The six
+  round-trip/rejection scenarios are golden; the two NUM_PREC_RADIX captures
+  stay explicit `PENDING_REPLAY` entries because the capture is the deviation.
 
 ### 2026-12-08 — SQLSetDescField DATA_PTR consistency check (`HY021`) — resolved for SQLSetDescField and SQLSetDescRec; SQLCopyDesc reuse open
 - Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
