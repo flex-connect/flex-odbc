@@ -159,6 +159,13 @@ In IPDs, this field is undefined if the driver does not support named parameters
 - IPD `SQL_DESC_NAME` is the only writable character field. SQLSRV32 rejects it
   with `HY092` for every length (conflict 1), so the character success cases are
   uncapturable; the host follows the reference and stores the field.
+- The wide entrypoint shares the record set path with the ANSI one, so the
+  phase-5 writable numeric record fields in `sql-set-desc-field.md`
+  (PRECISION, SCALE, LENGTH, DATETIME_INTERVAL_CODE, NUM_PREC_RADIX, plus the
+  IPD-only PARAMETER_TYPE/UNNAMED) are writable through `SQLSetDescFieldW` too.
+  `SQL_DESC_DATETIME_INTERVAL_PRECISION` is deferred and excluded. No new W
+  scenario is added; the ANSI scenarios exercise the value path, and the
+  W-specific difference is argument width.
 - A negative `BufferLength` other than `SQL_NTS` surfaces `HY090` through the
   descriptor handle (conflict 3).
 

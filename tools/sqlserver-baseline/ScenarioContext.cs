@@ -6084,6 +6084,7 @@ internal sealed class ScenarioContext
             Odbc.SQL_DESC_NAME => "SQL_DESC_NAME",
             Odbc.SQL_DESC_UNNAMED => "SQL_DESC_UNNAMED",
             Odbc.SQL_DESC_OCTET_LENGTH => "SQL_DESC_OCTET_LENGTH",
+            Odbc.SQL_DESC_DATETIME_INTERVAL_CODE => "SQL_DESC_DATETIME_INTERVAL_CODE",
             Odbc.SQL_DESC_CONCISE_TYPE => "SQL_DESC_CONCISE_TYPE",
             Odbc.SQL_DESC_DISPLAY_SIZE => "SQL_DESC_DISPLAY_SIZE",
             Odbc.SQL_DESC_UNSIGNED => "SQL_DESC_UNSIGNED",

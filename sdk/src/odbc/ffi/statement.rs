@@ -6663,6 +6663,7 @@ fn descriptor_field_width(field: SQLUSMALLINT) -> usize {
         | SQL_DESC_TYPE
         | SQL_DESC_PRECISION
         | SQL_DESC_SCALE
+        | SQL_DESC_DATETIME_INTERVAL_CODE
         | SQL_DESC_NULLABLE
         | SQL_DESC_UNSIGNED
         | SQL_DESC_SEARCHABLE
