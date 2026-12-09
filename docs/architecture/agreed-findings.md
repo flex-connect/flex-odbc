@@ -35,7 +35,7 @@ and specs).
 | F2 | medium | error handling / diagnostics | Six truncation sites return `SQL_SUCCESS_WITH_INFO` but record `SQL_ERROR`, so `SQL_DIAG_RETURNCODE` lies | `sdk/src/odbc/diag.rs`, `ffi/connection.rs`, `ffi/statement.rs` |
 | F3 | medium | error handling / cross-tier | A contained server handler panic maps to fatal `IpcError::Protocol` and shuts down the whole environment | `sdk/src/ipc/grpc.rs`, `ffi/common.rs`, `crates/flex-odbc-server` |
 | F5 | low | dead code / naming | Pipe-era `CommandSpec::parse`/`resolve_program` have no production caller after the gRPC-only switch | `sdk/src/platform.rs` |
-| F6 | low | test design / duplication | The ABI tier is one 30,554-line file that reloads the same symbols in nearly every test | `sdk/abi-tests/tests/exports.rs` |
+| F6 | low | test design / duplication | The ABI tier is one 32,237-line file that reloads the same symbols in nearly every test | `sdk/abi-tests/tests/exports.rs` |
 
 ### F1 — high — best-effort teardown notifications can wait forever
 
@@ -151,9 +151,9 @@ and specs).
   a future client, mark it test-only or document the surviving consumer.
 - Scope: one PR in `sdk/src/platform.rs`.
 
-### F6 — low — the ABI tier is one 30,554-line file with duplicated symbol loading
+### F6 — low — the ABI tier is one 32,237-line file with duplicated symbol loading
 
-- Evidence: `sdk/abi-tests/tests/exports.rs` is 30,554 lines with 98 `#[test]`
+- Evidence: `sdk/abi-tests/tests/exports.rs` is 32,237 lines (30,554 non-blank) with 98 `#[test]`
   functions and 94 separate `let alloc: Symbol<…>` bindings; its `with_mock`
   helper (`:745`) is used by only 9 cases. `sdk/abi-tests/` also holds
   `auth_abi.rs`, `oauth_abi.rs`, and `setup_exports.rs`, so the export-table
@@ -170,10 +170,10 @@ and specs).
   Do not reduce coverage or move cases between tiers in the same change.
 - Scope: one test-only PR.
 
-## Rejected (non-actionable)
+## Rejected or withdrawn (non-actionable)
 
-- **F4 — the bundled server advertises `supports_cancel` but does not
-  interrupt the work.** Withdrawn by the evaluator in the one counter-round.
+- **F4 (withdrawn) — the bundled server advertises `supports_cancel` but does
+  not interrupt the work.** Withdrawn by the evaluator in the one counter-round.
   `crates/flex-odbc-server/src/service.rs:84-88` advertises the bit and
   `:67-81` returns the `HY008` cancel reply while the blocking handler
   continues, which is exactly the documented contract: ADR 0002 §5

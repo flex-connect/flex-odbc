@@ -46,7 +46,7 @@ driver behavior to resolve an item silently.
     `IpcError::Protocol` and shuts down the environment; decide the host/server
     contract first.
   - F5 (low): dead pipe-era `CommandSpec::parse`/`resolve_program`.
-  - F6 (low): split the 30,554-line ABI test file and share its symbol loading.
+  - F6 (low): split the 32,237-line ABI test file and share its symbol loading.
 - Expected: one PR per accepted finding through the normal roles; no rewrite.
 - Needed: coder/architect follow-ups; the audit itself changes no source.
 
