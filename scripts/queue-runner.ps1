@@ -135,9 +135,9 @@ lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestTooling` covers the diagram, attempt-summary, and conflict-path
 helpers. `-SelfTestTriage` runs the blocked-task-recovery self-tests (error
 fingerprinting, transient classification, the CI rerun setting, the triage
-budget guard, verdict parsing, and the auto-unblock decision) the same way,
-and `-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
-sentinel path.
+budget guard, verdict parsing, the triage log path, and the auto-unblock
+decision) the same way, and `-SelfTestGracefulStop` covers the pure drain
+decision and the lane-scoped sentinel path.
 
 A run stops in three ways. `-StopAfterCurrent` exits after the current task's
 delivery (or immediately when nothing is runnable). A `lane<N>.stop` file
@@ -985,10 +985,10 @@ function Get-ErrorFingerprint([string]$Message) {
     $text = $text -replace '(?i)\b\d{4}-\d{2}-\d{2}\b', '<date>'
     $text = $text -replace '(?i)%TEMP%(?:[\\/][^\s''"]*)?', '<temp>'
     $text = $text -replace '(?i)(?:[A-Za-z]:)?(?:[\\/][^\\/\s''"]+)*[\\/](?:Temp|tmp)(?=[\\/]|\s|$)(?:[\\/][^\s''"]*)?', '<temp>'
-    $text = $text -replace '(?i)\b[0-9a-f]{7,64}\b', '<hash>'
     $text = $text -replace '(?i)\b(?:PR|pull\s+request|pull)\s*#?\d+', '<pr>'
     $text = $text -replace '(?i)\bruns?[/ ]#?\d+', '<run>'
     $text = $text -replace '#\d+', '#<n>'
+    $text = $text -replace '(?i)\b[0-9a-f]{7,64}\b', '<hash>'
     $text = ($text -replace '\s+', ' ').Trim()
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {
@@ -1005,7 +1005,7 @@ function Get-TransientClass([string]$Message) {
     if ($Message -match '(?i)(checks?\s+failed|checks?\s+still\s+pending|still\s+pending|no\s+checks\s+in\s+rollup|no\s+checks\s+reported)') {
         return 'ci-flake'
     }
-    if ($Message -match '(?i)(\bgh\b|github|network|connection|tls|\b50[23]\b|could\s+not\s+read\s+(?:the\s+)?(?:check\s+)?rollup)') {
+    if ($Message -match '(?i)(\bgh\b|github|network|connection\s+(?:reset|refused|timed\s+out|closed|aborted)|\bcould\s+not\s+connect\b|tls|\b50[23]\b|could\s+not\s+read\s+(?:the\s+)?(?:check\s+)?rollup)') {
         return 'gh-network'
     }
     if ($Message -match '(?i)(timed\s+out|time\s*out|stage\s+timeout|no\s+queue\s+checkpoint|killed)') {
@@ -1121,6 +1121,13 @@ function Get-TaskAttemptLogPath([string]$TaskId) {
     ''
 }
 
+function Get-TriageLogPath([string]$TaskId) {
+    $attempt = Get-TaskAttemptLogPath $TaskId
+    if ($attempt) { return $attempt }
+    if (-not $TaskId) { return '' }
+    Join-Path (Get-LogDirectory) ("{0}-triage.log" -f $TaskId)
+}
+
 function Get-LastCiConclusion($Task) {
     if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
         $last = ''
@@ -1141,10 +1148,25 @@ function ConvertFrom-TriageVerdict([string]$Text) {
     if ($start -lt 0) { return $null }
     $depth = 0
     $end = -1
+    $inString = $false
+    $escaped = $false
     for ($i = $start; $i -lt $Text.Length; $i++) {
         $ch = $Text[$i]
-        if ($ch -eq '{') { $depth++ }
-        elseif ($ch -eq '}') {
+        if ($inString) {
+            if ($escaped) {
+                $escaped = $false
+            } elseif ($ch -eq [char]'\') {
+                $escaped = $true
+            } elseif ($ch -eq [char]'"') {
+                $inString = $false
+            }
+            continue
+        }
+        if ($ch -eq [char]'"') {
+            $inString = $true
+        } elseif ($ch -eq [char]'{') {
+            $depth++
+        } elseif ($ch -eq [char]'}') {
             $depth--
             if ($depth -eq 0) { $end = $i; break }
         }
@@ -1303,7 +1325,7 @@ function Register-InvalidTriageVerdict([string]$TaskId, [string]$Detail, [string
         $queue = Read-Queue
         $task = Find-Task $queue $TaskId
         if ($task -and (Test-TaskNeedsTriage $task)) {
-            Add-TaskProgressEvent $task 'triage' $line
+            Add-TaskProgressEvent $task 'triage-invalid' $line
             Save-Queue $queue
         }
     } finally {
@@ -1317,8 +1339,7 @@ function Invoke-TriageTask([string]$TaskId) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
     if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
-    $logPath = Get-TaskAttemptLogPath $TaskId
-    if (-not $logPath) { $logPath = $script:LogPath }
+    $logPath = Get-TriageLogPath $TaskId
     $timeout = Get-StageTimeout $queue
     $brief = Build-TriageBrief $task $logPath
     $result = Invoke-Claude $brief $timeout '' 0 'plan'
@@ -2903,6 +2924,10 @@ function Invoke-TriageSelfTests {
     $fpOther = Get-ErrorFingerprint 'disk full while writing the artifact'
     Assert-TrTrue ($fpOther.Hash -ne $fpLeft.Hash) 'fingerprint-normalization' 'distinct messages have distinct fingerprints'
     Assert-TrEqual ($fpLeft.Hash.Length) 12 'fingerprint-normalization' 'short stable hash'
+    $fpRunSix = Get-ErrorFingerprint 'workflow run 123456 failed'
+    $fpRunSeven = Get-ErrorFingerprint 'workflow run 1234567 failed'
+    Assert-TrEqual $fpRunSeven.Text 'workflow <run> failed' 'fingerprint-normalization' 'a pure-digit run id is a run, not a hash'
+    Assert-TrEqual $fpRunSix.Hash $fpRunSeven.Hash 'fingerprint-normalization' 'six- and seven-digit run ids fingerprint alike'
     Write-Host 'PASS fingerprint-normalization'
 
     # --- transient-classification ------------------------------------------
@@ -2911,6 +2936,8 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual (Get-TransientClass 'no checks in rollup') 'ci-flake' 'transient-classification' 'no checks in rollup'
     Assert-TrEqual (Get-TransientClass 'could not read the check rollup (gh pr view exit 1)') 'gh-network' 'transient-classification' 'gh/rollup'
     Assert-TrEqual (Get-TransientClass 'connection reset by peer (TLS handshake, HTTP 503)') 'gh-network' 'transient-classification' 'network/TLS/503'
+    Assert-TrEqual (Get-TransientClass 'could not connect to github.com (HTTP 502)') 'gh-network' 'transient-classification' 'could not connect/502'
+    Assert-TrEqual (Get-TransientClass 'connection failed') $null 'transient-classification' 'a bare connection failure is not transient'
     Assert-TrEqual (Get-TransientClass 'stage timeout after 40 minutes without a queue checkpoint') 'killed-stage-timeout' 'transient-classification' 'stage timeout'
     Assert-TrEqual (Get-TransientClass 'task killed by the runner') 'killed-stage-timeout' 'transient-classification' 'killed'
     Assert-TrEqual (Get-TransientClass 'cannot checkout: local changes would be overwritten') 'dirty-worktree' 'transient-classification' 'dirty worktree'
@@ -2955,10 +2982,18 @@ function Invoke-TriageSelfTests {
     # --- triage-guard-and-budget -------------------------------------------
     $blocked = [pscustomobject]@{ id = 't'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x' }
     Assert-TrTrue (Test-TaskNeedsTriage $blocked) 'triage-guard-and-budget' 'a blocked task with no progress needs triage'
-    $blocked | Add-Member -NotePropertyName progress -NotePropertyValue @(
-        [pscustomobject]@{ event = 'triage'; detail = 'triage skip: permanent' }
-    )
-    Assert-TrTrue (-not (Test-TaskNeedsTriage $blocked)) 'triage-guard-and-budget' 'a task whose latest event is triage is skipped'
+    foreach ($verdict in @('triage skip: permanent', 'triage defer: needs ADR', 'triage escalate: operator')) {
+        $settled = [pscustomobject]@{
+            id = 's'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+            progress = @([pscustomobject]@{ event = 'triage'; detail = $verdict })
+        }
+        Assert-TrTrue (-not (Test-TaskNeedsTriage $settled)) 'triage-guard-and-budget' ('a settled verdict does not re-triage: ' + $verdict)
+    }
+    $invalid = [pscustomobject]@{
+        id = 'i'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+        progress = @([pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: triage timed out after 40 minutes' })
+    }
+    Assert-TrTrue (Test-TaskNeedsTriage $invalid) 'triage-guard-and-budget' 'an invalid or timed-out triage stays eligible for triage'
     $pending = [pscustomobject]@{ id = 'p'; status = 'pending'; stage = 'fixture'; attempts = 0 }
     Assert-TrTrue (-not (Test-TaskNeedsTriage $pending)) 'triage-guard-and-budget' 'a non-blocked task is never triaged'
     $retried = [pscustomobject]@{ id = 'r'; status = 'blocked'; stage = 'fixture'; attempts = 3 }
@@ -2990,7 +3025,26 @@ Done.
     Assert-TrEqual (ConvertFrom-TriageVerdict 'not json at all') $null 'verdict-parsing' 'invalid JSON is rejected'
     Assert-TrEqual (ConvertFrom-TriageVerdict '{"action":"merge","reason":"r"}') $null 'verdict-parsing' 'an action outside the four is rejected'
     Assert-TrEqual (ConvertFrom-TriageVerdict '{"reason":"r"}') $null 'verdict-parsing' 'a missing action is rejected'
+    $braceReason = ConvertFrom-TriageVerdict '{"action":"skip","reason":"the { brace } is inside the string","evidence":"e"}'
+    Assert-TrEqual $braceReason.Action 'skip' 'verdict-parsing' 'braces inside a JSON string do not truncate the object'
+    Assert-TrEqual $braceReason.Reason 'the { brace } is inside the string' 'verdict-parsing' 'the braced reason is carried'
     Write-Host 'PASS verdict-parsing'
+
+    # --- triage-log-path ---------------------------------------------------
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    try {
+        $script:QueuePath = Join-Path $script:RepoRoot ('target\selftest-triage-{0}\tasks.json' -f [guid]::NewGuid().ToString('N'))
+        $script:LogPath = Join-Path $script:RepoRoot 'target\other-task-attempt1.log'
+        $triagePath = Get-TriageLogPath 'task-x'
+        Assert-TrTrue ($triagePath -like '*\logs\task-x-triage.log') 'triage-log-path' 'no attempt log falls back to a task-specific triage log'
+        Assert-TrTrue ($triagePath -ne $script:LogPath) 'triage-log-path' 'another task''s attempt log is never used'
+        Assert-TrEqual (Get-TriageLogPath '') '' 'triage-log-path' 'an empty task id has no log path'
+    } finally {
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+    }
+    Write-Host 'PASS triage-log-path'
 
     # --- auto-unblock-decision ---------------------------------------------
     $transient = [pscustomobject]@{ id = 'a'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'could not read the check rollup (gh pr view exit 1)' }

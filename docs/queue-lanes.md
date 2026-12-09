@@ -298,8 +298,9 @@ After `Block-Exhausted`, the runner looks at each blocked task in its own lane
 and classifies `last_error` into one known-transient class:
 
 - `ci-flake` — checks failed, checks still pending, no checks in rollup;
-- `gh-network` — gh, network, connection, TLS, 502/503, or a rollup that could
-  not be read;
+- `gh-network` — gh, network, TLS, 502/503, a connection
+  reset/refused/timed-out/closed/aborted, a could-not-connect failure, or a
+  rollup that could not be read;
 - `killed-stage-timeout` — timed out, stage timeout, no queue checkpoint, killed;
 - `dirty-worktree` — dirty, worktree, local changes, uncommitted, or would be
   overwritten.
@@ -346,12 +347,14 @@ is still blocked and still needs triage:
   and pause the lane. The run loop prints `lane <n> paused by triage: <reason>`
   and exits; it never kills a lane or child.
 
-An invalid or missing verdict is recorded as `triage invalid: ...` and changes
-no status, so a bad response cannot move a task. The guard that skips a blocked
-task whose latest progress entry is `triage` keeps `skip`, `defer`, and
-`escalate` from spawning a child on every poll; a `retry` re-claims the task,
-so its next block is triaged again. Every verdict is appended to the task's
-progress and its attempt log.
+An invalid or missing verdict is recorded as a `triage-invalid` progress event
+with detail `triage invalid: ...` and changes no status, so a bad response
+cannot move a task. It is not a settled verdict, so a later poll may triage the
+task again. The guard that skips a blocked task whose latest progress entry is
+`triage` keeps `skip`, `defer`, and `escalate` from spawning a child on every
+poll; a `retry` re-claims the task, so its next block is triaged again. Every
+verdict and triage stdout is appended to the task's attempt log, or to
+`<task>-triage.log` in the queue logs directory when no attempt log exists.
 
 ## Locking contract
 
