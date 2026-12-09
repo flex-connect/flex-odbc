@@ -173,7 +173,7 @@ decisions 6-7. This section restates them; it does not edit them.
 | `SQLConnect` / `SQLDriverConnect` (connect and auth exchange) | DBC `SQL_ATTR_LOGIN_TIMEOUT` | `HYT00` on the DBC | `driver_connect` HYT00: "The login timeout period expired before the connection to the data source completed. The timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_LOGIN_TIMEOUT." |
 | `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`, `SQLFetchScroll`, `SQLExtendedFetch` | statement `SQL_ATTR_QUERY_TIMEOUT` | `HYT00` on the statement | `exec_direct` HYT00: "The query timeout period expired before the data source returned the result set." `tables` HYT00 is the same query-timeout path. |
 | Catalog and info requests (`SQLTables`, `SQLColumns`, `SQLPrimaryKeys`, `SQLStatistics`, `SQLSpecialColumns`, `SQLForeignKeys`, `SQLProcedures`, `SQLProcedureColumns`, `SQLTablePrivileges`, `SQLColumnPrivileges`, `SQLGetInfo`, `SQLDescribeParam`) | DBC `SQL_ATTR_CONNECTION_TIMEOUT` | `HYT01` on the calling handle | `get_info` lists HYT01 and no HYT00. `tables` lists HYT01 as the connection-timeout expiry. `set_connect_attr` defines the attribute as "the number of seconds to wait for any request on the connection to complete … not associated with query execution or login". |
-| Best-effort teardown (`disconnect`, `free_connect`, `free_stmt`, `free_env`) | The DBC's `SQL_ATTR_CONNECTION_TIMEOUT`; the env default for `free_env` | Ignored, as today | The reference defines no teardown deadline; the transport fate is a driver decision (ADR 0007 decision 3). |
+| Best-effort teardown (`disconnect`, `free_connect`, `free_stmt`, `free_env`) | The DBC's `SQL_ATTR_CONNECTION_TIMEOUT`; the env default for `free_env` | Ignored, as today | The reference defines no teardown deadline; the transport fate is a driver decision (ADR 0007 decision 3). The notification-only frees are narrowed by `## Resolution: notification-only frees take a fixed teardown bound`; that resolution governs. |
 | Cancel acknowledgement | The deadline of the operation it targets | `08001` for a missed acknowledgement, as today | The reference defines no cancel deadline; ADR 0002 decision 4 and the existing behavior govern. |
 
 Consequences that the tests must hold:
@@ -244,9 +244,11 @@ thread the same deadline through every call site the frozen table names:
 - DBC `SQL_ATTR_LOGIN_TIMEOUT`: the `connect` request in
   `sdk/src/odbc/ffi/connection.rs`, including the auth exchange the request
   carries.
-- The DBC `SQL_ATTR_CONNECTION_TIMEOUT` for best-effort teardown
-  (`disconnect`, `free_connect`, `free_stmt`) and the env default for
-  `free_env`, with the reply ignored.
+- A fixed 1 s teardown deadline for notification-only frees: `free_stmt`
+  (`SQLFreeStmt(SQL_DROP)` and `SQLFreeHandle(SQL_HANDLE_STMT)`) and the
+  `disconnect`/`free_connect` pair sent by `release_connection`, with the reply
+  ignored. `SQLDisconnect` keeps the DBC `SQL_ATTR_CONNECTION_TIMEOUT`;
+  `SQLFreeHandle(SQL_HANDLE_ENV)` keeps the 30 s env handshake bound.
 
 The deadline is one `Option<Duration>` per request (`None` for `0`); the host
 does not read a registry value for it.
@@ -299,6 +301,40 @@ The open deferred item, "Catalog/info deadline SQLSTATE: `HYT01` vs
 The frozen §3.2 table and ADR 0007 decisions 6-7 are not edited; this section
 adds the omitted `HYT00` sentence and the `SQLGetInfo`/`SQLTables` evidence that
 the deferred item asked for. `docs/deferred.md` records the resolution.
+
+## Resolution: notification-only frees take a fixed teardown bound
+
+Architecture finding F1 (`docs/architecture/agreed-findings.md`) resolves the
+best-effort teardown row without editing the frozen §3.2 table or ADR 0007
+decision 7. Two rules separate notification-only frees from user operations:
+
+- **Notification-only frees take a fixed host teardown deadline of 1 s.** This
+  covers `free_stmt` (sent by both `SQLFreeStmt(SQL_DROP)` and
+  `SQLFreeHandle(SQL_HANDLE_STMT)`) and the `disconnect`/`free_connect` pair
+  `release_connection` sends for `SQLFreeHandle(SQL_HANDLE_DBC)`. Their replies
+  are discarded and the application-visible return code does not change, so a
+  user-set `SQL_ATTR_CONNECTION_TIMEOUT` of 0 must not make them unbounded.
+  The reviewable fixture is `docs/test-specs/phase-7/teardown-deadline.md` and
+  `test-harness/tests/teardown_deadline.rs`, which assert completion well
+  inside the mock's 2 s bounded hold.
+- **`SQLDisconnect` keeps the DBC `SQL_ATTR_CONNECTION_TIMEOUT`.** It is a user
+  operation whose return code and diagnostics are observed, and 0 still means
+  no deadline (it may block). `SQLFreeHandle(SQL_HANDLE_ENV)` keeps the
+  existing 30 s env handshake bound.
+
+The reference evidence for the keeping rule is the `SQLDisconnect` page's
+expiry row:
+
+> HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request, and the connection is still active. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT.
+
+`SQLFreeStmt` and `SQLSetConnectAttr` each list `HYT01` too, but the frees are
+notifications whose reply and diagnostics the application never observes; the
+fixed 1 s bound is a host decision, not a reference-imposed value.
+
+The host's existing `SQLDisconnect` mapping posts `08S01`, not the reference's
+`HYT01`, for this expiry. That deviation predates this task and is recorded by
+the architect in `docs/deferred.md`; the teardown fixture pins the current
+`08S01` so a change stays deliberate.
 
 ## Conflicts / pending
 
