@@ -2757,6 +2757,7 @@ try {
                     Save-Queue $queue
                     Write-Stamped ('<== {0} blocked: invalid branch {1}' -f $task.id, $task.branch)
                     $task = $null
+                    if ($StopAfterCurrent) { break }
                     continue
                 }
                 $task.status = 'claimed'
