@@ -244,13 +244,16 @@ While both waits run, the runner also polls PR mergeability with
 state for a bounded window (a fixed script constant, 60 seconds at 10-second
 intervals, not a queue setting) and never treats it as a conflict. Only
 `mergeable: CONFLICTING` (or `mergeStateStatus: DIRTY` with a known mergeable
-state) stops the wait instead of spending `check_wait_minutes` on checks GitHub
-will not start. Even then the runner resolves the conflicting paths locally
-before spending an attempt: a conflict classification with no local paths
-records a `pr-conflict-unverified` event and keeps waiting rather than
-consuming `conflict_repair_attempts`. A verified conflict records a
-`pr-conflict` event naming the paths and repairs the branch. The
-`check_wait_minutes` budgets are unchanged.
+state) can stop the wait instead of spending `check_wait_minutes` on checks
+GitHub will not start, and even then only after a refreshed local
+`git merge-tree` reports at least one conflicting path. A report with no local
+paths is not a conflict and keeps waiting, so it never consumes
+`conflict_repair_attempts`. A conflict seen between that check and the repair
+records a `pr-conflict-unverified` event, waits one poll interval, and
+re-samples without spending an attempt. A verified conflict records a
+`pr-conflict` event naming the paths and repairs the branch. A mergeability
+sample that stays UNKNOWN can add up to the fixed poll window of latency; the
+configured `check_wait_minutes` budgets are unchanged.
 
 Conflicting paths are computed locally with
 `git merge-tree --write-tree --name-only origin/main <branch>`, which writes
