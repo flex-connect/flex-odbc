@@ -474,7 +474,8 @@ substitute a private default.
   `transport_applied_fate` host rule: a missed deadline loses the request, not
   the session. The harness CLI's `--sidecar` path starts each command as a gRPC
   server and runs the lifecycle and golden tiers against the in-process CSV
-  session, and a CI `grpc-conformance` job keeps the tier green.
+  session, and the DLL query tier step in the CI `build-test` job keeps the
+  tier green.
 - **Server SDKs (C# and Java), landed
   (`7-grpc-server-sdks-csharp-java`):** each sample serves the same unary
   `Sidecar.Call` over a TLS-only listener with bearer-token and/or mutual-TLS
