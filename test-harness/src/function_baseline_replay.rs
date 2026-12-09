@@ -35,7 +35,8 @@ use crate::{
     SQL_DESC_ARRAY_SIZE, SQL_DESC_ARRAY_STATUS_PTR, SQL_DESC_AUTO_UNIQUE_VALUE,
     SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME, SQL_DESC_BIND_OFFSET_PTR,
     SQL_DESC_BIND_TYPE, SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE,
-    SQL_DESC_COUNT, SQL_DESC_DATA_PTR, SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE,
+    SQL_DESC_COUNT, SQL_DESC_DATA_PTR, SQL_DESC_DATETIME_INTERVAL_CODE,
+    SQL_DESC_DISPLAY_SIZE, SQL_DESC_FIXED_PREC_SCALE,
     SQL_DESC_INDICATOR_PTR, SQL_DESC_LABEL, SQL_DESC_LENGTH, SQL_DESC_LITERAL_PREFIX,
     SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME, SQL_DESC_NULLABLE,
     SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH, SQL_DESC_OCTET_LENGTH_PTR,
@@ -330,6 +331,30 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "set_desc_field_w_character_buffer_length_includes_terminator",
         "known capture/host deviation: SQLSRV32 rejects wide IPD SQL_DESC_NAME with HY092; the host follows the ODBC 3.5 reference and counts BufferLength in UTF-16LE bytes including the terminator (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_explicit_numeric_fields_round_trip",
+        "pending implementation of the reference's writable record-field set; the host currently rejects SQL_DESC_PRECISION/SCALE/LENGTH/DATETIME_INTERVAL_CODE with HY091 (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_ard_numeric_fields_round_trip",
+        "pending implementation of the reference's writable record-field set; the host currently rejects SQL_DESC_PRECISION/SCALE/LENGTH/DATETIME_INTERVAL_CODE with HY091 (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_apd_numeric_fields_round_trip",
+        "pending implementation of the reference's writable record-field set; the host currently rejects SQL_DESC_PRECISION/SCALE/LENGTH/DATETIME_INTERVAL_CODE with HY091 (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_ipd_numeric_fields_round_trip",
+        "pending implementation of the reference's writable record-field set; the host currently rejects SQL_DESC_PRECISION/SCALE/LENGTH/DATETIME_INTERVAL_CODE/PARAMETER_TYPE/UNNAMED with HY091 (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_ipd_unnamed_named_rejected",
+        "pending implementation of IPD SQL_DESC_UNNAMED; the host currently rejects the field with HY091 instead of the reference's HY092 for SQL_NAMED (docs/deferred.md)",
+    ),
+    (
+        "set_desc_field_ird_numeric_field_read_only",
+        "pending implementation: the host currently rejects SQL_DESC_PRECISION on the IRD with HY091 instead of the reference's HY016 (docs/deferred.md)",
     ),
     (
         "get_desc_rec_ird_after_prepare",
@@ -3123,6 +3148,7 @@ fn field_identifier_code(step: &Step, name: &str) -> Result<SQLUSMALLINT, String
         "SQL_DESC_BIND_OFFSET_PTR" => SQL_DESC_BIND_OFFSET_PTR,
         "SQL_DESC_BIND_TYPE" => SQL_DESC_BIND_TYPE,
         "SQL_DESC_ROWS_PROCESSED_PTR" => SQL_DESC_ROWS_PROCESSED_PTR,
+        "SQL_DESC_DATETIME_INTERVAL_CODE" => SQL_DESC_DATETIME_INTERVAL_CODE,
         "SQL_DESC_DATA_PTR" => SQL_DESC_DATA_PTR,
         "SQL_DESC_INDICATOR_PTR" => SQL_DESC_INDICATOR_PTR,
         "SQL_DESC_OCTET_LENGTH_PTR" => SQL_DESC_OCTET_LENGTH_PTR,
@@ -3884,6 +3910,7 @@ mod tests {
                 "set_cursor_type_prepared",
                 "set_cursor_type_static",
                 "set_desc_field_apd_octet_length_after_bind_param",
+                "set_desc_field_application_descriptor_implementation_fields_rejected",
                 "set_desc_field_ard_pointers_after_bind_col",
                 "set_desc_field_array_status_ptr_implicit",
                 "set_desc_field_explicit_count_growth",
@@ -3896,6 +3923,8 @@ mod tests {
                 "set_desc_field_ird_read_only",
                 "set_desc_field_negative_character_buffer_length",
                 "set_desc_field_negative_rec_number",
+                "set_desc_field_num_prec_radix_application_descriptors",
+                "set_desc_field_num_prec_radix_ipd",
                 "set_desc_field_numeric_ignores_buffer_length",
                 "set_desc_field_read_only_alloc_type",
                 "set_desc_field_rows_processed_ptr_ipd",

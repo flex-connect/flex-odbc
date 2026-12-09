@@ -225,6 +225,70 @@ In IPDs, this field is undefined if the driver does not support named parameters
 
 If the OCTET\_LENGTH\_PTR field of an ARD is a null pointer, the driver does not return length information for the column. If the SQL\_DESC\_OCTET\_LENGTH\_PTR field of an APD is a null pointer, the driver assumes that character strings and binary values are null-terminated.
 
+#### Newly writable record field rules (verbatim)
+
+The R/W classifications are in the "Initialization of Descriptor Fields" record
+table above. These paragraphs are the reference's rules for the fields this
+extension makes writable.
+
+**SQL\_DESC\_DATETIME\_INTERVAL\_CODE [All]** This SQLSMALLINT record field contains the subcode for the specific datetime or interval data type when the SQL\_DESC\_TYPE field is SQL\_DATETIME or SQL\_INTERVAL. This is true for both SQL and C data types. The code consists of the data type name with "CODE" substituted for either "TYPE" or "C\_TYPE" (for datetime types), or "CODE" substituted for "INTERVAL" or "C\_INTERVAL" (for interval types).
+
+If SQL\_DESC\_TYPE and SQL\_DESC\_CONCISE\_TYPE in an application descriptor are set to SQL\_C\_DEFAULT and the descriptor is not associated with a statement handle, the contents of SQL\_DESC\_DATETIME\_INTERVAL\_CODE are undefined.
+
+This field can be set for the datetime data types listed in the following table.
+
+| Datetime types | DATETIME\_INTERVAL\_CODE |
+| --- | --- |
+| SQL\_TYPE\_DATE/SQL\_C\_TYPE\_DATE | SQL\_CODE\_DATE |
+| SQL\_TYPE\_TIME/SQL\_C\_TYPE\_TIME | SQL\_CODE\_TIME |
+| SQL\_TYPE\_TIMESTAMP/ SQL\_C\_TYPE\_TIMESTAMP | SQL\_CODE\_TIMESTAMP |
+
+This field can be set for the interval data types listed in the following table.
+
+| Interval type | DATETIME\_INTERVAL\_CODE |
+| --- | --- |
+| SQL\_INTERVAL\_DAY/ SQL\_C\_INTERVAL\_DAY | SQL\_CODE\_DAY |
+| SQL\_INTERVAL\_DAY\_TO\_HOUR/ SQL\_C\_INTERVAL\_DAY\_TO\_HOUR | SQL\_CODE\_DAY\_TO\_HOUR |
+| SQL\_INTERVAL\_DAY\_TO\_MINUTE/ SQL\_C\_INTERVAL\_DAY\_TO\_MINUTE | SQL\_CODE\_DAY\_TO\_MINUTE |
+| SQL\_INTERVAL\_DAY\_TO\_SECOND/ SQL\_C\_INTERVAL\_DAY\_TO\_SECOND | SQL\_CODE\_DAY\_TO\_SECOND |
+| SQL\_INTERVAL\_HOUR/ SQL\_C\_INTERVAL\_HOUR | SQL\_CODE\_HOUR |
+| SQL\_INTERVAL\_HOUR\_TO\_MINUTE/ SQL\_C\_INTERVAL\_HOUR\_TO\_MINUTE | SQL\_CODE\_HOUR\_TO\_MINUTE |
+| SQL\_INTERVAL\_HOUR\_TO\_SECOND/ SQL\_C\_INTERVAL\_HOUR\_TO\_SECOND | SQL\_CODE\_HOUR\_TO\_SECOND |
+| SQL\_INTERVAL\_MINUTE/ SQL\_C\_INTERVAL\_MINUTE | SQL\_CODE\_MINUTE |
+| SQL\_INTERVAL\_MINUTE\_TO\_SECOND/ SQL\_C\_INTERVAL\_MINUTE\_TO\_SECOND | SQL\_CODE\_MINUTE\_TO\_SECOND |
+| SQL\_INTERVAL\_MONTH/ SQL\_C\_INTERVAL\_MONTH | SQL\_CODE\_MONTH |
+| SQL\_INTERVAL\_SECOND/ SQL\_C\_INTERVAL\_SECOND | SQL\_CODE\_SECOND |
+| SQL\_INTERVAL\_YEAR/ SQL\_C\_INTERVAL\_YEAR | SQL\_CODE\_YEAR |
+| SQL\_INTERVAL\_YEAR\_TO\_MONTH/ SQL\_C\_INTERVAL\_YEAR\_TO\_MONTH | SQL\_CODE\_YEAR\_TO\_MONTH |
+
+For more information about the data intervals and this field, see [Data Type Identifiers and Descriptors](../appendixes/data-type-identifiers-and-descriptors).
+
+**SQL\_DESC\_LENGTH [All]** This SQLULEN record field is either the maximum or actual length of a character string in characters or a binary data type in bytes. It is the maximum length for a fixed-length data type, or the actual length for a variable-length data type. Its value always excludes the null-termination character that ends the character string. For values whose type is SQL\_TYPE\_DATE, SQL\_TYPE\_TIME, SQL\_TYPE\_TIMESTAMP, or one of the SQL interval data types, this field has the length in characters of the character string representation of the datetime or interval value.
+
+The value in this field may be different from the value for "length" as defined in ODBC 2\*.x\*. For more information, see [Appendix D: Data Types](../appendixes/appendix-d-data-types).
+
+**SQL\_DESC\_NUM\_PREC\_RADIX [All]** This SQLINTEGER field contains a value of 2 if the data type in the SQL\_DESC\_TYPE field is an approximate numeric data type, because the SQL\_DESC\_PRECISION field contains the number of bits. This field contains a value of 10 if the data type in the SQL\_DESC\_TYPE field is an exact numeric data type, because the SQL\_DESC\_PRECISION field contains the number of decimal digits. This field is set to 0 for all non-numeric data types.
+
+**SQL\_DESC\_PARAMETER\_TYPE [IPDs]** This SQLSMALLINT record field is set to SQL\_PARAM\_INPUT for an input parameter, SQL\_PARAM\_INPUT\_OUTPUT for an input/output parameter, SQL\_PARAM\_OUTPUT for an output parameter, SQL\_PARAM\_INPUT\_OUTPUT\_STREAM for an input/output streamed parameter, or SQL\_PARAM\_OUTPUT\_STREAM for an output streamed parameter. It is set to SQL\_PARAM\_INPUT by default.
+
+For an IPD, the field is set to SQL\_PARAM\_INPUT by default if the IPD is not automatically populated by the driver (the SQL\_ATTR\_ENABLE\_AUTO\_IPD statement attribute is SQL\_FALSE). An application should set this field in the IPD for parameters that are not input parameters.
+
+**SQL\_DESC\_PRECISION [All]** This SQLSMALLINT record field contains the number of digits for an exact numeric type, the number of bits in the mantissa (binary precision) for an approximate numeric type, or the numbers of digits in the fractional seconds component for the SQL\_TYPE\_TIME, SQL\_TYPE\_TIMESTAMP, or SQL\_INTERVAL\_SECOND data type. This field is undefined for all other data types.
+
+The value in this field may be different from the value for "precision" as defined in ODBC 2\*.x\*. For more information, see [Appendix D: Data Types](../appendixes/appendix-d-data-types).
+
+**SQL\_DESC\_SCALE [All]** This SQLSMALLINT record field contains the defined scale for decimal and numeric data types. The field is undefined for all other data types.
+
+The value in this field may be different from the value for "scale" as defined in ODBC 2\*.x\*. For more information, see [Appendix D: Data Types](../appendixes/appendix-d-data-types).
+
+**SQL\_DESC\_UNNAMED [Implementation descriptors]** This SQLSMALLINT record field in a row descriptor is set by the driver to either SQL\_NAMED or SQL\_UNNAMED when it sets the SQL\_DESC\_NAME field. If the SQL\_DESC\_NAME field contains a column alias or if the column alias does not apply, the driver sets the SQL\_DESC\_UNNAMED field to SQL\_NAMED. If an application sets the SQL\_DESC\_NAME field of an IPD to a parameter name or alias, the driver sets the SQL\_DESC\_UNNAMED field of the IPD to SQL\_NAMED. If there is no column name or a column alias, the driver sets the SQL\_DESC\_UNNAMED field to SQL\_UNNAMED.
+
+An application can set the SQL\_DESC\_UNNAMED field of an IPD to SQL\_UNNAMED. A driver returns SQLSTATE HY091 (Invalid descriptor field identifier) if an application attempts to set the SQL\_DESC\_UNNAMED field of an IPD to SQL\_NAMED. The SQL\_DESC\_UNNAMED field of an IRD is read-only; SQLSTATE HY091 (Invalid descriptor field identifier) will be returned if an application attempts to set it.
+
+**SQL\_DESC\_NULLABLE [Implementation descriptors]** In IRDs, this read-only SQLSMALLINT record field is SQL\_NULLABLE if the column can have NULL values, SQL\_NO\_NULLS if the column does not have NULL values, or SQL\_NULLABLE\_UNKNOWN if it is not known whether the column accepts NULL values. This field pertains to the result set column, not the base column.
+
+In IPDs, this field is always set to SQL\_NULLABLE because dynamic parameters are always nullable and cannot be set by an application.
+
 #### Consistency Checks
 
 A consistency check is performed by the driver automatically whenever an application passes in a value for the SQL\_DESC\_DATA\_PTR field of the ARD, APD, or IPD. If any of the fields is inconsistent with other fields, **SQLSetDescField** will return SQLSTATE HY021 (Inconsistent descriptor information). For more information, see "Consistency Check" in **SQLSetDescRec**.
@@ -368,6 +432,65 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
   check applies there with identical rules. No character-field behavior of the
   landed `SQLSetDescFieldW` changes.
 
+## Host rule: writable record fields (field-set extension)
+
+Scope: the reference's remaining R/W record fields. `SQL_DESC_PRECISION`,
+`SQL_DESC_SCALE`, `SQL_DESC_NUM_PREC_RADIX`, `SQL_DESC_LENGTH`, and
+`SQL_DESC_DATETIME_INTERVAL_CODE` are R/W on ARD, APD, and IPD records (the
+table's ARD/APD/IPD entries); `SQL_DESC_PARAMETER_TYPE` and
+`SQL_DESC_UNNAMED` are IPD-only R/W. Every one is read-only on the IRD. These
+join the already-writable `SQL_DESC_CONCISE_TYPE`/`TYPE`, `SQL_DESC_OCTET_LENGTH`,
+the data/indicator/octet-length pointers, IPD `SQL_DESC_NAME`, and the header
+fields; the existing rules are unchanged. `SQL_DESC_DATETIME_INTERVAL_PRECISION`
+is deferred because its identifier collides with the
+`SQL_DESC_ROWS_PROCESSED_PTR` header (conflict 18).
+
+- **Integer convention.** Each is an integer field: its value travels in
+  `ValuePtr` itself (cast to `SQLPOINTER`) and `BufferLength` is ignored, as
+  for the existing integer record fields. The host stores it in the record;
+  `SQLGetDescField` returns it at the field's documented width
+  (`SQLSMALLINT` for PRECISION/SCALE/DATETIME_INTERVAL_CODE/PARAMETER_TYPE/
+  UNNAMED, `SQLINTEGER` for NUM_PREC_RADIX, `SQLULEN` for LENGTH).
+- **Descriptor-kind applicability.** On an explicitly allocated application
+  descriptor (`kind == None`), on the implicit ARD, on the implicit APD, and on
+  the IPD the five numeric fields are accepted and read back. On the IRD every
+  one is `SQL_ERROR`/`HY016`, the page's IRD rule (any field other than
+  `SQL_DESC_ARRAY_STATUS_PTR`/`SQL_DESC_ROWS_PROCESSED_PTR`).
+  `SQL_DESC_PARAMETER_TYPE` on an ARD or APD and `SQL_DESC_UNNAMED` on an ARD
+  or APD (the table's "Unused") are `SQL_ERROR`/`HY091`.
+- **`SQL_DESC_UNNAMED` value rule.** Setting the IPD field to `SQL_NAMED` is
+  `SQL_ERROR`/`HY092` (the SQLSTATE table row). The `SQL_DESC_UNNAMED`
+  paragraph instead names `HY091` for the same call; the spec records that
+  internal inconsistency below and follows the SQLSTATE table. `SQL_UNNAMED` is
+  accepted.
+- **`SQL_DESC_PARAMETER_TYPE` value rule.** An invalid value is
+  `SQL_ERROR`/`HY105`, which the reference marks "(DM)". The capture's
+  diagnostic comes from the Driver Manager and the scenario is `portability:
+  dm`; the host contract does not claim `HY105` and this slice adds no
+  `PARAMETER_TYPE` value validation.
+- **`SQL_DESC_NUM_PREC_RADIX` conflict.** The reference table marks the field
+  ARD/APD/IPD R/W, but SQLSRV32 rejects every write with `SQL_ERROR`/`HY091`.
+  The host follows the reference and accepts the field; the capture is the
+  documented deviation. The two scenarios replay green now only because the
+  host also rejects the not-yet-implemented field; the implementation commit
+  moves them to `PENDING_REPLAY` (conflict 13).
+- **No type propagation.** The reference's TYPE/CONCISE_TYPE defaulting and
+  the TYPE↔DATETIME_INTERVAL_CODE interdependency are a separate model
+  (`docs/deferred.md`); this slice only stores and reads each field. A
+  `DATETIME_INTERVAL_CODE` write does not change `SQL_DESC_TYPE` or
+  `SQL_DESC_CONCISE_TYPE`, and no scenario asserts such a change.
+- **Record unbinding is out of scope.** The page's rule that setting any field
+  other than `SQL_DESC_COUNT` or the deferred pointers makes the record
+  unbound is not implemented or asserted by these scenarios. No scenario reads
+  the binding pointers or `SQL_DESC_COUNT` after a non-deferred write. A
+  capture that showed unbinding would be reported, not required.
+- **Failure leaves the record undefined.** A rejected write (the NUM_PREC_RADIX
+  probes, the UNNAMED/PARAMETER_TYPE/IRD probes) is asserted only by its
+  return and SQLSTATE; no scenario reads the record after a failed write.
+- **Wide entrypoint.** `SQLSetDescFieldW` pointer and integer writes reach the
+  same set path, so the field extension applies there too. Its character rules
+  are unchanged; no new wide scenario is added.
+
 ## Scenarios
 - `set_desc_field_explicit_header_round_trip` - header COUNT, ARRAY_SIZE, BIND_TYPE, ARRAY_STATUS_PTR, and BIND_OFFSET_PTR written on an explicit descriptor read back, and the pointer headers reset to null.
 - `set_desc_field_explicit_record_round_trip` - record 1 CONCISE_TYPE and OCTET_LENGTH plus the DATA/INDICATOR/OCTET_LENGTH pointers written on an explicit descriptor read back; CONCISE_TYPE also sets TYPE.
@@ -392,6 +515,17 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
 - `set_desc_field_ipd_data_ptr_inconsistent` - an IPD record with `SQL_INTEGER` and `OCTET_LENGTH` 2 accepts the `DATA_PTR` forced check in the capture; the reference returns HY021 (conflict 9).
 - `set_desc_field_ipd_data_ptr_not_stored` - a consistent IPD record accepts the `DATA_PTR` write and the following read does not return it (HY091), so the pointer was not stored.
 - `set_desc_field_ird_data_ptr_no_check` - an IRD `DATA_PTR` write is HY016, proving the consistency check is not applied to the IRD (conflict 11).
+- `set_desc_field_explicit_numeric_fields_round_trip` - PRECISION, SCALE, LENGTH, and DATETIME_INTERVAL_CODE written and read back one at a time on an explicit descriptor record.
+- `set_desc_field_ard_numeric_fields_round_trip` - the same four fields on the implicit ARD record populated by `SQLBindCol`.
+- `set_desc_field_apd_numeric_fields_round_trip` - the same four fields on the implicit APD record populated by `SQLBindParameter`.
+- `set_desc_field_ipd_numeric_fields_round_trip` - the same four fields plus the IPD-only `SQL_DESC_PARAMETER_TYPE` and `SQL_DESC_UNNAMED` on the implicit IPD record.
+- `set_desc_field_num_prec_radix_application_descriptors` - `SQL_DESC_NUM_PREC_RADIX` on the ARD and APD records; the reference marks it R/W but SQLSRV32 returns HY091 (conflict 13).
+- `set_desc_field_num_prec_radix_ipd` - `SQL_DESC_NUM_PREC_RADIX` on the IPD record; same capture/reference conflict, write only because a failed write leaves the record undefined.
+- `set_desc_field_ipd_unnamed_named_rejected` - setting the IPD `SQL_DESC_UNNAMED` to `SQL_NAMED` is HY092 (conflict 14 records the page's HY091/HY092 wording conflict).
+- `set_desc_field_ipd_parameter_type_invalid` - an invalid IPD `SQL_DESC_PARAMETER_TYPE` is HY105 with a Driver Manager diagnostic (reference-marked (DM); never replayed).
+- `set_desc_field_ird_numeric_field_read_only` - a new writable record field (PRECISION) is read-only on the IRD: HY016.
+- `set_desc_field_application_descriptor_implementation_fields_rejected` - `SQL_DESC_UNNAMED` on the ARD and `SQL_DESC_PARAMETER_TYPE` on the APD are HY091 (the table's "Unused").
+- `SQL_DESC_DATETIME_INTERVAL_PRECISION` is not captured; it is deferred (conflict 18).
 
 ## Expected outcomes
 `result` is compared exactly by `step_matches`: `{"value": n}`, `{"set": bool}`, `{"text": "...", "stringLength": n}`, `{"handle": "non-null"|"null"}`. A step with `match` `["return"]` asserts only the return code; error steps add `sql_state`; get steps add `result`.
@@ -426,6 +560,27 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
 | `set_desc_field_ipd_data_ptr_inconsistent`: SET IPD rec 1 CONCISE_TYPE 4; SET OCTET_LENGTH 2; SET DATA_PTR buffer | SQL_SUCCESS, SQL_SUCCESS, SQL_SUCCESS (capture) | -, -, - | return; return; return, sql_state |
 | `set_desc_field_ipd_data_ptr_not_stored`: SET IPD rec 1 CONCISE_TYPE 4; SET OCTET_LENGTH 4; SET DATA_PTR buffer; GET DATA_PTR | SQL_SUCCESS, SQL_SUCCESS, SQL_SUCCESS, SQL_ERROR | -, -, -, HY091 | return; return; return; return, sql_state |
 | `set_desc_field_ird_data_ptr_no_check`: SET IRD rec 1 DATA_PTR buffer | SQL_ERROR | HY016 | return, sql_state |
+| `set_desc_field_explicit_numeric_fields_round_trip`: explicit rec 1, SET then GET PRECISION 10, SCALE 2, LENGTH 12, DATETIME_INTERVAL_CODE 3 | SQL_SUCCESS x4; reads 10, 2, 12, 3 | - | return; return, result (x4) |
+| `set_desc_field_ard_numeric_fields_round_trip`: implicit ARD after BindCol, same four fields | SQL_SUCCESS x4; reads 10, 2, 12, 3 | - | return; return, result (x4) |
+| `set_desc_field_apd_numeric_fields_round_trip`: implicit APD after BindParameter, same four fields | SQL_SUCCESS x4; reads 10, 2, 12, 3 | - | return; return, result (x4) |
+| `set_desc_field_ipd_numeric_fields_round_trip`: IPD, the four fields plus PARAMETER_TYPE 2 and UNNAMED 1 | SQL_SUCCESS x6; reads 10, 2, 12, 3, 2, 1 | - | return; return, result (x6) |
+| `set_desc_field_num_prec_radix_application_descriptors`: SET ARD and APD NUM_PREC_RADIX 10 | SQL_ERROR, SQL_ERROR | HY091, HY091 | return, sql_state (x2) |
+| `set_desc_field_num_prec_radix_ipd`: SET IPD NUM_PREC_RADIX 10 | SQL_ERROR | HY091 | return, sql_state |
+| `set_desc_field_ipd_unnamed_named_rejected`: SET IPD UNNAMED SQL_NAMED (0) | SQL_ERROR | HY092 | return, sql_state |
+| `set_desc_field_ipd_parameter_type_invalid`: SET IPD PARAMETER_TYPE 99 | SQL_ERROR | HY105 | return, sql_state (never replayed: dm) |
+| `set_desc_field_ird_numeric_field_read_only`: SET executed statement's IRD rec 1 PRECISION 10 | SQL_ERROR | HY016 | return, sql_state |
+| `set_desc_field_application_descriptor_implementation_fields_rejected`: SET ARD UNNAMED 1; SET APD PARAMETER_TYPE 1 | SQL_ERROR, SQL_ERROR | HY091, HY091 | return, sql_state (x2) |
+
+The four record fields round-trip on every writable descriptor kind; the IPD
+also stores `PARAMETER_TYPE` and `UNNAMED`, which are IPD-only. `NUM_PREC_RADIX`
+is write-only here: the reference marks it R/W on ARD/APD/IPD, but SQLSRV32
+rejects the write with `HY091` (conflict 13), so no read follows. `UNNAMED` and
+`PARAMETER_TYPE` are rejected on the application descriptors (`HY091`) and
+`PRECISION` on the IRD (`HY016`). An invalid `PARAMETER_TYPE` is `HY105`
+screened by the Driver Manager (conflict 16). `SQL_DESC_DATETIME_INTERVAL_PRECISION`
+is not written (conflict 18). The phase-5 rows follow the page note that a
+failed `SQLSetDescField` leaves the record undefined, so no read follows a
+failed write.
 
 The two mismatch rows record the capture (`SQL_SUCCESS`); the host rule
 returns `SQL_ERROR`/`HY021` (conflict 9), so those scenarios are the documented
@@ -530,14 +685,21 @@ SQLSRV32 accepts the write.
 - `set_desc_field_data_ptr_inconsistent_length` replays green *before* implementation because the host has no check yet. The implementation commit must move it from the golden array to `PENDING_REPLAY` with the conflict-9 reason (the capture is `SQL_SUCCESS`; the host returns `HY021`). `set_desc_field_ird_data_ptr_no_check` matches the capture now and stays in the golden array.
 - This `22001` rule adds no `ScenarioDefinition` and no `REQUIRED_SCENARIOS` entry, and no baseline is re-captured. The pre-existing 19 scenarios keep their classification. The over-long `SQL_DESC_NAME` case is uncapturable (SQLSRV32 `HY092`, conflict 1); its executable oracle is the host-only ABI test `set_desc_field_identifier_length_through_the_dll` listed above. Those rows have replay `none` and do not change the golden or `PENDING_REPLAY` sets.
 - The DATA_PTR type/negative-length rows add no scenario: SQLSRV32 rejects the invalid type at the type write, so a record with an invalid declared type is unreachable after that failure. The executable oracle is the host-only ABI test `set_desc_field_data_ptr_check_through_the_dll` and a unit test on the shared helper (conflict 12). The shared check applies to pointer writes through `SQLSetDescFieldW`; no new wide scenario is added.
+- Phase-5 writable record fields: the 10 scenarios are appended to `REQUIRED_SCENARIOS`; no new `DriverApi` method is needed (`set_desc_field_numeric` already passes the integer in `ValuePtr`).
+  - The replay field map gains `SQL_DESC_DATETIME_INTERVAL_CODE`. `SQL_DESC_DATETIME_INTERVAL_PRECISION` is deferred (conflict 18), so its identifier 26 stays mapped to the `SQL_DESC_ROWS_PROCESSED_PTR` header only and no `fieldName` override is kept.
+  - golden/green now (3): `set_desc_field_num_prec_radix_application_descriptors`, `set_desc_field_num_prec_radix_ipd`, `set_desc_field_application_descriptor_implementation_fields_rejected`. They pass because the current host rejects the unimplemented fields exactly as the capture does.
+  - explicit `PENDING_REPLAY` (6): the four round-trip scenarios (`set_desc_field_explicit_numeric_fields_round_trip`, `set_desc_field_ard_numeric_fields_round_trip`, `set_desc_field_apd_numeric_fields_round_trip`, `set_desc_field_ipd_numeric_fields_round_trip`) because the host rejects the writes with `HY091` until they are implemented; `set_desc_field_ipd_unnamed_named_rejected` because the host returns `HY091` where the reference table says `HY092`; `set_desc_field_ird_numeric_field_read_only` because the host returns `HY091` where the reference says `HY016`.
+  - never replayed (`portability: dm`, reference-only): `set_desc_field_ipd_parameter_type_invalid` (the `HY105` comes from the Driver Manager).
+  - The two NUM_PREC_RADIX scenarios are green only while the host rejects the field. If the implementation follows the reference and accepts it (conflict 13), they move to `PENDING_REPLAY` with the captured `HY091` as the documented deviation; the golden array changes in that commit.
+  - The round-trip scenarios interleave SET then GET per field. A failed write leaves the record undefined, so no scenario reads after a failed write.
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact SQLSTATE when matched). Never drop a `match` field to make a deviation pass.
-- Per-scenario outcome:
-  - golden/green now (17): the pre-existing 15 (`set_desc_field_explicit_header_round_trip`, `set_desc_field_explicit_record_round_trip`, `set_desc_field_explicit_count_growth`, `set_desc_field_negative_rec_number`, `set_desc_field_ipd_bookmark_rec_number`, `set_desc_field_unknown_field_identifier`, `set_desc_field_read_only_alloc_type`, `set_desc_field_ird_read_only`, `set_desc_field_numeric_ignores_buffer_length`, `set_desc_field_ard_pointers_after_bind_col`, `set_desc_field_apd_octet_length_after_bind_param`, `set_desc_field_rows_processed_ptr_ipd`, `set_desc_field_array_status_ptr_implicit`, `set_desc_field_header_ignores_rec_number`, `set_desc_field_negative_character_buffer_length`) plus `set_desc_field_data_ptr_inconsistent_length` (green now; moves to `PENDING_REPLAY` when the check lands) and `set_desc_field_ird_data_ptr_no_check`.
-  - explicit `PENDING_REPLAY` (4): `set_desc_field_ipd_name_character`, `set_desc_field_rows_processed_ptr_ird`, `set_desc_field_ipd_data_ptr_inconsistent`, `set_desc_field_ipd_data_ptr_not_stored`.
-  - never replayed (`portability: dm`, reference-only): `set_desc_field_invalid_handle`, `set_desc_field_wrong_handle_type`.
+- Per-scenario outcome (existing rows unchanged; phase-5 additions appended):
+  - golden/green now (20): the pre-existing 15 (`set_desc_field_explicit_header_round_trip`, `set_desc_field_explicit_record_round_trip`, `set_desc_field_explicit_count_growth`, `set_desc_field_negative_rec_number`, `set_desc_field_ipd_bookmark_rec_number`, `set_desc_field_unknown_field_identifier`, `set_desc_field_read_only_alloc_type`, `set_desc_field_ird_read_only`, `set_desc_field_numeric_ignores_buffer_length`, `set_desc_field_ard_pointers_after_bind_col`, `set_desc_field_apd_octet_length_after_bind_param`, `set_desc_field_rows_processed_ptr_ipd`, `set_desc_field_array_status_ptr_implicit`, `set_desc_field_header_ignores_rec_number`, `set_desc_field_negative_character_buffer_length`) plus `set_desc_field_data_ptr_inconsistent_length` (green now; moves to `PENDING_REPLAY` when the check lands), `set_desc_field_ird_data_ptr_no_check`, and the phase-5 green set `set_desc_field_num_prec_radix_application_descriptors`, `set_desc_field_num_prec_radix_ipd`, `set_desc_field_application_descriptor_implementation_fields_rejected`.
+  - explicit `PENDING_REPLAY` (10): `set_desc_field_ipd_name_character`, `set_desc_field_rows_processed_ptr_ird`, `set_desc_field_ipd_data_ptr_inconsistent`, `set_desc_field_ipd_data_ptr_not_stored`, and the phase-5 six `set_desc_field_explicit_numeric_fields_round_trip`, `set_desc_field_ard_numeric_fields_round_trip`, `set_desc_field_apd_numeric_fields_round_trip`, `set_desc_field_ipd_numeric_fields_round_trip`, `set_desc_field_ipd_unnamed_named_rejected`, `set_desc_field_ird_numeric_field_read_only`.
+  - never replayed (`portability: dm`, reference-only) (3): `set_desc_field_invalid_handle`, `set_desc_field_wrong_handle_type`, `set_desc_field_ipd_parameter_type_invalid`.
 
 ## Conflicts / pending
-User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the SQL Server capture is the documented deviation. The DATA_PTR consistency-check rules (items 9-12) follow the reference the same way. No capture was changed by hand, `test-data/expected/*` was regenerated only for the new captures, and the expected-outcome table above remains the captured contract. The `22001` identifier-length rule (item 7), the IRD `SQL_DESC_NAME` SQLSTATE choice (item 8), and the type/negative-length half of the DATA_PTR rule (item 12) are reference-derived and have no capture.
+User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the SQL Server capture is the documented deviation. The DATA_PTR consistency-check rules (items 9-12) follow the reference the same way. The writable-record-field extension (items 13-18) follows the reference for R/W status and values; the SQLSRV32 `HY091` capture is the deviation in item 13. No capture was changed by hand, `test-data/expected/*` was regenerated only for the new captures, and the expected-outcome table above remains the captured contract. The `22001` identifier-length rule (item 7), the IRD `SQL_DESC_NAME` SQLSTATE choice (item 8), and the type/negative-length half of the DATA_PTR rule (item 12) are reference-derived and have no capture.
 
 1. `set_desc_field_ipd_name_character` (IPD SQL_DESC_NAME) - **resolved, follow the reference.** The reference classifies SQL_DESC_NAME as IPD R/W and says it is undefined if the driver does not support named parameters; SQLSRV32 returns `SQL_ERROR`/`HY092` ("Invalid attribute/option identifier") for "param" with BufferLength 5, 6, and SQL_NTS, before and after prepare and bind. The host will accept and store the name, applying the reference character `BufferLength` rules. The scenario keeps its captured `SQL_ERROR`/`HY092` and is an explicit `PENDING_REPLAY` entry whose reason records the HY092 capture as the documented deviation.
 2. `set_desc_field_rows_processed_ptr_ird` (IRD SQL_DESC_ROWS_PROCESSED_PTR) - **resolved, follow the reference.** The reference classifies it IRD R/W and HY016 expressly excludes SQL_DESC_ROWS_PROCESSED_PTR from the IRD reject list; SQLSRV32 returns `SQL_ERROR`/`HY016` at RecNumber 0 and 1. The host will accept the write. The scenario keeps its captured `SQL_ERROR`/`HY016` and is an explicit `PENDING_REPLAY` entry whose reason records the HY016 capture as the documented deviation.
@@ -551,3 +713,9 @@ User decision (2026-12-06): follow the ODBC 3.5 reference for conflicts 1-3; the
 10. `set_desc_field_ipd_data_ptr_not_stored` (IPD forced check) - **resolved, follow the reference; pending implementation.** The reference says an IPD `DATA_PTR` may be set to force the check, is not stored, and cannot be retrieved; SQLSRV32 accepts the consistent write and `SQLGetDescField` then returns `SQL_ERROR`/`HY091`, matching "cannot be retrieved". The host currently rejects the write with `HY091` because the forced check is not implemented; the implementation accepts the write and stores nothing, so the scenario goes green and moves from `PENDING_REPLAY` to the golden array.
 11. `set_desc_field_ird_data_ptr_no_check` (no IRD check) - **resolved, follow the reference and the capture.** "A consistency check cannot be performed on an IRD", and the `HY016` row excludes only `SQL_DESC_ARRAY_STATUS_PTR` and `SQL_DESC_ROWS_PROCESSED_PTR`; `DATA_PTR` is a record field the IRD rejects. SQLSRV32 returns `SQL_ERROR`/`HY016` and the host matches, so the scenario is golden and pins that `HY021` never comes from an IRD write.
 12. `DATA_PTR` type-validity half is uncapturable - **resolved, reference-derived host rule with a host-only oracle.** SQLSRV32 rejects an invalid `SQL_DESC_CONCISE_TYPE` (9999) with `SQL_ERROR`/`HY021` at the type write itself (the reference's HY021 row allows this), so the record is undefined afterwards and no `DATA_PTR` write can reach a record with an invalid declared type. The host's captured type-write contract stores the value, so the `DATA_PTR` check is the gate for this slice; the type rule (`HY021` for an invalid C/SQL type) and the negative-length rule have no baseline row and are pinned by `set_desc_field_data_ptr_check_through_the_dll` and a shared-helper unit test. Adding type-write validation is a separate decision: this slice does not change the captured type-write contract, and the host still accepts 9999 at the type write.
+13. `set_desc_field_num_prec_radix_application_descriptors` and `set_desc_field_num_prec_radix_ipd` (`SQL_DESC_NUM_PREC_RADIX` R/W) - **conflict, reference wins; capture is the documented deviation.** The reference's record table marks `SQL_DESC_NUM_PREC_RADIX` R/W on the ARD, APD, and IPD. SQLSRV32 returns `SQL_ERROR`/`HY091` for the write on all three. The host follows the reference and makes the field writable; the captured `HY091` stays in the fixture, so both scenarios move from the golden array to `PENDING_REPLAY` in the implementation commit with this deviation as the reason. They are green today only because the host rejects every unimplemented field with `HY091`.
+14. `set_desc_field_ipd_unnamed_named_rejected` (`SQL_DESC_UNNAMED` SQLSTATE) - **resolved, follow the SQLSTATE table.** The page's `SQL_DESC_UNNAMED` paragraph says a value other than `SQL_UNNAMED` returns `HY091`, while the `HY092` SQLSTATE row returns `HY092` when the field is `SQL_DESC_UNNAMED` and `ValuePtr` is `SQL_NAMED`. The page is internally inconsistent; SQLSRV32 returns `HY092`, matching the table. The host returns `HY092`. The scenario carries the captured `HY092` and is `PENDING_REPLAY` only until the field is writable.
+15. `SQL_DESC_NULLABLE` is read-only - **correction to the earlier field list.** The reference marks `SQL_DESC_NULLABLE` IRD: R, IPD: R, and the IPD paragraph says it "is always set to SQL_NULLABLE ... and cannot be set by an application". It is therefore not part of this writable set. No scenario writes it; the host keeps it read-only. The earlier queue note that listed it among writable fields is corrected here and in `docs/deferred.md`.
+16. `set_desc_field_ipd_parameter_type_invalid` (`SQL_DESC_PARAMETER_TYPE` `HY105`) - **resolved, Driver-Manager-screened; no host contract.** The reference marks the `HY105` row (DM); SQLSRV32 surfaces `HY105` through the Driver Manager (the diagnostic message names the DM). The scenario records the captured return and SQLSTATE but is classified `replay: flex`, `portability: dm`, so it is never replayed against the host. Valid `PARAMETER_TYPE` writes are covered by the IPD round-trip.
+17. Unbinding on a field write and type propagation - **out of scope, no scenario.** The reference says setting any field other than `SQL_DESC_COUNT` or the deferred pointer fields makes the record unbound, and says a writer may leave a dependent field such as `DATETIME_INTERVAL_CODE` to be set. This task did not add a probe for unbinding and no scenario asserts it, so the capture is silent; the host stores each field independently and does not propagate a type to `DATETIME_INTERVAL_CODE`. If a later probe shows SQLSRV32 unbinding, it becomes a new conflict; no row is added here.
+18. `SQL_DESC_DATETIME_INTERVAL_PRECISION` - **deferred, no scenario.** The record field's numeric identifier is 26, the same identifier the header field `SQL_DESC_ROWS_PROCESSED_PTR` uses. The host classifies 26 as the header everywhere, and the header rules are unchanged by this slice; making 26 a record field on the ARD, APD, or an explicit descriptor would change them. On the IPD the reference marks both names R/W, so the record interpretation is unresolvable without a kind-aware header rule. The field is therefore removed from this field set and recorded in `docs/deferred.md`. The reference rule, kept for that work: "This SQLINTEGER record field contains the interval leading precision if the SQL_DESC_TYPE field is SQL_INTERVAL. When the SQL_DESC_DATETIME_INTERVAL_CODE field is set to an interval data type, this field is set to the default interval leading precision." No capture step and no replay assertion exists for it; identifier 26 stays mapped to the header in the recorder and the harness.

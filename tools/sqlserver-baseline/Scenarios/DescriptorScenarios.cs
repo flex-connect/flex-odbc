@@ -2651,5 +2651,202 @@ internal static partial class Scenarios
             context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_TYPE);
             context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_OCTET_LENGTH);
         }),
+
+        // SQLSetDescField writable record-field extension: the reference's
+        // remaining R/W record fields. SQL_DESC_PRECISION, SCALE, LENGTH,
+        // DATETIME_INTERVAL_CODE, and NUM_PREC_RADIX are R/W on ARD/APD/IPD
+        // records and read only on the IRD; SQL_DESC_PARAMETER_TYPE and
+        // SQL_DESC_UNNAMED are IPD-only. Each field is read immediately after
+        // its write, because writing another record field can reset
+        // type-attribute defaults. NUM_PREC_RADIX is probed separately so a
+        // rejected write cannot leave the record undefined for the other
+        // reads. SQL_DESC_DATETIME_INTERVAL_PRECISION is deferred: its numeric
+        // id 26 collides with the ROWS_PROCESSED_PTR header.
+
+        new("set_desc_field_explicit_numeric_fields_round_trip", 5, "flex","portable", context =>
+        {
+            // The five numeric record fields written and read back one at a
+            // time on record 1 of an explicit descriptor.
+            (_, IntPtr dbc) = Setup(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_PRECISION, 10);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_PRECISION);
+            context.SetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_SCALE, 2);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_SCALE);
+            context.SetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_LENGTH, 12);
+            context.GetDescFieldNumeric(desc, 1, Odbc.SQL_DESC_LENGTH);
+            context.SetDescFieldNumeric(
+                desc, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE, Odbc.SQL_CODE_TIMESTAMP);
+            context.GetDescFieldNumeric(
+                desc, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE);
+        }),
+        new("set_desc_field_ard_numeric_fields_round_trip", 5, "flex","portable", context =>
+        {
+            // The same five fields on the implicit ARD record populated by
+            // SQLBindCol.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            context.SetDescFieldNumeric(ard, 1, Odbc.SQL_DESC_PRECISION, 10);
+            context.GetDescFieldNumeric(ard, 1, Odbc.SQL_DESC_PRECISION);
+            context.SetDescFieldNumeric(ard, 1, Odbc.SQL_DESC_SCALE, 2);
+            context.GetDescFieldNumeric(ard, 1, Odbc.SQL_DESC_SCALE);
+            context.SetDescFieldNumeric(ard, 1, Odbc.SQL_DESC_LENGTH, 12);
+            context.GetDescFieldNumeric(ard, 1, Odbc.SQL_DESC_LENGTH);
+            context.SetDescFieldNumeric(
+                ard, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE, Odbc.SQL_CODE_TIMESTAMP);
+            context.GetDescFieldNumeric(
+                ard, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE);
+        }),
+        new("set_desc_field_apd_numeric_fields_round_trip", 5, "flex","portable", context =>
+        {
+            // The same five fields on the implicit APD record populated by
+            // SQLBindParameter.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.SetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_PRECISION, 10);
+            context.GetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_PRECISION);
+            context.SetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_SCALE, 2);
+            context.GetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_SCALE);
+            context.SetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_LENGTH, 12);
+            context.GetDescFieldNumeric(apd, 1, Odbc.SQL_DESC_LENGTH);
+            context.SetDescFieldNumeric(
+                apd, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE, Odbc.SQL_CODE_TIMESTAMP);
+            context.GetDescFieldNumeric(
+                apd, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE);
+        }),
+        new("set_desc_field_ipd_numeric_fields_round_trip", 5, "flex","portable", context =>
+        {
+            // The five numeric fields plus the IPD-only
+            // SQL_DESC_PARAMETER_TYPE and SQL_DESC_UNNAMED on the implicit IPD
+            // record populated by SQLBindParameter. PARAMETER_TYPE is written
+            // as INPUT_OUTPUT to prove storage rather than the SQL_PARAM_INPUT
+            // default; UNNAMED has only one writable value (SQL_UNNAMED).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.SetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_PRECISION, 10);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_PRECISION);
+            context.SetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_SCALE, 2);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_SCALE);
+            context.SetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_LENGTH, 12);
+            context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_LENGTH);
+            context.SetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE, Odbc.SQL_CODE_TIMESTAMP);
+            context.GetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_DATETIME_INTERVAL_CODE);
+            context.SetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_PARAMETER_TYPE, Odbc.SQL_PARAM_INPUT_OUTPUT);
+            context.GetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_PARAMETER_TYPE);
+            context.SetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_UNNAMED, Odbc.SQL_UNNAMED);
+            context.GetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_UNNAMED);
+        }),
+        new("set_desc_field_num_prec_radix_application_descriptors", 5, "flex","portable", context =>
+        {
+            // SQL_DESC_NUM_PREC_RADIX on the implicit ARD and APD records.
+            // The reference marks it ARD/APD/IPD R/W. No read follows: a
+            // rejected write leaves the record undefined, and the capture
+            // records the write's own answer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.SetDescFieldNumeric(
+                ard, 1, Odbc.SQL_DESC_NUM_PREC_RADIX, 10,
+                match: ["return", "sql_state"]);
+            context.SetDescFieldNumeric(
+                apd, 1, Odbc.SQL_DESC_NUM_PREC_RADIX, 10,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_field_num_prec_radix_ipd", 5, "flex","portable", context =>
+        {
+            // SQL_DESC_NUM_PREC_RADIX on the implicit IPD record. The
+            // reference marks it IPD R/W; only the write is captured because a
+            // rejected write leaves the record undefined and no read may
+            // follow it.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.SetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_NUM_PREC_RADIX, 10,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_field_ipd_unnamed_named_rejected", 5, "flex","portable", context =>
+        {
+            // Setting the IPD SQL_DESC_UNNAMED to SQL_NAMED is the one value
+            // rule the SQLSTATE table names for these fields: HY092. (The
+            // SQL_DESC_UNNAMED paragraph says HY091; the spec records the
+            // internal inconsistency and follows the table.)
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.SetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_UNNAMED, Odbc.SQL_NAMED,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_field_ipd_parameter_type_invalid", 5, "flex","dm", context =>
+        {
+            // An invalid SQL_DESC_PARAMETER_TYPE is HY105, which the reference
+            // marks (DM). The Driver Manager may screen it before the driver,
+            // so the capture is reference-only and is never replayed.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr ipd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_PARAM_DESC, "ipd", "setup");
+            context.SetDescFieldNumeric(
+                ipd, 1, Odbc.SQL_DESC_PARAMETER_TYPE, 99,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_field_ird_numeric_field_read_only", 5, "flex","portable", context =>
+        {
+            // A writable-on-application-descriptors record field (PRECISION)
+            // is read-only on the IRD: HY016, the IRD rule the SQLSTATE table
+            // states for any IRD field other than the two pointer headers.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerNameNoRows, role: "setup");
+            IntPtr ird = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_IMP_ROW_DESC, "ird", "setup");
+            context.SetDescFieldNumeric(
+                ird, 1, Odbc.SQL_DESC_PRECISION, 10,
+                match: ["return", "sql_state"]);
+        }),
+        new("set_desc_field_application_descriptor_implementation_fields_rejected", 5, "flex","portable", context =>
+        {
+            // SQL_DESC_UNNAMED is unused on the ARD and
+            // SQL_DESC_PARAMETER_TYPE is unused on the APD; both are HY091
+            // (FieldIdentifier invalid for the DescriptorHandle).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 32);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard", "setup");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.SetDescFieldNumeric(
+                ard, 1, Odbc.SQL_DESC_UNNAMED, Odbc.SQL_UNNAMED,
+                match: ["return", "sql_state"]);
+            context.SetDescFieldNumeric(
+                apd, 1, Odbc.SQL_DESC_PARAMETER_TYPE, Odbc.SQL_PARAM_INPUT,
+                match: ["return", "sql_state"]);
+        }),
     ];
 }

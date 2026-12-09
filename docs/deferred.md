@@ -2411,15 +2411,32 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_MAX_IDENTIFIER_LEN` InfoType (D18 keeps that entrypoint out of this
   change); 128 is the value a later implementation must report.
 
-### 2026-12-06 — SQLSetDescField accepts only the captured field set — open
+### 2026-12-06 — SQLSetDescField writable record field set — scenarios added; implementation pending
 - Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)
 - Observed: only `SQL_DESC_CONCISE_TYPE`/`TYPE`, `OCTET_LENGTH`, the
   data/indicator/octet-length pointers, IPD `SQL_DESC_NAME`, and the header
-  fields are writable. Other reference R/W record fields (for example
-  `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and `SQL_DESC_NULLABLE`) return
-  `HY091`. No capture or spec scenario covers them.
-- Needed: add capture scenarios and extend the descriptor field model. The
-  host follows the captured contract for now.
+  fields are writable. Other reference R/W record fields (`SQL_DESC_PRECISION`,
+  `SQL_DESC_SCALE`, `SQL_DESC_NUM_PREC_RADIX`, `SQL_DESC_LENGTH`,
+  `SQL_DESC_DATETIME_INTERVAL_CODE`, and the IPD-only
+  `SQL_DESC_PARAMETER_TYPE`/`SQL_DESC_UNNAMED`) return `HY091`.
+  `SQL_DESC_NULLABLE` is **not** in this set: the reference marks it IRD: R,
+  IPD: R and says an application cannot set it, so it stays read-only.
+- Fixture added: the `feat/sql-set-desc-field-field-set` branch captures 10
+  scenarios for the writable set, its `HY016`/`HY091`/`HY092`/`HY105`
+  rejections, and the SQLSRV32 deviations. Spec:
+  `docs/test-specs/phase-5/sql-set-desc-field.md`.
+- Deferred: `SQL_DESC_DATETIME_INTERVAL_PRECISION` is removed from this set.
+  Its numeric identifier is 26, the same as the `SQL_DESC_ROWS_PROCESSED_PTR`
+  header. The host treats 26 as that header everywhere and this slice leaves the
+  header rules unchanged; the ARD/APD/explicit-descriptor record field would
+  require a kind-aware header rule, and the IPD is ambiguous because the
+  reference marks both names R/W. No scenario captures it (spec conflict 18).
+- Deviation: SQLSRV32 returns `SQL_ERROR`/`HY091` for
+  `SQL_DESC_NUM_PREC_RADIX` on the ARD, APD, and IPD although the reference
+  marks it R/W. The host follows the reference; the two capture scenarios
+  become explicit `PENDING_REPLAY` entries (spec conflict 13).
+- Needed: implement the writable record fields and move the round-trip
+  scenarios to the golden replay set.
 
 ### 2026-12-08 — SQLSetDescField DATA_PTR consistency check (`HY021`) — resolved for SQLSetDescField and SQLSetDescRec; SQLCopyDesc reuse open
 - Found by: odbc-coder, while implementing `SQLSetDescField` (Phase 5)

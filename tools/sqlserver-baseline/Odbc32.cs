@@ -166,6 +166,9 @@ internal static class Odbc
     internal const int SQL_BIND_BY_COLUMN = 0;
     internal const short SQL_PARAM_INPUT = 1;
     internal const short SQL_PARAM_INPUT_OUTPUT = 2;
+    // Values of SQL_DESC_UNNAMED.
+    internal const short SQL_NAMED = 0;
+    internal const short SQL_UNNAMED = 1;
     // The four statement attributes that return implicit descriptor handles.
     internal const int SQL_ATTR_APP_ROW_DESC = 10010;
     internal const int SQL_ATTR_APP_PARAM_DESC = 10011;
