@@ -144,8 +144,9 @@ other flow.
 - A missing required field, bad JSON, or a non-success HTTP status without an
   OAuth `error` is `HY000`; a non-success status with an `error` is `28000`,
   classified by the code. A network or TLS failure or the
-  `OAuth2HttpTimeoutMs` deadline is `08001`. A non-https endpoint is `IM001`
-  before any request.
+  `OAuth2HttpTimeoutMs` deadline is `08001`. A non-https explicit endpoint is
+  `IM001` before any request; a non-https advertised endpoint is `HY000`
+  (§2).
 - `device_code` is single-use, is never persisted, and is zeroized when the
   flow ends. It is carried as `Secret<String>`; `user_code`,
   `verification_uri`, and `verification_uri_complete` are `Secret<String>` too,
@@ -233,7 +234,7 @@ trait DeviceCodePresenter: Send + Sync {
 |---|---|
 | Missing explicit device authorization endpoint with no issuer, non-https explicit endpoint, configured client secret with `device_code`, unknown flow | `IM001` |
 | Device authorization, discovery, or token endpoint network/TLS failure or per-request timeout | `08001` |
-| Malformed device authorization response (missing required field, non-positive `expires_in`/`interval`), discovery metadata missing `device_authorization_endpoint`, malformed token response, non-Bearer token type | `HY000` |
+| Malformed device authorization response (missing required field, non-positive `expires_in`/`interval`), discovery metadata missing `device_authorization_endpoint` or advertising a non-https endpoint, malformed token response, non-Bearer token type | `HY000` |
 | Presenter failure | `HY000` |
 | `access_denied` | `28000` |
 | `expired_token`, or the device code `expires_in` reached | `28000` |
