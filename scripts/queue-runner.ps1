@@ -43,8 +43,8 @@ history only; no network or `gh`.
 
 .NOTES
 `-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, `-Remove`, and `-Checkpoint` work without
-it.
+`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-Checkpoint`, and `-AddTask`
+work without it.
 A run ignores `-RepoRoot`: lane N always resolves `.worktrees\lane<N>` under
 the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
@@ -57,6 +57,13 @@ dependencies they transitively wait on.
 `-Remove <task-id>` takes the queue lock and drops a task record, refusing a
 claimed task and printing the removed status. It is the locked alternative to
 hand-editing `tasks.json`; use `-Unblock` to retry or `-SetLane` to move a task.
+
+`-AddTask <file>` reads one JSON task record and appends it under the queue
+lock, refusing an existing id and any status other than `pending`. It applies
+the new-task defaults (`stage` fixture, zero attempts, no claim, no PR) and
+saves through the same normalizer, so the record lands at the bottom of its
+lane unless a `depends_on` moves it. A record without `touches` is never
+rebalanced.
 
 When an attempt ends, the runner prints its wall-clock runtime and the same
 setup/fixture/coder/review/delivery totals as `-Progress`, computed by one
@@ -133,6 +140,7 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
+.\scripts\queue-runner.ps1 -AddTask .\new-task.json
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
 .\scripts\queue-runner.ps1 -SelfTestTooling
 #>
@@ -162,6 +170,7 @@ param(
     [string]$Unblock,
     [string]$Remove,
     [string]$SetLane,
+    [string]$AddTask,
     [string]$Checkpoint,
     [string]$Event,
     [string]$Detail,
@@ -539,6 +548,41 @@ function Get-Tasks($queue) { @($queue.tasks) }
 
 function Find-Task($queue, [string]$Id) {
     Get-Tasks $queue | Where-Object { $_.id -eq $Id } | Select-Object -First 1
+}
+
+function Add-QueueTaskRecord($queue, $record) {
+    # Validate and normalize one new task record, then append it. Save-Queue
+    # owns ordering, so the caller only needs the lock and a re-read.
+    if ($null -eq $record -or $record -is [array]) {
+        throw '-AddTask expects one JSON task object, not an array or an empty file.'
+    }
+    $id = if ($record.PSObject.Properties['id']) { [string]$record.id } else { '' }
+    if (-not $id) { throw '-AddTask task record has no id.' }
+    [void](Get-TaskLane $record)
+    if (Find-Task $queue $id) {
+        throw "Task '$id' already exists; use -Checkpoint to update it or -Remove first."
+    }
+    $status = if ($record.PSObject.Properties['status']) { [string]$record.status } else { 'pending' }
+    if ($status -ne 'pending') {
+        throw "-AddTask adds a pending task (got '$status')."
+    }
+    foreach ($default in @(
+            @('status', 'pending'), @('stage', 'fixture'), @('pr', $null),
+            @('attempts', 0), @('claimed_at', $null),
+            @('claimed_by_pid', $null), @('last_error', $null))) {
+        $name = [string]$default[0]
+        if (-not $record.PSObject.Properties[$name]) {
+            $record | Add-Member -NotePropertyName $name -NotePropertyValue $default[1]
+        }
+    }
+    $record.status = 'pending'
+    $record.attempts = 0
+    $record.claimed_at = $null
+    $record.claimed_by_pid = $null
+    $record.last_error = $null
+    $record.pr = $null
+    $queue.tasks = @(Get-Tasks $queue) + $record
+    $record
 }
 
 function Get-TaskTouches($Task) {
@@ -2235,6 +2279,29 @@ function Invoke-ToolingSelfTests {
         }
     }
     Write-Host 'PASS conflict-repair-setting'
+
+    # --- add-task-record ---------------------------------------------------
+    $q = New-NormQueue @(
+        (New-NormTask 'existing' 2 'pending')
+    )
+    $added = Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'audit'; queue = 2 })
+    Assert-TlEqual $added.status 'pending' 'add-task-record' 'a new task defaults to pending'
+    Assert-TlEqual $added.stage 'fixture' 'add-task-record' 'a new task defaults to the fixture stage'
+    Assert-TlEqual $added.attempts 0 'add-task-record' 'a new task starts at zero attempts'
+    Assert-TlEqual $added.pr $null 'add-task-record' 'a new task has no PR'
+    Assert-TlEqual (@($q.tasks).Count) 2 'add-task-record' 'the record is appended'
+    Apply-NormOrder $q | Out-Null
+    Assert-TlEqual (Get-NormOrder $q) 'existing,audit' 'add-task-record' 'the appended task stays last in its lane'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'existing'; queue = 2 }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'a duplicate id must be refused'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad'; queue = 2; status = 'claimed' }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'a non-pending status must be refused'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad-lane'; queue = 3 }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'an invalid lane must be refused'
+    Write-Host 'PASS add-task-record'
 }
 
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
@@ -2463,8 +2530,28 @@ if ($Checkpoint) {
     return
 }
 
+if ($AddTask) {
+    $record = $null
+    try {
+        $record = Get-Content -LiteralPath $AddTask -Raw | ConvertFrom-Json
+    } catch {
+        throw "Could not read -AddTask JSON from '$AddTask': $($_.Exception.Message)"
+    }
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $added = Add-QueueTaskRecord $queue $record
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Host ("added {0} to lane {1} - {2}/{3} in {4}" -f `
+            $added.id, (Get-TaskLane $added), $added.status, $added.stage, $QueuePath)
+    return
+}
+
 if (-not $script:QueueNumberSet) {
-    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -Checkpoint, or -SetLane for the other modes.'
+    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -Checkpoint, -AddTask, or -SetLane for the other modes.'
 }
 
 Use-LaneWorktree $QueueNumber
