@@ -9,15 +9,13 @@ include!(concat!(env!("OUT_DIR"), "/dev.flexconnect.odbc.rs"));
 
 /// The unary gRPC service binding for the same envelope (ADR 0007 section 2).
 ///
-/// Generated from `proto/service.proto` into its own `OUT_DIR` subdirectory by
-/// the `grpc` feature. The stubs reference the message types in this crate
-/// through `extern_path`; no envelope or domain message is duplicated.
-#[cfg(feature = "grpc")]
+/// Generated from `proto/service.proto` into its own `OUT_DIR` subdirectory.
+/// The stubs reference the message types in this crate through `extern_path`;
+/// no envelope or domain message is duplicated.
 pub mod grpc {
     include!(concat!(env!("OUT_DIR"), "/grpc/dev.flexconnect.odbc.rs"));
 }
 
 /// Re-export of the gRPC runtime so callers can name generated request,
 /// response, and stream types without adding a second dependency.
-#[cfg(feature = "grpc")]
 pub use tonic;

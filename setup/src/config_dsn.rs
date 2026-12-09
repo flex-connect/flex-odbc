@@ -365,8 +365,11 @@ mod tests {
 
     fn fixture() -> Fixture {
         let config = DriverConfigFixture::new();
-        config.set("SidecarCommand", r"C:\unused\sidecar.exe");
         config.set("ProtocolType", "protobuf");
+        config.set("TransportEndpoint", "https://127.0.0.1:1");
+        let token = config.dir().join("token.txt");
+        std::fs::write(&token, "test-token").expect("write the token");
+        config.set("TransportTokenFile", &token.display().to_string());
         let schema = config.dir().join("setup-schema.json");
         std::fs::write(&schema, SCHEMA).expect("write the setup schema");
         config.set("SetupSchema", &schema.display().to_string());

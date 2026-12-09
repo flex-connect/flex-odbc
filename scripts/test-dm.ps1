@@ -16,18 +16,23 @@
 # ODBC Drivers value, and the healthy DSN are never modified.
 #
 #   .\scripts\test-dm.ps1                 # lifecycle + query coverage against a provisioned setup
-#   .\scripts\test-dm.ps1 -Provision      # create the missing HKLM driver and HKCU DSN (elevated)
+#   .\scripts\test-dm.ps1 -Provision      # mint TLS material, start the gRPC server, register (elevated)
 #   .\scripts\test-dm.ps1 -RequireRun     # a skip or a harness SKIP/no-PASS is a failure
 #   .\scripts\test-dm.ps1 -VerifyCleanup  # assert this invocation left nothing behind
 #   .\scripts\test-dm.ps1 -SetupSmoke     # interactive odbcad32 Test-button smoke
 #
-# -Provision writes the system-scope driver key and ODBC Drivers value under
-# HKLM (requires an elevated shell) and the user DSN under HKCU, creating only
-# missing keys and removing exactly what this invocation created. The Windows
-# DM resolves driver names from HKLM ODBCINST.INI; HKCU is not consulted for
-# driver definitions. A pre-existing driver key is never modified. -RequireRun
-# turns every skip into a FAIL, and -VerifyCleanup checks only the resources
-# this invocation created.
+# -Provision requires mandatory TLS. It mints a self-signed leaf for
+# `localhost`/`127.0.0.1`, a private key, and a random token; starts the Rust
+# sample's gRPC server once for the tier on an ephemeral port; writes
+# TransportEndpoint, ProtocolType, TransportTlsCa, TransportTlsServerName,
+# TransportTokenFile, and SetupSchema into the system-scope driver key; and
+# stops and reaps the server in `finally`. The system-scope driver key and the
+# ODBC Drivers value under HKLM require an elevated shell; the user DSN lives
+# under HKCU. The Windows DM resolves driver names from HKLM ODBCINST.INI; HKCU
+# is not consulted for driver definitions. A pre-existing driver key is never
+# modified and no server is started for it. -RequireRun turns every skip into a
+# FAIL, and -VerifyCleanup checks only the resources this invocation created,
+# including the reaped server process and the minted files.
 # -SetupSmoke keeps the manual %SystemRoot%\System32\odbcad32.exe flow: a human
 # adds a user DSN, clicks the setup dialog's Test button, sees the inline
 # success, and removes the DSN.
@@ -65,6 +70,132 @@ function Test-Elevated {
     $identity = [Security.Principal.WindowsIdentity]::GetCurrent()
     $principal = [Security.Principal.WindowsPrincipal]::new($identity)
     return $principal.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)
+}
+
+# Mint a self-signed TLS leaf for localhost/127.0.0.1, its PKCS#8 key, and a
+# random token. The leaf is its own CA, so TransportTlsCa points at the same
+# PEM. Files live in a unique temporary directory that Stop-TlsMaterial removes.
+function New-TlsMaterial {
+    $directory = Join-Path ([IO.Path]::GetTempPath()) ("flex-odbc-dm-" + [guid]::NewGuid().ToString("N"))
+    New-Item -ItemType Directory -Force -Path $directory | Out-Null
+    $script:MintedDirectory = $directory
+
+    $rsa = [System.Security.Cryptography.RSA]::Create(2048)
+    try {
+        $request = [System.Security.Cryptography.X509Certificates.CertificateRequest]::new(
+            "CN=localhost",
+            $rsa,
+            [System.Security.Cryptography.HashAlgorithmName]::SHA256,
+            [System.Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $sans = [System.Security.Cryptography.X509Certificates.SubjectAlternativeNameBuilder]::new()
+        $sans.AddDnsName("localhost")
+        $sans.AddIpAddress([System.Net.IPAddress]::Parse("127.0.0.1"))
+        $request.CertificateExtensions.Add($sans.Build())
+        $certificate = $request.CreateSelfSigned(
+            [DateTimeOffset]::UtcNow.AddMinutes(-5),
+            [DateTimeOffset]::UtcNow.AddDays(1))
+
+        $certPath = Join-Path $directory "server-cert.pem"
+        $keyPath = Join-Path $directory "server-key.pem"
+        [IO.File]::WriteAllText($certPath, $certificate.ExportCertificatePem())
+        [IO.File]::WriteAllText($keyPath, $rsa.ExportPkcs8PrivateKeyPem())
+    }
+    finally {
+        $rsa.Dispose()
+    }
+
+    $tokenPath = Join-Path $directory "token.txt"
+    $token = [Convert]::ToBase64String([System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32))
+    [IO.File]::WriteAllText($tokenPath, $token)
+
+    return [pscustomobject]@{
+        Directory = $directory
+        CertPath = $certPath
+        KeyPath = $keyPath
+        TokenPath = $tokenPath
+    }
+}
+
+# Start the Rust sample's gRPC server on an ephemeral port and wait (bounded)
+# for its listening line. The sample reads FLEX_ODBC_SAMPLE_DATA when it opens
+# a channel, so pass it to the child and restore the parent immediately.
+function Start-GrpcSidecar {
+    param($Material)
+    if (-not (Test-Path $Sidecar)) {
+        throw "the sample sidecar $Sidecar is missing; run cargo build -p flex-odbc-rust-sample."
+    }
+
+    $stdout = Join-Path $Material.Directory "sidecar.out.log"
+    $stderr = Join-Path $Material.Directory "sidecar.err.log"
+    $env:FLEX_ODBC_SAMPLE_DATA = $SampleData
+    try {
+        $process = Start-Process -FilePath $Sidecar -ArgumentList @(
+            "--tls-cert", "`"$($Material.CertPath)`"",
+            "--tls-key", "`"$($Material.KeyPath)`"",
+            "--bind", "127.0.0.1:0",
+            "--token-file", "`"$($Material.TokenPath)`""
+        ) -PassThru -NoNewWindow -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+    }
+    finally {
+        if ($null -eq $script:SavedSampleData) {
+            Remove-Item Env:FLEX_ODBC_SAMPLE_DATA -ErrorAction SilentlyContinue
+        } else {
+            $env:FLEX_ODBC_SAMPLE_DATA = $script:SavedSampleData
+        }
+    }
+    $script:SidecarProcess = $process
+
+    $deadline = [DateTime]::UtcNow.AddSeconds(30)
+    while ($true) {
+        if ($process.HasExited) {
+            $details = if (Test-Path $stderr) { Get-Content $stderr -Raw } else { "" }
+            throw "the gRPC sidecar exited before listening (exit $($process.ExitCode)): $details"
+        }
+        if (Test-Path $stderr) {
+            $match = Select-String -Path $stderr -Pattern 'rust-sidecar: grpc listening on (?<address>\S+)' |
+                Select-Object -First 1
+            if ($match) {
+                return "https://" + $match.Matches[0].Groups["address"].Value
+            }
+        }
+        if ([DateTime]::UtcNow -gt $deadline) {
+            throw "timed out waiting for the gRPC sidecar listening line in $stderr."
+        }
+        Start-Sleep -Milliseconds 100
+    }
+}
+
+function Stop-GrpcSidecar {
+    if ($null -eq $script:SidecarProcess) {
+        return
+    }
+    if (-not $script:SidecarProcess.HasExited) {
+        Stop-Process -Id $script:SidecarProcess.Id -Force -ErrorAction SilentlyContinue
+    }
+    $script:SidecarProcess.WaitForExit()
+}
+
+function Stop-TlsMaterial {
+    Stop-GrpcSidecar
+    if ($script:MintedDirectory -and (Test-Path $script:MintedDirectory)) {
+        Remove-Item -Path $script:MintedDirectory -Recurse -Force -ErrorAction SilentlyContinue
+    }
+}
+
+# Write the registered driver values: the ODBCINST.INI keys plus the mandatory
+# TLS endpoint and its trust material. Stale transport-selection values are
+# never written.
+function Set-DriverValues {
+    param([string]$Endpoint, $Material)
+    New-Item -Path $DriverKey -Force | Out-Null
+    New-ItemProperty -Path $DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $DriverKey -Name "TransportEndpoint" -Value $Endpoint -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $DriverKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $DriverKey -Name "TransportTlsCa" -Value $Material.CertPath -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $DriverKey -Name "TransportTlsServerName" -Value "localhost" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $DriverKey -Name "TransportTokenFile" -Value $Material.TokenPath -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $DriverKey -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
 }
 
 # Run the harness once and echo its report. The caller applies the skip /
@@ -173,8 +304,12 @@ $Dll = Join-Path $RepoRoot "target\release\flex_odbc.dll"
 $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
 $StagedSchema = Join-Path $RepoRoot "target\release\config\setup-schema.json"
 $Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
-# A full command line is split by the driver, so quote the path.
-$QuotedSidecar = '"' + $Sidecar + '"'
+$SampleData = Join-Path $RepoRoot "test-data"
+
+# Resources -Provision creates and the enclosing function's `finally` releases.
+$script:SidecarProcess = $null
+$script:MintedDirectory = $null
+$script:SavedSampleData = [Environment]::GetEnvironmentVariable("FLEX_ODBC_SAMPLE_DATA")
 
 # --- Registry keys ---------------------------------------------------------
 # The Driver Manager resolves driver names from HKLM ODBCINST.INI; user DSNs
@@ -187,7 +322,7 @@ $SourcesKey = Join-Path $IniRoot "ODBC Data Sources"
 $DsnKey = Join-Path $IniRoot $DsnName
 
 function Test-StagedSetup {
-    foreach ($path in @($Dll, $SetupDll, $StagedSchema, $Sidecar)) {
+    foreach ($path in @($Dll, $SetupDll, $StagedSchema)) {
         if (-not (Test-Path $path)) {
             Skip "the staged setup is missing $path; run .\scripts\build-sdk.ps1 first."
         }
@@ -236,12 +371,9 @@ function Invoke-Lifecycle {
                     Fail "the pre-existing driver key $DriverKey points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
                 }
             } else {
-                New-Item -Path $DriverKey -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "SidecarCommand" -Value $QuotedSidecar -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
+                $material = New-TlsMaterial
+                $endpoint = Start-GrpcSidecar -Material $material
+                Set-DriverValues -Endpoint $endpoint -Material $material
                 $createdDriverKey = $true
             }
 
@@ -314,11 +446,11 @@ function Invoke-Lifecycle {
                 # missing: an empty base with no flex-odbc driver subkey.
                 New-Item -Path (Join-Path "HKCU:" $missingRel) -Force | Out-Null
                 $createdShapeTree = $true
-                # unusable: a flex-odbc subkey whose protocol type is unsupported.
+                # unusable: a flex-odbc subkey whose endpoint is plaintext (IM001).
                 $unusableFlexKey = Join-Path "HKCU:" "$unusableRel\flex-odbc"
                 New-Item -Path $unusableFlexKey -Force | Out-Null
-                New-ItemProperty -Path $unusableFlexKey -Name "SidecarCommand" -Value "unused-sidecar.exe" -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $unusableFlexKey -Name "ProtocolType" -Value "carrier-pigeon" -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $unusableFlexKey -Name "TransportEndpoint" -Value "http://127.0.0.1:1" -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $unusableFlexKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
 
                 foreach ($shape in @(
                     @{ Name = "missing"; Root = $missingRel; Label = "config failure (missing)" },
@@ -395,6 +527,9 @@ function Invoke-Lifecycle {
                 Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
             }
         }
+        # Stop and reap the tier's gRPC server, then remove the minted TLS
+        # material and token.
+        Stop-TlsMaterial
     }
 
     if ($failure) {
@@ -427,6 +562,12 @@ function Invoke-Lifecycle {
             if ($createdShapeTree -and -not $parentExistedBefore[$key] -and (Test-Path $key)) {
                 $leftovers += $key
             }
+        }
+        if ($script:SidecarProcess -and -not $script:SidecarProcess.HasExited) {
+            $leftovers += "the gRPC sidecar process $($script:SidecarProcess.Id)"
+        }
+        if ($script:MintedDirectory -and (Test-Path $script:MintedDirectory)) {
+            $leftovers += $script:MintedDirectory
         }
         if ($leftovers) {
             Fail "cleanup left $($leftovers -join ', ')"
@@ -468,12 +609,9 @@ function Invoke-SetupSmoke {
                     Fail "the pre-existing driver key $DriverKey points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
                 }
             } else {
-                New-Item -Path $DriverKey -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "SidecarCommand" -Value $QuotedSidecar -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DriverKey -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
+                $material = New-TlsMaterial
+                $endpoint = Start-GrpcSidecar -Material $material
+                Set-DriverValues -Endpoint $endpoint -Material $material
                 $createdDriverKey = $true
             }
 
@@ -538,6 +676,7 @@ function Invoke-SetupSmoke {
                     Remove-Item -Path $DriverListKey -Force -ErrorAction SilentlyContinue
                 }
             }
+            Stop-TlsMaterial
         }
     }
 }

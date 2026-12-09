@@ -29,9 +29,7 @@ pub const ODBCINST_ROOT_ENV: &str = "FLEX_ODBC_ODBCINST_ROOT";
 /// entry lives under `ODBCINST.INI\<DRIVER_NAME>`.
 pub const DRIVER_NAME: &str = "flex-odbc";
 
-pub const REGISTRY_SIDECAR_COMMAND: &str = "SidecarCommand";
 pub const REGISTRY_PROTOCOL_TYPE: &str = "ProtocolType";
-pub const REGISTRY_TRANSPORT_TYPE: &str = "TransportType";
 pub const REGISTRY_TRANSPORT_ENDPOINT: &str = "TransportEndpoint";
 pub const REGISTRY_TRANSPORT_TLS_CA: &str = "TransportTlsCa";
 pub const REGISTRY_TRANSPORT_TLS_CERT: &str = "TransportTlsCert";
@@ -41,10 +39,8 @@ pub const REGISTRY_TRANSPORT_TOKEN_FILE: &str = "TransportTokenFile";
 pub const REGISTRY_SETUP_SCHEMA: &str = "SetupSchema";
 pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
 
-/// The former property keys, retained as diagnostic names.
-pub const PROPERTY_IMPLEMENTATION_CMD: &str = "implementation.cmd";
+/// The diagnostic names used for the registry values.
 pub const PROPERTY_PROTOCOL_TYPE: &str = "protocol.type";
-pub const PROPERTY_TRANSPORT_TYPE: &str = "transport.type";
 pub const PROPERTY_TRANSPORT_ENDPOINT: &str = "transport.endpoint";
 pub const PROPERTY_TRANSPORT_TLS_CA: &str = "transport.tls.ca";
 pub const PROPERTY_TRANSPORT_TLS_CERT: &str = "transport.tls.cert";
@@ -54,33 +50,10 @@ pub const PROPERTY_TRANSPORT_TOKEN_FILE: &str = "transport.token.file";
 pub const PROPERTY_SETUP_SCHEMA: &str = "setup.schema";
 pub const PROPERTY_SETUP_PROVIDER: &str = "setup.provider";
 
-/// The authentication values accepted only with `TransportType=grpc`, paired
-/// with the former property key used in diagnostics.
-pub const TRANSPORT_AUTH_VALUES: [(&str, &str); 5] = [
-    (REGISTRY_TRANSPORT_TLS_CA, PROPERTY_TRANSPORT_TLS_CA),
-    (REGISTRY_TRANSPORT_TLS_CERT, PROPERTY_TRANSPORT_TLS_CERT),
-    (REGISTRY_TRANSPORT_TLS_KEY, PROPERTY_TRANSPORT_TLS_KEY),
-    (
-        REGISTRY_TRANSPORT_TLS_SERVER_NAME,
-        PROPERTY_TRANSPORT_TLS_SERVER_NAME,
-    ),
-    (REGISTRY_TRANSPORT_TOKEN_FILE, PROPERTY_TRANSPORT_TOKEN_FILE),
-];
-
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
 
-/// The selected message channel. `TransportType` is absent or empty means
-/// `Pipe`.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TransportType {
-    /// A local sidecar process over anonymous pipes.
-    Pipe,
-    /// A remote endpoint over TLS.
-    Grpc,
-}
-
-/// The raw gRPC authentication values from the driver key.
+/// The raw authentication values from the driver key.
 ///
 /// Resolution into TLS material and a token happens at
 /// `SQLAllocHandle(ENV)`, because a file is read once then (ADR 0008
@@ -101,15 +74,11 @@ pub struct GrpcAuthKeys {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DriverConfig {
-    /// The selected transport.
-    pub transport_type: TransportType,
-    /// Shell command that starts the sidecar; `Some` only for `Pipe`.
-    pub implementation_cmd: Option<String>,
-    /// Wire protocol name; only `protobuf` is meaningful today.
+    /// Wire protocol name; validated as `protobuf` at load.
     pub protocol_type: String,
-    /// Remote endpoint; `Some` only for `Grpc`.
-    pub transport_endpoint: Option<TransportEndpoint>,
-    /// Raw gRPC authentication values; empty for `Pipe`.
+    /// The required remote endpoint.
+    pub transport_endpoint: TransportEndpoint,
+    /// Raw authentication values.
     pub grpc_auth: GrpcAuthKeys,
     /// Raw `SetupSchema` value.
     pub setup_schema: Option<PathBuf>,
@@ -121,7 +90,6 @@ impl DriverConfig {
     /// Resolve the endpoint classification, credentials, and TLS/token
     /// material. `base` is the DLL directory; relative material paths resolve
     /// against it.
-    #[cfg(feature = "grpc")]
     pub fn grpc_client_plan(
         &self,
         base: &std::path::Path,
@@ -130,18 +98,14 @@ impl DriverConfig {
     }
 }
 
-/// Test-only constructor for code that needs a gRPC `DriverConfig` without a
+/// Test-only constructor for code that needs a `DriverConfig` without a
 /// registry key.
-#[cfg(all(test, feature = "grpc"))]
+#[cfg(test)]
 impl DriverConfig {
     pub(crate) fn test_grpc(endpoint: &str, auth: GrpcAuthKeys) -> Self {
         Self {
-            transport_type: TransportType::Grpc,
-            implementation_cmd: None,
             protocol_type: "protobuf".to_owned(),
-            transport_endpoint: Some(
-                TransportEndpoint::parse(endpoint).expect("a valid test endpoint"),
-            ),
+            transport_endpoint: TransportEndpoint::parse(endpoint).expect("a valid test endpoint"),
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
@@ -352,9 +316,7 @@ fn resolve_driver_key(
 /// absent value is absent, not an error.
 #[derive(Debug, Default, Clone)]
 struct RegistryValues {
-    sidecar_command: Option<String>,
     protocol_type: Option<String>,
-    transport_type: Option<String>,
     transport_endpoint: Option<String>,
     tls_ca: Option<String>,
     tls_cert: Option<String>,
@@ -368,12 +330,11 @@ struct RegistryValues {
 impl RegistryValues {
     /// Whether the key supplies any connection configuration. Setup values do
     /// not count: they must not turn an otherwise empty key into a usable
-    /// configuration.
+    /// configuration. Unknown values, including a stale `SidecarCommand` or
+    /// `TransportType`, are not read and do not count.
     fn has_any_connection_value(&self) -> bool {
         [
-            &self.sidecar_command,
             &self.protocol_type,
-            &self.transport_type,
             &self.transport_endpoint,
             &self.tls_ca,
             &self.tls_cert,
@@ -428,19 +389,16 @@ impl DriverConfig {
             property,
             key: key.to_owned(),
         };
-        let inapplicable = |property: &'static str, value: String| {
-            ConfigError::InapplicableTransportProperty { property, value }
-        };
 
-        let transport_type = match value(&values.transport_type).as_deref() {
-            Some(value) if value.eq_ignore_ascii_case("pipe") => TransportType::Pipe,
-            Some(value) if value.eq_ignore_ascii_case("grpc") => TransportType::Grpc,
-            Some(value) => return Err(ConfigError::InvalidTransportType(value.to_owned())),
-            None => TransportType::Pipe,
-        };
+        let protocol_type =
+            value(&values.protocol_type).ok_or_else(|| missing(PROPERTY_PROTOCOL_TYPE))?;
+        if !protocol_type.eq_ignore_ascii_case("protobuf") {
+            return Err(ConfigError::UnsupportedProtocol(protocol_type));
+        }
+        let endpoint = value(&values.transport_endpoint)
+            .ok_or_else(|| missing(PROPERTY_TRANSPORT_ENDPOINT))?;
+        let transport_endpoint = TransportEndpoint::parse(&endpoint)?;
 
-        // `IpcTimeoutMs` is not a configuration key: a stale value is an
-        // unknown registry value and is ignored.
         let grpc_auth = GrpcAuthKeys {
             ca: value(&values.tls_ca).map(PathBuf::from),
             cert: value(&values.tls_cert).map(PathBuf::from),
@@ -448,50 +406,9 @@ impl DriverConfig {
             server_name: value(&values.tls_server_name),
             token_file: value(&values.token_file).map(PathBuf::from),
         };
-
-        let (implementation_cmd, protocol_type, transport_endpoint) = match transport_type {
-            TransportType::Pipe => {
-                if let Some(endpoint) = value(&values.transport_endpoint) {
-                    return Err(inapplicable(PROPERTY_TRANSPORT_ENDPOINT, endpoint));
-                }
-                for (registry, property) in TRANSPORT_AUTH_VALUES {
-                    let present = match registry {
-                        REGISTRY_TRANSPORT_TLS_CA => value(&values.tls_ca),
-                        REGISTRY_TRANSPORT_TLS_CERT => value(&values.tls_cert),
-                        REGISTRY_TRANSPORT_TLS_KEY => value(&values.tls_key),
-                        REGISTRY_TRANSPORT_TLS_SERVER_NAME => value(&values.tls_server_name),
-                        REGISTRY_TRANSPORT_TOKEN_FILE => value(&values.token_file),
-                        _ => None,
-                    };
-                    if let Some(present) = present {
-                        return Err(inapplicable(property, present));
-                    }
-                }
-                let command = value(&values.sidecar_command)
-                    .ok_or_else(|| missing(PROPERTY_IMPLEMENTATION_CMD))?;
-                let protocol =
-                    value(&values.protocol_type).ok_or_else(|| missing(PROPERTY_PROTOCOL_TYPE))?;
-                (Some(command), protocol, None)
-            }
-            TransportType::Grpc => {
-                let protocol =
-                    value(&values.protocol_type).ok_or_else(|| missing(PROPERTY_PROTOCOL_TYPE))?;
-                let endpoint = value(&values.transport_endpoint)
-                    .ok_or_else(|| missing(PROPERTY_TRANSPORT_ENDPOINT))?;
-                let endpoint = TransportEndpoint::parse(&endpoint)?;
-                if grpc_auth.cert.is_some() != grpc_auth.key.is_some() {
-                    return Err(ConfigError::IncompleteTlsIdentity);
-                }
-                if let Some(command) = value(&values.sidecar_command) {
-                    return Err(inapplicable(PROPERTY_IMPLEMENTATION_CMD, command));
-                }
-                (None, protocol, Some(endpoint))
-            }
-        };
+        crate::transport::validate_credentials(&transport_endpoint, &grpc_auth)?;
 
         Ok(Self {
-            transport_type,
-            implementation_cmd,
             protocol_type,
             transport_endpoint,
             grpc_auth,
@@ -531,9 +448,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
     };
 
     Ok(RegistryValues {
-        sidecar_command: read(REGISTRY_SIDECAR_COMMAND)?,
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
-        transport_type: read(REGISTRY_TRANSPORT_TYPE)?,
         transport_endpoint: read(REGISTRY_TRANSPORT_ENDPOINT)?,
         tls_ca: read(REGISTRY_TRANSPORT_TLS_CA)?,
         tls_cert: read(REGISTRY_TRANSPORT_TLS_CERT)?,
@@ -614,10 +529,11 @@ pub(crate) mod test_support {
             Self::with_driver_key(false)
         }
 
-        /// A key that loads but is unusable: `SidecarCommand` only.
+        /// A key that loads but is unusable: a plaintext endpoint.
         pub(crate) fn unusable() -> Self {
             let key = Self::new();
-            key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
+            key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+            key.set(REGISTRY_TRANSPORT_ENDPOINT, "http://127.0.0.1:1");
             key
         }
 
@@ -681,274 +597,183 @@ mod tests {
     }
 
     #[cfg(windows)]
-    fn pipe_key() -> TestDriverKey {
-        let key = TestDriverKey::new();
-        key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
-        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-        key
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_pipe_minimal_loads() {
-        let key = pipe_key();
-        let loaded = load(&key).expect("load");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-        assert_eq!(
-            loaded.config.implementation_cmd.as_deref(),
-            Some("sidecar.exe")
-        );
-        assert_eq!(loaded.config.protocol_type, "protobuf");
-        assert_eq!(loaded.config.transport_endpoint, None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_empty_transport_type_defaults_to_pipe() {
-        let key = pipe_key();
-        key.set(REGISTRY_TRANSPORT_TYPE, "");
-        let loaded = load(&key).expect("load");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-        assert_eq!(loaded.config.transport_endpoint, None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_explicit_pipe_transport_loads() {
-        let key = pipe_key();
-        key.set(REGISTRY_TRANSPORT_TYPE, "pipe");
-        let loaded = load(&key).expect("load");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-        assert_eq!(
-            loaded.config.implementation_cmd.as_deref(),
-            Some("sidecar.exe")
-        );
-        assert_eq!(loaded.config.transport_endpoint, None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_transport_type_is_case_insensitive() {
-        let pipe = pipe_key();
-        pipe.set(REGISTRY_TRANSPORT_TYPE, "PIPE");
-        assert_eq!(
-            load(&pipe).expect("pipe").config.transport_type,
-            TransportType::Pipe
-        );
-
-        let grpc = TestDriverKey::new();
-        grpc.set(REGISTRY_TRANSPORT_TYPE, "GRPC");
-        grpc.set(REGISTRY_TRANSPORT_ENDPOINT, "https://host:443");
-        grpc.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-        assert_eq!(
-            load(&grpc).expect("grpc").config.transport_type,
-            TransportType::Grpc
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_invalid_transport_type_im001() {
-        let key = pipe_key();
-        key.set(REGISTRY_TRANSPORT_TYPE, "socket");
-        let error = load(&key).expect_err("invalid selector");
-        assert!(matches!(
-            &error,
-            ConfigError::InvalidTransportType(value) if value == "socket"
-        ));
-        assert!(error.to_string().contains("socket"), "{error}");
-        assert_eq!(error.sql_state(), "IM001");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_pipe_missing_sidecar_command_im001() {
-        let key = TestDriverKey::new();
-        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-        let error = load(&key).expect_err("missing command");
-        match &error {
-            ConfigError::MissingRegistryValue { property, key } => {
-                assert_eq!(*property, "implementation.cmd");
-                assert!(key.contains("flex-odbc"), "{key}");
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-        assert_eq!(error.sql_state(), "IM001");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_pipe_missing_protocol_type_im001() {
-        let key = TestDriverKey::new();
-        key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
-        let error = load(&key).expect_err("missing protocol");
-        assert!(matches!(
-            &error,
-            ConfigError::MissingRegistryValue {
-                property: "protocol.type",
-                ..
-            }
-        ));
-        assert_eq!(error.sql_state(), "IM001");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_pipe_with_transport_endpoint_im001() {
-        let key = pipe_key();
-        key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://host:443");
-        let error = load(&key).expect_err("inapplicable endpoint");
-        match &error {
-            ConfigError::InapplicableTransportProperty { property, value } => {
-                assert_eq!(*property, "transport.endpoint");
-                assert_eq!(value, "https://host:443");
-            }
-            other => panic!("unexpected error: {other}"),
-        }
-        assert_eq!(error.sql_state(), "IM001");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_pipe_with_each_tls_and_token_file_value_im001() {
-        for (registry, property, value) in [
-            (REGISTRY_TRANSPORT_TLS_CA, "transport.tls.ca", "ca.pem"),
-            (
-                REGISTRY_TRANSPORT_TLS_CERT,
-                "transport.tls.cert",
-                "cert.pem",
-            ),
-            (REGISTRY_TRANSPORT_TLS_KEY, "transport.tls.key", "key.pem"),
-            (
-                REGISTRY_TRANSPORT_TLS_SERVER_NAME,
-                "transport.tls.server_name",
-                "server.example",
-            ),
-            (
-                REGISTRY_TRANSPORT_TOKEN_FILE,
-                "transport.token.file",
-                "token",
-            ),
-        ] {
-            let key = pipe_key();
-            key.set(registry, value);
-            let error = load(&key).expect_err("inapplicable auth value");
-            assert!(
-                matches!(
-                    &error,
-                    ConfigError::InapplicableTransportProperty { property: actual, .. }
-                        if *actual == property
-                ),
-                "{property}: {error}"
-            );
-            assert_eq!(error.sql_state(), "IM001");
-
-            let empty = pipe_key();
-            empty.set(registry, "");
-            load(&empty).expect("an empty value counts as absent");
-        }
-
-        // The literal and environment token names are unknown values now.
-        let key = pipe_key();
-        key.set("TransportToken", "literal-secret");
-        key.set("TransportTokenEnv", "FLEX_TOKEN");
-        let loaded = load(&key).expect("unknown token values are ignored");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-    }
-
-    #[cfg(windows)]
     fn grpc_key() -> TestDriverKey {
         let key = TestDriverKey::new();
-        key.set(REGISTRY_TRANSPORT_TYPE, "grpc");
-        key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://host:443");
         key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
+        key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
         key
     }
 
     #[cfg(windows)]
     #[test]
     fn registry_grpc_parses_endpoint_and_protocol() {
-        let key = grpc_key();
-        let loaded = load(&key).expect("load");
-        assert_eq!(loaded.config.transport_type, TransportType::Grpc);
-        assert_eq!(loaded.config.implementation_cmd, None);
-        assert_eq!(
-            loaded.config.transport_endpoint,
-            Some(TransportEndpoint::parse("https://host:443").expect("parse"))
-        );
-        assert_eq!(loaded.config.protocol_type, "protobuf");
+        for protocol in ["protobuf", "PROTOBUF", "Protobuf"] {
+            let key = grpc_key();
+            key.set(REGISTRY_PROTOCOL_TYPE, protocol);
+            let loaded = load(&key).expect("load");
+            assert_eq!(loaded.config.protocol_type, protocol);
+            assert_eq!(
+                loaded.config.transport_endpoint,
+                TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")
+            );
+            assert_eq!(
+                loaded.config.grpc_auth.token_file,
+                Some(PathBuf::from("token"))
+            );
+        }
     }
 
     #[cfg(windows)]
     #[test]
-    fn registry_grpc_missing_endpoint_im001() {
+    fn registry_missing_endpoint_im001() {
         for endpoint in [None, Some("")] {
             let key = TestDriverKey::new();
-            key.set(REGISTRY_TRANSPORT_TYPE, "grpc");
             key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
             if let Some(endpoint) = endpoint {
                 key.set(REGISTRY_TRANSPORT_ENDPOINT, endpoint);
             }
             let error = load(&key).expect_err("missing endpoint");
-            assert!(matches!(
-                &error,
-                ConfigError::MissingRegistryValue {
-                    property: "transport.endpoint",
-                    ..
-                }
-            ));
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::MissingRegistryValue {
+                        property: "transport.endpoint",
+                        ..
+                    }
+                ),
+                "{error}"
+            );
             assert_eq!(error.sql_state(), "IM001");
         }
     }
 
     #[cfg(windows)]
     #[test]
-    fn registry_grpc_missing_protocol_type_im001() {
-        let key = TestDriverKey::new();
-        key.set(REGISTRY_TRANSPORT_TYPE, "grpc");
-        key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://host:443");
-        let error = load(&key).expect_err("missing protocol");
-        assert!(matches!(
-            &error,
-            ConfigError::MissingRegistryValue {
-                property: "protocol.type",
-                ..
+    fn registry_missing_protocol_im001() {
+        for protocol in [None, Some("")] {
+            let key = TestDriverKey::new();
+            key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
+            key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
+            if let Some(protocol) = protocol {
+                key.set(REGISTRY_PROTOCOL_TYPE, protocol);
             }
-        ));
-        assert_eq!(error.sql_state(), "IM001");
+            let error = load(&key).expect_err("missing protocol");
+            assert!(
+                matches!(
+                    &error,
+                    ConfigError::MissingRegistryValue {
+                        property: "protocol.type",
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            assert!(error.to_string().contains("protocol.type"), "{error}");
+            assert_eq!(error.sql_state(), "IM001");
+        }
     }
 
     #[cfg(windows)]
     #[test]
-    fn registry_grpc_with_sidecar_command_im001() {
+    fn registry_non_protobuf_protocol_im001() {
         let key = grpc_key();
-        key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
-        let error = load(&key).expect_err("inapplicable command");
-        match &error {
-            ConfigError::InapplicableTransportProperty { property, value } => {
-                assert_eq!(*property, "implementation.cmd");
-                assert_eq!(value, "sidecar.exe");
-            }
-            other => panic!("unexpected error: {other}"),
-        }
+        key.set(REGISTRY_PROTOCOL_TYPE, "carrier-pigeon");
+        let error = load(&key).expect_err("unsupported protocol");
+        assert!(
+            matches!(&error, ConfigError::UnsupportedProtocol(value) if value == "carrier-pigeon"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("protocol.type"), "{error}");
         assert_eq!(error.sql_state(), "IM001");
     }
 
     #[cfg(windows)]
     #[test]
-    fn registry_grpc_cert_without_key_im001() {
-        for (cert, key_value) in [(Some("cert.pem"), None::<&str>), (None, Some("key.pem"))] {
-            let key = grpc_key();
-            if let Some(cert) = cert {
-                key.set(REGISTRY_TRANSPORT_TLS_CERT, cert);
-            }
-            if let Some(key_value) = key_value {
-                key.set(REGISTRY_TRANSPORT_TLS_KEY, key_value);
-            }
-            let error = load(&key).expect_err("incomplete identity");
-            assert!(matches!(error, ConfigError::IncompleteTlsIdentity));
-            assert_eq!(error.sql_state(), "IM001");
-        }
+    fn registry_unparseable_endpoint_im001() {
+        let key = grpc_key();
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, "not-a-url");
+        let error = load(&key).expect_err("invalid endpoint");
+        assert!(
+            matches!(error, ConfigError::InvalidEndpoint { .. }),
+            "{error}"
+        );
+        assert!(error.to_string().contains("https://host[:port]"), "{error}");
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_plaintext_endpoint_im001() {
+        let key = grpc_key();
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, "http://127.0.0.1:1");
+        let error = load(&key).expect_err("plaintext endpoint");
+        assert!(
+            error
+                .to_string()
+                .contains("only the https scheme is accepted"),
+            "{error}"
+        );
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_missing_credential_im001() {
+        let loopback = TestDriverKey::new();
+        loopback.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        loopback.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
+        let error = load(&loopback).expect_err("loopback credential");
+        assert!(
+            matches!(error, ConfigError::LoopbackCredentialRequired { .. }),
+            "{error}"
+        );
+        assert_eq!(error.sql_state(), "IM001");
+
+        let remote = TestDriverKey::new();
+        remote.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        remote.set(REGISTRY_TRANSPORT_ENDPOINT, "https://example.com:443");
+        let error = load(&remote).expect_err("remote mutual TLS");
+        assert!(
+            matches!(error, ConfigError::RemoteMutualTlsRequired { .. }),
+            "{error}"
+        );
+        assert_eq!(error.sql_state(), "IM001");
+
+        let half = grpc_key();
+        half.set(REGISTRY_TRANSPORT_TLS_CERT, "cert.pem");
+        let error = load(&half).expect_err("incomplete identity");
+        assert!(
+            matches!(error, ConfigError::IncompleteTlsIdentity),
+            "{error}"
+        );
+        assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_stale_keys_ignored() {
+        let key = grpc_key();
+        key.set("TransportType", "pipe");
+        key.set("SidecarCommand", r"C:\nope.exe");
+        key.set("IpcTimeoutMs", "1");
+        let loaded = load(&key).expect("stale keys are ignored");
+        assert_eq!(
+            loaded.config.transport_endpoint,
+            TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_stale_keys_only_is_not_found_im002() {
+        let key = TestDriverKey::new();
+        key.set("TransportType", "pipe");
+        key.set("SidecarCommand", r"C:\nope.exe");
+        key.set("IpcTimeoutMs", "1");
+        let error = load(&key).expect_err("no connection values");
+        assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
+        assert_eq!(error.sql_state(), "IM002");
     }
 
     #[cfg(windows)]
@@ -959,7 +784,6 @@ mod tests {
         key.set(REGISTRY_TRANSPORT_TLS_CERT, "cert.pem");
         key.set(REGISTRY_TRANSPORT_TLS_KEY, "key.pem");
         key.set(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "server.example");
-        key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
         let loaded = load(&key).expect("load");
         assert_eq!(
             loaded.config.grpc_auth,
@@ -975,88 +799,8 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn registry_empty_value_counts_as_absent() {
-        let key = pipe_key();
-        for registry in [
-            REGISTRY_TRANSPORT_TYPE,
-            REGISTRY_TRANSPORT_ENDPOINT,
-            REGISTRY_TRANSPORT_TLS_CA,
-            REGISTRY_TRANSPORT_TLS_CERT,
-            REGISTRY_TRANSPORT_TLS_KEY,
-            REGISTRY_TRANSPORT_TLS_SERVER_NAME,
-            REGISTRY_TRANSPORT_TOKEN_FILE,
-            REGISTRY_SETUP_SCHEMA,
-            REGISTRY_SETUP_PROVIDER,
-        ] {
-            key.set(registry, "");
-        }
-        let loaded = load(&key).expect("empty values count as absent");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-        assert_eq!(loaded.config.transport_endpoint, None);
-        assert_eq!(loaded.config.grpc_auth, GrpcAuthKeys::default());
-        assert_eq!(loaded.config.setup_schema, None);
-        assert_eq!(loaded.config.setup_provider, None);
-
-        // An empty required value is still absent, so it is a missing value.
-        for (registry, property) in [
-            (REGISTRY_SIDECAR_COMMAND, PROPERTY_IMPLEMENTATION_CMD),
-            (REGISTRY_PROTOCOL_TYPE, PROPERTY_PROTOCOL_TYPE),
-        ] {
-            let key = pipe_key();
-            key.set(registry, "");
-            let error = load(&key).expect_err("an empty required value is missing");
-            assert!(
-                matches!(
-                    &error,
-                    ConfigError::MissingRegistryValue { property: actual, .. } if *actual == property
-                ),
-                "{property}: {error}"
-            );
-            assert_eq!(error.sql_state(), "IM001");
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_stale_ipc_timeout_is_ignored() {
-        for value in ["1500", "0", "-1", "soon", ""] {
-            let key = pipe_key();
-            key.set("IpcTimeoutMs", value);
-            let loaded = load(&key).expect("a stale timeout is an unknown value");
-            assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-            assert_eq!(
-                loaded.config.implementation_cmd.as_deref(),
-                Some("sidecar.exe")
-            );
-        }
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_ipc_timeout_alone_is_not_found_im002() {
-        let key = TestDriverKey::new();
-        key.set("IpcTimeoutMs", "1000");
-        let error = load(&key).expect_err("no connection values");
-        assert!(matches!(error, ConfigError::NotFound { .. }));
-        assert_eq!(error.sql_state(), "IM002");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_setup_and_timeout_only_key_is_not_found_im002() {
-        let key = TestDriverKey::new();
-        key.set(REGISTRY_SETUP_SCHEMA, "schema.json");
-        key.set(REGISTRY_SETUP_PROVIDER, "provider.exe");
-        key.set("IpcTimeoutMs", "1000");
-        let error = load(&key).expect_err("no connection values");
-        assert!(matches!(error, ConfigError::NotFound { .. }));
-        assert_eq!(error.sql_state(), "IM002");
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn registry_setup_values_load() {
-        let key = pipe_key();
+        let key = grpc_key();
         key.set(REGISTRY_SETUP_SCHEMA, r"C:\setup\schema.json");
         key.set(REGISTRY_SETUP_PROVIDER, r"C:\setup\provider.exe");
         let loaded = load(&key).expect("load");
@@ -1073,7 +817,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn registry_setup_values_absent_are_none() {
-        let loaded = load(&pipe_key()).expect("load");
+        let loaded = load(&grpc_key()).expect("load");
         assert_eq!(loaded.config.setup_schema, None);
         assert_eq!(loaded.config.setup_provider, None);
     }
@@ -1105,17 +849,15 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn registry_unknown_values_are_ignored() {
-        let key = pipe_key();
+        let key = grpc_key();
         key.set("IpcMode", "socket");
         key.set_u32("IpcModeDword", 7);
         key.set("TransportToken", "literal-secret");
         key.set("TransportTokenEnv", "FLEX_TOKEN");
-        key.set("transport.type", "socket");
         let loaded = load(&key).expect("unknown values are ignored");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
         assert_eq!(
-            loaded.config.implementation_cmd.as_deref(),
-            Some("sidecar.exe")
+            loaded.config.transport_endpoint,
+            TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")
         );
     }
 
@@ -1127,7 +869,7 @@ mod tests {
         let file = temp.path().join("driver.properties");
         std::fs::write(
             &file,
-            "implementation.cmd=env-sidecar.exe\nprotocol.type=protobuf\n",
+            "protocol.type=protobuf\ntransport.endpoint=https://127.0.0.1:443\n",
         )
         .expect("write driver.properties");
 
@@ -1206,7 +948,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn base_is_the_dll_directory() {
-        let loaded = load(&pipe_key()).expect("load");
+        let loaded = load(&grpc_key()).expect("load");
         assert_eq!(
             loaded.base,
             platform::current_module_dir().unwrap_or_default()
@@ -1217,10 +959,11 @@ mod tests {
     #[test]
     fn missing_registry_value_names_the_property_and_key() {
         let key = TestDriverKey::new();
-        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-        let error = load(&key).expect_err("missing command");
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
+        key.set(REGISTRY_TRANSPORT_TOKEN_FILE, "token");
+        let error = load(&key).expect_err("missing protocol");
         let message = error.to_string();
-        assert!(message.contains("implementation.cmd"), "{message}");
+        assert!(message.contains("protocol.type"), "{message}");
         assert!(message.contains("HKCU\\"), "{message}");
         assert!(message.contains(key.path()), "{message}");
         assert_eq!(error.sql_state(), "IM001");
@@ -1228,52 +971,10 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn registry_only_resolution_uses_no_property_file() {
-        let loaded = load(&pipe_key()).expect("load");
-        assert_eq!(
-            loaded.config.implementation_cmd.as_deref(),
-            Some("sidecar.exe")
-        );
-        assert_eq!(loaded.config.protocol_type, "protobuf");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn invalid_transport_values_are_carried_through_unchanged() {
-        let key = TestDriverKey::new();
-        key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
-        key.set(REGISTRY_PROTOCOL_TYPE, "carrier-pigeon");
-        key.set("IpcMode", "socket");
-
-        let loaded = load(&key).expect("load");
-        assert_eq!(loaded.config.protocol_type, "carrier-pigeon");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_ipc_mode_is_ignored() {
-        let key = pipe_key();
-        key.set_u32("IpcMode", 7);
-        let loaded = load(&key).expect("a DWORD IpcMode is ignored");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-        assert_eq!(
-            loaded.config.implementation_cmd.as_deref(),
-            Some("sidecar.exe")
-        );
-
-        key.set("IpcMode", "socket");
-        let loaded = load(&key).expect("a string IpcMode is ignored");
-        assert_eq!(loaded.config.transport_type, TransportType::Pipe);
-    }
-
-    #[cfg(windows)]
-    #[test]
     fn test_key_is_removed_when_dropped() {
         let path = {
             let key = TestDriverKey::new();
-            key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
+            key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
             key.path().to_owned()
         };
 
@@ -1372,12 +1073,13 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn load_for_driver_reads_sidecar_and_setup_from_the_resolved_key() {
+    fn load_for_driver_reads_endpoint_and_setup_from_the_resolved_key() {
         let key = TestDriverKey::new();
         let driver = key.create_subkey("Sample Driver");
         for (name, value) in [
-            (REGISTRY_SIDECAR_COMMAND, "sample-sidecar.exe"),
             (REGISTRY_PROTOCOL_TYPE, "protobuf"),
+            (REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443"),
+            (REGISTRY_TRANSPORT_TOKEN_FILE, "token"),
             (REGISTRY_SETUP_SCHEMA, r"C:\setup\schema.json"),
             (REGISTRY_SETUP_PROVIDER, r"C:\setup\provider.exe"),
         ] {
@@ -1386,8 +1088,8 @@ mod tests {
 
         let loaded = load_named(&key, "Sample Driver").expect("load");
         assert_eq!(
-            loaded.config.implementation_cmd.as_deref(),
-            Some("sample-sidecar.exe")
+            loaded.config.transport_endpoint,
+            TransportEndpoint::parse("https://127.0.0.1:443").expect("parse")
         );
         assert_eq!(loaded.config.protocol_type, "protobuf");
         assert_eq!(
@@ -1413,19 +1115,10 @@ mod tests {
     #[test]
     fn registry_typed_required_value_classifies_as_im001() {
         let key = TestDriverKey::new();
-        key.set_u32(REGISTRY_SIDECAR_COMMAND, 7);
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set_u32(REGISTRY_TRANSPORT_ENDPOINT, 7);
         let error = load(&key).expect_err("non-string");
         assert!(matches!(error, ConfigError::RegistryType { .. }));
         assert_eq!(error.sql_state(), "IM001");
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_only_complete_entry_has_no_failure() {
-        let loaded = load(&pipe_key()).expect("load");
-        assert_eq!(
-            loaded.config.implementation_cmd.as_deref(),
-            Some("sidecar.exe")
-        );
     }
 }

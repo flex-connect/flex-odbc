@@ -2123,8 +2123,8 @@ mod tests {
     }
 
     /// An environment whose configuration discovery failed, plus a host-only
-    /// DBC. `unusable` chooses `IM001` (a key missing `protocol.type`) over
-    /// `IM002` (a missing driver key).
+    /// DBC. `unusable` chooses `IM001` (an unusable endpoint) over `IM002` (a
+    /// missing driver key).
     fn config_failed_dbc(unusable: bool) -> (TestDriverKey, SQLHANDLE, SQLHANDLE) {
         let key = if unusable {
             TestDriverKey::unusable()
@@ -2212,7 +2212,11 @@ mod tests {
         let connection = dbc_object(dbc);
         let records = connection.diags.records();
         assert_eq!(records[0].state_str(), "IM001");
-        assert!(records[0].message.contains("protocol.type"));
+        assert!(
+            records[0].message.contains("transport.endpoint"),
+            "{}",
+            records[0].message
+        );
         assert!(!connection.connected.load(Ordering::Acquire));
         free_pair(env, dbc);
     }

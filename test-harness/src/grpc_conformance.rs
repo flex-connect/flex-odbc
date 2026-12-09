@@ -1,8 +1,7 @@
-//! End-to-end gRPC conformance helpers (feature `grpc`).
+//! End-to-end gRPC conformance helpers.
 //!
-//! The pipe tiers spawn a sidecar command through a temporary driver key. The
-//! gRPC tiers instead run the Rust server SDK in-process on a real loopback
-//! listener, mint their TLS material with `rcgen`, and install a `GrpcConfig`
+//! The tiers run the Rust server SDK in-process on a real loopback listener,
+//! mint their TLS material with `rcgen`, and install a `GrpcConfig`
 //! environment guard. The same `DriverApi` and lifecycle body then run
 //! unchanged over the remote transport.
 //!
@@ -101,7 +100,6 @@ impl GrpcConfig {
     pub fn new(endpoint: SocketAddr, options: GrpcConfigOptions<'_>) -> Self {
         let config = DriverConfigFixture::new();
         config.set("ProtocolType", "protobuf");
-        config.set("TransportType", "grpc");
         config.set(
             "TransportEndpoint",
             &format!("https://127.0.0.1:{}", endpoint.port()),
@@ -578,7 +576,7 @@ pub fn run_lifecycle(driver: &dyn DriverApi, config: &GrpcConfig) {
     );
 }
 
-/// The CLI `--grpc` path: start one CSV server, install its config, and run
+/// The CLI in-process path: start one CSV server, install its config, and run
 /// the lifecycle or the requested golden tiers once.
 pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<bool, String> {
     let pki = Pki::generate();
@@ -667,7 +665,6 @@ impl LifecycleConfig for NoLifecycle {
 /// The registry key that points the driver at a started gRPC server.
 fn grpc_registry(server: &GrpcCommandServer) -> DriverConfigFixture {
     let config = DriverConfigFixture::new();
-    config.set("TransportType", "grpc");
     config.set("ProtocolType", "protobuf");
     config.set("TransportEndpoint", &server.endpoint());
     config.set("TransportTlsCa", &server.ca_path().display().to_string());
@@ -679,9 +676,9 @@ fn grpc_registry(server: &GrpcCommandServer) -> DriverConfigFixture {
     config
 }
 
-/// The CLI `--grpc --sidecar` path: start each command once as a gRPC server,
-/// install its registry key, and run the requested waves against that one
-/// server. The process is stopped and reaped when the iteration ends.
+/// The CLI `--sidecar` path: start each command once as a gRPC server,
+/// install its registry key, and run the lifecycle and requested waves against
+/// that one server. The process is stopped and reaped when the iteration ends.
 pub fn run_cli_sidecars(
     mode: &DriverMode,
     commands: &[String],
@@ -691,75 +688,29 @@ pub fn run_cli_sidecars(
     let driver = mode
         .driver()
         .map_err(|error| format!("could not create the driver: {error}"))?;
-    let mut all_passed = true;
 
-    if do_replay || do_queries {
-        let document = if do_replay {
-            Some(function_baselines::load(
-                &function_baselines::baselines_path(),
-            )?)
-        } else {
-            None
-        };
-        let cases = if do_queries {
-            Some(query_baselines::query_cases()?)
-        } else {
-            None
-        };
-        for command in commands {
-            let env = EnvGuard::new();
-            env.set(crate::SAMPLE_DATA_ENV, data_dir());
-            let server = GrpcCommandServer::start(command)
-                .map_err(|error| format!("could not start {command}: {error}"))?;
-            let _config = grpc_registry(&server);
-            if let Some(document) = &document {
-                let summary = function_baseline_replay::replay_document(driver.as_ref(), document);
-                println!("replay against: {command}");
-                for (name, reason) in &summary.pending {
-                    println!("PEND  {name}\n      {reason}");
-                }
-                for (name, error) in &summary.failed {
-                    println!("FAIL  {name}\n      {error}");
-                }
-                println!(
-                    "      {} passed, {} pending, {} failed",
-                    summary.passed.len(),
-                    summary.pending.len(),
-                    summary.failed.len()
-                );
-                all_passed &= summary.failed.is_empty();
-            }
-            if let Some(cases) = &cases {
-                println!("queries against: {command}");
-                let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), cases);
-                let mut passed = 0;
-                let mut failed = 0;
-                for outcome in outcomes {
-                    match outcome.result {
-                        Ok(()) => {
-                            println!("PASS  {}", outcome.name);
-                            passed += 1;
-                        }
-                        Err(error) => {
-                            println!("FAIL  {}\n      {error}", outcome.name);
-                            failed += 1;
-                        }
-                    }
-                }
-                println!("      {passed} passed, {failed} failed");
-                all_passed &= failed == 0;
-            }
-        }
-        return Ok(all_passed);
-    }
+    let document = if do_replay {
+        Some(function_baselines::load(
+            &function_baselines::baselines_path(),
+        )?)
+    } else {
+        None
+    };
+    let cases = if do_queries {
+        Some(query_baselines::query_cases()?)
+    } else {
+        None
+    };
 
-    let mut failures = 0;
+    let mut failed_commands = 0;
     for command in commands {
         let env = EnvGuard::new();
         env.set(crate::SAMPLE_DATA_ENV, data_dir());
         let server = GrpcCommandServer::start(command)
             .map_err(|error| format!("could not start {command}: {error}"))?;
         let _config = grpc_registry(&server);
+
+        let mut command_passed = true;
         let outcome = catch_unwind(AssertUnwindSafe(|| {
             run_ok_path(
                 driver.as_ref(),
@@ -773,16 +724,58 @@ pub fn run_cli_sidecars(
         match outcome {
             Ok(()) => println!("PASS  {command}"),
             Err(payload) => {
-                failures += 1;
+                command_passed = false;
                 println!("FAIL  {command}\n      {}", panic_message(payload.as_ref()));
             }
         }
+
+        if let Some(document) = &document {
+            let summary = function_baseline_replay::replay_document(driver.as_ref(), document);
+            println!("replay against: {command}");
+            for (name, reason) in &summary.pending {
+                println!("PEND  {name}\n      {reason}");
+            }
+            for (name, error) in &summary.failed {
+                println!("FAIL  {name}\n      {error}");
+            }
+            println!(
+                "      {} passed, {} pending, {} failed",
+                summary.passed.len(),
+                summary.pending.len(),
+                summary.failed.len()
+            );
+            command_passed &= summary.failed.is_empty();
+        }
+        if let Some(cases) = &cases {
+            println!("queries against: {command}");
+            let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), cases);
+            let mut passed = 0;
+            let mut failed = 0;
+            for outcome in outcomes {
+                match outcome.result {
+                    Ok(()) => {
+                        println!("PASS  {}", outcome.name);
+                        passed += 1;
+                    }
+                    Err(error) => {
+                        println!("FAIL  {}\n      {error}", outcome.name);
+                        failed += 1;
+                    }
+                }
+            }
+            println!("      {passed} passed, {failed} failed");
+            command_passed &= failed == 0;
+        }
+        if !command_passed {
+            failed_commands += 1;
+        }
     }
-    if failures == 0 {
+
+    if failed_commands == 0 {
         println!("all {} sidecar(s) passed", commands.len());
         Ok(true)
     } else {
-        println!("{failures} of {} sidecar(s) failed", commands.len());
+        println!("{failed_commands} of {} sidecar(s) failed", commands.len());
         Ok(false)
     }
 }

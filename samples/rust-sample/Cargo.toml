@@ -15,15 +15,9 @@ path = "src/lib.rs"
 name = "rust-sidecar"
 path = "src/main.rs"
 
-[features]
-default = []
-# The `--grpc` mode served through the flex-odbc-server SDK. The default build
-# keeps the pipe loop and compiles no tonic.
-grpc = ["dep:flex-odbc-server", "flex-odbc-server/grpc"]
-
 [dependencies]
 flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }
-flex-odbc-server = { path = "../../crates/flex-odbc-server", optional = true }
+flex-odbc-server = { path = "../../crates/flex-odbc-server" }
 prost.workspace = true
 
 [dev-dependencies]

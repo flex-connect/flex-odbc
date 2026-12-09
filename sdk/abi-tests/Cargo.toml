@@ -7,12 +7,6 @@ license.workspace = true
 publish = false
 description = "Loads flex_odbc.dll through libloading and verifies its C ABI"
 
-[features]
-default = []
-# Runs the existing ABI suite against the gRPC mock fixture when
-# `FLEX_ODBC_TEST_TRANSPORT=grpc`.
-grpc = ["flex-odbc-test-support/grpc"]
-
 [dependencies]
 flex-odbc-test-support = { path = "../../crates/flex-odbc-test-support" }
 

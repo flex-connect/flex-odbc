@@ -23,37 +23,23 @@ path = "src/bin/mock_sidecar.rs"
 name = "flex-odbc-stub-provider"
 path = "src/bin/stub_setup_provider.rs"
 
-[features]
-default = []
-# End-to-end gRPC conformance: an in-process TLS server, minted PKI, the
-# feature-gated `grpc_conformance` helpers, and the `--grpc` CLI path. The
-# default build compiles no tonic, rustls, or rcgen.
-grpc = [
-    "flex-odbc/grpc",
-    "flex-odbc-test-support/grpc",
-    "dep:flex-odbc-server",
-    "flex-odbc-server/grpc",
-    "dep:flex-odbc-rust-sample",
-    "dep:rcgen",
-    "dep:tokio",
-    "tokio/macros",
-    "tokio/net",
-    "tokio/rt-multi-thread",
-    "tokio/sync",
-    "tokio/time",
-]
-
 [dependencies]
 flex-odbc = { path = "../sdk" }
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
-flex-odbc-rust-sample = { path = "../samples/rust-sample", optional = true }
-flex-odbc-server = { path = "../crates/flex-odbc-server", optional = true }
+flex-odbc-rust-sample = { path = "../samples/rust-sample" }
+flex-odbc-server = { path = "../crates/flex-odbc-server" }
 flex-odbc-test-support = { path = "../crates/flex-odbc-test-support" }
 prost.workspace = true
 libloading.workspace = true
-rcgen = { version = "0.14", optional = true }
+rcgen = "0.14"
 tempfile.workspace = true
-tokio = { workspace = true, optional = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 

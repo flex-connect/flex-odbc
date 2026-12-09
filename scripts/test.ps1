@@ -80,7 +80,6 @@ $savedEnv = @{
     CARGO_TERM_COLOR = [Environment]::GetEnvironmentVariable("CARGO_TERM_COLOR")
     CARGO_TERM_PROGRESS_WHEN = [Environment]::GetEnvironmentVariable("CARGO_TERM_PROGRESS_WHEN")
     RUST_BACKTRACE = [Environment]::GetEnvironmentVariable("RUST_BACKTRACE")
-    FLEX_ODBC_TEST_TRANSPORT = [Environment]::GetEnvironmentVariable("FLEX_ODBC_TEST_TRANSPORT")
     FLEX_ODBC_DLL = [Environment]::GetEnvironmentVariable("FLEX_ODBC_DLL")
 }
 $env:CARGO_TERM_COLOR = "never"
@@ -112,12 +111,28 @@ try {
             throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE"
         }
 
-        Write-Host "Running tests..." -ForegroundColor Cyan
-        # cargo -q already forwards --quiet to libtest. A second -q after --
-        # fails with "Option 'quiet' given more than once" on this toolchain.
-        cargo test -q --workspace -- --test-threads=1
+        Write-Host "Checking the default transport..." -ForegroundColor Cyan
+        $dependencyTree = cargo tree -p flex-odbc --edges normal
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo test failed with exit code $LASTEXITCODE"
+            throw "cargo tree -p flex-odbc failed with exit code $LASTEXITCODE"
+        }
+        if (-not ($dependencyTree -match 'tonic v')) {
+            throw "the default flex-odbc build must include tonic"
+        }
+        $featureManifests = @(
+            "sdk\Cargo.toml",
+            "crates\flex-odbc-proto\Cargo.toml",
+            "crates\flex-odbc-server\Cargo.toml",
+            "crates\flex-odbc-test-support\Cargo.toml",
+            "test-harness\Cargo.toml",
+            "sdk\abi-tests\Cargo.toml",
+            "samples\rust-sample\Cargo.toml"
+        )
+        foreach ($Manifest in $featureManifests) {
+            $path = Join-Path $RepoRoot $Manifest
+            if (Select-String -Path $path -Pattern '^\s*grpc\s*=' -Quiet) {
+                throw "$Manifest must not define a grpc feature"
+            }
         }
 
         $Dll = Join-Path $RepoRoot "target\release\flex_odbc.dll"
@@ -128,6 +143,16 @@ try {
         }
         if (-not $Dll) {
             throw "flex_odbc.dll was not produced by the build."
+        }
+
+        Write-Host "Running tests..." -ForegroundColor Cyan
+        # Pin the ABI suite to the release DLL this gate just built.
+        $env:FLEX_ODBC_DLL = $Dll
+        # cargo -q already forwards --quiet to libtest. A second -q after --
+        # fails with "Option 'quiet' given more than once" on this toolchain.
+        cargo test -q --workspace -- --test-threads=1
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo test failed with exit code $LASTEXITCODE"
         }
 
         $Dumpbin = Find-Dumpbin
@@ -192,7 +217,7 @@ try {
 
         # Build the other two samples for the function replay and query tiers.
         Write-Host "Building the C# sample sidecar..." -ForegroundColor Cyan
-        dotnet build samples\csharp-sample\src\Sidecar.csproj -c Debug --nologo
+        dotnet build samples\csharp-sample\src\Sidecar.csproj -c Release --nologo
         if ($LASTEXITCODE -ne 0) {
             throw "dotnet build (C# sample) failed with exit code $LASTEXITCODE"
         }
@@ -202,13 +227,18 @@ try {
             throw "mvn package (Java sample) failed with exit code $LASTEXITCODE"
         }
 
-        $CSharpSidecar = Join-Path $RepoRoot "samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll"
+        $CSharpSidecar = Join-Path $RepoRoot "samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll"
         $JavaJar = Join-Path $RepoRoot "samples\java-sample\target\java-sidecar.jar"
         $SampleCommands = @(
             "`"$Sidecar`"",
             "dotnet `"$CSharpSidecar`"",
-            "java -jar `"$JavaJar`""
+            "java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$JavaJar`""
         )
+        foreach ($Sample in $SampleCommands) {
+            if ($Sample -match '^"[^"]*"\s*\S') {
+                throw "sidecar command must not be wrapped in outer quotes: $Sample"
+            }
+        }
 
         Write-Host "Running the function replay and query tier against all samples..." -ForegroundColor Cyan
         foreach ($Sample in $SampleCommands) {
@@ -224,57 +254,14 @@ try {
             throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
         }
 
-        # Every pipe tier above has finished: the feature build replaces the
-        # release DLL and the debug mock the pipe tiers used.
-        Write-Host "Building the gRPC feature driver and harness..." -ForegroundColor Cyan
-        cargo build -q --release -p flex-odbc --features grpc
+        Write-Host "Running the in-process waves..." -ForegroundColor Cyan
+        cargo run -q -p flex-odbc-test-harness -- --library
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo build --release -p flex-odbc --features grpc failed with exit code $LASTEXITCODE"
+            throw "In-process lifecycle failed with exit code $LASTEXITCODE"
         }
-        cargo build -q -p flex-odbc-test-harness --features grpc
+        cargo run -q -p flex-odbc-test-harness -- --library --replay --queries
         if ($LASTEXITCODE -ne 0) {
-            throw "cargo build -p flex-odbc-test-harness --features grpc failed with exit code $LASTEXITCODE"
-        }
-        # The Rust sample's `--grpc` server mode is behind the same feature.
-        cargo build -q -p flex-odbc-rust-sample --features grpc
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo build -p flex-odbc-rust-sample --features grpc failed with exit code $LASTEXITCODE"
-        }
-
-        Write-Host "Running the SDK harness over gRPC..." -ForegroundColor Cyan
-        $env:FLEX_ODBC_TEST_TRANSPORT = "grpc"
-        cargo test -q -p flex-odbc-test-harness --features grpc -- --test-threads=1
-        if ($LASTEXITCODE -ne 0) {
-            throw "Harness gRPC suite failed with exit code $LASTEXITCODE"
-        }
-
-        Write-Host "Running the ABI suite over gRPC..." -ForegroundColor Cyan
-        $env:FLEX_ODBC_DLL = $Dll
-        cargo test -q -p flex-odbc-abi-tests --features grpc -- --test-threads=1
-        if ($LASTEXITCODE -ne 0) {
-            throw "ABI gRPC suite failed with exit code $LASTEXITCODE"
-        }
-
-        Write-Host "Running the harness against the samples over gRPC..." -ForegroundColor Cyan
-        foreach ($Sample in $SampleCommands) {
-            cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $Dll --grpc --sidecar $Sample
-            if ($LASTEXITCODE -ne 0) {
-                throw "Harness gRPC base wave failed for $Sample"
-            }
-            cargo run -q -p flex-odbc-test-harness --features grpc -- --dll $Dll --grpc --replay --queries --sidecar $Sample
-            if ($LASTEXITCODE -ne 0) {
-                throw "Harness gRPC replay/query tier failed for $Sample"
-            }
-        }
-
-        Write-Host "Running the in-process gRPC waves..." -ForegroundColor Cyan
-        cargo run -q -p flex-odbc-test-harness --features grpc -- --library --grpc
-        if ($LASTEXITCODE -ne 0) {
-            throw "In-process gRPC lifecycle failed with exit code $LASTEXITCODE"
-        }
-        cargo run -q -p flex-odbc-test-harness --features grpc -- --library --grpc --replay --queries
-        if ($LASTEXITCODE -ne 0) {
-            throw "In-process gRPC replay/query tier failed with exit code $LASTEXITCODE"
+            throw "In-process replay/query tier failed with exit code $LASTEXITCODE"
         }
     } finally {
         if ($pushed) {

@@ -10,36 +10,25 @@ description = "ODBC driver host that delegates query work to a sidecar process"
 name = "flex_odbc"
 crate-type = ["cdylib", "rlib"]
 
-[features]
-default = []
-# The blocking gRPC `SessionTransport` over the unary Sidecar.Call RPC. The
-# default pipe build compiles no tonic or tokio.
-grpc = [
-    "flex-odbc-proto/grpc",
-    "dep:tokio",
-    "dep:tokio-util",
-    "tokio/macros",
-    "tokio/net",
-    "tokio/rt-multi-thread",
-    "tokio/sync",
-    "tokio/time",
-    "dep:rustls-pemfile",
-    "dep:rustls-native-certs",
-]
-
 [dependencies]
 base64.workspace = true
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
 getrandom.workspace = true
 prost.workspace = true
 sha2.workspace = true
-rustls-native-certs = { version = "0.8", optional = true }
-rustls-pemfile = { workspace = true, optional = true }
+rustls-native-certs = "0.8"
+rustls-pemfile.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
-tokio = { workspace = true, optional = true }
-tokio-util = { workspace = true, optional = true }
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tokio-util.workspace = true
 zeroize.workspace = true
 
 [target.'cfg(windows)'.dependencies]

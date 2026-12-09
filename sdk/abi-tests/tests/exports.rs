@@ -1464,168 +1464,6 @@ fn environment_attributes_through_a_host_only_dll() {
     }
 }
 
-/// `SQLCancelHandle(SQL_HANDLE_DBC)` during a hung connect.
-///
-/// The mock's `cancel-hang` mode advertises `supports_cancel`, holds the
-/// connect frame without replying, and answers a matching cancel with
-/// `success` before failing the held connect with `HY008`. An idle cancel is
-/// `SQL_SUCCESS` and writes no frame.
-#[test]
-fn cancel_handle_interrupts_a_hung_connect_through_the_dll() {
-    // The gRPC server SDK intercepts `CancelRequest` before the handler, so
-    // the mock never writes the `request cancel` report line this test counts.
-    if !flex_odbc_test_support::uses_pipe_transport() {
-        return;
-    }
-    let mock = mock_sidecar_path();
-    assert!(
-        mock.is_file(),
-        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
-        mock.display()
-    );
-
-    let temp = tempfile::tempdir().expect("tempdir");
-    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
-    let report = temp.path().join("report.log");
-
-    let env_guard = EnvGuard::new();
-    env_guard.set("MOCK_SIDECAR_MODE", "cancel-hang");
-    env_guard.set("MOCK_SIDECAR_REPORT", &report);
-
-    let library = library();
-
-    // SAFETY: symbols resolved with the signatures the driver exports.
-    let alloc: Symbol<'_, AllocHandleFn> =
-        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
-    let free: Symbol<'_, FreeHandleFn> =
-        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
-    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
-        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
-    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
-        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
-    let driver_connect: Symbol<'_, DriverConnectFn> =
-        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
-    let cancel_handle: Symbol<'_, CancelHandleFn> =
-        unsafe { library.get(b"SQLCancelHandle\0") }.expect("SQLCancelHandle");
-
-    // Count the cancel frames that reached the mock. `request_name` logs
-    // `request cancel`, so a host that writes no frame leaves the count alone.
-    let cancel_frames = || -> usize {
-        std::fs::read_to_string(&report)
-            .unwrap_or_default()
-            .lines()
-            .filter(|line| *line == "request cancel")
-            .count()
-    };
-    let connect_seen = || -> bool {
-        std::fs::read_to_string(&report)
-            .unwrap_or_default()
-            .lines()
-            .any(|line| line == "request connect")
-    };
-
-    let mut env: SqlHandle = std::ptr::null_mut();
-    let mut dbc: SqlHandle = std::ptr::null_mut();
-
-    // SAFETY: the driver owns whatever it allocates and we free it below.
-    unsafe {
-        assert_eq!(
-            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
-            SQL_SUCCESS
-        );
-        assert_eq!(
-            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
-            SQL_SUCCESS
-        );
-        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
-
-        // Before any connect starts, cancellation has nothing to target: it
-        // succeeds and writes no frame.
-        assert_eq!(cancel_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
-        assert_eq!(
-            cancel_frames(),
-            0,
-            "an idle cancel must not write a CancelRequest"
-        );
-
-        let connect_fn: DriverConnectFn = *driver_connect;
-        let dbc_value = dbc as usize;
-        let connect_thread = std::thread::spawn(move || {
-            let dbc = dbc_value as SqlHandle;
-            let mut input = b"DSN=mock;\0".to_vec();
-            let mut output = [0u8; 128];
-            let mut output_length: i16 = 0;
-            // SAFETY: the handle lives until this thread joins, and the outer
-            // unsafe block covers the FFI call.
-            connect_fn(
-                dbc,
-                std::ptr::null_mut(),
-                input.as_mut_ptr(),
-                -3,
-                output.as_mut_ptr(),
-                output.len() as i16,
-                &mut output_length,
-                0,
-            )
-        });
-
-        // The host publishes its in-flight record before the frame reaches the
-        // mock, so seeing `request connect` in the report proves the cancel
-        // below targets a live request rather than racing the connect. Record
-        // the observation instead of asserting here: the connect thread must be
-        // joined before any panic can unwind past this point.
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
-        let mut saw_connect = false;
-        while std::time::Instant::now() < deadline {
-            if connect_seen() {
-                saw_connect = true;
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_millis(10));
-        }
-
-        let cancel_code = cancel_handle(SQL_HANDLE_DBC, dbc);
-        // Join unconditionally: a panic before this would leave the thread in
-        // DLL code while `library` unloads.
-        let connected = connect_thread.join().expect("connect thread");
-        let state = diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc);
-        let frames_after_cancel = cancel_frames();
-
-        // After completion the connection is idle again: success, no frame.
-        let idle_code = cancel_handle(SQL_HANDLE_DBC, dbc);
-        let frames_after_idle = cancel_frames();
-
-        // Free the handles before the assertions so a failure cannot leak them.
-        let free_dbc = free(SQL_HANDLE_DBC, dbc);
-        let free_env = free(SQL_HANDLE_ENV, env);
-
-        assert!(
-            saw_connect,
-            "the sidecar never received the connect request"
-        );
-        assert_eq!(
-            cancel_code, SQL_SUCCESS,
-            "an acknowledged cancel must succeed"
-        );
-        assert_eq!(connected, SQL_ERROR, "a cancelled connect must fail");
-        assert_eq!(&state, b"HY008", "the cancelled connect must report HY008");
-        assert_eq!(
-            frames_after_cancel, 1,
-            "the cancel must write exactly one CancelRequest frame"
-        );
-        assert_eq!(
-            idle_code, SQL_SUCCESS,
-            "an idle cancel after completion must succeed"
-        );
-        assert_eq!(
-            frames_after_idle, 1,
-            "an idle cancel after completion must write no frame"
-        );
-        assert_eq!(free_dbc, SQL_SUCCESS);
-        assert_eq!(free_env, SQL_SUCCESS);
-    }
-}
-
 /// `SQLExecDirect` expiry under `SQL_ATTR_QUERY_TIMEOUT` through the real DLL:
 /// the statement reports `HYT00`.
 #[test]
@@ -31960,7 +31798,7 @@ fn config_invalid_property_surfaces_im001_on_connect() {
         );
         let message = diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc);
         assert!(
-            String::from_utf8_lossy(&message).contains("protocol.type"),
+            String::from_utf8_lossy(&message).contains("transport.endpoint"),
             "{}",
             String::from_utf8_lossy(&message)
         );
@@ -31970,9 +31808,94 @@ fn config_invalid_property_surfaces_im001_on_connect() {
 }
 
 #[test]
+fn config_grammar_failures_surface_im001_on_connect() {
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let connect: Symbol<'_, ConnectFn> =
+        unsafe { library.get(b"SQLConnect\0") }.expect("SQLConnect");
+
+    // Each key fails a grammar rule; loading it fails before any spawn, so
+    // allocation is host-only and both connect entrypoints are IM001.
+    for (case, expected) in [
+        ("transport.endpoint", "transport.endpoint"),
+        ("protocol.type", "protocol.type"),
+        ("not-a-url", "transport.endpoint"),
+    ] {
+        let _config = DriverConfigFixture::new();
+        match case {
+            "transport.endpoint" => {
+                _config.set("ProtocolType", "protobuf");
+            }
+            "protocol.type" => {
+                _config.set("TransportEndpoint", "https://127.0.0.1:443");
+                _config.set("TransportTokenFile", "token");
+            }
+            _ => {
+                _config.set("ProtocolType", "protobuf");
+                _config.set("TransportEndpoint", "not-a-url");
+            }
+        }
+
+        // SAFETY: live handles from the driver; buffers are valid.
+        unsafe {
+            let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+            let mut driver_input = b"DSN=mock;\0".to_vec();
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    driver_input.as_mut_ptr(),
+                    -3,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                ),
+                SQL_ERROR
+            );
+            let mut server = b"mock\0".to_vec();
+            assert_eq!(
+                connect(
+                    dbc,
+                    server.as_mut_ptr(),
+                    -3,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                b"IM001"
+            );
+            let message = diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc);
+            assert!(
+                String::from_utf8_lossy(&message).contains(expected),
+                "{case}: {}",
+                String::from_utf8_lossy(&message)
+            );
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    }
+}
+
+#[test]
 fn config_unsupported_protocol_surfaces_im001_on_connect() {
     let _config = DriverConfigFixture::new();
-    _config.set("SidecarCommand", "sidecar.exe");
     _config.set("ProtocolType", "carrier-pigeon");
     let library = library();
 
@@ -32030,6 +31953,64 @@ fn config_unsupported_protocol_surfaces_im001_on_connect() {
             "{}",
             String::from_utf8_lossy(&message)
         );
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
+fn config_stale_keys_are_ignored_on_connect() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    _config.set("TransportType", "pipe");
+    _config.set("SidecarCommand", r"C:\nope.exe");
+    _config.set("IpcTimeoutMs", "1");
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+
+    // SAFETY: live handles from the driver; buffers are valid.
+    unsafe {
+        let (env, dbc) = config_failed_handles(*alloc, *set_env_attr);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS,
+            "stale keys must not defeat the gRPC configuration: {}",
+            diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc)
+                .iter()
+                .map(|byte| char::from(*byte))
+                .collect::<String>()
+        );
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }

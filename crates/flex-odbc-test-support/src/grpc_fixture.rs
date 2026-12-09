@@ -1,4 +1,4 @@
-//! The `FLEX_ODBC_TEST_TRANSPORT=grpc` fixture (Phase 7, slice 3).
+//! The gRPC fixture for the ABI and SDK tiers.
 //!
 //! Two shapes share the same minted PKI and command-line handling:
 //!
@@ -123,7 +123,6 @@ pub fn split_command_line(raw: &str) -> Result<Vec<String>, String> {
 /// The flags every gRPC fixture appends to a bare sidecar command.
 fn grpc_flags(paths: &Paths, bind: &str) -> Vec<String> {
     vec![
-        "--grpc".to_owned(),
         "--tls-cert".to_owned(),
         paths.cert.display().to_string(),
         "--tls-key".to_owned(),
@@ -296,8 +295,10 @@ pub struct GrpcForwarder {
 
 impl GrpcForwarder {
     /// Bind the forwarder and start accepting. `command` is a bare executable
-    /// or runtime + executable; the gRPC flags are appended.
-    pub fn start(command: &str, dir: &Path) -> Result<Self, String> {
+    /// or runtime + executable; the gRPC flags are appended. When
+    /// `exit_on_free_env` is true the mock-only flag is appended so each child
+    /// exits after `free_env`.
+    pub fn start(command: &str, dir: &Path, exit_on_free_env: bool) -> Result<Self, String> {
         let material = Material::generate();
         let paths = write_material(dir, &material)?;
         let listener = TcpListener::bind(("127.0.0.1", 0))
@@ -329,6 +330,7 @@ impl GrpcForwarder {
                     cert,
                     key,
                     accept_token,
+                    exit_on_free_env,
                     accept_stop,
                     accept_children,
                 );
@@ -379,12 +381,14 @@ impl Drop for GrpcForwarder {
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn accept_loop(
     listener: TcpListener,
     command: String,
     cert: PathBuf,
     key: PathBuf,
     token: PathBuf,
+    exit_on_free_env: bool,
     stop: Arc<AtomicBool>,
     children: Arc<Mutex<Vec<u32>>>,
 ) {
@@ -399,7 +403,16 @@ fn accept_loop(
                 let stop = Arc::clone(&stop);
                 let children = Arc::clone(&children);
                 handlers.push(std::thread::spawn(move || {
-                    handle_connection(client, &command, &cert, &key, &token, &stop, &children);
+                    handle_connection(
+                        client,
+                        &command,
+                        &cert,
+                        &key,
+                        &token,
+                        exit_on_free_env,
+                        &stop,
+                        &children,
+                    );
                 }));
             }
             Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
@@ -413,12 +426,14 @@ fn accept_loop(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 fn handle_connection(
     client: TcpStream,
     command: &str,
     cert: &Path,
     key: &Path,
     token: &Path,
+    exit_on_free_env: bool,
     stop: &AtomicBool,
     children: &Mutex<Vec<u32>>,
 ) {
@@ -433,7 +448,14 @@ fn handle_connection(
         key: key.to_path_buf(),
         token: token.to_path_buf(),
     };
-    let flags = grpc_flags(&paths, "127.0.0.1:0");
+    let mut flags = grpc_flags(&paths, "127.0.0.1:0");
+    // The forwarder routes one connection to one child; only a mock child is
+    // told to exit after `free_env` so the harness pid assertions observe it.
+    // The start-once command server omits this flag to survive later
+    // environments, and real samples reject it.
+    if exit_on_free_env {
+        flags.push("--exit-on-free-env".to_owned());
+    }
     let mut child = match spawn_child(command, &flags) {
         Ok(child) => child,
         Err(error) => {

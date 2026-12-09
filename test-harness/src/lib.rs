@@ -26,7 +26,6 @@ use libloading::Library;
 pub mod dm;
 pub mod function_baseline_replay;
 pub mod function_baselines;
-#[cfg(feature = "grpc")]
 pub mod grpc_conformance;
 pub mod query_baseline_replay;
 pub mod query_baselines;
@@ -92,17 +91,24 @@ pub struct SidecarConfig {
 }
 
 impl SidecarConfig {
+    /// The harness mock path, which receives the mock-only
+    /// `--exit-on-free-env` flag.
     pub fn new(executable: &Path) -> Self {
-        Self::from_command(&format!("\"{}\"", executable.display()))
+        Self::with_config(DriverConfigFixture::with_sidecar(executable))
     }
 
-    /// Use a full command line as `SidecarCommand`.
+    /// Use a full gRPC sidecar command line.
     ///
     /// This allows sidecars that are launched through a runtime, such as
-    /// `java -jar …` or `dotnet … CSharpSidecar.dll`.
+    /// `java -jar …` or `dotnet … CSharpSidecar.dll`; the harness appends the
+    /// TLS flags. A real sample must not receive the mock-only
+    /// `--exit-on-free-env` flag.
     pub fn from_command(command: &str) -> Self {
+        Self::with_config(DriverConfigFixture::with_sidecar_command(command))
+    }
+
+    fn with_config(config: DriverConfigFixture) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
-        let config = DriverConfigFixture::with_sidecar_command(command);
 
         let report = temp.path().join("report.txt");
         let pidfile = temp.path().join("pid.txt");
@@ -168,12 +174,6 @@ impl SidecarConfig {
         self.env.remove("MOCK_SIDECAR_MODE");
     }
 
-    /// Whether this fixture drives the pipe transport. Pipe-only tests use it
-    /// to skip under the gRPC fixture.
-    pub fn uses_pipe(&self) -> bool {
-        flex_odbc_test_support::uses_pipe_transport()
-    }
-
     pub fn read_pid(&self) -> u32 {
         std::fs::read_to_string(&self.pidfile)
             .expect("sidecar pid file")
@@ -196,8 +196,8 @@ pub struct Expectations {
 
 /// The configuration facts the shared lifecycle body may inspect.
 ///
-/// The pipe supplies a [`SidecarConfig`]; the gRPC tier supplies its own
-/// environment guard, so the lifecycle body is transport-agnostic.
+/// The fixture supplies its own environment guard, so the lifecycle body is
+/// transport-agnostic.
 pub trait LifecycleConfig {
     /// The spawned sidecar's pid. Called only when
     /// [`Expectations::pidfile`] is set.

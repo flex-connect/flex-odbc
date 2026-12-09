@@ -1,11 +1,9 @@
 //! End-to-end gRPC conformance (Phase 7; ADR 0007, ADR 0008).
 //!
 //! These scenarios need a real loopback listener, minted TLS material, and a
-//! per-channel CSV session, so they live in the feature-gated harness module.
-//! Every test installs a `GrpcConfig` that mutates process-global environment
-//! variables; the file must run with `--test-threads=1`.
-
-#![cfg(feature = "grpc")]
+//! per-channel CSV session. Every test installs a `GrpcConfig` that mutates
+//! process-global environment variables; the file must run with
+//! `--test-threads=1`.
 
 use std::process::Command;
 use std::time::{Duration, Instant};
@@ -622,36 +620,70 @@ fn run_cli(args: &[&str]) -> (bool, String) {
         .expect("spawn the harness");
     (
         output.status.success(),
-        String::from_utf8_lossy(&output.stderr).into_owned(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
     )
 }
 
 #[test]
-fn grpc_cli_usage_requires_the_feature_and_rejects_pipe_flags() {
-    // The default-build half of this scenario lives in `tests/cli_usage.rs`.
-    let cases: &[(&[&str], &str)] = &[
-        (&["--grpc", "--dm", "--dsn", "name"], "--dm"),
-        (&["--grpc", "--dsn", "name"], "--dsn"),
-        (&["--grpc"], "--library"),
-    ];
-    for (args, expected) in cases {
-        let (success, stderr) = run_cli(args);
-        assert!(!success, "{args:?} should fail");
-        assert!(
-            stderr.contains(expected),
-            "{args:?} should name {expected}: {stderr}"
-        );
-    }
-
-    // A sidecar command is accepted: it starts once as a gRPC server.
-    let mock = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
-    let sidecar = format!("\"{mock}\"");
-    let (success, stderr) = run_cli(&["--library", "--grpc", "--sidecar", &sidecar]);
-    assert!(success, "--grpc --sidecar should run the mock: {stderr}");
+fn cli_rejects_the_retired_grpc_flag() {
+    let (success, output) = run_cli(&["--grpc"]);
+    assert!(!success, "--grpc is no longer an argument");
+    assert!(
+        output.contains("unknown argument") && output.contains("--grpc"),
+        "the message must name the unknown argument: {output}"
+    );
 }
 
 #[test]
-fn grpc_cli_lifecycle_and_query_waves_pass() {
-    let (success, stderr) = run_cli(&["--library", "--grpc", "--queries"]);
-    assert!(success, "the grpc query wave failed: {stderr}");
+fn cli_lifecycle_and_query_waves_pass() {
+    let (success, output) = run_cli(&["--library"]);
+    assert!(success, "the in-process lifecycle failed: {output}");
+    assert!(
+        output.contains("PASS  grpc lifecycle"),
+        "the in-process lifecycle should pass: {output}"
+    );
+
+    let (success, output) = run_cli(&["--library", "--replay", "--queries"]);
+    assert!(success, "the in-process waves failed: {output}");
+    let summaries: Vec<&str> = output
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.ends_with(" failed"))
+        .collect();
+    assert!(
+        summaries
+            .iter()
+            .any(|line| line.contains(" pending, 0 failed")),
+        "the replay summary should end 0 failed: {output}"
+    );
+    assert!(
+        summaries
+            .iter()
+            .any(|line| !line.contains("pending") && line.ends_with(" passed, 0 failed")),
+        "the query summary should end 0 failed: {output}"
+    );
+}
+
+#[test]
+fn cli_starts_each_sidecar_once_over_grpc() {
+    let mock = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
+    let sidecar = format!("\"{mock}\"");
+    let (success, output) = run_cli(&["--library", "--sidecar", &sidecar, "--replay", "--queries"]);
+    assert!(success, "the sidecar wave failed: {output}");
+    assert!(
+        output.contains(&format!("PASS  {sidecar}")),
+        "the sidecar should pass: {output}"
+    );
+    assert!(
+        output.contains("all 1 sidecar(s) passed"),
+        "one sidecar should pass: {output}"
+    );
+    assert!(
+        output.contains("0 failed"),
+        "the replay and query waves should have no failures: {output}"
+    );
 }

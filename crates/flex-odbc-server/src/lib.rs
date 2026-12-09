@@ -13,30 +13,22 @@
 //! - the 64 MiB message bound and a bounded idle-close policy;
 //! - stderr-only logging with redacted secrets.
 //!
-//! Everything is behind the `grpc` feature so a default build compiles no
-//! tonic. The application surface is [`ServerConfig`], [`TlsIdentity`],
-//! [`AuthToken`], [`SessionHandler`], [`SessionFactory`], [`SessionReply`],
-//! [`bind`], [`BoundServer`], and [`serve_blocking`].
+//! The application surface is [`ServerConfig`], [`TlsIdentity`], [`AuthToken`],
+//! [`SessionHandler`], [`SessionFactory`], [`SessionReply`], [`bind`],
+//! [`BoundServer`], and [`serve_blocking`].
 
-#[cfg(feature = "grpc")]
 mod config;
-#[cfg(feature = "grpc")]
 mod server;
-#[cfg(feature = "grpc")]
 mod service;
-#[cfg(feature = "grpc")]
 mod session;
 
-#[cfg(feature = "grpc")]
 pub use config::{
     AuthToken, DEFAULT_IDLE_TIMEOUT, MAX_MESSAGE_SIZE, ServerConfig, ServerError, TlsIdentity,
 };
-#[cfg(feature = "grpc")]
 pub use server::{BoundServer, bind, serve_blocking};
-#[cfg(feature = "grpc")]
 pub use session::{SessionFactory, SessionHandler, SessionReply};
 
-#[cfg(all(test, feature = "grpc"))]
+#[cfg(test)]
 mod test_support;
-#[cfg(all(test, feature = "grpc"))]
+#[cfg(test)]
 mod tests;

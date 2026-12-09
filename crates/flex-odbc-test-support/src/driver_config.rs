@@ -20,7 +20,6 @@ use windows_sys::Win32::System::Registry::{
 };
 
 use crate::EnvGuard;
-#[cfg(feature = "grpc")]
 use crate::grpc_fixture::GrpcForwarder;
 
 /// The test/deployment registry-base override, relative to `HKCU`.
@@ -168,7 +167,6 @@ pub struct DriverConfigFixture {
     key: Option<Key>,
     // Dropped before `dir`, so every spawned child is reaped before its
     // certificate and token files disappear.
-    #[cfg(feature = "grpc")]
     grpc: Option<GrpcForwarder>,
     dir: tempfile::TempDir,
 }
@@ -184,42 +182,41 @@ impl DriverConfigFixture {
         Self::create(false)
     }
 
-    /// A key that loads but is unusable: `SidecarCommand` only.
+    /// A key that loads but is unusable: a plaintext endpoint, no TLS.
     pub fn unusable() -> Self {
         let fixture = Self::new();
-        fixture.set("SidecarCommand", "sidecar.exe");
+        fixture.set("ProtocolType", "protobuf");
+        fixture.set("TransportEndpoint", "http://127.0.0.1:1");
         fixture
     }
 
-    /// A base whose `flex-odbc` key runs the quoted `command` path over
-    /// protobuf.
-    pub fn with_sidecar(command: &Path) -> Self {
-        Self::with_sidecar_command(&format!("\"{}\"", command.display()))
-    }
-
-    /// A base whose `flex-odbc` key runs the full `command` line over protobuf.
+    /// A base whose `flex-odbc` key runs the quoted `command` path over gRPC.
     ///
-    /// The transport is selected by [`crate::TEST_TRANSPORT_ENV`] when the
-    /// fixture is constructed: the pipe writes `SidecarCommand`, while `grpc`
-    /// starts a forwarder and writes the endpoint and TLS material instead.
-    pub fn with_sidecar_command(command: &str) -> Self {
-        match crate::test_transport() {
-            crate::TestTransport::Pipe => {
-                let fixture = Self::new();
-                fixture.set("SidecarCommand", command);
-                fixture.set("ProtocolType", "protobuf");
-                fixture
-            }
-            crate::TestTransport::Grpc => Self::with_grpc_sidecar(command),
-        }
+    /// This is the mock form the ABI tests use, so the child receives the
+    /// mock-only `--exit-on-free-env` flag.
+    pub fn with_sidecar(command: &Path) -> Self {
+        Self::with_mock_sidecar_command(&format!("\"{}\"", command.display()))
     }
 
-    #[cfg(feature = "grpc")]
-    fn with_grpc_sidecar(command: &str) -> Self {
+    /// A base whose `flex-odbc` key runs the full mock `command` line over
+    /// gRPC, with the mock-only `--exit-on-free-env` flag.
+    pub fn with_mock_sidecar_command(command: &str) -> Self {
+        Self::start_forwarder(command, true)
+    }
+
+    /// A base whose `flex-odbc` key runs the full `command` line over gRPC.
+    ///
+    /// A forwarder is started in-process and its endpoint and TLS material are
+    /// written to the driver key. `command` may name a real sample, so no
+    /// mock-only flag is appended.
+    pub fn with_sidecar_command(command: &str) -> Self {
+        Self::start_forwarder(command, false)
+    }
+
+    fn start_forwarder(command: &str, exit_on_free_env: bool) -> Self {
         let mut fixture = Self::new();
-        let forwarder = GrpcForwarder::start(command, fixture.dir())
+        let forwarder = GrpcForwarder::start(command, fixture.dir(), exit_on_free_env)
             .unwrap_or_else(|error| panic!("gRPC fixture for {command}: {error}"));
-        fixture.set("TransportType", "grpc");
         fixture.set("ProtocolType", "protobuf");
         fixture.set(
             "TransportEndpoint",
@@ -233,14 +230,6 @@ impl DriverConfigFixture {
         );
         fixture.grpc = Some(forwarder);
         fixture
-    }
-
-    #[cfg(not(feature = "grpc"))]
-    fn with_grpc_sidecar(_command: &str) -> Self {
-        panic!(
-            "FLEX_ODBC_TEST_TRANSPORT=grpc requires the `grpc` feature of \
-             flex-odbc-test-support"
-        );
     }
 
     fn create(create_driver: bool) -> Self {
@@ -278,7 +267,6 @@ impl DriverConfigFixture {
             base,
             ini_base,
             key,
-            #[cfg(feature = "grpc")]
             grpc: None,
             dir,
         }

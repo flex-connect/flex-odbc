@@ -1,10 +1,9 @@
 //! gRPC transport configuration: the endpoint grammar, host classification,
 //! and the resolved client plan.
 //!
-//! Parsing is feature-neutral: a `grpc` configuration's `TransportEndpoint` is
-//! validated when the driver key is loaded, in every build. Reading TLS
-//! material and the bearer token happens at `SQLAllocHandle(ENV)` and only in
-//! the `grpc` feature build (ADR 0008 §10).
+//! The `TransportEndpoint` and the mandatory-TLS credential rule are validated
+//! when the driver key is loaded. Reading TLS material and the bearer token
+//! happens at `SQLAllocHandle(ENV)` (ADR 0008 §10).
 
 use std::fmt;
 use std::net::{IpAddr, Ipv6Addr};
@@ -236,10 +235,39 @@ pub fn classify(host: &EndpointHost, resolved: &[IpAddr]) -> Classification {
     }
 }
 
-#[cfg(feature = "grpc")]
 pub use plan::{GrpcClientPlan, build_grpc_client_plan};
 
-#[cfg(feature = "grpc")]
+/// Validate the mandatory-TLS credential rule without reading any material.
+///
+/// A loopback endpoint needs a token or a client identity; a remote endpoint
+/// needs a client identity. A half identity and a bad server name are defects
+/// too. `SQLAllocHandle(ENV)` repeats the checks while resolving the material.
+pub(crate) fn validate_credentials(
+    endpoint: &TransportEndpoint,
+    auth: &crate::config::GrpcAuthKeys,
+) -> Result<(), ConfigError> {
+    if auth.cert.is_some() != auth.key.is_some() {
+        return Err(ConfigError::IncompleteTlsIdentity);
+    }
+    if let Some(name) = auth.server_name.as_deref() {
+        plan::validate_server_name(name)?;
+    }
+    let (classification, _) = plan::classify_endpoint(endpoint)?;
+    let has_mtls = auth.cert.is_some() && auth.key.is_some();
+    if classification.loopback {
+        if !has_mtls && auth.token_file.is_none() {
+            return Err(ConfigError::LoopbackCredentialRequired {
+                endpoint: endpoint.to_string(),
+            });
+        }
+    } else if !has_mtls {
+        return Err(ConfigError::RemoteMutualTlsRequired {
+            endpoint: endpoint.to_string(),
+        });
+    }
+    Ok(())
+}
+
 mod plan {
     use std::io::BufReader;
     use std::net::ToSocketAddrs;
@@ -281,10 +309,7 @@ mod plan {
         config: &DriverConfig,
         base: &Path,
     ) -> Result<GrpcClientPlan, ConfigError> {
-        let endpoint = config
-            .transport_endpoint
-            .as_ref()
-            .ok_or(ConfigError::MissingProperty("transport.endpoint"))?;
+        let endpoint = &config.transport_endpoint;
         let auth = &config.grpc_auth;
 
         let (classification, default_server_name) = classify_endpoint(endpoint)?;
@@ -357,7 +382,7 @@ mod plan {
 
     /// Resolve the endpoint and return its classification plus the default
     /// verification name.
-    fn classify_endpoint(
+    pub(super) fn classify_endpoint(
         endpoint: &TransportEndpoint,
     ) -> Result<(super::Classification, String), ConfigError> {
         match &endpoint.host {
@@ -512,7 +537,7 @@ mod plan {
     }
 
     /// A server-name override is an IP literal or a valid DNS name.
-    fn validate_server_name(value: &str) -> Result<(), ConfigError> {
+    pub(super) fn validate_server_name(value: &str) -> Result<(), ConfigError> {
         let invalid = || ConfigError::InvalidServerName {
             value: value.to_owned(),
         };
@@ -632,7 +657,6 @@ mod tests {
         assert!(!classify(&other, &[v4]).loopback);
     }
 
-    #[cfg(feature = "grpc")]
     mod material {
         use super::*;
         use std::path::{Path, PathBuf};

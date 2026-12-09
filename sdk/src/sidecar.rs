@@ -1,79 +1,71 @@
 //! Sidecar session lifecycle and request/response.
 //!
-//! A [`Sidecar`] composes two halves. A [`Session`] holds the
-//! transport-agnostic dispatch state, and a [`SessionSupervisor`] owns the
-//! transport's split halves, reader and writer threads, and the action its
-//! deadline policy takes. The supervisor shares the session with both threads.
+//! A [`Sidecar`] composes two halves. A [`Session`] holds the protocol dispatch
+//! state, and a [`TransportRuntime`] owns the transport's split halves, reader
+//! and writer threads, and the per-request abort action. The runtime shares the
+//! session with both threads.
 //!
 //! The environment clones this handle so the registry lock is never held across
 //! a round trip (ADR 0002 decision 3).
 
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 use std::time::Duration;
 
 use flex_odbc_proto::{CancelRequest, Request, request, response};
 
 use crate::error::{IpcError, SidecarError};
 use crate::ipc::PROTOCOL_VERSION;
+use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
 use crate::odbc::auth::AuthCapabilities;
-use crate::platform::CommandSpec;
-use crate::session::{self, InFlight, Session, WaiterKind};
-use crate::supervisor::SessionSupervisor;
+use crate::session::{self, InFlight, Session, lock};
 
 pub use crate::session::{CancelOutcome, CancelTarget};
 
 pub struct Sidecar {
-    /// Pending waiters, round-trip slots, in-flight record, and deadline policy,
-    /// shared with the reader and writer threads.
+    /// Pending waiters, round-trip slots, and in-flight record, shared with the
+    /// reader and writer threads.
     session: Arc<Session>,
-    /// The transport halves, their threads, and the deadline fate.
-    transport: SessionSupervisor,
+    /// The transport halves and their threads.
+    transport: TransportRuntime,
     /// Auth capability bits from the handshake (ADR 0009 decision 4).
-    supports_auth_material: AtomicBool,
-    supports_auth_config: AtomicBool,
+    supports_auth_material: std::sync::atomic::AtomicBool,
+    supports_auth_config: std::sync::atomic::AtomicBool,
     /// Whether the sidecar advertised a static-snapshot cursor (ADR 0010
     /// decision 3).
-    supports_static_cursor: AtomicBool,
+    supports_static_cursor: std::sync::atomic::AtomicBool,
 }
 
 impl Sidecar {
-    /// Spawn the pipe sidecar for an environment.
-    pub fn spawn(spec: &CommandSpec) -> Result<Self, SidecarError> {
-        let session = Arc::new(Session::new());
-        let transport = SessionSupervisor::pipe(spec, Arc::clone(&session))?;
-        Ok(Self::from_parts(session, transport))
-    }
-
     /// Connect to the gRPC sidecar the plan names for an environment.
-    #[cfg(feature = "grpc")]
     pub fn connect_grpc(plan: &crate::transport::GrpcClientPlan) -> Result<Self, SidecarError> {
-        let session = Arc::new(Session::new_remote());
-        let transport = SessionSupervisor::grpc(plan, Arc::clone(&session))?;
+        let session = Arc::new(Session::new());
+        let transport = TransportRuntime::connect(plan, Arc::clone(&session))?;
         Ok(Self::from_parts(session, transport))
     }
 
     /// A plaintext channel for the transport tests. Production constructors
     /// never accept plaintext.
-    #[cfg(all(test, feature = "grpc"))]
+    #[cfg(test)]
     pub(crate) fn connect_grpc_plaintext(endpoint: &str) -> Result<Self, SidecarError> {
-        let session = Arc::new(Session::new_remote());
-        let transport = SessionSupervisor::grpc_plaintext(endpoint, Arc::clone(&session))?;
+        let session = Arc::new(Session::new());
+        let transport = TransportRuntime::connect_plaintext(endpoint, Arc::clone(&session))?;
         Ok(Self::from_parts(session, transport))
     }
 
-    fn from_parts(session: Arc<Session>, transport: SessionSupervisor) -> Self {
+    fn from_parts(session: Arc<Session>, transport: TransportRuntime) -> Self {
         Self {
             session,
             transport,
-            supports_auth_material: AtomicBool::new(false),
-            supports_auth_config: AtomicBool::new(false),
-            supports_static_cursor: AtomicBool::new(false),
+            supports_auth_material: std::sync::atomic::AtomicBool::new(false),
+            supports_auth_config: std::sync::atomic::AtomicBool::new(false),
+            supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
         }
     }
 
     /// Whether the session was marked dead, for the transport tests.
-    #[cfg(all(test, feature = "grpc"))]
+    #[cfg(test)]
     pub(crate) fn session_is_dead(&self) -> bool {
         self.session.is_dead()
     }
@@ -86,27 +78,36 @@ impl Sidecar {
     /// Record whether the handshake reply advertised a static cursor.
     pub fn set_supports_static_cursor(&self, supported: bool) {
         self.supports_static_cursor
-            .store(supported, Ordering::Release);
+            .store(supported, std::sync::atomic::Ordering::Release);
     }
 
     /// Whether the handshake reply advertised a static cursor.
     pub fn supports_static_cursor(&self) -> bool {
-        self.supports_static_cursor.load(Ordering::Acquire)
+        self.supports_static_cursor
+            .load(std::sync::atomic::Ordering::Acquire)
     }
 
     /// Record the auth capability bits the handshake reply advertised.
     pub fn set_auth_capabilities(&self, capabilities: AuthCapabilities) {
-        self.supports_auth_material
-            .store(capabilities.supports_auth_material, Ordering::Release);
-        self.supports_auth_config
-            .store(capabilities.supports_auth_config, Ordering::Release);
+        self.supports_auth_material.store(
+            capabilities.supports_auth_material,
+            std::sync::atomic::Ordering::Release,
+        );
+        self.supports_auth_config.store(
+            capabilities.supports_auth_config,
+            std::sync::atomic::Ordering::Release,
+        );
     }
 
     /// The auth capability bits the handshake reply advertised.
     pub fn auth_capabilities(&self) -> AuthCapabilities {
         AuthCapabilities {
-            supports_auth_material: self.supports_auth_material.load(Ordering::Acquire),
-            supports_auth_config: self.supports_auth_config.load(Ordering::Acquire),
+            supports_auth_material: self
+                .supports_auth_material
+                .load(std::sync::atomic::Ordering::Acquire),
+            supports_auth_config: self
+                .supports_auth_config
+                .load(std::sync::atomic::Ordering::Acquire),
         }
     }
 
@@ -133,7 +134,7 @@ impl Sidecar {
             request_id,
             body: Some(body),
         };
-        let receiver = self.session.register(request_id, WaiterKind::Data);
+        let receiver = self.session.register(request_id);
 
         // Re-check after registering so a reader that exited concurrently
         // wakes this waiter instead of leaving it to run out its deadline.
@@ -162,9 +163,9 @@ impl Sidecar {
                 self.session.remove_waiter(request_id);
                 self.session.clear_in_flight_if(request_id);
                 if matches!(error, IpcError::Timeout { .. }) {
-                    // The transport's fate decides whether this loses the
-                    // session (pipe) or only the request (gRPC).
-                    self.transport.deadline_missed(&self.session);
+                    // A missed deadline abandons only this request; the
+                    // transport cancels the in-flight RPC and keeps the session.
+                    self.transport.abort_request();
                 }
                 // A fatal authentication rejection wakes the waiter through
                 // the closed-session path; report the specific cause so the
@@ -235,7 +236,7 @@ impl Sidecar {
             request_id,
             body: Some(request::Body::Cancel(CancelRequest { target_request_id })),
         };
-        let receiver = self.session.register(request_id, WaiterKind::Cancel);
+        let receiver = self.session.register(request_id);
 
         if self.session.is_dead() {
             self.session.remove_waiter(request_id);
@@ -250,17 +251,15 @@ impl Sidecar {
         if result.is_err() {
             self.session.remove_waiter(request_id);
             if matches!(result, Err(IpcError::Timeout { .. } | IpcError::Closed)) {
-                // A missed acknowledgement follows the transport's deadline
-                // fate, like any other deadline.
-                self.transport.deadline_missed(&self.session);
+                // A missed acknowledgement abandons only this control request.
+                self.transport.abort_request();
             }
         }
         session::cancel_outcome(result, request_id, target_request_id)
     }
 
     /// Terminate the transport, stop the reader and writer threads, and close
-    /// the session. For the pipe this kills and reaps the child; for gRPC it
-    /// sends `free_env` first (by the caller) and then closes the channel.
+    /// the session. The caller sends `free_env` first.
     ///
     /// Idempotent and error-swallowing, so it is safe from `Drop` and from any
     /// thread that holds a cloned handle.
@@ -269,7 +268,7 @@ impl Sidecar {
     }
 
     /// Run the per-request abort action, for the reader-loop fate test.
-    #[cfg(all(test, feature = "grpc"))]
+    #[cfg(test)]
     fn abort_request(&self) {
         self.transport.abort_request();
     }
@@ -285,15 +284,219 @@ impl Drop for Sidecar {
     }
 }
 
+/// The transport half of a sidecar connection: the split send and receive
+/// halves, the abort action, and the reader and writer threads.
+///
+/// One reader thread owns the receive half and dispatches each response to its
+/// waiter by `request_id`; a writer thread owns the send half and writes queued
+/// requests in order, so a caller never blocks in a message write without a
+/// deadline.
+struct TransportRuntime {
+    /// The transport's abort and close action.
+    abort: Box<dyn SessionAbort>,
+    /// Requests queued for the writer thread. Only this thread touches the
+    /// transport, so messages stay atomic and FIFO.
+    writer: Mutex<Option<Sender<Request>>>,
+    reader: Mutex<Option<JoinHandle<()>>>,
+    writer_thread: Mutex<Option<JoinHandle<()>>>,
+}
+
+impl TransportRuntime {
+    /// Connect to the gRPC sidecar the plan names and supervise its channel
+    /// session.
+    fn connect(
+        plan: &crate::transport::GrpcClientPlan,
+        session: Arc<Session>,
+    ) -> Result<Self, SidecarError> {
+        let transport = crate::ipc::grpc::GrpcTransport::connect(plan)?;
+        Self::start(Box::new(transport), session)
+    }
+
+    /// A plaintext channel for the transport tests.
+    #[cfg(test)]
+    fn connect_plaintext(endpoint: &str, session: Arc<Session>) -> Result<Self, SidecarError> {
+        let transport = crate::ipc::grpc::GrpcTransport::connect_plaintext(endpoint)
+            .map_err(SidecarError::Connect)?;
+        Self::start(Box::new(transport), session)
+    }
+
+    /// Split the transport seam and start the writer and reader threads.
+    fn start(
+        transport: Box<dyn SessionTransport>,
+        session: Arc<Session>,
+    ) -> Result<Self, SidecarError> {
+        let SessionParts {
+            sender: session_sender,
+            receiver: session_receiver,
+            abort,
+        } = transport.into_split();
+
+        // The writer thread is the only writer, so messages stay atomic and
+        // FIFO. Enqueueing is non-blocking even when the peer has stopped
+        // reading.
+        let (request_sender, request_receiver) = mpsc::channel::<Request>();
+        let writer_session = Arc::clone(&session);
+        let writer_thread = match std::thread::Builder::new()
+            .name("flex-odbc-sidecar-writer".to_owned())
+            .spawn(move || write_loop(session_sender, request_receiver, writer_session))
+        {
+            Ok(handle) => handle,
+            Err(error) => {
+                abort.close();
+                return Err(SidecarError::Thread(error));
+            }
+        };
+
+        let reader_session = Arc::clone(&session);
+        let reader_handle = match std::thread::Builder::new()
+            .name("flex-odbc-sidecar-reader".to_owned())
+            .spawn(move || read_loop(session_receiver, reader_session))
+        {
+            Ok(handle) => handle,
+            Err(error) => {
+                // The transport is already open; dropping the sender ends the
+                // writer thread and closing unblocks it.
+                drop(request_sender);
+                abort.close();
+                let _ = writer_thread.join();
+                return Err(SidecarError::Thread(error));
+            }
+        };
+
+        Ok(Self {
+            abort,
+            writer: Mutex::new(Some(request_sender)),
+            reader: Mutex::new(Some(reader_handle)),
+            writer_thread: Mutex::new(Some(writer_thread)),
+        })
+    }
+
+    /// Enqueue one request for the writer thread.
+    ///
+    /// The short writer mutex serializes enqueueing with the request path, so
+    /// a cancel request cannot overtake the data request it targets. Enqueueing
+    /// is non-blocking and the writer thread keeps messages whole.
+    fn write(&self, request: Request) -> Result<(), IpcError> {
+        self.write_after(request, || {})
+    }
+
+    /// Enqueue one request, running `publish` under the same short writer lock.
+    ///
+    /// This keeps the in-flight record visible before the writer can take the
+    /// request, so a concurrent cancel cannot be written before the request it
+    /// targets. `publish` runs only when a writer is still attached.
+    fn write_after(&self, request: Request, publish: impl FnOnce()) -> Result<(), IpcError> {
+        let sender = lock(&self.writer);
+        let sender = sender.as_ref().ok_or(IpcError::Closed)?;
+        publish();
+        sender.send(request).map_err(|_| IpcError::Closed)
+    }
+
+    /// Stop queueing requests by dropping the writer channel's sender.
+    fn close_writer(&self) {
+        let _ = lock(&self.writer).take();
+    }
+
+    /// The per-request action for a missed request or cancel acknowledgement:
+    /// cancel the in-flight RPC, leaving the session usable.
+    fn abort_request(&self) {
+        self.abort.abort();
+    }
+
+    /// Terminate the transport and join the threads.
+    ///
+    /// Closing cancels in-flight calls and wakes the reader with `Closed` so it
+    /// exits. Idempotent.
+    fn terminate(&self, session: &Session) {
+        session.mark_dead();
+        // Stop queueing first. The sender sits behind a short mutex and the
+        // channel is unbounded, so this cannot wait behind a writer that is
+        // blocked.
+        self.close_writer();
+        self.abort.close();
+        session.wake_waiters();
+        session.clear_in_flight();
+        self.join();
+    }
+
+    /// Join the writer thread, then the reader thread.
+    ///
+    /// The caller closes the transport first so both threads are unblocked.
+    fn join(&self) {
+        if let Some(handle) = lock(&self.writer_thread).take() {
+            let _ = handle.join();
+        }
+        if let Some(handle) = lock(&self.reader).take() {
+            let _ = handle.join();
+        }
+    }
+
+    /// A runtime with finished thread handles and a live writer channel, so
+    /// policy can be tested without a transport.
+    #[cfg(test)]
+    fn from_parts(abort: Box<dyn SessionAbort>, writer: Sender<Request>) -> Self {
+        Self {
+            abort,
+            writer: Mutex::new(Some(writer)),
+            reader: Mutex::new(Some(std::thread::spawn(|| {}))),
+            writer_thread: Mutex::new(Some(std::thread::spawn(|| {}))),
+        }
+    }
+}
+
+/// Write queued requests to the session, in order.
+///
+/// This is the only writer, so messages stay whole and FIFO. A write error
+/// means the connection is gone: mark the transport dead and wake every waiter,
+/// exactly as the reader loop does. The loop also ends when `close_writer`
+/// drops the sender.
+fn write_loop(
+    mut sender: Box<dyn SessionSender>,
+    receiver: Receiver<Request>,
+    session: Arc<Session>,
+) {
+    while let Ok(request) = receiver.recv() {
+        if sender.send(&request).is_err() {
+            break;
+        }
+    }
+
+    session.transport_stopped();
+}
+
+/// Receive responses and hand each to the waiter registered for its id.
+///
+/// The in-flight record is cleared as soon as its response is dispatched, so a
+/// cancel cannot target a request the reader already finished.
+///
+/// `IpcError::Aborted` is a per-request event: the request's own waiter has
+/// already stopped waiting, so the reader discards it and keeps receiving,
+/// which is how a timeout leaves the session usable. Every other receive error
+/// or a clean EOF stops the loop and marks the transport dead, so waiters fail
+/// promptly; a decode failure surfaces as `IpcError::Decode` from `recv`.
+fn read_loop(mut receiver: Box<dyn SessionReceiver>, session: Arc<Session>) {
+    loop {
+        match receiver.recv() {
+            Ok(response) => session.dispatch(response),
+            Err(IpcError::Aborted) => continue,
+            Err(error) => {
+                if error.is_auth_failure() {
+                    session.mark_auth_failure();
+                }
+                break;
+            }
+        }
+    }
+
+    session.transport_stopped();
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::mpsc::{self, Receiver};
 
     use flex_odbc_proto::{AllocEnvRequest, ConnectRequest, Response};
-
-    use crate::ipc::SessionAbort;
 
     /// Records how often the seam's abort action ran.
     struct RecordingAbort(Arc<AtomicUsize>);
@@ -305,19 +508,15 @@ mod tests {
     }
 
     /// A `Sidecar` with finished thread handles, a live writer channel, and a
-    /// recording abort, so policy can be tested without spawning a process.
-    ///
-    /// The handles make `abort_session` (which leaves them for `terminate` or
-    /// `Drop` to join) distinguishable from `terminate` (which joins and takes
-    /// them) without blocking.
+    /// recording abort, so policy can be tested without a transport.
     fn test_sidecar(aborts: Arc<AtomicUsize>) -> (Sidecar, Receiver<Request>) {
         let (writer, requests) = mpsc::channel::<Request>();
         let sidecar = Sidecar {
             session: Arc::new(Session::new()),
-            transport: SessionSupervisor::from_parts(Box::new(RecordingAbort(aborts)), writer),
-            supports_auth_material: AtomicBool::new(false),
-            supports_auth_config: AtomicBool::new(false),
-            supports_static_cursor: AtomicBool::new(false),
+            transport: TransportRuntime::from_parts(Box::new(RecordingAbort(aborts)), writer),
+            supports_auth_material: std::sync::atomic::AtomicBool::new(false),
+            supports_auth_config: std::sync::atomic::AtomicBool::new(false),
+            supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
         };
         (sidecar, requests)
     }
@@ -333,48 +532,6 @@ mod tests {
                 },
             )),
         }
-    }
-
-    #[test]
-    fn pipe_request_deadline_still_kills_the_session() {
-        let aborts = Arc::new(AtomicUsize::new(0));
-        let (sidecar, _requests) = test_sidecar(Arc::clone(&aborts));
-
-        let body = request::Body::Connect(ConnectRequest {
-            connection_string: String::new(),
-            connection_id: 7,
-            auth: None,
-        });
-        let error = match sidecar.request(1, body, Some(Duration::from_millis(20))) {
-            Ok(_) => panic!("an unanswered request must time out"),
-            Err(error) => error,
-        };
-
-        assert!(matches!(error, IpcError::Timeout { .. }));
-        assert_eq!(
-            aborts.load(Ordering::SeqCst),
-            1,
-            "the deadline aborts exactly once through the seam"
-        );
-        assert!(
-            sidecar.transport.writer_thread_is_running(),
-            "the deadline aborts through the seam without joining the writer thread"
-        );
-        assert!(
-            sidecar.transport.reader_is_running(),
-            "the deadline aborts through the seam without joining the reader thread"
-        );
-        assert!(
-            sidecar.session.is_dead(),
-            "a missed pipe deadline kills the session"
-        );
-        assert!(sidecar.session.pending_is_empty());
-        assert!(sidecar.session.in_flight_is_none());
-
-        let error = sidecar
-            .request(2, request::Body::AllocEnv(AllocEnvRequest {}), None)
-            .expect_err("a dead session must fail fast");
-        assert!(matches!(error, IpcError::Closed), "got {error:?}");
     }
 
     #[test]
@@ -403,6 +560,35 @@ mod tests {
     }
 
     #[test]
+    fn a_request_deadline_aborts_the_request_and_keeps_the_session_alive() {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, _requests) = test_sidecar(Arc::clone(&aborts));
+
+        let body = request::Body::Connect(ConnectRequest {
+            connection_string: String::new(),
+            connection_id: 7,
+            auth: None,
+        });
+        let error = match sidecar.request(1, body, Some(Duration::from_millis(20))) {
+            Ok(_) => panic!("an unanswered request must time out"),
+            Err(error) => error,
+        };
+
+        assert!(matches!(error, IpcError::Timeout { .. }));
+        assert_eq!(
+            aborts.load(Ordering::SeqCst),
+            1,
+            "the deadline aborts exactly once through the seam"
+        );
+        assert!(
+            !sidecar.session.is_dead(),
+            "a missed deadline must not kill the session"
+        );
+        assert!(sidecar.session.pending_is_empty());
+        assert!(sidecar.session.in_flight_is_none());
+    }
+
+    #[test]
     fn a_cancel_ack_deadline_aborts_through_the_seam() {
         let aborts = Arc::new(AtomicUsize::new(0));
         let (sidecar, _requests) = test_sidecar(Arc::clone(&aborts));
@@ -425,17 +611,13 @@ mod tests {
             "the missed acknowledgement aborts exactly once through the seam"
         );
         assert!(
-            sidecar.transport.writer_thread_is_running(),
-            "the missed acknowledgement aborts through the seam without joining the writer thread"
-        );
-        assert!(
-            sidecar.transport.reader_is_running(),
-            "the missed acknowledgement aborts through the seam without joining the reader thread"
+            !sidecar.session.is_dead(),
+            "a missed acknowledgement must not kill the session"
         );
     }
 }
 
-#[cfg(all(test, feature = "grpc"))]
+#[cfg(test)]
 mod grpc_tests {
     use super::*;
 

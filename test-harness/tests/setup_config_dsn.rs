@@ -5,6 +5,7 @@
 //! provider, so no test touches a real DSN.
 
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::platform::registry as platform_registry;
@@ -87,25 +88,20 @@ struct Fixture {
 /// Build a driver configuration in a temp directory and point the host at it.
 fn setup_fixture(mode: &str, schema: Option<&str>, provider: Option<&str>) -> Fixture {
     let provider_args = provider.map(|provider| format!("--mode {provider}"));
-    build_fixture(
-        mode,
-        schema,
-        provider_args.as_deref(),
-        r"C:\unused\sidecar.exe",
-    )
+    build_fixture(mode, schema, provider_args.as_deref())
 }
 
 /// Build a fixture whose provider receives `provider_args` in addition to the
-/// stub path, or whose implementation command is `implementation`.
-fn build_fixture(
-    mode: &str,
-    schema: Option<&str>,
-    provider_args: Option<&str>,
-    implementation: &str,
-) -> Fixture {
+/// stub path.
+fn build_fixture(mode: &str, schema: Option<&str>, provider_args: Option<&str>) -> Fixture {
     let config = DriverConfigFixture::new();
-    config.set("SidecarCommand", implementation);
     config.set("ProtocolType", "protobuf");
+    config.set("TransportEndpoint", "https://127.0.0.1:1");
+    // A loopback endpoint needs a credential to load; the connection tester
+    // never reaches the listener.
+    let token = config.dir().join("token");
+    std::fs::write(&token, "setup-token\n").expect("write the token");
+    config.set("TransportTokenFile", &token.display().to_string());
     if let Some(text) = schema {
         let path = config.dir().join("setup-schema.json");
         std::fs::write(&path, text).expect("write the setup schema");
@@ -1055,7 +1051,6 @@ fn provider_runs_with_the_decimal_hwnd_and_not_the_dialog() {
         "user",
         Some(TEST_SCHEMA),
         Some("--mode ok --expect-hwnd 1234"),
-        r"C:\unused\sidecar.exe",
     );
     let attributes = attrs(&[("DSN", "Sales"), ("Server", "db")]);
     let mut dialog = ScriptedDialog::new([DialogOutcome::Cancel]);
@@ -1091,7 +1086,6 @@ fn provider_cancel_with_an_hwnd_writes_nothing() {
         "user",
         Some(TEST_SCHEMA),
         Some("--mode cancel --expect-hwnd 1234"),
-        r"C:\unused\sidecar.exe",
     );
     let attributes = attrs(&[("DSN", "Sales"), ("Server", "db")]);
 
@@ -1139,13 +1133,19 @@ fn null_hwnd_never_confirms_even_with_a_confirmer() {
 
 #[test]
 fn opening_a_dialog_spawns_no_sidecar() {
-    let marker = std::env::temp_dir().join(format!(
-        "flex-odbc-dialog-sidecar-{}.txt",
-        std::process::id()
-    ));
-    let _ = std::fs::remove_file(&marker);
-    let implementation = format!("cmd.exe /c echo spawned > \"{}\"", marker.display());
-    let _fixture = build_fixture("user", Some(TEST_SCHEMA), None, &implementation);
+    let config = flex_odbc_test_harness::SidecarConfig::new(Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let schema = config.dir().join("setup-schema.json");
+    std::fs::write(&schema, TEST_SCHEMA).expect("write the setup schema");
+    config.set_setup(Some(&schema), None);
+
+    let _mode = EnvGuard::new();
+    _mode.set(CONFIG_MODE_ENV, "user");
+    let root = TestRoot::new();
+    let _root_guard = EnvGuard::new();
+    _root_guard.set(ODBCINI_ROOT_ENV, &root.0);
+
     let attributes = attrs(&[("DSN", "Sales")]);
     let mut dialog = dialog_submit("Sales", &[("Server", "db")]);
     let mut confirm = ScriptedConfirm::new([]);
@@ -1160,8 +1160,11 @@ fn opening_a_dialog_spawns_no_sidecar() {
     )
     .expect("add");
 
-    assert!(!marker.exists(), "the setup dialog spawned the sidecar");
-    let _ = std::fs::remove_file(&marker);
+    assert!(
+        !config.reported().contains("request "),
+        "the setup dialog contacted the sidecar: {:?}",
+        config.reported()
+    );
 }
 
 #[test]
