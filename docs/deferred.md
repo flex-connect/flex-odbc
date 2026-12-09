@@ -73,7 +73,10 @@ driver behavior to resolve an item silently.
   - F3 (medium): a contained server handler panic maps to fatal
     `IpcError::Protocol` and shuts down the environment; decide the host/server
     contract first.
-  - F5 (low): dead pipe-era `CommandSpec::parse`/`resolve_program`.
+  - F5 (low): dead pipe-era `CommandSpec::parse`/`resolve_program`. Resolved by
+    `arch-f5-dead-command-spec` (`feat/platform-dead-command-spec`): both and
+    their tests are deleted; `CommandSpec::parse_absolute` remains for the
+    setup-provider path.
   - F6 (low): split the 32,237-line ABI test file and share its symbol loading.
 - Expected: one PR per accepted finding through the normal roles; no rewrite.
 - Needed: coder/architect follow-ups; the audit itself changes no source.
