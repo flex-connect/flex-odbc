@@ -119,25 +119,32 @@ with the reason, defer keeps it blocked and prints a ready-to-paste
 docs/deferred.md entry, and escalate pauses the lane without killing it. The
 default run stays deterministic because triage runs only when requested.
 
-While checks are waited for, the runner polls PR mergeability. A CONFLICTING PR
-stops the wait immediately and records a `pr-conflict` event naming the
-conflicting paths (local `git merge-tree`, which changes no worktree). A fresh
-`claude -p` repair agent then replays the reviewed branch commits onto
+While checks are waited for, the runner polls PR mergeability. GitHub reports
+`mergeable: UNKNOWN` while it recomputes after a push, so the runner polls that
+state for a bounded fixed window (60 seconds at 10-second intervals, not a
+queue setting) and never treats it as a conflict. A CONFLICTING PR stops the
+wait immediately, but only a conflict verified with a refreshed local
+`git merge-tree` (which changes no worktree) spends an attempt: the runner
+records a `pr-conflict` event naming the paths and repairs the branch. A report
+with no local paths is not a conflict and records nothing; a conflict seen
+between that check and the repair records `pr-conflict-unverified`, waits one
+poll interval, and re-samples without consuming `conflict_repair_attempts`. A
+fresh `claude -p` repair agent then replays the reviewed branch commits onto
 `origin/main` and force-pushes with `--force-with-lease`, bounded by
 `conflict_repair_attempts` (default 1, per delivery attempt) or
 `-ConflictRepairAttempts N`. If repair is exhausted or fails, the attempts
 policy chooses pending or blocked.
 
-`-SelfTestCheckWait` runs the check-wait self-tests (no queue file or network)
-and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
+`-SelfTestCheckWait` runs the ten check-wait self-tests (no queue file or
+network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
-`-SelfTestTooling` covers the diagram, attempt-summary, and conflict-path
-helpers. `-SelfTestTriage` runs the blocked-task-recovery self-tests (error
-fingerprinting, transient classification, the CI rerun setting, the triage
-budget guard, verdict parsing, the triage log path, and the auto-unblock
-decision) the same way, and `-SelfTestGracefulStop` covers the pure drain
-decision and the lane-scoped sentinel path.
+`-SelfTestTooling` covers the diagram, attempt-summary, conflict-path, and
+conflict-state helpers. `-SelfTestTriage` runs the blocked-task-recovery
+self-tests (error fingerprinting, transient classification, the CI rerun
+setting, the triage budget guard, verdict parsing, the triage log path, and the
+auto-unblock decision) the same way, and `-SelfTestGracefulStop` covers the pure
+drain decision and the lane-scoped sentinel path.
 
 A run stops in three ways. `-StopAfterCurrent` exits after the current task's
 delivery (or immediately when nothing is runnable). A `lane<N>.stop` file
@@ -1463,19 +1470,66 @@ function Wait-ForCheckRegistration {
     return $null
 }
 
+# GitHub reports mergeable UNKNOWN while it recomputes after a push. These are
+# fixed script constants, not queue settings.
+$script:MergeConflictWaitSeconds = 60
+$script:MergeConflictPollSeconds = 10
+
 function Get-MergeConflictState($Json) {
     if (-not $Json) { return 'UNKNOWN' }
     try { $view = $Json | ConvertFrom-Json } catch { return 'UNKNOWN' }
-    if ([string]$view.mergeable -eq 'CONFLICTING') { return 'CONFLICTING' }
-    if ([string]$view.mergeStateStatus -eq 'DIRTY') { return 'CONFLICTING' }
-    if ([string]$view.mergeable -eq 'MERGEABLE') { return 'MERGEABLE' }
+    $mergeable = [string]$view.mergeable
+    if ($mergeable -eq 'CONFLICTING') { return 'CONFLICTING' }
+    if ([string]$view.mergeStateStatus -eq 'DIRTY' -and $mergeable -and $mergeable -ne 'UNKNOWN') { return 'CONFLICTING' }
+    if ($mergeable -eq 'MERGEABLE') { return 'MERGEABLE' }
     'UNKNOWN'
 }
 
-function Test-PrConflicting([string]$PrNumber) {
-    $json = gh pr view $PrNumber --json mergeable,mergeStateStatus 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not $json) { return $false }
-    (Get-MergeConflictState $json) -eq 'CONFLICTING'
+# Poll a mergeability probe while GitHub reports UNKNOWN and return the first
+# CONFLICTING or MERGEABLE state, or UNKNOWN once the bounded window expires.
+function Resolve-MergeConflictState {
+    param(
+        [scriptblock]$Probe,
+        [int]$WaitSeconds,
+        [int]$IntervalSeconds,
+        [scriptblock]$Sleep,
+        [scriptblock]$UtcNow
+    )
+    $deadline = (& $UtcNow).AddSeconds($WaitSeconds)
+    while ((& $UtcNow) -lt $deadline) {
+        $json = & $Probe
+        # A failed probe (gh error, no output) is not a reported state: stop
+        # instead of spending the poll window on it.
+        if (-not $json) { return 'UNKNOWN' }
+        $state = Get-MergeConflictState $json
+        if ($state -ne 'UNKNOWN') { return $state }
+        $remaining = ($deadline - (& $UtcNow)).TotalSeconds
+        if ($remaining -le 0) { break }
+        & $Sleep ([Math]::Min($IntervalSeconds, $remaining))
+    }
+    'UNKNOWN'
+}
+
+function Test-PrConflicting {
+    param(
+        [string]$PrNumber,
+        [string]$Branch,
+        [scriptblock]$StateProbe = $null,
+        [scriptblock]$PathProbe = $null
+    )
+    if (-not $StateProbe) {
+        $StateProbe = { gh pr view $PrNumber --json mergeable,mergeStateStatus 2>$null }.GetNewClosure()
+    }
+    if (-not $PathProbe) {
+        $PathProbe = { Get-ConflictingPaths $Branch }.GetNewClosure()
+    }
+    $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
+    $utcNow = { [DateTime]::UtcNow }
+    $state = Resolve-MergeConflictState -Probe $StateProbe -WaitSeconds $script:MergeConflictWaitSeconds `
+        -IntervalSeconds $script:MergeConflictPollSeconds -Sleep $sleep -UtcNow $utcNow
+    if ($state -ne 'CONFLICTING') { return $false }
+    $paths = @(& $PathProbe | Where-Object { $_ })
+    $paths.Count -gt 0
 }
 
 function Get-ConflictPathsFromMergeTree($Output, [int]$ExitCode) {
@@ -1489,6 +1543,9 @@ function Get-ConflictPathsFromMergeTree($Output, [int]$ExitCode) {
 function Get-ConflictingPaths([string]$Branch) {
     if (-not $Branch) { return @() }
     try {
+        # A stale origin/main would hide a conflict; refresh it, but fall back
+        # to the local refs when the fetch fails.
+        & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
         $output = @(& git -C $script:RepoRoot merge-tree --write-tree --name-only origin/main $Branch 2>$null)
         if ($LASTEXITCODE -eq 0) { return @() }
         Get-ConflictPathsFromMergeTree $output $LASTEXITCODE
@@ -1575,7 +1632,14 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     if (-not $task) { return 'task missing' }
     $limit = Get-ConflictRepairAttempts $queue
     $paths = @(Get-ConflictingPaths ([string]$task.branch))
-    $pathText = if ($paths.Count -gt 0) { $paths -join ', ' } else { '(none reported)' }
+    if ($paths.Count -eq 0) {
+        $unverified = 'PR #{0} mergeability reported a conflict but no local paths were found' -f $PrNumber
+        Add-DeliveryProgress $TaskId 'pr-conflict-unverified' $unverified
+        Write-RunnerLog ('    PR #{0}: mergeability reported a conflict but the local merge-tree found no paths; not spending a repair attempt' -f $PrNumber)
+        Start-Sleep -Seconds $script:MergeConflictPollSeconds
+        return $null
+    }
+    $pathText = $paths -join ', '
     $detail = 'PR #{0} conflicts with origin/main in: {1}' -f $PrNumber, $pathText
     Add-DeliveryProgress $TaskId 'pr-conflict' $detail
     if ($script:ConflictRepairsUsed -ge $limit) {
@@ -1596,6 +1660,8 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
 
 function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    $branch = if ($task) { [string]$task.branch } else { '' }
     $n = Get-CheckWaitMinutes $queue
     $script:ConflictRepairsUsed = 0
     $rerunLimit = Get-CheckRerunAttempts $queue
@@ -1608,7 +1674,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     }
     $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
     $utcNow = { [DateTime]::UtcNow }
-    $mergeableProbe = { Test-PrConflicting $PrNumber }
+    $mergeableProbe = { Test-PrConflicting $PrNumber $branch }
 
     $ghCommand = Get-Command gh -ErrorAction SilentlyContinue
     if (-not $ghCommand) { throw 'gh was not found on PATH.' }
@@ -1635,7 +1701,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
             if ($remainingMs -le 0) { break }
             $sliceMs = [int][Math]::Min(10000, $remainingMs)
             if ($watch.WaitForExit($sliceMs)) { break }
-            if (Test-PrConflicting $PrNumber) { $conflict = $true; break }
+            if (Test-PrConflicting $PrNumber $branch) { $conflict = $true; break }
         }
         $watchExited = $watch.HasExited
         if (-not $watchExited) {
@@ -1660,7 +1726,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
         # until the hard cap of one more check_wait_minutes.
         $hardDeadline = ([DateTime]::UtcNow).AddMinutes($n)
         while ($true) {
-            if (Test-PrConflicting $PrNumber) { $conflict = $true; break }
+            if (Test-PrConflicting $PrNumber $branch) { $conflict = $true; break }
             $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
             $viewCode = $LASTEXITCODE
             if ($viewCode -ne 0 -or -not $json) {
@@ -2369,6 +2435,62 @@ function Invoke-CheckWaitSelfTests {
     Assert-CwEqual $clock.Sleeps 0 'conflict-stops-registration-wait' 'no sleep before stopping'
     Write-Host 'PASS conflict-stops-registration-wait'
 
+    # --- unknown-then-clean ------------------------------------------------
+    $clock = New-CwClock
+    $base = $clock.Now
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        if ($clock.Probes -le 2) {
+            '{"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN"}'
+        } else {
+            '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}'
+        }
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $state = Resolve-MergeConflictState -Probe $probe -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'MERGEABLE' 'unknown-then-clean' 'the resolved state'
+    Assert-CwEqual $clock.Probes 3 'unknown-then-clean' 'probe call count'
+    $advance = ($clock.Now - $base).TotalSeconds
+    Assert-CwEqual ([int]$advance) 20 'unknown-then-clean' 'clock advance'
+    Write-Host 'PASS unknown-then-clean'
+
+    # --- unknown-until-timeout ---------------------------------------------
+    $clock = New-CwClock
+    $base = $clock.Now
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}'
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    Assert-CwEqual $script:MergeConflictWaitSeconds 60 'unknown-until-timeout' 'fixed mergeability wait window'
+    Assert-CwEqual $script:MergeConflictPollSeconds 10 'unknown-until-timeout' 'fixed mergeability poll interval'
+    $state = Resolve-MergeConflictState -Probe $probe -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'UNKNOWN' 'unknown-until-timeout' 'the state stays UNKNOWN, never CONFLICTING'
+    Assert-CwEqual $clock.Probes 6 'unknown-until-timeout' 'probe call count (t=0,10,20,30,40,50)'
+    $advance = ($clock.Now - $base).TotalSeconds
+    Assert-CwEqual ([int]$advance) 60 'unknown-until-timeout' 'clock at the deadline'
+    $clock = New-CwClock
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $state = Resolve-MergeConflictState -Probe { $null } -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'UNKNOWN' 'unknown-until-timeout' 'an unreadable probe is UNKNOWN'
+    Assert-CwEqual $clock.Sleeps 0 'unknown-until-timeout' 'an unreadable probe does not poll'
+    Write-Host 'PASS unknown-until-timeout'
+
     # --- missing-rollup-is-pending -----------------------------------------
     $verdict = Get-CheckVerdict -Rollup $null
     Assert-CwTrue (-not $verdict.Ok) 'missing-rollup-is-pending' 'null rollup must not pass'
@@ -2783,10 +2905,15 @@ function Invoke-ToolingSelfTests {
 
     # --- conflict-classification -------------------------------------------
     Assert-TlEqual (Get-MergeConflictState '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}') 'CONFLICTING' 'conflict-classification' 'CONFLICTING mergeable'
-    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}') 'CONFLICTING' 'conflict-classification' 'DIRTY merge state'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}') 'UNKNOWN' 'conflict-classification' 'a transient UNKNOWN mergeable is not a conflict'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN"}') 'UNKNOWN' 'conflict-classification' 'UNKNOWN mergeable and merge state'
     Assert-TlEqual (Get-MergeConflictState '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}') 'MERGEABLE' 'conflict-classification' 'mergeable PR'
     Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"BLOCKED"}') 'UNKNOWN' 'conflict-classification' 'unknown mergeability'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeStateStatus":"DIRTY"}') 'UNKNOWN' 'conflict-classification' 'DIRTY without a mergeable state'
     Assert-TlEqual (Get-MergeConflictState 'not json') 'UNKNOWN' 'conflict-classification' 'invalid JSON'
+    $stateProbe = { '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}' }
+    Assert-TlTrue (-not (Test-PrConflicting -PrNumber '42' -Branch 'b' -StateProbe $stateProbe -PathProbe { @() })) 'conflict-classification' 'a conflict with no local paths is not verified'
+    Assert-TlTrue (Test-PrConflicting -PrNumber '42' -Branch 'b' -StateProbe $stateProbe -PathProbe { @('docs/a.md') }) 'conflict-classification' 'a conflict with a local path is verified'
     $paths = @(Get-ConflictPathsFromMergeTree @('0123456789abcdef', 'docs/a.md', 'sdk/b.rs') 1)
     Assert-TlEqual $paths.Count 2 'conflict-classification' 'two conflicted paths'
     Assert-TlEqual $paths[0] 'docs/a.md' 'conflict-classification' 'first path'
