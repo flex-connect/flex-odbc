@@ -342,15 +342,14 @@ impl Session {
         dispatch_response(&mut waiters, response);
     }
 
-    /// Route a per-request transport failure to the request occupying the
-    /// round-trip slot.
+    /// Route a per-request transport failure to the request it names.
     ///
     /// The session stays usable: only that request fails, and a later call
-    /// proceeds. A failure with no data request in flight has no waiter and is
-    /// dropped.
+    /// proceeds. The in-flight record and its waiter are cleared only when they
+    /// belong to the failing id, so a failure that arrives after its waiter
+    /// timed out cannot be delivered to the request now occupying the slot.
     pub(crate) fn dispatch_failure(&self, error: IpcError) {
-        let request_id = lock(&self.in_flight).map(|in_flight| in_flight.request_id);
-        let Some(request_id) = request_id else {
+        let Some(request_id) = error.failed_request_id() else {
             return;
         };
         self.clear_in_flight_if(request_id);
@@ -646,6 +645,41 @@ mod tests {
 
         clear_in_flight_record(&record, 42);
         assert!(lock(&record).is_none(), "the matching record is cleared");
+    }
+
+    #[test]
+    fn a_failure_for_a_stale_request_id_does_not_reach_the_current_request() {
+        let session = Session::new();
+        let receiver = session.register(7);
+        session.publish_in_flight(in_flight(7, 7, None));
+
+        // Request 6 timed out, its waiter is gone, and its slot was reused by
+        // request 7. A late failure for request 6 must not be misrouted.
+        session.dispatch_failure(IpcError::Server {
+            request_id: 6,
+            code: "Internal".to_owned(),
+            message: "sidecar handler panicked".to_owned(),
+        });
+        assert!(
+            receiver.try_recv().is_err(),
+            "the stale failure must not reach the current waiter"
+        );
+        assert!(
+            !session.in_flight_is_none(),
+            "the current request keeps its in-flight record"
+        );
+
+        session.dispatch(Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 7,
+            body: Some(response::Body::Operation(Default::default())),
+        });
+        let delivered = receiver
+            .try_recv()
+            .expect("the current waiter receives its response")
+            .expect("the reply is a response");
+        assert_eq!(delivered.request_id, 7);
+        assert!(session.in_flight_is_none());
     }
 
     #[test]

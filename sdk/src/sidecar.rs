@@ -472,8 +472,8 @@ fn write_loop(
 /// `IpcError::Aborted` is a per-request event: the request's own waiter has
 /// already stopped waiting, so the reader discards it and keeps receiving,
 /// which is how a timeout leaves the session usable. A server-reported
-/// per-request failure is routed to the request occupying the round-trip slot
-/// and also keeps the session usable. Every other receive error or a clean EOF
+/// per-request failure is routed by its request id and also keeps the session
+/// usable. Every other receive error or a clean EOF
 /// stops the loop and marks the transport dead, so waiters fail promptly; a
 /// decode failure surfaces as `IpcError::Decode` from `recv`.
 fn read_loop(mut receiver: Box<dyn SessionReceiver>, session: Arc<Session>) {

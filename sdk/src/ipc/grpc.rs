@@ -421,7 +421,7 @@ async fn run_call(mut client: SidecarClient<Channel>, request: Request, shared: 
                 shared.record(Ok(response));
             }
         }
-        Some(Err(status)) => shared.record(Err(map_status(status))),
+        Some(Err(status)) => shared.record(Err(map_status(status, request_id))),
     }
 }
 
@@ -433,23 +433,27 @@ const HANDLER_PANIC_MESSAGE: &str = "sidecar handler panicked";
 /// `Cancelled` is a per-request abort and `Unavailable` means the channel is
 /// gone. `FailedPrecondition` and an `Internal` carrying the cross-SDK
 /// containment message are server-reported per-request failures that leave the
-/// channel usable. Every other status (including tonic's own decode and size
+/// channel usable; they name the request they failed so the session can route
+/// them by id. Every other status (including tonic's own decode and size
 /// failures, which also arrive as `Internal`) is a protocol error carrying the
 /// code and message.
-fn map_status(status: Status) -> IpcError {
+fn map_status(status: Status, request_id: u64) -> IpcError {
     match status.code() {
         Code::Cancelled => IpcError::Aborted,
         Code::Unavailable => IpcError::Closed,
         Code::Unauthenticated | Code::PermissionDenied => IpcError::Unauthenticated,
-        Code::FailedPrecondition => server_failure(status),
-        Code::Internal if status.message() == HANDLER_PANIC_MESSAGE => server_failure(status),
+        Code::FailedPrecondition => server_failure(status, request_id),
+        Code::Internal if status.message() == HANDLER_PANIC_MESSAGE => {
+            server_failure(status, request_id)
+        }
         code => IpcError::Protocol(format!("gRPC {:?}: {}", code, status.message())),
     }
 }
 
 /// Wrap a status the peer reported for one request.
-fn server_failure(status: Status) -> IpcError {
+fn server_failure(status: Status, request_id: u64) -> IpcError {
     IpcError::Server {
+        request_id,
         code: format!("{:?}", status.code()),
         message: status.message().to_owned(),
     }
@@ -1346,7 +1350,12 @@ mod tests {
             .request(1, connect_body(7), Some(WAIT))
             .expect_err("the panicking call fails");
         match error {
-            IpcError::Server { code, message } => {
+            IpcError::Server {
+                request_id,
+                code,
+                message,
+            } => {
+                assert_eq!(request_id, 1, "the failure names the call that failed");
                 assert_eq!(code, "Internal");
                 assert_eq!(message, HANDLER_PANIC_MESSAGE);
             }
@@ -1380,50 +1389,60 @@ mod tests {
 
     #[test]
     fn status_mapping_is_explicit() {
+        const REQUEST_ID: u64 = 41;
         assert!(matches!(
-            map_status(Status::cancelled("cancelled")),
+            map_status(Status::cancelled("cancelled"), REQUEST_ID),
             IpcError::Aborted
         ));
         assert!(matches!(
-            map_status(Status::unavailable("unavailable")),
+            map_status(Status::unavailable("unavailable"), REQUEST_ID),
             IpcError::Closed
         ));
         assert!(matches!(
-            map_status(Status::unauthenticated("no token")),
+            map_status(Status::unauthenticated("no token"), REQUEST_ID),
             IpcError::Unauthenticated
         ));
         assert!(matches!(
-            map_status(Status::permission_denied("forbidden")),
+            map_status(Status::permission_denied("forbidden"), REQUEST_ID),
             IpcError::Unauthenticated
         ));
         assert_eq!(
-            map_status(Status::unauthenticated("no token")).to_string(),
+            map_status(Status::unauthenticated("no token"), REQUEST_ID).to_string(),
             "the sidecar rejected the client credentials"
         );
 
-        match map_status(Status::failed_precondition("the session is closed")) {
-            IpcError::Server { code, message } => {
+        match map_status(
+            Status::failed_precondition("the session is closed"),
+            REQUEST_ID,
+        ) {
+            IpcError::Server {
+                request_id,
+                code,
+                message,
+            } => {
+                assert_eq!(request_id, REQUEST_ID);
                 assert_eq!(code, "FailedPrecondition");
                 assert_eq!(message, "the session is closed");
             }
             other => panic!("expected a server failure, got {other:?}"),
         }
         assert!(
-            map_status(Status::failed_precondition("closed")).is_server_failure(),
+            map_status(Status::failed_precondition("closed"), REQUEST_ID).is_server_failure(),
             "a failed precondition is per-request"
         );
         assert!(
-            map_status(Status::internal(HANDLER_PANIC_MESSAGE)).is_server_failure(),
+            map_status(Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID).is_server_failure(),
             "the pinned panic containment status is per-request"
         );
         assert!(
-            map_status(Status::internal(HANDLER_PANIC_MESSAGE)).transport_applied_fate(),
+            map_status(Status::internal(HANDLER_PANIC_MESSAGE), REQUEST_ID)
+                .transport_applied_fate(),
             "a server failure must not tear the session down"
         );
 
         // Any other `Internal` (tonic's own decode failure, for example) stays a
         // fatal protocol error.
-        match map_status(Status::internal("some other message")) {
+        match map_status(Status::internal("some other message"), REQUEST_ID) {
             IpcError::Protocol(message) => {
                 assert!(message.contains("Internal"), "message: {message}");
                 assert!(message.contains("some other message"), "message: {message}");
@@ -1431,7 +1450,7 @@ mod tests {
             other => panic!("expected a protocol error, got {other:?}"),
         }
 
-        match map_status(Status::invalid_argument("bad argument")) {
+        match map_status(Status::invalid_argument("bad argument"), REQUEST_ID) {
             IpcError::Protocol(message) => {
                 assert!(message.contains("InvalidArgument"), "message: {message}");
                 assert!(message.contains("bad argument"), "message: {message}");

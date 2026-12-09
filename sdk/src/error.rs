@@ -157,7 +157,11 @@ pub enum IpcError {
     Unauthenticated,
 
     #[error("the sidecar reported a server failure ({code}): {message}")]
-    Server { code: String, message: String },
+    Server {
+        request_id: u64,
+        code: String,
+        message: String,
+    },
 }
 
 impl IpcError {
@@ -175,6 +179,14 @@ impl IpcError {
     /// `SQL_ERROR`/`HY000`; the channel stays open for later requests.
     pub fn is_server_failure(&self) -> bool {
         matches!(self, Self::Server { .. })
+    }
+
+    /// The request a server-reported failure belongs to, if any.
+    pub fn failed_request_id(&self) -> Option<u64> {
+        match self {
+            Self::Server { request_id, .. } => Some(*request_id),
+            _ => None,
+        }
     }
 
     /// Whether the transport already applied this error's session fate.
@@ -363,10 +375,12 @@ mod tests {
     #[test]
     fn server_failure_is_non_fatal_and_names_the_peer_error() {
         let error = IpcError::Server {
+            request_id: 7,
             code: "Internal".to_owned(),
             message: "sidecar handler panicked".to_owned(),
         };
         assert!(error.is_server_failure());
+        assert_eq!(error.failed_request_id(), Some(7));
         assert!(error.transport_applied_fate());
         assert!(!error.is_auth_failure());
         assert_eq!(
