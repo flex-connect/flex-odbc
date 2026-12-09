@@ -1,8 +1,9 @@
 # ADR 0010: Scrollable cursors, SQLFetchScroll, and SQLExtendedFetch
 
-- **Status:** Accepted (design). No implementation yet; the Phase 9 tasks are
-  queued (`9-scroll-fetch-spec`, `9-scroll-cursor-wire`,
-  `9-sql-fetch-scroll`, `9-sql-extended-fetch`).
+- **Status:** Accepted and implemented. `9-scroll-fetch-spec`,
+  `9-scroll-cursor-wire`, `9-sql-fetch-scroll`, and `9-sql-extended-fetch`
+  landed; `SQLFetchScroll` and `SQLExtendedFetch` are exported. Decision 10
+  lists the deferred cursor features.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `9-scroll-fetch-adr`)
@@ -596,7 +597,7 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
     static snapshot applies to query and catalog result sets; forward-only
     results keep the sequential page model. `SQLFetch` on a static cursor
     requests the next absolute page.
-- **Queued, in order:**
+- **Landed, in order:**
   - `9-sql-fetch-scroll` exports `SQLFetchScroll`, wires the cursor
     attributes and `SQLGetInfo` values, updates the export table and
     `docs/odbc-support.md`, and adds ABI/conformance tests.

@@ -1,13 +1,15 @@
 # ADR 0007: gRPC/remote transport — selection, framing contract, and session fate
 
 - **Status:** Accepted (gRPC-only). The design prerequisites, the unary service
-  definition, the blocking transport client, the session composition, TLS/token
-  client authentication, and the Rust, C#, and Java server SDKs are landed.
-  Decisions 6 and 7 make gRPC the only transport and derive request deadlines
-  from the ODBC attributes; the implementation is split into the ordered slices
-  in `docs/test-specs/phase-7/grpc-only-transport.md` and the umbrella task is
-  blocked until they land. Deployment automation remains queued and not
-  implemented. The deployment and operator guide is
+  definition, the blocking transport client, session composition, TLS/token
+  client authentication, the Rust, C#, and Java server SDKs, and end-to-end
+  conformance are landed. Decisions 6 and 7 make gRPC the only transport and
+  derive request deadlines from the ODBC attributes; the ordered slices in
+  `docs/test-specs/phase-7/grpc-only-transport.md` landed through the slice-4
+  pipe flip, so the pipe, its configuration, the process supervisor, and the
+  `grpc` feature are removed and tonic is always built. The slice-5
+  current-facing documentation pass remains. Deployment automation remains
+  queued and not implemented. The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md). ADR 0008 fixes the
   authentication material and its configuration shape (decision 4 below).
 - **Date:** 2026-12-07
@@ -344,8 +346,10 @@ TransportTokenFile                       # optional authentication material
   `ProtocolType`, is a present-but-unusable configuration: the environment is
   host-only and the connect entrypoints report `IM001`.
 - `sdk/src/ipc/frame.rs`, `sdk/src/ipc/pipe.rs`, `sdk/src/supervisor.rs`, the
-  `ProcessSupervisor`, the Job Object path, and `Sidecar::spawn` are deleted.
-  The `grpc` Cargo feature is deleted; tonic is always built.
+  `ProcessSupervisor`, the sidecar Job Object path, and `Sidecar::spawn` are
+  deleted. The setup-provider Job Object remains (`platform.rs`), because the
+  setup provider is still a spawned process. The `grpc` Cargo feature is
+  deleted; tonic is always built.
 - There is no local-process production mode. Loopback endpoints are still
   authenticated (decision 4).
 - The version-1 envelope, the unary `Sidecar.Call` service, the 64 MiB bound,
@@ -436,48 +440,40 @@ substitute a private default.
   C#/Java part `7-frame-vector-csharp-java` (G5 part 2, #179).
 - **Service definition, landed (`7-grpc-service-definition`):**
   `proto/service.proto` defines the single unary `Sidecar.Call(Request)`
-  binding over the same envelope. The Rust binding is behind the
-  `flex-odbc-proto` `grpc` feature (tonic/tonic-prost 0.14) and reuses the
-  crate's `Request`/`Response` through `extern_path`, so a default pipe build
-  does not compile tonic; the C# (`Grpc.Tools`) and Java
-  (`protoc-gen-grpc-java`) sample hooks generate the stubs. No envelope field
-  or `PROTOCOL_VERSION` changed.
+  binding over the same envelope. Tonic is always compiled; the Rust binding
+  reuses the crate's `Request`/`Response` through `extern_path`, and the C#
+  (`Grpc.Tools`) and Java (`protoc-gen-grpc-java`) sample hooks generate the
+  stubs. No envelope field or `PROTOCOL_VERSION` changed.
 - **Transport client, landed (`7-grpc-transport-client`):**
   `sdk/src/ipc/grpc.rs` implements the blocking `SessionTransport` over the
-  unary `Sidecar.Call` behind the `flex-odbc` `grpc` feature: a
-  transport-owned tokio runtime, one unary task per request, the 64 MiB
-  encode/decode bound, explicit tonic-status to `IpcError` mapping, abort
-  cancelling in-flight calls and unblocking `recv`, and fail-fast after an
-  unrecoverable transport failure. Its tests run only with the feature:
-  `cargo test -p flex-odbc --features grpc --lib`.
-- **Session composition, landed (`7-grpc-session-composition`):** `Sidecar`
-  is transport-selectable through `SessionSupervisor`: `Sidecar::spawn` keeps
-  the pipe, and the feature-gated `Sidecar::connect_grpc` opens one channel to
-  `transport.endpoint` and reuses `Session` dispatch unchanged. `alloc_env`
-  selects the transport and shares the `hello` → `alloc_env` handshake and
-  capacity negotiation. A missed deadline follows a per-transport
-  `SessionFate`: the pipe still kills and reaps the child, while gRPC cancels
-  the in-flight RPC and keeps the session alive (decision 3);
-  `SessionAbort::close` is the terminal action that unblocks the reader so
-  teardown joins without detaching a thread. A default build still compiles no
-  tonic and stores `IM001` for a `grpc` configuration until authentication
-  makes the path deployable.
+  unary `Sidecar.Call`: a transport-owned tokio runtime, one unary task per
+  request, the 64 MiB encode/decode bound, explicit tonic-status to `IpcError`
+  mapping, abort cancelling in-flight calls and unblocking `recv`, and
+  fail-fast after an unrecoverable transport failure. Its tests run in the
+  default build: `cargo test -p flex-odbc --lib`.
+- **Session composition, landed (`7-grpc-session-composition`):**
+  `Sidecar::connect_grpc` opens one channel to `transport.endpoint` and reuses
+  `Session` dispatch unchanged. `alloc_env` shares the `hello` → `alloc_env`
+  handshake and capacity negotiation. A missed deadline cancels the in-flight
+  RPC and keeps the session alive (decision 3); `SessionAbort::close` is the
+  terminal action that unblocks the reader so teardown joins without detaching
+  a thread. Slice 4 removed the pipe and the feature gate, so `connect_grpc` is
+  the only constructor and tonic is always built.
 - **Server SDK (Rust), landed (`7-grpc-server-sdk-rust`):**
-  `crates/flex-odbc-server` (feature `grpc`) provides a TLS-only listener,
-  bearer-token and/or mutual-TLS authentication before dispatch, one
-  application session per accepted channel, cancel interception that reports
-  `HY008` on the cancelled call, the 64 MiB message bound, a bounded idle
-  close, exactly-once session cleanup, and stderr-only logging. The Rust sample
-  serves its unchanged `CsvBackend` + `RequestRouter` through it with
-  `--grpc`. The crate's default build compiles no tonic.
+  `crates/flex-odbc-server` provides a TLS-only listener, bearer-token and/or
+  mutual-TLS authentication before dispatch, one application session per
+  accepted channel, cancel interception that reports `HY008` on the cancelled
+  call, the 64 MiB message bound, a bounded idle close, exactly-once session
+  cleanup, and stderr-only logging. The Rust sample serves its unchanged
+  `CsvBackend` + `RequestRouter` through it.
 - **End-to-end conformance, landed (`7-grpc-conformance`):**
-  `test-harness/tests/grpc_conformance.rs` (feature `grpc`) starts an in-process
-  TLS server with minted PKI and drives the same `DriverApi` lifecycle, query,
-  and function-replay tiers over the remote transport, including the
+  `test-harness/tests/grpc_conformance.rs` starts an in-process TLS server with
+  minted PKI and drives the same `DriverApi` lifecycle, query, and
+  function-replay tiers over the remote transport, including the
   `transport_applied_fate` host rule: a missed deadline loses the request, not
-  the session. The harness CLI's `--grpc` path runs the lifecycle and golden
-  tiers against the in-process CSV session, and a new CI `grpc-conformance`
-  job keeps the feature build green.
+  the session. The harness CLI's `--sidecar` path starts each command as a gRPC
+  server and runs the lifecycle and golden tiers against the in-process CSV
+  session, and a CI `grpc-conformance` job keeps the tier green.
 - **Server SDKs (C# and Java), landed
   (`7-grpc-server-sdks-csharp-java`):** each sample serves the same unary
   `Sidecar.Call` over a TLS-only listener with bearer-token and/or mutual-TLS
@@ -486,22 +482,21 @@ substitute a private default.
   message bound, a bounded idle close, exactly-once session cleanup, and
   stderr-only logging. The C# sample uses Kestrel/ASP.NET Core gRPC and the
   Java sample `NettyServerBuilder`; both keep their unchanged
-  `RequestRouter`/backend and expose the same `--grpc` flag surface as the Rust
-  sample. A minimal handshake/`alloc_env`/`free_env` conformance run per
+  `RequestRouter`/backend and expose the same TLS/token flag surface as the
+  Rust sample. A minimal handshake/`alloc_env`/`free_env` conformance run per
   language is in each sample's test suite.
 - **Deployment guide, documented (`7-grpc-deployment-docs`):**
   [docs/grpc-deployment.md](../grpc-deployment.md) is the operator reference:
-  the feature build, property keys, loopback mTLS/token and remote mTLS
+  the gRPC-only build, property keys, loopback mTLS/token and remote mTLS
   examples, endpoint and trust-root rules, authentication-material
   provisioning, the `IM001`/`08001`/`08S01` mapping, timeouts and session
   fate, the server idle policy, and verification.
-- **gRPC-only, queued and split:** decisions 6 and 7 are accepted but not yet
-  implemented. The current build still defaults to the pipe and compiles the
-  gRPC client only with the `grpc` feature. The work is four sequential slices
-  in `docs/test-specs/phase-7/grpc-only-transport.md`: attribute-derived
-  deadlines, gRPC fixture infrastructure, the pipe removal and grammar flip,
-  and the current-facing documentation. The umbrella queue task is blocked
-  until all four land.
+- **gRPC-only, landed:** decisions 6 and 7 are implemented. The ordered slices
+  in `docs/test-specs/phase-7/grpc-only-transport.md` landed through the slice-4
+  pipe flip: attribute-derived deadlines, the gRPC fixture infrastructure, the
+  pipe removal and grammar flip, and the removal of the `grpc` feature. The
+  slice-5 current-facing documentation pass remains; it is recorded in
+  `docs/deferred.md` and `docs/architecture/doc-code-audit.md`.
 - **Not implemented:** deployment automation. There is no remote endpoint
   provisioning, certificate rotation, or token-provisioning automation, and no
   full cross-language conformance matrix beyond the minimal handshake path.

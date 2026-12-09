@@ -1,8 +1,8 @@
 # ADR 0006: Descriptor field API, tranche 1 — SQLGetDescField and implicit descriptor handles
 
-- **Status:** Accepted; `SQLGetDescField` (ANSI) implemented in queue task
-  `5-sql-get-desc-field`. The set/record/copy forms and the wide form are
-  follow-on tasks.
+- **Status:** Accepted; `SQLGetDescField` (ANSI and wide), `SQLSetDescField`
+  (ANSI and wide), `SQLGetDescRec` (ANSI and wide), `SQLSetDescRec`, and
+  `SQLCopyDesc` are implemented.
 - **Date:** 2026-12-05
 - **Deciders:** project owner (delegated to the task architect for queue task
   `5-sql-get-desc-field`)

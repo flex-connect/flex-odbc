@@ -1,0 +1,252 @@
+# Documentation-versus-code audit (2026-12-09)
+
+Base: `origin/main` @ `0b55eed`. Scope: ADR 0001–0010 and the developer-facing
+docs named in queue task `7-doc-code-audit`. Docs only; no driver, wire, sample,
+or test code was changed.
+
+Method: each ADR decision was checked against the current source. The code, the
+export table, and the roadmap ledger are the evidence; an ADR header or a prose
+document is only a claim. Line numbers are in the audited tree at `0b55eed`.
+
+Evidence commands used throughout:
+
+- `git grep -n "fn SQLFetchScroll\|fn SQLExtendedFetch" sdk/src` →
+  `sdk/src/odbc/ffi/statement.rs:1623,1649`
+- `git grep -c '^SQL' sdk/abi-tests/exported-symbols.txt` → **88**
+- `git grep -c '^SQL.*W$' sdk/abi-tests/exported-symbols.txt` → **26**
+- `git grep -n "connect_grpc" sdk/src/sidecar.rs` → `:42,51` (no `spawn`)
+- `git grep -n "tonic" scripts/test.ps1` → `:119-121` (tonic required in the
+  default tree)
+- `git grep -n "^\s*grpc\s*=" -- '*/Cargo.toml'` → no feature definition
+  (`scripts/test.ps1:131-135` asserts this)
+
+## Summary
+
+| ADR | Subject | Verdict | Status line |
+|---|---|---|---|
+| 0001 | One sidecar per environment, versioned envelope | partial — envelope and per-environment session implemented; process-lifetime decisions superseded by ADR 0007 §6 | refreshed |
+| 0002 | IPC concurrency, timeouts, cancellation | implemented; §7 superseded by ADR 0007 §6 | refreshed |
+| 0003 | ODBC object model and query pipeline | implemented, including descriptor field API and row-wise/array binding | refreshed |
+| 0004 | Parameter values on execute | implemented | accurate |
+| 0005 | Setup dialog and `SQLDriverConnect` prompting | implemented | accurate |
+| 0006 | Descriptor field API, tranche 1 | implemented, including the set/record/copy/wide follow-ons | refreshed |
+| 0007 | gRPC transport | implemented — gRPC is the only transport | refreshed |
+| 0008 | gRPC authentication material | implemented; `ABORT_GRACE` deferred as recorded | accurate; stale feature/`--grpc` bullets refreshed |
+| 0009 | Data-source authentication | implemented | accurate |
+| 0010 | Scrollable cursors, `SQLFetchScroll`, `SQLExtendedFetch` | implemented | refreshed |
+
+## ADR 0001 — one sidecar per environment, versioned envelope
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. Process lifetime: spawn at environment allocation, host owns the child | **superseded** | The sidecar child-process path is gone: `sdk/src/sidecar.rs:42,51` has only `connect_grpc`; `sdk/src/supervisor.rs`, `sdk/src/ipc/frame.rs`, and the sidecar Job Object path are absent. The setup-provider Job Object remains (`sdk/src/platform.rs:731-909`, used at `sdk/src/setup/provider.rs:243`). ADR 0007 §6 (`0007-grpc-transport.md:329-352`) records the removal. |
+| 2. Wire protocol v1: versioned envelope | implemented | `proto/driver.proto:22-24` (`protocol_version` must be 1); `sdk/src/sidecar.rs:133,181-184` sends and validates it; `sdk/src/ipc/mod.rs:24-27`. |
+| 3. Handshake and versioning | implemented | `hello` request/response in `proto/driver.proto:26,63-87`; capability bits at `:75-78,84-87`; `sdk/src/sidecar.rs:74-103`. |
+| 4. Handle mapping and diagnostics | implemented | Opaque tokens in `sdk/src/odbc/handles/registry.rs`; per-handle diagnostics in `sdk/src/odbc/diag.rs` and `sdk/src/odbc/ffi/diagnostics.rs`. |
+| 5. Configuration | partial/superseded | Registry-only discovery is implemented (`sdk/src/config.rs:137-198,361-380`); the pipe-specific `SidecarCommand`/`TransportType` values are ignored unknowns (`sdk/src/config.rs:333-334`; ADR 0007 §6). |
+| 6. Samples and tests | implemented | Three samples and the harness target protocol v1; `sdk/src/ipc/mod.rs:29-42` is the dispatch table. |
+
+The ADR's "Implementation phases" and Job Object consequence text
+(`0001:201-231`) describe the pipe-era process design and are superseded by ADR
+0007 §6; they are not current-facing and were not rewritten here.
+
+## ADR 0002 — concurrency, timeouts, cancellation
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. One data request in flight per environment | implemented | `sdk/src/session.rs:48-57` (in-flight record and data slot); `sdk/src/odbc/handles/env.rs:113-128`. |
+| 2. Per-request deadline | implemented | `sdk/src/session.rs:26-29` (each request carries its own deadline; a missed deadline cancels only that request). The source is now the ODBC timeout attribute (ADR 0007 decision 7). |
+| 3. Reader/dispatcher and writer separation | implemented | `sdk/src/sidecar.rs:341,353` (writer and reader loops); `sdk/src/session.rs:4-7`. |
+| 4. Out-of-band cancellation | implemented, transport-adjusted | `sdk/src/odbc/ffi/cancel.rs:21,40` exports `SQLCancel`/`SQLCancelHandle`; `proto/driver.proto:54-55,68,91-95`; capability gate `supports_cancel` at `:75,84`; `sdk/src/session.rs:19-20`. The cancel is an out-of-band unary call, not a same-pipe frame. |
+| 5. Sidecar responsibilities | implemented | Mock plus the Rust, C# and Java sidecars implement capability negotiation and cancel; `test-harness/src/bin/mock_sidecar.rs`. |
+| 6. Fetch stays pull/unary | implemented | `sdk/src/ipc/mod.rs:44-47`; page requests only when `has_more` (roadmap "Protocol notes"). |
+| 7. Pipe is the only transport | **superseded** | The section says so inline at `0002:255-259`; ADR 0007 §6 removes the pipe and makes gRPC the only transport. |
+| 8. Async execution out of scope | accurate | No async exports; `SQL_ATTR_ASYNC_ENABLE` accepts only off (`sdk/src/odbc/attributes.rs`). |
+| 9. Sidecar lifetime and idle shutdown | **superseded** | No child process remains; `#22` is closed as option C. |
+
+"Implementation status" (`0002:314-326`) already recorded that timeouts and
+cancellation landed, but its sample and sidecar bullet were stale (it said all
+samples advertise `supports_cancel=false`; the gRPC server SDK sets it true at
+`crates/flex-odbc-server/src/service.rs:86`). That bullet and the Job Object
+bullet were refreshed with the status line.
+
+## ADR 0003 — object model, descriptors, query pipeline
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. Handle objects are the identity/lifetime layer | implemented | `sdk/src/odbc/handles/{registry,env,connection,statement}.rs`; registry tokens never dereferenced. |
+| 2. Domain objects own behavior | implemented | `Cursor`/`ResultSet` in `sdk/src/odbc/result_set.rs:266,583`; conversion in `sdk/src/odbc/convert/`. |
+| 3. Hybrid data representation | implemented | `proto/result.proto:13,21`, `proto/page.proto:18`, `proto/row.proto:13,22`. |
+| 4. Thin FFI layer | implemented | `sdk/src/odbc/ffi/*` adapters delegate to handle/domain methods. |
+| 5. Descriptors: minimal foundation now, field API with binding | implemented | Four implicit descriptors per statement (`sdk/src/odbc/handles/statement.rs:414-420`); field/record/copy exports at `sdk/src/odbc/ffi/statement.rs:6042,6226,6451,6533,6597`; row-wise/array binding in `sdk/src/odbc/attributes.rs:125-171`. |
+| 6. Metadata reads the IRD; `SQLRowCount` interim | implemented | `SQLNumResultCols`/`SQLDescribeCol`/`SQLColAttribute`/`SQLRowCount` at `sdk/src/odbc/ffi/statement.rs:2180,2231,2438,2658`; searched-DML counts now use `OperationResponse.affected_rows` (`proto/driver.proto:123`), so the "deferred" sentence at `0003:149-156` is superseded. |
+| 7. Host SQL parse/rewrite deferred | accurate | SQL text is re-emitted; no parser/rewriter in `sdk/src`. |
+
+## ADR 0004 — parameter values on execute
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. Values travel with execution | implemented | `proto/statement.proto:59,71` (both execute requests carry `parameters`). |
+| 2. Number, SQL type, `Cell` | implemented | `proto/statement.proto:49`; `proto/row.proto:13,22`. |
+| 3. Host converts C to SQL at execute | implemented | `sdk/src/odbc/convert/parameter.rs`. |
+| 4. Data-at-execution and output parameters deferred | accurate | `SQLBindParameter` rejects output/streamed kinds (`sdk/src/odbc/ffi/statement.rs`); `docs/deferred.md`. |
+| 5. Bindings are host-local APD state | implemented | `sdk/src/odbc/handles/statement.rs:416`. |
+
+## ADR 0005 — setup dialog and `SQLDriverConnect` prompting
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1–4. Shared engine, v1 scope, declarative schema, generic dialog/provider | implemented | `sdk/src/setup/engine.rs`, `setup/src/ffi.rs:29,50`, `sdk/src/setup/schema.rs`, `sdk/src/setup/provider.rs`, `sdk/src/setup/dialog.rs`. |
+| 5–8. Mode matrix, connect-time DSN resolution, completion semantics, persistence | implemented | `sdk/src/setup/engine.rs` (`ModePolicy`); `sdk/src/setup/registry.rs`; `driver_completion` handling at `sdk/src/odbc/ffi/connection.rs:196-238,1112`. |
+| 9–11. Driver identity, packaging, testability | implemented | `sdk/src/config.rs`; setup DLL built and exported by `scripts/test.ps1:174-193`; scripted dialog in `sdk/src/setup/engine.rs:211-218`. |
+| 12. Deferrals | accurate | Database/schema enumeration and `ConfigDriver` remain deferred in `docs/deferred.md`. |
+| 13. Win32 adapter placement | implemented | `sdk/src/setup/dialog.rs`, `setup/src/confirm.rs`, `setup/src/installer.rs`. |
+
+Status line is current (phases 1–4 implemented).
+
+## ADR 0006 — descriptor field API, tranche 1
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. Implicit descriptors get statement-owned tokens | implemented | `sdk/src/odbc/handles/statement.rs:414-420`; `sdk/src/odbc/descriptor.rs`. |
+| 2. `SQLGetDescField` is host-local and ANSI | implemented | Export at `sdk/abi-tests/exported-symbols.txt:46`; implementation in `sdk/src/odbc/ffi/statement.rs`. |
+| 3. Field coverage bounded by the descriptor model | implemented | `sdk/src/odbc/descriptor.rs` and the field mapping in `sdk/src/odbc/ffi/statement.rs`. |
+| 4. Error/return behavior follows the reference | implemented | Reference-derived handling in `sdk/src/odbc/ffi/statement.rs`; conformance tests under `test-harness/tests/`. |
+| Out of scope this slice (set/record/copy/wide) | **landed since** | `SQLSetDescField` (`:6533`), `SQLSetDescFieldW` (export line 51), `SQLGetDescRec` (`:6226`), `SQLGetDescRecW` (export line 49), `SQLSetDescRec` (`:6451`), `SQLCopyDesc` (`:6597`), `SQLGetDescFieldW` (`:6042`). |
+
+The Status line's "follow-on tasks" wording is stale and was refreshed; the
+"Out of scope this slice" section stays as the tranche record.
+
+## ADR 0007 — gRPC transport
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. `transport.type` selector; `ipc.mode` removed | **superseded by decision 6** | `ipc.mode` remains an ignored unknown; `TransportType` itself is now an ignored unknown (`sdk/src/config.rs:333-334`). |
+| 1a. `ODBCINST.INI` driver key is the only source | implemented | `sdk/src/config.rs:137-198,361-414`; `DEVELOPMENT.md:57-77` (registry description, apart from the stale pipe keys). |
+| 2. Message is the contract; frame prefix is pipe-only | **superseded** | No pipe codec remains; `sdk/src/ipc/grpc.rs:4-5` records that HTTP/2 frames the messages. |
+| 3. Session fate on timeout: cancel the request, keep the session | implemented | `sdk/src/session.rs:26-29`; `sdk/src/sidecar.rs` timeout tests (`:585,615,713,754,812`). |
+| 4. Trust boundary and security model | implemented | `sdk/src/transport.rs:242-264` (`validate_credentials`), `:287-308` (client plan), `:361` (token file). |
+| 5. One environment, one session, one channel | implemented | `sdk/src/odbc/handles/env.rs:35-39`; `sdk/src/sidecar.rs:42,51`. |
+| 6. gRPC is the only transport | implemented | `sdk/src/config.rs:333-334,361-414`; `scripts/test.ps1:119-121,131-135`; no `grpc` feature in any manifest. |
+| 7. Deadlines from ODBC timeout attributes | implemented | `sdk/src/session.rs:26-29`; deadline sources in `sdk/src/odbc/attributes.rs`. |
+
+Rust, C# and Java server SDKs are present (`crates/flex-odbc-server`,
+`samples/csharp-sample/src/Server/GrpcConfig.cs`,
+`samples/java-sample/src/main/java/dev/flexconnect/odbc/server/GrpcConfig.java`).
+The Status line and the "gRPC-only, queued and split" bullet
+(`0007:498-504`) said the pipe was still the default and the feature gate still
+existed; both were refreshed. Decision 1's old selector text remains as the
+historical decision and is explicitly superseded by decision 6.
+
+## ADR 0008 — gRPC authentication material
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. Property keys and applicability | implemented | `sdk/src/config.rs:62` (`GrpcAuthKeys`), `:33` (`TransportEndpoint`). |
+| 2. Server authentication and mutual TLS | implemented | `sdk/src/transport.rs:242-264`; `crates/flex-odbc-server/src/config.rs:18`. |
+| 3. Bearer token: file source only | implemented | `sdk/src/transport.rs:361-362`; `sdk/src/config.rs` key parsing. |
+| 4. Endpoint scheme and local-versus-remote defaults | implemented | `sdk/src/transport.rs:16-183,242-264`. |
+| 5. Failure SQLSTATE mapping | implemented | Authentication errors in `sdk/src/transport.rs` and connect handling in `sdk/src/odbc/ffi/connection.rs`. |
+| 6. Abort grace period | **deferred (documented)** | `ABORT_GRACE` has no implementation (no code hits; only ADR/deferred/guide prose); `docs/deferred.md` records it. |
+| 7. Secret handling and redaction | implemented | `sdk/src/secret.rs`; redacted `Debug` in `crates/flex-odbc-server/src/config.rs`. |
+| 8. No second transport, no anonymous fallback | implemented | Loopback still requires a credential (`sdk/src/transport.rs:242-264`). |
+| 9. Deferred list | accurate | `docs/deferred.md` matches decisions 9's items. |
+
+Status line is current. Its implementation-status bullets repeated the ADR 0007
+`grpc` feature and `--grpc` wording and were refreshed with the same evidence:
+no feature exists (`scripts/test.ps1:119-135`) and the samples reject `--grpc`
+(`samples/rust-sample/src/grpc.rs:330`).
+
+## ADR 0009 — data-source authentication
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. Credential families and inference | implemented | `sdk/src/odbc/auth.rs:116,262`. |
+| 2. Secret sources and precedence | implemented | `sdk/src/odbc/auth.rs:331,425` (file/env/literal), `sdk/src/secret.rs`. |
+| 3. `AuthMaterial` wire shape | implemented | `proto/auth.proto:16`; `proto/connection.proto:20`. |
+| 4. Auth-config exchange | implemented | `proto/driver.proto:52,67,76-77`; `sdk/src/odbc/auth.rs:545,558`. |
+| 5. OAuth2 configuration surface | implemented | `sdk/src/oauth/config.rs`. |
+| 6. Acquisition, cache, refresh | implemented | `sdk/src/oauth/{discovery,token,cache,http}.rs`. |
+| 7. Interactive flow and `NOPROMPT` | implemented | `sdk/src/oauth/{interactive,browser}.rs`; `sdk/src/odbc/ffi/connection.rs:238`. |
+| 8. SQLSTATE mapping | implemented | `sdk/src/odbc/auth.rs` errors and connect mapping in `sdk/src/odbc/ffi/connection.rs`. |
+| 9. Secret handling and redaction | implemented | `sdk/src/secret.rs`; auth diagnostics in `sdk/src/odbc/auth.rs`. |
+| 10. Deferred list | accurate | `docs/deferred.md` Phase 8 section. |
+
+Status line is current.
+
+## ADR 0010 — scrollable cursors
+
+| Decision | Verdict | Evidence |
+|---|---|---|
+| 1. Forward-only default plus static cursor | implemented | `sdk/src/odbc/attributes.rs:342-435`; `sdk/src/odbc/info.rs:136-156`. |
+| 2. Cursor attributes and consistency | implemented | `sdk/src/odbc/attributes.rs:194-436,509-511`. |
+| 3. Static snapshot with position-addressed pages | implemented | `proto/statement.proto:61-63,73-75,83`; `proto/page.proto`; `proto/driver.proto:78`. |
+| 4. Orientation resolution stays in the host | implemented | `sdk/src/odbc/ffi/statement.rs:1615-1680` (`fetch_rowset`). |
+| 5. Rowset, status, rows-fetched semantics | implemented | Same fetch engine; block-rowset handling in `sdk/src/odbc/result_set.rs`. |
+| 6. `SQLFetchScroll` entrypoint | implemented | `sdk/src/odbc/ffi/statement.rs:1623`; export table line 41. |
+| 7. `SQLExtendedFetch` ODBC 2.x contract | implemented | `sdk/src/odbc/ffi/statement.rs:1649`; export table line 42. |
+| 8. `SQLGetInfo` values | implemented | `sdk/src/odbc/info.rs:136-156`. |
+| 9. Memory bounds and failure | implemented | `row_limit`/`start_row` on the wire (`proto/statement.proto:63,75,83`) and the host page bounds. |
+| 10. Deferred list | accurate | `docs/deferred.md` Phase 9 items. |
+| 11. Roadmap amendment | implemented | Phase 9 exists in `docs/roadmap.md:409-411,782`. |
+
+The Status line ("No implementation yet") and the "Queued, in order" bullets
+(`0010:599-604`) were stale and were refreshed.
+
+## Documentation drift
+
+"Deferred" means the file is outside this task's `touches` or is a `.claude/`
+rule the brief protects; the finding is recorded here for a follow-up docs
+pass. Existing `docs/deferred.md` entries are cited where one already covers
+the item.
+
+| ID | File:line | Stale claim | Code evidence | Disposition |
+|---|---|---|---|---|
+| D1 | `README.md:32-41,50-51` | 4-byte framing over stdin/stdout, pipe default, `grpc` feature build | `sdk/src/ipc/mod.rs:1-4`, `sdk/src/config.rs:333-334`, `scripts/test.ps1:119-121` | deferred |
+| D2 | `README.md:17` | "30 wide `SQL...W` forms" | export table has 26 wide symbols | deferred |
+| D3 | `BUILD.md:3-16,63-94,204-245,366-374` | spawns a sidecar process; `SidecarCommand`, `TransportType`, `IpcTimeoutMs`; `--features grpc` | gRPC-only code; tonic always built; no feature | deferred |
+| D4 | `BUILD.md:58-60` | required `dm-tier` check name | already recorded open in `docs/deferred.md` (2026-12-08 "Stale `dm-tier` references") | deferred |
+| D5 | `DEVELOPMENT.md:19-22` | pipe framing, `src/supervisor.rs`, feature-gated gRPC client | `supervisor.rs` absent; `sdk/src/ipc/mod.rs:56` (`pub mod grpc;`, ungated) | deferred |
+| D6 | `DEVELOPMENT.md:67-72,106` | config keys include `SidecarCommand`, `TransportType`, `IpcTimeoutMs` | `sdk/src/config.rs:333-334` treats them as unknown | deferred |
+| D7 | `DEVELOPMENT.md:325,346-355` | gRPC tier is feature-gated; `--grpc` names a missing feature | `test-harness/tests/cli_usage.rs:8-14` asserts `--grpc` is rejected | deferred |
+| D8 | `DEVELOPMENT.md:850` | "`SQLCancel`/`SQLCancelHandle` (not exported yet)" | `sdk/src/odbc/ffi/cancel.rs:21,40`; export table lines 38-39 | deferred |
+| D9 | `DEVELOPMENT.md:853-855` | Windows Job Object / idle sidecar reuse | process path removed by ADR 0007 §6 | deferred |
+| D10 | `DEVELOPMENT.md:937-944` | 4-byte framing, spawn at `SQLAllocEnv`, `ipc.timeout.ms` cancel frame | gRPC-only code; `sdk/src/session.rs:26-29` | deferred |
+| D11 | `CLAUDE.md:13-15,94,210-221` | "length-prefixed protobuf on stdin/stdout"; only `pipe` implemented; spawn/kill/reap at ENV alloc/free | `sdk/src/ipc/mod.rs:1-4`; `sdk/src/config.rs:400-414`; `sdk/src/sidecar.rs:42,51` | deferred (guarded file) |
+| D12 | `docs/grpc-deployment.md:4,14,19-31,50-54,262,275-278` | default build is pipe-only; enable with `--features grpc`; `SidecarCommand`/`IpcTimeoutMs`/`TransportType=pipe` | gRPC-only code; no feature | deferred |
+| D13 | `docs/architecture/agreed-findings.md:3,35-58,146` | pipe-era evidence (`frame.rs`, `supervisor.rs`), "remote transport … not an `ipc.mode`" | those files are gone; the document is explicitly a 2026-12-05 snapshot at `390d45d` | historical; F8 ("docs describe replaced behavior") remains open |
+| D14 | `docs/architecture/grpc-runtime-spike.md:3-12` | "no implementation is committed" | implementation is committed; the document is a dated spike | historical; no change |
+| D15 | `.claude/rules/wire-protocol.md:18,64-66,76-77,88-91` | 4-byte framing, process spawn/reap, `ipc.timeout.ms`, pipe writer | gRPC-only code | deferred (also open in `docs/deferred.md`, 2026-12-07) |
+| D16 | `.claude/rules/odbc-behavior.md:34,59-61,163,268-269,403-404,453,492` | sixteen wide entrypoints; cancel kills the sidecar; descriptor access not implemented; row-wise/array binding deferred; 55 exports; "Only `SQLForeignKeys` remains"; `SQLPrimaryKeysW` is Phase 5 | 26 wide, 88 exports; descriptor and row-wise/array exports/code landed; `SQLForeignKeys` and `SQLPrimaryKeysW` are exported; a missed deadline keeps the session | deferred (rule file) |
+| D17 | `docs/roadmap.md:11` | 86 exported entrypoints | export table has 88 | deferred (not a ledger row) |
+| D18 | `docs/roadmap.md:47` | descriptor field access and row-wise/array binding remain pending | exports and `attributes.rs` | deferred (not a ledger row) |
+| D19 | `docs/roadmap.md:409-411` | scrollable cursors and `SQLExtendedFetch` are queued | `statement.rs:1623,1649` | fixed in this PR (Phase 9 narrative updated) |
+| D20 | `docs/roadmap.md:486-496` | remote/gRPC transport queued; read timeouts/cancel "landed" with sample hooks deferred to gRPC | gRPC is the only transport; cancellation exported | deferred (not a ledger row) |
+| D21 | `docs/deferred.md:3038-3044,3114-3118,3140-3143` | says every spawned sidecar is in a Job Object and #22's follow-up is open; says a default build has no gRPC transport and needs the `grpc` feature; says `SQLFreeHandle(ENV)` kills/reaps the child; says fetch is "when implemented" | the sidecar process is gone (`sdk/src/sidecar.rs:42,51`); tonic is always built (`scripts/test.ps1:119-121`); fetch is implemented (`sdk/src/odbc/ffi/statement.rs:1600`) | deferred (the log is a living record; the Phase 7 docs pass should resolve these) |
+| D22 | `docs/queue-lanes.md`, `docs/queue-progress.md` | scheduler mechanics only | no transport or driver-behavior claim contradicts the code | current |
+| D23 | `docs/architecture/code-map.md`, `docs/architecture/design-review.md` | listed as audit inputs | both are untracked and absent from this checkout (`git ls-files` gives no output) | not audited |
+
+## Changes in this PR
+
+- Added this audit.
+- Refreshed the stale ADR status text for 0001, 0002, 0003, 0006, 0007,
+  0008, and 0010: headers plus directly stale implementation-status bullets
+  (the ADR 0002 sample/Job Object bullets, ADR 0007's feature/`--grpc`/queued
+  bullets, ADR 0008's feature/`--grpc` bullets, and ADR 0010's queued bullets).
+  Decision bodies were not rewritten, with one clarification: ADR 0007 decision
+  6 now says the sidecar Job Object is deleted while the setup-provider Job
+  Object remains.
+- Refreshed the roadmap ledger rows that the code contradicts: Phase 5 (slice
+  2b landed), Phase 7 (gRPC-only and all three server SDKs landed; the stale
+  deferred cell no longer lists the SDKs), Phase 9
+  (`SQLFetchScroll`/`SQLExtendedFetch` implemented), and the Phase 9 narrative
+  paragraph that the row would otherwise contradict.
+- Left `README.md`, `BUILD.md`, `DEVELOPMENT.md`, `CLAUDE.md`,
+  `docs/grpc-deployment.md`, the architecture snapshots, and the `.claude/rules`
+  files unchanged: they are outside this task's `touches` or are
+  harness-guarded. The rows still marked "deferred" are the backlog for the
+  slice-5 current-facing docs pass.
+
+No new ambiguity needed a `docs/deferred.md` entry: every drift item has a
+direct code contradiction. The stale `docs/deferred.md` transport bullets in
+D21 belong to the same slice-5 pass.

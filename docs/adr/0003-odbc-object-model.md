@@ -1,8 +1,9 @@
 # ADR 0003: ODBC object model, descriptors, and the host query pipeline
 
-- **Status:** Accepted; object model, explicit descriptor handles, the Phase 1
-  metadata functions, and column-wise `SQLBindCol` implemented (row-wise/array
-  binding and the descriptor field API pending)
+- **Status:** Accepted; the object model, explicit descriptor handles, the
+  Phase 1 metadata functions, column-wise `SQLBindCol`, row-wise/array binding,
+  and the descriptor field API are implemented. Searched-DML row counts use
+  `OperationResponse.affected_rows`.
 - **Date:** 2026-12-02
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar lifecycle and envelope), ADR 0002 (IPC

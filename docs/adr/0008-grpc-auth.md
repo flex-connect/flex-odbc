@@ -347,14 +347,14 @@ implement the host client:
 
 - **Host client, landed (`7-grpc-client-auth`).** The keys in decision 1,
   endpoint classification, the TLS/mTLS/token client, auth before dispatch,
-  and the `08001`/`08S01` mapping are implemented behind the `flex-odbc`
-  `grpc` feature. A `grpc` configuration without the required material fails
-  allocation; it never degrades to an unauthenticated connection.
+  and the `08001`/`08S01` mapping are implemented in the default build. A
+  `grpc` configuration without the required material fails allocation; it never
+  degrades to an unauthenticated connection.
 - **Server side (Rust), landed (`7-grpc-server-sdk-rust`).**
   `crates/flex-odbc-server` requires TLS, rejects an anonymous configuration,
   validates a configured bearer token on every call (including cancel) before
   dispatch, requires a client certificate when a client CA is configured, and
-  never logs the token or key material. The Rust sample `--grpc` mode uses it.
+  never logs the token or key material. The Rust sample uses it.
 - **End-to-end conformance, landed (`7-grpc-conformance`).** The harness
   proves the client contract end to end: a wrong token is an establish failure
   (`08001`), a missing loopback credential is `IM001`, mutual TLS without a
@@ -367,11 +367,11 @@ implement the host client:
   bearer-token and/or mutual-TLS authentication before dispatch, one session
   per channel, cancel interception, the 64 MiB bound, a bounded idle close,
   exactly-once cleanup, and stderr-only logging. The flag surface matches the
-  Rust sample (`--grpc --tls-cert --tls-key [--client-ca] [--token-file]
+  Rust sample (`--tls-cert --tls-key [--client-ca] [--token-file]
   [--idle-timeout-ms]`).
 - **Deployment guide, documented (`7-grpc-deployment-docs`).**
   [docs/grpc-deployment.md](../grpc-deployment.md) records the operator
-  surface: the feature build, key reference, loopback and remote examples,
+  surface: the gRPC-only build, key reference, loopback and remote examples,
   endpoint/trust-root rules, provisioning, failure SQLSTATEs, and the
   timeout/idle policy. ADR 0007 remains the parent decision for selector,
   framing, session fate, and the security model.
