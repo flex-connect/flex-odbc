@@ -1561,9 +1561,14 @@ while ($true) {
             Write-Stamped $idleMessage
             break
         }
+        $watchMessage = if ($running -eq 0) {
+            "$idleMessage; checking every $IdlePollSeconds seconds"
+        } else {
+            $idleMessage
+        }
         $idleSignature = "$done/$blocked/$pending/$running"
         if ($idleSignature -ne $lastIdleSignature) {
-            Write-Stamped $idleMessage
+            Write-Stamped $watchMessage
         }
         $lastIdleSignature = $idleSignature
         Start-Sleep -Seconds $IdlePollSeconds

@@ -44,7 +44,9 @@ A lane runner with no runnable task does not exit. It sleeps
 that becomes runnable — a dependency reaching `done`, a `-SetLane` move into
 the lane, an `-Unblock`, or a task the planner adds. It logs the lane's own
 counts (not the whole queue) whenever done, blocked, pending, or running
-changes, so the idle line stays short and a change is never missed. Stop a lane with Ctrl+C or TaskStop; `-Once` and
+changes, so the idle line stays short and a change is never missed. When the
+lane has nothing running, the line ends with `checking every <n> seconds` so
+the poll interval is visible. Stop a lane with Ctrl+C or TaskStop; `-Once` and
 `-MaxTasks` keep their one-shot exit behavior.
 
 ### Phase 8 auth policy
