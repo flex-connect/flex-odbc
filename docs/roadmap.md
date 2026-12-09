@@ -209,9 +209,11 @@ same commit that completes a phase.
 - The ADR 0002 cancellation protocol and exports landed:
   `SQLCancel`/`SQLCancelHandle`, `supports_cancel` capability negotiation, the
   in-flight record, and the out-of-band `CancelRequest`/`CancelResponse` call.
-  The server SDKs advertise support and intercept a connection cancel; a
-  statement cancel remains an advisory no-op until sidecar workers can
-  interrupt. ODBC asynchronous execution does not exist. One data request is
+  The server SDKs advertise support and intercept a cancel for any in-flight
+  request. A matching connection or statement cancel sends `CancelRequest`,
+  the cancelled execute, fetch, or connect reports `HY008`, and a missed
+  acknowledgement reports `08001` without ending the session. ODBC
+  asynchronous execution does not exist. One data request is
   outstanding per environment, and a missed deadline cancels the in-flight RPC
   and keeps the session (issue #1, ADR 0002).
 

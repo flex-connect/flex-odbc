@@ -1298,6 +1298,9 @@ pub trait DriverApi {
     /// `SQLCancelHandle`.
     fn cancel_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN;
 
+    /// `SQLCancel`: the statement form of `SQLCancelHandle`.
+    fn cancel(&self, statement: SQLHANDLE) -> SQLRETURN;
+
     /// The first diagnostic record as `SQLSTATE: message`.
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String;
 
@@ -2079,6 +2082,10 @@ impl DriverApi for LibraryDriver {
         cancel_handle(handle_type, handle)
     }
 
+    fn cancel(&self, statement: SQLHANDLE) -> SQLRETURN {
+        cancel(statement)
+    }
+
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
         diagnostics(handle_type, handle)
     }
@@ -2100,6 +2107,7 @@ impl DriverApi for LibraryDriver {
 type AllocHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE, *mut SQLHANDLE) -> SQLRETURN;
 type FreeHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE) -> SQLRETURN;
 type CancelHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE) -> SQLRETURN;
+type CancelFn = unsafe extern "system" fn(SQLHANDLE) -> SQLRETURN;
 type SetEnvAttrFn =
     unsafe extern "system" fn(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER) -> SQLRETURN;
 type DriverConnectFn = unsafe extern "system" fn(
@@ -2438,6 +2446,7 @@ pub struct DllDriver {
     alloc: AllocHandleFn,
     free: FreeHandleFn,
     cancel_handle: CancelHandleFn,
+    cancel: CancelFn,
     set_env_attr: SetEnvAttrFn,
     driver_connect: DriverConnectFn,
     connect: SqlConnectFn,
@@ -2508,6 +2517,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLFreeHandle: {error}"))?;
         let cancel_handle = *unsafe { library.get::<CancelHandleFn>(b"SQLCancelHandle\0") }
             .map_err(|error| format!("missing SQLCancelHandle: {error}"))?;
+        let cancel = *unsafe { library.get::<CancelFn>(b"SQLCancel\0") }
+            .map_err(|error| format!("missing SQLCancel: {error}"))?;
         let set_env_attr = *unsafe { library.get::<SetEnvAttrFn>(b"SQLSetEnvAttr\0") }
             .map_err(|error| format!("missing SQLSetEnvAttr: {error}"))?;
         let driver_connect = *unsafe { library.get::<DriverConnectFn>(b"SQLDriverConnect\0") }
@@ -2621,6 +2632,7 @@ impl DllDriver {
             alloc,
             free,
             cancel_handle,
+            cancel,
             set_env_attr,
             driver_connect,
             connect,
@@ -4072,6 +4084,11 @@ impl DriverApi for DllDriver {
     fn cancel_handle(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
         // SAFETY: the handle is live.
         unsafe { (self.cancel_handle)(handle_type, handle) }
+    }
+
+    fn cancel(&self, statement: SQLHANDLE) -> SQLRETURN {
+        // SAFETY: the handle is live.
+        unsafe { (self.cancel)(statement) }
     }
 
     fn diagnostics(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> String {
@@ -5870,6 +5887,11 @@ pub fn free_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
 pub fn cancel_handle(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> SQLRETURN {
     // SAFETY: the handle is live.
     unsafe { SQLCancelHandle(handle_type, handle) }
+}
+
+pub fn cancel(statement: SQLHANDLE) -> SQLRETURN {
+    // SAFETY: the handle is live.
+    unsafe { SQLCancel(statement) }
 }
 
 /// ODBC 2.x entrypoints the driver retains for back-compat. The Driver Manager
