@@ -155,6 +155,12 @@ try {
             throw "cargo test failed with exit code $LASTEXITCODE"
         }
 
+        Write-Host "Checking docs against the export surface..." -ForegroundColor Cyan
+        & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check-docs-export-surface.ps1")
+        if ($LASTEXITCODE -ne 0) {
+            throw "docs/export-surface check failed with exit code $LASTEXITCODE"
+        }
+
         $Dumpbin = Find-Dumpbin
         if (-not $Dumpbin) {
             Write-Warning "dumpbin.exe not found; skipping the export-table check."
