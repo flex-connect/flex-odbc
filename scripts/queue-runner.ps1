@@ -130,7 +130,12 @@ with no local paths is not a conflict and records nothing; a conflict seen
 between that check and the repair records `pr-conflict-unverified`, waits one
 poll interval, and re-samples without consuming `conflict_repair_attempts`. A
 fresh `claude -p` repair agent then replays the reviewed branch commits onto
-`origin/main` and force-pushes with `--force-with-lease`, bounded by
+`origin/main`, reports the new tip, and does not push (the model allowlist
+denies `git push`). Before spawning it, the runner records the reviewed commit
+subjects and the current remote tip (`git rev-parse origin/<branch>` after a
+fetch); after a zero exit it requires a non-empty replay that still contains
+every recorded subject, then force-pushes with that tip as an explicit lease.
+A failed lease is a failed repair, never a plain push. Repair is bounded by
 `conflict_repair_attempts` (default 1, per delivery attempt) or
 `-ConflictRepairAttempts N`. If repair is exhausted or fails, the attempts
 policy chooses pending or blocked.
@@ -139,12 +144,13 @@ policy chooses pending or blocked.
 network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
-`-SelfTestTooling` covers the diagram, attempt-summary, conflict-path, and
-conflict-state helpers. `-SelfTestTriage` runs the blocked-task-recovery
-self-tests (error fingerprinting, transient classification, the CI rerun
-setting, the triage budget guard, verdict parsing, the triage log path, and the
-auto-unblock decision) the same way, and `-SelfTestGracefulStop` covers the pure
-drain decision and the lane-scoped sentinel path.
+`-SelfTestTooling` covers the diagram, attempt-summary, conflict-path,
+conflict-state, and replay-subject-gate helpers. `-SelfTestTriage` runs the
+blocked-task-recovery self-tests (error fingerprinting, transient
+classification, the CI rerun setting, the triage budget guard, verdict parsing,
+the triage log path, and the auto-unblock decision) the same way, and
+`-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
+sentinel path.
 
 A run stops in three ways. `-StopAfterCurrent` exits after the current task's
 delivery (or immediately when nothing is runnable). A `lane<N>.stop` file
@@ -1565,6 +1571,16 @@ function Get-BranchCommitSubjects([string]$Branch) {
     } catch { @() }
 }
 
+# Reviewed subjects the replay no longer carries. An empty replayed range has
+# lost every reviewed subject. Pure; the runner uses it before it pushes.
+function Get-MissingReplaySubjects {
+    param([string[]]$Reviewed = @(), [string[]]$Replayed = @())
+    $reviewedSet = @($Reviewed | Where-Object { $_ } | Select-Object -Unique)
+    $replayedSet = @($Replayed | Where-Object { $_ })
+    if ($replayedSet.Count -eq 0) { return $reviewedSet }
+    @($reviewedSet | Where-Object { $replayedSet -notcontains $_ })
+}
+
 function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -1581,7 +1597,8 @@ Conflicting paths: $pathText
 Task record:
 $taskJson
 
-Repo rules. git rebase, git merge, and git reset are denied: do not use them.
+Repo rules. git rebase, git merge, git reset, and git push are denied: do not use
+them. Do not push: the runner verifies your replay and pushes the branch.
 Do not edit test-data/expected/*, function-baselines.json, query-baselines.json,
 specs, or expectations to make a check pass. Never resolve a conflict by dropping
 reviewed code; keep the reviewed slice content plus main's changes.
@@ -1598,11 +1615,21 @@ In $script:RepoRoot do exactly this:
    conflict as above.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
    crates touched by the replay.
-6. git push --force-with-lease origin $branch
+6. Report the new branch tip: git rev-parse $branch
 
-Report what you did in one short paragraph. Do not merge the PR.
+Report what you did in one short paragraph, including the new branch tip. Do not
+merge the PR.
 "@
+    # Record the reviewed subjects and the remote tip before the agent runs.
+    # The runner pushes with that tip as an explicit lease, so a branch that
+    # moved meanwhile fails the lease instead of being overwritten.
+    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
     $reviewedSubjects = @(Get-BranchCommitSubjects $branch)
+    $remoteTipOutput = @(& git -C $script:RepoRoot rev-parse --verify "origin/$branch" 2>$null | Where-Object { $_ })
+    $remoteTip = if ($remoteTipOutput.Count -gt 0) { ([string]$remoteTipOutput[0]).Trim() } else { '' }
+    if (-not $remoteTip) {
+        return [pscustomobject]@{ Ok = $false; Reason = ("could not resolve origin/{0} before repair; refusing to push without a lease" -f $branch) }
+    }
     $result = Invoke-Claude $brief $timeout $TaskId
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
@@ -1613,15 +1640,21 @@ Report what you did in one short paragraph. Do not merge the PR.
         $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
         return [pscustomobject]@{ Ok = $false; Reason = ("repair agent exited {0}: {1}" -f $result.ExitCode, $firstError) }
     }
-    # A zero exit is not proof the force-push kept the reviewed commits. Require
-    # a non-empty replayed range that still contains every pre-repair subject.
+    # A zero exit is not proof the replay kept the reviewed commits. Require a
+    # non-empty replayed range that still contains every pre-repair subject.
     $replayedSubjects = @(Get-BranchCommitSubjects $branch)
     if ($replayedSubjects.Count -eq 0) {
         return [pscustomobject]@{ Ok = $false; Reason = 'reviewed commits missing after replay (branch has no commits over origin/main)' }
     }
-    $missing = @($reviewedSubjects | Where-Object { $replayedSubjects -notcontains $_ } | Select-Object -Unique)
+    $missing = @(Get-MissingReplaySubjects -Reviewed $reviewedSubjects -Replayed $replayedSubjects)
     if ($missing.Count -gt 0) {
         return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
+    }
+    $lease = 'refs/heads/{0}:{1}' -f $branch, $remoteTip
+    $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
+        return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $remoteTip, $firstPushError) }
     }
     [pscustomobject]@{ Ok = $true; Reason = 'conflict repair succeeded' }
 }
@@ -2943,6 +2976,16 @@ function Invoke-ToolingSelfTests {
         }
     }
     Write-Host 'PASS conflict-repair-setting'
+
+    # --- replay-subject-gate -----------------------------------------------
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @('feat: one', 'fix: two', 'other'))
+    Assert-TlEqual $missing.Count 0 'replay-subject-gate' 'a replay that keeps every reviewed subject has none missing'
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @('feat: one'))
+    Assert-TlEqual $missing.Count 1 'replay-subject-gate' 'a replay that dropped a reviewed subject reports one missing'
+    Assert-TlEqual $missing[0] 'fix: two' 'replay-subject-gate' 'the missing subject is named'
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @())
+    Assert-TlEqual $missing.Count 2 'replay-subject-gate' 'an empty replayed range loses every reviewed subject'
+    Write-Host 'PASS replay-subject-gate'
 
     # --- add-task-record ---------------------------------------------------
     $q = New-NormQueue @(
