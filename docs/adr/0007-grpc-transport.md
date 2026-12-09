@@ -1,9 +1,12 @@
 # ADR 0007: gRPC/remote transport — selection, framing contract, and session fate
 
-- **Status:** Accepted (design). The design prerequisites, the config/frame
-  follow-ups, the unary service definition, the blocking transport client, the
-  session composition, TLS/token client authentication, and the Rust, C#, and
-  Java server SDKs are landed; deployment automation is queued and not
+- **Status:** Accepted (gRPC-only). The design prerequisites, the unary service
+  definition, the blocking transport client, the session composition, TLS/token
+  client authentication, and the Rust, C#, and Java server SDKs are landed.
+  Decisions 6 and 7 make gRPC the only transport and derive request deadlines
+  from the ODBC attributes; the implementation is split into the ordered slices
+  in `docs/test-specs/phase-7/grpc-only-transport.md` and the umbrella task is
+  blocked until they land. Deployment automation remains queued and not
   implemented. The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md). ADR 0008 fixes the
   authentication material and its configuration shape (decision 4 below).
@@ -18,8 +21,10 @@
   queue tasks `7-transport-seam`, `7-transport-deadline`,
   `7-session-supervisor`, `7-process-supervisor`, `7-transport-config`, and
   `7-frame-conformance-vector`
-- **Amends:** ADR 0002 §2 (timeout fate) and §7 (transport selection) for a
-  future remote transport. Pipe behavior is unchanged.
+- **Amends:** ADR 0002 §2 (timeout fate) and §7 (transport selection). Decision
+  6 supersedes §7: gRPC is the only transport and the pipe is removed. Decision
+  7 supersedes §2's `IpcTimeoutMs` rule: deadlines come from the ODBC timeout
+  attributes.
 - **Wire impact:** none. The gRPC service reuses `proto/*.proto` and
   `PROTOCOL_VERSION = 1`; the envelope does not change.
 
@@ -321,6 +326,62 @@ For gRPC:
   `supports_cancel` carry over unchanged. The transport must not assume cancel
   support because it happens to have cancellation primitives.
 
+### 6. gRPC is the only transport
+
+The pipe transport is removed. Every registered driver key names a TLS
+endpoint and a protocol:
+
+```text
+TransportEndpoint  = https://host:port   # required
+ProtocolType       = protobuf            # required, case-insensitive
+TransportTlsCa / TransportTlsCert / TransportTlsKey / TransportTlsServerName
+TransportTokenFile                       # optional authentication material
+```
+
+- `TransportType`, `SidecarCommand`, and `IpcTimeoutMs` are not configuration
+  keys. A stale value is unknown and ignored.
+- A missing or unparseable `TransportEndpoint`, or a missing or non-`protobuf`
+  `ProtocolType`, is a present-but-unusable configuration: the environment is
+  host-only and the connect entrypoints report `IM001`.
+- `sdk/src/ipc/frame.rs`, `sdk/src/ipc/pipe.rs`, `sdk/src/supervisor.rs`, the
+  `ProcessSupervisor`, the Job Object path, and `Sidecar::spawn` are deleted.
+  The `grpc` Cargo feature is deleted; tonic is always built.
+- There is no local-process production mode. Loopback endpoints are still
+  authenticated (decision 4).
+- The version-1 envelope, the unary `Sidecar.Call` service, the 64 MiB bound,
+  and the session/deadline/cancel semantics in decisions 3 and 5 are unchanged.
+
+### 7. Request deadlines come from the ODBC timeout attributes
+
+`IpcTimeoutMs` is retired; each request carries the deadline its ODBC attribute
+defines, in seconds, and `0` means no deadline exactly as the reference states.
+
+| Operation | Deadline source | Expiry SQLSTATE |
+|---|---|---|
+| `hello` + `alloc_env` at `SQLAllocHandle(ENV)` | No DBC exists, so no attribute applies: a fixed host constant, 30 s | `08001` on the host-only environment |
+| Connect and authentication (`SQLConnect`, `SQLDriverConnect`) | DBC `SQL_ATTR_LOGIN_TIMEOUT` | `HYT00` on the DBC |
+| Prepare and execution (`SQLPrepare`, `SQLExecDirect`, `SQLExecute`, and every fetch entrypoint) | statement `SQL_ATTR_QUERY_TIMEOUT` | `HYT00` on the statement |
+| Catalog, info, and describe requests | DBC `SQL_ATTR_CONNECTION_TIMEOUT` | `HYT01` on the calling handle |
+| Best-effort teardown (`disconnect`, `free_connect`, `free_stmt`, `free_env`) | DBC `SQL_ATTR_CONNECTION_TIMEOUT`; the env default for `free_env` | Ignored, as today |
+| Cancel acknowledgement | The deadline of the targeted operation | `08001`, as today |
+
+The reference decides the split: `SQLExecDirect` and `SQLDriverConnect` map a
+query and login timeout to `HYT00` and a connection timeout to `HYT01`, and
+`SQLSetConnectAttr` defines `SQL_ATTR_CONNECTION_TIMEOUT` for requests "not
+associated with query execution or login". `SQL_ATTR_QUERY_TIMEOUT` accepts
+every nonnegative value and reads it back; there is no data-source minimum or
+maximum, so no `01S02` substitution is defined.
+
+A missed attribute deadline cancels the in-flight RPC and loses the request,
+not the session (decision 3). It is not an unrecoverable transport failure;
+`08001`/`08S01` remain for a closed channel, a failed authentication, an
+unsupported protocol version, or a malformed reply. The environment handshake
+has no DBC and therefore no attribute, so its 30 s host constant is
+implementation-defined and its expiry follows the establish-time rule: the
+environment is returned host-only with `08001` stored for the connect
+entrypoints. A `0` attribute waits without a deadline; the host does not
+substitute a private default.
+
 ## Alternatives considered
 
 - **`ipc.mode=grpc`.** Rejected in decision 1: conflates transport selection
@@ -434,6 +495,13 @@ For gRPC:
   examples, endpoint and trust-root rules, authentication-material
   provisioning, the `IM001`/`08001`/`08S01` mapping, timeouts and session
   fate, the server idle policy, and verification.
+- **gRPC-only, queued and split:** decisions 6 and 7 are accepted but not yet
+  implemented. The current build still defaults to the pipe and compiles the
+  gRPC client only with the `grpc` feature. The work is four sequential slices
+  in `docs/test-specs/phase-7/grpc-only-transport.md`: attribute-derived
+  deadlines, gRPC fixture infrastructure, the pipe removal and grammar flip,
+  and the current-facing documentation. The umbrella queue task is blocked
+  until all four land.
 - **Not implemented:** deployment automation. There is no remote endpoint
   provisioning, certificate rotation, or token-provisioning automation, and no
   full cross-language conformance matrix beyond the minimal handshake path.

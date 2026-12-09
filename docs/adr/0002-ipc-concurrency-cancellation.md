@@ -97,6 +97,14 @@ processing"). A timeout is a transport failure, not a special case: a hard pipe
 break and a missed deadline on the same operation report the same state. The
 diagnostic message names the deadline.
 
+**Superseded by ADR 0007 decisions 6 and 7.** `IpcTimeoutMs` is retired. Each
+request's deadline comes from the ODBC timeout attribute
+(`SQL_ATTR_LOGIN_TIMEOUT`, `SQL_ATTR_QUERY_TIMEOUT`, or
+`SQL_ATTR_CONNECTION_TIMEOUT`), `0` waits without a deadline, and a missed
+deadline maps to the reference SQLSTATE (`HYT00`/`HYT01`) instead of a generic
+transport failure. The pipe transport, and with it the kill-and-reap response
+to a missed deadline, is removed by decision 6.
+
 ### 3. Reader/dispatcher and writer separation
 
 Replace the whole-round-trip environment mutex with a sidecar handle that owns:
@@ -244,11 +252,11 @@ A gRPC transport would be a separate ADR and a separate sidecar SDK surface. The
 message-level transport seam (`SessionTransport` in `sdk/src/ipc/`) is the seam,
 but the wire protocol and error model differ.
 
-ADR 0007 supersedes the last sentence for a remote transport: the
-`Request`/`Response` envelope is the protocol contract, the length-prefix
-framing stays private to the pipe, and the timeout/error model is preserved
-while the session-fate action changes from kill to cancel. This section still
-governs the pipe transport, which remains the only implemented one.
+ADR 0007 supersedes this section. The `Request`/`Response` envelope is the
+protocol contract; the length-prefix framing and the pipe transport are
+removed. ADR 0007 decision 6 makes gRPC the only transport, and decision 7
+replaces the per-environment `IpcTimeoutMs` deadline with the ODBC timeout
+attributes while preserving the session-fate change from kill to cancel.
 
 ### 8. Asynchronous execution is out of scope
 
