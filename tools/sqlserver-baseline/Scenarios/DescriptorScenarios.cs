@@ -478,8 +478,8 @@ internal static partial class Scenarios
         new("set_stmt_attr_app_descriptor_assignment", 5, "flex","portable", context =>
         {
             // SQLSRV32 accepts an explicit descriptor for both
-            // application-descriptor attributes. The ADR expected HYC00; the
-            // spec records the conflict.
+            // application-descriptor attributes; the spec specifies the
+            // assignment and the revert rules.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             IntPtr desc = context.AllocDesc(dbc);
             context.SetStmtAttr(stmt, Odbc.SQL_ATTR_APP_ROW_DESC, desc, "desc");
@@ -2847,6 +2847,102 @@ internal static partial class Scenarios
             context.SetDescFieldNumeric(
                 apd, 1, Odbc.SQL_DESC_PARAMETER_TYPE, Odbc.SQL_PARAM_INPUT,
                 match: ["return", "sql_state"]);
+        }),
+
+        // SQLSetStmtAttr explicit application-descriptor assignment.
+
+        new("set_stmt_attr_app_desc_assignment_round_trip", 5, "flex","portable", context =>
+        {
+            // An explicitly allocated descriptor assigned as APP_ROW_DESC or
+            // APP_PARAM_DESC is what SQLGetStmtAttr reports afterwards: a
+            // header written on the explicit handle reads back through the
+            // returned handle. The implicit ARD/APD would report array size 1.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescFieldNumeric(
+                desc, 0, Odbc.SQL_DESC_ARRAY_SIZE, 4);
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, desc, "desc",
+                ["return", "sql_state"]);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard");
+            context.GetDescFieldNumeric(
+                ard, 0, Odbc.SQL_DESC_ARRAY_SIZE, handleName: "ard");
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, desc, "desc",
+                ["return", "sql_state"]);
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd");
+            context.GetDescFieldNumeric(
+                apd, 0, Odbc.SQL_DESC_ARRAY_SIZE, handleName: "apd");
+        }),
+        new("set_stmt_attr_app_desc_revert_to_implicit", 5, "flex","portable", context =>
+        {
+            // Setting either application-descriptor attribute to SQL_NULL_DESC
+            // dissociates the explicit descriptor and reverts to the implicit
+            // ARD/APD; the implicit default array size 1 is what reads back.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescFieldNumeric(
+                desc, 0, Odbc.SQL_DESC_ARRAY_SIZE, 4);
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, desc, "desc",
+                ["return", "sql_state"]);
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, desc, "desc",
+                ["return", "sql_state"]);
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, IntPtr.Zero, "null",
+                ["return", "sql_state"]);
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, IntPtr.Zero, "null",
+                ["return", "sql_state"]);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd");
+            context.GetDescFieldNumeric(
+                ard, 0, Odbc.SQL_DESC_ARRAY_SIZE, handleName: "ard");
+            context.GetDescFieldNumeric(
+                apd, 0, Odbc.SQL_DESC_ARRAY_SIZE, handleName: "apd");
+        }),
+        new("set_stmt_attr_app_row_desc_implicit_apd", 5, "flex","dm", context =>
+        {
+            // APP_ROW_DESC cannot be set to another implicitly allocated
+            // descriptor of the same statement: HY017, which the reference
+            // marks (DM). The capture documents the DM's screening; the host
+            // rule is reference-derived and covered by direct-FFI tests.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, apd, "apd",
+                ["return", "sql_state"]);
+        }),
+        new("free_desc_dissociates_app_descriptors", 5, "flex","portable", context =>
+        {
+            // A user-allocated descriptor handle freed with
+            // SQLFreeHandle(SQL_HANDLE_DESC) is dissociated from every
+            // statement that used it, and each reverts to its implicit ARD/APD.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr desc = context.AllocDesc(dbc);
+            context.SetDescFieldNumeric(
+                desc, 0, Odbc.SQL_DESC_ARRAY_SIZE, 4);
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, desc, "desc",
+                ["return", "sql_state"]);
+            context.SetStmtAttr(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, desc, "desc",
+                ["return", "sql_state"]);
+            context.FreeHandle(Odbc.SQL_HANDLE_DESC, desc);
+            IntPtr ard = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_ROW_DESC, "ard");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd");
+            context.GetDescFieldNumeric(
+                ard, 0, Odbc.SQL_DESC_ARRAY_SIZE, handleName: "ard");
+            context.GetDescFieldNumeric(
+                apd, 0, Odbc.SQL_DESC_ARRAY_SIZE, handleName: "apd");
         }),
     ];
 }
