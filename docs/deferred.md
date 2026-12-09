@@ -63,7 +63,10 @@ driver behavior to resolve an item silently.
     0 = no deadline), so a live-but-unresponsive sidecar can block
     `SQLFreeStmt(SQL_DROP)`, `SQLFreeHandle`, or `SQLDisconnect` forever; the
     phase-7 teardown spec (`grpc-only-slice2-deadlines.md:247-249`) must change
-    with the code.
+    with the code. Resolved by `arch-f1-teardown-deadline`
+    (`feat/teardown-deadline`): notification-only frees take a fixed 1 s host
+    teardown bound, while `SQLDisconnect` keeps the DBC attribute (0 may
+    block).
   - F2 (medium): six truncation sites record `SQL_ERROR` instead of
     `SQL_SUCCESS_WITH_INFO`, so `SQL_DIAG_RETURNCODE` lies (a recurrence after
     resolved F14).
@@ -3080,6 +3083,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   docs and CI use 21; the POM targets 17. Unrelated to this work.
 
 ## IPC and concurrency (cross-cutting)
+
+### 2026-12-09 — `SQLDisconnect` connection-timeout expiry posts `08S01`, not the reference's `HYT01` — open
+- Found by: architect, while landing `arch-f1-teardown-deadline` (Phase 7,
+  architecture finding F1)
+- Observed: `SQLDisconnect` keeps DBC `SQL_ATTR_CONNECTION_TIMEOUT` (0 = no
+  deadline), but an expired deadline takes the transport-failure path:
+  `sdk/src/odbc/ffi/connection.rs` records `08S01` and calls
+  `env.shutdown()` only when the transport did not apply its own fate. The
+  `SQLDisconnect` reference lists `HYT01` ("The connection timeout period
+  expired before the data source responded to the request, and the connection
+  is still active").
+- Expected: `HYT01` on the DBC for a connection-timeout expiry, per the
+  reference's SQLSTATE table. `docs/test-specs/phase-7/teardown-deadline.md`
+  deliberately pins today's `08S01` so a change stays visible.
+- Needed: a separate change with its own test update; it alters a user-visible
+  SQLSTATE and is outside F1's deadline-source fix.
 
 ### 2026-12-09 — The Rust, C#, and Java CSV backends remain non-interruptible under statement cancel — open
 - Found by: odbc-coder, while implementing `7-sqlcancel-statement` (Phase 7)
