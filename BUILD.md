@@ -54,7 +54,10 @@ sidecar:
 `.\scripts\build-sdk.ps1 -Register` additionally registers the built 64-bit
 driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
 `config\setup-schema.json` beside the driver, and sets the user
-`FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration requires elevation; run the
+`FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration also requires the
+sidecar's `-TransportEndpoint` plus its trust material (`-TlsCa` and, for
+mutual TLS, the client certificate) or `-TokenFile`, because the driver key
+must carry a usable TLS gRPC configuration. Registration requires elevation; run the
 script from an elevated shell to avoid the prompt. The default build does not
 register; the Driver Manager steps at the end of CI's `build-test` job run
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which provisions

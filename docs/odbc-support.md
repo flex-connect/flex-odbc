@@ -147,7 +147,7 @@ character argument.
 | Cursor names and native SQL | `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW` | Supported |
 | Metadata | `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetTypeInfoW` | Supported |
 | Metadata (InfoTypes) | `SQLGetInfoW` | Partial (same InfoType classification as the ANSI form; numeric output uses the ANSI width) |
-| Catalog | `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW` | Supported |
+| Catalog | `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW` | Supported |
 | Descriptors | `SQLGetDescFieldW`, `SQLGetDescRecW`, `SQLSetDescFieldW` | Supported |
 | Attributes | `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW` | Partial (same subset as the ANSI forms) |
 

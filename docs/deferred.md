@@ -38,6 +38,17 @@ driver behavior to resolve an item silently.
   current-facing surface references a frame vector.
 - Needed: none. Slice 5 removes any remaining current-facing references.
 
+### 2026-12-09 — The three sample READMEs still describe the pipe and `--grpc` surface — open
+- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice5-docs` (Phase 7)
+- Observed: `samples/rust-sample/README.md`, `samples/csharp-sample/README.md`,
+  and `samples/java-sample/README.md` predate slice 4: they document
+  `--grpc`, a `grpc` feature, and pipe/frame server layers, while the samples
+  now run a TLS gRPC server by default with no `--grpc` flag.
+- Expected: the gRPC-only sample surface, as linked from `BUILD.md` and
+  `docs/grpc-deployment.md`.
+- Needed: the queued `7-sidecar-developer-guide` task owns these READMEs;
+  update them there. Docs only; no code change.
+
 ### 2026-12-08 — gRPC `cancel-hang` cannot produce the cancel report line — resolved
 - Found by: odbc-coder, while implementing `7-grpc-only-slice3-fixtures` (Phase 7)
 - Observed: with `MOCK_SIDECAR_MODE=cancel-hang`, the gRPC server SDK intercepts
@@ -660,43 +671,6 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reaper fires again; free commit with unused VS Code windows, Edge, Docker's
   WSL VM, or idle agent sessions; serialise the two lanes' heavy gates. Deferred
   until it recurs; no driver or wire change.
-
-### 2026-12-08 — A `blocked` task stops its lane until a manual `/queue unblock` — resolved on `feat/queue-runner-triage` (PR #291), pending merge
-- Found by: scheduler, while running the gRPC-only slice chain in lane 2
-- Observed: `Test-TaskRunnable` admits only `pending` tasks whose `depends_on`
-  are `done`; once a stage or `Invoke-Delivery` records `blocked`, the lane's
-  main loop finds no runnable task and exits. Stage timeouts retry a hung stage
-  (up to `max_attempts`), but nothing retries a `blocked` task, so the chain
-  waits for a human to run `.\scripts\queue-runner.ps1 -Unblock <id>`.
-  Observed on `5-sql-copy-desc-hy021` (PR #271) and the blocked
-  `7-grpc-only-transport` umbrella.
-- Expected: a `blocked` task that is not terminal should be retried under a
-  bounded policy, or the lane should continue with the next independent
-  runnable task instead of exiting.
-- Needed: decide the policy (retry with backoff vs. skip-and-continue vs. a
-  distinct permanent state) and change `scripts/queue-runner.ps1`; no driver or
-  wire change. The resolving code is on `feat/queue-runner-triage` (PR #291),
-  still blocked/unmerged on `origin/main`.
-- Drop this entry after PR #291 merges.
-
-### 2026-12-08 — Delivery never reruns a failed CI job, so a flake burns all attempts — resolved on `feat/queue-runner-triage` (PR #291), pending merge
-- Found by: scheduler, while unblocking `5-sql-copy-desc-hy021` (PR #271)
-- Observed: `Invoke-Delivery` pushes, opens the PR, waits for checks, and
-  squash-merges, but never reruns a failed job. A flaky `java-sample` job
-  (`GrpcServerTest.handshakeAllocEnvAndFreeEnvOverTls` failing with
-  `DEADLINE_EXCEEDED` on a server-startup race) failed three attempts in a few
-  seconds; `gh run rerun <id> --failed` then passed.
-- Expected: delivery should rerun failed jobs a bounded number of times before
-  counting an attempt as failed, and record the run id so the retry is
-  observable. The runner should also print each task's wall-clock runtime when
-  it finishes; `-Progress` already computes the per-stage intervals, so the
-  data exists and only needs a summary line at completion.
-- Needed: change `Invoke-Delivery` and the task-completion log in
-  `scripts/queue-runner.ps1`; separately, the Java test should wait for server
-  readiness instead of racing a fixed timeout. No driver or wire change. The
-  resolving code is on `feat/queue-runner-triage` (PR #291), still
-  blocked/unmerged on `origin/main`.
-- Drop this entry after PR #291 merges.
 
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` treats deadline kill/reap as transport-neutral — open
 - Found by: architect, while refreshing the gRPC status surface

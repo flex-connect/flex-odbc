@@ -326,7 +326,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 35 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
 | SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |
 | SDK conformance | `test-harness/tests/dm_cli.rs` | 5 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
-| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 13 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and CLI usage |
+| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 15 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and CLI usage |
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 32 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |

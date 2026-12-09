@@ -17,8 +17,8 @@ Legend:
 A row that names only Replay relies on captured scenarios rather than a
 dedicated argument test. A Replay wildcard can include a scenario recorded in
 `PENDING_REPLAY` (`set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
-`diag_rec_iteration`, `set_stmt_attr_app_descriptor_assignment`,
-`get_desc_field_character_truncation`, `set_desc_field_ipd_name_character`, and
+`diag_rec_iteration`, `get_desc_field_character_truncation`,
+`set_desc_field_ipd_name_character`, and
 `set_desc_field_rows_processed_ptr_ird`); the row does not claim those as
 verified.
 
