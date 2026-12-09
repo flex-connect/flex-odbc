@@ -1,19 +1,21 @@
 # Building flex-odbc
 
-`flex_odbc.dll` is the ODBC driver host, written in Rust. It spawns one sidecar
-process per ODBC environment and talks to it over length-prefixed protobuf
-frames on stdin/stdout.
+`flex_odbc.dll` is the ODBC driver host, written in Rust. It is a TLS gRPC
+client that connects to one sidecar server per ODBC environment and carries the
+version-1 `Request`/`Response` protobuf envelope over the unary `Sidecar.Call`
+RPC.
 
-`TransportType` selects the transport: `pipe` (the default when absent) or
-`grpc`. A default build compiles the pipe only; a `grpc` configuration
-connects `TransportEndpoint` when the `flex-odbc` crate is built with the
-`grpc` feature, and otherwise parses and validates but stores `IM001` at
-environment allocation (ADR 0007). A `pipe` configuration requires
-`SidecarCommand` and `ProtocolType`; configuration comes only from the
-`ODBCINST.INI` driver key. `IpcTimeoutMs` (default 30000, `0` =
-no deadline) bounds the wait for a response to every request: on expiry the
-pipe kills and reaps the sidecar, while gRPC cancels the in-flight RPC and
-keeps the session alive (ADR 0007 §3).
+The gRPC transport is built unconditionally; there is no feature gate.
+Configuration comes only from the `ODBCINST.INI` driver key and requires
+`ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, plus TLS
+material or a bearer-token file (ADR 0007, ADR 0008). Request deadlines come
+from the ODBC attributes rather than a transport setting:
+`SQL_ATTR_LOGIN_TIMEOUT` for connect and authentication,
+`SQL_ATTR_QUERY_TIMEOUT` for query operations, and `SQL_ATTR_CONNECTION_TIMEOUT`
+for catalog and information calls, with the environment handshake bounded by a
+fixed 30-second host constant. A missed deadline cancels the in-flight RPC and
+keeps the session; `08001`/`08S01` are reserved for channel, authentication,
+protocol, or malformed-reply failures (ADR 0007 §3).
 
 ## Prerequisites
 
@@ -65,8 +67,7 @@ from the resolved registry driver entry, which is the only source:
 
 - `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view). The driver name is
   the fixed constant `flex-odbc`, matching what a setup DLL or installer
-  registers. Only `HKLM` is read: `HKCU` is never consulted, because
-  `SidecarCommand` names an executable. A test/deployment override,
+  registers. Only `HKLM` is read. A test/deployment override,
   `FLEX_ODBC_ODBCINST_ROOT`, names a registry path relative to `HKCU` and is
   used only by the test tiers; production never sets it.
 - There is no `FLEX_ODBC_CONFIG`, no `<dll>\config\driver.properties`, no
@@ -77,21 +78,22 @@ Every value is `REG_SZ` and an empty string counts as absent:
 
 | Value | Meaning |
 |---|---|
-| `SidecarCommand` | Pipe only; the sidecar command line. Required for pipe, forbidden for grpc. |
-| `ProtocolType` | Required for both; `protobuf`. |
-| `TransportType` | `pipe` (default when absent) or `grpc`. |
-| `TransportEndpoint` | gRPC only; required, and forbidden for pipe. |
-| `TransportTlsCa`, `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | gRPC TLS material; paths are absolute or relative to the DLL directory. |
-| `TransportTokenFile` | gRPC bearer token file; the only token source. |
-| `IpcTimeoutMs` | Per-request deadline in milliseconds; absent is 30000, `0` disables it. |
+| `ProtocolType` | Required; `protobuf`, case-insensitive. |
+| `TransportEndpoint` | Required; `https://host[:port]`. |
+| `TransportTlsCa`, `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS material; paths are absolute or relative to the DLL directory. |
+| `TransportTokenFile` | Bearer token file; the only token source. |
 | `SetupSchema`, `SetupProvider` | Setup-only; never satisfy the connection configuration. |
 
-`SidecarCommand` is required for `TransportType` absent/`pipe` and must be
-absent for `grpc`; `TransportEndpoint` is required for `grpc` and must be absent
-for `pipe`. TLS/token-file values are inapplicable to pipe. A missing driver key
-or a key with no connection values is `IM002`; a present-but-unusable key is
-`IM001`. Relative `SidecarCommand` programs and TLS/token material paths
-resolve against the DLL directory. The process CWD is never used.
+`ProtocolType` and `TransportEndpoint` are both required. A loopback endpoint
+needs a client certificate and key pair or a `TransportTokenFile`; a remote
+(non-loopback) endpoint requires a client certificate and key pair, so a token
+alone is not enough. A missing driver key or a key with no connection values is
+`IM002`; a present-but-unusable key (missing or invalid values, unusable
+credentials, or an invalid endpoint) is host-only `IM001` at environment
+allocation. Unknown values, including a stale `TransportType`,
+`SidecarCommand`, or `IpcTimeoutMs`, are ignored and do not count as
+configuration. TLS and token material paths resolve against the DLL directory.
+The process CWD is never used.
 
 The ODBCINST.INI key name follows the driver: `ConfigDSN` uses its
 `lpszDriver` argument, and a connection uses the `DRIVER` keyword or the
@@ -111,8 +113,11 @@ New-Item -Path $key -Force | Out-Null
 New-ItemProperty -Path $key -Name Driver -Value 'C:\path\to\flex_odbc.dll' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name Setup -Value 'C:\path\to\flex_odbc_setup.dll' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name SetupSchema -Value 'C:\path\to\setup-schema.json' -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $key -Name SidecarCommand -Value 'C:\path\to\sidecar.exe' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name TransportEndpoint -Value 'https://sidecar.example.internal:443' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name TransportTlsCa -Value 'C:\path\to\ca.pem' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name TransportTlsCert -Value 'C:\path\to\client.pem' -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $key -Name TransportTlsKey -Value 'C:\path\to\client-key.pem' -PropertyType String -Force | Out-Null
 ```
 
 ## Data-source authentication
@@ -175,11 +180,12 @@ No build flag or extra dependency is needed: the OAuth2 HTTP client uses the
 .\scripts\test.ps1
 ```
 
-That script builds the driver and the mock sidecar, runs
+That script builds the release driver, the mock sidecar, and the samples, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
-`dumpbin /exports` that all 23 ODBC entrypoints are exported. It then builds the
-Rust, C#, and Java samples and runs the harness tiers against them (the fixed
-lifecycle against the Rust sample; `--replay` and `--queries` against all three).
+`dumpbin /exports` that all 88 ODBC entrypoints listed in
+`sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
+golden tiers: the lifecycle against the Rust sample, and `--replay` and
+`--queries` against all three samples.
 
 By hand:
 
@@ -196,28 +202,16 @@ through the exported functions.
 the sample crate does not depend on the harness. See
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
 
-The gRPC server SDK (`crates/flex-odbc-server`) and the Rust sample's `--grpc`
-mode are feature-gated, so the default workspace build compiles no tonic. Run
-their tests and lints with the feature:
-
-```powershell
-cargo test -p flex-odbc-server --features grpc -- --test-threads=1
-cargo test -p flex-odbc-rust-sample --features grpc -- --test-threads=1
-cargo clippy -p flex-odbc-server --features grpc --all-targets -- -D warnings
-cargo clippy -p flex-odbc-rust-sample --features grpc --all-targets -- -D warnings
-```
-
-`flex-odbc-server` requires TLS and at least one credential (a bearer token or
-a client CA), serves one application session per channel, and is the Rust
-starting point for a remote sidecar; see `crates/flex-odbc-server/src/lib.rs`.
-The sample's `--grpc` flags are documented in
-`samples/rust-sample/README.md`.
+The gRPC server SDK (`crates/flex-odbc-server`) is built unconditionally, as is
+the Rust sample's gRPC server. `flex-odbc-server` requires TLS and at least one
+credential (a bearer token or a client CA), serves one application session per
+channel, and is the Rust starting point for a sidecar; see
+`crates/flex-odbc-server/src/lib.rs`. The sample's gRPC server flags are
+documented in `samples/rust-sample/README.md`.
 
 The C# and Java samples implement the same server surface natively (Kestrel /
-ASP.NET Core gRPC in C#, `NettyServerBuilder` in Java) and expose the same
-`--grpc` flags; see `samples/csharp-sample/README.md` and
-`samples/java-sample/README.md`. Their gRPC server tests run as part of the
-normal sample suites:
+ASP.NET Core gRPC in C#, `NettyServerBuilder` in Java). Their gRPC server tests
+run as part of the normal sample suites:
 
 ```powershell
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --nologo
@@ -226,23 +220,14 @@ mvn -B -f samples\java-sample\pom.xml verify
 
 The end-to-end gRPC conformance tier runs the harness against an in-process TLS
 server with minted PKI and the unchanged `DriverApi` lifecycle and golden tiers.
-It also builds the feature-on driver DLL, so the export and DLL-loading paths
-are exercised over the remote transport:
+Without a `--sidecar` command, the `--library` and `--dll` runs use that server:
 
 ```powershell
-cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance -- --test-threads=1
-cargo clippy -p flex-odbc-test-harness --features grpc --all-targets -- -D warnings
-cargo build -p flex-odbc-test-harness --features grpc
-cargo build --release -p flex-odbc --features grpc
-target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --grpc --queries
+cargo test -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
+cargo build -p flex-odbc-test-harness
+cargo build --release -p flex-odbc
+target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --queries
 ```
-
-`--grpc` requires `--library` or `--dll` and a build with the `grpc` feature;
-it cannot be combined with `--sidecar`, `--dm`, or `--dsn`, and it honors
-`--replay` and `--queries`. The default build stays tonic-free, and
-`cargo test -p flex-odbc-test-harness --test cli_usage` asserts that `--grpc`
-fails with a message naming the missing feature rather than falling back to
-the pipe.
 
 ## Testing a sidecar implementation
 
@@ -256,15 +241,17 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 ```
 
 - `--library` drives the SDK library linked into the harness instead of the DLL.
-- `--sidecar` is repeatable. If omitted, the harness reads newline-separated
-  command lines from `FLEX_ODBC_CONFORMANCE_SIDECARS`.
+- `--sidecar` is a gRPC server command line, repeatable. Each command is
+  started once with freshly minted PKI and a token. If omitted, the harness
+  reads newline-separated command lines from `FLEX_ODBC_CONFORMANCE_SIDECARS`;
+  with neither, it runs an in-process CSV server.
 - `--replay` runs the captured function baselines; `--queries` runs the
   execute/fetch/get-data tier against `query-baselines.json`. The harness supplies
   `FLEX_ODBC_SAMPLE_DATA` (the `test-data` directory) to every sidecar
-  it spawns, so the CSV-backed samples need no manual environment setup.
+  it starts, so the CSV-backed samples need no manual environment setup.
 - It covers the currently implemented lifecycle: environment and connection
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
-  non-ASCII values, and free/reap. `--replay` also drives the captured
+  non-ASCII values, and free. `--replay` also drives the captured
   `SQLPrepare`, `SQLExecute`, `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLFetch`, `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, and `SQLRowCount` function scenarios (execute re-runs the
@@ -275,12 +262,13 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   close-cursor reports `24000` when no cursor is open, describe-col/col-attribute
   report descriptor metadata, `01004` truncation, and the state errors, and
   row-count reports the count cached at execute time: `0` for an empty result
-  and `-1` otherwise). It does
-  not yet cover hung sidecars, cancellation, or idle
-  reuse (see #1 and #22).
+  and `-1` otherwise). Capability-negotiated cancellation and the
+  attribute-derived deadlines, including an unresponsive server, are covered;
+  idle channel reuse (see #22) is not.
 
 The repository's cross-implementation check builds the Rust, C#, and Java
-samples and runs both modes:
+samples and runs both modes. Each `FLEX_ODBC_CONFORMANCE_SIDECARS` entry is a
+gRPC server command; the harness starts it with minted PKI and a token:
 
 ```powershell
 $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
@@ -328,8 +316,8 @@ row).
 Bindings are generated at build time and are never checked in:
 
 - Rust — `crates/flex-odbc-proto/build.rs`, using the vendored `protoc`. The
-  gRPC service binding is generated only with the `flex-odbc-proto` `grpc`
-  feature (`tonic-prost-build`), so a default build does not compile tonic.
+  gRPC service binding is always generated with `tonic-prost-build`; there is
+  no feature gate.
 - C# — `samples/csharp-sample/src/Sidecar.csproj`, using `Grpc.Tools`, which
   bundles a matching `protoc`. Messages use `GrpcServices="None"`;
   `service.proto` uses `GrpcServices="Both"`.
@@ -349,35 +337,24 @@ every file must be passed to codegen, not just `driver.proto`.
   (`src/lib.rs`) with a thin `src/main.rs`.
 - `samples/csharp-sample` — a working C# sidecar (requires .NET 10); the
   default backend is CSV-backed and `--odbc` selects `System.Data.Odbc`.
-  `src/Program.cs` is the entry point. `--grpc` serves the same backend over
-  TLS with `Server/Grpc*.cs`.
+  `src/Program.cs` is the entry point, and `Server/Grpc*.cs` is the gRPC server.
 - `samples/java-sample` — a working Java sidecar with a CSV-backed backend
   (requires JDK 21 and Maven). `dev.flexconnect.odbc.Main` is the shaded jar's
-  entry point. `--grpc` serves the same backend over TLS with
-  `server/Grpc*.java`.
+  entry point, and `server/Grpc*.java` is the gRPC server.
 
 All three sample sources share one layout: `model` (protobuf-free domain and
 query evaluation), `data` (CSV loading), `view` (protobuf projection and
 response construction), `backend` (the implementer surface and CSV backend),
-`controller` (request routing and handlers), `transport` (framing), and
-`server` (the loop). Each language's entry point only wires these together.
+`controller` (request routing and handlers), and `server` (the gRPC service).
+Each language's entry point only wires these together, and each sample serves
+gRPC over TLS. The harness starts each sample as a gRPC server with minted PKI;
+see the sample READMEs for the server flags.
 
 `mvn package` produces an executable `samples\java-sample\target\java-sidecar.jar`.
-Example `SidecarCommand` values (set as a `REG_SZ` under the driver key):
-
-```text
-# Rust
-SidecarCommand = ..\target\debug\rust-sidecar.exe
-# C# (CSV-backed backend; --odbc selects OdbcBackend, which needs a real DSN)
-SidecarCommand = dotnet ..\samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll
-# Java
-SidecarCommand = java -jar ..\samples\java-sample\target\java-sidecar.jar
-```
-
 The C# sample defaults to the CSV-backed backend; `--odbc` selects
 `OdbcBackend`, which opens the connection string through `System.Data.Odbc` and
 needs a real DSN. The CSV-backed samples require `FLEX_ODBC_SAMPLE_DATA` to name
-the fixture directory; the harness sets it for every sidecar it launches.
+the fixture directory; the harness sets it for every sidecar it starts.
 
 ### Sample tests
 

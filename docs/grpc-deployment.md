@@ -1,39 +1,36 @@
 # gRPC transport deployment and operator guide
 
-`TransportType=grpc` runs the sidecar behind a remote, TLS-only gRPC endpoint
-instead of the default stdin/stdout pipe. The host is always the client: it
-connects to `TransportEndpoint` at `SQLAllocHandle(SQL_HANDLE_ENV)` and drives
-the same version-1 `Request`/`Response` envelope over the unary
-`Sidecar.Call` RPC. This guide is the operator reference for building,
+gRPC over TLS is the only transport. A sidecar runs as a gRPC server, and the
+host is always the client: it opens the TLS channel to `TransportEndpoint` at
+`SQLAllocHandle(SQL_HANDLE_ENV)` and drives the version-1 `Request`/`Response`
+envelope over the unary `Sidecar.Call` RPC. There is no feature gate. This guide
+is the operator reference for building,
 configuring, provisioning, and troubleshooting that deployment. The design
 decisions are in [ADR 0007](adr/0007-grpc-transport.md) (transport) and
 [ADR 0008](adr/0008-grpc-auth.md) (authentication material).
 
-The gRPC transport is not a second wire protocol. It reuses `proto/*.proto` and
-`PROTOCOL_VERSION = 1`; the envelope is unchanged and the 4-byte frame prefix
-stays pipe-only.
+The transport carries the same wire contract, not a second protocol. It reuses
+`proto/*.proto` and `PROTOCOL_VERSION = 1`; the envelope is unchanged.
 
-## Build and feature gating
+## Build
 
-The gRPC client and the Rust server SDK are behind the `grpc` feature. A
-default build compiles no tonic, keeps the pipe loop, and stores `IM001` for a
-`grpc` configuration at environment allocation.
+The gRPC client and the Rust server SDK are built unconditionally; there is no
+feature gate. A plain build carries the transport.
 
 ```powershell
-# Driver DLL with the gRPC client
-cargo build --release -p flex-odbc --features grpc
+# Driver DLL
+cargo build --release -p flex-odbc
 
-# Rust sample sidecar with the gRPC server
-cargo build -p flex-odbc-rust-sample --features grpc
+# Rust sample sidecar
+cargo build -p flex-odbc-rust-sample
 
-# gRPC unit tests (client, server, end-to-end harness)
-cargo test -p flex-odbc --features grpc --lib -- --test-threads=1
-cargo test -p flex-odbc-test-harness --features grpc --test grpc_conformance -- --test-threads=1
+# gRPC unit and end-to-end tests
+cargo test -p flex-odbc --lib -- --test-threads=1
+cargo test -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
 ```
 
-`scripts/test.ps1` and the default CI `build-test` job stay feature-free; the
-opt-in `grpc-conformance` CI job runs the feature build, tests, and the DLL
-query wave. See [BUILD.md](../BUILD.md) for the full command set.
+`scripts/test.ps1` runs the gRPC tiers in the normal suite. See
+[BUILD.md](../BUILD.md) for the full command set.
 
 ## Configuration
 
@@ -43,16 +40,16 @@ Configuration comes only from the resolved `ODBCINST.INI` driver key
 searched. The test tiers use `FLEX_ODBC_ODBCINST_ROOT` (a path relative to
 `HKCU`) instead of `HKLM`; production never sets it.
 
-A `grpc` configuration:
+A configuration requires:
 
-- sets `TransportType=grpc` and `TransportEndpoint=https://host[:port]`;
-- sets `ProtocolType=protobuf`;
-- must **not** set `SidecarCommand` (a pipe setting, rejected as inapplicable,
-  `IM001`);
-- may set `IpcTimeoutMs` (the same per-request deadline as the pipe).
+- `TransportEndpoint=https://host[:port]`;
+- `ProtocolType=protobuf` (case-insensitive);
+- TLS material: a client certificate and key pair for a remote endpoint, or
+  either that pair or a `TransportTokenFile` for a loopback endpoint.
 
-Any TLS or token-file value present under `TransportType=pipe` is also
-inapplicable (`IM001`). An empty value counts as absent.
+Unknown values, including a stale `TransportType`, `SidecarCommand`, or
+`IpcTimeoutMs`, are ignored and do not count as configuration. An empty value
+counts as absent.
 
 ### Values
 
@@ -62,7 +59,6 @@ All values are `REG_SZ` under the driver key.
 |---|---|---|
 | `TransportEndpoint` | yes | `https://host[:port]`, no userinfo/path/query/fragment |
 | `ProtocolType` | yes | `protobuf` (case-insensitive) |
-| `IpcTimeoutMs` | no | per-request deadline in ms; default 30000, `0` disables |
 | `TransportTlsCa` | no (system roots when absent) | PEM file of trust roots |
 | `TransportTlsCert` | conditional | PEM file, client certificate chain, leaf first |
 | `TransportTlsKey` | conditional | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1) |
@@ -70,16 +66,15 @@ All values are `REG_SZ` under the driver key.
 | `TransportTokenFile` | no | path; first line, ASCII-trimmed, is the token |
 
 Paths are absolute, or relative to the DLL directory. The CWD is never the
-base, and there is no `~` or environment-variable expansion. The former
-`transport.token` (literal) and `transport.token.env` sources are removed; the
-token file is the only source.
+base, and there is no `~` or environment-variable expansion. `TransportTokenFile`
+is the only token source; a driver key carrying `transport.token` or
+`transport.token.env` is ignored.
 
 ## Deployment shapes
 
 ### Local (loopback) with mutual TLS
 
 ```text
-TransportType          = grpc
 TransportEndpoint      = https://127.0.0.1:8443
 ProtocolType           = protobuf
 TransportTlsCa         = ca.pem
@@ -95,7 +90,6 @@ and SNI name, never the connect target.
 ### Local (loopback) with a bearer token
 
 ```text
-TransportType          = grpc
 TransportEndpoint      = https://127.0.0.1:8443
 ProtocolType           = protobuf
 TransportTlsCa         = ca.pem
@@ -103,14 +97,13 @@ TransportTokenFile     = sidecar.token
 ```
 
 Loopback still uses TLS; there is no plaintext mode. A loopback token may come
-**only** from `TransportTokenFile`. The former `transport.token.env` and
-literal `transport.token` sources do not exist. At least one credential is
+**only** from `TransportTokenFile`; a `transport.token` or
+`transport.token.env` key is ignored. At least one credential is
 required, so an anonymous loopback channel cannot be configured.
 
 ### Remote with mutual TLS
 
 ```text
-TransportType          = grpc
 TransportEndpoint      = https://sidecar.example.internal:443
 ProtocolType           = protobuf
 TransportTlsCa         = corp-root.pem
@@ -194,8 +187,8 @@ openssl x509 -req -in client.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
   `icacls sidecar.token /inheritance:r /grant:r "%USERNAME%:R"`.
 - A non-empty value that cannot yield a token (unreadable or empty file) is
   `IM001`; it does **not** fall through to another source.
-- The former `transport.token.env` and literal `transport.token` sources are
-  removed; a driver key carrying those names is ignored.
+- A driver key carrying `transport.token` or `transport.token.env` is ignored;
+  `TransportTokenFile` is the only token source.
 - The token must be a legal gRPC metadata value: non-empty and every byte
   visible ASCII (`0x20..=0x7E`) or HTAB.
 - The host sends `authorization: Bearer <token>` on every `Call`, including the
@@ -206,20 +199,18 @@ openssl x509 -req -in client.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
 
 ## Server side
 
-The Rust server SDK is `crates/flex-odbc-server` (feature `grpc`). The C# and
-Java samples implement the same server contract (Kestrel/ASP.NET Core gRPC and
-Netty) and expose the same `--grpc` flag surface. The Rust sample is shown
-here:
+The Rust server SDK is `crates/flex-odbc-server`, built unconditionally. The C#
+and Java samples implement the same server contract (Kestrel/ASP.NET Core gRPC
+and Netty) and run a gRPC server by default. The Rust sample is shown here:
 
 ```text
-rust-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>
+rust-sidecar --tls-cert <PEM> --tls-key <PEM>
     [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
     [--idle-timeout-ms <N>]
 ```
 
-The C# (`CSharpSidecar.dll --grpc ...`) and Java (`java-sidecar.jar --grpc
-...`) samples take the same flags; see their READMEs for the language-specific
-build commands.
+The C# (`CSharpSidecar.dll ...`) and Java (`java-sidecar.jar ...`) samples take
+the same flags; see their READMEs for the language-specific build commands.
 
 - `--bind` defaults to `127.0.0.1:8443`; `127.0.0.1:0` asks the OS for an
   ephemeral port and prints the bound address on stderr.
@@ -231,7 +222,7 @@ build commands.
 - One application session is created per accepted channel and cleaned up
   exactly once on a `free_env` reply, channel close, idle close, or server
   shutdown.
-- Logs go to stderr only; the protocol never uses stdout.
+- Logs go to stderr only; the wire is gRPC, not a stdio stream.
 
 The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
 (300 seconds) with no activity, and never while a call is in flight.
@@ -239,13 +230,21 @@ The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
 
 ## Timeouts, cancellation, and session fate
 
-- `ipc.timeout.ms` (default 30000, `0` disables) bounds every request. On
-  expiry the gRPC transport cancels the in-flight RPC; the session stays alive
-  and later requests proceed (ADR 0007 §3). The timed-out request reports
-  `08001` while establishing and `08S01` on an established connection.
-- A user `SQLCancel`/`SQLCancelHandle` is a second unary call with the same
-  deadline. The sidecar's hello advertises `supports_cancel`; a server that
-  does not advertise it never receives a cancel frame.
+- Each request carries the deadline its ODBC attribute defines, in seconds; `0`
+  means no deadline. `SQL_ATTR_LOGIN_TIMEOUT` bounds connect and the
+  authentication exchange (`HYT00` on the DBC); `SQL_ATTR_QUERY_TIMEOUT` bounds
+  prepare/execute/fetch (`HYT00` on the statement); `SQL_ATTR_CONNECTION_TIMEOUT`
+  bounds catalog and information requests (`HYT01` on the calling handle); the
+  environment handshake uses a fixed 30-second host constant. On expiry the
+  transport cancels the in-flight RPC; that request is lost but the session
+  stays alive and later requests proceed (ADR 0007 §3).
+- `08001`/`08S01` are reserved for a channel that closed, authentication that
+  failed, an unsupported protocol version, or a malformed reply; a missed
+  attribute deadline is none of those.
+- A user `SQLCancel`/`SQLCancelHandle` is a second unary call. The sidecar's
+  hello advertises `supports_cancel`; a server that does not advertise it never
+  receives a cancel call. At most one cancel is outstanding; a concurrent cancel
+  is an advisory success with no call.
 - ADR 0008 §6 fixes a five-second `ABORT_GRACE` backstop before the channel is
   torn down. Its deterministic trigger is deferred in v1: `abort` cancels the
   in-flight tokens and pushes an `Aborted` sentinel so `recv` returns
@@ -259,7 +258,7 @@ The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
 
 | Condition | SQLSTATE |
 |---|---|
-| Missing or invalid key, unreadable or malformed PEM, unreadable or empty token source, invalid token value, invalid endpoint syntax, loopback token from env/literal, auth key under `pipe`, `grpc` in a default build | `IM001` |
+| Missing or invalid key, unreadable or malformed PEM, unreadable or empty token source, invalid token value, invalid endpoint syntax, a loopback endpoint with neither a client certificate nor a token, a remote endpoint without mutual TLS | `IM001` |
 | TLS handshake failure, cert/key mismatch, untrusted/expired/hostname-mismatched server certificate, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
 | A later call rejected as `UNAUTHENTICATED`/`PERMISSION_DENIED`, expired or revoked token, closed channel, transport failure mid-operation | `08S01` |
 
@@ -272,12 +271,13 @@ retry and no reconnect after any of these failures.
 ## Operations and verification
 
 - A deployment can be exercised without a database through the harness:
-  `cargo build -p flex-odbc-test-harness --features grpc`, then
-  `target\debug\flex-odbc-test-harness.exe --dll <dll> --grpc --queries`
-  (or `--replay`). This starts an in-process TLS CSV server and drives the
-  same lifecycle and golden tiers as the pipe.
-- The sample data comes from `FLEX_ODBC_SAMPLE_DATA`; the harness sets it on
-  every spawn.
+  `cargo build -p flex-odbc-test-harness`, then
+  `target\debug\flex-odbc-test-harness.exe --dll <dll> --queries` (or
+  `--replay`). Without a `--sidecar` command it starts an in-process TLS CSV
+  server; with one, each `--sidecar` entry is a gRPC server command started
+  once with minted PKI and a token.
+- The sample data comes from `FLEX_ODBC_SAMPLE_DATA`; the harness sets it for
+  every sidecar it starts.
 - Troubleshoot from the sidecar's stderr. A TLS or authentication failure is
   summarized by category; secrets are never logged.
 - Rotating a certificate, trust root, or token means allocating a new
@@ -290,7 +290,7 @@ retry and no reconnect after any of these failures.
   git-ignored generated snapshots. Refresh them with the `code-cartographer`
   and `architecture-evaluator` agents after a structural change; this guide is
   the tracked operator reference.
-- `.claude/rules/wire-protocol.md` still describes the pipe-only wire and
+- `.claude/rules/wire-protocol.md` still describes the pre-slice-4 pipe wire and
   should mention the gRPC unary service and metadata authentication. The queue
   harness guards `.claude/`, so this is recorded in
   [docs/deferred.md](deferred.md) for an interactive session.

@@ -8,7 +8,7 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 86 entrypoints: environment/connection lifecycle
+- The DLL exports 88 entrypoints: environment/connection lifecycle
   (`SQLSetEnvAttr`/`SQLGetEnvAttr`), connect
   (ANSI/wide), `SQLPrepare(W)`, `SQLExecDirect(W)`, `SQLExecute`,
   `SQLFreeStmt`, `SQLCloseCursor`, `SQLFetch`, `SQLGetData`, `SQLNumResultCols`,
@@ -203,17 +203,17 @@ same commit that completes a phase.
   flex/portable scenarios assert through the matcher, everything else is
   pending with a reason, and `test-harness/tests` replays against the mock.
 - The test tiers call the driver directly (linked library, `libloading` on the
-  DLL, or sidecar processes); none go through the ODBC Driver Manager. A
+  DLL, or sidecar servers); none go through the ODBC Driver Manager. A
   DM-mediated end-to-end tier is required for real-application compatibility;
   it is planned in "Driver Manager end-to-end testing".
-- The ADR 0002 slice 2a cancellation protocol and exports landed:
+- The ADR 0002 cancellation protocol and exports landed:
   `SQLCancel`/`SQLCancelHandle`, `supports_cancel` capability negotiation, the
-  in-flight record, and the `CancelRequest`/`CancelResponse` frames. Real
-  interruption (sidecar workers) is slice 2b, so no sidecar advertises
-  `supports_cancel` yet and a matching in-flight cancel is `HYC00`. ODBC
-  asynchronous execution does not exist. One data request is outstanding per
-  environment, and a hung sidecar blocks the caller until its deadline (issue
-  #1, ADR 0002).
+  in-flight record, and the out-of-band `CancelRequest`/`CancelResponse` call.
+  The server SDKs advertise support and intercept a connection cancel; a
+  statement cancel remains an advisory no-op until sidecar workers can
+  interrupt. ODBC asynchronous execution does not exist. One data request is
+  outstanding per environment, and a missed deadline cancels the in-flight RPC
+  and keeps the session (issue #1, ADR 0002).
 
 ## Decisions
 
@@ -303,24 +303,24 @@ concurrently subject to the driver's thread-safety level. The host keeps one
 data request in flight per environment; cancellation is the only control
 exception (ADR 0002).
 
-**D12 — pipe is the only implemented transport.** `transport.type` is the
-transport selector: `pipe` when absent, or `grpc`. `ipc.mode` is not a
-configuration key and is ignored if present. Only `pipe` is
-implemented; a `grpc` configuration parses and validates (requiring
-`transport.endpoint`, rejecting `implementation.cmd`) but allocates
-a host-only environment reporting `IM001`. A socket/gRPC/remote sidecar changes
-the trust boundary and needs a separate ADR covering localhost exposure,
-per-spawn tokens, TLS/mTLS for remote, and authorization (ADR 0002). ADR 0007
-records that decision — selector, framing, session fate, and security model —
-and its design prerequisites (the transport seam, deadline/abort, the session
-and process supervisors, the config selector, and the pipe frame conformance
-vector) have landed; the gRPC transport, sidecar SDKs, and authentication
-remain unimplemented and queued.
+**D12 — gRPC over TLS is the only transport.** The transport is a TLS gRPC
+client built unconditionally and selected by the registry grammar rather than a
+`transport.type` key: `TransportEndpoint=https://host[:port]` and
+`ProtocolType=protobuf` are required, with `TransportTls*` material or a
+`TransportTokenFile`. `transport.type` and `ipc.mode` are not configuration
+keys; a stale `TransportType`, `SidecarCommand`, or `IpcTimeoutMs` is ignored.
+A loopback endpoint needs a client certificate and key pair or a token file,
+and a remote endpoint requires mutual TLS. Requests carry deadlines derived
+from the ODBC attributes (`SQL_ATTR_LOGIN_TIMEOUT`, `SQL_ATTR_QUERY_TIMEOUT`,
+`SQL_ATTR_CONNECTION_TIMEOUT`), and the environment handshake is bounded by a
+fixed host constant. ADR 0007 records the transport, session fate, and security
+model; ADR 0008 the authentication material. The transport, the Rust server
+SDK, and end-to-end conformance have landed (Phase 7).
 
-**D13 — cancellation is same-pipe, single-slot control.** The first
-implementation adds `CancelRequest`/`CancelResponse` and a worker-side cancel
-hook; general multiplexing and per-connection concurrency are not adopted
-(ADR 0002, #1).
+**D13 — cancellation is a single-slot, capability-negotiated control call.**
+The first implementation adds `CancelRequest`/`CancelResponse` and a worker-side
+cancel hook over gRPC, out of band from the data slot; general multiplexing and
+per-connection concurrency are not adopted (ADR 0002, #1).
 
 **D14 — fetch is pull/unary.** The host sends a fetch request only when the
 application calls `SQLFetch`; no server streaming or prefetch (ADR 0002).
@@ -476,20 +476,21 @@ attribute/catalog gap (with `SQLGetFunctions` now landed), and the missing
 catalog functions; it is the diagnostic starting point for this tier.
 
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
-(#1; ADR 0002), sidecar reuse and idle shutdown (#22), ODBCINST.INI configuration
-(#3), Linux/unixODBC (#4), ODBC asynchronous execution
-(`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`), and
-remote/gRPC sidecars (ADR 0007; design prerequisites landed, transport queued).
+(#1; ADR 0002, landed over gRPC), idle channel reuse and shutdown (#22),
+ODBCINST.INI configuration (#3), Linux/unixODBC (#4), ODBC asynchronous
+execution (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`),
+and the remaining gRPC work (C#/Java full conformance matrix, `ABORT_GRACE`,
+authorization policy; ADR 0007, ADR 0008; see `docs/deferred.md`).
 The setup dialog and connect prompting are implemented per ADR 0005 and
 `docs/setup-dialog-plan.md`.
 
 | Follow-up | Tracking |
 |---|---|
-| Read timeouts and `SQLCancel`/`SQLCancelHandle` | #1, ADR 0002 (host landed; sample hooks deferred to gRPC) |
-| Sidecar reuse and idle shutdown | #22 (closed as option C: Job Object only) |
-| Windows Job Object (landed) / Unix reaping (open) | #22, ADR 0001, #4 |
+| Read timeouts and `SQLCancel`/`SQLCancelHandle` | #1, ADR 0002 (landed over gRPC; sidecar interruption deferred) |
+| Idle channel reuse and shutdown | #22 (open) |
+| Unix reaping | #4 |
 | ODBC async execution | future ADR; out of scope in #1 |
-| Remote/gRPC transport | ADR 0007; not an `ipc.mode`; design prerequisites landed, transport queued (Phase 7) |
+| gRPC transport and server SDKs | ADR 0007, ADR 0008; gRPC-only transport and the Rust SDK landed (Phase 7); C#/Java full matrix, `ABORT_GRACE`, and authorization policy remain in `docs/deferred.md` |
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
 | Setup dialog and `SQLDriverConnect` prompting | ADR 0005; `docs/setup-dialog-plan.md` |
@@ -502,7 +503,7 @@ The setup dialog and connect prompting are implemented per ADR 0005 and
 One response shape: extend `OperationResponse` with an optional `Result` and
 `Page` so execute and fetch replies reuse the ordered-dispatch contract (one
 data request outstanding, response matched by `request_id`); the only control
-exception is the `CancelRequest` frame defined in ADR 0002.
+exception is the out-of-band `CancelRequest` call defined in ADR 0002.
 
 ```proto
 message PrepareRequest   { uint64 connection_id = 1; uint64 statement_id = 2; string query = 3; }
@@ -777,7 +778,7 @@ not change the ledger.
 | 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
 | 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed (`SQLNativeSql` as a passthrough) and the wide `SQLNativeSqlW` passthrough landed; the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLSetStmtAttr` explicit `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` descriptor association landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLSpecialColumns` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, with sidecar interruption (slice 2b) still pending; the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`; row-wise binding, bind offsets, and array binding landed (`SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR` store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers, and `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` store the ARD array size and the IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and the row-wise offset, and `SQLGetData` is `HY109` while a block rowset is positioned) | `docs/deferred.md` |
 | 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier pending) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, overwrite/remove confirmations, and the reference-aligned ConfigDSN Add-name read-only rule; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred.md` (explicit DRIVER with DSN, database/schema enumeration, DM observation of the config-failure record, remaining ConfigDSN Configure/blank-name rules) |
-| 7 | in progress (ADR 0007, ADR 0008; transport selector, framing, session fate, TLS/token client authentication, the Rust server SDK, and end-to-end gRPC conformance landed; the C#/Java server SDKs are queued) | `main` | `docs/deferred.md` (C#/Java server SDKs, the `ABORT_GRACE` channel-teardown backstop, server-side authorization policy) |
+| 7 | in progress (ADR 0007, ADR 0008; slices 1-4 landed the gRPC-only transport, session fate, TLS/token client authentication, attribute-derived deadlines, and end-to-end conformance; slice 5 is the current-facing documentation pass in this PR) | `main` | `docs/deferred.md` (C#/Java full conformance matrix, the `ABORT_GRACE` channel-teardown backstop, server-side authorization policy) |
 | 8 | done (ADR 0009 accepted and implemented: the wire shape and static families (#226), the OAuth2 engine (#240), the interactive flow (#242), the connect integration and SQLSTATE mapping (#243), and the docs pass) | `main` (ADR 0009 #218; test specs #220) | `docs/deferred.md` (vendor OAuth2 presets, persistent token cache, mid-session refresh, device/JWT/token-exchange/DPoP grants, Windows integrated and certificate auth, encrypted secrets/Credential Manager, custom CA/proxy, discovery TTL, cancel-during-connect, custom-scheme redirects, sidecar-owned authorization/audit) |
 | 9 | in progress (ADR 0010 accepted; forward-only stays the default, static/insensitive scrollable cursors and `SQLExtendedFetch` designed, implementation queued) | `feat/scroll-fetch-adr` (ADR 0010) | `docs/deferred.md` (keyset/dynamic/mixed and sensitive/updatable cursors, bookmarks, positioned updates, `SQL_ATTR_SIMULATE_CURSOR`, `SQL_RD_OFF`, static self-update detection, eager snapshot release, cursor row-count diagnostics, per-row diagnostic ordering) |
 

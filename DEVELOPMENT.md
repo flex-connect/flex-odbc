@@ -16,10 +16,9 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/odbc/handles/        registry, environment, connection, statement
   src/odbc/auth.rs         data-source auth: inference, secret sources, wire material, auth-config merge
   src/oauth/               OAuth2 engine: keys/presets, discovery, PKCE, token, cache, HTTP and browser seams
-  src/ipc/                 transport trait, pipe framing, and the feature-gated gRPC client (`grpc.rs`)
-  src/sidecar.rs           sidecar composition: request/response over a supervised process
+  src/ipc/                 gRPC transport seam (`grpc.rs`): TLS channel, unary `Sidecar.Call`
+  src/sidecar.rs           sidecar composition: one gRPC session per environment
   src/session.rs           transport-agnostic dispatch (waiters, slots, in-flight, deadline)
-  src/supervisor.rs        process supervision: spawn, job, threads, transport abort
   src/transport.rs         endpoint grammar, loopback classification, TLS/token client plan
   src/secret.rs            redacted, zeroizing secret wrapper
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
@@ -64,12 +63,13 @@ then a matching `Driver` DLL path — and falls back to the constant `flex-odbc`
 Only `HKLM` is read. There is no `FLEX_ODBC_CONFIG`, no `driver.properties`, and
 no property-file parser.
 
-The values are `REG_SZ`: `SidecarCommand`, `ProtocolType`, `TransportType`,
-`TransportEndpoint`, the `TransportTls*` material paths, `TransportTokenFile`,
-`IpcTimeoutMs`, and the setup-only `SetupSchema`/`SetupProvider`. An empty value
-counts as absent. The optional setup-only values never satisfy the connection
-configuration; a key with no connection values is `IM002`. Relative commands and
-material paths resolve against the DLL directory.
+The values are `REG_SZ`: `ProtocolType`, `TransportEndpoint`, the
+`TransportTls*` material paths, `TransportTokenFile`, and the setup-only
+`SetupSchema`/`SetupProvider`. An empty value counts as absent. The optional
+setup-only values never satisfy the connection configuration; a key with no
+connection values is `IM002`. Material paths resolve against the DLL directory.
+Unknown values, including a stale `TransportType`, `SidecarCommand`, or
+`IpcTimeoutMs`, are ignored and do not count.
 
 The loader reads the production `HKLM` base. `FLEX_ODBC_ODBCINST_ROOT` is a
 test/deployment override naming a registry path relative to `HKCU`, mirroring
@@ -81,8 +81,8 @@ environment is returned host-only (`SQL_SUCCESS`, no sidecar) with the failure
 stored. The four connect entrypoints then report it on the DBC as `IM002` when
 no configuration was found (`ConfigError::NotFound`, or an `Io` error with
 `ErrorKind::NotFound`) and `IM001` when it was found but is unusable, before DSN
-resolution and any request. Failures after a valid load (spawn, handshake,
-`alloc_env`) still return `SQL_ERROR` with details on stderr.
+resolution and any request. Failures after a valid load (channel connect,
+handshake, `alloc_env`) still return `SQL_ERROR` with details on stderr.
 
 The setup engine persists DSNs with `sdk/src/setup/registry.rs`: user scope
 `HKCU\SOFTWARE\ODBC\ODBC.INI`, system scope the `HKLM` counterpart, with
@@ -98,18 +98,23 @@ no usable DSN the raw input is echoed unchanged. `ConfigDSN` reads the
 user/system scope with `SQLGetConfigMode` from the ODBC Installer DLL
 (`odbccp32`), not `odbc32`.
 
-### Remote gRPC transport
+### gRPC transport
 
-`TransportType=grpc` selects the TLS-only gRPC client behind the `flex-odbc`
-`grpc` feature (ADR 0007, ADR 0008). A `grpc` configuration sets
-`TransportEndpoint=https://host[:port]` and `ProtocolType=protobuf`, and must
-not set `SidecarCommand`; the authentication values are
-`TransportTlsCa`/`Cert`/`Key`/`ServerName` and `TransportTokenFile`. The host
-connects at environment allocation,
-authenticates before `hello`/`alloc_env`, maps local material defects to
-`IM001`, establish-time auth failures to `08001`, and mid-session failures to
-`08S01`. A default build stores `IM001` and never connects. The operator
-reference is [docs/grpc-deployment.md](docs/grpc-deployment.md).
+gRPC over TLS is the only transport (ADR 0007, ADR 0008). It is built
+unconditionally; there is no feature gate. Configuration requires
+`ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, with
+optional TLS material (`TransportTlsCa`/`Cert`/`Key`/`ServerName`) and
+`TransportTokenFile`. A loopback endpoint needs a client certificate and key
+pair or a token file; a remote (non-loopback) endpoint requires the certificate
+and key pair, so a token alone is not enough. The host opens the TLS channel at
+environment allocation, authenticates before `hello`/`alloc_env`, maps local
+material defects to host-only `IM001`, establish-time auth failures to `08001`,
+and mid-session failures to `08S01`. Per-request deadlines come from the ODBC
+attributes (`SQL_ATTR_LOGIN_TIMEOUT`, `SQL_ATTR_QUERY_TIMEOUT`,
+`SQL_ATTR_CONNECTION_TIMEOUT`), and the environment handshake is bounded by a
+fixed 30-second host constant; a missed deadline cancels the in-flight RPC and
+keeps the session. The operator reference is
+[docs/grpc-deployment.md](docs/grpc-deployment.md).
 
 ### Data-source authentication
 
@@ -234,8 +239,8 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
   `OdbcBackend`); owns connection/cursor state and SQLSTATE decisions.
 - `controller` — `RequestRouter` and the environment/connection/statement
   handlers; owns version, missing-body, and close decisions.
-- `transport` — the 4-byte little-endian frame codec and its 64 MiB bound.
-- `server` — the read/decode/route/write loop.
+- `server` — the gRPC `Sidecar.Call` service: decodes the request envelope,
+  delegates to the controller, and encodes the reply.
 - the entry point is the composition root: backend selection, data load, stderr
   diagnostics, and exit code. For Rust that is `run` in `src/lib.rs` (the thin
   `src/main.rs` only maps its result to an exit code); for C# and Java it is
@@ -244,7 +249,7 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
 ## Layers
 
 ```
-ffi/ (C ABI)  ->  handles/ (registry)  ->  sidecar.rs (session + supervisor)  ->  ipc/ (frames)  ->  child process
+ffi/ (C ABI)  ->  handles/ (registry)  ->  sidecar.rs (gRPC session)  ->  ipc/ (gRPC TLS)  ->  sidecar server
 ```
 
 Rules that keep the boundary sound:
@@ -259,8 +264,8 @@ Rules that keep the boundary sound:
   `SQL_ERROR`/`HY010`. Concurrent child allocation against a parent free is
   expected to be gated by the Driver Manager; direct-FFI callers must not race a
   parent free until the future transport close marker lands.
-- Frames are length-prefixed, bounded, and explicitly little-endian.
-- stderr is never part of the protocol stream; stdout carries frames only.
+- Messages are bounded at 64 MiB and carried by the unary `Sidecar.Call` RPC.
+- The protocol is gRPC, not a stdio stream; a sidecar logs to stderr only.
 
 ### Adding an ODBC entrypoint
 
@@ -313,7 +318,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/statement_columns.rs` | 2 | Sidecar-backed column catalog, filters/metadata, cursor state, failure modes, and multi-page continuation |
 | SDK conformance | `test-harness/tests/statement_procedure_columns.rs` | 1 | Sidecar-backed procedure-column catalog, filters/metadata, cursor state, and failure modes |
-| SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed framing, request-id/body faults, and mid-session transport failures |
+| SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed replies, request-id/body faults, and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | SDK conformance | `test-harness/tests/setup_provider.rs` | 12 | Provider discovery, spawn/deadline/oversize, per-invocation tree reaping, and response classification against the stub provider |
@@ -321,8 +326,8 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 35 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
 | SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |
 | SDK conformance | `test-harness/tests/dm_cli.rs` | 5 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
-| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 13 | Feature build: in-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and the `--grpc` CLI |
-| gRPC CLI usage (default build) | `test-harness/tests/cli_usage.rs` | 1 | `--grpc` names the missing feature instead of falling back to pipe |
+| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 13 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and CLI usage |
+| CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 32 | Trace parsing, fixture building, dispatch, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 104 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
@@ -343,23 +348,23 @@ or certificate store; `--test-threads=1` is required because the seams and the
 gateway config are process-global. The mock OIDC server is that scripted
 transport rather than a local HTTPS listener (see `docs/deferred.md`).
 
-The gRPC end-to-end tier is feature-gated because it needs the server SDK,
-tonic, and `rcgen`: `test-harness/tests/grpc_conformance.rs` runs only with
-`--features grpc` (always `--test-threads=1`, since `GrpcConfig` mutates
-`FLEX_ODBC_ODBCINST_ROOT` and `FLEX_ODBC_SAMPLE_DATA`). It starts a real TLS listener
-on loopback with minted PKI and either a CSV session that routes through the
-Rust sample's unchanged `RequestRouter` or a stub session with delay, block,
-mismatched-id, wrong-body, and oversize faults, then drives the same
-`DriverApi` lifecycle, query, and function-replay tiers. The default-build
-half of the CLI usage scenario is the ungated `test-harness/tests/cli_usage.rs`;
-the feature-build half is in the gated file.
+The gRPC end-to-end tier needs the server SDK and `rcgen`, which are built
+unconditionally: `test-harness/tests/grpc_conformance.rs` is part of the normal
+workspace suite (always `--test-threads=1`, since `GrpcConfig` mutates
+`FLEX_ODBC_ODBCINST_ROOT` and `FLEX_ODBC_SAMPLE_DATA`). It starts a real TLS
+listener on loopback with minted PKI and either a CSV session that routes
+through the Rust sample's unchanged `RequestRouter` or a stub session with
+delay, block, mismatched-id, wrong-body, and oversize faults, then drives the
+same `DriverApi` lifecycle, query, and function-replay tiers. The
+`test-harness/tests/cli_usage.rs` case asserts the retired `--grpc` flag is
+rejected as an unknown argument.
 
 The C# and Java samples carry the same server contract natively. Each sample's
 gRPC server tests run in its normal suite (no feature gate): a real TLS
 loopback listener with a generated client driving the real `CsvBackend` and
 `RequestRouter` for the handshake/`alloc_env`/`free_env` path, per-channel
 session creation and exactly-once cleanup, bearer-token auth before dispatch,
-cancel/`HY008`, configuration validation and redaction, and `--grpc` flag
+cancel/`HY008`, configuration validation and redaction, and server flag
 parsing. The tests mint their TLS material at run time; no private key is
 checked in. Mutual TLS is implemented (client CA required when configured) but
 its end-to-end handshake path is not part of this minimal run; see
@@ -384,18 +389,18 @@ Setup tests set `FLEX_ODBC_ODBCINI_ROOT` so they never touch real DSNs. The stub
 provider's `--expect-hwnd <decimal>` flag asserts the `hwnd` request field end
 to end, and `SetupEngine::provider_request` sets `flags.test` for every
 add/configure/connect-prompt request so a custom provider owns the live test.
-There is no UI automation and no sidecar spawn when a dialog opens; the
+There is no UI automation and no sidecar connection when a dialog opens; the
 `ScriptedDialog`/`ScriptedConfirm` seam exercises the dialog and confirmation
 policy headlessly.
 
 The dialog's Test button is visible in add, configure, and connect-prompt
 modes. A click syncs the controls, validates them with the same rules the
 engine persists, and only then calls the `ConnectionTester` seam exactly once;
-invalid values spawn nothing and show their problems inline. The production
-tester allocates one environment -> DBC -> connects with
+invalid values connect to nothing and show their problems inline. The
+production tester allocates one environment -> DBC -> connects with
 `SQL_DRIVER_NOPROMPT` -> frees the DBC and then the ENV on every path (success,
-connect failure, or discovery/spawn failure), so the sidecar is reaped and a
-configuration failure is inline rather than a panic. The headless
+connect failure, or discovery/channel failure), so the session is released and
+a configuration failure is inline rather than a panic. The headless
 `ScriptedConnectionTester` covers the model without a window.
 
 A manual 64-bit `odbcad32.exe` smoke is documented and opt-in: build and
@@ -432,7 +437,7 @@ stays DM-free: the CLI argument validation and the skip/fail SQLSTATE
 classification are ordinary `cargo test --workspace` cases, and a real connect
 is never attempted there.
 
-Unit tests by file: `config.rs` (29), `ipc/frame.rs` (8), `odbc/convert/` (60),
+Unit tests by file: `config.rs` (29), `odbc/convert/` (60),
 `setup/` (133: dsn 32, dialog 24, registry 35, schema 12, provider 6, engine 24),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
@@ -446,7 +451,7 @@ The `flex-odbc-setup` crate adds 9: `attributes.rs` 5, `scope.rs` 4.
 create a throwaway HKCU driver key and set `FLEX_ODBC_ODBCINST_ROOT`, provide the
 ODBC wrappers, diagnostic helpers, process checks, and the common lifecycle scenario,
 and can drive either the linked SDK library or a built `flex_odbc.dll`. It allocates an
-environment (which spawns the sidecar and runs the handshake), sets the ODBC
+environment (which opens the channel and runs the handshake), sets the ODBC
 version, allocates two connections that share the process, and covers connect,
 reconnect (08002), disconnect (and 08003 on a second call), truncation (01004),
 non-ASCII values, `SQLConnect` (including an empty DSN), empty connection
@@ -471,7 +476,7 @@ execute → fetch → `SQLGetData` against `query_baselines::query_cases()` and 
 the accumulated text rows with `test-data/expected/query-baselines.json`. It derives
 the column count from the captured column descriptor (metadata functions do
 not exist yet), allocates a fresh environment per case, and reports PASS/FAIL
-per case. The harness sets `FLEX_ODBC_SAMPLE_DATA` for every spawned sidecar,
+per case. The harness sets `FLEX_ODBC_SAMPLE_DATA` for every sidecar it starts,
 so the CSV-backed samples read `test-data/customers.csv` and
 `orders.csv` without manual environment setup. The same cases run in
 `test-harness/tests` against the mock, whose hard-coded rows mirror the JSON;
@@ -496,7 +501,7 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
 - `descriptor_handles` covers explicit `SQL_HANDLE_DESC` allocation and free:
   the `08003` gate on an unopened or disconnected connection, the `HY010`
   parent rule when the DBC is freed with a live descriptor, disconnect
-  invalidation, wrong-type/stale handles, and the absence of any sidecar frame
+  invalidation, wrong-type/stale handles, and the absence of any sidecar request
   (the mock's report file is unchanged by host-local descriptor calls). The
   captured `alloc_desc_*`, `free_desc_handle`, `free_dbc_with_live_desc`, and
   `disconnect_with_live_desc` scenarios are replay-covered.
@@ -559,7 +564,7 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   through the replay tier.
 - `statement_bind_parameter` covers the parameter surface:
   `SQLBindParameter` binding, rebinding, and NULL-parameter binding with no
-  sidecar frame, the reference argument rules (`07009`, `HY003`, `HY004`,
+  sidecar request, the reference argument rules (`07009`, `HY003`, `HY004`,
   `HY090`, `HY105`, `HY009`, `HY104`, and `HYC00` for output/streamed
   parameters), `SQLNumParams` counting the prepared text's `?` markers after a
   successful prepare (`HY010` before it), and `SQLDescribeParam` reporting the
@@ -572,7 +577,7 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   cell, character text converts to the bound integer type, `SQL_C_WCHAR`
   follows the same path, an approximate value truncates to an integer, and the
   deferred or unconvertible cases are `HYC00`/`07002`/`22018`/`22001` with no
-  frame reaching the sidecar. The SDK unit tests cover the remaining
+  request reaching the sidecar. The SDK unit tests cover the remaining
   `ColumnSize` truncation and `SQL_DEFAULT_PARAM`. The mock and all three
   samples parse and substitute markers; see `docs/deferred.md`.
 - `statement_num_result_cols` covers the host-local `SQLNumResultCols` contract:
@@ -614,12 +619,10 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   DLL mode against one `--sidecar` command: a base lifecycle invocation plus
   `--replay --queries`.
 
-The `grpc` Cargo feature is compile-time, so `grpc-conformance` uses a
-feature-specific `cargo-grpc-` cache key while the default-feature jobs keep
-the shared `cargo-` key; the two feature sets do not overwrite each other's
-`target`. `build-test` also runs the Driver Manager tier, so the cargo-cached
-jobs are `build-test`/`rust-sample` on the shared key and `grpc-conformance`
-on the grpc key.
+The `grpc-conformance` and `grpc-mtls-conformance` jobs run against the default
+build, which already carries the gRPC transport. They keep separate
+`cargo-grpc-` cache keys so they do not overwrite the default-feature jobs'
+`target`. `build-test` also runs the Driver Manager tier.
 
 Documentation-only pull requests skip the heavy jobs. The always-running
 `changes` job diffs the base against `HEAD` on `pull_request` and `before`
@@ -644,20 +647,19 @@ layers as the Rust sample:
   responses; `Backend/ISidecarBackend.cs` is the implementer surface,
   `Backend/CsvBackend.cs` is the default, and `Backend/OdbcBackend.cs` (chosen
   with `--odbc`) uses `System.Data.Odbc`; `Controller/RequestRouter.cs` owns
-  envelope routing and the per-domain handlers; `Transport/FrameCodec.cs` and
-  `Server/SidecarServer.cs` handle framing and the loop. `Server/Grpc*.cs` is
-  the `--grpc` listener, service, and session surface. Its xunit tests live in
+  envelope routing and the per-domain handlers, and `Server/Grpc*.cs` is the
+  gRPC server loop, service, and session surface. Its xunit tests live in
   `test/Backend`, `test/Controller`, and `test/Server`.
 - `samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java` is the
   composition root with the same packages (`model`, `data`, `view`, `backend`,
-  `controller`, `transport`, `server`). `server/Grpc*.java` is the `--grpc`
-  listener, service, and session surface. Its JUnit tests live in
+  `controller`, `server`). `server/Grpc*.java` is the gRPC server loop, service,
+  and session surface. Its JUnit tests live in
   `src/test/java/dev/flexconnect/odbc/{backend,controller,server,support}`.
   `mvn package` produces the executable `target/java-sidecar.jar` whose manifest
   class is `dev.flexconnect.odbc.Main`.
 - The Rust sample is a library (`src/lib.rs`) plus a thin `src/main.rs`; its
-  modules are `model`, `data`, `view`, `backend`, `controller`, `transport`, and
-  `server`.
+  modules are `model`, `data`, `view`, `backend`, `controller`, and `grpc` (the
+  gRPC server).
 - The Rust, C#, and Java CSV backends load the source `customers.csv` and
   `orders.csv` from `FLEX_ODBC_SAMPLE_DATA` at startup and answer the fixture
   queries with two-row pages. The expected JSON/CSV views are tooling-only;
@@ -797,7 +799,7 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --repl
 ```
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
-sidecar it spawns, so the CSV-backed samples need no manual environment.
+sidecar it starts, so the CSV-backed samples need no manual environment.
 `cargo test -p flex-odbc-test-harness` builds the mock sidecar for its own
 tests; the ABI tests need that binary and `flex_odbc.dll` from a prior
 `cargo build`. `dll_path()` loads the most recently built of the release and
@@ -807,7 +809,7 @@ point. `scripts/test.ps1` builds the Rust, C#, and Java samples, runs
 the lifecycle in library and DLL modes against the Rust sample, and runs
 `--replay --queries` against all three.
 
-The conformance tests set process-global environment variables that spawned
+The conformance tests set process-global environment variables that started
 sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,
 `FLEX_ODBC_SAMPLE_DATA`), so run the workspace with `--test-threads=1`.
 
@@ -836,24 +838,19 @@ and `fetch-batches` splits the rows between the `exec_direct` page and one
 `fetch` page (`has_more = true` on the first).
 `exec-fail` answers `exec_direct` with the
 `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE` record; `garbage` answers with a
-well-formed frame carrying invalid protobuf, so the host's decode path is
+well-formed reply carrying invalid protobuf, so the host's decode path is
 exercised; `bad-version` completes the handshake with the wrong protocol
 version; `die-after-env`/`die-after-connect` exit after that operation's
 response to exercise the mid-session `08001` paths.
 
 ### Not covered yet
 
-- A sidecar that accepts a request and never answers: timeouts and out-of-band
-  cancellation are tracked in [issue #1](https://github.com/flex-connect/flex-odbc/issues/1)
-  and ADR 0002. Planned mock modes are `hang`, `hang-until-cancel`,
-  `ignore-cancel`, and `slow`.
-- Out-of-band `SQLCancel`/`SQLCancelHandle` (not exported yet).
 - ODBC asynchronous execution (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`,
   `SQLCompleteAsync`).
-- Idle sidecar reuse/shutdown and a Windows Job Object
+- Idle channel reuse and idle shutdown
   ([issue #22](https://github.com/flex-connect/flex-odbc/issues/22),
   ADR 0001).
-- Remote/gRPC deployment automation: the transport, TLS/mTLS/token client,
+- gRPC deployment automation: the transport, TLS/mTLS/token client,
   Rust/C#/Java server SDKs, end-to-end conformance, and the operator guide
   ([docs/grpc-deployment.md](docs/grpc-deployment.md)) are landed. Endpoint
   provisioning, certificate and token distribution/rotation, authorization
@@ -934,14 +931,18 @@ read these settings, and a contributor who does not use Claude Code can ignore
 
 ## Protocol notes
 
-- Wire format: 4-byte little-endian length, then a `Request`/`Response`
-  envelope (`protocol_version = 1`, `request_id`, `oneof` body).
-- One sidecar process per environment: `SQLAllocEnv` spawns it and runs
-  `hello` + `alloc_env`; `SQLFreeEnv` runs `free_env` and reaps it.
+- Wire format: the version-1 `Request`/`Response` envelope
+  (`protocol_version = 1`, `request_id`, `oneof` body) carried by the unary
+  `Sidecar.Call` RPC over TLS gRPC.
+- One gRPC channel per environment: `SQLAllocHandle(ENV)` opens the channel and
+  runs `hello` + `alloc_env`; `SQLFreeHandle(ENV)` runs `free_env` and closes
+  the channel. `SQLDisconnect` leaves the session up.
 - Data dispatch is ordered: one data request outstanding per environment,
-  answered in order. The request id is echoed and validated. ADR 0002 defines the
-  planned per-request deadline and same-pipe cancel control frame; no cancel body
-  is sent today.
+  answered in order. The request id is echoed and validated. Each request
+  carries the deadline its ODBC attribute defines; on a missed deadline the
+  host cancels the in-flight RPC and keeps the session. Cancellation is a
+  capability-negotiated out-of-band `cancel` call with one control slot
+  (ADR 0002, ADR 0007).
 - `Cell` carries a typed `Value` at field 4 (integer, `DecimalValue`,
   double, bit, text, `TimestampValue`, or binary); fields 2/3 are reserved. The
   host validates the variant against the column's SQL type family and converts
@@ -967,6 +968,6 @@ read these settings, and a contributor who does not use Claude Code can ignore
   ARD's column-wise `SQLBindCol` buffers.
   Bulk reads are host-driven: the host asks for `PAGE_SIZE` (100) rows per page
   in `ExecDirectRequest`/`FetchRequest`.
-- There is no empty-frame disconnect; a zero-length frame is a protocol error.
-  See `docs/adr/0001-sidecar-per-environment.md` and the table in
-  `sdk/src/ipc/mod.rs`.
+- The 64 MiB message bound applies to every `Call`; an oversized message is a
+  protocol error. See `docs/adr/0001-sidecar-per-environment.md` and the table
+  in `sdk/src/ipc/mod.rs`.
