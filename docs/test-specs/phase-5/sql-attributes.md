@@ -127,7 +127,7 @@ and the routing rules are reference-derived.
 | `SQL_ATTR_NOSCAN` | `SQL_NOSCAN_OFF`/`ON` stored | the stored value |
 | `SQL_ATTR_RETRIEVE_DATA` | `SQL_RD_OFF`/`ON` stored | the stored value |
 | `SQL_ATTR_QUERY_TIMEOUT` | 0 only, else `HYC00` | 0 |
-| `SQL_ATTR_ROW_ARRAY_SIZE` | 1 only; 0 is `HY024`, above 1 is `SQL_SUCCESS_WITH_INFO`/`01S02` and stays 1 | 1 |
+| `SQL_ATTR_ROW_ARRAY_SIZE` | any value at least 1 is stored; 0 or negative is `HY024` | the stored value |
 | `SQL_ATTR_ROW_BIND_TYPE` | `SQL_BIND_BY_COLUMN` or any non-negative row size is stored; negative is `HY024` | the stored value, written at `SQLUINTEGER` width (a larger stored value reads back its low 32 bits) |
 | `SQL_ATTR_ROW_BIND_OFFSET_PTR` | a pointer is stored; a null pointer clears it | the stored pointer |
 | `SQL_ATTR_USE_BOOKMARKS` | `SQL_UB_OFF` only; `SQL_UB_ON` is `HYC00` | `SQL_UB_OFF` |
@@ -348,13 +348,14 @@ because the attribute has no default.
 
 ## Deferred
 
-- Array binding (`SQL_ATTR_ROW_ARRAY_SIZE` above 1), block cursors,
-  `SQL_ATTR_ROWS_FETCHED_PTR`, `SQL_ATTR_ROW_STATUS_PTR`, and APD/parameter
-  bind offsets and types; those attributes stay `HYC00`. Row-wise binding and
-  `SQL_ATTR_ROW_BIND_OFFSET_PTR` are specified in
-  `docs/test-specs/phase-5/sql-row-wise-binding.md` (reference-derived, no
-  capture). Explicit application-descriptor assignment is specified in this
-  file; `SQL_ATTR_IMP_ROW_DESC`/`SQL_ATTR_IMP_PARAM_DESC` remain `HY017`.
+- APD/parameter bind offsets and types and parameter arrays; those attributes
+  stay `HYC00`. Row-wise binding and `SQL_ATTR_ROW_BIND_OFFSET_PTR` are
+  specified in `docs/test-specs/phase-5/sql-row-wise-binding.md`, and array
+  binding, block cursors, `SQL_ATTR_ROWS_FETCHED_PTR`, and
+  `SQL_ATTR_ROW_STATUS_PTR` in `docs/test-specs/phase-5/sql-array-binding.md`
+  (both reference-derived, no capture). Explicit application-descriptor
+  assignment is specified in this file;
+  `SQL_ATTR_IMP_ROW_DESC`/`SQL_ATTR_IMP_PARAM_DESC` remain `HY017`.
 - The `...W` attribute entrypoints.
 - `SQL_ATTR_ASYNC_ENABLE`/`SQL_ATTR_QUERY_TIMEOUT` behavior awaits cancellation
   and timeouts (#1, ADR 0002).
