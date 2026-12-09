@@ -1,6 +1,9 @@
 # ADR 0001: One sidecar per environment, versioned envelope
 
-- **Status:** Accepted
+- **Status:** Accepted. The versioned envelope and one session per environment
+  are implemented. The process-lifetime decisions (spawn at environment
+  allocation, child ownership, the Job Object, and kill/reap) are superseded by
+  ADR 0007 decision 6, which makes gRPC the only transport.
 - **Date:** 2026-11-30
 - **Deciders:** project owner
 - **Related:** #3 (ODBCINST.INI configuration), #4 (Linux/unixODBC)

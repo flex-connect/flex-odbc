@@ -1,6 +1,9 @@
 # ADR 0002: IPC concurrency, timeouts, and cancellation
 
-- **Status:** Accepted (design); implementation tracked in #1 and #22
+- **Status:** Accepted; the reader/dispatcher, the per-request deadline, and
+  cancellation are implemented (ADR 0007 decision 7 moves the deadline source to
+  the ODBC timeout attributes). Section 7 is superseded by ADR 0007 decision 6
+  (gRPC-only); sidecar reuse and idle shutdown are closed as option C (#22).
 - **Date:** 2026-11-30
 - **Deciders:** project owner
 - **Related:** #1 (timeouts and cancellation), #22 (sidecar reuse and idle shutdown), #4 (Linux/unixODBC)
