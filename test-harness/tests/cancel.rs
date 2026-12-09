@@ -3,8 +3,11 @@
 //! `SQLCancel` and `SQLCancelHandle(SQL_HANDLE_STMT, ...)` share one path: a
 //! matching in-flight statement request is sent to the sidecar, the server SDK
 //! answers the cancelled call with `HY008`, and the session stays usable. The
-//! mock holds the target operation (its `cancel-*` modes), and the mock's
-//! request report proves when no cancel frame was written.
+//! mock holds the target operation (its `cancel-*` modes) and its request
+//! report synchronizes the tests on that operation. The server SDK intercepts
+//! the cancel before the mock handler, so the report cannot prove that no
+//! cancel frame was written; the no-frame assertions live in the sidecar and
+//! session unit tests.
 //!
 //! These tests mutate the process-global environment, so run them with
 //! `--test-threads=1`.

@@ -398,9 +398,10 @@ Cancellation is capability-negotiated, not a protocol version bump:
   `sql_state`, and `error_message`.
 - A connection-targeted `SQLCancelHandle(SQL_HANDLE_DBC, ...)` sends the call.
   A statement-targeted `SQLCancel` or `SQLCancelHandle(SQL_HANDLE_STMT, ...)`
-  is an advisory no-op in the current host: with a supported in-flight
-  statement operation it reports success without sending, and with no
-  advertised support it reports `HYC00`.
+  sends it when the target matches the in-flight statement request; the
+  original call then reports `HY008` if the cancel won. With no matching
+  in-flight operation the cancel is a no-op success, and with no advertised
+  support it reports `HYC00`.
 - The Rust server SDK, the C# server, and the Java server intercept a cancel
   before the application handler, signal the in-flight call, and answer it
   with `HY008` ("operation cancelled"). A handler need not implement cancel

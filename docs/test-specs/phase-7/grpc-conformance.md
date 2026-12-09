@@ -166,6 +166,11 @@ already serves. The normative text is the decision record.
 >   the deadline, the grace never starts. A deployment-tunable key can be added
 >   later if operation shows a need.
 
+Note (2026-12-09, `7-sqlcancel-statement`): the cancel-ack-timeout arm quoted
+above is superseded by ADR 0002 §4 as amended. A missed cancel acknowledgement
+reports `08001`; the gRPC transport abandons the in-flight calls and the session
+stays usable, so it is not torn down. The rest of this section is unchanged.
+
 ### ADR 0002 §2 (per-request deadline), verbatim
 
 > Add `ipc.timeout.ms` to `driver.properties`:
@@ -548,7 +553,9 @@ describes the code.
   tests; the server SDK cannot revoke a token after establishment.
 - Statement `SQLCancel` is an advisory no-op, so the end-to-end cancel case is
   connection-scoped (`SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a hung
-  connect).
+  connect). Superseded 2026-12-09 by `7-sqlcancel-statement`: a matching
+  statement cancel now sends `CancelRequest` and the original reports `HY008`
+  (see `sqlcancel-statement.md`).
 - "Malformed" is a valid gRPC response the host rejects (echo/body), not
   corrupt wire bytes. "Oversize" is rejected by the server's 64 MiB encoding
   bound before the host allocates it.

@@ -183,7 +183,7 @@ Semantics:
 | Finished first | normal result | `SQL_SUCCESS` (advisory) |
 | Idle or wrong handle | unchanged | `SQL_SUCCESS`, no frame written |
 | Sidecar lacks support, operation in flight | unchanged until deadline | `SQL_ERROR`/`HYC00` |
-| Cancel ack timeout or transport failure | `08001`; only the cancel RPC is aborted, so the session stays usable | `SQL_ERROR`/`08001` |
+| Cancel ack timeout or transport failure | not cancelled; reports its own deadline or transport SQLSTATE (the transport abandons the in-flight calls and the session stays usable) | `SQL_ERROR`/`08001` |
 | Request timeout | `SQL_ERROR`/`08001` (establishing) or `08S01` (mid-operation) | n/a |
 | Valid `SQL_HANDLE_ENV` / `SQL_HANDLE_DESC` | n/a | `SQL_ERROR`/`HY092` |
 | Invalid handle of the named type | n/a | `SQL_INVALID_HANDLE` |
@@ -204,9 +204,12 @@ on a sidecar that did not advertise support is `SQL_ERROR`/`HYC00`, with no
 frame. A statement cancel is no longer an advisory no-op.
 
 The cancel ack uses the same per-request deadline (`ipc.timeout.ms`). On a
-missed acknowledgement the host reports `SQL_ERROR`/`08001` and abandons only
-the cancel RPC; the gRPC transport's per-request fate leaves the session usable,
-and a truly closed channel is marked dead by the transport on its own.
+missed acknowledgement the host reports `SQL_ERROR`/`08001`; the gRPC transport
+aborts the registered RPCs (the cancel call and any data call still in flight),
+which is its per-request fate: the requests are lost, the session stays usable,
+and a truly closed channel is marked dead by the transport on its own. A data
+call caught by that abort is not reported as cancelled; it reports its own
+deadline or transport SQLSTATE.
 
 ### 5. Sidecar responsibilities
 

@@ -129,9 +129,11 @@ normal result.
 
 Cancel call: `SQL_SUCCESS` when the sidecar acknowledges and reports success.
 A missed acknowledgement is `SQL_ERROR`/`08001` with the gRPC per-request fate:
-the transport aborts only the cancel RPC and the session stays usable. The
+the transport abandons the in-flight calls (the cancel call and any data call
+still in flight), so the requests are lost but the session stays usable. The
 `CancelOutcome::Transport` arm of `sdk/src/odbc/ffi/cancel.rs` must not call
 `env.shutdown()`; the transport marks a truly closed channel dead on its own.
+A data call caught by that abort is not reported as cancelled.
 
 ## Scenarios
 
@@ -163,7 +165,7 @@ One line each; the parenthesized token is the required test location.
 | `cancel_handle(STMT)` idle, or non-matching connection/statement | `SQL_SUCCESS` | none | no cancel frame |
 | `cancel_handle(STMT)`, matching in-flight, no `supports_cancel` | `SQL_ERROR` | `HYC00` | no frame; original unaffected; host mapping unit-tested at the seam, not end-to-end (server SDK always advertises) |
 | concurrent second cancel, control slot taken | `SQL_SUCCESS` | none | no frame (advisory) |
-| missed cancel acknowledgement | `SQL_ERROR` | `08001` | host mapping unit-tested at the sidecar seam; only the cancel RPC aborted; session alive; no end-to-end mock half (server SDK always answers) |
+| missed cancel acknowledgement | `SQL_ERROR` | `08001` | host mapping unit-tested at the sidecar seam; the transport abandons the in-flight calls; session alive; no end-to-end mock half (server SDK always answers) |
 | `cancel_handle(ENV)` / `cancel_handle(DESC)` valid handle | `SQL_ERROR` | `HY092` | no frame |
 | null / freed / bogus / wrong-type handle | `SQL_INVALID_HANDLE` | none | no frame |
 
@@ -228,7 +230,7 @@ Do not edit these in the fixture commit; name them in the implementation.
 - `docs/adr/0002-ipc-concurrency-cancellation.md` §4: retire the interim
   statement-cancel no-op; change the cancel-ack row/paragraph "`08001` after
   kill" to the gRPC per-request fate (cancel reports `08001`, the transport
-  aborts only the cancel RPC, the session stays usable), and state that
+  abandons the in-flight calls, the session stays usable), and state that
   `SQLCancelHandle(STMT)` sends the cancel when the target matches and the
   sidecar advertised support.
 - `docs/odbc-support.md`: the cancellation row moves from "statement cancel is

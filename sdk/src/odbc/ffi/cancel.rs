@@ -34,10 +34,11 @@ pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN
 /// operation in flight when the sidecar did not advertise `supports_cancel` is
 /// `SQL_ERROR`/`HYC00`, also without a frame. A cancel with support writes a
 /// `CancelRequest` for the matching in-flight operation and maps a transport
-/// failure or missed acknowledgement to `SQL_ERROR`/`08001`; only the cancel
-/// RPC is abandoned, so the session stays usable. A cancelled original call
-/// reports `SQL_ERROR`/`HY008`. `SQLCancelHandle(SQL_HANDLE_STMT, ...)` and
-/// `SQLCancel` share the statement path.
+/// failure or missed acknowledgement to `SQL_ERROR`/`08001`; the transport
+/// abandons the in-flight calls, so the requests are lost but the session stays
+/// usable. A cancelled original call reports `SQL_ERROR`/`HY008`.
+/// `SQLCancelHandle(SQL_HANDLE_STMT, ...)` and `SQLCancel` share the statement
+/// path.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCancelHandle(
     handle_type: SQLSMALLINT,
@@ -139,8 +140,9 @@ fn finish(env: &handles::Environment, target: CancelTarget, diags: &DiagSink) ->
             SQL_ERROR
         }
         CancelOutcome::Transport => {
-            // The gRPC transport aborts only the cancel RPC, so the session
-            // stays usable; a truly closed channel is already marked dead.
+            // The gRPC transport abandons the in-flight calls, so the requests
+            // are lost but the session stays usable; a truly closed channel is
+            // already marked dead.
             diags.set(
                 "08001",
                 0,

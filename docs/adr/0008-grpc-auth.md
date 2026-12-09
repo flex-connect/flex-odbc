@@ -248,6 +248,11 @@ bound and the sequence:
   internal post-timeout cancellation has no ODBC call of its own, and the
   timed-out request keeps the phase-based `08001` or `08S01` from the first
   bullet.
+
+Note (2026-12-09, `7-sqlcancel-statement`): ADR 0002 §4's cancel-ack-timeout
+row is amended. A missed cancel acknowledgement still reports `08001`, but the
+transport abandons the in-flight calls and the session stays usable, so it is
+not torn down. Everything else in this section is unchanged.
 - `ABORT_GRACE` is a fixed 5-second transport constant in v1, not a property
   key. It is independent of `ipc.timeout.ms`; when `ipc.timeout.ms=0` disables
   the deadline, the grace never starts. A deployment-tunable key can be added
