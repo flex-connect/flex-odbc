@@ -1552,11 +1552,11 @@ while ($true) {
 
     if (-not $task) {
         $queue = Read-Queue
-        $tasks = Get-Tasks $queue
+        $tasks = @(Get-Tasks $queue | Where-Object { (Get-TaskLane $_) -eq $QueueNumber })
         $pending = @($tasks | Where-Object { $_.status -eq 'pending' }).Count
         $blocked = @($tasks | Where-Object { $_.status -eq 'blocked' }).Count
         $done = @($tasks | Where-Object { $_.status -eq 'done' }).Count
-        $idleMessage = "queue idle: $done done, $blocked blocked, $pending pending (check depends_on or attempts)"
+        $idleMessage = "lane $QueueNumber idle: $done done, $blocked blocked, $pending pending (check depends_on or attempts)"
         if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) {
             Write-Stamped $idleMessage
             break
