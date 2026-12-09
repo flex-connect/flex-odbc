@@ -1,9 +1,11 @@
-//! A throwaway `HKCU` ODBCINST.INI base for tests.
+//! A throwaway `HKCU` ODBCINST.INI base and ODBC.INI root for tests.
 //!
 //! The fixture creates a unique `HKCU\SOFTWARE\FlexOdbcTests\...` tree with a
-//! `flex-odbc` driver subkey, points `FLEX_ODBC_ODBCINST_ROOT` at it, holds a
-//! process-wide lock, and deletes the tree and restores the environment on
-//! drop. It needs no elevation and mirrors the SDK's test-only driver key.
+//! `flex-odbc` driver subkey, points `FLEX_ODBC_ODBCINST_ROOT` at it, and points
+//! `FLEX_ODBC_ODBCINI_ROOT` at a fresh empty sibling root so connect-time DSN
+//! resolution never reads the machine's real ODBC.INI. It holds a process-wide
+//! lock, and deletes both trees and restores the environment on drop. It needs
+//! no elevation and mirrors the SDK's test-only overrides.
 
 use std::cell::Cell;
 use std::ffi::OsStr;
@@ -21,6 +23,9 @@ use crate::EnvGuard;
 
 /// The test/deployment registry-base override, relative to `HKCU`.
 pub const ODBCINST_ROOT_ENV: &str = "FLEX_ODBC_ODBCINST_ROOT";
+
+/// The test/deployment ODBC.INI root override, relative to `HKCU`.
+pub const ODBCINI_ROOT_ENV: &str = "FLEX_ODBC_ODBCINI_ROOT";
 
 /// The registered driver name.
 pub const DRIVER_NAME: &str = "flex-odbc";
@@ -158,6 +163,7 @@ pub struct DriverConfigFixture {
     _env: EnvGuard,
     _lock: Option<MutexGuard<'static, ()>>,
     base: String,
+    ini_base: String,
     key: Option<Key>,
     dir: tempfile::TempDir,
 }
@@ -211,14 +217,18 @@ impl DriverConfigFixture {
 
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let lock = acquire_lock();
-        let base = format!(
-            r"{}\fixture-{}-{}",
+        let index = NEXT.fetch_add(1, Ordering::Relaxed);
+        let base = format!(r"{}\fixture-{}-{}", TEST_ROOT, std::process::id(), index);
+        let ini_base = format!(
+            r"{}\fixture-{}-{}-ini",
             TEST_ROOT,
             std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
+            index
         );
         let env = EnvGuard::new();
         env.set(ODBCINST_ROOT_ENV, &base);
+        env.set(ODBCINI_ROOT_ENV, &ini_base);
+        create_key(&ini_base).expect("create the HKCU test ODBC.INI root");
 
         let key = if create_driver {
             Some(
@@ -235,6 +245,7 @@ impl DriverConfigFixture {
             _env: env,
             _lock: lock,
             base,
+            ini_base,
             key,
             dir,
         }
@@ -287,6 +298,7 @@ impl Drop for DriverConfigFixture {
     fn drop(&mut self) {
         self.key.take();
         delete_tree(&self.base);
+        delete_tree(&self.ini_base);
         LOCK_DEPTH.with(|depth| depth.set(depth.get().saturating_sub(1)));
     }
 }

@@ -6,7 +6,9 @@ use std::ffi::{OsStr, OsString};
 #[cfg(windows)]
 mod driver_config;
 #[cfg(windows)]
-pub use driver_config::{DRIVER_NAME, DriverConfigFixture, ODBCINST_ROOT_ENV, registry_value_name};
+pub use driver_config::{
+    DRIVER_NAME, DriverConfigFixture, ODBCINI_ROOT_ENV, ODBCINST_ROOT_ENV, registry_value_name,
+};
 
 /// Saves the prior value of each environment variable on its first mutation
 /// and restores every saved variable in reverse order when dropped.
