@@ -28,6 +28,28 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-09 — Architecture audit accepted findings need fix PRs — open
+- Found by: architect, while running `7-code-map-evaluation` (Phase 7)
+- Observed: the refreshed two-agent audit accepted five findings against
+  `origin/main` @ `5b13492`; each needs its own reviewable PR and none changes
+  behavior in this task. The full evidence, smallest fix, and scope are in
+  `docs/architecture/agreed-findings.md`.
+  - F1 (high): best-effort teardown uses `SQL_ATTR_CONNECTION_TIMEOUT` (default
+    0 = no deadline), so a live-but-unresponsive sidecar can block
+    `SQLFreeStmt(SQL_DROP)`, `SQLFreeHandle`, or `SQLDisconnect` forever; the
+    phase-7 teardown spec (`grpc-only-slice2-deadlines.md:247-249`) must change
+    with the code.
+  - F2 (medium): six truncation sites record `SQL_ERROR` instead of
+    `SQL_SUCCESS_WITH_INFO`, so `SQL_DIAG_RETURNCODE` lies (a recurrence after
+    resolved F14).
+  - F3 (medium): a contained server handler panic maps to fatal
+    `IpcError::Protocol` and shuts down the environment; decide the host/server
+    contract first.
+  - F5 (low): dead pipe-era `CommandSpec::parse`/`resolve_program`.
+  - F6 (low): split the 30,554-line ABI test file and share its symbol loading.
+- Expected: one PR per accepted finding through the normal roles; no rewrite.
+- Needed: coder/architect follow-ups; the audit itself changes no source.
+
 ### 2026-12-09 — Frame conformance vector retired with the pipe — resolved
 - Found by: architect, while landing `7-grpc-only-slice4-flip` (Phase 7)
 - Observed: slice 4 removes the pipe codec, so
@@ -166,7 +188,7 @@ driver behavior to resolve an item silently.
   environment-opens-a-channel wording.
 - Needed: an interactive session outside the queue.
 
-### 2026-12-07 — Generated architecture snapshots predate the gRPC deployment guide — open
+### 2026-12-07 — Generated architecture snapshots predate the gRPC deployment guide — resolved
 - Found by: architect, while writing `7-grpc-deployment-docs`
 - Observed: `docs/architecture/code-map.md` and
   `docs/architecture/design-review.md` are git-ignored generated snapshots and
@@ -175,7 +197,10 @@ driver behavior to resolve an item silently.
 - Expected: refresh both snapshots with the `code-cartographer` and
   `architecture-evaluator` agents after the gRPC transport, authentication, and
   deployment work.
-- Needed: an interactive session or a dedicated audit task; no code change.
+- Resolved (2026-12-09, task `7-code-map-evaluation`): both snapshots were
+  regenerated against `origin/main` @ `5b13492`; the tracked deliverable is
+  `docs/architecture/agreed-findings.md`. The snapshots stay git-ignored.
+- Needed: nothing; the findings that need code fixes are tracked separately.
 
 ### 2026-12-07 — `.claude/rules/odbc-behavior.md` lacks the `SQLEndTran` bullet — open
 - Found by: reviewer, while reviewing `5-sql-end-tran` (Phase 5)
@@ -199,6 +224,10 @@ driver behavior to resolve an item silently.
   The queue brief forbids writes under `.claude/`, so the agent file could not
   be updated in this PR.
 - Expected: update the evaluator's placement rule to match `CLAUDE.md`.
+- Reconfirmed (2026-12-09, task `7-code-map-evaluation`): the stale line is
+  still present. The audit brief carried the ADR 0005 decision 13 exception so
+  the evaluator did not raise a false placement finding; the edit still needs
+  an interactive session.
 - Needed: an interactive session outside the queue.
 
 ### 2026-12-06 — Spec-precedence rule in `.claude/` agent files not updated — open
@@ -750,7 +779,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply both edits when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change.
 
-### 2026-12-07 — The git-ignored code map's ADR index omits 0007 — open
+### 2026-12-07 — The git-ignored code map's ADR index omits 0007 — resolved
 - Found by: reviewer, while reviewing the gRPC transport ADR (`7-grpc-adr`)
 - Observed: `docs/architecture/code-map.md` links `docs/adr/0001`...`0006` at
   the top and repeats that range in its docs section. The file is git-ignored,
@@ -758,9 +787,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reviewer's cross-check used the map.
 - Expected: the next code-cartographer refresh links ADR 0007 and updates the
   range to `0001`...`0007`.
-- Needed: regenerate the map under the ignored path; no tracked change.
+- Resolved (2026-12-09, task `7-code-map-evaluation`): the refreshed map links
+  ADRs `0001`...`0010`, including 0007–0010.
+- Needed: nothing; the map is regenerated locally under the ignored path.
 
-### 2026-12-07 — The git-ignored code map predates the transport selector — open
+### 2026-12-07 — The git-ignored code map predates the transport selector — resolved
 - Found by: reviewer, while reviewing `7-transport-config`
 - Observed: `docs/architecture/code-map.md` still lists `implementation.cmd`,
   `protocol.type`, and `ipc.mode` as unconditionally required (`:93`), describes
@@ -774,7 +805,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (`5-config-registry-only`) also removes the property files and
   `FLEX_ODBC_CONFIG` and adds `FLEX_ODBC_ODBCINST_ROOT`, so the refresh must
   record the registry-only discovery path too.
-- Needed: regenerate the map under the ignored path; no tracked change.
+- Resolved (2026-12-09, task `7-code-map-evaluation`): the refresh postdates
+  the slice-4 flip, so it records the gRPC-only transport (no pipe spawn,
+  `implementation.cmd`, or `TransportType`) and the registry-only discovery
+  path; the pre-flip selector detail is no longer applicable.
+- Needed: nothing; the map is regenerated locally under the ignored path.
 
 ### 2026-12-06 — Agent files do not carry the lane and checkpoint rules — open
 - Found by: coder, while adding two-lane queue runs (`5-runner-queue-lanes`)
@@ -3027,6 +3062,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## IPC and concurrency (cross-cutting)
 
+- **A second in-flight data request blocks on the server handler lock instead
+  of returning `HY010` (2026-12-09).** ADR 0002 §5 says a second data request
+  is `HY010` and does not close the session; `crates/flex-odbc-server/src/service.rs:58-62`
+  rejects only a duplicate `request_id`, and `crates/flex-odbc-server/src/session.rs:117`
+  then waits on the handler mutex while the first call runs. The host serializes
+  data requests per environment, so this is currently unreachable from this
+  driver, but a third-party client or a future concurrent host would stall. A
+  low-severity follow-up from the architecture audit (`7-code-map-evaluation`),
+  in the shared server crate rather than the host.
 - **A client certificate/private-key mismatch is detected only at the TLS
   handshake (`7-grpc-client-auth`, 2026-12-07).** v1 validates that each file is
   well-formed PEM and that `transport.tls.cert` and `transport.tls.key` are set
