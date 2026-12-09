@@ -35,6 +35,13 @@ the boundary: `SQL_DIAG_SQLSTATE` and `SQL_DIAG_MESSAGE_TEXT` are UTF-16LE, and
 (see "Resolved decisions"). No protocol frame is added and the sidecar is
 unaware of the width.
 
+This spec is also the frozen contract for architecture finding F2
+(`SQL_DIAG_RETURNCODE` after a truncation warning). The six host sites that post
+`01004` must record `SQL_SUCCESS_WITH_INFO` as the handle's last return code, so
+a `SQL_DIAG_RETURNCODE` header read then answers `SQL_SUCCESS_WITH_INFO`, not
+`SQL_ERROR`. See Resolved decision 11 and "F2: `SQL_DIAG_RETURNCODE` after
+truncation warnings" in the test plan.
+
 ## Reference digest
 
 Verbatim from the pages above. Do not paraphrase.
@@ -450,6 +457,50 @@ Under every outcome above, `SQLGetDiagFieldW` leaves the handle's existing
 records intact: it neither clears nor appends. A subsequent record read still
 sees the pre-existing record, and `SQL_DIAG_NUMBER` is unchanged.
 
+### 11. Truncation warnings record `SQL_SUCCESS_WITH_INFO` in `SQL_DIAG_RETURNCODE` (F2)
+
+`DiagSink::set` (`sdk/src/odbc/diag.rs`) replaces the records and records
+`last_return_code = SQL_ERROR`; `DiagSink::push` records
+`SQL_SUCCESS_WITH_INFO`. A call that returns `SQL_SUCCESS_WITH_INFO` must not
+leave the sink's last return code at `SQL_ERROR`: the header field is "Return
+code returned by the function" (Header Fields table), and the host implements it
+(item 9). Six sites call `set("01004", ...)` after returning
+`SQL_SUCCESS_WITH_INFO` and are the defect:
+
+| Source site | Entrypoints |
+|---|---|
+| `connection.rs` `SQLNativeSql` | `SQLNativeSql` |
+| `connection.rs` `SQLNativeSqlW` | `SQLNativeSqlW` |
+| `statement.rs` `SQLGetCursorName` | `SQLGetCursorName` |
+| `statement.rs` `SQLGetCursorNameW` | `SQLGetCursorNameW` |
+| `statement.rs` `get_desc_field` helper | `SQLGetDescField`, `SQLGetDescFieldW` |
+| `statement.rs` `get_desc_rec` helper | `SQLGetDescRec`, `SQLGetDescRecW` |
+
+**Contract.** Every truncation warning at those eight entrypoints records
+`SQL_SUCCESS_WITH_INFO` in `SQL_DIAG_RETURNCODE`. The planned host fix is a
+`DiagSink::set_warning(state, native, message)` that replaces the records but
+records `SQL_SUCCESS_WITH_INFO`, used at all six sites. The `01004` record
+itself is unchanged (state `01004`, native 0, "String data, right truncated").
+A following `SQLGetDiagField`/`SQLGetDiagFieldW` with `DiagIdentifier`
+`SQL_DIAG_RETURNCODE` and `RecNumber` 0 returns `SQL_SUCCESS` and writes
+`SQL_SUCCESS_WITH_INFO`; the read posts no record (item 10).
+
+The record and return code live on the sink the call posts to: the DBC for
+`SQLNativeSql*`, the STMT for `SQLGetCursorName*`, the parent statement for
+`SQLGetDescField`/`SQLGetDescFieldW` (an implicit descriptor's diagnostics
+route to its statement, matching the existing `HY090` read in that test; a
+standalone explicit descriptor keeps its own DESC sink), and the DESC handle for
+`SQLGetDescRec`/`SQLGetDescRecW`.
+
+The reference says the Driver Manager normally implements
+`SQL_DIAG_RETURNCODE` ("it is always implemented by the Driver Manager"). The
+direct-FFI ABI tier calls the DLL without a DM and therefore observes the host
+value. This is host-local diagnostics behavior: no sidecar frame, no SQL Server
+capture, and no baseline scenario. The existing F14 assertions
+(`get_diag_field_w_through_the_dll` step 3b, `col_attribute_through_the_dll`)
+already pin the warning-return-code rule for warning-only successes; F2 extends
+the same rule to truncation.
+
 ## Host behavior contract
 
 `SQLGetDiagFieldW` mirrors ANSI `SQLGetDiagField`; only the boundary encoding
@@ -507,8 +558,10 @@ unsupported identifier, or truncation, and the W form must match.
 
 No `ScenarioDefinition` is added: diagnostics are host-local, the sidecar emits
 the same records, and no SQL Server capture exists for the wide entrypoint. Each
-row is a host test scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::get_diag_field_w_through_the_dll`.
+row is a host test scenario, classified for replay. The `get_diag_field_w_*` rows
+are exercised in
+`sdk/abi-tests/tests/exports.rs::get_diag_field_w_through_the_dll`; the eight
+F2 rows are exercised in the entrypoint test named in the last column.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -528,6 +581,14 @@ row is a host test scenario, classified for replay. All rows are exercised in
 | `get_diag_field_w_unknown_identifier` | Identifier 9999 is `SQL_ERROR` with nothing written and no diagnostic record (no `HYC00`/`HY091`). | none / portable | ABI 14 |
 | `get_diag_field_w_ansi_parity` | The same record read through ANSI and W has equal state and ASCII text; ANSI reports 5/41 bytes and W 10/82. | none / portable | ABI 15 |
 | `get_diag_field_w_invalid_handle` | A null handle (with `RecNumber` 0), a freed STMT, a type-mismatched handle, and a post-disconnect STMT are `SQL_INVALID_HANDLE`. | none / dm (reference-only; the DM gates invalid handles before the driver) | ABI 16 |
+| `get_cursor_name_truncation_records_warning` | A truncated `SQLGetCursorName` posts `01004` and leaves `SQL_DIAG_RETURNCODE` `SQL_SUCCESS_WITH_INFO` on the STMT. | none / portable | `get_cursor_name_through_the_dll` |
+| `get_cursor_name_w_truncation_records_warning` | The wide form does the same on the STMT. | none / portable | `get_cursor_name_w_through_the_dll` |
+| `native_sql_truncation_records_warning` | A truncated `SQLNativeSql` posts `01004` and leaves `SQL_DIAG_RETURNCODE` `SQL_SUCCESS_WITH_INFO` on the DBC. | none / portable | `native_sql_through_the_dll` |
+| `native_sql_w_truncation_records_warning` | The wide form does the same on the DBC. | none / portable | `native_sql_w_through_the_dll` |
+| `get_desc_field_truncation_records_warning` | A truncated `SQLGetDescField` character field posts `01004` and leaves `SQL_DIAG_RETURNCODE` `SQL_SUCCESS_WITH_INFO` on the parent STMT of the implicit IRD. | none / portable | `get_desc_field_through_the_dll` |
+| `get_desc_field_w_truncation_records_warning` | The wide form does the same on the parent STMT of the implicit IRD. | none / portable | `get_desc_field_w_through_the_dll` |
+| `get_desc_rec_truncation_records_warning` | A truncated `SQLGetDescRec` name posts `01004` and leaves `SQL_DIAG_RETURNCODE` `SQL_SUCCESS_WITH_INFO` on the DESC handle. | none / portable | `get_desc_rec_through_the_dll` |
+| `get_desc_rec_w_truncation_records_warning` | The wide form does the same on the DESC handle. | none / portable | `get_desc_rec_w_through_the_dll` |
 
 The mechanical replay rules in the skill apply to `ScenarioDefinition`s only, so
 these rows carry no `flex`/`capture-only` value. The golden `PENDING_REPLAY`
@@ -539,7 +600,8 @@ test.
 
 "SQLSTATE" below is the state of the record being read; `SQLGetDiagFieldW` posts
 no record for any of its own outcomes. "Output" is the wide buffer state after
-the call and lengths are bytes. The statement record used by ABI 4-7 and 15 is
+the call and lengths are bytes, except in the eight F2 header rows, where
+"Output" is the `SQLRETURN` cell. The statement record used by ABI 4-7 and 15 is
 the host `HY092` record from `SQLSetStmtAttr(stmt, 1234, ....)`; ABI 8-14 use the
 sidecar `42S02` record from `select 1 FAIL` with `MOCK_SIDECAR_MESSAGE=ab😀cd`.
 
@@ -577,6 +639,14 @@ sidecar `42S02` record from `select 1 FAIL` with `MOCK_SIDECAR_MESSAGE=ab😀cd`
 | `SQLGetDiagFieldW` | identifier 9999, `RecNumber` 1 or 0 | `SQL_ERROR` | none posted | nothing written; no record added |
 | `SQLGetDiagFieldW` | null / freed / type-mismatched / post-disconnect handle | `SQL_INVALID_HANDLE` | none posted | nothing written |
 | `SQLGetDiagField` (ANSI) | same `HY092` record, `SQLSTATE` / `MESSAGE_TEXT` | `SQL_SUCCESS` | `HY092` | length **5** / **41**; text equals the W form |
+| `SQLGetDiagField` (STMT, header) | after `SQLGetCursorName` truncation | `SQL_SUCCESS` | `01004` on the STMT | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (STMT, header) | after `SQLGetCursorNameW` truncation | `SQL_SUCCESS` | `01004` on the STMT | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (DBC, header) | after `SQLNativeSql` truncation | `SQL_SUCCESS` | `01004` on the DBC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (DBC, header) | after `SQLNativeSqlW` truncation | `SQL_SUCCESS` | `01004` on the DBC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (STMT, header) | after `SQLGetDescField` truncation | `SQL_SUCCESS` | `01004` on the parent STMT | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (STMT, header) | after `SQLGetDescFieldW` truncation | `SQL_SUCCESS` | `01004` on the parent STMT | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (DESC, header) | after `SQLGetDescRec` truncation | `SQL_SUCCESS` | `01004` on the DESC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
+| `SQLGetDiagField` (DESC, header) | after `SQLGetDescRecW` truncation | `SQL_SUCCESS` | `01004` on the DESC | `SQLRETURN` `SQL_SUCCESS_WITH_INFO` (`RecNumber` 0) |
 
 ## Test plan
 
@@ -695,6 +765,56 @@ Cleanup: free the DESC before the disconnect; after `SQLDisconnect` the live
 STMT is already invalid, so free only the DBC and ENV under the lock and remove
 `MOCK_SIDECAR_*` and `FLEX_ODBC_CONFIG`.
 
+### F2: `SQL_DIAG_RETURNCODE` after truncation warnings
+
+Each of the eight entrypoint tests below resolves `b"SQLGetDiagField\0"` as the
+existing `GetDiagFieldFn` (line 41) and asserts the header immediately after the
+truncation case the test already has. `SQL_DIAG_RETURNCODE` (value 1) is a
+header field: `RecNumber` 0 (ignored), `BufferLength` 0, and a null
+`StringLengthPtr` are sufficient. The assertion returns `SQL_SUCCESS` and writes
+`SQL_SUCCESS_WITH_INFO` to the `SQLRETURN` (`i16`) cell:
+
+```rust
+let mut return_code: i16 = -1;
+assert_eq!(
+    get_diag_field(
+        SQL_HANDLE_STMT, stmt, 0, SQL_DIAG_RETURNCODE,
+        (&mut return_code as *mut i16).cast(), 0, std::ptr::null_mut(),
+    ),
+    SQL_SUCCESS
+);
+assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+```
+
+- `get_cursor_name_through_the_dll` (line 25328): after the `BufferLength` 4
+  truncation at 25412-25425, read on `SQL_HANDLE_STMT`/`stmt`.
+- `get_cursor_name_w_through_the_dll` (25577): after 25656-25669, on
+  `SQL_HANDLE_STMT`/`stmt`.
+- `native_sql_through_the_dll` (25853): after 25984-26004, on
+  `SQL_HANDLE_DBC`/`dbc`.
+- `native_sql_w_through_the_dll` (26161): after 26311-26331, on
+  `SQL_HANDLE_DBC`/`dbc`.
+- `get_desc_field_w_through_the_dll` (30004): after the 8-byte truncation at
+  30111-30119, on `SQL_HANDLE_STMT`/`stmt` (the implicit IRD's diagnostics post
+  to its parent statement).
+- `get_desc_rec_through_the_dll` (28705): after the 4-byte name truncation at
+  28848-28869, on `SQL_HANDLE_DESC`/`ird`.
+- `get_desc_rec_w_through_the_dll` (29079): after 29225-29246, on
+  `SQL_HANDLE_DESC`/`ird`.
+- `get_desc_field_through_the_dll` (28159): this test's `SQL_DESC_NAME` read at
+  28574 uses a 256-byte buffer and does not truncate today. Add a short
+  (`BufferLength` 4) `SQL_DESC_NAME` read that returns
+  `SQL_SUCCESS_WITH_INFO`/`01004` (mirroring the ANSI `col_attribute` and
+  `get_desc_rec` four-byte cases), then assert the header on
+  `SQL_HANDLE_STMT`/`stmt` (the implicit IRD's diagnostics post to its parent
+  statement, matching the existing `HY090` read in that test).
+
+`get_desc_field` and `get_desc_rec` are shared helpers with one ANSI export and
+one W export each, so the wide tests need their own assertion: the helper's code
+path is identical, but an ANSI-only test would not cover the W export's caller
+wiring. `col_attribute_through_the_dll` (4611-4624) is the existing pattern for
+this assertion.
+
 ### Unit tests
 
 None. The byte-counted writer is already covered by
@@ -731,6 +851,10 @@ change. No new helper is expected.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
   `set_env_attr_invalid_attribute` and `connect_empty_connection_string` are
   unchanged.
+- F2 adds eight host-only rows. Each is `none / portable` and has no
+  `ScenarioDefinition`: `REQUIRED_SCENARIOS`, `test-data/expected/*`, the golden
+  set, and `PENDING_REPLAY` are unchanged. Their outcome is green in the named
+  direct-FFI ABI test; there is no capture to replay.
 - Assertions: direct `assert_eq!` in the ABI test for the return code, the
   widened state units, the exact `u16` message, the **byte** `StringLengthPtr`,
   the `SQLINTEGER`/`SQLRETURN` header values, and the untouched sentinels;
@@ -784,6 +908,15 @@ change. No new helper is expected.
   character fields. Widen the five stored `SQLSTATE` bytes (not the trimmed
   `state_str()`) so `StringLengthPtr` is 10. Keep `NUMBER`/`RETURNCODE`'s
   header short-circuit and the ANSI validation order. No protocol change.
+- F2 (`SQL_DIAG_RETURNCODE`): `sdk/src/odbc/diag.rs` adds
+  `DiagSink::set_warning(state, native, message)` that replaces the records but
+  records `SQL_SUCCESS_WITH_INFO`. Use it at the six sites in
+  `sdk/src/odbc/ffi/connection.rs` (`SQLNativeSql`, `SQLNativeSqlW`) and
+  `sdk/src/odbc/ffi/statement.rs` (`SQLGetCursorName`, `SQLGetCursorNameW`,
+  `get_desc_field`, `get_desc_rec`). In `sdk/abi-tests/tests/exports.rs`, resolve
+  `b"SQLGetDiagField\0"` as `GetDiagFieldFn` in the eight named tests and add
+  the `SQL_DIAG_RETURNCODE` assertion after each truncation case (see the F2
+  test-plan section). No new export, no protocol change, no baseline.
 
 ## Conflicts / pending
 
@@ -825,6 +958,13 @@ change. No new helper is expected.
 - **`SQL_DIAG_NATIVE` nonzero** cannot be staged: the mock exposes no
   native-error override and every reachable record stores 0. The field's
   pass-through is asserted at 0.
+- **F2: no reference or capture conflict.** The reference's "always implemented
+  by the Driver Manager" sentence describes the DM; the direct-FFI ABI tier
+  observes the host's implementation (item 9). There is no SQL Server capture.
+  The only test-plan addition beyond an assertion is the truncating ANSI
+  `SQL_DESC_NAME` read in `get_desc_field_through_the_dll`, which that test
+  lacks today; it mirrors the four-byte cases in `col_attribute_through_the_dll`
+  and `get_desc_rec_through_the_dll`.
 
 ## Resolved / out of scope
 
