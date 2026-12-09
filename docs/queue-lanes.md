@@ -144,6 +144,10 @@ it. `-Progress -QueueNumber N` filters the report to one lane.
 # Drain after the task that is currently in flight.
 .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
 
+# Bound CI reruns for one run, or opt into read-only triage on a block.
+.\scripts\queue-runner.ps1 -QueueNumber 1 -CheckRerunAttempts 2
+.\scripts\queue-runner.ps1 -QueueNumber 1 -TriageOnBlock
+
 # Plan: the planner assigns queue per the policy above.
 .\scripts\queue-runner.ps1 -Plan
 
@@ -170,6 +174,9 @@ it. `-Progress -QueueNumber N` filters the report to one lane.
 # Locked checkpoint used by the architect; prints a one-line summary.
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder at stage fixture_committed'
 # 5-sqlgetcursornamew - claimed - stage fixture_committed - claimed_at 2026-12-06T...
+
+# Deterministic recovery self-tests (no queue file, network, gh, or claude).
+.\scripts\queue-runner.ps1 -SelfTestTriage
 ```
 
 `-Remove <id>` takes the queue lock, refuses a `claimed` task with an error
@@ -216,6 +223,21 @@ the hard cap, the task records `checks-failed` naming the pending checks and
 the attempts policy chooses pending or blocked. This is what prevents a
 green-in-progress build from losing an attempt.
 
+### CI rerun
+
+A failed rollup is rerun once before it costs an attempt. Each delivery reruns
+the failing workflow runs with `gh run rerun <run-id> --failed`, one call per
+unique run id extracted from a failed CheckRun's `detailsUrl` or `link`
+(`/runs/(\d+)`; a StatusContext has no run id), bounded by the queue setting
+`check_rerun_attempts` (integer, `1` when absent, `0` disables) or the
+`-CheckRerunAttempts N` override (used when `N` is greater than `0`). The
+runner records a `checks-rerun` event naming the run ids and the attempt count,
+logs it, and waits a bounded `check_wait_minutes` budget for the stale
+pre-rerun failure to clear before judging the rollup again; a genuinely new
+failure ends the wait early. Reruns are per delivery attempt, and a run id is
+rerun at most once. When the rerun budget is exhausted, or no run id can be
+extracted, the task records `checks-failed` as before.
+
 While both waits run, the runner also polls PR mergeability with
 `gh pr view --json mergeable,mergeStateStatus`. A `CONFLICTING` PR (or
 `mergeStateStatus: DIRTY`) stops the wait immediately instead of spending
@@ -252,10 +274,12 @@ counted per delivery attempt:
   runner re-polls checks. An exhausted or failed repair records the reason and
   lets the attempts policy choose pending or blocked.
 
-`-CheckWaitMinutes N` overrides `check_wait_minutes` for one run. The
-`-Plan` skeleton writes `check_wait_minutes = 15` and
-`conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
-The deterministic helper self-tests need no queue file or network:
+`-CheckWaitMinutes N` overrides `check_wait_minutes` for one run, and
+`-CheckRerunAttempts N` overrides `check_rerun_attempts` for one run. The
+`-Plan` skeleton writes `check_wait_minutes = 15`,
+`check_rerun_attempts = 1`, and `conflict_repair_attempts = 1`; an absent
+`check_rerun_attempts` or `conflict_repair_attempts` means `1`. The
+deterministic helper self-tests need no queue file or network:
 
 ```powershell
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
@@ -264,7 +288,70 @@ The deterministic helper self-tests need no queue file or network:
 # one PASS line per case, then: all tooling self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
 # one PASS line per case, then: all graceful-stop self-tests passed
+.\scripts\queue-runner.ps1 -SelfTestTriage
+# one PASS line per case, then: all triage self-tests passed
 ```
+
+## Automatic transient recovery
+
+After `Block-Exhausted`, the runner looks at each blocked task in its own lane
+and classifies `last_error` into one known-transient class:
+
+- `ci-flake` — checks failed, checks still pending, no checks in rollup;
+- `gh-network` — gh, network, connection, TLS, 502/503, or a rollup that could
+  not be read;
+- `killed-stage-timeout` — timed out, stage timeout, no queue checkpoint, killed;
+- `dirty-worktree` — dirty, worktree, local changes, uncommitted, or would be
+  overwritten.
+
+`Get-ErrorFingerprint` normalizes the message first — ISO timestamps, temp
+paths (`%TEMP%`, `AppData\Local\Temp`, `tmp`), long hex hashes, PR/run numbers,
+and whitespace — then hashes the normalized text. A classified task is reset
+to `pending` with `attempts = 0` and an `auto-unblock` progress event carrying
+`class=<cls> fingerprint=<fp>: <reason>`, so the runner retries it once. A
+second block with the same normalized fingerprint is left blocked: the
+fingerprint de-duplicates recovery and hands the task to triage. Non-transient
+or unknown errors are never auto-unblocked, and a task whose latest progress
+entry is already a triage verdict is left to that verdict.
+
+## Read-only triage on block
+
+`-TriageOnBlock` (off by default, so a normal run stays deterministic) spawns
+one read-only `claude -p` per blocked task, in the lane worktree, one child at
+a time, before the runner claims the next task. It uses
+`--permission-mode plan`, so the child can read but cannot Write or Edit. The
+brief states that the agent must not edit code, specs, or baselines, must not
+run git mutations or kill processes, and must return only strict JSON:
+
+```json
+{"action":"retry|skip|defer|escalate","reason":"...","evidence":"..."}
+```
+
+The brief carries the compact task record, the progress timeline, the tail of
+the task's attempt log, `git status --short` and `git log --oneline -8` from
+the lane worktree, and the last CI conclusion. The runner is the sole mutator
+and applies each verdict in a fresh queue lock after re-checking that the task
+is still blocked and still needs triage:
+
+- `retry` — reset to `pending` with `attempts = 0` and record
+  `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
+  entries and stops at two per task; a third draw records
+  `triage retry budget exhausted: <reason>` and leaves the task blocked.
+- `skip` — keep the task blocked, set `last_error` to `triage skip: <reason>`,
+  and record the verdict. A skipped task does not satisfy dependents.
+- `defer` — leave it blocked, record `triage defer: <reason>`, and print a
+  ready-to-paste `docs/deferred.md` entry (title, body, rationale) to stdout
+  and the attempt log. The runner does not edit `docs/deferred.md`.
+- `escalate` — leave it blocked, record the verdict, print an operator note,
+  and pause the lane. The run loop prints `lane <n> paused by triage: <reason>`
+  and exits; it never kills a lane or child.
+
+An invalid or missing verdict is recorded as `triage invalid: ...` and changes
+no status, so a bad response cannot move a task. The guard that skips a blocked
+task whose latest progress entry is `triage` keeps `skip`, `defer`, and
+`escalate` from spawning a child on every poll; a `retry` re-claims the task,
+so its next block is triaged again. Every verdict is appended to the task's
+progress and its attempt log.
 
 ## Locking contract
 

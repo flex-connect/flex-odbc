@@ -46,7 +46,10 @@ Every entry is one object:
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
 | `pr-repair` | runner | a bounded conflict-repair agent succeeded, failed, or was exhausted |
 | `checks-passed` | runner | every PR check completed successfully |
+| `checks-rerun` | runner | a failed check rollup was rerun; `detail` names the run ids and the attempt count |
 | `checks-failed` | runner | a check completed with a failure, or checks were still pending at the hard cap; `detail` names them |
+| `auto-unblock` | runner | a known-transient block was reset to pending; `detail` carries `class=<cls> fingerprint=<fp>` |
+| `triage` | runner | a read-only triage verdict, retry-budget outcome, or invalid response; `detail` starts with the action |
 | `merged` | runner | the squash merge succeeded |
 
 The architect appends an entry after every stage transition and subagent
@@ -103,8 +106,14 @@ Do not hand-edit `tasks.json`.
   count it saw at start as `[HH:mm:ss] <event> - <detail>` and appends the line
   to the attempt log. A missing or empty array prints nothing.
 - Delivery appends and prints `pr-submitted`, `pr-conflict` or `pr-repair` when
-  a conflicting PR is detected or repaired, `checks-passed` or `checks-failed`
-  (with the failing or pending check names), and `merged`.
+  a conflicting PR is detected or repaired, `checks-rerun` when a failed
+  workflow run is rerun, `checks-passed` or `checks-failed` (with the failing
+  or pending check names), and `merged`.
+- After attempt exhaustion the runner appends `auto-unblock` when a
+  known-transient block is reset to pending. With `-TriageOnBlock`, each
+  read-only verdict appends a `triage` event; every verdict is also appended to
+  that task's attempt log (`target/queue/logs/<task>-attempt*.log`). See
+  `docs/queue-lanes.md`.
 - When an attempt ends, the runner prints exactly one summary line after the
   final outcome — after delivery when the architect reached `reviewed` or
   `pr_open`, otherwise after the done, blocked, timeout, exit, or stop line:

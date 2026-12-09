@@ -98,6 +98,27 @@ still IN_PROGRESS or QUEUED when the completion budget expires keeps waiting
 under a hard cap of one more `check_wait_minutes`, then fails with the pending
 names. The rollup verdict, not the watch exit code, decides the merge.
 
+A failed rollup is not counted immediately: each delivery reruns the failing
+workflow runs with `gh run rerun <id> --failed` up to `check_rerun_attempts`
+(default 1, 0 disables) or `-CheckRerunAttempts N` (used when N is greater than
+0), records a `checks-rerun` event naming the run ids, and waits a bounded
+budget for the rerun to start before judging the rollup again. Only an exhausted
+budget or an unextractable run id records `checks-failed`.
+
+Blocked-task recovery runs in three layers. (1) The bounded CI rerun above.
+(2) After attempt exhaustion the runner fingerprints each blocked `last_error`,
+normalizing timestamps, temp paths, and hashes, and auto-unblocks a task only
+when the error is a known transient class (CI flake, gh/network, killed stage
+timeout, dirty worktree), at most once per distinct fingerprint; it records an
+`auto-unblock` event with the class and fingerprint. (3) With `-TriageOnBlock`,
+a read-only `claude -p` (plan permission mode; no Write/Edit) returns a strict
+JSON verdict `{"action":"retry|skip|defer|escalate","reason":"...","evidence":"..."}`
+and the runner, the sole mutator, applies it under a fresh queue lock: retry
+resets attempts with a hard budget of two per task, skip keeps the task blocked
+with the reason, defer keeps it blocked and prints a ready-to-paste
+docs/deferred.md entry, and escalate pauses the lane without killing it. The
+default run stays deterministic because triage runs only when requested.
+
 While checks are waited for, the runner polls PR mergeability. A CONFLICTING PR
 stops the wait immediately and records a `pr-conflict` event naming the
 conflicting paths (local `git merge-tree`, which changes no worktree). A fresh
@@ -112,8 +133,11 @@ and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestTooling` covers the diagram, attempt-summary, and conflict-path
-helpers, and `-SelfTestGracefulStop` covers the pure drain decision and the
-lane-scoped sentinel path.
+helpers. `-SelfTestTriage` runs the blocked-task-recovery self-tests (error
+fingerprinting, transient classification, the CI rerun setting, the triage
+budget guard, verdict parsing, and the auto-unblock decision) the same way,
+and `-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
+sentinel path.
 
 A run stops in three ways. `-StopAfterCurrent` exits after the current task's
 delivery (or immediately when nothing is runnable). A `lane<N>.stop` file
@@ -158,8 +182,11 @@ New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
 .\scripts\queue-runner.ps1 -AddTask .\new-task.json
+.\scripts\queue-runner.ps1 -QueueNumber 1 -TriageOnBlock
+.\scripts\queue-runner.ps1 -QueueNumber 2 -CheckRerunAttempts 2
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
 .\scripts\queue-runner.ps1 -SelfTestTooling
+.\scripts\queue-runner.ps1 -SelfTestTriage
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
 #>
 [CmdletBinding()]
@@ -170,6 +197,7 @@ param(
     [int]$TaskTimeoutMinutes = 0,
     [int]$StageTimeoutMinutes = 0,
     [int]$CheckWaitMinutes = 0,
+    [int]$CheckRerunAttempts = 0,
     [int]$ConflictRepairAttempts = 0,
     [int]$MaxTasks = 0,
     [ValidateRange(1, 3600)]
@@ -180,7 +208,9 @@ param(
     [switch]$SelfTestRebalance,
     [switch]$SelfTestLaneWorktree,
     [switch]$SelfTestTooling,
+    [switch]$SelfTestTriage,
     [switch]$SelfTestGracefulStop,
+    [switch]$TriageOnBlock,
     [switch]$StopAfterCurrent,
     [switch]$Once,
     [switch]$Status,
@@ -202,6 +232,8 @@ param(
 $ErrorActionPreference = 'Stop'
 $script:LogPath = ''
 $script:PrCommitCache = @{}
+$script:LanePaused = $false
+$script:LanePauseReason = ''
 $script:DrainRequested = $false
 $script:InterruptCount = 0
 $script:CurrentTaskId = ''
@@ -733,6 +765,14 @@ function Get-ConflictRepairAttempts($queue) {
     return 1
 }
 
+function Get-CheckRerunAttempts($queue) {
+    if ($CheckRerunAttempts -gt 0) { return $CheckRerunAttempts }
+    if ($queue.PSObject.Properties['check_rerun_attempts'] -and $null -ne $queue.check_rerun_attempts) {
+        return [Math]::Max(0, [int]$queue.check_rerun_attempts)
+    }
+    return 1
+}
+
 function Get-LeaseMinutes($queue) {
     if ($queue.PSObject.Properties['lease_minutes'] -and $queue.lease_minutes) { [int]$queue.lease_minutes } else { 120 }
 }
@@ -767,11 +807,11 @@ function Enter-QueueLock([int]$TimeoutSeconds = 30) {
     throw "Another queue runner holds $lockPath."
 }
 
-function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0) {
+function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits') {
     if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $script:ClaudePath
-    foreach ($arg in @('-p', $Brief, '--permission-mode', 'acceptEdits')) {
+    foreach ($arg in @('-p', $Brief, '--permission-mode', $PermissionMode)) {
         $psi.ArgumentList.Add($arg)
     }
     $psi.WorkingDirectory = $script:RepoRoot
@@ -935,16 +975,404 @@ function Set-TaskFailure($task, [string]$Message) {
     }
 }
 
+# Blocked-task recovery. A normalized error fingerprint plus a class lets the
+# runner retry a known-transient block at most once; a read-only triage verdict
+# covers the rest when -TriageOnBlock is set.
+function Get-ErrorFingerprint([string]$Message) {
+    $text = [string]$Message
+    if (-not $text) { return [pscustomobject]@{ Hash = ''; Text = '' } }
+    $text = $text -replace '(?i)\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?', '<timestamp>'
+    $text = $text -replace '(?i)\b\d{4}-\d{2}-\d{2}\b', '<date>'
+    $text = $text -replace '(?i)%TEMP%(?:[\\/][^\s''"]*)?', '<temp>'
+    $text = $text -replace '(?i)(?:[A-Za-z]:)?(?:[\\/][^\\/\s''"]+)*[\\/](?:Temp|tmp)(?=[\\/]|\s|$)(?:[\\/][^\s''"]*)?', '<temp>'
+    $text = $text -replace '(?i)\b[0-9a-f]{7,64}\b', '<hash>'
+    $text = $text -replace '(?i)\b(?:PR|pull\s+request|pull)\s*#?\d+', '<pr>'
+    $text = $text -replace '(?i)\bruns?[/ ]#?\d+', '<run>'
+    $text = $text -replace '#\d+', '#<n>'
+    $text = ($text -replace '\s+', ' ').Trim()
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))
+    } finally {
+        $sha.Dispose()
+    }
+    $hash = -join ($digest[0..5] | ForEach-Object { $_.ToString('x2') })
+    [pscustomobject]@{ Hash = $hash; Text = $text }
+}
+
+function Get-TransientClass([string]$Message) {
+    if (-not $Message) { return $null }
+    if ($Message -match '(?i)(checks?\s+failed|checks?\s+still\s+pending|still\s+pending|no\s+checks\s+in\s+rollup|no\s+checks\s+reported)') {
+        return 'ci-flake'
+    }
+    if ($Message -match '(?i)(\bgh\b|github|network|connection|tls|\b50[23]\b|could\s+not\s+read\s+(?:the\s+)?(?:check\s+)?rollup)') {
+        return 'gh-network'
+    }
+    if ($Message -match '(?i)(timed\s+out|time\s*out|stage\s+timeout|no\s+queue\s+checkpoint|killed)') {
+        return 'killed-stage-timeout'
+    }
+    if ($Message -match '(?i)(dirty|worktree|local\s+changes|uncommitted|would\s+be\s+overwritten)') {
+        return 'dirty-worktree'
+    }
+    return $null
+}
+
+function Get-TransientReason([string]$Class) {
+    switch ($Class) {
+        'ci-flake' { return 'transient CI check failure' }
+        'gh-network' { return 'transient GitHub/network error' }
+        'killed-stage-timeout' { return 'stage or task timeout' }
+        'dirty-worktree' { return 'dirty worktree left by a killed process' }
+        default { return 'transient error' }
+    }
+}
+
+function Test-AutoUnblockRecorded($Task, [string]$Fingerprint) {
+    if (-not $Fingerprint) { return $false }
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
+    foreach ($entry in @($Task.progress)) {
+        if ([string]$entry.event -ne 'auto-unblock') { continue }
+        if (([string]$entry.detail) -match 'fingerprint=([0-9a-f]+)' -and $Matches[1] -eq $Fingerprint) {
+            return $true
+        }
+    }
+    $false
+}
+
+function Get-TransientRecoveryDecision($Task) {
+    $message = [string]$Task.last_error
+    if (-not $message) { return $null }
+    $class = Get-TransientClass $message
+    if (-not $class) { return $null }
+    $fingerprint = Get-ErrorFingerprint $message
+    if (-not $fingerprint.Hash) { return $null }
+    if (Test-AutoUnblockRecorded $Task $fingerprint.Hash) { return $null }
+    [pscustomobject]@{
+        Class       = $class
+        Fingerprint = $fingerprint.Hash
+        Reason      = Get-TransientReason $class
+    }
+}
+
+function Test-LastProgressTriage($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
+    $entries = @($Task.progress)
+    if ($entries.Count -eq 0) { return $false }
+    $last = $entries[$entries.Count - 1]
+    ([string]$last.event) -eq 'triage'
+}
+
+function Test-TaskNeedsTriage($Task) {
+    if ([string]$Task.status -ne 'blocked') { return $false }
+    -not (Test-LastProgressTriage $Task)
+}
+
+function Get-TriageRetryCount($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
+    @($Task.progress | Where-Object {
+            ([string]$_.event -eq 'triage') -and (([string]$_.detail) -match '^triage retry')
+        }).Count
+}
+
+function Invoke-TransientRecovery($queue) {
+    $changed = $false
+    foreach ($task in (Get-Tasks $queue)) {
+        if ([string]$task.status -ne 'blocked') { continue }
+        if ((Get-TaskLane $task) -ne $QueueNumber) { continue }
+        # A recorded triage verdict is authoritative; do not override it.
+        if (Test-LastProgressTriage $task) { continue }
+        $decision = Get-TransientRecoveryDecision $task
+        if ($null -eq $decision) { continue }
+        $task.status = 'pending'
+        $task.attempts = 0
+        $task.claimed_at = $null
+        $task.claimed_by_pid = $null
+        Add-TaskProgressEvent $task 'auto-unblock' ('class={0} fingerprint={1}: {2}' -f $decision.Class, $decision.Fingerprint, $decision.Reason)
+        Write-Stamped ('auto-unblock {0}: {1} failure cleared for one retry' -f $task.id, $decision.Class)
+        $changed = $true
+    }
+    if ($changed) { Save-Queue $queue }
+}
+
+function Get-TaskCompact($Task) {
+    $fields = [ordered]@{}
+    foreach ($name in @('id', 'title', 'goal', 'phase', 'status', 'stage', 'attempts', 'last_error', 'touches', 'depends_on', 'branch', 'pr', 'notes')) {
+        if ($Task.PSObject.Properties[$name]) { $fields[$name] = $Task.$name }
+    }
+    $fields | ConvertTo-Json -Depth 10 -Compress
+}
+
+function Get-TriageTimeline($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return '(no progress events)' }
+    $entries = @($Task.progress)
+    if ($entries.Count -gt 40) { $entries = @($entries | Select-Object -Last 40) }
+    (@($entries | ForEach-Object { '{0} {1} - {2}' -f ([string]$_.at), ([string]$_.event), ([string]$_.detail) }) -join "`n")
+}
+
+function Get-TaskAttemptLogPath([string]$TaskId) {
+    if (-not $TaskId) { return '' }
+    try {
+        $dir = Get-LogDirectory
+        if (-not (Test-Path -LiteralPath $dir)) { return '' }
+        $log = Get-ChildItem -LiteralPath $dir -Filter ("{0}-attempt*.log" -f $TaskId) -File -ErrorAction SilentlyContinue |
+            Sort-Object LastWriteTime | Select-Object -Last 1
+        if ($log) { return $log.FullName }
+    } catch { }
+    ''
+}
+
+function Get-LastCiConclusion($Task) {
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        $last = ''
+        foreach ($entry in @($Task.progress)) {
+            if ([string]$entry.event -in @('checks-failed', 'checks-rerun')) {
+                $last = '{0}: {1}' -f ([string]$entry.event), ([string]$entry.detail)
+            }
+        }
+        if ($last) { return $last }
+    }
+    if ($Task.last_error) { return [string]$Task.last_error }
+    '(none)'
+}
+
+function ConvertFrom-TriageVerdict([string]$Text) {
+    if (-not $Text) { return $null }
+    $start = $Text.IndexOf('{')
+    if ($start -lt 0) { return $null }
+    $depth = 0
+    $end = -1
+    for ($i = $start; $i -lt $Text.Length; $i++) {
+        $ch = $Text[$i]
+        if ($ch -eq '{') { $depth++ }
+        elseif ($ch -eq '}') {
+            $depth--
+            if ($depth -eq 0) { $end = $i; break }
+        }
+    }
+    if ($end -lt 0) { return $null }
+    $json = $Text.Substring($start, $end - $start + 1)
+    try { $obj = $json | ConvertFrom-Json } catch { return $null }
+    if ($null -eq $obj -or -not $obj.PSObject.Properties['action']) { return $null }
+    $action = ([string]$obj.action).Trim().ToLowerInvariant()
+    if ($action -notin @('retry', 'skip', 'defer', 'escalate')) { return $null }
+    $reason = if ($obj.PSObject.Properties['reason']) { [string]$obj.reason } else { '' }
+    $evidence = if ($obj.PSObject.Properties['evidence']) { [string]$obj.evidence } else { '' }
+    [pscustomobject]@{ Action = $action; Reason = $reason; Evidence = $evidence }
+}
+
+function Add-AttemptLogLine([string]$Path, [string]$Text) {
+    if (-not $Path) { return }
+    try { Add-Content -LiteralPath $Path -Value ("{0} {1}" -f (Get-UtcNow), $Text) -Encoding utf8 } catch { }
+}
+
+function Add-TriageOutputToLog([string]$Path, $Result) {
+    if (-not $Path -or -not $Result) { return }
+    try {
+        Add-Content -LiteralPath $Path -Value '--- triage stdout ---' -Encoding utf8
+        if ($Result.Stdout) { Add-Content -LiteralPath $Path -Value $Result.Stdout -Encoding utf8 }
+        Add-Content -LiteralPath $Path -Value '--- triage stderr ---' -Encoding utf8
+        if ($Result.Stderr) { Add-Content -LiteralPath $Path -Value $Result.Stderr -Encoding utf8 }
+    } catch { }
+}
+
+function Build-TriageBrief($Task, [string]$LogPath) {
+    $compact = Get-TaskCompact $Task
+    $timeline = Get-TriageTimeline $Task
+    $logTail = ''
+    if ($LogPath -and (Test-Path -LiteralPath $LogPath)) {
+        try { $logTail = (@(Get-Content -LiteralPath $LogPath -Tail 80) -join "`n") } catch { }
+    }
+    $gitStatus = (@(& git -C $script:RepoRoot status --short 2>$null) -join "`n")
+    $gitLog = (@(& git -C $script:RepoRoot log --oneline -8 2>$null) -join "`n")
+    $ci = Get-LastCiConclusion $Task
+    @"
+You are a read-only triage agent for a blocked queued task in flex-odbc.
+You cannot change anything: do not edit code, specs, or baselines; do not run
+git mutations (commit, push, checkout, switch, reset, merge, rebase); do not
+kill processes or start long builds. Inspect the material below and decide the
+next action.
+
+Return strict JSON only, with no prose and no code fence:
+{"action":"retry|skip|defer|escalate","reason":"one line","evidence":"short"}
+
+Meaning:
+- retry: the block is a transient or fixable environment problem; the runner may
+  retry up to a hard budget of two.
+- skip: the task should stay blocked; its reason is recorded and it does not
+  satisfy dependents.
+- defer: the issue is real but must be recorded in docs/deferred.md first.
+- escalate: an operator must decide; the lane pauses and stays paused.
+
+Task record (JSON):
+$compact
+
+Progress timeline:
+$timeline
+
+Attempt log tail:
+$logTail
+
+Lane git status --short:
+$gitStatus
+
+Lane git log --oneline -8:
+$gitLog
+
+Last CI conclusion:
+$ci
+"@
+}
+
+function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath) {
+    $reason = if ($Verdict.Reason) { [string]$Verdict.Reason } else { '(no reason)' }
+    $detail = ''
+    $deferred = $null
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $TaskId
+        if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
+        switch ($Verdict.Action) {
+            'retry' {
+                $prior = Get-TriageRetryCount $task
+                if ($prior -lt 2) {
+                    $task.status = 'pending'
+                    $task.attempts = 0
+                    $task.claimed_at = $null
+                    $task.claimed_by_pid = $null
+                    $detail = 'triage retry {0}/2: {1}' -f ($prior + 1), $reason
+                } else {
+                    $detail = 'triage retry budget exhausted: {0}' -f $reason
+                    $task.last_error = $detail
+                }
+            }
+            'skip' {
+                $task.status = 'blocked'
+                $task.last_error = 'triage skip: {0}' -f $reason
+                $detail = 'triage skip: {0}' -f $reason
+            }
+            'defer' {
+                $detail = 'triage defer: {0}' -f $reason
+                $deferred = [pscustomobject]@{
+                    Title     = [string]$task.title
+                    Body      = ('Task {0} is blocked at {1}/{2}: {3}' -f $task.id, $task.stage, $task.status, $task.last_error)
+                    Rationale = ('Triage deferred with evidence: {0}' -f $(if ($Verdict.Evidence) { [string]$Verdict.Evidence } else { '(none)' }))
+                }
+            }
+            'escalate' {
+                $task.status = 'blocked'
+                $task.last_error = 'triage escalate: {0}' -f $reason
+                $detail = 'triage escalate: {0}' -f $reason
+            }
+        }
+        Add-TaskProgressEvent $task 'triage' $detail
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    if (-not $detail) { return }
+
+    Write-Stamped ('triage {0}: {1}' -f $TaskId, $detail)
+    Add-AttemptLogLine $LogPath $detail
+    if ($deferred) {
+        $block = @(
+            ('--- docs/deferred.md entry for {0} ---' -f $TaskId),
+            ('## {0}' -f $deferred.Title),
+            '',
+            $deferred.Body,
+            '',
+            ('Rationale: {0}' -f $deferred.Rationale),
+            '--- end deferred entry ---'
+        ) -join "`n"
+        Write-Host $block
+        Add-AttemptLogLine $LogPath $block
+    }
+    if ($Verdict.Action -eq 'escalate') {
+        $script:LanePaused = $true
+        $script:LanePauseReason = $reason
+        $note = ('operator note: triage escalated {0}; lane {1} pauses' -f $TaskId, $QueueNumber)
+        Write-Host $note
+        Add-AttemptLogLine $LogPath $note
+    }
+}
+
+function Register-InvalidTriageVerdict([string]$TaskId, [string]$Detail, [string]$LogPath) {
+    $line = 'triage invalid: {0}' -f $Detail
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $TaskId
+        if ($task -and (Test-TaskNeedsTriage $task)) {
+            Add-TaskProgressEvent $task 'triage' $line
+            Save-Queue $queue
+        }
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Stamped ('triage {0}: {1}' -f $TaskId, $line)
+    Add-AttemptLogLine $LogPath $line
+}
+
+function Invoke-TriageTask([string]$TaskId) {
+    $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
+    $logPath = Get-TaskAttemptLogPath $TaskId
+    if (-not $logPath) { $logPath = $script:LogPath }
+    $timeout = Get-StageTimeout $queue
+    $brief = Build-TriageBrief $task $logPath
+    $result = Invoke-Claude $brief $timeout '' 0 'plan'
+    Add-TriageOutputToLog $logPath $result
+    if ($result.TimedOut) {
+        Register-InvalidTriageVerdict $TaskId ('triage timed out after {0} minutes' -f $timeout) $logPath
+        return
+    }
+    $verdict = ConvertFrom-TriageVerdict $result.Stdout
+    if ($null -eq $verdict) {
+        $first = ($result.Stdout -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
+        if (-not $first) { $first = 'no verdict returned' }
+        Register-InvalidTriageVerdict $TaskId $first $logPath
+        return
+    }
+    Invoke-TriageVerdict $TaskId $verdict $logPath
+}
+
+function Get-TriageCandidates($queue) {
+    @(Get-Tasks $queue | Where-Object { (Get-TaskLane $_) -eq $QueueNumber -and (Test-TaskNeedsTriage $_) })
+}
+
+function Invoke-TriageCycle {
+    if ($script:LanePaused) { return }
+    $queue = Read-Queue
+    foreach ($candidate in (Get-TriageCandidates $queue)) {
+        if ($script:LanePaused) { break }
+        $fresh = Find-Task (Read-Queue) $candidate.id
+        if (-not $fresh -or -not (Test-TaskNeedsTriage $fresh)) { continue }
+        Write-Stamped ('triage {0}: spawning read-only triage (last error: {1})' -f $candidate.id, $fresh.last_error)
+        Invoke-TriageTask $candidate.id
+    }
+}
+
+function Get-CheckRunId($Check) {
+    foreach ($name in @('detailsUrl', 'link')) {
+        if (-not $Check.PSObject.Properties[$name]) { continue }
+        $value = [string]$Check.$name
+        if ($value -match '/runs/(\d+)') { return $Matches[1] }
+    }
+    ''
+}
+
 function Get-CheckVerdict($Rollup) {
     if ($null -eq $Rollup) {
-        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
+        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @(); FailingRuns = @() }
     }
     $checks = @($Rollup)
     if ($checks.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
+        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @(); FailingRuns = @() }
     }
     $pending = @()
     $failures = @()
+    $failingRuns = @()
     foreach ($check in $checks) {
         if ($null -eq $check) {
             $failures += 'null check in rollup'
@@ -960,6 +1388,8 @@ function Get-CheckVerdict($Rollup) {
                     $pending += ('{0} {1}' -f $name, $status)
                 } elseif ($conclusion -notin @('SUCCESS', 'SKIPPED', 'NEUTRAL')) {
                     $failures += ('{0} {1}' -f $name, $(if ($conclusion) { $conclusion } else { 'conclusion missing' }))
+                    $runId = Get-CheckRunId $check
+                    if ($runId) { $failingRuns += $runId }
                 }
             }
             'StatusContext' {
@@ -980,9 +1410,10 @@ function Get-CheckVerdict($Rollup) {
         }
     }
     return [pscustomobject]@{
-        Ok       = ($failures.Count -eq 0 -and $pending.Count -eq 0)
-        Pending  = @($pending)
-        Failures = @($failures)
+        Ok          = ($failures.Count -eq 0 -and $pending.Count -eq 0)
+        Pending     = @($pending)
+        Failures    = @($failures)
+        FailingRuns = @($failingRuns | Where-Object { $_ } | Select-Object -Unique)
     }
 }
 
@@ -1146,6 +1577,9 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     $queue = Read-Queue
     $n = Get-CheckWaitMinutes $queue
     $script:ConflictRepairsUsed = 0
+    $rerunLimit = Get-CheckRerunAttempts $queue
+    $rerunsUsed = 0
+    $rerunRequested = @{}
 
     $probe = {
         $lines = @(gh pr checks $PrNumber 2>&1)
@@ -1216,6 +1650,42 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
             }
             $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
             if ($verdict.Failures.Count -gt 0) {
+                $runIds = @($verdict.FailingRuns | Where-Object { $_ -and -not $rerunRequested.ContainsKey([string]$_) } |
+                    Select-Object -Unique)
+                if ($rerunsUsed -lt $rerunLimit -and $runIds.Count -gt 0) {
+                    $rerunsUsed++
+                    $requested = @()
+                    foreach ($runId in $runIds) {
+                        $rerunRequested[[string]$runId] = $true
+                        & gh run rerun $runId --failed 2>&1 | Out-Null
+                        if ($LASTEXITCODE -eq 0) {
+                            $requested += [string]$runId
+                        } else {
+                            Write-RunnerLog ('    PR #{0}: gh run rerun {1} failed (exit {2})' -f $PrNumber, $runId, $LASTEXITCODE)
+                        }
+                    }
+                    if ($requested.Count -gt 0) {
+                        $names = ($requested -join ', ')
+                        Add-DeliveryProgress $TaskId 'checks-rerun' ('PR #{0} rerun {1}/{2}: run(s) {3}' -f $PrNumber, $rerunsUsed, $rerunLimit, $names)
+                        Write-RunnerLog ('    PR #{0}: rerun {1}/{2} for run(s) {3}; waiting for the rerun to start' -f $PrNumber, $rerunsUsed, $rerunLimit, $names)
+                        # Wait bounded for the stale pre-rerun failure to clear so
+                        # it is not counted again; a genuinely new failure exits
+                        # the wait early.
+                        $rerunDeadline = ([DateTime]::UtcNow).AddMinutes($n)
+                        while (([DateTime]::UtcNow) -lt $rerunDeadline) {
+                            $slice = ($rerunDeadline - [DateTime]::UtcNow).TotalSeconds
+                            Start-Sleep -Seconds ([int][Math]::Min(30, [Math]::Max(1, $slice)))
+                            $rerunJson = gh pr view $PrNumber --json statusCheckRollup 2>$null
+                            if ($LASTEXITCODE -ne 0 -or -not $rerunJson) { break }
+                            $rerunVerdict = Get-CheckVerdict (($rerunJson | ConvertFrom-Json).statusCheckRollup)
+                            if ($rerunVerdict.Failures.Count -eq 0) { break }
+                            $stale = @($rerunVerdict.FailingRuns | Where-Object { $requested -contains [string]$_ })
+                            if ($stale.Count -eq 0) { break }
+                        }
+                        $hardDeadline = ([DateTime]::UtcNow).AddMinutes($n)
+                        continue
+                    }
+                }
                 $names = ($verdict.Failures -join ', ')
                 Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
                 Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
@@ -2410,6 +2880,132 @@ function Invoke-GracefulStopSelfTests {
     Write-Host 'PASS lane-stop-path'
 }
 
+function Invoke-TriageSelfTests {
+    function Assert-TrTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-TrEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    # --- fingerprint-normalization -----------------------------------------
+    $left = 'fatal: CI checks failed at 2026-12-09T14:33:50.1234567Z in C:\Users\alice\AppData\Local\Temp\tmp123\a.log (commit deadbeef1234) for PR #123 run 456'
+    $right = 'fatal: CI   checks failed at 2026-12-08T01:02:03Z in C:\Users\bob\AppData\Local\Temp\tmp999\b.log (commit cafe12345678) for PR #999 run 777'
+    $fpLeft = Get-ErrorFingerprint $left
+    $fpRight = Get-ErrorFingerprint $right
+    Assert-TrEqual $fpLeft.Hash $fpRight.Hash 'fingerprint-normalization' 'timestamps, temp paths, hashes, and numbers normalize away'
+    Assert-TrEqual $fpLeft.Text $fpRight.Text 'fingerprint-normalization' 'normalized text matches'
+    $fpOther = Get-ErrorFingerprint 'disk full while writing the artifact'
+    Assert-TrTrue ($fpOther.Hash -ne $fpLeft.Hash) 'fingerprint-normalization' 'distinct messages have distinct fingerprints'
+    Assert-TrEqual ($fpLeft.Hash.Length) 12 'fingerprint-normalization' 'short stable hash'
+    Write-Host 'PASS fingerprint-normalization'
+
+    # --- transient-classification ------------------------------------------
+    Assert-TrEqual (Get-TransientClass 'PR #1 checks failed: build FAILURE') 'ci-flake' 'transient-classification' 'checks failed'
+    Assert-TrEqual (Get-TransientClass 'checks still pending at the hard cap') 'ci-flake' 'transient-classification' 'checks still pending'
+    Assert-TrEqual (Get-TransientClass 'no checks in rollup') 'ci-flake' 'transient-classification' 'no checks in rollup'
+    Assert-TrEqual (Get-TransientClass 'could not read the check rollup (gh pr view exit 1)') 'gh-network' 'transient-classification' 'gh/rollup'
+    Assert-TrEqual (Get-TransientClass 'connection reset by peer (TLS handshake, HTTP 503)') 'gh-network' 'transient-classification' 'network/TLS/503'
+    Assert-TrEqual (Get-TransientClass 'stage timeout after 40 minutes without a queue checkpoint') 'killed-stage-timeout' 'transient-classification' 'stage timeout'
+    Assert-TrEqual (Get-TransientClass 'task killed by the runner') 'killed-stage-timeout' 'transient-classification' 'killed'
+    Assert-TrEqual (Get-TransientClass 'cannot checkout: local changes would be overwritten') 'dirty-worktree' 'transient-classification' 'dirty worktree'
+    Assert-TrEqual (Get-TransientClass 'reviewer found a spec defect') $null 'transient-classification' 'unknown wording stays unclassified'
+    Write-Host 'PASS transient-classification'
+
+    # --- check-rerun-setting -----------------------------------------------
+    $savedVar = Get-Variable -Name CheckRerunAttempts -Scope Script -ErrorAction SilentlyContinue
+    $savedExists = $null -ne $savedVar
+    $saved = if ($savedExists) { $savedVar.Value } else { $null }
+    try {
+        $script:CheckRerunAttempts = 0
+        $queue = [pscustomobject]@{ tasks = @() }
+        Assert-TrEqual (Get-CheckRerunAttempts $queue) 1 'check-rerun-setting' 'default when absent'
+        $queue = [pscustomobject]@{ tasks = @(); check_rerun_attempts = 2 }
+        Assert-TrEqual (Get-CheckRerunAttempts $queue) 2 'check-rerun-setting' 'queue check_rerun_attempts'
+        $queue = [pscustomobject]@{ tasks = @(); check_rerun_attempts = 0 }
+        Assert-TrEqual (Get-CheckRerunAttempts $queue) 0 'check-rerun-setting' 'an explicit zero disables reruns'
+        $script:CheckRerunAttempts = 3
+        Assert-TrEqual (Get-CheckRerunAttempts $queue) 3 'check-rerun-setting' 'CLI override wins'
+    } finally {
+        if ($savedExists) {
+            $script:CheckRerunAttempts = $saved
+        } else {
+            Remove-Variable -Name CheckRerunAttempts -Scope Script -ErrorAction SilentlyContinue
+        }
+    }
+    Write-Host 'PASS check-rerun-setting'
+
+    # --- check-run-ids -----------------------------------------------------
+    $failed = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'COMPLETED'; conclusion = 'FAILURE'; detailsUrl = 'https://github.com/o/r/actions/runs/12345/job/678' }
+    $context = [pscustomobject]@{ __typename = 'StatusContext'; context = 'lint'; state = 'FAILURE' }
+    $verdict = Get-CheckVerdict -Rollup @($failed, $context)
+    Assert-TrEqual (@($verdict.FailingRuns).Count) 1 'check-run-ids' 'one workflow run id is extracted from detailsUrl'
+    Assert-TrEqual $verdict.FailingRuns[0] '12345' 'check-run-ids' 'run id value'
+    Assert-TrEqual (@($verdict.Failures).Count) 2 'check-run-ids' 'the human-readable failures are unchanged'
+    $success = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'COMPLETED'; conclusion = 'SUCCESS'; detailsUrl = 'https://github.com/o/r/actions/runs/9/job/1' }
+    $passVerdict = Get-CheckVerdict -Rollup @($success)
+    Assert-TrEqual (@($passVerdict.FailingRuns).Count) 0 'check-run-ids' 'a passing run contributes no id'
+    Write-Host 'PASS check-run-ids'
+
+    # --- triage-guard-and-budget -------------------------------------------
+    $blocked = [pscustomobject]@{ id = 't'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x' }
+    Assert-TrTrue (Test-TaskNeedsTriage $blocked) 'triage-guard-and-budget' 'a blocked task with no progress needs triage'
+    $blocked | Add-Member -NotePropertyName progress -NotePropertyValue @(
+        [pscustomobject]@{ event = 'triage'; detail = 'triage skip: permanent' }
+    )
+    Assert-TrTrue (-not (Test-TaskNeedsTriage $blocked)) 'triage-guard-and-budget' 'a task whose latest event is triage is skipped'
+    $pending = [pscustomobject]@{ id = 'p'; status = 'pending'; stage = 'fixture'; attempts = 0 }
+    Assert-TrTrue (-not (Test-TaskNeedsTriage $pending)) 'triage-guard-and-budget' 'a non-blocked task is never triaged'
+    $retried = [pscustomobject]@{ id = 'r'; status = 'blocked'; stage = 'fixture'; attempts = 3 }
+    $retried | Add-Member -NotePropertyName progress -NotePropertyValue @(
+        [pscustomobject]@{ event = 'triage'; detail = 'triage retry 1/2: flake' },
+        [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1 at stage fixture' },
+        [pscustomobject]@{ event = 'blocked'; detail = 'again' }
+    )
+    Assert-TrEqual (Get-TriageRetryCount $retried) 1 'triage-guard-and-budget' 'one prior retry is counted'
+    $retried.progress = @($retried.progress) + [pscustomobject]@{ event = 'triage'; detail = 'triage retry 2/2: flake' }
+    Assert-TrEqual (Get-TriageRetryCount $retried) 2 'triage-guard-and-budget' 'two prior retries are counted; the third draws the budget'
+    Write-Host 'PASS triage-guard-and-budget'
+
+    # --- verdict-parsing ---------------------------------------------------
+    foreach ($action in @('retry', 'skip', 'defer', 'escalate')) {
+        $parsed = ConvertFrom-TriageVerdict ('{"action":"' + $action + '","reason":"r","evidence":"e"}')
+        Assert-TrEqual $parsed.Action $action 'verdict-parsing' ('valid action ' + $action)
+        Assert-TrEqual $parsed.Reason 'r' 'verdict-parsing' 'reason is carried'
+    }
+    $fenced = @'
+Here is my verdict:
+```json
+{"action":"defer","reason":"needs ADR"}
+```
+Done.
+'@
+    $parsed = ConvertFrom-TriageVerdict $fenced
+    Assert-TrEqual $parsed.Action 'defer' 'verdict-parsing' 'prose and a code fence are stripped'
+    Assert-TrEqual (ConvertFrom-TriageVerdict 'not json at all') $null 'verdict-parsing' 'invalid JSON is rejected'
+    Assert-TrEqual (ConvertFrom-TriageVerdict '{"action":"merge","reason":"r"}') $null 'verdict-parsing' 'an action outside the four is rejected'
+    Assert-TrEqual (ConvertFrom-TriageVerdict '{"reason":"r"}') $null 'verdict-parsing' 'a missing action is rejected'
+    Write-Host 'PASS verdict-parsing'
+
+    # --- auto-unblock-decision ---------------------------------------------
+    $transient = [pscustomobject]@{ id = 'a'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'could not read the check rollup (gh pr view exit 1)' }
+    $decision = Get-TransientRecoveryDecision $transient
+    Assert-TrTrue ($null -ne $decision) 'auto-unblock-decision' 'a transient block is recoverable'
+    Assert-TrEqual $decision.Class 'gh-network' 'auto-unblock-decision' 'class'
+    $transient | Add-Member -NotePropertyName progress -NotePropertyValue @(
+        [pscustomobject]@{ event = 'auto-unblock'; detail = ('class={0} fingerprint={1}: retry' -f $decision.Class, $decision.Fingerprint) }
+    )
+    Assert-TrEqual (Get-TransientRecoveryDecision $transient) $null 'auto-unblock-decision' 'the same fingerprint is not retried twice'
+    $permanent = [pscustomobject]@{ id = 'b'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'reviewer found a spec defect' }
+    Assert-TrEqual (Get-TransientRecoveryDecision $permanent) $null 'auto-unblock-decision' 'non-transient errors are left blocked'
+    Write-Host 'PASS auto-unblock-decision'
+}
+
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
@@ -2461,6 +3057,17 @@ if ($SelfTestGracefulStop) {
     try {
         Invoke-GracefulStopSelfTests
         Write-Host 'all graceful-stop self-tests passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
+if ($SelfTestTriage) {
+    try {
+        Invoke-TriageSelfTests
+        Write-Host 'all triage self-tests passed'
         exit 0
     } catch {
         Write-Host $_.Exception.Message
@@ -2732,6 +3339,21 @@ try {
             break
         }
 
+        if ($TriageOnBlock) {
+            # Settle layer 2 first so only genuinely remaining blocks are triaged.
+            $recoveryLock = Enter-QueueLock
+            try {
+                Invoke-TransientRecovery (Read-Queue)
+            } finally {
+                $recoveryLock.Dispose()
+            }
+            Invoke-TriageCycle
+            if ($script:LanePaused) {
+                Write-Stamped ('lane {0} paused by triage: {1}' -f $QueueNumber, $script:LanePauseReason)
+                break
+            }
+        }
+
         $lock = Enter-QueueLock
         try {
             $queue = Read-Queue
@@ -2739,6 +3361,7 @@ try {
             Reset-StaleClaims $queue
             $queue = Read-Queue
             Block-Exhausted $queue
+            Invoke-TransientRecovery $queue
             $queue = Read-Queue
             $task = Get-RunnableTask $queue $QueueNumber
             if (-not $task -and -not $StopAfterCurrent) {
