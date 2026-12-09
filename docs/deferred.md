@@ -44,6 +44,34 @@ driver behavior to resolve an item silently.
   umbrella task stays blocked until slice 4 merges; then
   `7-sidecar-developer-guide` unblocks. ADR 0007 decisions 6 and 7 are frozen.
 
+### 2026-12-08 — Catalog/info deadline SQLSTATE: `HYT01` vs `SQLSetConnectAttr`'s `HYT00` — open
+- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
+  (Phase 7)
+- Observed: the frozen table in
+  `docs/test-specs/phase-7/grpc-only-transport.md` §3.2 and ADR 0007 decision 7
+  assign `HYT01` to expiry of `SQL_ATTR_CONNECTION_TIMEOUT` on catalog and info
+  requests. `SQLGetInfo` lists `HYT01` and `SQLTables` lists both, but the
+  `SQLSetConnectAttr` description of `SQL_ATTR_CONNECTION_TIMEOUT` says the
+  driver "should return SQLSTATE HYT00 (Timeout expired) anytime that it is
+  possible to time out in a situation not associated with query execution or
+  login" — exactly this case.
+- Expected: one SQLSTATE per operation, fixed by the reference.
+- Needed: slice 2 settles the assignment before it implements the table. If
+  `HYT01` stands, add the omitted `HYT00` sentence and the
+  `SQLGetInfo`/`SQLTables` evidence to the spec's reference basis, or record the
+  deviation. The frozen table is not edited in slice 1.
+
+### 2026-12-08 — gRPC-only contract slice count reads as four and as five — open
+- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
+  (Phase 7)
+- Observed: the split entry above and ADR 0007's implementation status say
+  "four slices"/"all four", counting only the implementation slices, while
+  `docs/test-specs/phase-7/grpc-only-transport.md` §4 numbers five including the
+  docs-only contract slice and says "slices 1–5".
+- Expected: one count in the current-facing text.
+- Needed: slice 5's documentation pass rewrites the current-facing wording; the
+  frozen spec and ADR are not edited in slice 1.
+
 ### 2026-12-08 — `wire-protocol.md` rule omits the scroll fields — open
 - Found by: architect, while landing `9-scroll-cursor-wire` (Phase 9)
 - Observed: `.claude/rules/wire-protocol.md` lists the version-1 envelope and
