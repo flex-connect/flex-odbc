@@ -97,6 +97,11 @@ fn build_fixture(mode: &str, schema: Option<&str>, provider_args: Option<&str>) 
     let config = DriverConfigFixture::new();
     config.set("ProtocolType", "protobuf");
     config.set("TransportEndpoint", "https://127.0.0.1:1");
+    // A loopback endpoint needs a credential to load; the connection tester
+    // never reaches the listener.
+    let token = config.dir().join("token");
+    std::fs::write(&token, "setup-token\n").expect("write the token");
+    config.set("TransportTokenFile", &token.display().to_string());
     if let Some(text) = schema {
         let path = config.dir().join("setup-schema.json");
         std::fs::write(&path, text).expect("write the setup schema");

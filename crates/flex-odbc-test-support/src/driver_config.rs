@@ -191,17 +191,31 @@ impl DriverConfigFixture {
     }
 
     /// A base whose `flex-odbc` key runs the quoted `command` path over gRPC.
+    ///
+    /// This is the mock form the ABI tests use, so the child receives the
+    /// mock-only `--exit-on-free-env` flag.
     pub fn with_sidecar(command: &Path) -> Self {
-        Self::with_sidecar_command(&format!("\"{}\"", command.display()))
+        Self::with_mock_sidecar_command(&format!("\"{}\"", command.display()))
+    }
+
+    /// A base whose `flex-odbc` key runs the full mock `command` line over
+    /// gRPC, with the mock-only `--exit-on-free-env` flag.
+    pub fn with_mock_sidecar_command(command: &str) -> Self {
+        Self::start_forwarder(command, true)
     }
 
     /// A base whose `flex-odbc` key runs the full `command` line over gRPC.
     ///
     /// A forwarder is started in-process and its endpoint and TLS material are
-    /// written to the driver key.
+    /// written to the driver key. `command` may name a real sample, so no
+    /// mock-only flag is appended.
     pub fn with_sidecar_command(command: &str) -> Self {
+        Self::start_forwarder(command, false)
+    }
+
+    fn start_forwarder(command: &str, exit_on_free_env: bool) -> Self {
         let mut fixture = Self::new();
-        let forwarder = GrpcForwarder::start(command, fixture.dir())
+        let forwarder = GrpcForwarder::start(command, fixture.dir(), exit_on_free_env)
             .unwrap_or_else(|error| panic!("gRPC fixture for {command}: {error}"));
         fixture.set("ProtocolType", "protobuf");
         fixture.set(

@@ -31825,16 +31825,26 @@ fn config_grammar_failures_surface_im001_on_connect() {
     let connect: Symbol<'_, ConnectFn> =
         unsafe { library.get(b"SQLConnect\0") }.expect("SQLConnect");
 
-    // Each key is missing one grammar-required value; loading it fails before
-    // any spawn, so allocation is host-only and both connect entrypoints are
-    // IM001.
-    for missing in ["transport.endpoint", "protocol.type"] {
+    // Each key fails a grammar rule; loading it fails before any spawn, so
+    // allocation is host-only and both connect entrypoints are IM001.
+    for (case, expected) in [
+        ("transport.endpoint", "transport.endpoint"),
+        ("protocol.type", "protocol.type"),
+        ("not-a-url", "transport.endpoint"),
+    ] {
         let _config = DriverConfigFixture::new();
-        if missing == "transport.endpoint" {
-            _config.set("ProtocolType", "protobuf");
-        } else {
-            _config.set("TransportEndpoint", "https://127.0.0.1:443");
-            _config.set("TransportTokenFile", "token");
+        match case {
+            "transport.endpoint" => {
+                _config.set("ProtocolType", "protobuf");
+            }
+            "protocol.type" => {
+                _config.set("TransportEndpoint", "https://127.0.0.1:443");
+                _config.set("TransportTokenFile", "token");
+            }
+            _ => {
+                _config.set("ProtocolType", "protobuf");
+                _config.set("TransportEndpoint", "not-a-url");
+            }
         }
 
         // SAFETY: live handles from the driver; buffers are valid.
@@ -31873,8 +31883,8 @@ fn config_grammar_failures_surface_im001_on_connect() {
             );
             let message = diagnostic_message(*get_diag_rec, SQL_HANDLE_DBC, dbc);
             assert!(
-                String::from_utf8_lossy(&message).contains(missing),
-                "{missing}: {}",
+                String::from_utf8_lossy(&message).contains(expected),
+                "{case}: {}",
                 String::from_utf8_lossy(&message)
             );
             assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);

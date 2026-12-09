@@ -91,18 +91,24 @@ pub struct SidecarConfig {
 }
 
 impl SidecarConfig {
+    /// The harness mock path, which receives the mock-only
+    /// `--exit-on-free-env` flag.
     pub fn new(executable: &Path) -> Self {
-        Self::from_command(&format!("\"{}\"", executable.display()))
+        Self::with_config(DriverConfigFixture::with_sidecar(executable))
     }
 
     /// Use a full gRPC sidecar command line.
     ///
     /// This allows sidecars that are launched through a runtime, such as
     /// `java -jar …` or `dotnet … CSharpSidecar.dll`; the harness appends the
-    /// TLS flags.
+    /// TLS flags. A real sample must not receive the mock-only
+    /// `--exit-on-free-env` flag.
     pub fn from_command(command: &str) -> Self {
+        Self::with_config(DriverConfigFixture::with_sidecar_command(command))
+    }
+
+    fn with_config(config: DriverConfigFixture) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
-        let config = DriverConfigFixture::with_sidecar_command(command);
 
         let report = temp.path().join("report.txt");
         let pidfile = temp.path().join("pid.txt");
