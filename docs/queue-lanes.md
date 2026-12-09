@@ -46,8 +46,9 @@ the lane, an `-Unblock`, or a task the planner adds. It logs the lane's own
 counts (not the whole queue) whenever done, blocked, pending, or running
 changes, so the idle line stays short and a change is never missed. When the
 lane has nothing running, the line ends with `checking every <n> seconds` so
-the poll interval is visible. Stop a lane with Ctrl+C or TaskStop; `-Once` and
-`-MaxTasks` keep their one-shot exit behavior.
+the poll interval is visible. `-Once` and `-MaxTasks` keep their one-shot exit
+behavior; use `-StopAfterCurrent`, the lane sentinel, or Ctrl+C to stop a lane
+without abandoning work (see [Graceful stop and draining](#graceful-stop-and-draining)).
 
 ### Phase 8 auth policy
 
@@ -66,6 +67,46 @@ lane-2 spec is `done`.
 
 An out-of-range `queue` value is a queue error: the runner stops with a message
 naming the task, and `-Status` reports it instead of guessing a lane.
+
+## Graceful stop and draining
+
+A lane stops without abandoning a claimed task. In every mode the runner
+finishes the in-flight architect and its delivery (push, PR, checks, merge, or
+the recorded failure or block) before it exits; only then does the loop exit.
+There are three ways to ask for that:
+
+- **`-StopAfterCurrent`** on a run: the run claims at most one task; after that
+  task's delivery finishes, the loop exits without claiming or stealing
+  another task. If nothing is runnable in the lane when the run starts, it
+  exits at the first loop check instead of idle-watching, and it does not
+  steal from the other lane.
+- **A lane sentinel** for a run that is already up: create
+  `lane<N>.stop` beside the queue file, where `<N>` is the lane number:
+
+  ```powershell
+  New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
+  ```
+
+  The loop checks the file on every iteration, including while idle, prints
+  `lane 1 stop file detected; draining`, removes the file, and exits after the
+  in-flight task and its delivery complete. The signal is lane-scoped: lane 1
+  ignores and leaves `lane2.stop` in place, so one lane drains while the other
+  keeps working. Nothing is claimed or stolen once a drain is requested.
+- **Ctrl+C** while a run is in the console: the first press cancels the
+  interruption, sets the drain flag, and prints
+  `finishing <task-id> then exiting; press Ctrl+C again to abort` (or a
+  no-task variant while idle). The handler never kills the architect child,
+  never exits the process, and never takes the queue lock, so the claimed task
+  still completes its delivery. A second press restores the default behavior
+  and aborts the process immediately.
+
+A clean drain exits with no claim recorded: the task either reached `done` or
+recorded a delivery failure or block. If the runner is hard-killed anyway (for
+example TaskStop or a second Ctrl+C during the architect), the remaining claim
+is recovered by the next lane iteration: `Reset-StaleClaims` reclaims it once
+the owner PID is gone, or after `lease_minutes` has elapsed (which also covers
+an unknown owner PID). A reclaimed task returns to `pending` (or `blocked`
+when its attempts are exhausted) and is picked up again.
 
 ## Two worktrees, one queue
 
@@ -93,11 +134,15 @@ live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
 `-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Plan`,
 `-Status`, `-Progress`, `-Unblock`, `-Remove`, and `-Checkpoint` work without
 it. `-Progress -QueueNumber N` filters the report to one lane.
+`-StopAfterCurrent` is a run-mode switch and needs `-QueueNumber`.
 
 ```powershell
 # Run one lane (all runnable tasks) or a single task.
 .\scripts\queue-runner.ps1 -QueueNumber 1
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
+
+# Drain after the task that is currently in flight.
+.\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
 
 # Plan: the planner assigns queue per the policy above.
 .\scripts\queue-runner.ps1 -Plan
@@ -217,6 +262,8 @@ The deterministic helper self-tests need no queue file or network:
 # eight PASS lines, then: all check-wait self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestTooling
 # one PASS line per case, then: all tooling self-tests passed
+.\scripts\queue-runner.ps1 -SelfTestGracefulStop
+# one PASS line per case, then: all graceful-stop self-tests passed
 ```
 
 ## Locking contract
