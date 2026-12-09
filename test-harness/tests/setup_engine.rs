@@ -15,6 +15,7 @@ use flex_odbc::setup::engine::{
 };
 use flex_odbc::setup::provider::{ProviderError, SetupProvider};
 use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+use flex_odbc_test_support::EnvGuard;
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
 
@@ -58,32 +59,6 @@ fn values(pairs: &[(&str, &str)]) -> BTreeMap<String, String> {
         .collect()
 }
 
-/// Clears or sets [`ODBCINI_ROOT_ENV`] and restores the previous value.
-struct EnvGuard {
-    previous: Option<std::ffi::OsString>,
-}
-
-impl EnvGuard {
-    fn set(value: &str) -> Self {
-        let previous = std::env::var_os(ODBCINI_ROOT_ENV);
-        // SAFETY: setup tests run serially (--test-threads=1).
-        unsafe { std::env::set_var(ODBCINI_ROOT_ENV, value) };
-        Self { previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: as above.
-        unsafe {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(ODBCINI_ROOT_ENV, value),
-                None => std::env::remove_var(ODBCINI_ROOT_ENV),
-            }
-        }
-    }
-}
-
 /// A unique `HKCU\SOFTWARE\FlexOdbcTests\setup-engine-harness-...` tree.
 struct TestRoot(String);
 
@@ -106,7 +81,8 @@ impl Drop for TestRoot {
 
 fn fixture() -> (OdbcIni, TestRoot, EnvGuard) {
     let root = TestRoot::new();
-    let env = EnvGuard::set(&root.0);
+    let env = EnvGuard::new();
+    env.set(ODBCINI_ROOT_ENV, &root.0);
     let ini = OdbcIni::from_env();
     (ini, root, env)
 }

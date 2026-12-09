@@ -8,7 +8,6 @@
 //! `docs/test-specs/phase-6/sql-driver-connect-prompt-modes.md`.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -25,6 +24,7 @@ use flex_odbc::setup::engine::{
 use flex_odbc::setup::provider::set_provider_timeout_override;
 use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_test_harness::*;
+use flex_odbc_test_support::EnvGuard;
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
 const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
@@ -58,33 +58,6 @@ const REQUIRED_SCHEMA: &str = r#"{
     ]
   }]
 }"#;
-
-/// Sets an environment variable and restores the previous value on drop.
-struct EnvGuard {
-    name: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(name);
-        // SAFETY: harness runs are serial (`--test-threads=1`).
-        unsafe { std::env::set_var(name, value) };
-        Self { name, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: as above.
-        unsafe {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.name, value),
-                None => std::env::remove_var(self.name),
-            }
-        }
-    }
-}
 
 /// A unique `HKCU\SOFTWARE\FlexOdbcTests\driver-connect-prompt-...` tree.
 struct TestRoot(String);
@@ -156,7 +129,8 @@ impl Fixture {
         sidecar.set_setup(schema_path.as_deref(), provider.as_deref());
 
         let root = TestRoot::new();
-        let root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, root.path());
+        let root_guard = EnvGuard::new();
+        root_guard.set(ODBCINI_ROOT_ENV, root.path());
         set_provider_timeout_override(0);
         let _ = take_scripted_dialog();
         Self {
@@ -1021,7 +995,8 @@ fn driver_connect_prompt_registry_read_error_08001() {
     // A key component longer than the registry's limit makes the read fail
     // instead of returning a missing key.
     let invalid_root = "a".repeat(300);
-    let _bad_root = EnvGuard::set(ODBCINI_ROOT_ENV, &invalid_root);
+    let bad_root = EnvGuard::new();
+    bad_root.set(ODBCINI_ROOT_ENV, &invalid_root);
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let mut out = [0u8; 64];
@@ -1087,7 +1062,8 @@ fn driver_connect_prompt_engine_loaded_lazily() {
 fn driver_connect_sidecar_rejection_does_not_reprompt() {
     let fixture = Fixture::new(SchemaSpec::Valid(SCHEMA), None);
     fixture.sidecar.set_mode("fail");
-    let _state = EnvGuard::set("MOCK_SIDECAR_SQLSTATE", "08001");
+    let state = EnvGuard::new();
+    state.set("MOCK_SIDECAR_SQLSTATE", "08001");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     install([submit(&[("Server", "db")])]);

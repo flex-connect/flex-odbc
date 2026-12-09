@@ -8,6 +8,7 @@
 //! propagation, and transport failure.
 
 use flex_odbc_test_harness::*;
+use flex_odbc_test_support::EnvGuard;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
@@ -106,12 +107,9 @@ fn statement_exec_direct() {
 
     // --- sidecar-reported execution failure ---
     config.set_mode("exec-fail");
-    // SAFETY: this binary runs a single test, and spawned sidecars inherit
-    // these process-global settings.
-    unsafe {
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
-        std::env::set_var("MOCK_SIDECAR_MESSAGE", "mock execute failure");
-    }
+    let fail_state = EnvGuard::new();
+    fail_state.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
+    fail_state.set("MOCK_SIDECAR_MESSAGE", "mock execute failure");
 
     let env = alloc_env();
     let dbc = alloc_connect(env);
@@ -134,11 +132,7 @@ fn statement_exec_direct() {
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after failure");
 
     config.clear_mode();
-    // SAFETY: as above.
-    unsafe {
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
-        std::env::remove_var("MOCK_SIDECAR_MESSAGE");
-    }
+    drop(fail_state);
 
     // --- transport failure during exec_direct -> 08S01 --------------------
     // The mock exits after the connect response, so the first exec_direct
