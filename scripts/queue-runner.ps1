@@ -1508,6 +1508,7 @@ if ($lease -le $timeout) {
 $ran = 0
 $idlePolls = 0
 $lastIdleSignature = $null
+$idleSince = $null
 $runTimer = [System.Diagnostics.Stopwatch]::StartNew()
 while ($true) {
     $task = $null
@@ -1561,9 +1562,13 @@ while ($true) {
             Write-Stamped $idleMessage
             break
         }
+        if (-not $idleSince) { $idleSince = [DateTime]::UtcNow }
         $idleSignature = "$done/$blocked/$pending"
         if ($idleSignature -ne $lastIdleSignature -or $idlePolls % 20 -eq 0) {
             Write-Stamped ("{0}; waiting {1}s for a runnable task" -f $idleMessage, $IdlePollSeconds)
+        } else {
+            $idleSeconds = [int](([DateTime]::UtcNow - $idleSince).TotalSeconds)
+            Write-Stamped ("lane {0} wake: no runnable task (idle {1}s)" -f $QueueNumber, $idleSeconds)
         }
         $lastIdleSignature = $idleSignature
         $idlePolls++
@@ -1572,6 +1577,7 @@ while ($true) {
     }
     $lastIdleSignature = $null
     $idlePolls = 0
+    $idleSince = $null
 
     Start-TaskLog $task.id ([int]$task.attempts)
 
