@@ -31,7 +31,7 @@ Evidence commands used throughout:
 | 0005 | Setup dialog and `SQLDriverConnect` prompting | implemented | accurate |
 | 0006 | Descriptor field API, tranche 1 | implemented, including the set/record/copy/wide follow-ons | refreshed |
 | 0007 | gRPC transport | implemented — gRPC is the only transport | refreshed |
-| 0008 | gRPC authentication material | implemented; `ABORT_GRACE` deferred as recorded | accurate; stale feature/`--grpc` bullets refreshed |
+| 0008 | gRPC authentication material | implemented; `ABORT_GRACE` retired by `7-grpc-abort-grace` | accurate; stale feature/`--grpc` bullets refreshed |
 | 0009 | Data-source authentication | implemented | accurate |
 | 0010 | Scrollable cursors, `SQLFetchScroll`, `SQLExtendedFetch` | implemented | refreshed |
 
@@ -147,7 +147,7 @@ historical decision and is explicitly superseded by decision 6.
 | 3. Bearer token: file source only | implemented | `sdk/src/transport.rs:361-362`; `sdk/src/config.rs` key parsing. |
 | 4. Endpoint scheme and local-versus-remote defaults | implemented | `sdk/src/transport.rs:16-183,242-264`. |
 | 5. Failure SQLSTATE mapping | implemented | Authentication errors in `sdk/src/transport.rs` and connect handling in `sdk/src/odbc/ffi/connection.rs`. |
-| 6. Abort grace period | **deferred (documented)** | `ABORT_GRACE` has no implementation (no code hits; only ADR/deferred/guide prose); `docs/deferred.md` records it. |
+| 6. Abort unblocks the receive | implemented (backstop retired) | `GrpcAbort::abort` enqueues `IpcError::Aborted` on the result channel (`sdk/src/ipc/grpc.rs`); the reader discards it and keeps receiving (`sdk/src/sidecar.rs`); no watchdog code exists or is needed. |
 | 7. Secret handling and redaction | implemented | `sdk/src/secret.rs`; redacted `Debug` in `crates/flex-odbc-server/src/config.rs`. |
 | 8. No second transport, no anonymous fallback | implemented | Loopback still requires a credential (`sdk/src/transport.rs:242-264`). |
 | 9. Deferred list | accurate | `docs/deferred.md` matches decisions 9's items. |

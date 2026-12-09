@@ -30,6 +30,10 @@ already serves. The normative text is the decision record.
 
 ### ADR 0007 §3 (timeout/session fate), verbatim
 
+Note (2026-12-09, `7-grpc-abort-grace`): the grace-period bullet below is
+superseded; ADR 0007 §3 now states the sentinel guarantee and no watchdog. The
+digest below is the text this task captured.
+
 > For a transport with native deadlines and cancellation, a missed
 > `ipc.timeout.ms` deadline cancels the in-flight RPC and reports the existing
 > transport-failure SQLSTATE: `08001` when the timed-out request was
@@ -134,6 +138,10 @@ already serves. The normative text is the decision record.
 >   into a diagnostic record.
 
 ### ADR 0008 §6 (abort grace period), verbatim
+
+Note (2026-12-09, `7-grpc-abort-grace`): §6 is superseded. The backstop is
+retired, not implemented; see `grpc-abort-grace.md`. The digest below is the
+text this task captured.
 
 > ADR 0007 §3 splits a per-request timeout from session death and allows a
 > bounded grace before the transport tears the channel down. This ADR fixes the
@@ -563,7 +571,8 @@ describes the code.
   implemented in v1. `GrpcAbort::abort` cancels the in-flight tokens and pushes
   an `IpcError::Aborted` sentinel, so the blocking `recv` returns
   deterministically; the defensive watchdog has no deterministic trigger.
-  Record this as an open ADR 0008 §6 gap in `docs/deferred.md` (coder).
+  Superseded 2026-12-09 by `7-grpc-abort-grace`: §6 retires the backstop
+  instead of implementing it (see `grpc-abort-grace.md`).
 
 ## Conflicts / pending
 
@@ -713,7 +722,8 @@ certificate cases, and list what remains: the C#/Java runs still cover only the
 server-SDK surface (handshake/session/auth/cancel/cleanup/bounds), not the host
 query/function-replay tiers; there is no host-to-C#/Java cross-implementation
 gRPC run; there is no intermediate-chain loading in C#; deployment automation
-and the ADR 0008 §6 `ABORT_GRACE` backstop stay open.
+stays open. The ADR 0008 §6 `ABORT_GRACE` backstop was later retired by
+`7-grpc-abort-grace` rather than implemented.
 
 ### Gate
 
