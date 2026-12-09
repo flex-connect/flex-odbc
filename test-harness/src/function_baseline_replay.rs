@@ -272,10 +272,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: HY011 vs HY092 on the invalid attribute step (docs/deferred.md)",
     ),
     (
-        "set_stmt_attr_app_descriptor_assignment",
-        "binding an explicit descriptor as APP_ROW_DESC/APP_PARAM_DESC is deferred to SQLSetStmtAttr/SQLSetDescField work (ADR 0006); the host returns HYC00 (docs/deferred.md)",
-    ),
-    (
         "get_desc_field_character_truncation",
         "SQLSRV32 reports the UTF-16 byte count (16) for a truncated ANSI SQL_DESC_TYPE_NAME; the host follows the reference and SQLColAttribute (8 ANSI bytes) (docs/deferred.md)",
     ),
@@ -3617,6 +3613,7 @@ mod tests {
                 "fetch_until_end",
                 "free_dbc_with_live_desc",
                 "free_dbc_with_live_stmt",
+                "free_desc_dissociates_app_descriptors",
                 "free_desc_handle",
                 "free_env_with_live_dbc",
                 "free_handle_stmt",
@@ -3938,6 +3935,9 @@ mod tests {
                 "set_env_attr_valid_odbc3",
                 "set_keyset_size_positive",
                 "set_keyset_size_zero",
+                "set_stmt_attr_app_desc_assignment_round_trip",
+                "set_stmt_attr_app_desc_revert_to_implicit",
+                "set_stmt_attr_app_descriptor_assignment",
                 "set_stmt_attr_implicit_descriptors_read_only",
                 "set_use_bookmarks_invalid",
                 "sql_column_privileges_after_disconnect",

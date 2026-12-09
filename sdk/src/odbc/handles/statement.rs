@@ -381,6 +381,13 @@ impl ForeignKeyFilters {
     }
 }
 
+/// An explicitly allocated descriptor associated with an application
+/// descriptor attribute, with the registry token `SQLGetStmtAttr` reports.
+struct AssociatedDescriptor {
+    handle: usize,
+    descriptor: Arc<Descriptor>,
+}
+
 pub struct Statement {
     pub connection: usize,
     /// The most recent result set. `None` means nothing has been executed or
@@ -415,6 +422,12 @@ pub struct Statement {
     /// the registry assigns them. They are read by `SQLGetStmtAttr` and removed
     /// from the registry when the statement goes away.
     descriptor_handles: [AtomicUsize; 4],
+    /// The explicit descriptor associated with `SQL_ATTR_APP_ROW_DESC`, if any.
+    /// The implicit ARD stays in `ard` so the statement can revert to it.
+    app_row_desc: Mutex<Option<AssociatedDescriptor>>,
+    /// The explicit descriptor associated with `SQL_ATTR_APP_PARAM_DESC`, if
+    /// any. The implicit APD stays in `apd` for the same revert.
+    app_param_desc: Mutex<Option<AssociatedDescriptor>>,
     /// Host-local `SQLSetStmtAttr`/`SQLGetStmtAttr` state.
     pub attributes: crate::odbc::attributes::StatementAttributes,
     /// The cursor name set by `SQLSetCursorName`. It survives prepare,
@@ -444,6 +457,8 @@ impl Statement {
             ird: Arc::new(Descriptor::implicit(DescriptorKind::Ird, handle)),
             ipd: Arc::new(Descriptor::implicit(DescriptorKind::Ipd, handle)),
             descriptor_handles: std::array::from_fn(|_| AtomicUsize::new(0)),
+            app_row_desc: Mutex::new(None),
+            app_param_desc: Mutex::new(None),
             attributes: crate::odbc::attributes::StatementAttributes::new(),
             cursor_name: Mutex::new(None),
             generated_cursor_name: generated_cursor_name(handle),
@@ -462,7 +477,7 @@ impl Statement {
     /// The implicit descriptor token for `SQL_ATTR_APP_ROW_DESC`,
     /// `SQL_ATTR_APP_PARAM_DESC`, `SQL_ATTR_IMP_ROW_DESC`, or
     /// `SQL_ATTR_IMP_PARAM_DESC`; `None` for any other attribute.
-    pub fn descriptor_handle(&self, attribute: SQLINTEGER) -> Option<usize> {
+    pub fn implicit_descriptor_handle(&self, attribute: SQLINTEGER) -> Option<usize> {
         let index = match attribute {
             SQL_ATTR_APP_ROW_DESC => 0,
             SQL_ATTR_APP_PARAM_DESC => 1,
@@ -472,6 +487,77 @@ impl Statement {
         };
         let handle = self.descriptor_handles[index].load(Ordering::Acquire);
         (handle != 0).then_some(handle)
+    }
+
+    /// The descriptor token `SQLGetStmtAttr` reports for one of the four
+    /// descriptor attributes: the associated explicit token for an application
+    /// descriptor, otherwise the implicit token.
+    pub fn descriptor_handle(&self, attribute: SQLINTEGER) -> Option<usize> {
+        let associated = match attribute {
+            SQL_ATTR_APP_ROW_DESC => lock(&self.app_row_desc).as_ref().map(|a| a.handle),
+            SQL_ATTR_APP_PARAM_DESC => lock(&self.app_param_desc).as_ref().map(|a| a.handle),
+            _ => None,
+        };
+        associated.or_else(|| self.implicit_descriptor_handle(attribute))
+    }
+
+    /// The descriptor the statement currently uses for `SQL_ATTR_APP_ROW_DESC`:
+    /// the associated explicit ARD when one is set, otherwise the implicit ARD.
+    pub fn effective_ard(&self) -> Arc<Descriptor> {
+        lock(&self.app_row_desc).as_ref().map_or_else(
+            || self.ard.clone(),
+            |associated| associated.descriptor.clone(),
+        )
+    }
+
+    /// The descriptor the statement currently uses for `SQL_ATTR_APP_PARAM_DESC`:
+    /// the associated explicit APD when one is set, otherwise the implicit APD.
+    pub fn effective_apd(&self) -> Arc<Descriptor> {
+        lock(&self.app_param_desc).as_ref().map_or_else(
+            || self.apd.clone(),
+            |associated| associated.descriptor.clone(),
+        )
+    }
+
+    /// Associate an explicitly allocated descriptor with one application
+    /// descriptor attribute.
+    pub fn associate_app_descriptor(
+        &self,
+        attribute: SQLINTEGER,
+        handle: usize,
+        descriptor: Arc<Descriptor>,
+    ) {
+        let slot = match attribute {
+            SQL_ATTR_APP_ROW_DESC => &self.app_row_desc,
+            SQL_ATTR_APP_PARAM_DESC => &self.app_param_desc,
+            _ => return,
+        };
+        *lock(slot) = Some(AssociatedDescriptor { handle, descriptor });
+    }
+
+    /// Revert one application descriptor attribute to its implicit descriptor.
+    pub fn clear_app_descriptor(&self, attribute: SQLINTEGER) {
+        let slot = match attribute {
+            SQL_ATTR_APP_ROW_DESC => &self.app_row_desc,
+            SQL_ATTR_APP_PARAM_DESC => &self.app_param_desc,
+            _ => return,
+        };
+        *lock(slot) = None;
+    }
+
+    /// Drop this statement's association to the descriptor token `handle`,
+    /// reverting the affected attribute to its implicit descriptor. Called when
+    /// an explicit descriptor is freed while the statement is still live.
+    pub fn dissociate_descriptor(&self, handle: usize) {
+        for slot in [&self.app_row_desc, &self.app_param_desc] {
+            let mut association = lock(slot);
+            if association
+                .as_ref()
+                .is_some_and(|associated| associated.handle == handle)
+            {
+                *association = None;
+            }
+        }
     }
 
     /// Every non-zero implicit descriptor token, for registry teardown.

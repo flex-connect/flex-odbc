@@ -265,7 +265,20 @@ pub fn free(handle_type: i16, handle: SQLHANDLE) -> SQLRETURN {
                 );
                 return SQL_ERROR;
             }
-            if let Some(dbc) = get_dbc(desc.parent()) {
+            // Every statement that associated this descriptor reverts to its
+            // implicit ARD/APD before the token disappears. The registry lock is
+            // released before each statement's association lock is taken.
+            let parent = desc.parent();
+            let statement_ids: Vec<usize> = match get_dbc(parent) {
+                Some(dbc) => lock(&dbc.statements).iter().copied().collect(),
+                None => Vec::new(),
+            };
+            for statement_id in statement_ids {
+                if let Some(stmt) = get_stmt(statement_id) {
+                    stmt.dissociate_descriptor(id);
+                }
+            }
+            if let Some(dbc) = get_dbc(parent) {
                 lock(&dbc.descriptors).remove(&id);
             }
             registry().remove(&id);

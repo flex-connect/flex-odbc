@@ -681,3 +681,489 @@ fn statement_row_number() {
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }
+
+// -------------------------------------------------------------------------
+// Explicit application-descriptor assignment
+// -------------------------------------------------------------------------
+
+const SQL_C_CHAR: SQLSMALLINT = 1;
+const SQL_INTEGER: SQLSMALLINT = 4;
+const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+
+fn connect_dbc(dbc: SQLHDBC) {
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+}
+
+fn new_statement(dbc: SQLHDBC) -> SQLHSTMT {
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "alloc statement");
+    stmt
+}
+
+fn new_descriptor(dbc: SQLHDBC) -> SQLHDESC {
+    let (return_code, desc) = alloc_handle(SQL_HANDLE_DESC, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "alloc descriptor");
+    desc
+}
+
+fn descriptor_array_size(desc: SQLHDESC) -> SQLLEN {
+    let (return_code, value) = get_desc_field_numeric(desc, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT);
+    assert_eq!(return_code, SQL_SUCCESS, "read SQL_DESC_ARRAY_SIZE");
+    value
+}
+
+fn descriptor_count(desc: SQLHDESC) -> SQLLEN {
+    let (return_code, value) = get_desc_field_numeric(desc, 0, SQL_DESC_COUNT as SQLSMALLINT);
+    assert_eq!(return_code, SQL_SUCCESS, "read SQL_DESC_COUNT");
+    value
+}
+
+fn descriptor_handle(stmt: SQLHSTMT, attribute: SQLINTEGER) -> SQLHDESC {
+    let (return_code, handle) = get_stmt_attr_handle(stmt, attribute);
+    assert_eq!(return_code, SQL_SUCCESS, "read attribute {attribute}");
+    handle
+}
+
+fn free_statement_connection(env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn explicit_application_descriptors_round_trip_and_revert() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let desc = new_descriptor(dbc);
+    let implicit_ard = descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    let implicit_apd = descriptor_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+
+    assert_eq!(
+        set_desc_field_numeric(desc, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 4, 0),
+        SQL_SUCCESS
+    );
+
+    // An explicit descriptor on the connection associates with both attributes
+    // and is returned by SQLGetStmtAttr.
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, Some(desc)),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC), desc);
+    assert_eq!(descriptor_array_size(desc), 4);
+    // The implicit ARD stays available and unchanged.
+    assert_eq!(descriptor_array_size(implicit_ard), 1);
+
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, Some(desc)),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_handle(stmt, SQL_ATTR_APP_PARAM_DESC), desc);
+    assert_eq!(descriptor_array_size(desc), 4);
+
+    // SQL_NULL_DESC dissociates both and reverts to the implicit descriptors.
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, None),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, None),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC), implicit_ard);
+    assert_eq!(
+        descriptor_handle(stmt, SQL_ATTR_APP_PARAM_DESC),
+        implicit_apd
+    );
+    assert_eq!(descriptor_array_size(implicit_ard), 1);
+    assert_eq!(descriptor_array_size(implicit_apd), 1);
+
+    // The statement's original implicit handle also reverts.
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, Some(desc)),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, Some(implicit_ard)),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC), implicit_ard);
+
+    assert_eq!(free_handle(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
+    free_statement_connection(env, dbc, stmt);
+}
+
+#[test]
+fn explicit_application_descriptor_errors() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let implicit_ard = descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    let implicit_apd = descriptor_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+
+    // The statement's other implicit descriptor cannot be associated.
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, Some(implicit_apd)),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY017",
+        "the APD passed as SQL_ATTR_APP_ROW_DESC",
+    );
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, Some(implicit_ard)),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY017",
+        "the ARD passed as SQL_ATTR_APP_PARAM_DESC",
+    );
+
+    // The implementation descriptors are read-only.
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_IMP_ROW_DESC, Some(implicit_ard)),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY017",
+        "setting SQL_ATTR_IMP_ROW_DESC",
+    );
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_IMP_PARAM_DESC, None),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY017",
+        "setting SQL_ATTR_IMP_PARAM_DESC",
+    );
+
+    // An explicit descriptor on another connection is HY024.
+    let other_dbc = alloc_connect(env);
+    connect_dbc(other_dbc);
+    let other = new_descriptor(other_dbc);
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, Some(other)),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY024",
+        "a descriptor on another connection",
+    );
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, Some(other)),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY024",
+        "a descriptor on another connection (APD)",
+    );
+
+    // A failed set leaves the association unchanged.
+    assert_eq!(descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC), implicit_ard);
+    assert_eq!(
+        descriptor_handle(stmt, SQL_ATTR_APP_PARAM_DESC),
+        implicit_apd
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_DESC, other), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(other_dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, other_dbc), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn explicit_ard_routes_bindings_headers_and_fetch() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let desc = new_descriptor(dbc);
+    let implicit_ard = descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, Some(desc)),
+        SQL_SUCCESS
+    );
+
+    // The ARD header attributes follow the associated descriptor.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_BIND_TYPE, 16), SQL_SUCCESS);
+    let (return_code, bind_type) =
+        get_desc_field_numeric(desc, 0, SQL_DESC_BIND_TYPE as SQLSMALLINT);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(bind_type, 16);
+
+    let mut offset: SQLLEN = 0;
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROW_BIND_OFFSET_PTR,
+            std::ptr::addr_of_mut!(offset).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    let (return_code, stored_offset) = get_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(
+        stored_offset,
+        std::ptr::addr_of_mut!(offset).cast::<std::ffi::c_void>()
+    );
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 4), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 4));
+    assert_eq!(descriptor_array_size(desc), 4);
+    assert_eq!(descriptor_array_size(implicit_ard), 1);
+
+    // SQLBindCol writes the associated ARD's record.
+    let mut buffer = [0u8; 64];
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the statement is live and the target and indicator are writable.
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLLEN,
+                std::ptr::addr_of_mut!(indicator),
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(desc), 1);
+    assert_eq!(descriptor_count(implicit_ard), 0);
+
+    // SQLFetch writes the associated ARD's binding. The implicit ARD has no
+    // binding, so a fetch through it would leave the buffer empty.
+    let mut query = b"select customer_id, name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "fetch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(&buffer[..2], b"1\0");
+
+    // SQL_UNBIND clears the associated ARD.
+    assert_eq!(free_stmt(stmt, SQL_UNBIND), SQL_SUCCESS);
+    assert_eq!(descriptor_count(desc), 0);
+
+    assert_eq!(free_handle(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
+    free_statement_connection(env, dbc, stmt);
+}
+
+#[test]
+fn explicit_apd_routes_parameter_bindings_and_execute() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    let desc = new_descriptor(dbc);
+    let implicit_apd = descriptor_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+    assert_eq!(
+        set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, Some(desc)),
+        SQL_SUCCESS
+    );
+
+    // SQLBindParameter writes the associated APD's record.
+    let mut text = b"3\0".to_vec();
+    let mut indicator: SQLLEN = 1;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_CHAR,
+            SQL_INTEGER,
+            3,
+            0,
+            text.as_mut_ptr().cast(),
+            text.len() as SQLLEN,
+            std::ptr::addr_of_mut!(indicator),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(desc), 1);
+    assert_eq!(descriptor_count(implicit_apd), 0);
+
+    // SQLExecDirect snapshots the associated APD: the mock substitutes the
+    // converted value, so the implicit APD's empty binding would fail.
+    let mut query = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, value, _) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(value.as_deref(), Some("Carol"));
+
+    // SQL_RESET_PARAMS clears the associated APD.
+    assert_eq!(free_stmt(stmt, SQL_RESET_PARAMS), SQL_SUCCESS);
+    assert_eq!(descriptor_count(desc), 0);
+    assert_eq!(descriptor_count(implicit_apd), 0);
+
+    assert_eq!(free_handle(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
+    free_statement_connection(env, dbc, stmt);
+}
+
+#[test]
+fn explicit_descriptor_is_visible_across_statements() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let first = new_statement(dbc);
+    let second = new_statement(dbc);
+    let desc = new_descriptor(dbc);
+    let second_implicit = descriptor_handle(second, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(
+        set_stmt_attr_handle(first, SQL_ATTR_APP_ROW_DESC, Some(desc)),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_stmt_attr_handle(second, SQL_ATTR_APP_ROW_DESC, Some(desc)),
+        SQL_SUCCESS
+    );
+
+    // A binding written through the first statement is visible on the shared
+    // descriptor and therefore to the second statement.
+    let mut buffer = [0u8; 64];
+    let mut indicator: SQLLEN = 0;
+    // SAFETY: the first statement is live and the target is writable.
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                first,
+                1,
+                SQL_C_CHAR,
+                buffer.as_mut_ptr().cast(),
+                buffer.len() as SQLLEN,
+                std::ptr::addr_of_mut!(indicator),
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_count(desc), 1);
+
+    // A header attribute set through the second statement updates the shared
+    // descriptor and reads back through the first.
+    assert_eq!(
+        set_attribute(second, SQL_ATTR_ROW_ARRAY_SIZE, 4),
+        SQL_SUCCESS
+    );
+    assert_eq!(descriptor_array_size(desc), 4);
+    assert_eq!(get_ulen(first, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 4));
+
+    // Dissociating the second statement leaves the first association intact.
+    assert_eq!(
+        set_stmt_attr_handle(second, SQL_ATTR_APP_ROW_DESC, None),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        descriptor_handle(second, SQL_ATTR_APP_ROW_DESC),
+        second_implicit
+    );
+    assert_eq!(descriptor_array_size(second_implicit), 1);
+    assert_eq!(descriptor_handle(first, SQL_ATTR_APP_ROW_DESC), desc);
+    assert_eq!(descriptor_array_size(desc), 4);
+
+    assert_eq!(free_handle(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_STMT, first), SQL_SUCCESS);
+    free_statement_connection(env, dbc, second);
+}
+
+#[test]
+fn freeing_an_explicit_descriptor_dissociates_every_statement() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let first = new_statement(dbc);
+    let second = new_statement(dbc);
+    let desc = new_descriptor(dbc);
+    let first_ard = descriptor_handle(first, SQL_ATTR_APP_ROW_DESC);
+    let first_apd = descriptor_handle(first, SQL_ATTR_APP_PARAM_DESC);
+    let second_ard = descriptor_handle(second, SQL_ATTR_APP_ROW_DESC);
+    let second_apd = descriptor_handle(second, SQL_ATTR_APP_PARAM_DESC);
+    assert_eq!(
+        set_desc_field_numeric(desc, 0, SQL_DESC_ARRAY_SIZE as SQLSMALLINT, 4, 0),
+        SQL_SUCCESS
+    );
+    for stmt in [first, second] {
+        assert_eq!(
+            set_stmt_attr_handle(stmt, SQL_ATTR_APP_ROW_DESC, Some(desc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC, Some(desc)),
+            SQL_SUCCESS
+        );
+    }
+
+    // Freeing the associated descriptor reverts every statement to its
+    // implicit ARD/APD before the token disappears.
+    assert_eq!(free_handle(SQL_HANDLE_DESC, desc), SQL_SUCCESS);
+    for (stmt, ard, apd) in [
+        (first, first_ard, first_apd),
+        (second, second_ard, second_apd),
+    ] {
+        assert_eq!(descriptor_handle(stmt, SQL_ATTR_APP_ROW_DESC), ard);
+        assert_eq!(descriptor_handle(stmt, SQL_ATTR_APP_PARAM_DESC), apd);
+        assert_eq!(descriptor_array_size(ard), 1);
+        assert_eq!(descriptor_array_size(apd), 1);
+    }
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, first), SQL_SUCCESS);
+    free_statement_connection(env, dbc, second);
+}
