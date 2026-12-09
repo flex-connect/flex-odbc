@@ -1,4 +1,3 @@
-#requires -Version 7
 <#
 .SYNOPSIS
 Durable, out-of-process driver for the flex-odbc task queue, in one or two
@@ -70,7 +69,17 @@ queue, updates only that task, and saves atomically. Do not hand-edit
 
 Pass the same absolute `-QueuePath` from every lane worktree. It selects the
 shared queue file, its `tasks.json.lock`, and its `logs/` directory; a relative
-path would resolve inside each worktree's own `target/`.
+path would resolve inside each worktree's own `target/`. Start both lanes
+concurrently from the primary checkout, one in each PowerShell window:
+
+    .\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath '.\target\queue\tasks.json'
+    .\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath '.\target\queue\tasks.json'
+
+The runner may be launched from either checkout (lane N is resolved from the
+primary checkout via `git rev-parse --git-common-dir`), but an omitted
+`-QueuePath` defaults to the queue beside the script, which in a lane worktree
+is that worktree's own `target/`. Always pass the absolute primary-checkout
+path so both lanes and every `-Checkpoint` see one queue.
 
 Delivery waits for CI in two sequential budgets: first for a queued check run
 to register, then a fresh budget for it to finish. Each is
@@ -159,10 +168,17 @@ param(
     [string]$Stage
 )
 
+#requires -Version 7
+
 $ErrorActionPreference = 'Stop'
 $script:LogPath = ''
 $script:PrCommitCache = @{}
-$QueuePath = [System.IO.Path]::GetFullPath($QueuePath)
+# Resolve against the caller's PowerShell location, not the process working
+# directory (where the shell was started), so a relative -QueuePath or
+# -RepoRoot works. .NET's GetFullPath uses the process CWD and would resolve
+# '.\target\queue\tasks.json' outside the repository.
+$QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($QueuePath)
+$RepoRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepoRoot)
 $script:QueueNumberSet = $PSBoundParameters.ContainsKey('QueueNumber')
 
 function Assert-QueueNumber([int]$Number) {

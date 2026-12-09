@@ -631,6 +631,26 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Task queue (tooling)
 
+### 2026-12-09 — The background-shell memory reaper kills harness-managed lane runners — open
+- Found by: scheduler, while lane 2 delivered `7-grpc-only-slice3-fixtures` and
+  ran slice4's gate
+- Observed: Claude Code reported critically low memory and stopped the
+  harness-managed lane-2 runner and the state watchers; the lane-1 runner in a
+  standalone terminal survived. Physical RAM was not exhausted (about 17 GB
+  free of 48 GB); commit charge was 55.2 GB of a 66.5 GB limit, with the page
+  file system-managed. Killing the lane-2 runner also killed its in-flight
+  `claude -p` task architect, leaving `7-grpc-only-slice4-flip` claimed at
+  `implemented` until it was manually unblocked.
+- Expected: lane runners stay alive across an IDE restart and do not compete
+  with the coordinator's shell for the reaper's attention.
+- Needed: run each lane's runner in its own standalone pwsh or Windows Terminal
+  window, started outside VS Code and outside the Claude Code session, so it is
+  neither a child of the IDE terminal nor a tracked background shell. Set
+  `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1` at Claude Code startup if the
+  reaper fires again; free commit with unused VS Code windows, Edge, Docker's
+  WSL VM, or idle agent sessions; serialise the two lanes' heavy gates. Deferred
+  until it recurs; no driver or wire change.
+
 ### 2026-12-08 — A `blocked` task stops its lane until a manual `/queue unblock` — open
 - Found by: scheduler, while running the gRPC-only slice chain in lane 2
 - Observed: `Test-TaskRunnable` admits only `pending` tasks whose `depends_on`
