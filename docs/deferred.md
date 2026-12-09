@@ -28,6 +28,36 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-08 — gRPC `cancel-hang` cannot produce the cancel report line — open
+- Found by: odbc-coder, while implementing `7-grpc-only-slice3-fixtures` (Phase 7)
+- Observed: with `MOCK_SIDECAR_MODE=cancel-hang`, the gRPC server SDK intercepts
+  `CancelRequest` before the mock handler, so the mock never appends the
+  `request cancel` report line the pipe writes. The slice-3 spec's Pipe-only
+  exclusions table records the ABI report-line assertion as pipe-only, and
+  `sdk/abi-tests/tests/exports.rs::cancel_handle_interrupts_a_hung_connect_through_the_dll`
+  is gated off under the gRPC fixture for this reason.
+- Expected: ADR 0007 capability-negotiated cancel; the host-side behavior is
+  covered by `grpc_conformance::per_request_timeout_keeps_the_session_alive` and
+  the `sdk/src/odbc/ffi/cancel.rs` unit tests.
+- Needed: restore report parity with a cancel observer on `flex-odbc-server` so
+  the mock can log a cancelled request. Out of scope for slice 3; decide during
+  or after slice 4.
+
+### 2026-12-08 — Slice-3 spec matrix omits the gRPC host-only establish-failure branch — open
+- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice3-fixtures` (Phase 7)
+- Observed: `test-harness/tests/transport_failures.rs` branches on
+  `!config.uses_pipe()` for the handshake modes. ADR 0008 §5 keeps a host-only
+  environment with `08001` stored after a gRPC establish failure, while the pipe
+  fails `SQLAllocHandle(ENV)`. The spec's test matrix row `harness_bodies_grpc`
+  says "no test file needs a transport branch except the exclusions", which does
+  not name this branch; the exclusion table's `transport_failures` row implies
+  the split but not the differing assertion.
+- Expected: ADR 0008 §5 and the slice-3 spec's "Observable difference, not a
+  failure" principle.
+- Needed: name the host-only establish branch in the slice-3 exclusion/matrix
+  rows when the spec is next revised (slice 4's spec update). The behavior and
+  tests are already correct.
+
 ### 2026-12-08 — gRPC-only transport is split into ordered slices — open
 - Found by: architect, while queue task `7-grpc-only-transport` (Phase 7)
 - Observed: removing the pipe from `sdk/` breaks the harness, ABI tests, mock,
