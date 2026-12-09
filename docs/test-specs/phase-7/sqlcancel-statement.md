@@ -143,11 +143,11 @@ One line each; the parenthesized token is the required test location.
 - `cancel_and_cancel_handle_share_the_statement_path` - `cancel(stmt)` and `cancel_handle(SQL_HANDLE_STMT, stmt)` each drive a matching in-flight statement cancel and produce the same result (`test-harness/tests/cancel.rs`).
 - `the_original_call_reports_hy008_and_the_statement_diagnostics_carry_it` - after a cancelled execute/fetch the statement's `SQLGetDiagRec` carries `HY008`, and the connection and session remain usable (`test-harness/tests/cancel.rs`).
 - `a_supported_statement_cancel_targets_the_in_flight_request` - `plan_cancel` returns `CancelPlan::Send` with the record's `request_id` and `deadline` for a matching statement (`sdk/src/session.rs`).
-- `idle_or_non_matching_cancel_is_success_with_no_frame` - no in-flight record, or a different connection/statement, is `SQL_SUCCESS` and writes no cancel frame (`sdk/src/session.rs`, `sdk/abi-tests/tests/exports.rs`).
-- `unsupported_statement_cancel_is_hyc00_without_a_frame` - a matching in-flight statement on a sidecar that did not advertise `supports_cancel` is `SQL_ERROR`/`HYC00`, writes no frame, and the original is unaffected (`sdk/src/session.rs`, `test-harness/tests/cancel.rs`).
-- `a_concurrent_cancel_is_advisory_success_without_a_frame` - a second cancel that cannot take the one control slot is `SQL_SUCCESS` and writes no frame; only one cancel frame is sent (`sdk/src/session.rs`).
-- `a_finished_operation_is_not_cancelled` - an operation that completes before the cancel takes effect returns its normal result and the cancel is `SQL_SUCCESS` (`test-harness/tests/cancel.rs`).
-- `missed_statement_cancel_ack_is_08001_and_the_session_survives` - an unacknowledged cancel is `SQL_ERROR`/`08001`, the cancel RPC alone is aborted, the session stays live, and a later `exec_direct` succeeds (`sdk/src/sidecar.rs`, `test-harness/tests/cancel.rs`, `test-harness/tests/grpc_conformance.rs`).
+- `idle_or_non_matching_cancel_is_success_with_no_frame` - no in-flight record, or a different connection/statement, makes `Sidecar::cancel` return `CancelOutcome::NoOperation` (`SQL_SUCCESS`) without calling the send path; the no-frame assertion is owned by the seam unit tests (`sdk/src/session.rs` `plan_cancel`, `sdk/src/sidecar.rs` `Sidecar::cancel`), and the ABI test asserts only the return code (`sdk/abi-tests/tests/exports.rs`).
+- `unsupported_statement_cancel_is_hyc00_without_a_frame` - `plan_cancel` returns `Unsupported` and `CancelOutcome::sql_state` yields `HYC00` for a matching statement when `supports_cancel` is false, with no frame (`sdk/src/session.rs`). End-to-end mock/harness coverage is not expressible: every test sidecar runs `flex-odbc-server`, which forces `HelloResponse.supports_cancel = true` on every hello, so the host never takes the `HYC00` branch against a sidecar; the ABI/ffi-level `HYC00` return-code mapping likewise has no reachable end-to-end driver and stays a unit-tested mapping (`sdk/abi-tests/tests/exports.rs` only covers the invalid/`HY092` handles).
+- `a_concurrent_cancel_is_advisory_success_without_a_frame` - a second cancel that cannot take the one control slot is `SQL_SUCCESS` and writes no frame; only one cancel frame is sent (`sdk/src/sidecar.rs`, `Sidecar::cancel` / `try_cancel_slot`).
+- `a_finished_operation_is_not_cancelled` - the original call completes and its response clears the in-flight record before the cancel runs, so `plan_cancel` sees no record and the cancel is `SQL_SUCCESS` with no frame; the test asserts this host-side ordering, not a sidecar race outcome (the server SDK answers `success=false`/`HY008` when a cancel arrives after completion) (`sdk/src/session.rs`).
+- `missed_statement_cancel_ack_is_08001_and_the_session_survives` - the statement-cancel acknowledgement timeout maps to `CancelOutcome::Transport`, SQLSTATE `08001`, and the session stays alive in `sdk/src/sidecar.rs`. End-to-end mock/harness coverage is not expressible: the server SDK always answers the cancel, so the mock/harness half cannot be driven; the seam test is the contract.
 - `invalid_and_unsupported_handle_types_are_unchanged` - a null/freed/bogus/wrong-type handle is `SQL_INVALID_HANDLE`; a valid `SQL_HANDLE_ENV`/`SQL_HANDLE_DESC` is `SQL_ERROR`/`HY092` (`sdk/abi-tests/tests/exports.rs`).
 
 ## Expected outcomes
@@ -159,11 +159,11 @@ One line each; the parenthesized token is the required test location.
 | `cancel_handle(STMT)`, matching in-flight `fetch` (page `has_more`) | `SQL_SUCCESS` | none | one cancel frame; original `SQL_ERROR`/`HY008`; session alive |
 | `cancel(stmt)`, same matching target | same as `cancel_handle(STMT)`, statement path | none | one cancel frame |
 | original execute/fetch after a winning cancel | `SQL_ERROR` | `HY008` on the statement | connection/session alive |
-| original operation completed first | normal result | none | cancel `SQL_SUCCESS`, advisory |
+| original operation completed first | normal result | none | in-flight record already cleared host-side; cancel `SQL_SUCCESS`, no frame; not a sidecar race assertion |
 | `cancel_handle(STMT)` idle, or non-matching connection/statement | `SQL_SUCCESS` | none | no cancel frame |
-| `cancel_handle(STMT)`, matching in-flight, no `supports_cancel` | `SQL_ERROR` | `HYC00` | no frame; original unaffected |
+| `cancel_handle(STMT)`, matching in-flight, no `supports_cancel` | `SQL_ERROR` | `HYC00` | no frame; original unaffected; host mapping unit-tested at the seam, not end-to-end (server SDK always advertises) |
 | concurrent second cancel, control slot taken | `SQL_SUCCESS` | none | no frame (advisory) |
-| missed cancel acknowledgement | `SQL_ERROR` | `08001` | only the cancel RPC aborted; later call succeeds; session alive |
+| missed cancel acknowledgement | `SQL_ERROR` | `08001` | host mapping unit-tested at the sidecar seam; only the cancel RPC aborted; session alive; no end-to-end mock half (server SDK always answers) |
 | `cancel_handle(ENV)` / `cancel_handle(DESC)` valid handle | `SQL_ERROR` | `HY092` | no frame |
 | null / freed / bogus / wrong-type handle | `SQL_INVALID_HANDLE` | none | no frame |
 
@@ -181,8 +181,13 @@ One line each; the parenthesized token is the required test location.
     flat domain file `test-harness/tests/cancel.rs`; the mock gains hold modes
     beyond `cancel-hang` (for example `cancel-exec-direct`, `cancel-execute`,
     `cancel-fetch`) that hold the target operation, acknowledge a matching
-    cancel, answer the original with `HY008`, and reject a non-matching cancel;
-    a variant holds without advertising `supports_cancel`.
+    cancel, answer the original with `HY008`, and reject a non-matching cancel.
+    A mock variant cannot advertise `supports_cancel=false`: every test sidecar
+    runs `flex-odbc-server`, which forces support on every hello and intercepts
+    the cancel, so the `HYC00` and missed-ack paths stay host-seam tests. The
+    mock's own `Cancel` branches may stay for a direct-frame client, but the
+    SDK-based harness never reaches them: the server SDK answers the cancel
+    before the handler runs, so the mock appends no `request cancel` report.
   - `test-harness/tests/grpc_conformance.rs` against the in-process TLS server
     SDK, which needs `Fetch` as a blockable `StubCall` and an `ExecDirect` reply
     carrying a `has_more` page for the fetch case.
@@ -191,17 +196,30 @@ One line each; the parenthesized token is the required test location.
 - `PENDING_REPLAY` entries this spec adds or removes: none. No scenario is
   added to `REQUIRED_SCENARIOS`, and no `PENDING_REPLAY` entry or golden list
   changes; no baseline JSON is touched.
-- Assertions: direct return-code and SQLSTATE assertions on the handle
-  (`diagnostics()`), the mock's request report to prove "no frame", and
-  `live_connections()` for session fate. There is no `step_matches` because
-  there is no captured baseline.
+- Assertions: the harness tests assert only observable ODBC outcomes — return
+  codes, `diagnostics()` SQLSTATEs, the original call's result, and session
+  survival via `live_connections()`. They do not claim to prove the absence of
+  a frame from the mock's request report: `flex-odbc-server` intercepts
+  `CancelRequest` before the mock handler, so `!reported("request cancel")` is
+  vacuous over gRPC (`docs/deferred.md`, 2026-12-08). The no-frame,
+  concurrent-cancel, and non-matching assertions are owned by the seam unit
+  tests (`Sidecar::cancel`, `plan_cancel`, `try_cancel_slot` in
+  `sdk/src/sidecar.rs` and `sdk/src/session.rs`). There is no `step_matches`
+  because there is no captured baseline.
 
 ### Scenarios and replay classification
 
 This spec adds no `ScenarioDefinition`; `replay`/`portability` do not apply.
-Every scenario above is a host test, an SDK conformance test, or an ABI test, so
-all are replayed green by the commands below. None is capture-only, DM-only, or
-`PENDING_REPLAY`.
+Every scenario above is replayed green as a host unit/seam test, an SDK
+conformance test, or an ABI test. Two are seam-only:
+`unsupported_statement_cancel_is_hyc00_without_a_frame` and
+`missed_statement_cancel_ack_is_08001_and_the_session_survives`. The gRPC
+server SDK advertises `supports_cancel` on every hello and always answers a
+`CancelRequest`, so no mock or harness sidecar can drive the host's `HYC00` or
+missed-ack path end to end; the ABI/ffi-level `HYC00` mapping has no reachable
+end-to-end driver either. The host mappings remain required and are unit-tested
+at the seam (`sdk/src/session.rs`, `sdk/src/sidecar.rs`); the requirement is not
+weakened. None is capture-only, DM-only, or `PENDING_REPLAY`.
 
 ## Docs the coder updates
 
