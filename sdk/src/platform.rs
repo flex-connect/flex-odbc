@@ -396,35 +396,6 @@ pub struct CommandSpec {
 }
 
 impl CommandSpec {
-    /// Parse `raw`, resolving a relative program against `base_dir` (the DLL
-    /// directory). The process current directory is never a candidate.
-    pub fn parse(raw: &str, base_dir: Option<&Path>) -> Result<Self, PlatformError> {
-        if raw.trim().is_empty() {
-            return Err(PlatformError::CommandLine(
-                "the command line is empty".to_owned(),
-            ));
-        }
-
-        let mut tokens = split_command_line(raw)?;
-        if tokens.is_empty() {
-            return Err(PlatformError::CommandLine(
-                "the command line is empty".to_owned(),
-            ));
-        }
-
-        let program = tokens.remove(0);
-        // CommandLineToArgvW reports one empty argument for a blank line.
-        if program.trim().is_empty() {
-            return Err(PlatformError::CommandLine(
-                "the command line has no program".to_owned(),
-            ));
-        }
-
-        let args = tokens;
-        let program = resolve_program(&program, base_dir)?;
-        Ok(Self { program, args })
-    }
-
     /// Parse a command line whose program must be an absolute path.
     ///
     /// No shell, no `PATH` lookup, and no current-directory fallback.
@@ -464,37 +435,6 @@ impl CommandSpec {
             args: tokens,
         })
     }
-}
-
-fn resolve_program(program: &str, base_dir: Option<&Path>) -> Result<PathBuf, PlatformError> {
-    let candidate = Path::new(program);
-    let mut tried = Vec::new();
-
-    if candidate.is_absolute() {
-        return if candidate.is_file() {
-            Ok(candidate.to_path_buf())
-        } else {
-            tried.push(candidate.to_path_buf());
-            Err(PlatformError::ProgramNotFound { tried })
-        };
-    }
-
-    if let Some(base) = base_dir {
-        let path = base.join(candidate);
-        if path.is_file() {
-            return Ok(path);
-        }
-        tried.push(path);
-    }
-
-    // A bare name such as "python" or "python.exe" is resolved by the OS
-    // through PATH, so leave it untouched rather than looking for a file.
-    let looks_like_path = program.contains(['\\', '/', ':']);
-    if !looks_like_path {
-        return Ok(PathBuf::from(program));
-    }
-
-    Err(PlatformError::ProgramNotFound { tried })
 }
 
 /// Split a Windows command line using the same rules as the C runtime.
@@ -1012,36 +952,6 @@ mod tests {
             split_command_line("sidecar.exe").expect("split"),
             vec!["sidecar.exe"]
         );
-    }
-
-    #[test]
-    fn a_quoted_absolute_program_is_one_token() {
-        let program = std::env::current_exe().expect("current executable path");
-        let raw = format!("\"{}\" --flag", program.display());
-        let spec = CommandSpec::parse(&raw, None).expect("spec");
-        assert_eq!(spec.program, program);
-        assert_eq!(spec.args, vec!["--flag".to_owned()]);
-    }
-
-    #[test]
-    fn rejects_an_empty_command_line() {
-        assert!(matches!(
-            CommandSpec::parse("   ", None),
-            Err(PlatformError::CommandLine(_))
-        ));
-    }
-
-    #[test]
-    fn missing_absolute_program_is_an_error() {
-        let result = CommandSpec::parse(r"C:\definitely\not\here\sidecar.exe", None);
-        assert!(matches!(result, Err(PlatformError::ProgramNotFound { .. })));
-    }
-
-    #[test]
-    fn bare_program_is_left_for_path_resolution() {
-        let spec = CommandSpec::parse("definitely-not-installed-xyz --flag", None).expect("spec");
-        assert_eq!(spec.program, PathBuf::from("definitely-not-installed-xyz"));
-        assert_eq!(spec.args, vec!["--flag".to_owned()]);
     }
 
     #[test]
