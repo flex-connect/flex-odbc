@@ -7,7 +7,6 @@
 //! created.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -21,7 +20,7 @@ use flex_odbc::setup::provider::SetupScope;
 use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc::setup::schema;
 use flex_odbc_test_harness::*;
-use flex_odbc_test_support::DriverConfigFixture;
+use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 
 const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
 const SQLSTATE_ENV: &str = "MOCK_SIDECAR_SQLSTATE";
@@ -38,33 +37,6 @@ const SCHEMA: &str = r#"{
     ]
   }]
 }"#;
-
-/// Sets an environment variable and restores the previous value on drop.
-struct EnvGuard {
-    name: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(name);
-        // SAFETY: harness runs are serial (`--test-threads=1`).
-        unsafe { std::env::set_var(name, value) };
-        Self { name, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: as above.
-        unsafe {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.name, value),
-                None => std::env::remove_var(self.name),
-            }
-        }
-    }
-}
 
 /// A unique `HKCU\SOFTWARE\FlexOdbcTests\setup-connection-tester-...` tree.
 struct TestRoot(String);
@@ -129,7 +101,8 @@ fn count(report: &str, line: &str) -> usize {
 fn a_successful_test_spawns_connects_and_reaps_one_sidecar() {
     let config = SidecarConfig::new(Path::new(MOCK));
     let root = TestRoot::new();
-    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
+    let _root_guard = EnvGuard::new();
+    _root_guard.set(ODBCINI_ROOT_ENV, &root.0);
 
     let outcome = HostConnectionTester::new().test(&request());
 
@@ -150,9 +123,12 @@ fn a_connect_failure_maps_the_sqlstate_and_still_reaps() {
     let config = SidecarConfig::new(Path::new(MOCK));
     config.set_mode("fail");
     let root = TestRoot::new();
-    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
-    let _state = EnvGuard::set(SQLSTATE_ENV, "08001");
-    let _message = EnvGuard::set(MESSAGE_ENV, "test connect failed");
+    let _root_guard = EnvGuard::new();
+    _root_guard.set(ODBCINI_ROOT_ENV, &root.0);
+    let state = EnvGuard::new();
+    state.set(SQLSTATE_ENV, "08001");
+    let message = EnvGuard::new();
+    message.set(MESSAGE_ENV, "test connect failed");
 
     let outcome = HostConnectionTester::new().test(&request());
 
@@ -176,7 +152,8 @@ fn a_connect_failure_maps_the_sqlstate_and_still_reaps() {
 #[test]
 fn a_discovery_or_spawn_failure_is_an_inline_failure() {
     let root = TestRoot::new();
-    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
+    let _root_guard = EnvGuard::new();
+    _root_guard.set(ODBCINI_ROOT_ENV, &root.0);
 
     // Missing configuration: discovery fails, the environment is host-only,
     // and the connect path reports the stored failure.
@@ -201,7 +178,8 @@ fn a_discovery_or_spawn_failure_is_an_inline_failure() {
 fn one_click_spawns_exactly_one_sidecar() {
     let config = SidecarConfig::new(Path::new(MOCK));
     let root = TestRoot::new();
-    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
+    let _root_guard = EnvGuard::new();
+    _root_guard.set(ODBCINI_ROOT_ENV, &root.0);
     let mut tester = HostConnectionTester::new();
 
     assert_eq!(tester.test(&request()), TestOutcome::Success);
@@ -223,7 +201,8 @@ fn one_click_spawns_exactly_one_sidecar() {
 fn a_successful_test_in_add_mode_writes_no_dsn() {
     let config = SidecarConfig::new(Path::new(MOCK));
     let root = TestRoot::new();
-    let _root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
+    let _root_guard = EnvGuard::new();
+    _root_guard.set(ODBCINI_ROOT_ENV, &root.0);
     let mut model = model();
     let mut tester = HostConnectionTester::new();
 

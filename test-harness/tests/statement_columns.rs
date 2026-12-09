@@ -9,6 +9,7 @@
 //! failure, and a transport failure.
 
 use flex_odbc_test_harness::*;
+use flex_odbc_test_support::EnvGuard;
 
 /// Two host pages (`PAGE_SIZE` is 100) plus one row, above the largest
 /// expected result (102 rows). A sidecar that returns `SQL_SUCCESS` forever
@@ -425,12 +426,9 @@ fn statement_columns() {
 
     // --- A sidecar-reported failure is mapped from the operation reply ---
     config.set_mode("columns-fail");
-    // SAFETY: this binary runs a single test, and spawned sidecars inherit
-    // these process-global settings.
-    unsafe {
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
-        std::env::set_var("MOCK_SIDECAR_MESSAGE", "mock get_columns failure");
-    }
+    let fail_state = EnvGuard::new();
+    fail_state.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
+    fail_state.set("MOCK_SIDECAR_MESSAGE", "mock get_columns failure");
     let fail_env = alloc_env();
     let fail_dbc = alloc_connect(fail_env);
     connect(fail_dbc);
@@ -452,11 +450,7 @@ fn statement_columns() {
     );
 
     config.clear_mode();
-    // SAFETY: as above.
-    unsafe {
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
-        std::env::remove_var("MOCK_SIDECAR_MESSAGE");
-    }
+    drop(fail_state);
 
     // --- A transport failure is 08S01 with the sidecar shut down ---
     config.set_mode("die-after-connect");

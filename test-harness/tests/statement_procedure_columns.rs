@@ -10,6 +10,7 @@
 //! and the sidecar mapping.
 
 use flex_odbc_test_harness::*;
+use flex_odbc_test_support::EnvGuard;
 
 const COLUMN_NAMES: [&str; 19] = [
     "PROCEDURE_CAT",
@@ -369,12 +370,9 @@ fn statement_procedure_columns() {
 
     // --- A sidecar-reported failure is mapped from the operation reply ---
     config.set_mode("procedure-columns-fail");
-    // SAFETY: this binary runs a single test, and spawned sidecars inherit
-    // these process-global settings.
-    unsafe {
-        std::env::set_var("MOCK_SIDECAR_SQLSTATE", "HYT00");
-        std::env::set_var("MOCK_SIDECAR_MESSAGE", "mock get_procedure_columns failure");
-    }
+    let fail_state = EnvGuard::new();
+    fail_state.set("MOCK_SIDECAR_SQLSTATE", "HYT00");
+    fail_state.set("MOCK_SIDECAR_MESSAGE", "mock get_procedure_columns failure");
     let fail_env = alloc_env();
     let fail_dbc = alloc_connect(fail_env);
     connect(fail_dbc);
@@ -405,11 +403,7 @@ fn statement_procedure_columns() {
     );
 
     config.clear_mode();
-    // SAFETY: as above.
-    unsafe {
-        std::env::remove_var("MOCK_SIDECAR_SQLSTATE");
-        std::env::remove_var("MOCK_SIDECAR_MESSAGE");
-    }
+    drop(fail_state);
 
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");

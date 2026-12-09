@@ -5,7 +5,6 @@
 //! provider, so no test touches a real DSN.
 
 use std::collections::BTreeMap;
-use std::ffi::OsString;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::platform::registry as platform_registry;
@@ -21,7 +20,7 @@ use flex_odbc_setup::installer::{
     ODBC_ERROR_INVALID_DSN, ODBC_ERROR_INVALID_KEYWORD_VALUE, ODBC_ERROR_INVALID_REQUEST_TYPE,
     ODBC_ERROR_REQUEST_FAILED, ODBC_ERROR_USER_CANCELED,
 };
-use flex_odbc_test_support::DriverConfigFixture;
+use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
 const CONFIG_MODE_ENV: &str = "FLEX_ODBC_CONFIG_MODE";
@@ -56,33 +55,6 @@ const SCHEMA_WITHOUT_PWD: &str = r#"{
     ]
   }]
 }"#;
-
-/// Sets an environment variable and restores the previous value on drop.
-struct EnvGuard {
-    name: &'static str,
-    previous: Option<OsString>,
-}
-
-impl EnvGuard {
-    fn set(name: &'static str, value: &str) -> Self {
-        let previous = std::env::var_os(name);
-        // SAFETY: setup tests run serially (--test-threads=1).
-        unsafe { std::env::set_var(name, value) };
-        Self { name, previous }
-    }
-}
-
-impl Drop for EnvGuard {
-    fn drop(&mut self) {
-        // SAFETY: as above.
-        unsafe {
-            match self.previous.take() {
-                Some(value) => std::env::set_var(self.name, value),
-                None => std::env::remove_var(self.name),
-            }
-        }
-    }
-}
 
 /// A unique `HKCU\SOFTWARE\FlexOdbcTests\setup-config-dsn-...` tree.
 struct TestRoot(String);
@@ -143,9 +115,11 @@ fn build_fixture(
         config.set("SetupProvider", &format!("\"{STUB}\" {args}"));
     }
 
-    let mode_guard = EnvGuard::set(CONFIG_MODE_ENV, mode);
+    let mode_guard = EnvGuard::new();
+    mode_guard.set(CONFIG_MODE_ENV, mode);
     let root = TestRoot::new();
-    let root_guard = EnvGuard::set(ODBCINI_ROOT_ENV, &root.0);
+    let root_guard = EnvGuard::new();
+    root_guard.set(ODBCINI_ROOT_ENV, &root.0);
     let ini = OdbcIni::from_env();
 
     Fixture {
