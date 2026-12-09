@@ -235,7 +235,10 @@ target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --que
 ## Testing a sidecar implementation
 
 `test-harness` is a reusable conformance harness for any sidecar implementation,
-not just the samples. Build the driver and run the CLI against your sidecar:
+not just the samples. The implementer-facing walkthrough of the protocol,
+server lifecycle, paging, SQLSTATE ownership, and testing is
+[docs/sidecar-guide.md](docs/sidecar-guide.md). Build the driver and run the
+CLI against your sidecar:
 
 ```powershell
 cargo build --release -p flex-odbc
