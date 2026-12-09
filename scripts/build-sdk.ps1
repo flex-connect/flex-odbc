@@ -1,6 +1,8 @@
 # Build the flex-odbc driver DLL; -Register also writes the local ODBC
-# registry entries (prompting for elevation). -Register takes no argument:
-# use -DriverName to change the registered name.
+# registry entries (prompting for elevation). Registration describes the TLS
+# gRPC sidecar endpoint and its trust material: -TransportEndpoint, -TlsCa,
+# -TlsServerName, and -TokenFile. Use -DriverName to change the registered
+# name.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     # Register the built 64-bit driver and setup DLL locally (prompts for
@@ -13,7 +15,10 @@ param(
     [string]$DriverDll = '',
     [string]$SetupDll = '',
     [string]$SetupSchema = '',
-    [string]$Sidecar = '',
+    [string]$TransportEndpoint = '',
+    [string]$TlsCa = '',
+    [string]$TlsServerName = 'localhost',
+    [string]$TokenFile = '',
     [string]$SampleData = '',
     [string]$DsnName = ''
 )
@@ -24,19 +29,29 @@ function Register-Driver {
         [Parameter(Mandatory = $true)][string]$DriverDll,
         [Parameter(Mandatory = $true)][string]$SetupDll,
         [Parameter(Mandatory = $true)][string]$SetupSchema,
-        [Parameter(Mandatory = $true)][string]$Sidecar,
+        [Parameter(Mandatory = $true)][string]$TransportEndpoint,
+        [Parameter(Mandatory = $true)][string]$TlsCa,
+        [Parameter(Mandatory = $true)][string]$TokenFile,
+        [string]$TlsServerName = 'localhost',
         [string]$DriverName = 'flex-odbc',
         [string]$SampleData = '',
         [string]$DsnName = ''
     )
 
+    if (-not $TransportEndpoint) {
+        throw "-Register requires -TransportEndpoint <https://host[:port]> for the TLS gRPC sidecar."
+    }
+    if (-not $TlsCa) {
+        throw "-Register requires -TlsCa <PEM>; TLS is mandatory."
+    }
+    if (-not $TokenFile) {
+        throw "-Register requires -TokenFile <PATH>; the sidecar needs a token or client certificate."
+    }
     $DriverDll = (Resolve-Path -LiteralPath $DriverDll).Path
     $SetupDll = (Resolve-Path -LiteralPath $SetupDll).Path
     $SetupSchema = (Resolve-Path -LiteralPath $SetupSchema).Path
-    $Sidecar = (Resolve-Path -LiteralPath $Sidecar).Path
-    # A full command line is split by the driver, so quote a path that may
-    # contain spaces to keep it a single program token.
-    $QuotedSidecar = '"' + $Sidecar + '"'
+    $TlsCa = (Resolve-Path -LiteralPath $TlsCa).Path
+    $TokenFile = (Resolve-Path -LiteralPath $TokenFile).Path
     if (-not [IO.Path]::IsPathRooted($SetupSchema)) {
         throw "the setup schema path must be absolute: $SetupSchema"
     }
@@ -51,7 +66,10 @@ function Register-Driver {
             '-DriverDll', $DriverDll,
             '-SetupDll', $SetupDll,
             '-SetupSchema', $SetupSchema,
-            '-Sidecar', $Sidecar
+            '-TransportEndpoint', $TransportEndpoint,
+            '-TlsCa', $TlsCa,
+            '-TlsServerName', $TlsServerName,
+            '-TokenFile', $TokenFile
         )
         if ($SampleData) { $arguments += @('-SampleData', $SampleData) }
         if ($DsnName) { $arguments += @('-DsnName', $DsnName) }
@@ -76,8 +94,11 @@ function Register-Driver {
         FileUsage        = '0'
         SQLLevel         = '0'
         SetupSchema      = $SetupSchema
-        SidecarCommand   = $QuotedSidecar
         ProtocolType     = 'protobuf'
+        TransportEndpoint = $TransportEndpoint
+        TransportTlsCa   = $TlsCa
+        TransportTlsServerName = $TlsServerName
+        TransportTokenFile = $TokenFile
     }
     foreach ($name in $values.Keys) {
         New-ItemProperty -Path $driverKey -Name $name -Value $values[$name] `
@@ -130,7 +151,8 @@ function Register-Driver {
 
 if ($RegisterOnly) {
     Register-Driver -DriverDll $DriverDll -SetupDll $SetupDll -SetupSchema $SetupSchema `
-        -Sidecar $Sidecar -DriverName $DriverName -SampleData $SampleData -DsnName $DsnName
+        -TransportEndpoint $TransportEndpoint -TlsCa $TlsCa -TlsServerName $TlsServerName `
+        -TokenFile $TokenFile -DriverName $DriverName -SampleData $SampleData -DsnName $DsnName
     exit 0
 }
 
@@ -143,8 +165,7 @@ try {
         throw "cargo build --release -p flex-odbc failed with exit code $LASTEXITCODE"
     }
 
-    # The staged configuration below points at the Rust sample sidecar, so
-    # build it too; otherwise the staged setup is dead on arrival.
+    # Build the Rust sample so the default setup has a sidecar server to run.
     Write-Host "Building the sample sidecar..." -ForegroundColor Cyan
     cargo build -p flex-odbc-rust-sample
     if ($LASTEXITCODE -ne 0) {
@@ -186,9 +207,6 @@ try {
     # in the registered ODBCINST.INI key, which -Register writes.
     $ConfigDirectory = Join-Path (Split-Path -Parent $Dll) "config"
     New-Item -ItemType Directory -Force -Path $ConfigDirectory | Out-Null
-    if (-not $Sidecar) {
-        $Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
-    }
     $SetupSchemaSource = Join-Path $RepoRoot "config\setup-schema.json"
     if (-not (Test-Path $SetupSchemaSource)) {
         throw "config\setup-schema.json was not found."
@@ -208,7 +226,10 @@ if ($Register) {
         -DriverDll $Dll `
         -SetupDll $StagedSetup `
         -SetupSchema $StagedSchema `
-        -Sidecar $Sidecar `
+        -TransportEndpoint $TransportEndpoint `
+        -TlsCa $TlsCa `
+        -TlsServerName $TlsServerName `
+        -TokenFile $TokenFile `
         -DriverName $DriverName `
         -SampleData $registerSampleData `
         -DsnName $DsnName

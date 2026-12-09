@@ -1,12 +1,12 @@
 //! flex-odbc: the ODBC driver host.
 //!
 //! `flex_odbc.dll` is a thin ODBC driver that hands the real work to a
-//! per-environment "sidecar" process over length-prefixed protobuf frames on the
-//! child's stdin/stdout pipes.
+//! per-environment "sidecar" over a TLS gRPC channel carrying the protobuf
+//! `Request`/`Response` envelope.
 //!
 //! Layers:
 //! - [`odbc`]: C types, constants, the exported entrypoints, handles, diagnostics
-//! - [`sidecar`] + [`ipc`]: process spawn, framing, request/response
+//! - [`sidecar`] + [`ipc`]: the gRPC connection, request/response, supervision
 //! - [`config`]: the `ODBCINST.INI` driver key and its values
 //! - [`platform`]: Windows-specific helpers (module path, command-line splitting)
 
@@ -29,7 +29,6 @@ pub mod secret;
 pub(crate) mod session;
 pub mod setup;
 pub mod sidecar;
-pub(crate) mod supervisor;
-#[cfg(all(test, feature = "grpc"))]
+#[cfg(test)]
 pub(crate) mod test_certs;
 pub mod transport;

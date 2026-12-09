@@ -248,30 +248,30 @@ public sealed class GrpcServerTests
     [Fact]
     public void GrpcFlagsRequireTlsAndCredential()
     {
-        Assert.True(GrpcOptions.IsGrpcRequested(new[] { "--grpc" }));
-        Assert.True(GrpcOptions.IsGrpcRequested(new[] { "--odbc", "--grpc" }));
-        Assert.False(GrpcOptions.IsGrpcRequested(new[] { "--odbc" }));
         Assert.Throws<GrpcUsageException>(
-            () => GrpcOptions.Parse(new[] { "--grpc" }));
+            () => GrpcOptions.Parse(Array.Empty<string>()));
         Assert.Throws<GrpcUsageException>(
             () => GrpcOptions.Parse(new[]
             {
-                "--grpc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+                "--tls-cert", "cert.pem", "--tls-key", "key.pem",
             }));
         Assert.Throws<GrpcUsageException>(
             () => GrpcOptions.Parse(new[]
             {
-                "--grpc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+                "--tls-cert", "cert.pem", "--tls-key", "key.pem",
                 "--unknown", "value",
             }));
         Assert.Throws<GrpcUsageException>(
-            () => GrpcOptions.Parse(new[] { "--grpc", "--tls-cert" }));
+            () => GrpcOptions.Parse(new[] { "--tls-cert" }));
         Assert.Throws<GrpcUsageException>(
-            () => GrpcOptions.Parse(new[] { "--odbc", "--grpc" }));
+            () => GrpcOptions.Parse(new[]
+            {
+                "--grpc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+                "--token-file", "token",
+            }));
 
         GrpcOptions parsed = GrpcOptions.Parse(new[]
         {
-            "--grpc",
             "--tls-cert", "cert.pem",
             "--tls-key", "key.pem",
             "--bind", "127.0.0.1:0",
@@ -290,7 +290,7 @@ public sealed class GrpcServerTests
 
         GrpcOptions defaults = GrpcOptions.Parse(new[]
         {
-            "--grpc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+            "--tls-cert", "cert.pem", "--tls-key", "key.pem",
             "--token-file", "token",
         });
         Assert.Equal(8443, defaults.Bind.Port);

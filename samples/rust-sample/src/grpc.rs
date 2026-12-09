@@ -1,4 +1,4 @@
-//! The `--grpc` mode: serve the CSV sample through the flex-odbc-server SDK.
+//! The gRPC server: serve the CSV sample through the flex-odbc-server SDK.
 //!
 //! The only application glue is [`CsvSession`], which routes through the
 //! unchanged [`RequestRouter`] and releases the backend in `close`. All
@@ -23,7 +23,7 @@ use crate::controller::RequestRouter;
 const DEFAULT_BIND: &str = "127.0.0.1:8443";
 const DEFAULT_IDLE_TIMEOUT_MS: u64 = 300_000;
 
-/// The parsed `--grpc` command line.
+/// The parsed command line.
 pub(crate) struct Options {
     pub(crate) bind: SocketAddr,
     pub(crate) tls_cert: PathBuf,
@@ -85,16 +85,12 @@ fn server_usage(error: ServerError) -> io::Error {
 }
 
 const USAGE: &str = "\
-usage: rust-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>
+usage: rust-sidecar --tls-cert <PEM> --tls-key <PEM>
            [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
            [--idle-timeout-ms <N>]";
 
-/// Parse the `--grpc` flags. Paths are not read here; [`run`] reads them.
+/// Parse the server flags. Paths are not read here; [`run`] reads them.
 pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
-    if args.first().map(String::as_str) != Some("--grpc") {
-        return Err("`--grpc` must be the first argument".to_owned());
-    }
-
     let mut bind: Option<SocketAddr> = None;
     let mut tls_cert: Option<PathBuf> = None;
     let mut tls_key: Option<PathBuf> = None;
@@ -102,7 +98,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut token_file: Option<PathBuf> = None;
     let mut idle_timeout_ms = DEFAULT_IDLE_TIMEOUT_MS;
 
-    let mut index = 1;
+    let mut index = 0;
     while index < args.len() {
         let flag = args[index].as_str();
         let value = args
@@ -302,21 +298,13 @@ mod tests {
             items.iter().map(|item| (*item).to_owned()).collect()
         };
 
-        assert!(parse_args(&args(&["--grpc"])).is_err(), "no cert/key");
+        assert!(parse_args(&args(&[])).is_err(), "no cert/key");
         assert!(
-            parse_args(&args(&[
-                "--grpc",
-                "--tls-cert",
-                "cert.pem",
-                "--tls-key",
-                "key.pem"
-            ]))
-            .is_err(),
+            parse_args(&args(&["--tls-cert", "cert.pem", "--tls-key", "key.pem"])).is_err(),
             "no credential"
         );
         assert!(
             parse_args(&args(&[
-                "--grpc",
                 "--tls-cert",
                 "cert.pem",
                 "--tls-key",
@@ -327,13 +315,22 @@ mod tests {
             .is_err(),
             "unknown flag"
         );
+        assert!(parse_args(&args(&["--tls-cert"])).is_err(), "missing value");
         assert!(
-            parse_args(&args(&["--grpc", "--tls-cert"])).is_err(),
-            "missing value"
+            parse_args(&args(&[
+                "--grpc",
+                "--tls-cert",
+                "cert.pem",
+                "--tls-key",
+                "key.pem",
+                "--token-file",
+                "token"
+            ]))
+            .is_err(),
+            "the retired --grpc flag is rejected"
         );
 
         let parsed = parse_args(&args(&[
-            "--grpc",
             "--tls-cert",
             "cert.pem",
             "--tls-key",

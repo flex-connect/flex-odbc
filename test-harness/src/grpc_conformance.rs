@@ -1,8 +1,7 @@
-//! End-to-end gRPC conformance helpers (feature `grpc`).
+//! End-to-end gRPC conformance helpers.
 //!
-//! The pipe tiers spawn a sidecar command through a temporary driver key. The
-//! gRPC tiers instead run the Rust server SDK in-process on a real loopback
-//! listener, mint their TLS material with `rcgen`, and install a `GrpcConfig`
+//! The tiers run the Rust server SDK in-process on a real loopback listener,
+//! mint their TLS material with `rcgen`, and install a `GrpcConfig`
 //! environment guard. The same `DriverApi` and lifecycle body then run
 //! unchanged over the remote transport.
 //!
@@ -101,7 +100,6 @@ impl GrpcConfig {
     pub fn new(endpoint: SocketAddr, options: GrpcConfigOptions<'_>) -> Self {
         let config = DriverConfigFixture::new();
         config.set("ProtocolType", "protobuf");
-        config.set("TransportType", "grpc");
         config.set(
             "TransportEndpoint",
             &format!("https://127.0.0.1:{}", endpoint.port()),
@@ -578,7 +576,7 @@ pub fn run_lifecycle(driver: &dyn DriverApi, config: &GrpcConfig) {
     );
 }
 
-/// The CLI `--grpc` path: start one CSV server, install its config, and run
+/// The CLI in-process path: start one CSV server, install its config, and run
 /// the lifecycle or the requested golden tiers once.
 pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<bool, String> {
     let pki = Pki::generate();
@@ -667,7 +665,6 @@ impl LifecycleConfig for NoLifecycle {
 /// The registry key that points the driver at a started gRPC server.
 fn grpc_registry(server: &GrpcCommandServer) -> DriverConfigFixture {
     let config = DriverConfigFixture::new();
-    config.set("TransportType", "grpc");
     config.set("ProtocolType", "protobuf");
     config.set("TransportEndpoint", &server.endpoint());
     config.set("TransportTlsCa", &server.ca_path().display().to_string());
@@ -679,7 +676,7 @@ fn grpc_registry(server: &GrpcCommandServer) -> DriverConfigFixture {
     config
 }
 
-/// The CLI `--grpc --sidecar` path: start each command once as a gRPC server,
+/// The CLI `--sidecar` path: start each command once as a gRPC server,
 /// install its registry key, and run the requested waves against that one
 /// server. The process is stopped and reaped when the iteration ends.
 pub fn run_cli_sidecars(

@@ -11,36 +11,21 @@ description = "Rust gRPC server SDK for flex-odbc sidecars"
 name = "flex_odbc_server"
 path = "src/lib.rs"
 
-[features]
-default = []
-# The TLS server, session runtime, and auth/cancel dispatch. The default build
-# compiles no tonic, matching `flex-odbc` and `flex-odbc-proto`.
-grpc = [
-    "dep:flex-odbc-proto",
-    "flex-odbc-proto/grpc",
-    "dep:prost",
-    "dep:rustls-pemfile",
-    "dep:thiserror",
-    "dep:tokio",
-    "dep:tokio-stream",
-    "dep:tonic",
-    "dep:zeroize",
-    "tokio/macros",
-    "tokio/net",
-    "tokio/rt-multi-thread",
-    "tokio/sync",
-    "tokio/time",
-]
-
 [dependencies]
-flex-odbc-proto = { path = "../flex-odbc-proto", optional = true }
-prost = { workspace = true, optional = true }
-rustls-pemfile = { workspace = true, optional = true }
-thiserror = { workspace = true, optional = true }
-tokio = { workspace = true, optional = true }
-tokio-stream = { workspace = true, features = ["net"], optional = true }
-tonic = { workspace = true, features = ["transport"], optional = true }
-zeroize = { workspace = true, optional = true }
+flex-odbc-proto = { path = "../flex-odbc-proto" }
+prost.workspace = true
+rustls-pemfile.workspace = true
+thiserror.workspace = true
+tokio = { workspace = true, features = [
+    "macros",
+    "net",
+    "rt-multi-thread",
+    "sync",
+    "time",
+] }
+tokio-stream = { workspace = true, features = ["net"] }
+tonic = { workspace = true, features = ["transport", "tls-ring"] }
+zeroize.workspace = true
 
 [dev-dependencies]
 rcgen = "0.14"

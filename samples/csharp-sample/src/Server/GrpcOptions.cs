@@ -9,7 +9,7 @@ using FlexOdbc.Sidecar.CSharp.Controller;
 
 namespace FlexOdbc.Sidecar.CSharp.Server;
 
-/// <summary>The parsed <c>--grpc</c> command line.</summary>
+/// <summary>The parsed command line.</summary>
 internal sealed class GrpcOptions
 {
     public required IPEndPoint Bind { get; init; }
@@ -26,19 +26,9 @@ internal sealed class GrpcOptions
 
     public bool UseOdbc { get; init; }
 
-    public static bool IsGrpcRequested(string[] args)
-    {
-        return Array.IndexOf(args, "--grpc") >= 0;
-    }
-
-    /// <summary>Parse the <c>--grpc</c> flags. Paths are not read here.</summary>
+    /// <summary>Parse the server flags. Paths are not read here.</summary>
     public static GrpcOptions Parse(string[] args)
     {
-        if (args.Length == 0 || args[0] != "--grpc")
-        {
-            throw new GrpcUsageException("`--grpc` must be the first argument");
-        }
-
         IPEndPoint? bind = null;
         string? tlsCert = null;
         string? tlsKey = null;
@@ -47,7 +37,7 @@ internal sealed class GrpcOptions
         long idleTimeoutMs = (long)GrpcLimits.DefaultIdleTimeout.TotalMilliseconds;
         bool useOdbc = false;
 
-        int index = 1;
+        int index = 0;
         while (index < args.Length)
         {
             string flag = args[index];
@@ -140,11 +130,11 @@ internal sealed class GrpcUsageException : Exception
     }
 }
 
-/// <summary>The <c>--grpc</c> mode: read the material, bind, and serve.</summary>
+/// <summary>The gRPC server entry point: read the material, bind, and serve.</summary>
 internal static class GrpcMode
 {
     public const string Usage =
-        "usage: csharp-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>\n"
+        "usage: csharp-sidecar --tls-cert <PEM> --tls-key <PEM>\n"
         + "           [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]\n"
         + "           [--idle-timeout-ms <N>] [--odbc]";
 

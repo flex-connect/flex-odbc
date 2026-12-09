@@ -1,7 +1,4 @@
-//! The gRPC mock mode and the `FLEX_ODBC_TEST_TRANSPORT` fixture (Phase 7,
-//! slice 3). Every case here needs the harness's `grpc` feature.
-
-#![cfg(feature = "grpc")]
+//! The gRPC mock mode and the gRPC driver-config fixture (Phase 7, slice 4).
 
 use std::io::{BufRead, BufReader};
 use std::net::SocketAddr;
@@ -11,9 +8,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
 use flex_odbc_test_harness::*;
-use flex_odbc_test_support::{
-    DriverConfigFixture, EnvGuard, GrpcCommandServer, TestTransport, test_transport,
-};
+use flex_odbc_test_support::{DriverConfigFixture, EnvGuard, GrpcCommandServer};
 
 const LISTEN_WAIT: Duration = Duration::from_secs(10);
 
@@ -25,7 +20,7 @@ fn mock_command() -> String {
     format!("\"{}\"", mock().display())
 }
 
-/// A mock started once with `--grpc`, its minted material, and its stderr.
+/// A mock started once with its TLS flags, minted material, and its stderr.
 struct MockGrpc {
     child: Child,
     addr: SocketAddr,
@@ -53,7 +48,6 @@ impl MockGrpc {
 
         let mut child = Command::new(mock())
             .args([
-                "--grpc",
                 "--tls-cert",
                 ca.to_str().expect("cert path"),
                 "--tls-key",
@@ -105,7 +99,6 @@ impl MockGrpc {
 
     fn config(&self) -> DriverConfigFixture {
         let config = DriverConfigFixture::new();
-        config.set("TransportType", "grpc");
         config.set("ProtocolType", "protobuf");
         config.set(
             "TransportEndpoint",
@@ -155,7 +148,7 @@ impl LifecycleConfig for Files {
 }
 
 #[test]
-fn mock_grpc_mode_serves_the_lifecycle_with_report_and_pid() {
+fn mock_serves_the_lifecycle_with_report_and_pid() {
     let temp = tempfile::tempdir().expect("tempdir");
     let report = temp.path().join("report.txt");
     let pidfile = temp.path().join("pid.txt");
@@ -188,7 +181,7 @@ fn mock_grpc_mode_serves_the_lifecycle_with_report_and_pid() {
 }
 
 #[test]
-fn mock_grpc_mode_prints_one_listening_line_before_serving() {
+fn mock_prints_one_listening_line_before_serving() {
     let temp = tempfile::tempdir().expect("tempdir");
     let report = temp.path().join("report.txt");
     let env = EnvGuard::new();
@@ -225,7 +218,7 @@ fn mock_grpc_mode_prints_one_listening_line_before_serving() {
 }
 
 #[test]
-fn mock_grpc_mode_requires_a_token_or_client_ca() {
+fn mock_requires_a_token_or_client_ca() {
     let temp = tempfile::tempdir().expect("tempdir");
     let ca = temp.path().join("server.pem");
     let key = temp.path().join("server-key.pem");
@@ -238,7 +231,7 @@ fn mock_grpc_mode_requires_a_token_or_client_ca() {
     let key = key.to_str().expect("key path");
 
     let missing_credential = Command::new(mock())
-        .args(["--grpc", "--tls-cert", ca, "--tls-key", key])
+        .args(["--tls-cert", ca, "--tls-key", key])
         .output()
         .expect("run the mock");
     assert!(
@@ -250,7 +243,7 @@ fn mock_grpc_mode_requires_a_token_or_client_ca() {
     assert!(stderr.contains("--client-ca"), "stderr: {stderr}");
 
     let missing_cert = Command::new(mock())
-        .args(["--grpc", "--tls-key", key, "--token-file", "token"])
+        .args(["--tls-key", key, "--token-file", "token"])
         .output()
         .expect("run the mock");
     assert!(!missing_cert.status.success(), "--tls-cert is required");
@@ -260,20 +253,31 @@ fn mock_grpc_mode_requires_a_token_or_client_ca() {
         String::from_utf8_lossy(&missing_cert.stderr)
     );
 
-    let not_first = Command::new(mock())
-        .args(["--tls-cert", ca, "--grpc"])
+    let retired_flag = Command::new(mock())
+        .args([
+            "--tls-cert",
+            ca,
+            "--tls-key",
+            key,
+            "--token-file",
+            "token",
+            "--grpc",
+        ])
         .output()
         .expect("run the mock");
-    assert!(!not_first.status.success(), "--grpc must be first");
     assert!(
-        String::from_utf8_lossy(&not_first.stderr).contains("first argument"),
+        !retired_flag.status.success(),
+        "the retired --grpc flag is rejected"
+    );
+    assert!(
+        String::from_utf8_lossy(&retired_flag.stderr).contains("unknown argument"),
         "stderr: {}",
-        String::from_utf8_lossy(&not_first.stderr)
+        String::from_utf8_lossy(&retired_flag.stderr)
     );
 }
 
 #[test]
-fn mock_grpc_mode_honors_the_sqlstate_switches() {
+fn mock_honors_the_sqlstate_switches() {
     let env = EnvGuard::new();
     env.set("MOCK_SIDECAR_MODE", "fail");
     env.set("MOCK_SIDECAR_SQLSTATE", "28000");
@@ -281,7 +285,6 @@ fn mock_grpc_mode_honors_the_sqlstate_switches() {
     let server = GrpcCommandServer::start(&mock_command()).expect("start the gRPC mock");
 
     let config = DriverConfigFixture::new();
-    config.set("TransportType", "grpc");
     config.set("ProtocolType", "protobuf");
     config.set("TransportEndpoint", &server.endpoint());
     config.set("TransportTlsCa", &server.ca_path().display().to_string());
@@ -309,10 +312,7 @@ fn mock_grpc_mode_honors_the_sqlstate_switches() {
 }
 
 #[test]
-fn grpc_fixture_reads_a_mode_set_after_construction() {
-    if test_transport() != TestTransport::Grpc {
-        return;
-    }
+fn fixture_reads_a_mode_set_after_construction() {
     let config = SidecarConfig::new(mock());
     // The forwarder spawns the child per accepted connection, so this reaches
     // it even though it is set after the fixture was built.
@@ -332,12 +332,8 @@ fn grpc_fixture_reads_a_mode_set_after_construction() {
 }
 
 #[test]
-fn grpc_fixture_writes_the_grpc_registry_key() {
-    if test_transport() != TestTransport::Grpc {
-        return;
-    }
+fn fixture_writes_the_grpc_registry_key() {
     let config = DriverConfigFixture::with_sidecar(mock());
-    assert_eq!(config.get("TransportType").as_deref(), Some("grpc"));
     assert_eq!(config.get("ProtocolType").as_deref(), Some("protobuf"));
     let endpoint = config.get("TransportEndpoint").expect("TransportEndpoint");
     assert!(
@@ -357,30 +353,43 @@ fn grpc_fixture_writes_the_grpc_registry_key() {
         Path::new(&token).exists(),
         "token file {token} should exist"
     );
+    assert_eq!(config.get("TransportType"), None);
     assert_eq!(config.get("SidecarCommand"), None);
     assert_eq!(config.get("IpcTimeoutMs"), None);
 }
 
 #[test]
-fn grpc_fixture_rejects_an_unknown_transport() {
+fn fixture_ignores_the_retired_transport_variable() {
     let env = EnvGuard::new();
-    env.set("FLEX_ODBC_TEST_TRANSPORT", "grpcx");
-    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-        DriverConfigFixture::with_sidecar(mock())
-    }));
-    let Err(payload) = result else {
-        panic!("an unknown transport must fail");
-    };
-    let message = payload
-        .downcast_ref::<String>()
-        .cloned()
-        .or_else(|| {
-            payload
-                .downcast_ref::<&str>()
-                .map(|text| (*text).to_owned())
-        })
-        .unwrap_or_default();
-    assert!(message.contains("grpcx"), "message: {message}");
-    assert!(message.contains("pipe"), "message: {message}");
-    assert!(message.contains("grpc"), "message: {message}");
+    env.set("FLEX_ODBC_TEST_TRANSPORT", "pipe");
+    let config = SidecarConfig::new(mock());
+
+    let environment = alloc_env();
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, environment),
+        "free env over the gRPC fixture",
+    );
+    let reported = config.reported();
+    assert!(
+        reported.contains("request hello"),
+        "the gRPC mock should have served the handshake: {reported:?}"
+    );
+}
+
+#[test]
+fn retired_framing_mode_names_are_ignored() {
+    let config = SidecarConfig::new(mock());
+    config.set_mode("garbage");
+
+    let environment = alloc_env();
+    expect_success(
+        free_handle(SQL_HANDLE_ENV, environment),
+        "free env with a retired framing mode",
+    );
+    let reported = config.reported();
+    assert!(
+        reported.contains("request hello"),
+        "a retired framing mode behaves as ok: {reported:?}"
+    );
+    config.clear_mode();
 }

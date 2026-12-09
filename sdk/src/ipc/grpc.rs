@@ -69,7 +69,7 @@ impl GrpcTransport {
 
     /// A plaintext in-process channel for the transport tests. Production
     /// constructors never accept plaintext.
-    #[cfg(all(test, feature = "grpc"))]
+    #[cfg(test)]
     pub(crate) fn connect_plaintext(endpoint: &str) -> Result<Self, IpcError> {
         let endpoint = Endpoint::from_shared(endpoint.to_owned())
             .map_err(|error| IpcError::Protocol(format!("invalid gRPC endpoint: {error}")))?
@@ -454,7 +454,7 @@ fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 /// An in-process loopback tonic server shared by the transport, sidecar, and
 /// environment tests.
-#[cfg(all(test, feature = "grpc"))]
+#[cfg(test)]
 pub(crate) mod test_support {
     use std::io;
     use std::pin::Pin;
@@ -648,7 +648,7 @@ pub(crate) mod test_support {
     }
 }
 
-#[cfg(all(test, feature = "grpc"))]
+#[cfg(test)]
 mod tests {
     use super::*;
 

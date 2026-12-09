@@ -1,9 +1,7 @@
 //! Inter-process transport abstraction.
 //!
-//! `transport.type` selects the message channel: `pipe` (the default) or the
-//! gRPC remote transport (ADR 0007; `sdk/src/ipc/grpc.rs`, behind the `grpc`
-//! feature). Security for a network endpoint is part of the gRPC transport
-//! (ADR 0008).
+//! The message channel is the gRPC remote transport over TLS (ADR 0007,
+//! ADR 0008; `sdk/src/ipc/grpc.rs`).
 //!
 //! ## The session seam
 //!
@@ -11,19 +9,15 @@
 //! sidecar connection. It sends and receives the
 //! [`flex_odbc_proto::Request`] / [`flex_odbc_proto::Response`] envelope and
 //! splits into independently owned send and receive halves, so the sidecar's
-//! writer and reader threads never share a lock. For the pipe, `ipc::frame` is
-//! a private codec: the framing bytes never cross this seam.
+//! writer and reader threads never share a lock.
 //!
 //! Dropping a half closes that end of the session. A transport also exposes a
-//! [`SessionAbort`], the action a missed deadline requires: the pipe kills and
-//! reaps the child, which closes the pipe and unblocks the threads, while a
-//! remote transport cancels the RPC or trips its cancellation token.
+//! [`SessionAbort`], the action a missed deadline requires: cancel the RPC or
+//! trip the transport's cancellation token.
 //!
-//! The per-request deadline stays enforced by the sidecar's waiter
-//! (`ipc.timeout.ms`), not by [`SessionReceiver::recv`]. The pipe cannot
-//! interrupt a synchronous read except by closing it, so the deadline is not a
-//! `recv` parameter; [`SessionAbort`] is the seam's cancellation token, and the
-//! supervisor applies the deadline and calls it.
+//! The per-request deadline is applied by the sidecar's waiter, not by
+//! [`SessionReceiver::recv`]: [`SessionAbort`] is the seam's cancellation
+//! token, and the sidecar applies the deadline and calls it.
 //!
 //! ## Message dispatch
 //!
@@ -49,9 +43,8 @@
 //!
 //! Dispatch is by `request_id`: a sidecar reader thread routes each response to
 //! the waiter registered for that id. One data request is outstanding per
-//! environment at a time, and a request that misses its `ipc.timeout.ms`
-//! deadline is aborted: the pipe kills and reaps the sidecar (ADR 0002), while
-//! a remote transport cancels the RPC.
+//! environment at a time, and a request that misses its deadline cancels the
+//! in-flight RPC (ADR 0007 §3).
 //!
 //! Cancellation is capability-negotiated in the handshake: the host sends a
 //! `CancelRequest` only when `HelloResponse.supports_cancel` is set, and the
@@ -60,10 +53,7 @@
 //! Trial-parsing is not a valid dispatch strategy: in proto3 an all-default
 //! message parses successfully as almost anything.
 
-pub mod frame;
-#[cfg(feature = "grpc")]
 pub mod grpc;
-pub mod pipe;
 
 use flex_odbc_proto::{Request, Response};
 
@@ -74,9 +64,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 
 /// A bidirectional, message-level session over one sidecar connection.
 ///
-/// The pipe frames each message with the private `ipc::frame` codec; the gRPC
-/// transport carries the same `Request`/`Response` envelope over unary
-/// `Sidecar.Call` without the frame prefix (ADR 0007).
+/// The gRPC transport carries the `Request`/`Response` envelope over unary
+/// `Sidecar.Call` (ADR 0007).
 pub trait SessionTransport: Send + 'static {
     /// Split into independently owned send and receive halves plus the abort
     /// action, so the sidecar's writer and reader threads never share a lock.
@@ -103,9 +92,8 @@ pub trait SessionReceiver: Send + 'static {
 /// The transport's response to a missed deadline.
 ///
 /// It MUST unblock an in-progress [`SessionReceiver::recv`], so a caller waiting
-/// on a response fails instead of hanging. The pipe kills and reaps the child,
-/// which closes the pipe; a remote transport cancels the RPC or trips its
-/// cancellation token. Idempotent and safe to call concurrently.
+/// on a response fails instead of hanging. The transport cancels the RPC or
+/// trips its cancellation token. Idempotent and safe to call concurrently.
 pub trait SessionAbort: Send + Sync + 'static {
     /// The per-request action: cancel the work a deadline abandoned, leaving
     /// the session usable where the transport allows it.
@@ -115,7 +103,7 @@ pub trait SessionAbort: Send + Sync + 'static {
     /// [`SessionReceiver::recv`] with `IpcError::Closed`, so the reader thread
     /// exits and `join` completes.
     ///
-    /// The default kills the transport, which is what the pipe's `abort` does.
+    /// The default uses the per-request action.
     fn close(&self) {
         self.abort();
     }

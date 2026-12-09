@@ -5,15 +5,12 @@ use std::time::Duration;
 
 use flex_odbc_proto::{AllocEnvRequest, HelloRequest, SetEnvAttrRequest, request, response};
 
-use crate::config::{DriverConfig, TransportType};
-use crate::error::IpcError;
-#[cfg(feature = "grpc")]
-use crate::error::SidecarError;
+use crate::config::DriverConfig;
+use crate::error::{IpcError, SidecarError};
 use crate::ipc::PROTOCOL_VERSION;
 use crate::odbc::auth::AuthCapabilities;
 use crate::odbc::handles::{self, Environment};
 use crate::odbc::*;
-use crate::platform::CommandSpec;
 use crate::sidecar::Sidecar;
 
 use super::common::{
@@ -42,17 +39,16 @@ pub(super) fn env_handshake_deadline() -> Duration {
     ENV_HANDSHAKE_TIMEOUT
 }
 
-/// Spawn or connect the sidecar for an environment and run the handshake and
+/// Connect the sidecar for an environment and run the handshake and
 /// `alloc_env`.
 ///
 /// A configuration discovery failure does not fail the allocation: the
 /// environment is returned host-only with the failure stored for the connect
 /// entrypoints. A configuration that loaded but cannot be used also returns a
-/// host-only environment with a stored `IM001`: an unsupported `protocol.type`,
-/// or a `grpc` transport when the `grpc` feature is off. For
-/// `grpc`, `protocol.type` is validated first and no command is parsed and no
-/// process is spawned. Failures after a valid configuration (command parse,
-/// spawn or connect, handshake, `alloc_env`) are errors with no handle.
+/// host-only environment with a stored `IM001`, including local TLS material
+/// and credential defects. A TLS handshake, trust, or hostname failure is an
+/// establish-time transport failure and stores `08001`. `alloc_env`
+/// rejections are errors with no handle.
 pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
     let loaded = match DriverConfig::load() {
         Ok(loaded) => loaded,
@@ -63,77 +59,28 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
     };
     env.set_config_base(Some(loaded.base.clone()));
 
-    if loaded.config.transport_type == TransportType::Grpc {
-        if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
-            env.record_config_state(
-                "IM001",
-                format!(
-                    "Unsupported protocol.type '{}': only 'protobuf' is implemented",
-                    loaded.config.protocol_type
-                ),
-            );
+    let plan = match loaded.config.grpc_client_plan(&loaded.base) {
+        Ok(plan) => plan,
+        Err(error) => {
+            // Local material and credential defects are IM001, not an
+            // authentication failure.
+            env.record_config_failure(&error);
             return Ok(());
         }
-        #[cfg(feature = "grpc")]
-        {
-            let plan = match loaded.config.grpc_client_plan(&loaded.base) {
-                Ok(plan) => plan,
-                Err(error) => {
-                    // Local material and credential defects are IM001, not an
-                    // authentication failure.
-                    env.record_config_failure(&error);
-                    return Ok(());
-                }
-            };
-            let sidecar = match Sidecar::connect_grpc(&plan) {
-                Ok(sidecar) => sidecar,
-                Err(SidecarError::Config(error)) => {
-                    env.record_config_failure(&error);
-                    return Ok(());
-                }
-                Err(error) => {
-                    // A TLS handshake, trust, or hostname failure is an
-                    // establish-time transport failure (ADR 0008 §5).
-                    env.record_config_state(
-                        "08001",
-                        format!("Cannot connect to the sidecar: {error}"),
-                    );
-                    return Ok(());
-                }
-            };
-            return finish_alloc_env_grpc(sidecar, env);
-        }
-        #[cfg(not(feature = "grpc"))]
-        {
-            env.record_config_state(
-                "IM001",
-                "Unsupported transport.type 'grpc': not implemented".to_owned(),
-            );
+    };
+    let sidecar = match Sidecar::connect_grpc(&plan) {
+        Ok(sidecar) => sidecar,
+        Err(SidecarError::Config(error)) => {
+            env.record_config_failure(&error);
             return Ok(());
         }
-    }
-
-    if !loaded.config.protocol_type.eq_ignore_ascii_case("protobuf") {
-        env.record_config_state(
-            "IM001",
-            format!(
-                "Unsupported protocol.type '{}': only 'protobuf' is implemented",
-                loaded.config.protocol_type
-            ),
-        );
-        return Ok(());
-    }
-
-    let command = loaded
-        .config
-        .implementation_cmd
-        .as_deref()
-        .unwrap_or_default();
-    let spec = CommandSpec::parse(command, Some(&loaded.base))
-        .map_err(|error| format!("Cannot launch the sidecar: {error}"))?;
-    let sidecar =
-        Sidecar::spawn(&spec).map_err(|error| format!("Cannot spawn the sidecar: {error}"))?;
-
+        Err(error) => {
+            // A TLS handshake, trust, or hostname failure is an establish-time
+            // transport failure (ADR 0008 §5).
+            env.record_config_state("08001", format!("Cannot connect to the sidecar: {error}"));
+            return Ok(());
+        }
+    };
     finish_alloc_env(sidecar, env)
 }
 
@@ -157,43 +104,14 @@ impl EstablishFailure {
             Self::Transport(message)
         }
     }
-
-    fn message(self) -> String {
-        match self {
-            Self::Transport(message) | Self::Timeout(message) | Self::Rejected(message) => message,
-        }
-    }
 }
 
 /// Run the `hello` and `alloc_env` handshake and install the session.
 ///
-/// Used for the pipe: a handshake or `alloc_env` failure shuts the session
-/// down and is reported as an allocation error with no handle. A handshake
-/// deadline follows the establish-time rule instead: the environment stays
-/// host-only with `08001` stored for the connect entrypoints.
+/// Any transport-level failure before the session exists leaves a host-only
+/// environment with `08001` stored for the connect entrypoints (ADR 0008 §5).
+/// An `alloc_env` rejection is an allocation error with no handle.
 fn finish_alloc_env(sidecar: Sidecar, env: &Environment) -> Result<(), String> {
-    match run_handshake(&sidecar) {
-        Ok(()) => {
-            install_sidecar(sidecar, env);
-            Ok(())
-        }
-        Err(EstablishFailure::Timeout(message)) => {
-            sidecar.shutdown();
-            env.record_config_state("08001", message);
-            Ok(())
-        }
-        Err(failure) => {
-            sidecar.shutdown();
-            Err(failure.message())
-        }
-    }
-}
-
-/// The gRPC establish phase: any transport-level failure before the session
-/// exists leaves a host-only environment with `08001` stored for the connect
-/// entrypoints (ADR 0008 §5).
-#[cfg(feature = "grpc")]
-fn finish_alloc_env_grpc(sidecar: Sidecar, env: &Environment) -> Result<(), String> {
     match run_handshake(&sidecar) {
         Ok(()) => {
             install_sidecar(sidecar, env);
@@ -467,48 +385,24 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use crate::config::test_support::TestDriverKey;
-    use crate::config::{
-        REGISTRY_PROTOCOL_TYPE, REGISTRY_SIDECAR_COMMAND, REGISTRY_TRANSPORT_ENDPOINT,
-        REGISTRY_TRANSPORT_TYPE,
-    };
+    use crate::config::{REGISTRY_PROTOCOL_TYPE, REGISTRY_TRANSPORT_ENDPOINT};
     use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
 
-    #[cfg(feature = "grpc")]
     use std::sync::atomic::{AtomicBool, Ordering};
-    #[cfg(feature = "grpc")]
     use std::time::{Duration, Instant};
 
-    #[cfg(feature = "grpc")]
     use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
-    #[cfg(feature = "grpc")]
     use flex_odbc_proto::tonic::codegen::async_trait;
-    #[cfg(feature = "grpc")]
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
-    #[cfg(feature = "grpc")]
     use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response};
 
-    #[cfg(feature = "grpc")]
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
-    #[cfg(feature = "grpc")]
     use crate::odbc::ffi::connection::SQLDriverConnect;
-    #[cfg(feature = "grpc")]
     use crate::odbc::ffi::statement::{SQLExecDirect, SQLSetStmtAttr};
-    #[cfg(feature = "grpc")]
     use crate::test_certs::TlsIdentity;
-
-    fn pipe_key(command: &Path) -> TestDriverKey {
-        let key = TestDriverKey::new();
-        key.set(
-            REGISTRY_SIDECAR_COMMAND,
-            &format!("\"{}\"", command.display()),
-        );
-        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-        key
-    }
 
     fn grpc_key(endpoint: &str) -> TestDriverKey {
         let key = TestDriverKey::new();
-        key.set(REGISTRY_TRANSPORT_TYPE, "grpc");
         key.set(REGISTRY_TRANSPORT_ENDPOINT, endpoint);
         key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
         key
@@ -572,7 +466,7 @@ mod tests {
         let failure = stored_state(handle).expect("stored failure");
         assert_eq!(failure.sql_state, "IM001");
         assert!(
-            failure.message.contains("protocol.type"),
+            failure.message.contains("transport.endpoint"),
             "{}",
             failure.message
         );
@@ -582,7 +476,8 @@ mod tests {
     #[test]
     fn alloc_handle_env_typed_registry_value_stores_im001() {
         let key = TestDriverKey::new();
-        key.set_u32(REGISTRY_SIDECAR_COMMAND, 7);
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set_u32(REGISTRY_TRANSPORT_ENDPOINT, 7);
 
         let handle = allocate_environment();
         let failure = stored_state(handle).expect("stored failure");
@@ -597,7 +492,7 @@ mod tests {
         let file = temp.path().join("driver.properties");
         std::fs::write(
             &file,
-            "implementation.cmd=sidecar.exe\nprotocol.type=protobuf\n",
+            "protocol.type=protobuf\ntransport.endpoint=https://127.0.0.1:443\n",
         )
         .expect("write driver.properties");
 
@@ -621,7 +516,7 @@ mod tests {
     #[test]
     fn alloc_handle_env_unsupported_protocol_type_stores_im001() {
         let key = TestDriverKey::new();
-        key.set(REGISTRY_SIDECAR_COMMAND, "sidecar.exe");
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
         key.set(REGISTRY_PROTOCOL_TYPE, "carrier-pigeon");
 
         let handle = allocate_environment();
@@ -635,54 +530,9 @@ mod tests {
         free_environment(handle);
     }
 
-    #[cfg(not(feature = "grpc"))]
-    #[test]
-    fn grpc_config_allocates_host_only_env_with_stored_im001() {
-        let _key = grpc_key("https://host:443");
-
-        let handle = allocate_environment();
-        let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_none());
-        let failure = stored_state(handle).expect("stored failure");
-        assert_eq!(failure.sql_state, "IM001");
-        assert!(failure.message.contains("grpc"), "{}", failure.message);
-        assert!(
-            failure.message.contains("not implemented"),
-            "{}",
-            failure.message
-        );
-        free_environment(handle);
-    }
-
-    #[cfg(not(feature = "grpc"))]
-    #[test]
-    fn grpc_with_ipc_mode_allocates_host_only_im001() {
-        let key = grpc_key("https://host:443");
-        key.set("IpcMode", "pipe");
-
-        let handle = allocate_environment();
-        let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_none());
-        let failure = stored_state(handle).expect("stored failure");
-        assert_eq!(failure.sql_state, "IM001");
-        assert!(failure.message.contains("grpc"), "{}", failure.message);
-        assert!(
-            failure.message.contains("not implemented"),
-            "{}",
-            failure.message
-        );
-        assert!(!failure.message.contains("ipc.mode"), "{}", failure.message);
-        free_environment(handle);
-    }
-
-    #[cfg(not(feature = "grpc"))]
     #[test]
     fn grpc_config_connect_reports_stored_im001() {
-        use std::sync::atomic::Ordering;
-
-        let _key = grpc_key("https://host:443");
+        let _key = grpc_key("https://example.com:443");
 
         let env_handle = allocate_environment();
         let mut dbc: SQLHANDLE = std::ptr::null_mut();
@@ -715,7 +565,7 @@ mod tests {
         assert_eq!(records.len(), 1);
         assert_eq!(records[0].state_str(), "IM001");
         assert!(
-            records[0].message.contains("grpc"),
+            records[0].message.contains("TransportTlsCert"),
             "{}",
             records[0].message
         );
@@ -728,24 +578,6 @@ mod tests {
         free_environment(env_handle);
     }
 
-    #[test]
-    fn grpc_non_protobuf_protocol_is_rejected_before_grpc_not_implemented() {
-        let key = grpc_key("https://host:443");
-        key.set(REGISTRY_PROTOCOL_TYPE, "carrier-pigeon");
-
-        let handle = allocate_environment();
-        let failure = stored_state(handle).expect("stored failure");
-        assert_eq!(failure.sql_state, "IM001");
-        assert!(
-            failure.message.contains("protocol.type"),
-            "{}",
-            failure.message
-        );
-        assert!(!failure.message.contains("not implemented"));
-        free_environment(handle);
-    }
-
-    #[cfg(feature = "grpc")]
     fn write_material(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, contents).expect("write test material");
@@ -754,7 +586,6 @@ mod tests {
 
     /// A TLS gRPC driver key (CA, server-name override, loopback token file)
     /// whose material lives in `dir`.
-    #[cfg(feature = "grpc")]
     fn grpc_tls_config(dir: &Path, endpoint: &str, identity: &TlsIdentity) -> TestDriverKey {
         let ca = write_material(dir, "ca.pem", identity.ca_cert.as_bytes());
         let token = write_material(dir, "token", b"env-token\n");
@@ -774,7 +605,6 @@ mod tests {
         key
     }
 
-    #[cfg(feature = "grpc")]
     fn wait_for_live(server: &TestServer, expected: usize) {
         let deadline = Instant::now() + WAIT;
         while server.live_connections() != expected && Instant::now() < deadline {
@@ -787,12 +617,10 @@ mod tests {
         );
     }
 
-    #[cfg(feature = "grpc")]
     struct HandshakeServer {
         free_env: std::sync::Arc<AtomicBool>,
     }
 
-    #[cfg(feature = "grpc")]
     #[async_trait]
     impl SidecarService for HandshakeServer {
         async fn call(
@@ -834,12 +662,10 @@ mod tests {
 
     /// Reject `hello` when `reject_hello`, otherwise reject `connect`. Every
     /// other call succeeds.
-    #[cfg(feature = "grpc")]
     struct RejectingServer {
         reject_hello: bool,
     }
 
-    #[cfg(feature = "grpc")]
     #[async_trait]
     impl SidecarService for RejectingServer {
         async fn call(
@@ -877,7 +703,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "grpc")]
     #[test]
     fn grpc_tls_config_connects_and_installs_the_sidecar() {
         let identity = TlsIdentity::generate();
@@ -908,7 +733,6 @@ mod tests {
         assert!(handles::get_env(id).is_none(), "the handle is freed");
     }
 
-    #[cfg(feature = "grpc")]
     #[test]
     fn rejected_first_call_leaves_a_host_only_env_with_08001() {
         let identity = TlsIdentity::generate();
@@ -963,7 +787,6 @@ mod tests {
         free_environment(env_handle);
     }
 
-    #[cfg(feature = "grpc")]
     #[test]
     fn mid_session_authentication_rejection_reports_08s01() {
         let identity = TlsIdentity::generate();
@@ -1030,13 +853,11 @@ mod tests {
     /// 1600 ms and reports when that handler finishes. The statement's
     /// `SQL_ATTR_QUERY_TIMEOUT` of one second misses while the handler keeps
     /// running on its blocking task.
-    #[cfg(feature = "grpc")]
     struct DelayedExecServer {
         delayed: AtomicBool,
         completed: std::sync::mpsc::Sender<()>,
     }
 
-    #[cfg(feature = "grpc")]
     #[async_trait]
     impl SidecarService for DelayedExecServer {
         async fn call(
@@ -1082,7 +903,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "grpc")]
     #[test]
     fn established_timeout_keeps_the_session_alive() {
         let identity = TlsIdentity::generate();
@@ -1188,10 +1008,8 @@ mod tests {
 
     /// Holds every `hello` for an hour; only the host's handshake deadline
     /// ends it.
-    #[cfg(feature = "grpc")]
     struct HungHelloServer;
 
-    #[cfg(feature = "grpc")]
     #[async_trait]
     impl SidecarService for HungHelloServer {
         async fn call(
@@ -1214,7 +1032,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "grpc")]
     #[test]
     fn hung_handshake_gives_host_only_env_and_08001_on_connect() {
         let identity = TlsIdentity::generate();
@@ -1267,93 +1084,6 @@ mod tests {
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
         free_environment(env_handle);
         server.shutdown();
-    }
-
-    #[test]
-    fn explicit_pipe_transport_spawns_and_round_trips() {
-        let mock = mock_sidecar_path();
-        let key = pipe_key(&mock);
-        key.set(REGISTRY_TRANSPORT_TYPE, "pipe");
-
-        let handle = allocate_environment();
-        let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_some());
-        assert!(stored_state(handle).is_none());
-
-        // SAFETY: valid handle and value pointer.
-        unsafe {
-            assert_eq!(
-                SQLSetEnvAttr(
-                    handle,
-                    SQL_ATTR_ODBC_VERSION,
-                    SQL_OV_ODBC3 as isize as SQLPOINTER,
-                    0
-                ),
-                SQL_SUCCESS
-            );
-        }
-        free_environment(handle);
-    }
-
-    #[test]
-    fn alloc_handle_env_spawn_failure_after_valid_config_still_returns_sql_error() {
-        let key = TestDriverKey::new();
-        key.set(
-            REGISTRY_SIDECAR_COMMAND,
-            r"C:\definitely\not\here\sidecar.exe",
-        );
-        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-
-        let mut handle: SQLHANDLE = std::ptr::null_mut();
-        // SAFETY: `handle` is writable; failure leaves it null.
-        assert_eq!(
-            unsafe { SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut handle) },
-            SQL_ERROR
-        );
-        assert!(handle.is_null());
-    }
-
-    fn mock_sidecar_path() -> PathBuf {
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"));
-        let target = std::env::var_os("CARGO_TARGET_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| manifest.join("..").join("target"));
-        let name = format!("flex-odbc-mock-sidecar{}", std::env::consts::EXE_SUFFIX);
-        for profile in ["debug", "release"] {
-            let candidate = target.join(profile).join(&name);
-            if candidate.is_file() {
-                return candidate;
-            }
-        }
-        panic!(
-            "mock sidecar not found under {}; run `cargo build -p flex-odbc-test-harness`",
-            target.display()
-        );
-    }
-
-    #[test]
-    fn config_failure_does_not_poison_a_later_env() {
-        let failed = {
-            let _failed_key = TestDriverKey::empty();
-            let failed = allocate_environment();
-            let failure = stored_state(failed).expect("stored failure");
-            assert_eq!(failure.sql_state, "IM002");
-            failed
-        };
-
-        let mock = mock_sidecar_path();
-        let _valid_key = pipe_key(&mock);
-        let healthy = allocate_environment();
-        let id = handles::from_handle(healthy).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_some());
-        assert!(stored_state(healthy).is_none());
-        free_environment(healthy);
-
-        let failure = stored_state(failed).expect("stored failure");
-        assert_eq!(failure.sql_state, "IM002");
-        free_environment(failed);
     }
 
     #[test]
@@ -1470,30 +1200,6 @@ mod tests {
         let id = handles::from_handle(handle).expect("handle");
         let env = handles::get_env(id).expect("env");
         assert_eq!(env.diags.records()[0].state_str(), "HY092");
-        free_environment(handle);
-    }
-
-    #[test]
-    fn set_env_attr_version_on_valid_env_still_round_trips() {
-        let mock = mock_sidecar_path();
-        let _key = pipe_key(&mock);
-        let handle = allocate_environment();
-
-        // SAFETY: valid handle and value pointer.
-        unsafe {
-            assert_eq!(
-                SQLSetEnvAttr(
-                    handle,
-                    SQL_ATTR_ODBC_VERSION,
-                    SQL_OV_ODBC2 as isize as SQLPOINTER,
-                    0
-                ),
-                SQL_SUCCESS
-            );
-        }
-        let id = handles::from_handle(handle).expect("handle");
-        let env = handles::get_env(id).expect("env");
-        assert_eq!(*handles::lock(&env.odbc_version), SQL_OV_ODBC2);
         free_environment(handle);
     }
 

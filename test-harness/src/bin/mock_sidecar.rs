@@ -1,19 +1,16 @@
 //! A minimal sidecar used by the host's end-to-end and ABI tests.
 //!
-//! It speaks the versioned protocol: 4-byte little-endian length prefix plus a
-//! [`flex_odbc_proto::Request`] / [`flex_odbc_proto::Response`] envelope, over
-//! stdin/stdout, with all logging on stderr.
+//! It speaks the versioned protocol: a [`flex_odbc_proto::Request`] /
+//! [`flex_odbc_proto::Response`] envelope over the unary `Sidecar.Call` TLS
+//! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|stall-after-alloc-connect|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
 //!
 //! `hang` serves the handshake, `alloc_env`, `set_env_attr`, `alloc_connect`,
-//! and `free_env`, then reads each later request and never replies;
-//! `hang-<operation>` (for example `hang-get-tables` or `hang-exec-direct`)
-//! stalls only that operation after the handshake; `stall-after-alloc-connect`
-//! serves the handshake, `alloc_env`, and `alloc_connect`, then stops reading
-//! entirely so a large following request fills the pipe; `slow` delays every
-//! reply by 100 ms.
+//! and `free_env`, then holds each later request; `hang-<operation>` (for
+//! example `hang-get-tables` or `hang-exec-direct`) holds only that operation
+//! after the handshake; `slow` delays every reply by 100 ms.
 //! `cancel-hang`
 //! advertises `supports_cancel`, serves the pre-connect requests normally, and
 //! holds a `connect` request without replying while it keeps reading: a
@@ -46,10 +43,7 @@
 //!   query with a text cell where an integer is expected so the host's
 //!   type-mismatch `HY000` path runs, `columns-batches` returns more
 //!   `SQLColumns` rows than one page holds so the host's catalog `fetch`
-//!   continuation is exercised, `garbage-after-connect` answers the
-//!   connect request with bytes that are not valid protobuf,
-//!   `truncated-frame`/`zero-length-frame`/`oversized-frame` emit a malformed
-//!   length prefix, `wrong-request-id` echoes a different id,
+//!   continuation is exercised, `wrong-request-id` echoes a different id,
 //!   `no-response-body` sends an envelope with no body, `alloc-env-fail`
 //!   rejects `alloc_env`, and `get-info-fail` rejects every `get_info`
 //!   request, `get-info-malformed` returns a successful reply with no
@@ -61,8 +55,8 @@
 //!   (`HY000`) path runs; `fetch-success-no-page` answers an execute with a
 //!   batch that has more rows, then answers the follow-up fetch with a
 //!   successful operation that carries no page; `die-after-prepare` exits
-//!   after the successful prepare reply so the following `execute` fails on
-//!   the pipe
+//!   after the successful prepare reply so the following `execute` fails
+//!   on the transport
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
@@ -79,7 +73,7 @@
 //! the next `Page`, or an empty one when nothing remains.
 
 use std::collections::{HashMap, HashSet};
-use std::io::{Read, Write};
+use std::io::Write;
 
 use flex_odbc_proto::{
     ApiKeyLocation, AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column,
@@ -88,9 +82,7 @@ use flex_odbc_proto::{
     ParameterMetadata, Request, Response, Result as ResultMeta, Row, TimestampValue, Value,
     auth_material, get_info_response, request, response, value,
 };
-use prost::Message;
 
-const MAX_FRAME_BYTES: usize = 64 * 1024 * 1024;
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const DEMO_ROW_COUNT: usize = 6;
@@ -3367,155 +3359,37 @@ fn redact_segment(segment: &str) -> String {
 }
 
 const GRPC_USAGE: &str = "\
-usage: flex-odbc-mock-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>
+usage: flex-odbc-mock-sidecar --tls-cert <PEM> --tls-key <PEM>
            [--bind <ADDR>] (--token-file <PATH> | --client-ca <PEM>)
            [--idle-timeout-ms <N>]";
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    if args.iter().any(|arg| arg == "--grpc") {
-        if args.first().is_some_and(|first| first == "--grpc") {
-            #[cfg(feature = "grpc")]
-            {
-                grpc_mode::run(&args);
-                return;
-            }
-            #[cfg(not(feature = "grpc"))]
-            {
-                eprintln!(
-                    "mock-sidecar: `--grpc` requires a build with the `grpc` feature\n{GRPC_USAGE}"
-                );
-                std::process::exit(2);
-            }
-        }
-        eprintln!("mock-sidecar: `--grpc` must be the first argument\n{GRPC_USAGE}");
-        std::process::exit(2);
-    }
-
-    let mode = env_var("MOCK_SIDECAR_MODE").unwrap_or_else(|| "ok".to_owned());
-
-    if let Some(pidfile) = env_var("MOCK_SIDECAR_PIDFILE") {
-        let _ = std::fs::write(pidfile, std::process::id().to_string());
-    }
-
-    if mode == "close" {
-        return;
-    }
-
-    let stdin = std::io::stdin();
-    let mut reader = stdin.lock();
-    let stdout = std::io::stdout();
-    let mut writer = stdout.lock();
-
-    let mut state = MockState::new(mode, HangMode::Forever);
-    let mut first_request = true;
-
-    loop {
-        let payload = match read_frame(&mut reader) {
-            Ok(Some(payload)) => payload,
-            Ok(None) => break,
-            Err(error) => {
-                eprintln!("mock-sidecar: framing error: {error}");
-                break;
-            }
-        };
-
-        if state.mode == "garbage" && first_request {
-            // A well-formed frame carrying bytes that are not valid protobuf,
-            // so the host fails while decoding rather than while framing.
-            let _ = write_frame(&mut writer, &[0xFF]);
-            break;
-        }
-        first_request = false;
-
-        let request = match Request::decode(payload.as_slice()) {
-            Ok(request) => request,
-            Err(error) => {
-                eprintln!("mock-sidecar: could not decode the request: {error}");
-                break;
-            }
-        };
-        let is_connect = matches!(&request.body, Some(request::Body::Connect(_)));
-        let dispatch = state.dispatch(request);
-
-        if dispatch.skip_reply {
-            for frame in dispatch.extra_frames {
-                let _ = write_frame(&mut writer, &frame.encode_to_vec());
-            }
-            continue;
-        }
-        if dispatch.direct {
-            let _ = write_frame(&mut writer, &dispatch.reply.encode_to_vec());
-            continue;
-        }
-
-        // Framing-level faults: write a deliberately malformed length prefix
-        // (or nothing) and exit, so the host fails before decoding a reply.
-        if state.mode == "garbage-after-connect" && is_connect {
-            let _ = write_frame(&mut writer, &[0xFF]);
-            break;
-        }
-        if state.mode == "truncated-frame" {
-            let _ = writer.write_all(&[0u8, 0u8]);
-            break;
-        }
-        if state.mode == "zero-length-frame" {
-            let _ = writer.write_all(&0u32.to_le_bytes());
-            break;
-        }
-        if state.mode == "oversized-frame" {
-            let _ = writer.write_all(&(MAX_FRAME_BYTES as u32 + 1).to_le_bytes());
-            break;
-        }
-
-        let reply = dispatch.reply;
-
-        if write_frame(&mut writer, &reply.encode_to_vec()).is_err() {
-            break;
-        }
-        if dispatch.stall {
-            // Stop reading entirely. The host's next request (a large connect
-            // string) fills the pipe; only a deadline can bound it.
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(3600));
-            }
-        }
-        if dispatch.die_after || (dispatch.free_env && state.mode != "hang") {
-            break;
-        }
-    }
+    grpc_mode::run(&args);
 }
 
-/// The per-session mock state shared by the pipe loop and the gRPC session.
+/// The per-session mock state.
 struct MockState {
     mode: String,
     session: Session,
     env_live: bool,
     held_connect: Option<(u64, u64)>,
-    stall: bool,
     hang: HangMode,
 }
 
-/// How long a `hang` mode withholds its reply.
+/// How long a `hang` mode withholds its reply: past the tested deadlines, then
+/// the session mutex is released so teardown can proceed.
 #[derive(Clone, Copy)]
 enum HangMode {
-    /// The pipe holds until the host deadline kills the process.
-    Forever,
-    /// gRPC holds past the tested deadlines, then releases the session mutex
-    /// so teardown can proceed.
-    #[cfg(feature = "grpc")]
     Bounded,
 }
 
-/// One dispatch result, consumed by whichever transport is driving.
+/// One dispatch result.
 struct Dispatch {
     reply: Response,
     free_env: bool,
     die_after: bool,
-    stall: bool,
-    extra_frames: Vec<Response>,
     skip_reply: bool,
-    direct: bool,
 }
 
 impl Dispatch {
@@ -3524,23 +3398,13 @@ impl Dispatch {
             reply,
             free_env: false,
             die_after: false,
-            stall: false,
-            extra_frames: Vec::new(),
             skip_reply: false,
-            direct: false,
         }
     }
 
     fn exit_after(reply: Response) -> Self {
         Self {
             die_after: true,
-            ..Self::new(reply)
-        }
-    }
-
-    fn direct(reply: Response) -> Self {
-        Self {
-            direct: true,
             ..Self::new(reply)
         }
     }
@@ -3553,7 +3417,6 @@ impl MockState {
             session: Session::new(),
             env_live: false,
             held_connect: None,
-            stall: false,
             hang,
         }
     }
@@ -3584,12 +3447,11 @@ impl MockState {
         };
 
         // Take the mutable state out so the shared match can keep using the
-        // same local names the pipe loop used.
+        // same local names.
         let mode = self.mode.clone();
         let mut session = std::mem::replace(&mut self.session, Session::new());
         let mut env_live = self.env_live;
         let mut held_connect = self.held_connect;
-        let mut stall = self.stall;
 
         if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
             let _ = std::fs::OpenOptions::new()
@@ -3638,14 +3500,12 @@ impl MockState {
             self.session = session;
             self.env_live = env_live;
             self.held_connect = held_connect;
-            self.stall = stall;
-            return Dispatch::direct(operation(request_id, false, &state, &message, 0, None));
+            return Dispatch::new(operation(request_id, false, &state, &message, 0, None));
         }
 
         let mut free_env = false;
         let mut die_after = false;
         let mut skip_reply = false;
-        let mut extra_frames: Vec<Response> = Vec::new();
         let mut reply = match body {
             request::Body::Hello(_) => {
                 let version = if mode == "bad-version" {
@@ -3717,9 +3577,6 @@ impl MockState {
                 let connection_id = session.next_connection_id;
                 session.next_connection_id += 1;
                 session.connections.insert(connection_id, false);
-                if mode == "stall-after-alloc-connect" {
-                    stall = true;
-                }
                 operation(request_id, true, "", "", connection_id, None)
             }
             request::Body::AuthConfig(_) => {
@@ -4749,16 +4606,12 @@ impl MockState {
                 }
             }
             // No worker here, so cancellation is never advertised or accepted.
-            // `cancel-hang` is the exception: it advertises support and holds a
-            // connect so the cancel exchange can be exercised.
             request::Body::Cancel(cancel) => {
                 if mode == "cancel-hang" {
                     match held_connect {
-                        Some((held_id, held_connection_id))
-                            if held_id == cancel.target_request_id =>
-                        {
+                        Some((held_id, _)) if held_id == cancel.target_request_id => {
                             held_connect = None;
-                            let acknowledgement = response(
+                            response(
                                 request_id,
                                 response::Body::Cancel(CancelResponse {
                                     target_request_id: cancel.target_request_id,
@@ -4767,25 +4620,10 @@ impl MockState {
                                     sql_state: String::new(),
                                     error_message: String::new(),
                                 }),
-                            );
-                            // The original operation completes after the
-                            // acknowledgement, as ADR 0002 decision 5 requires.
-                            let cancelled = operation(
-                                held_id,
-                                false,
-                                "HY008",
-                                "operation cancelled",
-                                held_connection_id,
-                                None,
-                            );
-                            extra_frames.push(acknowledgement);
-                            extra_frames.push(cancelled);
-                            skip_reply = true;
-                            operation(request_id, true, "", "", held_connection_id, None)
+                            )
                         }
                         // Defensive: the host validates the cancel target
-                        // against its in-flight record before writing a frame,
-                        // so only a direct-frame client reaches this arm.
+                        // against its in-flight record before writing a frame.
                         _ => response(
                             request_id,
                             response::Body::Cancel(CancelResponse {
@@ -4815,10 +4653,8 @@ impl MockState {
         self.session = session;
         self.env_live = env_live;
         self.held_connect = held_connect;
-        self.stall = stall;
 
-        // Reply-level faults live in the transport-neutral dispatch so the
-        // gRPC session reproduces them, not only the pipe loop.
+        // Reply-level faults live in the transport-neutral dispatch.
         if mode == "wrong-request-id" {
             reply.request_id = reply.request_id.wrapping_add(1);
         } else if mode == "no-response-body" {
@@ -4829,28 +4665,19 @@ impl MockState {
             reply,
             free_env,
             die_after,
-            stall,
-            extra_frames,
             skip_reply,
-            direct: false,
         }
     }
 }
 
-/// Withhold a reply. The pipe holds until the host deadline kills the process;
-/// a gRPC session is kept after a deadline, so the hold is bounded and the
-/// abandoned call still answers.
+/// Withhold a reply past the tested deadlines, then answer the abandoned call
+/// so the session can be torn down.
 fn hold(hang: HangMode) {
     match hang {
-        HangMode::Forever => loop {
-            std::thread::sleep(std::time::Duration::from_secs(3600));
-        },
-        #[cfg(feature = "grpc")]
         HangMode::Bounded => std::thread::sleep(std::time::Duration::from_secs(2)),
     }
 }
 
-#[cfg(feature = "grpc")]
 mod grpc_mode {
     use std::net::SocketAddr;
     use std::path::PathBuf;
@@ -4949,7 +4776,7 @@ mod grpc_mode {
         std::process::exit(2);
     }
 
-    /// The parsed `--grpc` arguments.
+    /// The parsed server arguments.
     struct Options {
         tls_cert: PathBuf,
         tls_key: PathBuf,
@@ -4968,7 +4795,7 @@ mod grpc_mode {
             let mut client_ca = None;
             let mut idle_timeout = DEFAULT_IDLE_TIMEOUT;
 
-            let mut index = 1;
+            let mut index = 0;
             while index < args.len() {
                 let flag = args[index].as_str();
                 let value = args
@@ -5040,7 +4867,7 @@ mod grpc_mode {
     impl SessionHandler for MockSession {
         fn call(&mut self, request: Request) -> SessionReply {
             // A `die-after-*` reply is already on its way; the next request
-            // finds a dead transport, as it does when the pipe loop exits.
+            // finds a dead transport.
             if self.die_after {
                 std::process::exit(0);
             }
@@ -5055,8 +4882,7 @@ mod grpc_mode {
             }
             if dispatch.free_env && self.state.mode != "hang" {
                 // The host ignores the `free_env` reply; exiting here makes
-                // the environment free observable as process death, as the
-                // pipe loop's exit does.
+                // the environment free observable as process death.
                 std::process::exit(0);
             }
             SessionReply {
@@ -5065,39 +4891,6 @@ mod grpc_mode {
             }
         }
     }
-}
-
-fn read_frame<R: Read>(reader: &mut R) -> std::io::Result<Option<Vec<u8>>> {
-    let mut length_bytes = [0u8; 4];
-    match reader.read_exact(&mut length_bytes) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::UnexpectedEof => return Ok(None),
-        Err(error) => return Err(error),
-    }
-
-    let length = u32::from_le_bytes(length_bytes) as usize;
-    if length == 0 {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "empty frame",
-        ));
-    }
-    if length > MAX_FRAME_BYTES {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            "frame too large",
-        ));
-    }
-
-    let mut payload = vec![0u8; length];
-    reader.read_exact(&mut payload)?;
-    Ok(Some(payload))
-}
-
-fn write_frame<W: Write>(writer: &mut W, payload: &[u8]) -> std::io::Result<()> {
-    writer.write_all(&(payload.len() as u32).to_le_bytes())?;
-    writer.write_all(payload)?;
-    writer.flush()
 }
 
 #[cfg(test)]

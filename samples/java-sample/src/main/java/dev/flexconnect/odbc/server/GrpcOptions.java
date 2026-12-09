@@ -17,19 +17,19 @@ import java.net.InetSocketAddress;
 import java.nio.file.Files;
 import java.nio.file.Path;
 
-/** The parsed {@code --grpc} command line and the sample mode glue. */
+/** The parsed command line and the sample server glue. */
 public final class GrpcOptions {
     private static final String DEFAULT_BIND = "127.0.0.1:8443";
 
     private static final String USAGE =
-        "usage: java-sidecar --grpc --tls-cert <PEM> --tls-key <PEM>\n"
+        "usage: java-sidecar --tls-cert <PEM> --tls-key <PEM>\n"
         + "           [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]\n"
         + "           [--idle-timeout-ms <N>]";
 
     private GrpcOptions() {
     }
 
-    /** The parsed {@code --grpc} flags. Paths are not read here. */
+    /** The parsed server flags. Paths are not read here. */
     public record Options(
         InetSocketAddress bind,
         Path tlsCert,
@@ -39,21 +39,8 @@ public final class GrpcOptions {
         long idleTimeoutMs) {
     }
 
-    public static boolean isGrpcRequested(String[] args) {
-        for (String arg : args) {
-            if ("--grpc".equals(arg)) {
-                return true;
-            }
-        }
-        return false;
-    }
-
     /** Parse the flags. Throws {@link GrpcUsageException} on a usage error. */
     public static Options parse(String[] args) {
-        if (args.length == 0 || !"--grpc".equals(args[0])) {
-            throw new GrpcUsageException("`--grpc` must be the first argument");
-        }
-
         InetSocketAddress bind = null;
         Path tlsCert = null;
         Path tlsKey = null;
@@ -61,7 +48,7 @@ public final class GrpcOptions {
         Path tokenFile = null;
         long idleTimeoutMs = GrpcConfig.DEFAULT_IDLE_TIMEOUT_MS;
 
-        int index = 1;
+        int index = 0;
         while (index < args.length) {
             String flag = args[index];
             if (index + 1 >= args.length) {

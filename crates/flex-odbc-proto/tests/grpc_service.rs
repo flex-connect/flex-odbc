@@ -1,4 +1,3 @@
-#![cfg(feature = "grpc")]
 //! Compile-time proof that the generated gRPC stubs reuse this crate's message
 //! types.
 //!

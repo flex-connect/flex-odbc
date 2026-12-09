@@ -385,10 +385,10 @@ pub mod registry {
     }
 }
 
-/// A parsed sidecar command: the program plus its arguments.
+/// A parsed command line: the program plus its arguments.
 ///
-/// `SidecarCommand` is a full command line, so passing it straight to
-/// `Command::new` would fail for anything with arguments or a quoted path.
+/// A full command line, so passing it straight to `Command::new` would fail
+/// for anything with arguments or a quoted path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CommandSpec {
     pub program: PathBuf,

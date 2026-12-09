@@ -1,4 +1,4 @@
-//! The `FLEX_ODBC_TEST_TRANSPORT=grpc` fixture (Phase 7, slice 3).
+//! The gRPC fixture for the ABI and SDK tiers.
 //!
 //! Two shapes share the same minted PKI and command-line handling:
 //!
@@ -123,7 +123,6 @@ pub fn split_command_line(raw: &str) -> Result<Vec<String>, String> {
 /// The flags every gRPC fixture appends to a bare sidecar command.
 fn grpc_flags(paths: &Paths, bind: &str) -> Vec<String> {
     vec![
-        "--grpc".to_owned(),
         "--tls-cert".to_owned(),
         paths.cert.display().to_string(),
         "--tls-key".to_owned(),

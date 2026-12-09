@@ -3,19 +3,15 @@
 //! A [`Session`] is the protocol half of a sidecar connection: it holds the
 //! pending waiters, the one-data and one-cancel round-trip slots, the in-flight
 //! record cancel reads, request-id routing, the `supports_cancel` capability,
-//! and the per-request deadline. Session supervision (spawn or connect,
-//! threads, abort) lives in [`crate::supervisor::SessionSupervisor`], which
-//! shares a `Session` with its reader and writer threads.
+//! and the per-request deadline. Transport supervision (connect, threads,
+//! abort) lives in [`crate::sidecar`], which shares a `Session` with its reader
+//! and writer threads.
 //!
 //! ## Dispatch
 //!
-//! One data request is outstanding per environment at a time and the sidecar
-//! answers in order. Responses are routed by `request_id`. An ordered session
-//! (the pipe) also lets a lone waiter of the response's kind accept a
-//! mismatched id so its echo check reports a protocol error instead of a
-//! deadline, never crossing data and cancel kinds. An unordered session (gRPC)
-//! drops a response whose id has no waiter: its request already gave up, and
-//! calls may complete out of order.
+//! One data request is outstanding per environment at a time. Responses are
+//! routed by `request_id`; a response whose id has no waiter is dropped,
+//! because its request already gave up and calls may complete out of order.
 //!
 //! ## Cancellation
 //!
@@ -30,9 +26,8 @@
 //! Each request carries its own deadline, derived from the ODBC attribute that
 //! governs the operation (`None` waits without a deadline). A cancel
 //! acknowledgement waits under the deadline of the operation it targets. A
-//! missed deadline follows the transport's fate: the pipe kills the session,
-//! so later calls fail fast (ADR 0002 decision 2), while gRPC cancels only the
-//! request and keeps the session usable (ADR 0007 §3).
+//! missed deadline cancels only that request and keeps the session usable
+//! (ADR 0007 §3).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -45,18 +40,7 @@ use flex_odbc_proto::{Response, request, response};
 use crate::error::IpcError;
 use crate::ipc::PROTOCOL_VERSION;
 
-/// Which channel a pending response belongs to.
-///
-/// The lone-waiter fallback must not hand a cancel acknowledgement to a data
-/// waiter (or vice versa), so waiters are tagged and the fallback only considers
-/// waiters of the same kind.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum WaiterKind {
-    Data,
-    Cancel,
-}
-
-type Waiter = (WaiterKind, Sender<Response>);
+type Waiter = Sender<Response>;
 
 /// Responses awaiting their waiter, keyed by the request id they answer.
 type Pending = Mutex<HashMap<u64, Waiter>>;
@@ -251,8 +235,7 @@ pub(crate) fn plan_cancel(
 /// The protocol state of one sidecar connection.
 pub(crate) struct Session {
     pending: Pending,
-    /// Set when the transport stops; the pipe's deadline fate also sets it
-    /// early, while gRPC's per-request abort leaves it clear.
+    /// Set when the transport stops.
     dead: AtomicBool,
     /// One data request in flight per environment (ADR 0002 decision 1).
     slot: Mutex<()>,
@@ -268,27 +251,12 @@ pub(crate) struct Session {
     /// error is reported to the in-flight waiter as `Unauthenticated` instead
     /// of the generic closed-session error.
     auth_failed: AtomicBool,
-    /// Whether responses arrive in request order. The pipe answers in order and
-    /// keeps the lone-waiter fallback; gRPC calls may complete out of order
-    /// after a timeout, so it drops a response with no waiter.
-    ordered: bool,
 }
 
 impl Session {
-    /// An ordered session: the pipe, and every test that models in-order
-    /// delivery.
+    /// A session whose calls may complete out of order after a timeout, so a
+    /// late response is dropped rather than misrouted.
     pub(crate) fn new() -> Self {
-        Self::with_order(true)
-    }
-
-    /// An unordered session for a transport whose calls may complete out of
-    /// order, so a late response is dropped rather than misrouted.
-    #[cfg(feature = "grpc")]
-    pub(crate) fn new_remote() -> Self {
-        Self::with_order(false)
-    }
-
-    fn with_order(ordered: bool) -> Self {
         Self {
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
@@ -297,7 +265,6 @@ impl Session {
             cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
             auth_failed: AtomicBool::new(false),
-            ordered,
         }
     }
 
@@ -311,9 +278,9 @@ impl Session {
     }
 
     /// Register a waiter for `request_id` and return its response channel.
-    pub(crate) fn register(&self, request_id: u64, kind: WaiterKind) -> Receiver<Response> {
+    pub(crate) fn register(&self, request_id: u64) -> Receiver<Response> {
         let (sender, receiver) = mpsc::channel();
-        lock(&self.pending).insert(request_id, (kind, sender));
+        lock(&self.pending).insert(request_id, sender);
         receiver
     }
 
@@ -375,7 +342,7 @@ impl Session {
     pub(crate) fn dispatch(&self, response: Response) {
         self.clear_in_flight_if(response.request_id);
         let mut waiters = lock(&self.pending);
-        dispatch_response(&mut waiters, response, self.ordered);
+        dispatch_response(&mut waiters, response);
     }
 
     /// Mark the transport dead and wake every waiter.
@@ -435,43 +402,12 @@ fn wait_for(
 
 /// Hand a response to the waiter for its request id.
 ///
-/// With a single waiter of the response's kind, an ordered session routes a
-/// mismatched id to it so the waiter's echo check reports a protocol error
-/// instead of a deadline. The fallback is limited to the same kind so a late
-/// cancel acknowledgement cannot reach a data waiter (or the reverse); it also
-/// requires exactly one waiter of that kind.
-///
-/// An unordered session (gRPC) drops a response whose id has no waiter: its
-/// request already gave up, and the next request may have registered by then.
-fn dispatch_response(waiters: &mut HashMap<u64, Waiter>, response: Response, ordered: bool) {
-    if let Some((_, sender)) = waiters.remove(&response.request_id) {
+/// A response whose id has no waiter is dropped: its request already gave up,
+/// and the next request may have registered by then.
+fn dispatch_response(waiters: &mut HashMap<u64, Waiter>, response: Response) {
+    if let Some(sender) = waiters.remove(&response.request_id) {
         let _ = sender.send(response);
-        return;
     }
-
-    if !ordered {
-        return;
-    }
-
-    let kind = match &response.body {
-        Some(response::Body::Cancel(_)) => WaiterKind::Cancel,
-        _ => WaiterKind::Data,
-    };
-    let sole = {
-        let mut matching = waiters
-            .iter()
-            .filter(|(_, (waiter_kind, _))| *waiter_kind == kind);
-        match (matching.next(), matching.next()) {
-            (Some((id, _)), None) => Some(*id),
-            _ => None,
-        }
-    };
-    if let Some(id) = sole {
-        if let Some((_, sender)) = waiters.remove(&id) {
-            let _ = sender.send(response);
-        }
-    }
-    // Otherwise the request already gave up; drop the late response.
 }
 
 /// Take the single cancel-control slot without blocking.
@@ -700,10 +636,10 @@ mod tests {
         let mut waiters = HashMap::new();
         let (data_sender, data_receiver) = mpsc::channel();
         let (cancel_sender, cancel_receiver) = mpsc::channel();
-        waiters.insert(1, (WaiterKind::Data, data_sender));
-        waiters.insert(2, (WaiterKind::Cancel, cancel_sender));
+        waiters.insert(1, data_sender);
+        waiters.insert(2, cancel_sender);
 
-        dispatch_response(&mut waiters, cancel_response(2, 1, true), true);
+        dispatch_response(&mut waiters, cancel_response(2, 1, true));
 
         assert!(
             data_receiver.try_recv().is_err(),
@@ -717,34 +653,10 @@ mod tests {
     }
 
     #[test]
-    fn the_lone_waiter_fallback_does_not_cross_data_and_cancel() {
-        // A mismatched data response must not reach a lone cancel waiter.
-        let mut only_cancel = HashMap::new();
-        let (cancel_sender, cancel_receiver) = mpsc::channel();
-        only_cancel.insert(2, (WaiterKind::Cancel, cancel_sender));
-        let data_response = Response {
-            protocol_version: PROTOCOL_VERSION,
-            request_id: 3,
-            body: Some(response::Body::Operation(Default::default())),
-        };
-        dispatch_response(&mut only_cancel, data_response, true);
-        assert!(cancel_receiver.try_recv().is_err());
-        assert_eq!(only_cancel.len(), 1, "the cancel waiter stays registered");
-
-        // A mismatched cancel response must not reach a lone data waiter.
-        let mut only_data = HashMap::new();
-        let (data_sender, data_receiver) = mpsc::channel();
-        only_data.insert(1, (WaiterKind::Data, data_sender));
-        dispatch_response(&mut only_data, cancel_response(2, 1, true), true);
-        assert!(data_receiver.try_recv().is_err());
-        assert_eq!(only_data.len(), 1, "the data waiter stays registered");
-    }
-
-    #[test]
-    fn an_unordered_session_drops_a_late_response_without_misrouting_it() {
+    fn a_late_response_is_dropped_without_misrouting_it() {
         let mut waiters = HashMap::new();
         let (sender, receiver) = mpsc::channel();
-        waiters.insert(5, (WaiterKind::Data, sender));
+        waiters.insert(5, sender);
 
         // Request 1 timed out and removed its waiter; the later request 5 is
         // registered when its stale response arrives.
@@ -753,7 +665,7 @@ mod tests {
             request_id: 1,
             body: Some(response::Body::Operation(Default::default())),
         };
-        dispatch_response(&mut waiters, late, false);
+        dispatch_response(&mut waiters, late);
         assert!(
             receiver.try_recv().is_err(),
             "the late response is dropped, not handed to the later waiter"
@@ -766,7 +678,7 @@ mod tests {
             request_id: 5,
             body: Some(response::Body::Operation(Default::default())),
         };
-        dispatch_response(&mut waiters, own, false);
+        dispatch_response(&mut waiters, own);
         assert_eq!(
             receiver
                 .try_recv()

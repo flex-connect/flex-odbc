@@ -163,11 +163,14 @@ fn a_discovery_or_spawn_failure_is_an_inline_failure() {
         assert!(matches!(outcome, TestOutcome::Failed { .. }), "{outcome:?}");
     }
 
-    // An absolute command that cannot be spawned: environment allocation fails
-    // with a message, not a panic.
+    // A loopback endpoint with no listener: environment allocation leaves a
+    // host-only environment with a message, not a panic.
     let _config = DriverConfigFixture::new();
-    _config.set("SidecarCommand", r"C:\does-not-exist\flex-odbc-sidecar.exe");
     _config.set("ProtocolType", "protobuf");
+    _config.set("TransportEndpoint", "https://127.0.0.1:1");
+    let token = _config.dir().join("token");
+    std::fs::write(&token, "setup-token\n").expect("write the token");
+    _config.set("TransportTokenFile", &token.display().to_string());
     match HostConnectionTester::new().test(&request()) {
         TestOutcome::Failed { message, .. } => assert!(!message.is_empty()),
         other => panic!("expected an inline failure, got {other:?}"),

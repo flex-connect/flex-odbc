@@ -24,7 +24,7 @@ sidecar it spawns, so the CSV-backed samples read the source fixtures without
 manual environment setup. With neither `--replay` nor `--queries`, it runs the
 fixed connection lifecycle instead.
 
-The command is a full `SidecarCommand` line, so quoted paths and runtimes
+The command is a full gRPC server command line, so quoted paths and runtimes
 work:
 
 ```

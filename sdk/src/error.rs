@@ -16,14 +16,8 @@ pub enum ConfigError {
     #[error("missing required property '{0}'")]
     MissingProperty(&'static str),
 
-    #[error("unsupported TransportType '{0}': expected 'pipe' or 'grpc'")]
-    InvalidTransportType(String),
-
-    #[error("property '{property}' is not applicable to the selected transport (value '{value}')")]
-    InapplicableTransportProperty {
-        property: &'static str,
-        value: String,
-    },
+    #[error("Unsupported protocol.type '{0}': only 'protobuf' is implemented")]
+    UnsupportedProtocol(String),
 
     #[error("could not open registry key {key}: Windows error {code}")]
     RegistryOpen { key: String, code: u32 },
@@ -99,8 +93,7 @@ impl ConfigError {
             ConfigError::NotFound { .. } => "IM002",
             ConfigError::MissingProperty(_)
             | ConfigError::MissingRegistryValue { .. }
-            | ConfigError::InvalidTransportType(_)
-            | ConfigError::InapplicableTransportProperty { .. }
+            | ConfigError::UnsupportedProtocol(_)
             | ConfigError::RegistryOpen { .. }
             | ConfigError::RegistryEnum { .. }
             | ConfigError::RegistryRead { .. }
@@ -140,25 +133,7 @@ pub enum PlatformError {
 }
 
 #[derive(Debug, thiserror::Error)]
-pub enum FrameError {
-    #[error("frame of {0} bytes exceeds the maximum allowed size")]
-    TooLarge(usize),
-
-    #[error("the peer sent an empty frame")]
-    Empty,
-
-    #[error("peer closed the pipe")]
-    Closed,
-
-    #[error("i/o error: {0}")]
-    Io(#[from] std::io::Error),
-}
-
-#[derive(Debug, thiserror::Error)]
 pub enum IpcError {
-    #[error(transparent)]
-    Frame(#[from] FrameError),
-
     #[error("protobuf decode failed: {0}")]
     Decode(#[from] prost::DecodeError),
 
@@ -189,9 +164,8 @@ impl IpcError {
 
     /// Whether the transport already applied this error's session fate.
     ///
-    /// A missed deadline follows the transport's own policy (the pipe kills
-    /// and reaps the sidecar; gRPC cancels the in-flight RPC and keeps the
-    /// session), and `Aborted` is the gRPC per-request sentinel. A caller must
+    /// A missed deadline cancels the in-flight RPC and keeps the session, and
+    /// `Aborted` is the per-request sentinel. A caller must
     /// not tear the session down again for either; every other error remains
     /// fatal and shuts the sidecar down.
     pub fn transport_applied_fate(&self) -> bool {
@@ -201,14 +175,11 @@ impl IpcError {
 
 #[derive(Debug, thiserror::Error)]
 pub enum SidecarError {
-    #[error("failed to spawn the sidecar: {0}")]
-    Spawn(#[source] std::io::Error),
-
-    #[error("the sidecar did not expose stdin/stdout pipes")]
-    MissingStdio,
-
     #[error("failed to connect to the gRPC sidecar: {0}")]
     Connect(#[source] IpcError),
+
+    #[error("could not start the sidecar transport threads: {0}")]
+    Thread(#[source] std::io::Error),
 
     #[error("invalid gRPC client configuration: {0}")]
     Config(#[from] ConfigError),
@@ -260,21 +231,9 @@ mod tests {
     }
 
     #[test]
-    fn invalid_transport_type_classifies_as_im001() {
+    fn unsupported_protocol_classifies_as_im001() {
         assert_eq!(
-            ConfigError::InvalidTransportType("socket".to_owned()).sql_state(),
-            "IM001"
-        );
-    }
-
-    #[test]
-    fn inapplicable_transport_property_classifies_as_im001() {
-        assert_eq!(
-            ConfigError::InapplicableTransportProperty {
-                property: "transport.endpoint",
-                value: "https://host:443".to_owned(),
-            }
-            .sql_state(),
+            ConfigError::UnsupportedProtocol("carrier-pigeon".to_owned()).sql_state(),
             "IM001"
         );
     }
@@ -308,7 +267,7 @@ mod tests {
         assert_eq!(
             ConfigError::RegistryRead {
                 key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
-                value: "SidecarCommand",
+                value: "TransportEndpoint",
                 code: 5,
             }
             .sql_state(),
@@ -321,7 +280,7 @@ mod tests {
         assert_eq!(
             ConfigError::RegistryType {
                 key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
-                value: "SidecarCommand",
+                value: "TransportEndpoint",
                 kind: 4,
             }
             .sql_state(),

@@ -8,12 +8,13 @@ use std::sync::mpsc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use flex_odbc::config::{DriverConfig, TransportType};
+use flex_odbc::config::DriverConfig;
 use flex_odbc::error::PlatformError;
 use flex_odbc::setup::provider::{
     DEFAULT_PROVIDER_TIMEOUT, MAX_PROVIDER_RESPONSE_BYTES, ProviderError, SETUP_CONTRACT,
     SetupAction, SetupMode, SetupProvider, SetupRequest,
 };
+use flex_odbc::transport::TransportEndpoint;
 use flex_odbc_test_harness::process_exited;
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");
@@ -38,10 +39,9 @@ fn request() -> SetupRequest {
 
 fn config_with(provider: Option<&str>) -> DriverConfig {
     DriverConfig {
-        transport_type: TransportType::Pipe,
-        implementation_cmd: Some(String::new()),
         protocol_type: "protobuf".to_owned(),
-        transport_endpoint: None,
+        transport_endpoint: TransportEndpoint::parse("https://127.0.0.1:443")
+            .expect("valid endpoint"),
         grpc_auth: Default::default(),
         setup_schema: None,
         setup_provider: provider.map(str::to_owned),

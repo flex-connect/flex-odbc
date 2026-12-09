@@ -28,22 +28,30 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-08 — gRPC `cancel-hang` cannot produce the cancel report line — open
+### 2026-12-09 — Frame conformance vector retired with the pipe — resolved
+- Found by: architect, while landing `7-grpc-only-slice4-flip` (Phase 7)
+- Observed: slice 4 removes the pipe codec, so
+  `test-data/frame-conformance-vector.json` and
+  `docs/test-specs/phase-7/frame-conformance-vector.md` were deleted with the
+  host and sample `FrameCodec` implementations and their tests.
+- Expected: ADR 0007 remains the historical record of the pipe wire; no
+  current-facing surface references a frame vector.
+- Needed: none. Slice 5 removes any remaining current-facing references.
+
+### 2026-12-08 — gRPC `cancel-hang` cannot produce the cancel report line — resolved
 - Found by: odbc-coder, while implementing `7-grpc-only-slice3-fixtures` (Phase 7)
 - Observed: with `MOCK_SIDECAR_MODE=cancel-hang`, the gRPC server SDK intercepts
   `CancelRequest` before the mock handler, so the mock never appends the
-  `request cancel` report line the pipe writes. The slice-3 spec's Pipe-only
-  exclusions table records the ABI report-line assertion as pipe-only, and
-  `sdk/abi-tests/tests/exports.rs::cancel_handle_interrupts_a_hung_connect_through_the_dll`
-  is gated off under the gRPC fixture for this reason.
-- Expected: ADR 0007 capability-negotiated cancel; the host-side behavior is
-  covered by `grpc_conformance::per_request_timeout_keeps_the_session_alive` and
-  the `sdk/src/odbc/ffi/cancel.rs` unit tests.
-- Needed: restore report parity with a cancel observer on `flex-odbc-server` so
-  the mock can log a cancelled request. Out of scope for slice 3; decide during
-  or after slice 4.
+  `request cancel` report line the pipe writes.
+- Expected: ADR 0007 capability-negotiated cancel; the host behavior is covered
+  by
+  `grpc_conformance::connection_cancel_reports_hy008_and_the_session_survives`
+  and the `sdk/src/odbc/ffi/cancel.rs` unit tests.
+- Needed: none. Slice 4 retires the pipe mock and deletes the ABI report-line
+  test `cancel_handle_interrupts_a_hung_connect_through_the_dll`; no
+  `flex-odbc-server` cancel observer is added.
 
-### 2026-12-08 — Slice-3 spec matrix omits the gRPC host-only establish-failure branch — open
+### 2026-12-08 — Slice-3 spec matrix omits the gRPC host-only establish-failure branch — resolved
 - Found by: odbc-reviewer, while reviewing `7-grpc-only-slice3-fixtures` (Phase 7)
 - Observed: `test-harness/tests/transport_failures.rs` branches on
   `!config.uses_pipe()` for the handshake modes. ADR 0008 §5 keeps a host-only
@@ -54,9 +62,9 @@ driver behavior to resolve an item silently.
   the split but not the differing assertion.
 - Expected: ADR 0008 §5 and the slice-3 spec's "Observable difference, not a
   failure" principle.
-- Needed: name the host-only establish branch in the slice-3 exclusion/matrix
-  rows when the spec is next revised (slice 4's spec update). The behavior and
-  tests are already correct.
+- Needed: none. The slice-4 spec's `transport_failures_host_only` row names the
+  gRPC branch, and `test-harness/tests/transport_failures.rs` no longer has a
+  `uses_pipe` split.
 
 ### 2026-12-08 — gRPC-only transport is split into ordered slices — open
 - Found by: architect, while queue task `7-grpc-only-transport` (Phase 7)
@@ -66,13 +74,13 @@ driver behavior to resolve an item silently.
   and three sample pipe transports must move together, and the timeout
   refactor reaches every `Environment::request` call site.
 - Expected: one green PR per slice, per the task's own instruction.
-- Needed: land the four slices in
-  `docs/test-specs/phase-7/grpc-only-transport.md`, in order: (1)
-  attribute-derived deadlines and `IpcTimeoutMs` retirement; (2) gRPC fixture
-  infrastructure for the mock, harness, ABI tests, and samples; (3) the pipe
-  removal and registry-grammar flip; (4) current-facing documentation. The
-  umbrella task stays blocked until slice 4 merges; then
-  `7-sidecar-developer-guide` unblocks. ADR 0007 decisions 6 and 7 are frozen.
+- Needed: the implementation slices in
+  `docs/test-specs/phase-7/grpc-only-transport.md` have landed through the
+  slice-4 pipe flip (this task). Slice 5, the current-facing documentation
+  pass, remains; `7-sidecar-developer-guide` unblocks after it, and the
+  umbrella task is removed then. The order and count in the umbrella still read
+  four and five; that discrepancy stays open for slice 5. ADR 0007 decisions 6
+  and 7 are frozen.
 
 ### 2026-12-08 — Catalog/info deadline SQLSTATE: `HYT01` vs `SQLSetConnectAttr`'s `HYT00` — resolved (deviation)
 - Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
@@ -147,11 +155,15 @@ driver behavior to resolve an item silently.
 - Observed: the path-scoped rule covers the 4-byte frame, one process per
   environment, and the pipe deadline/cancel path. It does not mention the gRPC
   unary `Sidecar.Call`, the unchanged envelope over HTTP/2, or the
-  `authorization: Bearer` metadata. The queue brief forbids writes under
-  `.claude/` (the harness guards it).
-- Expected: a short gRPC subsection — same `PROTOCOL_VERSION` and envelope, no
+  `authorization: Bearer` metadata. After the slice-4 flip the pipe framing,
+  one-process-per-environment, and `ipc.timeout.ms` text is fully stale, and
+  `.claude/rules/odbc-behavior.md`'s connection bullet still says
+  `SQLAllocHandle(ENV)` "spawns the sidecar". The queue brief forbids writes
+  under `.claude/` (the harness guards it).
+- Expected: a gRPC-only rewrite — same `PROTOCOL_VERSION` and envelope, no
   frame prefix, TLS-only endpoint, auth metadata on every call including
-  cancel, the 64 MiB bound, and the per-request cancel/keep-session fate.
+  cancel, the 64 MiB bound, attribute-derived deadlines, and
+  environment-opens-a-channel wording.
 - Needed: an interactive session outside the queue.
 
 ### 2026-12-07 — Generated architecture snapshots predate the gRPC deployment guide — open

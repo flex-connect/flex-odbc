@@ -1,13 +1,8 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-#[cfg(feature = "grpc")]
 use flex_odbc_test_harness::grpc_conformance;
-use flex_odbc_test_harness::{
-    DriverMode, SIDECAR_COMMANDS_ENV, SidecarConfig, configured_sidecar_commands, dm,
-    function_baseline_replay, function_baselines, query_baseline_replay, query_baselines,
-    run_commands, target_dir,
-};
+use flex_odbc_test_harness::{DriverMode, configured_sidecar_commands, dm, target_dir};
 
 fn main() -> ExitCode {
     match run() {
@@ -27,7 +22,6 @@ fn run() -> Result<bool, String> {
     let mut dsn: Option<String> = None;
     let mut do_dm = false;
     let mut dm_config_failure: Option<dm::ConfigFailureShape> = None;
-    let mut do_grpc = false;
     let mut do_replay = false;
     let mut do_queries = false;
     let mut args = std::env::args().skip(1);
@@ -57,7 +51,6 @@ fn run() -> Result<bool, String> {
                         )
                     })?);
             }
-            "--grpc" => do_grpc = true,
             "--dsn" => dsn = Some(args.next().ok_or("--dsn needs a name")?),
             "--replay" => do_replay = true,
             "--queries" => do_queries = true,
@@ -71,52 +64,6 @@ fn run() -> Result<bool, String> {
 
     if dm_config_failure.is_some() && !do_dm {
         return Err(format!("--dm-config-failure requires --dm\n\n{}", usage()));
-    }
-
-    if do_grpc {
-        #[cfg(not(feature = "grpc"))]
-        {
-            return Err(format!(
-                "--grpc requires a build with the `grpc` feature\n\n{}",
-                usage()
-            ));
-        }
-        #[cfg(feature = "grpc")]
-        {
-            if do_dm {
-                return Err(format!(
-                    "--grpc cannot be combined with --dm\n\n{}",
-                    usage()
-                ));
-            }
-            if dsn.is_some() {
-                return Err(format!(
-                    "--grpc cannot be combined with --dsn\n\n{}",
-                    usage()
-                ));
-            }
-            let Some(mode) = mode else {
-                return Err(format!(
-                    "--grpc needs --library or --dll <path>\n\n{}",
-                    usage()
-                ));
-            };
-            println!("mode: {mode:?}");
-            let grpc_commands = if commands.is_empty() {
-                configured_sidecar_commands()
-            } else {
-                commands
-            };
-            if grpc_commands.is_empty() {
-                return grpc_conformance::run_cli(&mode, do_replay, do_queries);
-            }
-            return grpc_conformance::run_cli_sidecars(
-                &mode,
-                &grpc_commands,
-                do_replay,
-                do_queries,
-            );
-        }
     }
 
     if do_dm {
@@ -157,110 +104,18 @@ fn run() -> Result<bool, String> {
         return Err(format!("--dsn is only valid with --dm\n\n{}", usage()));
     }
 
-    if commands.is_empty() {
-        commands = configured_sidecar_commands();
-    }
-    if commands.is_empty() {
-        return Err(format!(
-            "no sidecar commands; pass --sidecar or set {SIDECAR_COMMANDS_ENV}\n\n{}",
-            usage()
-        ));
-    }
-
     let mode = mode.unwrap_or_else(default_mode);
     println!("mode: {mode:?}");
 
-    if do_replay || do_queries {
-        let mut passed = true;
-        if do_replay {
-            passed &= run_replay(&mode, &commands)?;
-        }
-        if do_queries {
-            passed &= run_queries(&mode, &commands)?;
-        }
-        return Ok(passed);
-    }
-
-    let results = run_commands(&mode, &commands);
-    let mut failures = 0;
-    for (command, result) in results {
-        match result {
-            Ok(()) => println!("PASS  {command}"),
-            Err(error) => {
-                failures += 1;
-                println!("FAIL  {command}\n      {error}");
-            }
-        }
-    }
-
-    if failures == 0 {
-        println!("all {} sidecar(s) passed", commands.len());
-        Ok(true)
+    let commands = if commands.is_empty() {
+        configured_sidecar_commands()
     } else {
-        println!("{failures} of {} sidecar(s) failed", commands.len());
-        Ok(false)
+        commands
+    };
+    if commands.is_empty() {
+        return grpc_conformance::run_cli(&mode, do_replay, do_queries);
     }
-}
-
-/// Replay the captured function baselines against each sidecar.
-fn run_replay(mode: &DriverMode, commands: &[String]) -> Result<bool, String> {
-    let driver = mode
-        .driver()
-        .map_err(|error| format!("could not create the driver: {error}"))?;
-    let document = function_baselines::load(&function_baselines::baselines_path())?;
-
-    let mut all_passed = true;
-    for command in commands {
-        let _config = SidecarConfig::from_command(command);
-        let summary = function_baseline_replay::replay_document(driver.as_ref(), &document);
-        println!("replay against: {command}");
-        for (name, reason) in &summary.pending {
-            println!("PEND  {name}\n      {reason}");
-        }
-        for (name, error) in &summary.failed {
-            println!("FAIL  {name}\n      {error}");
-        }
-        println!(
-            "      {} passed, {} pending, {} failed",
-            summary.passed.len(),
-            summary.pending.len(),
-            summary.failed.len()
-        );
-        all_passed &= summary.failed.is_empty();
-    }
-    Ok(all_passed)
-}
-
-/// Run the execute -> fetch -> get-data query tier against each sidecar.
-fn run_queries(mode: &DriverMode, commands: &[String]) -> Result<bool, String> {
-    let driver = mode
-        .driver()
-        .map_err(|error| format!("could not create the driver: {error}"))?;
-    let cases = query_baselines::query_cases()?;
-
-    let mut all_passed = true;
-    for command in commands {
-        let _config = SidecarConfig::from_command(command);
-        println!("queries against: {command}");
-        let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), &cases);
-        let mut passed = 0;
-        let mut failed = 0;
-        for outcome in outcomes {
-            match outcome.result {
-                Ok(()) => {
-                    println!("PASS  {}", outcome.name);
-                    passed += 1;
-                }
-                Err(error) => {
-                    println!("FAIL  {}\n      {error}", outcome.name);
-                    failed += 1;
-                }
-            }
-        }
-        println!("      {passed} passed, {failed} failed");
-        all_passed &= failed == 0;
-    }
-    Ok(all_passed)
+    grpc_conformance::run_cli_sidecars(&mode, &commands, do_replay, do_queries)
 }
 
 fn default_mode() -> DriverMode {
@@ -303,7 +158,6 @@ fn newest_driver_dll() -> Option<PathBuf> {
 
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
-       flex-odbc-test-harness [--library | --dll <path>] --grpc [--replay] [--queries] [--sidecar <command>]...
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
 
 Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
@@ -314,9 +168,9 @@ against the captured query baselines. Both flags may be combined. With --dm,
 runs the environment/connection lifecycle, the execute/fetch/get-data query
 coverage, and the diagnostics and disconnect/cleanup coverage through the
 Windows Driver Manager against an already-registered driver and DSN; it is
-opt-in and not part of scripts/test.ps1. With --grpc, runs the same lifecycle,
---replay, and --queries tiers against an in-process CSV server over the gRPC
-transport instead of spawning sidecars.
+opt-in and not part of scripts/test.ps1. Without --dm, every tier runs over
+TLS gRPC: without a sidecar command it runs the in-process CSV server, and
+with one it starts each command once as a gRPC server.
 
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
@@ -324,17 +178,13 @@ transport instead of spawning sidecars.
   --replay             Replay the captured function baselines (see
                        test-harness/src/function_baseline_replay.rs for the policy and pending list).
   --queries            Run the query tier (query_cases() vs query-baselines.json).
-  --sidecar <command>  Sidecar command line; repeat for multiple implementations.
-                       If omitted, reads newline-separated commands from
-                       FLEX_ODBC_CONFORMANCE_SIDECARS.
-  --grpc               Run against a gRPC TLS server. Without --sidecar and
-                       with no FLEX_ODBC_CONFORMANCE_SIDECARS commands, runs
-                       the in-process CSV server (one session per channel).
-                       With commands, starts each command once as a gRPC
-                       server with freshly minted PKI and a token, and runs
-                       the lifecycle, --replay, and --queries tiers against it.
-                       Requires --library or --dll and a build with the `grpc`
-                       feature; cannot be combined with --dm or --dsn.
+  --sidecar <command>  gRPC server command line; repeat for multiple
+                       implementations. If omitted, reads newline-separated
+                       commands from FLEX_ODBC_CONFORMANCE_SIDECARS. Without a
+                       command, runs the in-process CSV server (one session per
+                       channel). Each command is started once with freshly
+                       minted PKI and a token, and the lifecycle, --replay, and
+                       --queries tiers run against it.
   --dm                 Run the Driver Manager lifecycle through odbc32.dll:
                        allocate the environment, set SQL_ATTR_ODBC_VERSION,
                        allocate and connect the DBC with SQLConnectW, then run
@@ -362,8 +212,8 @@ transport instead of spawning sidecars.
   --dsn <name>         Registered data source name for --dm; required with it.
 
 Example:
-  flex-odbc-test-harness --dll target/release/flex_odbc.dll --sidecar \"my-sidecar --flag\"
-  flex-odbc-test-harness --library --grpc --queries
+  flex-odbc-test-harness --dll target/release/flex_odbc.dll --sidecar \"my-sidecar\"
+  flex-odbc-test-harness --library --queries
   flex-odbc-test-harness --dm --dsn \"flex-odbc Test\""
 }
 

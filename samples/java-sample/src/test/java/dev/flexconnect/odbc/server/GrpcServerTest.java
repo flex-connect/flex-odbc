@@ -246,28 +246,26 @@ final class GrpcServerTest {
 
     @Test
     void grpcFlagsRequireTlsAndCredential() {
-        assertTrue(GrpcOptions.isGrpcRequested(new String[] {"--grpc"}));
-        assertTrue(GrpcOptions.isGrpcRequested(
-            new String[] {"--odbc", "--grpc"}));
-        assertFalse(GrpcOptions.isGrpcRequested(new String[] {"--odbc"}));
         assertThrows(GrpcUsageException.class,
-            () -> GrpcOptions.parse(new String[] {"--grpc"}));
+            () -> GrpcOptions.parse(new String[] {}));
         assertThrows(GrpcUsageException.class,
             () -> GrpcOptions.parse(new String[] {
-                "--grpc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+                "--tls-cert", "cert.pem", "--tls-key", "key.pem",
             }));
         assertThrows(GrpcUsageException.class,
             () -> GrpcOptions.parse(new String[] {
-                "--grpc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+                "--tls-cert", "cert.pem", "--tls-key", "key.pem",
                 "--unknown", "value",
             }));
         assertThrows(GrpcUsageException.class,
-            () -> GrpcOptions.parse(new String[] {"--grpc", "--tls-cert"}));
+            () -> GrpcOptions.parse(new String[] {"--tls-cert"}));
         assertThrows(GrpcUsageException.class,
-            () -> GrpcOptions.parse(new String[] {"--odbc", "--grpc"}));
+            () -> GrpcOptions.parse(new String[] {
+                "--grpc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+                "--token-file", "token",
+            }));
 
         GrpcOptions.Options parsed = GrpcOptions.parse(new String[] {
-            "--grpc",
             "--tls-cert", "cert.pem",
             "--tls-key", "key.pem",
             "--bind", "127.0.0.1:0",
@@ -284,7 +282,7 @@ final class GrpcServerTest {
         assertEquals(1234L, parsed.idleTimeoutMs());
 
         GrpcOptions.Options defaults = GrpcOptions.parse(new String[] {
-            "--grpc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+            "--tls-cert", "cert.pem", "--tls-key", "key.pem",
             "--token-file", "token",
         });
         assertEquals(8443, defaults.bind().getPort());

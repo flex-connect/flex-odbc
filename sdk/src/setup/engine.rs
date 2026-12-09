@@ -1099,10 +1099,9 @@ mod tests {
         provider_command: Option<&str>,
     ) -> config::DriverConfig {
         config::DriverConfig {
-            transport_type: config::TransportType::Pipe,
-            implementation_cmd: Some(String::new()),
             protocol_type: "protobuf".to_owned(),
-            transport_endpoint: None,
+            transport_endpoint: crate::transport::TransportEndpoint::parse("https://127.0.0.1:443")
+                .expect("valid endpoint"),
             grpc_auth: Default::default(),
             setup_schema: schema_path,
             setup_provider: provider_command.map(str::to_owned),

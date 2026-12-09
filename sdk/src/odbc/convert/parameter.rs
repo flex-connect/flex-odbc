@@ -18,7 +18,7 @@ use super::types::{
     SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
 };
 use super::value::{integer_in_range, valid_timestamp};
-use crate::ipc::frame::MAX_FRAME_BYTES;
+use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::descriptor::ParameterBinding;
 use crate::odbc::{
     SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
@@ -90,7 +90,7 @@ pub unsafe fn parameter_values(
             .ok_or_else(|| {
                 ConvertError::invalid_length("the bound parameters exceed the 64 MiB request limit")
             })?;
-        if element_len > MAX_FRAME_BYTES {
+        if element_len > MAX_MESSAGE_SIZE {
             return Err(ConvertError::invalid_length(
                 "the bound parameters exceed the 64 MiB request limit",
             ));

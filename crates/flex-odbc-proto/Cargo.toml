@@ -5,24 +5,16 @@ edition.workspace = true
 rust-version.workspace = true
 license.workspace = true
 
-[features]
-default = []
-# Generate the unary gRPC service binding for proto/service.proto. The default
-# build generates messages only and does not depend on tonic.
-grpc = [
-    "dep:tonic",
-    "dep:tonic-prost",
-    "dep:tonic-prost-build",
-    "tonic/tls-ring",
-    "tonic/tls-native-roots",
-]
-
 [dependencies]
 prost.workspace = true
-tonic = { workspace = true, features = ["transport"], optional = true }
-tonic-prost = { workspace = true, optional = true }
+tonic = { workspace = true, features = [
+    "transport",
+    "tls-ring",
+    "tls-native-roots",
+] }
+tonic-prost.workspace = true
 
 [build-dependencies]
 prost-build.workspace = true
 protoc-bin-vendored = "3"
-tonic-prost-build = { workspace = true, optional = true }
+tonic-prost-build.workspace = true
