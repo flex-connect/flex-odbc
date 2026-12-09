@@ -59,6 +59,10 @@ pub const MAX_IDENTIFIER_LEN: SQLINTEGER = 128;
 /// type table names neither, so the consistency check handles it locally.
 const SQL_INTERVAL_TYPE_CODE: SQLSMALLINT = 10;
 
+/// `SQL_NAMED`: the `SQL_DESC_UNNAMED` value that says the field has a name.
+/// An IPD record accepts only `SQL_UNNAMED` (1) from an application.
+const SQL_NAMED: SQLLEN = 0;
+
 /// The role a descriptor plays. Only the four implicit statement descriptors
 /// have a role; an explicitly allocated descriptor is assigned one when it is
 /// bound to a statement.
@@ -87,6 +91,16 @@ pub struct RecordOverrides {
     pub precision: Option<SQLLEN>,
     /// `SQL_DESC_SCALE`.
     pub scale: Option<SQLLEN>,
+    /// `SQL_DESC_NUM_PREC_RADIX`.
+    pub num_prec_radix: Option<SQLLEN>,
+    /// `SQL_DESC_LENGTH`.
+    pub length: Option<SQLLEN>,
+    /// `SQL_DESC_DATETIME_INTERVAL_CODE`.
+    pub datetime_interval_code: Option<SQLLEN>,
+    /// `SQL_DESC_PARAMETER_TYPE` for an IPD record.
+    pub parameter_type: Option<SQLLEN>,
+    /// `SQL_DESC_UNNAMED` for an IPD record.
+    pub unnamed: Option<SQLLEN>,
     /// `SQL_DESC_NAME` for an IPD parameter name.
     pub name: Option<String>,
     /// `SQL_DESC_DATA_PTR`.
@@ -229,6 +243,11 @@ impl DescriptorRecord {
             || self.overrides.octet_length.is_some()
             || self.overrides.precision.is_some()
             || self.overrides.scale.is_some()
+            || self.overrides.num_prec_radix.is_some()
+            || self.overrides.length.is_some()
+            || self.overrides.datetime_interval_code.is_some()
+            || self.overrides.parameter_type.is_some()
+            || self.overrides.unnamed.is_some()
             || self.overrides.name.is_some()
             || self.overrides.data_ptr.is_some()
             || self.overrides.indicator_ptr.is_some()
@@ -374,6 +393,31 @@ impl DescriptorRecord {
         }
         if matches!(field, SQL_DESC_SCALE | SQL_COLUMN_SCALE) {
             if let Some(value) = self.overrides.scale {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_NUM_PREC_RADIX {
+            if let Some(value) = self.overrides.num_prec_radix {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_LENGTH {
+            if let Some(value) = self.overrides.length {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_DATETIME_INTERVAL_CODE {
+            if let Some(value) = self.overrides.datetime_interval_code {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_PARAMETER_TYPE {
+            if let Some(value) = self.overrides.parameter_type {
+                return Some(value);
+            }
+        }
+        if field == SQL_DESC_UNNAMED {
+            if let Some(value) = self.overrides.unnamed {
                 return Some(value);
             }
         }
@@ -711,9 +755,15 @@ impl Descriptor {
         }
     }
 
-    /// `SQLGetDescRec`'s `SubTypePtr`: the `SQL_CODE_*` value for a datetime
-    /// record and 0 for every other type.
+    /// `SQLGetDescRec`'s `SubTypePtr`: the stored override, the `SQL_CODE_*`
+    /// value for a datetime record, and 0 for every other type.
     fn datetime_interval_code(&self, record: &DescriptorRecord) -> SQLSMALLINT {
+        if let Some(code) = record.overrides.datetime_interval_code {
+            return code.clamp(
+                SQLLEN::from(SQLSMALLINT::MIN),
+                SQLLEN::from(SQLSMALLINT::MAX),
+            ) as SQLSMALLINT;
+        }
         if self.desc_rec_type(record) != SQL_DATETIME {
             return 0;
         }
@@ -1266,6 +1316,54 @@ impl Descriptor {
                 records[index].overrides.octet_length = Some(value);
                 Ok(())
             }
+            SQL_DESC_PRECISION => {
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.precision = Some(value);
+                Ok(())
+            }
+            SQL_DESC_SCALE => {
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.scale = Some(value);
+                Ok(())
+            }
+            SQL_DESC_NUM_PREC_RADIX => {
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.num_prec_radix = Some(value);
+                Ok(())
+            }
+            SQL_DESC_LENGTH => {
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.length = Some(value);
+                Ok(())
+            }
+            SQL_DESC_DATETIME_INTERVAL_CODE => {
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.datetime_interval_code = Some(value);
+                Ok(())
+            }
+            // PARAMETER_TYPE and UNNAMED are IPD-only record fields; the ARD,
+            // APD, and an explicit application descriptor report HY091.
+            SQL_DESC_PARAMETER_TYPE if self.kind == Some(DescriptorKind::Ipd) => {
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.parameter_type = Some(value);
+                Ok(())
+            }
+            SQL_DESC_UNNAMED if self.kind == Some(DescriptorKind::Ipd) => {
+                // The reference's SQLSTATE table: SQL_NAMED is HY092.
+                if value == SQL_NAMED {
+                    return Err(DescriptorSetError::InvalidAttribute);
+                }
+                let mut records = lock(&self.records);
+                grow_records(&mut records, index);
+                records[index].overrides.unnamed = Some(value);
+                Ok(())
+            }
             _ => Err(DescriptorSetError::InvalidIdentifier),
         }
     }
@@ -1435,6 +1533,8 @@ pub enum DescriptorSetError {
     /// `HY021`: a `SQL_DESC_DATA_PTR` write whose record's declared type or
     /// length is invalid or inconsistent.
     InconsistentData,
+    /// `HY092`: an IPD `SQL_DESC_UNNAMED` write of `SQL_NAMED`.
+    InvalidAttribute,
 }
 
 impl DescriptorSetError {
@@ -1445,6 +1545,7 @@ impl DescriptorSetError {
             Self::ImplementationRow => "HY016",
             Self::StringRightTruncated => "22001",
             Self::InconsistentData => "HY021",
+            Self::InvalidAttribute => "HY092",
         }
     }
 
@@ -1455,6 +1556,7 @@ impl DescriptorSetError {
             Self::ImplementationRow => "Cannot modify an implementation row descriptor",
             Self::StringRightTruncated => "String data, right truncated",
             Self::InconsistentData => "Inconsistent descriptor information",
+            Self::InvalidAttribute => "Invalid attribute/option identifier",
         }
     }
 }
@@ -1470,7 +1572,14 @@ pub fn set_field_value_kind(field: SQLUSMALLINT) -> Option<DescriptorFieldValueK
         | SQL_DESC_BIND_TYPE
         | SQL_DESC_CONCISE_TYPE
         | SQL_DESC_TYPE
-        | SQL_DESC_OCTET_LENGTH => Integer,
+        | SQL_DESC_OCTET_LENGTH
+        | SQL_DESC_PRECISION
+        | SQL_DESC_SCALE
+        | SQL_DESC_NUM_PREC_RADIX
+        | SQL_DESC_LENGTH
+        | SQL_DESC_DATETIME_INTERVAL_CODE
+        | SQL_DESC_PARAMETER_TYPE
+        | SQL_DESC_UNNAMED => Integer,
         SQL_DESC_ARRAY_STATUS_PTR
         | SQL_DESC_BIND_OFFSET_PTR
         | SQL_DESC_ROWS_PROCESSED_PTR
@@ -1606,8 +1715,8 @@ mod tests {
     use flex_odbc_proto::Column;
 
     use super::{
-        ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorKind, DescriptorSetError,
-        MAX_IDENTIFIER_LEN, SQL_INTERVAL_TYPE_CODE,
+        ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
+        DescriptorSetError, MAX_IDENTIFIER_LEN, SQL_INTERVAL_TYPE_CODE, set_field_value_kind,
     };
     use crate::odbc::convert::types::{
         SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG, SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP,
@@ -2266,6 +2375,153 @@ mod tests {
             Some(1)
         );
         assert_eq!(record.descriptor_numeric(None, SQL_DESC_TYPE), Some(1));
+    }
+
+    #[test]
+    fn writable_record_numeric_fields_round_trip_on_every_application_descriptor() {
+        let descriptors = [
+            (
+                Some(DescriptorKind::Ard),
+                Descriptor::implicit(DescriptorKind::Ard, 1),
+            ),
+            (
+                Some(DescriptorKind::Apd),
+                Descriptor::implicit(DescriptorKind::Apd, 1),
+            ),
+            (
+                Some(DescriptorKind::Ipd),
+                Descriptor::implicit(DescriptorKind::Ipd, 1),
+            ),
+            (None, Descriptor::explicit(1)),
+        ];
+        let fields = [
+            (SQL_DESC_PRECISION, 10),
+            (SQL_DESC_SCALE, 2),
+            (SQL_DESC_NUM_PREC_RADIX, 10),
+            (SQL_DESC_LENGTH, 12),
+            (SQL_DESC_DATETIME_INTERVAL_CODE, 3),
+        ];
+        for (kind, descriptor) in &descriptors {
+            for (field, value) in fields {
+                descriptor
+                    .set_field(1, field, DescriptorFieldValue::Integer(value))
+                    .unwrap_or_else(|error| panic!("kind {kind:?} field {field}: {error:?}"));
+                let record = descriptor.record(1).expect("record 1");
+                assert_eq!(
+                    record.descriptor_numeric(*kind, field),
+                    Some(value),
+                    "kind {kind:?} field {field}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ipd_parameter_type_and_unnamed_round_trip() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        for (field, value) in [(SQL_DESC_PARAMETER_TYPE, 2), (SQL_DESC_UNNAMED, 1)] {
+            ipd.set_field(1, field, DescriptorFieldValue::Integer(value))
+                .expect("ipd field");
+            let record = ipd.record(1).expect("record 1");
+            assert_eq!(
+                record.descriptor_numeric(Some(DescriptorKind::Ipd), field),
+                Some(value),
+                "field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn parameter_type_and_unnamed_are_rejected_on_non_ipd_descriptors() {
+        let descriptors = [
+            Descriptor::implicit(DescriptorKind::Ard, 1),
+            Descriptor::implicit(DescriptorKind::Apd, 1),
+            Descriptor::explicit(1),
+        ];
+        for descriptor in &descriptors {
+            for field in [SQL_DESC_PARAMETER_TYPE, SQL_DESC_UNNAMED] {
+                assert_eq!(
+                    descriptor.set_field(1, field, DescriptorFieldValue::Integer(1)),
+                    Err(DescriptorSetError::InvalidIdentifier),
+                    "kind {:?} field {field}",
+                    descriptor.kind()
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn ipd_unnamed_named_is_invalid_attribute() {
+        let ipd = Descriptor::implicit(DescriptorKind::Ipd, 1);
+        assert_eq!(
+            ipd.set_field(1, SQL_DESC_UNNAMED, DescriptorFieldValue::Integer(0)),
+            Err(DescriptorSetError::InvalidAttribute)
+        );
+        assert_eq!(DescriptorSetError::InvalidAttribute.sql_state(), "HY092");
+        assert_eq!(
+            ipd.set_field(1, SQL_DESC_UNNAMED, DescriptorFieldValue::Integer(1)),
+            Ok(())
+        );
+    }
+
+    #[test]
+    fn implementation_row_rejects_every_writable_record_field() {
+        let ird = Descriptor::implicit(DescriptorKind::Ird, 1);
+        for field in [
+            SQL_DESC_PRECISION,
+            SQL_DESC_SCALE,
+            SQL_DESC_NUM_PREC_RADIX,
+            SQL_DESC_LENGTH,
+            SQL_DESC_DATETIME_INTERVAL_CODE,
+            SQL_DESC_PARAMETER_TYPE,
+            SQL_DESC_UNNAMED,
+        ] {
+            assert_eq!(
+                ird.set_field(1, field, DescriptorFieldValue::Integer(1)),
+                Err(DescriptorSetError::ImplementationRow),
+                "field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn writable_record_fields_use_the_shared_integer_set_path() {
+        for field in [
+            SQL_DESC_PRECISION,
+            SQL_DESC_SCALE,
+            SQL_DESC_NUM_PREC_RADIX,
+            SQL_DESC_LENGTH,
+            SQL_DESC_DATETIME_INTERVAL_CODE,
+            SQL_DESC_PARAMETER_TYPE,
+            SQL_DESC_UNNAMED,
+        ] {
+            assert_eq!(
+                set_field_value_kind(field),
+                Some(DescriptorFieldValueKind::Integer),
+                "field {field}"
+            );
+        }
+    }
+
+    #[test]
+    fn datetime_interval_code_override_wins_over_the_derived_code() {
+        let descriptor = Descriptor::explicit(1);
+        descriptor
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(3),
+            )
+            .expect("datetime interval code");
+        let record = descriptor.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(3)
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&record, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(3)
+        );
     }
 
     #[test]
