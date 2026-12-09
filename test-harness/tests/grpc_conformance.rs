@@ -536,6 +536,45 @@ fn per_request_timeout_keeps_the_session_alive() {
 }
 
 #[test]
+fn handler_panic_is_a_per_request_hy000_and_keeps_the_session() {
+    let pki = Pki::generate();
+    let stub = StubFactory::panic(StubCall::ExecDirect);
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        stub,
+    );
+    let _config = GrpcConfig::new(
+        server.local_addr(),
+        GrpcConfigOptions {
+            ca_pem: &pki.server_cert,
+            token: Some(TOKEN),
+            client: None,
+        },
+    );
+
+    let driver = driver();
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+    assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "panicking handler");
+    assert_eq!(server.live_connections(), 1, "the channel stays open");
+
+    let started = Instant::now();
+    assert_eq!(
+        exec_query(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert!(started.elapsed() < WAIT, "the follow-up call is bounded");
+    assert_eq!(server.live_connections(), 1);
+
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
 fn connection_cancel_reports_hy008_and_the_session_survives() {
     let pki = Pki::generate();
     let (stub, mut block) = StubFactory::block_until_released(StubCall::Connect);
