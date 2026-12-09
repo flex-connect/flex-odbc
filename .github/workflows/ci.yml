@@ -301,7 +301,7 @@ jobs:
       - name: Build Rust sample
         run: cargo build -p flex-odbc-rust-sample
 
-      - name: Cross-implementation conformance
+      - name: Cross-implementation host tiers over gRPC
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -344,7 +344,7 @@ jobs:
       - name: Build C# sample
         run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
 
-      - name: Cross-implementation conformance
+      - name: Cross-implementation host tiers over gRPC
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -381,7 +381,7 @@ jobs:
       - name: Test Java sample
         run: mvn -B -f samples/java-sample/pom.xml verify
 
-      - name: Cross-implementation conformance
+      - name: Cross-implementation host tiers over gRPC
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"

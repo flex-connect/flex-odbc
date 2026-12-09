@@ -210,10 +210,6 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "Harness (library) failed with exit code $LASTEXITCODE"
         }
-        cargo run -q -p flex-odbc-test-harness -- --dll $Dll --sidecar "`"$Sidecar`""
-        if ($LASTEXITCODE -ne 0) {
-            throw "Harness (DLL) failed with exit code $LASTEXITCODE"
-        }
 
         # Build the other two samples for the function replay and query tiers.
         Write-Host "Building the C# sample sidecar..." -ForegroundColor Cyan
@@ -237,6 +233,14 @@ try {
         foreach ($Sample in $SampleCommands) {
             if ($Sample -match '^"[^"]*"\s*\S') {
                 throw "sidecar command must not be wrapped in outer quotes: $Sample"
+            }
+        }
+
+        Write-Host "Running the cross-language host lifecycle through the DLL against all samples..." -ForegroundColor Cyan
+        foreach ($Sample in $SampleCommands) {
+            cargo run -q -p flex-odbc-test-harness -- --dll $Dll --sidecar $Sample
+            if ($LASTEXITCODE -ne 0) {
+                throw "Harness DLL lifecycle failed for $Sample"
             }
         }
 

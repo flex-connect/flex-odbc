@@ -742,3 +742,40 @@ mvn -B -f samples/java-sample/pom.xml -Dtest=GrpcServerTest#mutualTlsRequiresATr
 The C# and Java suites require their toolchains (.NET 10, JDK 21, Maven). If a
 toolchain is unavailable, the coder reports the skipped command; the CI leg is
 the backstop. Do not weaken or skip a test to make a local run pass.
+
+## Cross-language host tiers (7-grpc-csharp-java-host-tiers)
+
+Task: `7-grpc-csharp-java-host-tiers`. Branch:
+`feat/grpc-cross-language-host-tiers`. The frozen contract is
+`docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`; the sections above
+are the landed Rust-side contract and stay unchanged.
+
+There is no ODBC entrypoint and no SQL Server capture; `odbc-tester` is not
+applicable. The oracles are the same checked-in `function-baselines.json` and
+`query-baselines.json` documents and the harness exit code.
+
+Landed: `test-harness/src/grpc_conformance.rs::run_cli_sidecars` starts each
+`--sidecar` command once as a gRPC server through `GrpcCommandServer`, which
+appends the minted TLS/token flags and waits for the child's
+`grpc listening on <addr>` line. One invocation then runs the lifecycle body
+(`PASS  <command>`) and, with `--replay` or `--queries`, the same golden replays
+the in-process Rust tier uses. `scripts/test.ps1` runs the release-DLL base
+lifecycle for the Rust, C#, and Java commands and the library
+`--replay --queries` waves for all three; the `rust-sample`, `csharp-sample`,
+and `java-sample` CI jobs run the base lifecycle plus both golden waves in DLL
+mode against each sample's server. Verified against origin/main binaries on
+2026-12-09: C# and Java each print `PASS  <command>`, replay
+`627 passed, 55 pending, 0 failed`, and queries `3 passed, 0 failed`. Counts
+track the checked-in documents; the assertion is `0 failed` and no new pending
+entry.
+
+This supersedes the earlier "No C# or Java server SDK" out-of-scope item above:
+the server SDKs landed in `7-grpc-server-sdks-csharp-java`, the mutual-TLS cases
+in `7-grpc-mtls-conformance`, and the host lifecycle/replay/query tiers in this
+task.
+
+Remaining matrix gaps: deployment automation (remote endpoint provisioning,
+certificate and token distribution, rotation), authorization policy, and C#
+intermediate-chain loading. The mTLS host tier is not driven from the Rust
+harness; the three mutual-TLS cases stay in the server-SDK suites and the
+`grpc-mtls-conformance` job.
