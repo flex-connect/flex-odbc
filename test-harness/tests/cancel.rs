@@ -1,0 +1,347 @@
+//! SDK conformance: statement-level cancellation (Phase 7).
+//!
+//! `SQLCancel` and `SQLCancelHandle(SQL_HANDLE_STMT, ...)` share one path: a
+//! matching in-flight statement request is sent to the sidecar, the server SDK
+//! answers the cancelled call with `HY008`, and the session stays usable. The
+//! mock holds the target operation (its `cancel-*` modes) and its request
+//! report synchronizes the tests on that operation. The server SDK intercepts
+//! the cancel before the mock handler, so the report cannot prove that no
+//! cancel frame was written; the no-frame assertions live in the sidecar and
+//! session unit tests.
+//!
+//! These tests mutate the process-global environment, so run them with
+//! `--test-threads=1`.
+
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use flex_odbc::odbc::convert::types::SQL_C_CHAR;
+use flex_odbc_test_harness::*;
+
+const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
+const WAIT: Duration = Duration::from_secs(2);
+const NORMAL_QUERY: &str = "select customer_id from customers order by customer_id";
+
+fn mock() -> SidecarConfig {
+    SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")))
+}
+
+fn connect(driver: &dyn DriverApi, dbc: SQLHDBC) {
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver.driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        driver.diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+}
+
+fn allocate(driver: &dyn DriverApi) -> (SQLHENV, SQLHDBC, SQLHSTMT) {
+    let (env_return, env) = driver.alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
+    assert_eq!(env_return, SQL_SUCCESS, "SQLAllocHandle(ENV)");
+    let (dbc_return, dbc) = driver.alloc_handle(SQL_HANDLE_DBC, env);
+    assert_eq!(dbc_return, SQL_SUCCESS, "SQLAllocHandle(DBC)");
+    connect(driver, dbc);
+    let (stmt_return, stmt) = driver.alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS, "SQLAllocHandle(STMT)");
+    (env, dbc, stmt)
+}
+
+fn free_all(driver: &dyn DriverApi, env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
+    let _ = driver.free_handle(SQL_HANDLE_STMT, stmt);
+    let _ = driver.disconnect(dbc);
+    let _ = driver.free_handle(SQL_HANDLE_DBC, dbc);
+    let _ = driver.free_handle(SQL_HANDLE_ENV, env);
+}
+
+fn exec(driver: &dyn DriverApi, stmt: SQLHSTMT, sql: &str) -> SQLRETURN {
+    let mut text = sql.as_bytes().to_vec();
+    text.push(0);
+    driver.exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+}
+
+fn prepare(driver: &dyn DriverApi, stmt: SQLHSTMT, sql: &str) -> SQLRETURN {
+    let mut text = sql.as_bytes().to_vec();
+    text.push(0);
+    driver.prepare(stmt, Some(text.as_mut_slice()), NTS)
+}
+
+/// Wait (bounded) until the mock's report contains `line`.
+fn wait_for_report(config: &SidecarConfig, line: &str) {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if config.reported().lines().any(|entry| entry == line) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!(
+        "the mock never reported {line:?}; report:\n{}",
+        config.reported()
+    );
+}
+
+/// Run one blocked `exec_direct`, cancel it with `cancel_handle` or `cancel`,
+/// and assert the original reports `HY008` and the session survives.
+fn cancelled_exec_direct(config: &SidecarConfig, use_cancel_handle: bool) {
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+
+    let text = NORMAL_QUERY.as_bytes().to_vec();
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        let mut text = text;
+        let stmt = stmt_token as SQLHSTMT;
+        driver.exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+    });
+    wait_for_report(config, "request exec_direct");
+    let cancel_return = if use_cancel_handle {
+        driver.cancel_handle(SQL_HANDLE_STMT, stmt)
+    } else {
+        driver.cancel(stmt)
+    };
+    assert_eq!(cancel_return, SQL_SUCCESS, "the cancel is acknowledged");
+    assert_eq!(
+        thread.join().expect("the exec_direct thread finishes"),
+        SQL_ERROR,
+        "the cancelled exec_direct fails"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled exec_direct");
+
+    assert_eq!(
+        exec(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "the session survives: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    free_all(&driver, env, dbc, stmt);
+}
+
+#[test]
+fn cancel_during_exec_direct() {
+    let config = mock();
+    config.set_mode("cancel-exec-direct");
+    cancelled_exec_direct(&config, true);
+}
+
+#[test]
+fn cancel_during_execute() {
+    let config = mock();
+    config.set_mode("cancel-execute");
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+    assert_eq!(
+        prepare(&driver, stmt, NORMAL_QUERY),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        let stmt = stmt_token as SQLHSTMT;
+        driver.execute(stmt)
+    });
+    wait_for_report(&config, "request execute");
+    assert_eq!(
+        driver.cancel(stmt),
+        SQL_SUCCESS,
+        "the cancel is acknowledged"
+    );
+    assert_eq!(
+        thread.join().expect("the execute thread finishes"),
+        SQL_ERROR,
+        "the cancelled execute fails"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled execute");
+
+    assert_eq!(
+        exec(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "the session survives: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    free_all(&driver, env, dbc, stmt);
+}
+
+#[test]
+fn cancel_during_fetch() {
+    let config = mock();
+    config.set_mode("cancel-fetch");
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+    assert_eq!(
+        exec(&driver, stmt, NORMAL_QUERY),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The first page buffers one row; the second fetch crosses the wire and
+    // blocks in the mock until the cancel arrives.
+    assert_eq!(
+        driver.fetch(stmt),
+        SQL_SUCCESS,
+        "the buffered row is returned without a request"
+    );
+
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        let stmt = stmt_token as SQLHSTMT;
+        driver.fetch(stmt)
+    });
+    wait_for_report(&config, "request fetch");
+    assert_eq!(
+        driver.cancel(stmt),
+        SQL_SUCCESS,
+        "the cancel is acknowledged"
+    );
+    assert_eq!(
+        thread.join().expect("the fetch thread finishes"),
+        SQL_ERROR,
+        "the cancelled fetch fails"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled fetch");
+
+    assert_eq!(
+        exec(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "the session survives: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    free_all(&driver, env, dbc, stmt);
+}
+
+#[test]
+fn cancel_and_cancel_handle_share_the_statement_path() {
+    let cancel = mock();
+    cancel.set_mode("cancel-exec-direct");
+    cancelled_exec_direct(&cancel, false);
+
+    let cancel_handle = mock();
+    cancel_handle.set_mode("cancel-exec-direct");
+    cancelled_exec_direct(&cancel_handle, true);
+}
+
+#[test]
+fn the_original_call_reports_hy008_and_the_statement_diagnostics_carry_it() {
+    let config = mock();
+    config.set_mode("cancel-exec-direct");
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+
+    let text = NORMAL_QUERY.as_bytes().to_vec();
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        let mut text = text;
+        let stmt = stmt_token as SQLHSTMT;
+        driver.exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+    });
+    wait_for_report(&config, "request exec_direct");
+    assert_eq!(driver.cancel(stmt), SQL_SUCCESS);
+    assert_eq!(thread.join().expect("the exec thread finishes"), SQL_ERROR);
+
+    let diagnostic = driver.diagnostics(SQL_HANDLE_STMT, stmt);
+    assert!(
+        diagnostic.starts_with("HY008"),
+        "the statement carries HY008: {diagnostic}"
+    );
+    assert_eq!(
+        exec(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "the connection and statement remain usable"
+    );
+    assert_eq!(
+        driver.get_diag_rec(SQL_HANDLE_STMT, stmt, 1).0,
+        SQL_NO_DATA,
+        "the successful call clears the statement diagnostics"
+    );
+    free_all(&driver, env, dbc, stmt);
+}
+
+#[test]
+fn idle_or_non_matching_cancel_is_success_with_no_frame() {
+    // Idle: a valid statement with no operation in flight.
+    let _config = mock();
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+    assert_eq!(driver.cancel(stmt), SQL_SUCCESS);
+    assert_eq!(driver.cancel_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_all(&driver, env, dbc, stmt);
+
+    // Non-matching: another statement has the in-flight operation.
+    let config = mock();
+    config.set_mode("cancel-exec-direct");
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+    let (other_return, other) = driver.alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(other_return, SQL_SUCCESS);
+
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        let stmt = stmt_token as SQLHSTMT;
+        let mut text = NORMAL_QUERY.as_bytes().to_vec();
+        text.push(0);
+        driver.exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+    });
+    wait_for_report(&config, "request exec_direct");
+    assert_eq!(
+        driver.cancel(other),
+        SQL_SUCCESS,
+        "a non-matching statement cancel is advisory success"
+    );
+    assert_eq!(
+        thread.join().expect("the exec_direct thread finishes"),
+        SQL_SUCCESS,
+        "the original operation is unaffected"
+    );
+    assert_eq!(
+        driver.fetch(stmt),
+        SQL_SUCCESS,
+        "the buffered first page is fetchable"
+    );
+
+    free_all(&driver, env, dbc, stmt);
+    let _ = driver.free_handle(SQL_HANDLE_STMT, other);
+}
+
+#[test]
+fn a_finished_operation_is_not_cancelled() {
+    let _config = mock();
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+    assert_eq!(
+        exec(&driver, stmt, NORMAL_QUERY),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        driver.cancel(stmt),
+        SQL_SUCCESS,
+        "a cancel after completion is advisory success"
+    );
+    assert_eq!(
+        driver.fetch(stmt),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    let (return_code, indicator, bytes) = driver.get_data_bytes(stmt, 1, SQL_C_CHAR, 64, false);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_ne!(indicator, SQL_NULL_DATA);
+    assert!(!bytes.is_empty());
+    free_all(&driver, env, dbc, stmt);
+}

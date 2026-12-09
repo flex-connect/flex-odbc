@@ -30,6 +30,10 @@ already serves. The normative text is the decision record.
 
 ### ADR 0007 §3 (timeout/session fate), verbatim
 
+Note (2026-12-09, `7-grpc-abort-grace`): the grace-period bullet below is
+superseded; ADR 0007 §3 now states the sentinel guarantee and no watchdog. The
+digest below is the text this task captured.
+
 > For a transport with native deadlines and cancellation, a missed
 > `ipc.timeout.ms` deadline cancels the in-flight RPC and reports the existing
 > transport-failure SQLSTATE: `08001` when the timed-out request was
@@ -135,6 +139,10 @@ already serves. The normative text is the decision record.
 
 ### ADR 0008 §6 (abort grace period), verbatim
 
+Note (2026-12-09, `7-grpc-abort-grace`): §6 is superseded. The backstop is
+retired, not implemented; see `grpc-abort-grace.md`. The digest below is the
+text this task captured.
+
 > ADR 0007 §3 splits a per-request timeout from session death and allows a
 > bounded grace before the transport tears the channel down. This ADR fixes the
 > bound and the sequence:
@@ -165,6 +173,11 @@ already serves. The normative text is the decision record.
 >   key. It is independent of `ipc.timeout.ms`; when `ipc.timeout.ms=0` disables
 >   the deadline, the grace never starts. A deployment-tunable key can be added
 >   later if operation shows a need.
+
+Note (2026-12-09, `7-sqlcancel-statement`): the cancel-ack-timeout arm quoted
+above is superseded by ADR 0002 §4 as amended. A missed cancel acknowledgement
+reports `08001`; the gRPC transport abandons the in-flight calls and the session
+stays usable, so it is not torn down. The rest of this section is unchanged.
 
 ### ADR 0002 §2 (per-request deadline), verbatim
 
@@ -548,7 +561,9 @@ describes the code.
   tests; the server SDK cannot revoke a token after establishment.
 - Statement `SQLCancel` is an advisory no-op, so the end-to-end cancel case is
   connection-scoped (`SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a hung
-  connect).
+  connect). Superseded 2026-12-09 by `7-sqlcancel-statement`: a matching
+  statement cancel now sends `CancelRequest` and the original reports `HY008`
+  (see `sqlcancel-statement.md`).
 - "Malformed" is a valid gRPC response the host rejects (echo/body), not
   corrupt wire bytes. "Oversize" is rejected by the server's 64 MiB encoding
   bound before the host allocates it.
@@ -556,7 +571,8 @@ describes the code.
   implemented in v1. `GrpcAbort::abort` cancels the in-flight tokens and pushes
   an `IpcError::Aborted` sentinel, so the blocking `recv` returns
   deterministically; the defensive watchdog has no deterministic trigger.
-  Record this as an open ADR 0008 §6 gap in `docs/deferred.md` (coder).
+  Superseded 2026-12-09 by `7-grpc-abort-grace`: §6 retires the backstop
+  instead of implementing it (see `grpc-abort-grace.md`).
 
 ## Conflicts / pending
 
@@ -706,7 +722,8 @@ certificate cases, and list what remains: the C#/Java runs still cover only the
 server-SDK surface (handshake/session/auth/cancel/cleanup/bounds), not the host
 query/function-replay tiers; there is no host-to-C#/Java cross-implementation
 gRPC run; there is no intermediate-chain loading in C#; deployment automation
-and the ADR 0008 §6 `ABORT_GRACE` backstop stay open.
+stays open. The ADR 0008 §6 `ABORT_GRACE` backstop was later retired by
+`7-grpc-abort-grace` rather than implemented.
 
 ### Gate
 
@@ -725,3 +742,40 @@ mvn -B -f samples/java-sample/pom.xml -Dtest=GrpcServerTest#mutualTlsRequiresATr
 The C# and Java suites require their toolchains (.NET 10, JDK 21, Maven). If a
 toolchain is unavailable, the coder reports the skipped command; the CI leg is
 the backstop. Do not weaken or skip a test to make a local run pass.
+
+## Cross-language host tiers (7-grpc-csharp-java-host-tiers)
+
+Task: `7-grpc-csharp-java-host-tiers`. Branch:
+`feat/grpc-cross-language-host-tiers`. The frozen contract is
+`docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`; the sections above
+are the landed Rust-side contract and stay unchanged.
+
+There is no ODBC entrypoint and no SQL Server capture; `odbc-tester` is not
+applicable. The oracles are the same checked-in `function-baselines.json` and
+`query-baselines.json` documents and the harness exit code.
+
+Landed: `test-harness/src/grpc_conformance.rs::run_cli_sidecars` starts each
+`--sidecar` command once as a gRPC server through `GrpcCommandServer`, which
+appends the minted TLS/token flags and waits for the child's
+`grpc listening on <addr>` line. One invocation then runs the lifecycle body
+(`PASS  <command>`) and, with `--replay` or `--queries`, the same golden replays
+the in-process Rust tier uses. `scripts/test.ps1` runs the release-DLL base
+lifecycle for the Rust, C#, and Java commands and the library
+`--replay --queries` waves for all three; the `rust-sample`, `csharp-sample`,
+and `java-sample` CI jobs run the base lifecycle plus both golden waves in DLL
+mode against each sample's server. Verified against origin/main binaries on
+2026-12-09: C# and Java each print `PASS  <command>`, replay
+`627 passed, 55 pending, 0 failed`, and queries `3 passed, 0 failed`. Counts
+track the checked-in documents; the assertion is `0 failed` and no new pending
+entry.
+
+This supersedes the earlier "No C# or Java server SDK" out-of-scope item above:
+the server SDKs landed in `7-grpc-server-sdks-csharp-java`, the mutual-TLS cases
+in `7-grpc-mtls-conformance`, and the host lifecycle/replay/query tiers in this
+task.
+
+Remaining matrix gaps: deployment automation (remote endpoint provisioning,
+certificate and token distribution, rotation), authorization policy, and C#
+intermediate-chain loading. The mTLS host tier is not driven from the Rust
+harness; the three mutual-TLS cases stay in the server-SDK suites and the
+`grpc-mtls-conformance` job.

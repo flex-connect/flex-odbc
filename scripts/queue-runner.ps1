@@ -45,8 +45,8 @@ history only; no network or `gh`.
 
 .NOTES
 `-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-Checkpoint`, and `-AddTask`
-work without it.
+`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-CompleteTask`, `-Checkpoint`,
+and `-AddTask` work without it.
 A run ignores `-RepoRoot`: lane N always resolves `.worktrees\lane<N>` under
 the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
@@ -59,6 +59,18 @@ dependencies they transitively wait on.
 `-Remove <task-id>` takes the queue lock and drops a task record, refusing a
 claimed task and printing the removed status. It is the locked alternative to
 hand-editing `tasks.json`; use `-Unblock` to retry or `-SetLane` to move a task.
+
+`-CompleteTask <task-id> [-Pr <url>]` takes the queue lock and closes
+a `claimed` or `blocked` task whose PR was merged outside the runner, such as a
+task at stage `pr_open` or a blocked task. It refuses an unknown id and any
+other status. It resolves the PR from `-Pr` when given and otherwise from the
+task's `pr` field, reads the state with `gh pr view <n> --json state`, and
+proceeds only when it is `MERGED`; an `OPEN` or `CLOSED` PR is refused. When
+`gh` cannot be read, it proceeds only when `-Pr` was supplied as an explicitly
+verified URL. It sets `status` to `done` and `stage` to `merged`, records the
+PR, clears the claim and `last_error`, stamps `finished_at`, and appends a
+`merged` progress event. The lock is released before the `gh` call and re-taken
+before the write.
 
 `-AddTask <file>` reads one JSON task record and appends it under the queue
 lock, refusing an existing id and any status other than `pending`. It applies
@@ -119,25 +131,38 @@ with the reason, defer keeps it blocked and prints a ready-to-paste
 docs/deferred.md entry, and escalate pauses the lane without killing it. The
 default run stays deterministic because triage runs only when requested.
 
-While checks are waited for, the runner polls PR mergeability. A CONFLICTING PR
-stops the wait immediately and records a `pr-conflict` event naming the
-conflicting paths (local `git merge-tree`, which changes no worktree). A fresh
-`claude -p` repair agent then replays the reviewed branch commits onto
-`origin/main` and force-pushes with `--force-with-lease`, bounded by
+While checks are waited for, the runner polls PR mergeability. GitHub reports
+`mergeable: UNKNOWN` while it recomputes after a push, so the runner polls that
+state for a bounded fixed window (60 seconds at 10-second intervals, not a
+queue setting) and never treats it as a conflict. A CONFLICTING PR stops the
+wait immediately, but only a conflict verified with a refreshed local
+`git merge-tree` (which changes no worktree) spends an attempt: the runner
+records a `pr-conflict` event naming the paths and repairs the branch. A report
+with no local paths is not a conflict and records nothing; a conflict seen
+between that check and the repair records `pr-conflict-unverified`, waits one
+poll interval, and re-samples without consuming `conflict_repair_attempts`. A
+fresh `claude -p` repair agent then replays the reviewed branch commits onto
+`origin/main`, reports the new tip, and does not push (the agent's allowlist
+does not cover the force-push form). Before spawning it, the runner records
+the reviewed commit subjects and the current remote tip
+(`git rev-parse origin/<branch>` after a fetch); after a zero exit it requires a non-empty replay that still contains
+every recorded subject, then force-pushes with that tip as an explicit lease.
+A failed lease is a failed repair, never a plain push. Repair is bounded by
 `conflict_repair_attempts` (default 1, per delivery attempt) or
 `-ConflictRepairAttempts N`. If repair is exhausted or fails, the attempts
 policy chooses pending or blocked.
 
-`-SelfTestCheckWait` runs the check-wait self-tests (no queue file or network)
-and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
+`-SelfTestCheckWait` runs the ten check-wait self-tests (no queue file or
+network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
-`-SelfTestTooling` covers the diagram, attempt-summary, and conflict-path
-helpers. `-SelfTestTriage` runs the blocked-task-recovery self-tests (error
-fingerprinting, transient classification, the CI rerun setting, the triage
-budget guard, verdict parsing, the triage log path, and the auto-unblock
-decision) the same way, and `-SelfTestGracefulStop` covers the pure drain
-decision and the lane-scoped sentinel path.
+`-SelfTestTooling` covers the diagram, attempt-summary, conflict-path,
+conflict-state, and replay-subject-gate helpers. `-SelfTestTriage` runs the
+blocked-task-recovery self-tests (error fingerprinting, transient
+classification, the CI rerun setting, the triage budget guard, verdict parsing,
+the triage log path, and the auto-unblock decision) the same way, and
+`-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
+sentinel path.
 
 A run stops in three ways. `-StopAfterCurrent` exits after the current task's
 delivery (or immediately when nothing is runnable). A `lane<N>.stop` file
@@ -179,6 +204,7 @@ New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
+.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
 .\scripts\queue-runner.ps1 -AddTask .\new-task.json
@@ -219,6 +245,8 @@ param(
     [switch]$Progress,
     [string]$Unblock,
     [string]$Remove,
+    [string]$CompleteTask,
+    [string]$Pr,
     [string]$SetLane,
     [string]$AddTask,
     [string]$Checkpoint,
@@ -661,6 +689,138 @@ function Add-QueueTaskRecord($queue, $record) {
     $record.pr = $null
     $queue.tasks = @(Get-Tasks $queue) + $record
     $record
+}
+
+# A merged-outside-the-runner close only applies to a task a runner or architect
+# still holds: blocked (including stage pr_open) or a claimed task at any stage.
+function Test-CompleteTaskStatus([string]$Status) {
+    $Status -eq 'claimed' -or $Status -eq 'blocked'
+}
+
+# Accept a full pull-request URL and return the number gh uses.
+function ConvertTo-PrNumber([string]$Value) {
+    $text = if ($null -eq $Value) { '' } else { ([string]$Value).Trim() }
+    if ($text -match '^https?://\S+/pull/([0-9]+)(?:$|[/?#])') { return $Matches[1] }
+    throw "Could not read a PR number from '$Value'; pass a full pull request URL like https://github.com/owner/repo/pull/123."
+}
+
+# -Pr wins over the task's stored PR; the stored value is trimmed and recorded.
+function Resolve-CompleteTaskPr($Task, [string]$ExplicitPr) {
+    $supplied = -not [string]::IsNullOrWhiteSpace($ExplicitPr)
+    $value = if ($supplied) {
+        $ExplicitPr.Trim()
+    } elseif ($Task -and $Task.PSObject.Properties['pr'] -and $Task.pr) {
+        ([string]$Task.pr).Trim()
+    } else {
+        ''
+    }
+    if (-not $value) {
+        $id = if ($Task -and $Task.PSObject.Properties['id']) { [string]$Task.id } else { '' }
+        throw "Task '$id' has no PR; pass -Pr with the merged pull request URL."
+    }
+    [pscustomobject]@{
+        Number   = ConvertTo-PrNumber $value
+        Value    = $value
+        Supplied = $supplied
+    }
+}
+
+# Returns $null when the PR state allows the close, otherwise a refusal message.
+# Any non-empty state other than MERGED refuses, regardless of gh's exit code;
+# an unreadable (empty) state proceeds only for an explicit -Pr.
+function Get-CompleteTaskStateRefusal([string]$PrNumber, [string]$PrState, [bool]$PrSupplied) {
+    if ($PrState -eq 'MERGED') { return $null }
+    if ($PrState) {
+        return "PR #$PrNumber is $PrState; only a MERGED pull request completes a task."
+    }
+    if ($PrSupplied) { return $null }
+    return "Could not verify PR #$PrNumber with gh; pass -Pr with the merged pull request URL to proceed."
+}
+
+# Apply the close to one task record. The caller owns the queue lock and save.
+function Set-CompleteTaskRecord($Task, [string]$PrValue, [string]$PrNumber) {
+    $detail = "PR #$PrNumber was merged outside the runner"
+    $Task.status = 'done'
+    $Task.stage = 'merged'
+    $Task | Add-Member -NotePropertyName pr -NotePropertyValue $PrValue -Force
+    $Task | Add-Member -NotePropertyName claimed_at -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName claimed_by_pid -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName last_error -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName finished_at -NotePropertyValue (Get-UtcNow) -Force
+    Add-TaskProgressEvent $Task 'merged' $detail
+    $detail
+}
+
+# The -CompleteTask command. The probes exist so the self-tests can drive the
+# real lock/read/validate/resolve/state/apply/save sequence in memory: no gh,
+# no queue file, and no filesystem lock.
+function Invoke-CompleteTaskCommand {
+    param(
+        [string]$TaskId,
+        [string]$ExplicitPr,
+        [scriptblock]$LockProbe = { Enter-QueueLock },
+        [scriptblock]$ReadProbe = { Read-Queue },
+        [scriptblock]$SaveProbe = { param($q) Save-Queue $q },
+        [scriptblock]$StateProbe = {
+            param([string]$Number)
+            $state = ''
+            Push-Location $script:RepoRoot
+            try {
+                $state = ([string](& gh pr view $Number --json state --jq '.state' 2>$null)).Trim()
+            } catch {
+                $state = ''
+            } finally {
+                Pop-Location
+            }
+            $state
+        }
+    )
+
+    # Phase 1: validate the id, status, and PR under the lock, then release it
+    # before gh so a slow network call never blocks the other lane.
+    $lock = & $LockProbe
+    try {
+        $queue = & $ReadProbe
+        $target = Find-Task $queue $TaskId
+        if (-not $target) { throw "No task with id '$TaskId'." }
+        $targetStatus = [string]$target.status
+        if (-not (Test-CompleteTaskStatus $targetStatus)) {
+            throw "Task '$TaskId' is $targetStatus/$($target.stage); -CompleteTask closes only a claimed or blocked task."
+        }
+        $resolvedPr = Resolve-CompleteTaskPr $target $ExplicitPr
+    } finally {
+        $lock.Dispose()
+    }
+
+    # gh runs with no queue lock held. A non-zero exit is not special: any
+    # non-empty state other than MERGED refuses. Only an exception or an empty
+    # stdout is an unreadable state, and only an explicit -Pr may proceed then.
+    $prState = ''
+    try {
+        $prState = ([string](& $StateProbe $resolvedPr.Number)).Trim()
+    } catch {
+        $prState = ''
+    }
+    $refusal = Get-CompleteTaskStateRefusal $resolvedPr.Number $prState $resolvedPr.Supplied
+    if ($refusal) { throw $refusal }
+
+    # Phase 2: re-read and re-validate because the task may have changed while
+    # gh was running, then apply and save.
+    $lock = & $LockProbe
+    try {
+        $queue = & $ReadProbe
+        $target = Find-Task $queue $TaskId
+        if (-not $target) { throw "No task with id '$TaskId'." }
+        $targetStatus = [string]$target.status
+        if (-not (Test-CompleteTaskStatus $targetStatus)) {
+            throw "Task '$TaskId' is now $targetStatus/$($target.stage); -CompleteTask closes only a claimed or blocked task."
+        }
+        $detail = Set-CompleteTaskRecord $target $resolvedPr.Value $resolvedPr.Number
+        & $SaveProbe $queue
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Host ("{0} - done/merged - {1}" -f $TaskId, $detail)
 }
 
 function Get-TaskTouches($Task) {
@@ -1463,19 +1623,66 @@ function Wait-ForCheckRegistration {
     return $null
 }
 
+# GitHub reports mergeable UNKNOWN while it recomputes after a push. These are
+# fixed script constants, not queue settings.
+$script:MergeConflictWaitSeconds = 60
+$script:MergeConflictPollSeconds = 10
+
 function Get-MergeConflictState($Json) {
     if (-not $Json) { return 'UNKNOWN' }
     try { $view = $Json | ConvertFrom-Json } catch { return 'UNKNOWN' }
-    if ([string]$view.mergeable -eq 'CONFLICTING') { return 'CONFLICTING' }
-    if ([string]$view.mergeStateStatus -eq 'DIRTY') { return 'CONFLICTING' }
-    if ([string]$view.mergeable -eq 'MERGEABLE') { return 'MERGEABLE' }
+    $mergeable = [string]$view.mergeable
+    if ($mergeable -eq 'CONFLICTING') { return 'CONFLICTING' }
+    if ([string]$view.mergeStateStatus -eq 'DIRTY' -and $mergeable -and $mergeable -ne 'UNKNOWN') { return 'CONFLICTING' }
+    if ($mergeable -eq 'MERGEABLE') { return 'MERGEABLE' }
     'UNKNOWN'
 }
 
-function Test-PrConflicting([string]$PrNumber) {
-    $json = gh pr view $PrNumber --json mergeable,mergeStateStatus 2>$null
-    if ($LASTEXITCODE -ne 0 -or -not $json) { return $false }
-    (Get-MergeConflictState $json) -eq 'CONFLICTING'
+# Poll a mergeability probe while GitHub reports UNKNOWN and return the first
+# CONFLICTING or MERGEABLE state, or UNKNOWN once the bounded window expires.
+function Resolve-MergeConflictState {
+    param(
+        [scriptblock]$Probe,
+        [int]$WaitSeconds,
+        [int]$IntervalSeconds,
+        [scriptblock]$Sleep,
+        [scriptblock]$UtcNow
+    )
+    $deadline = (& $UtcNow).AddSeconds($WaitSeconds)
+    while ((& $UtcNow) -lt $deadline) {
+        $json = & $Probe
+        # A failed probe (gh error, no output) is not a reported state: stop
+        # instead of spending the poll window on it.
+        if (-not $json) { return 'UNKNOWN' }
+        $state = Get-MergeConflictState $json
+        if ($state -ne 'UNKNOWN') { return $state }
+        $remaining = ($deadline - (& $UtcNow)).TotalSeconds
+        if ($remaining -le 0) { break }
+        & $Sleep ([Math]::Min($IntervalSeconds, $remaining))
+    }
+    'UNKNOWN'
+}
+
+function Test-PrConflicting {
+    param(
+        [string]$PrNumber,
+        [string]$Branch,
+        [scriptblock]$StateProbe = $null,
+        [scriptblock]$PathProbe = $null
+    )
+    if (-not $StateProbe) {
+        $StateProbe = { gh pr view $PrNumber --json mergeable,mergeStateStatus 2>$null }.GetNewClosure()
+    }
+    if (-not $PathProbe) {
+        $PathProbe = { Get-ConflictingPaths $Branch }.GetNewClosure()
+    }
+    $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
+    $utcNow = { [DateTime]::UtcNow }
+    $state = Resolve-MergeConflictState -Probe $StateProbe -WaitSeconds $script:MergeConflictWaitSeconds `
+        -IntervalSeconds $script:MergeConflictPollSeconds -Sleep $sleep -UtcNow $utcNow
+    if ($state -ne 'CONFLICTING') { return $false }
+    $paths = @(& $PathProbe | Where-Object { $_ })
+    $paths.Count -gt 0
 }
 
 function Get-ConflictPathsFromMergeTree($Output, [int]$ExitCode) {
@@ -1489,6 +1696,9 @@ function Get-ConflictPathsFromMergeTree($Output, [int]$ExitCode) {
 function Get-ConflictingPaths([string]$Branch) {
     if (-not $Branch) { return @() }
     try {
+        # A stale origin/main would hide a conflict; refresh it, but fall back
+        # to the local refs when the fetch fails.
+        & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
         $output = @(& git -C $script:RepoRoot merge-tree --write-tree --name-only origin/main $Branch 2>$null)
         if ($LASTEXITCODE -eq 0) { return @() }
         Get-ConflictPathsFromMergeTree $output $LASTEXITCODE
@@ -1508,6 +1718,16 @@ function Get-BranchCommitSubjects([string]$Branch) {
     } catch { @() }
 }
 
+# Reviewed subjects the replay no longer carries. An empty replayed range has
+# lost every reviewed subject. Pure; the runner uses it before it pushes.
+function Get-MissingReplaySubjects {
+    param([string[]]$Reviewed = @(), [string[]]$Replayed = @())
+    $reviewedSet = @($Reviewed | Where-Object { $_ } | Select-Object -Unique)
+    $replayedSet = @($Replayed | Where-Object { $_ })
+    if ($replayedSet.Count -eq 0) { return $reviewedSet }
+    @($reviewedSet | Where-Object { $replayedSet -notcontains $_ })
+}
+
 function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -1524,7 +1744,8 @@ Conflicting paths: $pathText
 Task record:
 $taskJson
 
-Repo rules. git rebase, git merge, and git reset are denied: do not use them.
+Repo rules. git rebase, git merge, git reset, and git push are denied: do not use
+them. Do not push: the runner verifies your replay and pushes the branch.
 Do not edit test-data/expected/*, function-baselines.json, query-baselines.json,
 specs, or expectations to make a check pass. Never resolve a conflict by dropping
 reviewed code; keep the reviewed slice content plus main's changes.
@@ -1541,11 +1762,21 @@ In $script:RepoRoot do exactly this:
    conflict as above.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
    crates touched by the replay.
-6. git push --force-with-lease origin $branch
+6. Report the new branch tip: git rev-parse $branch
 
-Report what you did in one short paragraph. Do not merge the PR.
+Report what you did in one short paragraph, including the new branch tip. Do not
+merge the PR.
 "@
+    # Record the reviewed subjects and the remote tip before the agent runs.
+    # The runner pushes with that tip as an explicit lease, so a branch that
+    # moved meanwhile fails the lease instead of being overwritten.
+    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
     $reviewedSubjects = @(Get-BranchCommitSubjects $branch)
+    $remoteTipOutput = @(& git -C $script:RepoRoot rev-parse --verify "origin/$branch" 2>$null | Where-Object { $_ })
+    $remoteTip = if ($remoteTipOutput.Count -gt 0) { ([string]$remoteTipOutput[0]).Trim() } else { '' }
+    if (-not $remoteTip) {
+        return [pscustomobject]@{ Ok = $false; Reason = ("could not resolve origin/{0} before repair; refusing to push without a lease" -f $branch) }
+    }
     $result = Invoke-Claude $brief $timeout $TaskId
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
@@ -1556,15 +1787,21 @@ Report what you did in one short paragraph. Do not merge the PR.
         $firstError = ($result.Stderr -split "`r?`n" | Where-Object { $_ } | Select-Object -First 1)
         return [pscustomobject]@{ Ok = $false; Reason = ("repair agent exited {0}: {1}" -f $result.ExitCode, $firstError) }
     }
-    # A zero exit is not proof the force-push kept the reviewed commits. Require
-    # a non-empty replayed range that still contains every pre-repair subject.
+    # A zero exit is not proof the replay kept the reviewed commits. Require a
+    # non-empty replayed range that still contains every pre-repair subject.
     $replayedSubjects = @(Get-BranchCommitSubjects $branch)
     if ($replayedSubjects.Count -eq 0) {
         return [pscustomobject]@{ Ok = $false; Reason = 'reviewed commits missing after replay (branch has no commits over origin/main)' }
     }
-    $missing = @($reviewedSubjects | Where-Object { $replayedSubjects -notcontains $_ } | Select-Object -Unique)
+    $missing = @(Get-MissingReplaySubjects -Reviewed $reviewedSubjects -Replayed $replayedSubjects)
     if ($missing.Count -gt 0) {
         return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
+    }
+    $lease = 'refs/heads/{0}:{1}' -f $branch, $remoteTip
+    $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
+        return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $remoteTip, $firstPushError) }
     }
     [pscustomobject]@{ Ok = $true; Reason = 'conflict repair succeeded' }
 }
@@ -1575,7 +1812,14 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     if (-not $task) { return 'task missing' }
     $limit = Get-ConflictRepairAttempts $queue
     $paths = @(Get-ConflictingPaths ([string]$task.branch))
-    $pathText = if ($paths.Count -gt 0) { $paths -join ', ' } else { '(none reported)' }
+    if ($paths.Count -eq 0) {
+        $unverified = 'PR #{0} mergeability reported a conflict but no local paths were found' -f $PrNumber
+        Add-DeliveryProgress $TaskId 'pr-conflict-unverified' $unverified
+        Write-RunnerLog ('    PR #{0}: mergeability reported a conflict but the local merge-tree found no paths; not spending a repair attempt' -f $PrNumber)
+        Start-Sleep -Seconds $script:MergeConflictPollSeconds
+        return $null
+    }
+    $pathText = $paths -join ', '
     $detail = 'PR #{0} conflicts with origin/main in: {1}' -f $PrNumber, $pathText
     Add-DeliveryProgress $TaskId 'pr-conflict' $detail
     if ($script:ConflictRepairsUsed -ge $limit) {
@@ -1596,6 +1840,8 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
 
 function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     $queue = Read-Queue
+    $task = Find-Task $queue $TaskId
+    $branch = if ($task) { [string]$task.branch } else { '' }
     $n = Get-CheckWaitMinutes $queue
     $script:ConflictRepairsUsed = 0
     $rerunLimit = Get-CheckRerunAttempts $queue
@@ -1608,7 +1854,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     }
     $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
     $utcNow = { [DateTime]::UtcNow }
-    $mergeableProbe = { Test-PrConflicting $PrNumber }
+    $mergeableProbe = { Test-PrConflicting $PrNumber $branch }
 
     $ghCommand = Get-Command gh -ErrorAction SilentlyContinue
     if (-not $ghCommand) { throw 'gh was not found on PATH.' }
@@ -1635,7 +1881,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
             if ($remainingMs -le 0) { break }
             $sliceMs = [int][Math]::Min(10000, $remainingMs)
             if ($watch.WaitForExit($sliceMs)) { break }
-            if (Test-PrConflicting $PrNumber) { $conflict = $true; break }
+            if (Test-PrConflicting $PrNumber $branch) { $conflict = $true; break }
         }
         $watchExited = $watch.HasExited
         if (-not $watchExited) {
@@ -1660,7 +1906,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
         # until the hard cap of one more check_wait_minutes.
         $hardDeadline = ([DateTime]::UtcNow).AddMinutes($n)
         while ($true) {
-            if (Test-PrConflicting $PrNumber) { $conflict = $true; break }
+            if (Test-PrConflicting $PrNumber $branch) { $conflict = $true; break }
             $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
             $viewCode = $LASTEXITCODE
             if ($viewCode -ne 0 -or -not $json) {
@@ -2369,6 +2615,62 @@ function Invoke-CheckWaitSelfTests {
     Assert-CwEqual $clock.Sleeps 0 'conflict-stops-registration-wait' 'no sleep before stopping'
     Write-Host 'PASS conflict-stops-registration-wait'
 
+    # --- unknown-then-clean ------------------------------------------------
+    $clock = New-CwClock
+    $base = $clock.Now
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        if ($clock.Probes -le 2) {
+            '{"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN"}'
+        } else {
+            '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}'
+        }
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $state = Resolve-MergeConflictState -Probe $probe -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'MERGEABLE' 'unknown-then-clean' 'the resolved state'
+    Assert-CwEqual $clock.Probes 3 'unknown-then-clean' 'probe call count'
+    $advance = ($clock.Now - $base).TotalSeconds
+    Assert-CwEqual ([int]$advance) 20 'unknown-then-clean' 'clock advance'
+    Write-Host 'PASS unknown-then-clean'
+
+    # --- unknown-until-timeout ---------------------------------------------
+    $clock = New-CwClock
+    $base = $clock.Now
+    $probe = {
+        $clock.Probes = $clock.Probes + 1
+        '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}'
+    }.GetNewClosure()
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    Assert-CwEqual $script:MergeConflictWaitSeconds 60 'unknown-until-timeout' 'fixed mergeability wait window'
+    Assert-CwEqual $script:MergeConflictPollSeconds 10 'unknown-until-timeout' 'fixed mergeability poll interval'
+    $state = Resolve-MergeConflictState -Probe $probe -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'UNKNOWN' 'unknown-until-timeout' 'the state stays UNKNOWN, never CONFLICTING'
+    Assert-CwEqual $clock.Probes 6 'unknown-until-timeout' 'probe call count (t=0,10,20,30,40,50)'
+    $advance = ($clock.Now - $base).TotalSeconds
+    Assert-CwEqual ([int]$advance) 60 'unknown-until-timeout' 'clock at the deadline'
+    $clock = New-CwClock
+    $sleep = {
+        param($Seconds)
+        $clock.Sleeps = $clock.Sleeps + 1
+        $clock.Now = $clock.Now.AddSeconds($Seconds)
+    }.GetNewClosure()
+    $utcNow = { $clock.Now }.GetNewClosure()
+    $state = Resolve-MergeConflictState -Probe { $null } -WaitSeconds 60 -IntervalSeconds 10 -Sleep $sleep -UtcNow $utcNow
+    Assert-CwEqual $state 'UNKNOWN' 'unknown-until-timeout' 'an unreadable probe is UNKNOWN'
+    Assert-CwEqual $clock.Sleeps 0 'unknown-until-timeout' 'an unreadable probe does not poll'
+    Write-Host 'PASS unknown-until-timeout'
+
     # --- missing-rollup-is-pending -----------------------------------------
     $verdict = Get-CheckVerdict -Rollup $null
     Assert-CwTrue (-not $verdict.Ok) 'missing-rollup-is-pending' 'null rollup must not pass'
@@ -2783,10 +3085,15 @@ function Invoke-ToolingSelfTests {
 
     # --- conflict-classification -------------------------------------------
     Assert-TlEqual (Get-MergeConflictState '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}') 'CONFLICTING' 'conflict-classification' 'CONFLICTING mergeable'
-    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}') 'CONFLICTING' 'conflict-classification' 'DIRTY merge state'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"DIRTY"}') 'UNKNOWN' 'conflict-classification' 'a transient UNKNOWN mergeable is not a conflict'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"UNKNOWN"}') 'UNKNOWN' 'conflict-classification' 'UNKNOWN mergeable and merge state'
     Assert-TlEqual (Get-MergeConflictState '{"mergeable":"MERGEABLE","mergeStateStatus":"CLEAN"}') 'MERGEABLE' 'conflict-classification' 'mergeable PR'
     Assert-TlEqual (Get-MergeConflictState '{"mergeable":"UNKNOWN","mergeStateStatus":"BLOCKED"}') 'UNKNOWN' 'conflict-classification' 'unknown mergeability'
+    Assert-TlEqual (Get-MergeConflictState '{"mergeStateStatus":"DIRTY"}') 'UNKNOWN' 'conflict-classification' 'DIRTY without a mergeable state'
     Assert-TlEqual (Get-MergeConflictState 'not json') 'UNKNOWN' 'conflict-classification' 'invalid JSON'
+    $stateProbe = { '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}' }
+    Assert-TlTrue (-not (Test-PrConflicting -PrNumber '42' -Branch 'b' -StateProbe $stateProbe -PathProbe { @() })) 'conflict-classification' 'a conflict with no local paths is not verified'
+    Assert-TlTrue (Test-PrConflicting -PrNumber '42' -Branch 'b' -StateProbe $stateProbe -PathProbe { @('docs/a.md') }) 'conflict-classification' 'a conflict with a local path is verified'
     $paths = @(Get-ConflictPathsFromMergeTree @('0123456789abcdef', 'docs/a.md', 'sdk/b.rs') 1)
     Assert-TlEqual $paths.Count 2 'conflict-classification' 'two conflicted paths'
     Assert-TlEqual $paths[0] 'docs/a.md' 'conflict-classification' 'first path'
@@ -2817,6 +3124,16 @@ function Invoke-ToolingSelfTests {
     }
     Write-Host 'PASS conflict-repair-setting'
 
+    # --- replay-subject-gate -----------------------------------------------
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @('feat: one', 'fix: two', 'other'))
+    Assert-TlEqual $missing.Count 0 'replay-subject-gate' 'a replay that keeps every reviewed subject has none missing'
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @('feat: one'))
+    Assert-TlEqual $missing.Count 1 'replay-subject-gate' 'a replay that dropped a reviewed subject reports one missing'
+    Assert-TlEqual $missing[0] 'fix: two' 'replay-subject-gate' 'the missing subject is named'
+    $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @())
+    Assert-TlEqual $missing.Count 2 'replay-subject-gate' 'an empty replayed range loses every reviewed subject'
+    Write-Host 'PASS replay-subject-gate'
+
     # --- add-task-record ---------------------------------------------------
     $q = New-NormQueue @(
         (New-NormTask 'existing' 2 'pending')
@@ -2839,6 +3156,113 @@ function Invoke-ToolingSelfTests {
     try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad-lane'; queue = 3 }) } catch { $threw = $true }
     Assert-TlTrue $threw 'add-task-record' 'an invalid lane must be refused'
     Write-Host 'PASS add-task-record'
+
+    # --- complete-task -----------------------------------------------------
+    $claimed = [pscustomobject]@{ id = 'claimed'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/282' }
+    $blocked = [pscustomobject]@{ id = 'blocked'; status = 'blocked'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/283' }
+    $pending = [pscustomobject]@{ id = 'pending'; status = 'pending'; stage = 'fixture' }
+    Assert-TlTrue (Test-CompleteTaskStatus 'claimed') 'complete-task' 'a claimed task may complete'
+    Assert-TlTrue (Test-CompleteTaskStatus 'blocked') 'complete-task' 'a blocked task may complete'
+    Assert-TlTrue (-not (Test-CompleteTaskStatus 'pending')) 'complete-task' 'a pending task is refused'
+    Assert-TlTrue (-not (Test-CompleteTaskStatus 'done')) 'complete-task' 'a done task is refused'
+
+    $resolved = Resolve-CompleteTaskPr $claimed ''
+    Assert-TlEqual $resolved.Number '282' 'complete-task' 'the stored URL yields the PR number'
+    Assert-TlEqual $resolved.Value 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'the stored URL is recorded'
+    Assert-TlEqual $resolved.Supplied $false 'complete-task' 'a stored PR is not an explicit -Pr'
+    $resolved = Resolve-CompleteTaskPr $claimed 'https://github.com/flex-connect/flex-odbc/pull/999'
+    Assert-TlEqual $resolved.Number '999' 'complete-task' '-Pr overrides the stored PR'
+    Assert-TlEqual $resolved.Supplied $true 'complete-task' 'an explicit -Pr is marked supplied'
+    $resolved = Resolve-CompleteTaskPr $blocked ''
+    Assert-TlEqual $resolved.Number '283' 'complete-task' 'the stored URL of a second task yields its number'
+    Assert-TlEqual (ConvertTo-PrNumber 'https://github.com/flex-connect/flex-odbc/pull/123') '123' 'complete-task' 'a URL yields a number'
+    $threw = $false
+    try { ConvertTo-PrNumber '456' | Out-Null } catch { $threw = $true }
+    Assert-TlTrue $threw 'complete-task' 'a bare number is not a pull request URL'
+    $threw = $false
+    try { Resolve-CompleteTaskPr $pending '' | Out-Null } catch { $threw = $true }
+    Assert-TlTrue $threw 'complete-task' 'a task with no PR and no -Pr is refused'
+    $threw = $false
+    try { Resolve-CompleteTaskPr $pending '456' | Out-Null } catch { $threw = $true }
+    Assert-TlTrue $threw 'complete-task' 'an explicit -Pr must be a pull request URL'
+
+    Assert-TlTrue ($null -eq (Get-CompleteTaskStateRefusal '1' 'MERGED' $false)) 'complete-task' 'a MERGED PR is accepted'
+    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' 'OPEN' $false)) 'complete-task' 'an OPEN PR is refused'
+    Assert-TlTrue ((Get-CompleteTaskStateRefusal '1' 'OPEN' $false) -match 'OPEN') 'complete-task' 'a refusal names the PR state'
+    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' 'CLOSED' $false)) 'complete-task' 'a CLOSED PR is refused'
+    Assert-TlTrue ($null -eq (Get-CompleteTaskStateRefusal '1' '' $true)) 'complete-task' 'an unreadable gh result proceeds with -Pr'
+    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' '' $false)) 'complete-task' 'an unreadable gh result without -Pr is refused'
+    Assert-TlTrue ((Get-CompleteTaskStateRefusal '1' '' $false) -match 'Could not verify PR #1') 'complete-task' 'an unreadable refusal names the PR'
+
+    $apply = [pscustomobject]@{
+        id = 'apply'; status = 'blocked'; stage = 'pr_open'; attempts = 2
+        claimed_at = '2026-01-01T00:00:00Z'; claimed_by_pid = 42; last_error = 'boom'; pr = $null
+    }
+    $detail = Set-CompleteTaskRecord $apply 'https://github.com/flex-connect/flex-odbc/pull/282' '282'
+    Assert-TlEqual $apply.status 'done' 'complete-task' 'the completing record is done'
+    Assert-TlEqual $apply.stage 'merged' 'complete-task' 'the completing record is at stage merged'
+    Assert-TlEqual $apply.pr 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'the resolved PR is recorded'
+    Assert-TlEqual $apply.claimed_at $null 'complete-task' 'the claim timestamp is cleared'
+    Assert-TlEqual $apply.claimed_by_pid $null 'complete-task' 'the claim PID is cleared'
+    Assert-TlEqual $apply.last_error $null 'complete-task' 'the error is cleared'
+    Assert-TlTrue ($null -ne $apply.finished_at) 'complete-task' 'finished_at is stamped'
+    Assert-TlEqual (@($apply.progress).Count) 1 'complete-task' 'one progress event is appended'
+    Assert-TlEqual $apply.progress[0].event 'merged' 'complete-task' 'the progress event is merged'
+    Assert-TlEqual $apply.progress[0].detail 'PR #282 was merged outside the runner' 'complete-task' 'the detail names the PR'
+    Assert-TlEqual $detail 'PR #282 was merged outside the runner' 'complete-task' 'the returned detail matches the event'
+
+    # Drive the real dispatch with in-memory seams: no gh, no queue file, and
+    # no filesystem lock. Each case replaces the shared fixture.
+    function Invoke-CompleteTaskCase {
+        param([object[]]$Tasks, [string]$TaskId, [string]$ExplicitPr, [string]$State)
+        $script:CtQueue = [pscustomobject]@{ tasks = @($Tasks) }
+        $script:CtSaved = $null
+        $script:CtState = $State
+        $script:CtError = $null
+        try {
+            Invoke-CompleteTaskCommand -TaskId $TaskId -ExplicitPr $ExplicitPr `
+                -LockProbe { [System.IO.MemoryStream]::new() } `
+                -ReadProbe { $script:CtQueue } `
+                -SaveProbe { param($q) $script:CtSaved = $q } `
+                -StateProbe { param($n) $script:CtState } 6>$null
+        } catch {
+            $script:CtError = $_.Exception.Message
+        }
+    }
+
+    $claimedTask = [pscustomobject]@{ id = 'dispatch-merged'; status = 'claimed'; stage = 'pr_open'; attempts = 1; pr = 'https://github.com/flex-connect/flex-odbc/pull/282' }
+    Invoke-CompleteTaskCase @($claimedTask) 'dispatch-merged' '' 'MERGED'
+    Assert-TlEqual $script:CtError $null 'complete-task' 'a claimed MERGED task completes through the dispatch'
+    $savedTask = @($script:CtSaved.tasks)[0]
+    Assert-TlEqual $savedTask.status 'done' 'complete-task' 'dispatch sets status done'
+    Assert-TlEqual $savedTask.stage 'merged' 'complete-task' 'dispatch sets stage merged'
+    Assert-TlTrue ($null -ne $savedTask.finished_at) 'complete-task' 'dispatch stamps finished_at'
+    Assert-TlEqual $savedTask.pr 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'dispatch records the PR URL'
+    Assert-TlEqual (@($savedTask.progress).Count) 1 'complete-task' 'dispatch appends one progress event'
+    Assert-TlEqual $savedTask.progress[0].event 'merged' 'complete-task' 'dispatch appends the merged event'
+
+    Invoke-CompleteTaskCase @() 'unknown' '' 'MERGED'
+    Assert-TlTrue ($script:CtError -match "No task with id 'unknown'") 'complete-task' 'dispatch refuses an unknown id'
+    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save an unknown id'
+
+    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-pending'; status = 'pending'; stage = 'fixture' }) 'dispatch-pending' '' 'MERGED'
+    Assert-TlTrue ($script:CtError -match 'closes only a claimed or blocked task') 'complete-task' 'dispatch refuses a pending task'
+    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save a pending task'
+
+    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-closed'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/284' }) 'dispatch-closed' '' 'CLOSED'
+    Assert-TlTrue ($script:CtError -match 'CLOSED') 'complete-task' 'dispatch refuses a CLOSED PR'
+    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save a CLOSED PR'
+
+    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-unreadable'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/285' }) 'dispatch-unreadable' '' ''
+    Assert-TlTrue ($script:CtError -match 'Could not verify PR #285') 'complete-task' 'dispatch refuses an unreadable state without -Pr'
+    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save an unreadable state without -Pr'
+
+    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-explicit'; status = 'blocked'; stage = 'pr_open' }) 'dispatch-explicit' 'https://github.com/flex-connect/flex-odbc/pull/286' ''
+    Assert-TlEqual $script:CtError $null 'complete-task' 'dispatch completes an unreadable state with -Pr'
+    $savedTask = @($script:CtSaved.tasks)[0]
+    Assert-TlEqual $savedTask.status 'done' 'complete-task' 'dispatch completes the explicit-PR record'
+    Assert-TlEqual $savedTask.pr 'https://github.com/flex-connect/flex-odbc/pull/286' 'complete-task' 'dispatch records the explicit -Pr'
+    Write-Host 'PASS complete-task'
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -3267,6 +3691,11 @@ if ($Remove) {
     return
 }
 
+if ($CompleteTask) {
+    Invoke-CompleteTaskCommand -TaskId $CompleteTask -ExplicitPr $Pr
+    return
+}
+
 if ($SetLane) {
     if (-not $script:QueueNumberSet) {
         throw '-QueueNumber 1 or 2 is required with -SetLane.'
@@ -3329,7 +3758,7 @@ if ($AddTask) {
 }
 
 if (-not $script:QueueNumberSet) {
-    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -Checkpoint, -AddTask, or -SetLane for the other modes.'
+    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -CompleteTask, -Checkpoint, -AddTask, or -SetLane for the other modes.'
 }
 
 # A first Ctrl+C drains and a second aborts. The handler only sets flags and

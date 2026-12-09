@@ -1,15 +1,11 @@
 # Java sidecar sample
 
 A working Java sidecar for the flex-odbc host (requires JDK 21 and Maven). It
-speaks protocol version 1: a `Request`/`Response` envelope inside the host's
-framing,
-
-```
-[u32 little-endian length][Request or Response protobuf]
-```
-
-on stdin/stdout. The CSV backend answers the fixture queries from the source
-CSVs.
+speaks protocol version 1 over the unary `Sidecar.Call` gRPC method on a TLS
+listener. The host opens one channel per ODBC environment and creates one
+application session per accepted channel. The CSV backend answers the fixture
+queries from the source CSVs. The implementer-facing contract is
+[docs/sidecar-guide.md](../../docs/sidecar-guide.md).
 
 ## Build
 
@@ -22,23 +18,56 @@ mvn -B -f samples\java-sample\pom.xml verify
 executable jar only. The shaded jar's manifest class is
 `dev.flexconnect.odbc.Main`.
 
-## Use it with the driver
+## Run the server
 
-The driver reads only the registered `ODBCINST.INI` driver key. Register it
-with `scripts\build-sdk.ps1 -Register`, or create
-`HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` by hand and set:
+The host is always the gRPC client and connects to the `TransportEndpoint` in
+the driver key; it does not start the process. Start the server first:
 
-```text
-SidecarCommand = java -jar ..\samples\java-sample\target\java-sidecar.jar
-ProtocolType   = protobuf
+```powershell
+java -jar samples\java-sample\target\java-sidecar.jar `
+  --tls-cert server.pem --tls-key server-key.pem `
+  --client-ca client-ca.pem --bind 127.0.0.1:8443
 ```
 
-There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the process current
-directory is never searched.
+```text
+java-sidecar --tls-cert <PEM> --tls-key <PEM>
+    [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
+    [--idle-timeout-ms <N>]
+```
+
+- `--tls-cert` and `--tls-key` are required. At least one of `--client-ca`
+  (mutual TLS) or `--token-file` (bearer token; first ASCII-trimmed line) is
+  required; there is no anonymous or plaintext mode.
+- `--bind` defaults to `127.0.0.1:8443` and `--idle-timeout-ms` to 300000;
+  `--idle-timeout-ms 0` disables the idle close.
+- A missing value, unknown flag, unreadable file, or invalid configuration is
+  a stderr usage error and a nonzero exit.
+- Each accepted channel gets one session; a `free_env` reply, channel close,
+  idle close, or shutdown runs its cleanup exactly once. Log to stderr only. A
+  successful bind writes `java-sidecar: grpc listening on <addr>` to stderr.
+
+## Use it with the driver
+
+The driver reads only the registered `ODBCINST.INI` driver key. Register a
+driver key for the endpoint the server listens on:
+
+```text
+TransportEndpoint  = https://127.0.0.1:8443
+ProtocolType       = protobuf
+TransportTlsCa     = ca.pem
+TransportTlsCert   = client.pem
+TransportTlsKey    = client-key.pem
+```
+
+A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
+`TransportTlsCert`/`TransportTlsKey`. There is no `driver.properties` and no
+`FLEX_ODBC_CONFIG`; the process current directory is never searched. Paths are
+absolute or relative to the DLL directory.
 
 The CSV backend loads `customers.csv` and `orders.csv` from the directory named
-by `FLEX_ODBC_SAMPLE_DATA` at startup; an unset variable, missing file, or
-malformed CSV is a startup failure on stderr with a non-zero exit.
+by `FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset
+variable or a missing or malformed file rejects that channel and is reported
+on stderr.
 
 ## Data-source authentication
 
@@ -48,28 +77,8 @@ as the accepted methods and no required family, and `connect` accepts
 `AnonymousAuth` or `BasicAuth`; any other received family is rejected with
 `28000`. A malformed `AuthMaterial` (no single kind, an empty required field,
 or a non-`Bearer` token type) is `HY000`. When the host sends no `auth` field,
-the sample keeps its legacy connection-string parse. The sidecar never logs
-the connection string or the material.
-
-## gRPC mode
-
-`--grpc` serves the same CSV backend through the unary `Sidecar.Call` over TLS
-instead of stdin/stdout (ADR 0007, ADR 0008):
-
-```powershell
-java -jar samples\java-sample\target\java-sidecar.jar --grpc `
-  --tls-cert server.pem --tls-key server-key.pem `
-  [--bind 127.0.0.1:8443] [--client-ca client-ca.pem] `
-  [--token-file token.txt] [--idle-timeout-ms 300000]
-```
-
-`--grpc` must be the first argument. `--tls-cert` and `--tls-key` are required,
-and at least one of `--client-ca` (mutual TLS) or `--token-file` (bearer token)
-is required; there is no anonymous or plaintext mode. `--bind` defaults to
-`127.0.0.1:8443` and `--idle-timeout-ms` to 300000 (0 disables the idle close).
-A successful bind writes `java-sidecar: grpc listening on <addr>` to stderr.
-Each accepted channel gets one session; `free_env`, channel close, idle close,
-and shutdown run its cleanup exactly once. Log to stderr only.
+the sample parses credentials from the connection string. The sidecar never
+logs the connection string or the material.
 
 ## Test
 
@@ -81,7 +90,8 @@ The suite includes the gRPC server tests: TLS loopback with a generated client,
 per-channel sessions and cleanup, auth before dispatch, cancel/`HY008`,
 configuration validation and redaction, and flag parsing.
 
-The harness can drive the compiled jar as an external process:
+The harness can drive the compiled jar as an external process. It appends its
+own TLS material flags, so pass a bare command line:
 
 ```powershell
 cargo run -p flex-odbc-test-harness -- --library --replay --queries `
@@ -90,15 +100,15 @@ cargo run -p flex-odbc-test-harness -- --library --replay --queries `
 
 ## Packages
 
-```
-Main  ->  server  ->  controller  ->  backend  ->  model
-                                       |            |
-                                       +-> view ----+-> data
+```text
+Main -> server -> controller -> backend -> model
+                                  |          |
+                                  +-> view --+-> data
 ```
 
 - `Main` (`dev.flexconnect.odbc`) — composition root.
-- `model` — fixture entities, result metadata, row values, cursor/page policy,
-  and normalized-query dispatch. No protobuf.
+- `model` — fixture entities, result metadata, row values, cursor and page
+  policy, and normalized-query dispatch. No protobuf.
 - `data` — CSV discovery, headers, parsing, and validation. No protobuf.
 - `view` — protobuf `Result`/`Page`/`Row`/`Cell` projection and response
   factories.
@@ -106,10 +116,9 @@ Main  ->  server  ->  controller  ->  backend  ->  model
   and SQLSTATE decisions.
 - `controller` — `RequestRouter` and the environment/connection/statement
   handlers.
-- `transport` — `FrameCodec` (4-byte little-endian length, 64 MiB cap).
-- `server` — `SidecarServer` owns the pipe read/decode/route/write loop;
-  `Grpc*` owns the TLS listener, per-channel session, auth, cancel
-  interception, and idle close for `--grpc`.
+- `server` — `GrpcServer` owns the TLS listener and per-channel lifecycle;
+  `GrpcService` handles auth, cancel interception, and dispatch;
+  `GrpcSession` holds the session state; `GrpcOptions` parses the flags.
 
-Log to stderr only; stdout is the frame stream. Answer every request in order
-and echo the request id.
+Log to stderr only. Echo `protocol_version` and `request_id`; the host
+validates both.

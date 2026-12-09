@@ -132,8 +132,9 @@ live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
 ## Commands
 
 `-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, `-Remove`, and `-Checkpoint` work without
-it. `-Progress -QueueNumber N` filters the report to one lane.
+`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-AddTask`, `-CompleteTask`, and
+`-Checkpoint` work without it. `-Progress -QueueNumber N` filters the report to
+one lane.
 `-StopAfterCurrent` is a run-mode switch and needs `-QueueNumber`.
 
 ```powershell
@@ -167,6 +168,13 @@ it. `-Progress -QueueNumber N` filters the report to one lane.
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
 # removed 5-sqlgetcursornamew (was pending/fixture)
 
+# Close a claimed or blocked task whose PR was merged outside the runner.
+.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew
+# 5-sqlgetcursornamew - done/merged - PR #282 was merged outside the runner
+
+# Supply the PR URL when the record has none, for example after a manual merge.
+.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew -Pr 'https://github.com/flex-connect/flex-odbc/pull/282'
+
 # Move one task to the other lane; prints the old and new value.
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 # 5-sqlgetcursornamew: queue 1 (absent) -> 2
@@ -184,6 +192,18 @@ and writes nothing, otherwise drops the record and saves through the same
 temp-file-plus-move path as every other write. It is the locked alternative to
 hand-editing `tasks.json`; it does not check dependents, so re-plan or re-add a
 needed task rather than removing one an open task waits on.
+
+`-CompleteTask <task-id> [-Pr <url>]` takes the queue lock and closes a
+`claimed` or `blocked` task whose pull request was merged outside the runner.
+It sets `status` to `done` and `stage` to `merged`, records the PR, clears the
+claim and `last_error`, stamps `finished_at`, and appends a `merged` progress
+event through `Save-Queue`. It refuses an unknown id and any other status. The
+PR URL comes from `-Pr` when given and otherwise from the task's `pr` field;
+`gh pr view <n> --json state` must report `MERGED`. An `OPEN` or `CLOSED` PR is
+refused, so only a merged PR closes a task. When `gh` cannot be read, the
+command proceeds only if the caller supplied `-Pr` as an explicitly verified
+URL; without `-Pr` it refuses. The lock is released before the `gh` call and
+re-taken before the write.
 
 `-Status -Diagram` draws each lane as a vertical chain in `depends_on` order,
 with a `[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage
@@ -239,10 +259,21 @@ rerun at most once. When the rerun budget is exhausted, or no run id can be
 extracted, the task records `checks-failed` as before.
 
 While both waits run, the runner also polls PR mergeability with
-`gh pr view --json mergeable,mergeStateStatus`. A `CONFLICTING` PR (or
-`mergeStateStatus: DIRTY`) stops the wait immediately instead of spending
-`check_wait_minutes` on checks GitHub will not start, records a `pr-conflict`
-event naming the conflicting paths, and repairs the branch.
+`gh pr view --json mergeable,mergeStateStatus`. GitHub reports
+`mergeable: UNKNOWN` while it recomputes after a push, so the runner polls that
+state for a bounded window (a fixed script constant, 60 seconds at 10-second
+intervals, not a queue setting) and never treats it as a conflict. Only
+`mergeable: CONFLICTING` (or `mergeStateStatus: DIRTY` with a known mergeable
+state) can stop the wait instead of spending `check_wait_minutes` on checks
+GitHub will not start, and even then only after a refreshed local
+`git merge-tree` reports at least one conflicting path. A report with no local
+paths is not a conflict and keeps waiting, so it never consumes
+`conflict_repair_attempts`. A conflict seen between that check and the repair
+records a `pr-conflict-unverified` event, waits one poll interval, and
+re-samples without spending an attempt. A verified conflict records a
+`pr-conflict` event naming the paths and repairs the branch. A mergeability
+sample that stays UNKNOWN can add up to the fixed poll window of latency; the
+configured `check_wait_minutes` budgets are unchanged.
 
 Conflicting paths are computed locally with
 `git merge-tree --write-tree --name-only origin/main <branch>`, which writes
@@ -251,25 +282,34 @@ tree objects but changes no worktree. Repair is bounded by the queue setting
 `-ConflictRepairAttempts N` override (used when `N` is greater than `0`),
 counted per delivery attempt:
 
+- before spawning the agent, the runner records the reviewed commit subjects
+  and the current remote tip of the branch (`git rev-parse origin/<branch>`,
+  after a fetch);
 - the runner spawns one fresh `claude -p` repair agent in the lane worktree,
   bounded by `stage_timeout_minutes`, with the task record, the conflicting
-  paths, and the rule that `git rebase`, `git merge`, and `git reset` are
-  denied;
-- the agent runs `git fetch origin`, records the branch tip, runs
-  `git checkout -B <branch> origin/main`, cherry-picks the reviewed commits
-  oldest first, resolves each conflict keeping the reviewed slice content plus
-  main's changes, verifies with `cargo fmt --all -- --check` and a targeted
-  `cargo check` for the touched crates, and pushes with
-  `git push --force-with-lease`;
+  paths, and the rule that `git rebase`, `git merge`, `git reset`, and
+  `git push` are denied;
+- the agent runs `git fetch origin`, runs `git checkout -B <branch> origin/main`,
+  cherry-picks the reviewed commits oldest first, resolves each conflict keeping
+  the reviewed slice content plus main's changes, verifies with
+  `cargo fmt --all -- --check` and a targeted `cargo check` for the touched
+  crates, and reports the new branch tip. It does not push: the agent's
+  allowlist does not cover the force-push form, so the push is the runner's job;
 - the agent never edits `test-data` baselines or changes specs or expectations
   so a check can pass, and never resolves a conflict by dropping reviewed
   code. A substantive conflict (spec, baseline, or protocol change) is reported
   instead of resolved;
-- the runner records the reviewed commit subjects before the agent runs and
-  verifies the replay afterwards: the range `git rev-list origin/main..<branch>`
-  must be non-empty and contain every recorded subject (cherry-pick preserves
-  subjects). A zero agent exit whose branch lost a reviewed commit is treated
-  as a failed repair, "reviewed commits missing after replay";
+- the runner verifies the replay before it pushes: the range
+  `git rev-list origin/main..<branch>` must be non-empty and contain every
+  recorded subject (cherry-pick preserves subjects). A zero agent exit whose
+  branch lost a reviewed commit is treated as a failed repair, "reviewed
+  commits missing after replay";
+- only after that verification does the runner push, with the recorded remote
+  tip as an explicit lease:
+  `git push --force-with-lease=refs/heads/<branch>:<recorded tip> origin <branch>`.
+  A remote branch that moved since the runner recorded it fails the lease
+  instead of being overwritten; a failed lease is a failed repair and never
+  drops reviewed code;
 - a successful repair appends a `pr-repair` event and the attempt log, and the
   runner re-polls checks. An exhausted or failed repair records the reason and
   lets the attempts policy choose pending or blocked.
@@ -283,7 +323,7 @@ deterministic helper self-tests need no queue file or network:
 
 ```powershell
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
-# eight PASS lines, then: all check-wait self-tests passed
+# ten PASS lines, then: all check-wait self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestTooling
 # one PASS line per case, then: all tooling self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop

@@ -23,8 +23,8 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLAllocHandle` | Supported | `SQL_HANDLE_ENV` spawns the sidecar; DBC, STMT, and DESC are children. A configuration failure returns a host-only ENV whose stored failure surfaces at connect. |
-| `SQLFreeHandle` | Supported | ENV sends `free_env` and reaps the child; freeing a parent with live children is `HY010`; a stale token is `SQL_INVALID_HANDLE`. |
+| `SQLAllocHandle` | Supported | `SQL_HANDLE_ENV` opens the gRPC channel and runs the handshake; DBC, STMT, and DESC are children. A configuration failure returns a host-only ENV whose stored failure surfaces at connect. |
+| `SQLFreeHandle` | Supported | ENV sends `free_env` and closes the channel; freeing a parent with live children is `HY010`; a stale token is `SQL_INVALID_HANDLE`. |
 | `SQLAllocEnv`, `SQLAllocConnect` | Supported | ODBC 2.x wrappers mapped to `SQLAllocHandle`. |
 | `SQLFreeEnv`, `SQLFreeConnect` | Supported | ODBC 2.x wrappers mapped to `SQLFreeHandle`. |
 | `SQLSetEnvAttr` | Supported | Only `SQL_ATTR_ODBC_VERSION` (`SQL_OV_ODBC2`/`SQL_OV_ODBC3`), set before connections are allocated. |
@@ -36,7 +36,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 |---|---|---|
 | `SQLConnect`, `SQLConnectW` | Supported | Empty DSN is `IM002`; a registered `DSN` is resolved from HKCU then HKLM ODBC.INI and explicit `UID`/`PWD` values win. |
 | `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The Driver Manager tier is opt-in (`scripts/test-dm.ps1`) and runs at the end of the CI `build-test` job; the required `dm-tier` check name is a gate that depends on it. |
-| `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the sidecar process stays up. |
+| `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the session stays up. |
 | `SQLEndTran` | Partial | Autocommit-only no-op. `SQL_COMMIT`/`SQL_ROLLBACK` succeed but there is no transaction support; no wire message. |
 | `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |
 | `SQLGetDiagField`, `SQLGetDiagFieldW` | Supported | `NUMBER`, `RETURNCODE`, `SQLSTATE`, `NATIVE`, and `MESSAGE_TEXT`. The wide form's `BufferLength`/`StringLengthPtr` count bytes. |
@@ -147,7 +147,7 @@ character argument.
 | Cursor names and native SQL | `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW` | Supported |
 | Metadata | `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetTypeInfoW` | Supported |
 | Metadata (InfoTypes) | `SQLGetInfoW` | Partial (same InfoType classification as the ANSI form; numeric output uses the ANSI width) |
-| Catalog | `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW` | Supported |
+| Catalog | `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW` | Supported |
 | Descriptors | `SQLGetDescFieldW`, `SQLGetDescRecW`, `SQLSetDescFieldW` | Supported |
 | Attributes | `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW` | Partial (same subset as the ANSI forms) |
 
@@ -155,16 +155,18 @@ character argument.
 
 | Transport | Status | Notes |
 |---|---|---|
-| `pipe` | Supported | Default. One sidecar per environment; length-prefixed protobuf on stdin/stdout. |
-| `grpc` client | Supported | Behind the `grpc` cargo feature; TLS-only remote sidecar with mTLS or bearer-token authentication (ADR 0007, ADR 0008); selected with `TransportType=grpc` in the `ODBCINST.INI` driver key. |
+| gRPC over TLS client | Supported (mandatory) | The only transport, built into the default driver with no feature gate. One channel per environment; the version-1 `Request`/`Response` envelope over the unary `Sidecar.Call` RPC. Requires `ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, plus mutual TLS (remote) or a loopback client certificate/token (`ODBCINST.INI`; ADR 0007, ADR 0008). |
 | gRPC server SDK, Rust | Supported | The reference server SDK and end-to-end conformance. |
 | gRPC server SDK, C# and Java | Supported | Minimal handshake/`alloc_env`/`free_env` path with the shared token auth, cancel, cleanup, and bounds behavior; a full cross-language conformance matrix is pending. |
+
+The SDK conformance, function-replay, query, and cross-implementation harness
+tiers all run over TLS gRPC.
 
 ## Cancellation
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLCancel`, `SQLCancelHandle` | Partial | Out-of-band cancellation with capability negotiation. A connection cancel sends `CancelRequest` and waits for the acknowledgement; a statement cancel is an advisory no-op until sidecar workers can interrupt. No matching operation is `SQL_SUCCESS` with no frame; an unadvertised in-flight operation is `HYC00`. |
+| `SQLCancel`, `SQLCancelHandle` | Partial | Out-of-band cancellation with capability negotiation. A matching connection or statement cancel sends `CancelRequest` and waits for the acknowledgement; the cancelled execute, fetch, or connect reports `HY008`. A statement cancel that matches no in-flight operation is `SQL_SUCCESS` and sends nothing; an unadvertised in-flight operation is `HYC00`. |
 
 ## Not supported
 

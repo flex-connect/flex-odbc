@@ -222,10 +222,7 @@ pub(crate) fn plan_cancel(
         return CancelPlan::Unsupported;
     }
     match target {
-        // The statement form is an advisory no-op until sidecar workers can
-        // interrupt a running operation (ADR 0002 decision 4, interim rule).
-        CancelTarget::Statement { .. } => CancelPlan::NoOperation,
-        CancelTarget::Connection(_) => CancelPlan::Send {
+        CancelTarget::Statement { .. } | CancelTarget::Connection(_) => CancelPlan::Send {
             target_request_id: record.request_id,
             deadline: record.deadline,
         },
@@ -575,8 +572,8 @@ mod tests {
     }
 
     #[test]
-    fn a_statement_cancel_is_an_advisory_success_when_supported() {
-        let record = in_flight(1, 7, Some(9));
+    fn a_supported_statement_cancel_targets_the_in_flight_request() {
+        let record = in_flight(42, 7, Some(9));
 
         assert_eq!(
             plan_cancel(
@@ -587,7 +584,10 @@ mod tests {
                 },
                 true,
             ),
-            CancelPlan::NoOperation
+            CancelPlan::Send {
+                target_request_id: 42,
+                deadline: None,
+            }
         );
     }
 

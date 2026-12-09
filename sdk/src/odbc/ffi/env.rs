@@ -578,6 +578,84 @@ mod tests {
         free_environment(env_handle);
     }
 
+    #[test]
+    fn alloc_handle_env_mismatched_identity_stores_im001() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let cert_identity = TlsIdentity::generate();
+        let key_identity = TlsIdentity::generate();
+        let cert = write_material(
+            temp.path(),
+            "client.pem",
+            cert_identity.client_cert.as_bytes(),
+        );
+        let key = write_material(
+            temp.path(),
+            "client.key",
+            key_identity.client_key.as_bytes(),
+        );
+
+        let registry_key = grpc_key("https://example.com:443");
+        registry_key.set(
+            crate::config::REGISTRY_TRANSPORT_TLS_CERT,
+            &cert.display().to_string(),
+        );
+        registry_key.set(
+            crate::config::REGISTRY_TRANSPORT_TLS_KEY,
+            &key.display().to_string(),
+        );
+
+        let env_handle = allocate_environment();
+        let env_id = handles::from_handle(env_handle).expect("env handle");
+        let env = handles::get_env(env_id).expect("env");
+        assert!(handles::lock(&env.sidecar).is_none());
+        let failure = stored_state(env_handle).expect("stored failure");
+        assert_eq!(failure.sql_state, "IM001");
+        assert!(
+            failure.message.contains(&cert.display().to_string()),
+            "{}",
+            failure.message
+        );
+        assert!(
+            failure.message.contains(&key.display().to_string()),
+            "{}",
+            failure.message
+        );
+
+        let mut dbc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `dbc` is writable and the environment handle is live.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env_handle, &mut dbc) },
+            SQL_SUCCESS
+        );
+        let mut server = b"mock\0".to_vec();
+        // SAFETY: the server name is a valid NUL-terminated buffer and the DBC
+        // handle is live; the user name and authentication are null.
+        assert_eq!(
+            unsafe {
+                crate::odbc::ffi::SQLConnect(
+                    dbc,
+                    server.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        let dbc_id = handles::from_handle(dbc).expect("dbc handle");
+        let connection = handles::get_dbc(dbc_id).expect("dbc");
+        let records = connection.diags.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "IM001");
+        assert_ne!(records[0].state_str(), "08001");
+        assert!(!connection.connected.load(Ordering::Acquire));
+
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        free_environment(env_handle);
+    }
+
     fn write_material(dir: &Path, name: &str, contents: &[u8]) -> PathBuf {
         let path = dir.join(name);
         std::fs::write(&path, contents).expect("write test material");

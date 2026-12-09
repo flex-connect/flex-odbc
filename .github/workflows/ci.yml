@@ -68,9 +68,77 @@ jobs:
           # Future per-area outputs (sdk/harness/samples) extend this same loop.
           echo "docs_only=$docs_only" >> "$GITHUB_OUTPUT"
 
-  build-test:
+  build:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+          components: rustfmt, clippy
+
+      - name: Cache Cargo
+        uses: actions/cache@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-build-
+            ${{ runner.os }}-cargo-
+
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+
+      - name: Lint
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Build driver
+        run: cargo build --release -p flex-odbc
+
+      - name: Build harness and mock sidecar
+        run: cargo build -p flex-odbc-test-harness
+
+      - name: Build SDK artifacts
+        shell: pwsh
+        run: .\scripts\build-sdk.ps1
+
+      - name: Stage binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $artifacts = Join-Path "${{ github.workspace }}" "artifacts"
+          $release = Join-Path "${{ github.workspace }}" "target\release"
+          $debug = Join-Path "${{ github.workspace }}" "target\debug"
+          New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
+          foreach ($file in @(
+              (Join-Path $release "flex_odbc.dll"),
+              (Join-Path $release "flex_odbc_setup.dll"),
+              (Join-Path $release "config\setup-schema.json"),
+              (Join-Path $debug "flex-odbc-test-harness.exe"),
+              (Join-Path $debug "flex-odbc-mock-sidecar.exe"),
+              (Join-Path $debug "rust-sidecar.exe"))) {
+              if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
+              Copy-Item $file $artifacts
+          }
+
+      - name: Upload binaries
+        uses: actions/upload-artifact@v7
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
+          if-no-files-found: error
+
+  test:
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -89,37 +157,28 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-cargo-test-
+            ${{ runner.os }}-cargo-build-
             ${{ runner.os }}-cargo-
 
-      - name: Check formatting
-        run: cargo fmt --all -- --check
-
-      - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
-
-      - name: Build driver
-        run: cargo build --release -p flex-odbc
-
-      - name: Build harness and mock sidecar
-        run: cargo build -p flex-odbc-test-harness
-
-      - name: Stage binaries
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $artifacts = Join-Path "${{ github.workspace }}" "artifacts"
-          New-Item -ItemType Directory -Force -Path $artifacts | Out-Null
-          Copy-Item "${{ github.workspace }}\target\release\flex_odbc.dll" $artifacts
-          Copy-Item "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" $artifacts
-
-      - name: Upload binaries
-        uses: actions/upload-artifact@v7
+      - name: Download binaries
+        uses: actions/download-artifact@v8
         with:
           name: flex-odbc-binaries
           path: artifacts
-          if-no-files-found: error
+
+      - name: Stage downloaded binaries
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug" | Out-Null
+          Copy-Item "artifacts\flex_odbc.dll" "target\release\"
+          Copy-Item "artifacts\flex_odbc_setup.dll" "target\release\"
+          Copy-Item "artifacts\setup-schema.json" "target\release\config\"
+          Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
+          Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
 
       - name: Unit tests (host)
         run: cargo test -p flex-odbc --lib -- --test-threads=1
@@ -128,10 +187,18 @@ jobs:
         run: cargo test -p flex-odbc-proto -- --test-threads=1
 
       - name: ABI tests
+        env:
+          FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc.dll
         run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
 
-      - name: Harness and SDK conformance tests (mock sidecar)
-        run: cargo test -p flex-odbc-test-harness -- --test-threads=1
+      - name: DLL query tier over gRPC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          & "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" `
+              --dll "${{ github.workspace }}\target\release\flex_odbc.dll" --queries
+          if ($LASTEXITCODE -ne 0) { throw "the DLL query tier failed" }
 
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
@@ -167,52 +234,15 @@ jobs:
               throw "a pre-existing ODBC registration exists: $($leftovers -join ', ')"
           }
 
-      - name: Build SDK
-        shell: pwsh
-        run: .\scripts\build-sdk.ps1
-
       - name: Driver Manager tier
         shell: pwsh
         run: .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup
 
-  grpc-conformance:
+  conformance:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-          components: rustfmt, clippy
-
-      - name: Cache Cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-grpc-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-grpc-
-            ${{ runner.os }}-cargo-
-
-      - name: Build driver
-        run: cargo build --release -p flex-odbc
-
-      - name: Build harness and mock sidecar
-        run: cargo build -p flex-odbc-test-harness
-
-      - name: DLL query tier over gRPC
-        run: target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --queries
-
-  grpc-mtls-conformance:
-    needs: changes
-    if: needs.changes.outputs.docs_only != 'true'
-    runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v7
 
@@ -221,8 +251,6 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      # The mutual-TLS fixture mints its own certificates; the default build
-      # already carries the gRPC transport.
       - name: Cache Cargo
         uses: actions/cache@v6
         with:
@@ -230,37 +258,18 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-grpc-mtls-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-conformance-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-grpc-mtls-
+            ${{ runner.os }}-cargo-conformance-
+            ${{ runner.os }}-cargo-build-
             ${{ runner.os }}-cargo-
 
-      - name: Rust mutual-TLS conformance
-        run: cargo test -p flex-odbc-test-harness --test grpc_conformance mutual_tls -- --test-threads=1
-
-      - name: Install .NET
-        uses: actions/setup-dotnet@v6
-        with:
-          dotnet-version: 10.0.x
-          cache: true
-          cache-dependency-path: samples/csharp-sample/**/*.csproj
-
-      - name: C# mutual-TLS conformance
-        run: dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo --filter "FullyQualifiedName~MutualTls"
-
-      - name: Install Java
-        uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '21'
-          cache: maven
-
-      - name: Java mutual-TLS conformance
-        run: mvn -B -f samples/java-sample/pom.xml -Dtest=GrpcServerTest#mutualTlsRequiresATrustedClientCertificate test
+      - name: Harness and SDK conformance tests (mock sidecar)
+        run: cargo test -p flex-odbc-test-harness -- --test-threads=1
 
   dm-tier:
     name: Driver Manager tier (provisioned)
-    needs: build-test
+    needs: test
     runs-on: windows-latest
     steps:
       - name: Driver Manager tier gate
@@ -268,7 +277,7 @@ jobs:
         run: Write-Host "The Driver Manager tier runs at the end of build-test; this job preserves the required check name."
 
   rust-sample:
-    needs: build-test
+    needs: build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -291,8 +300,9 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
+            ${{ runner.os }}-cargo-build-
             ${{ runner.os }}-cargo-
 
       - name: Test Rust sample (unit)
@@ -301,7 +311,7 @@ jobs:
       - name: Build Rust sample
         run: cargo build -p flex-odbc-rust-sample
 
-      - name: Cross-implementation conformance
+      - name: Cross-implementation host tiers over gRPC
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -317,7 +327,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "replay/query conformance failed" }
 
   csharp-sample:
-    needs: build-test
+    needs: build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -344,7 +354,7 @@ jobs:
       - name: Build C# sample
         run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
 
-      - name: Cross-implementation conformance
+      - name: Cross-implementation host tiers over gRPC
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -360,7 +370,7 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw "replay/query conformance failed" }
 
   java-sample:
-    needs: build-test
+    needs: build
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v7
@@ -381,7 +391,7 @@ jobs:
       - name: Test Java sample
         run: mvn -B -f samples/java-sample/pom.xml verify
 
-      - name: Cross-implementation conformance
+      - name: Cross-implementation host tiers over gRPC
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"

@@ -108,6 +108,20 @@ fn exec_query(
     )
 }
 
+fn prepare(
+    driver: &dyn DriverApi,
+    stmt: flex_odbc_test_harness::SQLHANDLE,
+    sql: &str,
+) -> flex_odbc_test_harness::SQLRETURN {
+    let mut text = sql.as_bytes().to_vec();
+    text.push(0);
+    driver.prepare(
+        stmt,
+        Some(text.as_mut_slice()),
+        SQL_NTS as flex_odbc_test_harness::SQLINTEGER,
+    )
+}
+
 fn set_query_timeout(stmt: flex_odbc_test_harness::SQLHANDLE, seconds: isize) {
     // SAFETY: the statement is live and integer attributes pass the value in
     // ValuePtr.
@@ -565,6 +579,145 @@ fn connection_cancel_reports_hy008_and_the_session_survives() {
     );
     assert_eq!(server.live_connections(), 1);
 
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+/// One integer column and one row, with `has_more` set so a fetch follows.
+fn has_more_integer_page() -> (flex_odbc_proto::Result, flex_odbc_proto::Page) {
+    use flex_odbc_proto::{Cell, Column, Page, Result, Row, Value, value};
+
+    let column = Column {
+        name: "n".to_owned(),
+        type_code: 4,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+    };
+    let row = Row {
+        cells: vec![Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::Integer(1)),
+            }),
+        }],
+    };
+    (
+        Result {
+            columns: vec![column],
+        },
+        Page {
+            rows: vec![row],
+            has_more: true,
+            ..Default::default()
+        },
+    )
+}
+
+#[test]
+fn statement_cancel_during_execute_reports_hy008_and_the_session_survives() {
+    let pki = Pki::generate();
+    let (stub, mut block) = StubFactory::block_until_released(StubCall::Execute);
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        stub,
+    );
+    let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
+
+    let driver = driver();
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+    assert_eq!(
+        prepare(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        driver.execute(stmt_token as flex_odbc_test_harness::SQLHANDLE)
+    });
+    block.wait_started();
+    assert_eq!(
+        driver.cancel(stmt),
+        SQL_SUCCESS,
+        "the statement cancel is acknowledged"
+    );
+    assert_eq!(
+        thread.join().expect("the execute thread finishes"),
+        SQL_ERROR,
+        "the cancelled execute fails"
+    );
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled execute");
+
+    block.release();
+    assert_eq!(
+        exec_query(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "a later call succeeds: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(server.live_connections(), 1);
+
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
+    free_quietly(&driver, SQL_HANDLE_DBC, dbc);
+    free_quietly(&driver, SQL_HANDLE_ENV, env);
+}
+
+#[test]
+fn statement_cancel_during_fetch_reports_hy008_and_the_session_survives() {
+    let pki = Pki::generate();
+    let (result, page) = has_more_integer_page();
+    let (stub, mut block) = StubFactory::page_before_blocked_fetch(result, page);
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        stub,
+    );
+    let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
+
+    let driver = driver();
+    let (env, dbc) = allocate_and_connect(&driver);
+    let stmt = allocate_stmt(&driver, dbc);
+    assert_eq!(
+        exec_query(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "{}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    // The buffered first row is returned without a request; the next fetch
+    // crosses the wire and blocks in the stub.
+    assert_eq!(driver.fetch(stmt), SQL_SUCCESS);
+
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        driver.fetch(stmt_token as flex_odbc_test_harness::SQLHANDLE)
+    });
+    block.wait_started();
+    assert_eq!(
+        driver.cancel_handle(SQL_HANDLE_STMT, stmt),
+        SQL_SUCCESS,
+        "the statement cancel is acknowledged"
+    );
+    assert_eq!(
+        thread.join().expect("the fetch thread finishes"),
+        SQL_ERROR,
+        "the cancelled fetch fails"
+    );
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled fetch");
+
+    block.release();
+    assert_eq!(
+        exec_query(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "a later call succeeds: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(server.live_connections(), 1);
+
+    free_quietly(&driver, SQL_HANDLE_STMT, stmt);
     free_quietly(&driver, SQL_HANDLE_DBC, dbc);
     free_quietly(&driver, SQL_HANDLE_ENV, env);
 }

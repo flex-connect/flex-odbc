@@ -32,10 +32,13 @@ pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN
 /// descriptor handle is `SQL_ERROR`/`HY092`; a freed, null, or unknown token,
 /// or a handle that does not match `HandleType`, is `SQL_INVALID_HANDLE`. An
 /// operation in flight when the sidecar did not advertise `supports_cancel` is
-/// `SQL_ERROR`/`HYC00`, also without a frame. A connection cancel with support
-/// writes a `CancelRequest` and maps a transport failure or missed
-/// acknowledgement to `SQL_ERROR`/`08001`. A statement cancel is an advisory
-/// no-op success until sidecar workers can interrupt.
+/// `SQL_ERROR`/`HYC00`, also without a frame. A cancel with support writes a
+/// `CancelRequest` for the matching in-flight operation and maps a transport
+/// failure or missed acknowledgement to `SQL_ERROR`/`08001`; the transport
+/// abandons the in-flight calls, so the requests are lost but the session stays
+/// usable. A cancelled original call reports `SQL_ERROR`/`HY008`.
+/// `SQLCancelHandle(SQL_HANDLE_STMT, ...)` and `SQLCancel` share the statement
+/// path.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCancelHandle(
     handle_type: SQLSMALLINT,
@@ -137,12 +140,14 @@ fn finish(env: &handles::Environment, target: CancelTarget, diags: &DiagSink) ->
             SQL_ERROR
         }
         CancelOutcome::Transport => {
+            // The gRPC transport abandons the in-flight calls, so the requests
+            // are lost but the session stays usable; a truly closed channel is
+            // already marked dead.
             diags.set(
                 "08001",
                 0,
                 "The sidecar did not acknowledge the cancellation",
             );
-            env.shutdown();
             SQL_ERROR
         }
     }

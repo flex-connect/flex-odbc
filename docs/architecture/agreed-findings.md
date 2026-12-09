@@ -1,226 +1,226 @@
 # Agreed architecture findings
 
-Produced by the two-agent anti-pattern audit (2026-12-05) on `main` @ `390d45d`.
+Produced by the two-agent anti-pattern audit (2026-12-09) on `origin/main` @
+`5b13492`, in the `feat/code-map-evaluation` worktree. The tree is gRPC-only.
 
 - Inputs: `docs/architecture/code-map.md` (cartographer) and
-  `docs/architecture/design-review.md` (evaluator, findings F1–F14).
-- Reconciliation: the cartographer accepted 11 of 14; the evaluator's one
-  counter-round moved F1 and F14 to accepted; F12 was withdrawn. **13 accepted,
-  1 rejected, 0 disputed.**
-- No source code was changed by this audit.
+  `docs/architecture/design-review.md` (evaluator, findings F1–F6). Both are
+  git-ignored snapshots; this file is the tracked deliverable.
+- Reconciliation: one cartographer counter-round re-verified every finding in
+  code (file:line). It accepted F1, F2, F3, F5, and F6, and disputed F4. In its
+  one allowed reply the evaluator withdrew F4, accepting the counter-round's
+  ADR evidence. **5 accepted, 0 rejected, 0 disputed** (F4 withdrawn).
+- The evaluator's earlier handoff said 10 `with_mock` call sites; the verified
+  count is 9 (`sdk/abi-tests/tests/exports.rs:745` plus call sites below).
+- No source code was changed by this audit. The two snapshots are not
+  committed.
+- The pre-existing documentation drift found alongside these findings is
+  tracked in `docs/architecture/doc-code-audit.md` (D5–D17) and is not re-filed
+  here.
+- `.claude/agents/architecture-evaluator.md:27` still quotes the pre-G9
+  OS-code rule (`docs/deferred.md`, 2026-12-07). Queue briefs cannot write
+  under `.claude/`; this round's evaluator brief carried the setup-surface
+  exception so it did not raise a false placement finding. The agent-definition
+  edit remains an interactive follow-up.
 
 These are findings, not a rewrite plan. Each is scoped to one reviewable PR.
-Fix them through the normal roles (`odbc-coder` for code, architect for docs).
+Fix them through the normal roles (`odbc-coder` for code, architect for docs
+and specs).
 
 ## Accepted
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| F1 | high | concurrency | The deadline starts after the frame write; a wedged sidecar blocks an ODBC call in `write_frame` | `sdk/src/sidecar.rs` |
-| F2 | med | lifetime | `terminate` kills only the direct child; a grandchild holding stdout hangs the reader join | `sdk/src/sidecar.rs`, `platform.rs` |
-| F3 | med | conformance | `SQL_MAX_CONCURRENT_ACTIVITIES=1` is advertised but not enforced (D17) | mock + 3 samples |
-| F4 | med | error handling | Malformed reply is `08001` on exec-direct/fetch but `HY000` elsewhere | `ffi/statement.rs` |
-| F5 | med | duplication | client-simulator's export list drifted; fixture says exported calls are missing | `tools/client-simulator`, fixture |
-| F6 | low | error handling | `SQLDisconnect` reports `08001` where ADR 0002 says `08S01` | `ffi/connection.rs` |
-| F7 | low | test design | Export checks are one-directional; an extra export passes both gates | ABI tests, `scripts/test.ps1` |
-| F8 | low | docs | Comments/README/DEVELOPMENT/roadmap describe replaced behavior | docs + comments |
-| F9 | low | dead code | Four unreferenced connect/disconnect proto messages | `proto/connection.proto` |
-| F10 | low | test design | ABI env setup and `SidecarConfig::drop` are not exception-safe | ABI tests, harness |
-| F11 | low | test design | Fetch-all loops have no bound; a success-forever regression hangs CI | harness tests |
-| F13 | low | ownership | No aggregate parameter-size cap before the 64 MiB frame limit | `odbc/convert/parameter.rs` |
-| F14 | low | error handling | `SQL_DIAG_RETURNCODE` reports `SQL_ERROR` after a warning-only success | `ffi/diagnostics.rs`, `odbc/diag.rs` |
+| F1 | high | concurrency / bounded IPC | Best-effort teardown uses the connection timeout, whose default of 0 is no deadline, so a live-but-unresponsive sidecar can block a free forever | `sdk/src/odbc/ffi/statement.rs`, `connection.rs`, `sdk/src/session.rs` |
+| F2 | medium | error handling / diagnostics | Six truncation sites return `SQL_SUCCESS_WITH_INFO` but record `SQL_ERROR`, so `SQL_DIAG_RETURNCODE` lies | `sdk/src/odbc/diag.rs`, `ffi/connection.rs`, `ffi/statement.rs` |
+| F3 | medium | error handling / cross-tier | A contained server handler panic maps to fatal `IpcError::Protocol` and shuts down the whole environment | `sdk/src/ipc/grpc.rs`, `ffi/common.rs`, `crates/flex-odbc-server` |
+| F5 | low | dead code / naming | Pipe-era `CommandSpec::parse`/`resolve_program` have no production caller after the gRPC-only switch | `sdk/src/platform.rs` |
+| F6 | low | test design / duplication | The ABI tier is one 32,237-line file that reloads the same symbols in nearly every test | `sdk/abi-tests/tests/exports.rs` |
 
-### F1 — high — the deadline does not cover the frame write
+### F1 — high — best-effort teardown notifications can wait forever
 
-- **Resolved:** `feat/ipc-spine-fixes` — a writer thread bounds the frame write
-  with the request deadline.
-- Evidence: `sdk/src/sidecar.rs:318-333` writes the frame; the deadline is armed
-  only afterwards (`:335-347`). `sdk/src/ipc/frame.rs:23-35` is an unbounded
-  `write_all`/`flush`. `send_cancel` takes the same writer mutex
-  (`sdk/src/sidecar.rs:368-372,421-424`), so a concurrent `SQLCancel` cannot
-  unblock it; only `terminate` (`:451-469`) can, reachable from another thread.
-- Problem: a sidecar that stops reading fills the pipe; the next request larger
-  than the pipe buffer blocks before the deadline exists. A single-threaded
-  caller can block past `ipc.timeout.ms` in `SQLExecute`/`SQLFetch`/
-  `SQLDisconnect`/`SQLFreeHandle(ENV)`. The deferred note `docs/deferred.md:1142-1147`
-  understates this (it assumes `shutdown` always intervenes).
-- Fix: bound the write with the same deadline — a dedicated writer thread with
-  `recv_timeout`, or a watchdog that calls `terminate` on expiry. Test: `hang`
-  mode + a frame larger than the pipe buffer, assert `08001` within the deadline.
-- Scope: one PR in `sdk/src/sidecar.rs` (+ a test).
+- Evidence: `sdk/src/odbc/ffi/statement.rs:58-75` — `notify_free_stmt` sends
+  `FreeStmt` with `dbc.attributes.connection_timeout()` (`:73`) and ignores the
+  reply; `sdk/src/odbc/ffi/allocation.rs:208` (`SQLFreeHandle(STMT)`) and
+  `sdk/src/odbc/ffi/statement.rs:5625-5629` (`SQLFreeStmt(SQL_DROP)`) call it.
+  `sdk/src/odbc/ffi/connection.rs:1375-1397` — `release_connection` sends
+  `Disconnect` and `FreeConnect` with the same attribute (`:1382`).
+  `sdk/src/odbc/attributes.rs:573` — `connection_timeout` defaults to `0`;
+  `:553-555` — 0 maps to `None`. `sdk/src/session.rs:387-400` —
+  `wait_for(None)` blocks in `receiver.recv()`. `SQLDisconnect` at
+  `connection.rs:698` uses the same attribute. Contrast
+  `allocation.rs:201-204`, which already bounds the best-effort `FreeEnv` with
+  `env_handshake_deadline()`.
+- Problem: `SQL_ATTR_CONNECTION_TIMEOUT` of 0 correctly means "no deadline" for
+  user operations, but three best-effort paths whose replies are discarded
+  reuse it. Against a live-but-unresponsive sidecar, `SQLFreeStmt(SQL_DROP)`,
+  `SQLFreeHandle(SQL_HANDLE_STMT)`, `SQLFreeHandle(SQL_HANDLE_DBC)`, or
+  `SQLDisconnect` can block a Driver Manager thread forever, defeating the
+  project's bounded-IPC goal. A notification whose result is ignored has no
+  reason to inherit a user-settable infinite timeout.
+- Classification: spec conflict / judgment call. The code matches the phase-7
+  contract (`docs/test-specs/phase-7/grpc-only-slice2-deadlines.md:247-249`
+  assigns these teardown calls the connection timeout), but that contract
+  conflicts with `CLAUDE.md`'s bounded-IPC goal. The fix therefore needs a
+  small spec decision as well as code.
+- Smallest fix: give teardown its own fixed bound (reuse
+  `env_handshake_deadline()` or a short transport constant) in
+  `notify_free_stmt` and `release_connection`; for `SQLDisconnect`, adopt the
+  fixed teardown bound or state explicitly that a 0 connection timeout may
+  block. Amend `grpc-only-slice2-deadlines.md:247-249` to match. Add mock-mode
+  `hang-free-stmt`/`hang-free-connect` cases that set no timeout attributes and
+  assert the call returns within the bound.
+- Scope: one PR in `sdk/src/odbc/ffi/statement.rs` and `connection.rs`, plus
+  the phase-7 spec amendment and a conformance test.
 
-### F2 — medium — `terminate` can hang on an inherited stdout
+### F2 — medium — `SQL_DIAG_RETURNCODE` reports `SQL_ERROR` after truncation warnings
 
-- **Resolved:** `feat/ipc-spine-fixes` — a per-environment Job Object reaps the
-  sidecar tree on `terminate`.
-- Evidence: `sdk/src/sidecar.rs:219-248` pipes the child; `:451-469` kills/reaps
-  the direct child then `join`s the reader, blocked in `read_frame`
-  (`:601-620`). The Job Object (`platform.rs:313-374`) only kills at host exit.
-- Problem: `implementation.cmd` is a full command line, so a wrapper can spawn
-  the real sidecar as a grandchild inheriting stdout; killing the wrapper does
-  not close it, so `SQLFreeHandle(ENV)`/`Drop` hangs.
-- Fix: per-environment Job Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
-  terminated in `terminate`, then join; or close the read handle /
-  `CancelSynchronousIo` to bound the join; or validate `implementation.cmd` is
-  the sidecar itself.
-- Scope: one PR in `sdk/src/sidecar.rs` (+ `platform.rs`).
+- Evidence: `sdk/src/odbc/diag.rs:69-78` — `DiagSink::set` stores
+  `last_return_code = SQL_ERROR`; `:81-91` — `push` stores
+  `SQL_SUCCESS_WITH_INFO`; `sdk/src/odbc/ffi/diagnostics.rs:138-143` and
+  `:237-241` answer `SQL_DIAG_RETURNCODE` from that field. The six sites that
+  return `SQL_SUCCESS_WITH_INFO` but call `set("01004", …)` are
+  `sdk/src/odbc/ffi/connection.rs:1953-1955` (`SQLNativeSql`) and `:2068-2070`
+  (`SQLNativeSqlW`), and `sdk/src/odbc/ffi/statement.rs:5466-5469`
+  (`SQLGetCursorName`), `:5532-5535` (`SQLGetCursorNameW`), `:6193-6196` and
+  `:6396-6398` (descriptor text/name, ANSI and wide). The correct pattern is
+  `sdk/src/odbc/ffi/common.rs:135-137` and `:154-156`
+  (`diags.push("01004", …)`).
+- Problem: after any of these truncating calls the function returns
+  `SQL_SUCCESS_WITH_INFO`, but a following
+  `SQLGetDiagField(handle, 1, SQL_DIAG_RETURNCODE, …)` reports `SQL_ERROR`.
+  ODBC requires the last call's return code. This is the same defect class as
+  resolved prior finding F14; six sites did not adopt its `push`/return-code
+  discipline.
+- Classification: documented-rule violation (`SQL_DIAG_RETURNCODE` in
+  `.claude/rules/odbc-behavior.md` and the reference; prior F14's fix).
+- Smallest fix: add `DiagSink::set_warning(state, native, message)` that
+  replaces the records but records `SQL_SUCCESS_WITH_INFO` (or follow `set`
+  with `record_return`), and use it at the six sites. Assert
+  `SQL_DIAG_RETURNCODE == SQL_SUCCESS_WITH_INFO` after each truncated call.
+- Scope: one PR in `sdk/src/odbc/diag.rs` plus the two FFI files and tests.
 
-### F3 — medium — advertised concurrency limit is not enforced (D17)
+### F3 — medium — a contained server-side handler panic tears down the environment
 
-- **Resolved:** `feat/concurrency-limit` — the mock and the three CSV backends
-  track one active statement per connection and return the captured
-  `SQL_ERROR`/`HY000` busy error from a second statement's cursor-opening
-  operation; `concurrency_limit_second_statement_busy` replays green against
-  the mock and all three samples. The sidecar cannot observe a host-local
-  cursor close (docs/deferred.md).
-- Evidence: `sdk/src/odbc/info.rs:72` returns 1; D17 (`docs/roadmap.md:316-326`)
-  says the sidecar enforces one active statement and returns the busy SQLSTATE;
-  Phase 2 is marked done (`:716`). The mock and all three CSV backends key
-  cursors by `(connection, statement)` with no busy check
-  (`samples/*/…CsvBackend`, `test-harness/src/bin/mock_sidecar.rs:736-740`).
-- Problem: two statements on one connection can hold cursors alternately while
-  the driver advertises one; no test catches it.
-- Fix: enforce the D17 busy state in the mock and three backends, or record that
-  the value is advisory for CSV-only samples and stop deriving it from D17.
-  Add a two-statement conformance test either way.
-- Scope: one PR across mock + samples.
+- Evidence: `crates/flex-odbc-server/src/service.rs:94-96` answers a handler
+  panic with `Status::internal`; `:91-93` answers a closed session with
+  `failed_precondition`. `crates/flex-odbc-server/src/session.rs:110-138`
+  catches the panic and deliberately leaves the session usable.
+  `sdk/src/ipc/grpc.rs:431-438` maps every status other than
+  `Cancelled`/`Unavailable`/`Unauthenticated`/`PermissionDenied` to
+  `IpcError::Protocol`; `:440-447` treats `Protocol` as fatal;
+  `sdk/src/odbc/ffi/common.rs:202-210` calls `env.shutdown()` on a fatal
+  non-timeout/non-abort error. The mapping is pinned by
+  `docs/test-specs/phase-7/grpc-transport-client.md:80,102`.
+- Problem: the reference server deliberately contains a per-request panic so
+  the session survives, but the host classifies that same status as an
+  unrecoverable protocol failure: one buggy handler call marks the transport
+  dead and invalidates every connection and statement in the environment.
+  `Internal` (a handled per-request failure), `FailedPrecondition`, and a
+  genuinely malformed wire reply share one fatal bucket. Each half is
+  individually specified; the cross-tier asymmetry is not.
+- Classification: judgment call. Both halves are specified
+  (`docs/test-specs/phase-7/grpc-server-sdk-rust.md:146-148,283`;
+  `grpc-transport-client.md:80,102`), so this is a decision to reconcile, not
+  an implementation-vs-spec bug.
+- Smallest fix: decide the contract. Either add a non-fatal
+  `IpcError::Server` for `Internal`/`FailedPrecondition`, reported as `HY000`
+  without `env.shutdown()`, keeping fatal `Protocol` for version/id/shape
+  errors; or keep the current rule and document that any server `Internal` is
+  environment-fatal despite server-side containment. Add a cross-implementation
+  case so host and server agree.
+- Scope: one PR in `sdk/src/ipc/grpc.rs` and `ffi/common.rs`, plus the
+  transport spec decision and a harness case.
 
-### F4 — medium — malformed reply SQLSTATE varies by call site
+### F5 — low — dead pipe-era command-line API survives the gRPC-only switch
 
-- **Resolved:** `feat/sqlstate-consistency` — data-path and established
-  unexpected well-formed replies, including fetch success with no page, are
-  `HY000`; transport errors stay `08S01`. Establishing-phase unexpected
-  replies in `ffi/allocation.rs`/`ffi/env.rs` remain `08001` per ADR 0002.
-- Evidence: `sdk/src/odbc/ffi/statement.rs:124-131,1123-1132,1133-1142` map an
-  unexpected well-formed reply to `08001`; prepare/execute/describe-param and
-  the catalog adapters use `HY000` (`:296-302,607-613,935-941,2023-2029`). The
-  wire rule says protocol errors are `HY000`
-  (`.claude/rules/wire-protocol.md:56-57`); ADR 0002 keeps `08001` for
-  establishing.
-- Fix: map unexpected well-formed bodies (and fetch-success-with-no-page) to
-  `HY000`; keep `08S01` for transport errors. Add a `transport_failures` case.
-- Scope: one PR in `ffi/statement.rs` + tests.
+- Evidence: `sdk/src/platform.rs:398-426` — `CommandSpec::parse` resolves a
+  relative program against `base_dir` (the DLL directory); `:469` —
+  `resolve_program`. The only uses are the method's own tests
+  (`:1021-1042`). The surviving setup-provider path uses
+  `CommandSpec::parse_absolute` (`sdk/src/setup/provider.rs:204`, defined at
+  `platform.rs:431`), which has its own resolution rule and tests.
+- Problem: the host no longer spawns a sidecar command (ADR 0007), so relative
+  sidecar-command resolution has no production consumer. The method and its doc
+  comment describe a capability that no longer exists, and its tests imply a
+  relative command is supported.
+- Classification: dead/unreachable code and naming drift; judgment call on
+  whether to keep a public helper.
+- Smallest fix: delete `CommandSpec::parse`, `resolve_program`, and their
+  tests; keep `parse_absolute`. If a relative form is deliberately retained for
+  a future client, mark it test-only or document the surviving consumer.
+- Scope: one PR in `sdk/src/platform.rs`.
 
-### F5 — medium — client-simulator export list drifted
+### F6 — low — the ABI tier is one 32,237-line file with duplicated symbol loading
 
-- **Resolved:** `feat/client-sim-exports` — the simulator derives its ANSI and
-  direct sets from the checked-in `sdk/abi-tests/exported-symbols.txt`, the
-  pending reasons report against that list, and the fixture's
-  `knownMissingFunctions` drops the now-dispatched calls. Wiring the ABI test
-  and `scripts/test.ps1` to the shared list landed in
-  `5-export-check-bidirectional`.
-- Evidence: `tools/client-simulator/src/direct.rs:21-46` omits landed ANSI
-  exports; `replay.rs:181-191` reports them as "not exported"; the checked-in
-  `test-data/power-bi/import/power-bi-import.json` still lists exported calls as
-  missing and predates later `DISPATCH_CALLS` entries.
-- Fix: derive `ANSI_EXPORTS`/`DISPATCH_CALLS` from one checked-in list (add it to
-  D2's shared files), correct the "not exported" wording, regenerate the fixture.
-- Scope: one PR (tool + fixture).
-
-### F6 — low — `SQLDisconnect` uses `08001` on an established connection
-
-- **Resolved:** `feat/sqlstate-consistency` — an established `SQLDisconnect`
-  maps a transport failure to `08S01` and an unexpected reply to `HY000`;
-  `08001` remains only for establishing.
-- Evidence: `sdk/src/odbc/ffi/connection.rs:595-601,603-614`; pinned by
-  `test-harness/tests/transport_failures.rs:93-103`. ADR 0002 (`:82-89`) says
-  `08S01` mid-operation; `SQLGetInfo` already does (`connection.rs:443-449`).
-- Fix: `08S01` on the transport branch, `HY000` for an unexpected reply; update
-  the test.
-- Scope: one PR (can share with F4 if the tests are in one file).
-
-### F7 — low — one-directional export checks
-
-- Evidence: `sdk/abi-tests/tests/exports.rs:428-441` and
-  `scripts/test.ps1:140-145` only assert expected names are present; extras pass.
-- Fix: compare the actual `SQL*` export table both ways from one checked-in list.
-- Scope: one PR (ABI test + script).
-
-### F8 — low — documentation and comment drift
-
-- Evidence: `sdk/src/odbc/attributes.rs:160-162`,
-  `sdk/src/odbc/ffi/statement.rs:1176-1179`, `sdk/src/ipc/mod.rs:3-4`,
-  `DEVELOPMENT.md:481-492,566-569`, `README.md:35-37`,
-  `docs/roadmap.md:719`.
-- Fix: rewrite each to current behavior; `ipc/mod.rs` must say a socket/gRPC
-  transport needs its own ADR and is not an `ipc.mode`.
-- Scope: one docs/comment PR.
-
-### F9 — low — dead proto messages
-
-- Evidence: `proto/connection.proto:28-46` defines `ConnectResponse`,
-  `DriverConnectRequest`, `DriverConnectResponse`, `DisconnectResponse`; no
-  consumer uses them (envelope replies with `OperationResponse`).
-- Fix: delete them; standalone messages, so no field tags change.
-- Scope: one PR.
-
-### F10 — low — test environment cleanup is not exception-safe
-
-- Evidence: `sdk/abi-tests/tests/exports.rs:935-937` sets three env vars and
-  `:1246-1249` removes them after long assertion blocks;
-  `test-harness/src/lib.rs:156-170` `remove_var`s instead of restoring.
-- Fix: RAII `EnvGuard` (save + restore on `Drop`) used in ABI tests and
-  `SidecarConfig`.
+- Evidence: `sdk/abi-tests/tests/exports.rs` is 32,237 lines (30,554 non-blank) with 98 `#[test]`
+  functions and 94 separate `let alloc: Symbol<…>` bindings; its `with_mock`
+  helper (`:745`) is used by only 9 cases. `sdk/abi-tests/` also holds
+  `auth_abi.rs`, `oauth_abi.rs`, and `setup_exports.rs`, so the export-table
+  test is the outlier in size.
+- Problem: the ABI tier carries the bulk of direct-ABI behavior coverage in one
+  translation unit that reloads the same DLL symbols in nearly every test. That
+  magnifies compile time, merge conflicts, and duplicated setup, and blurs
+  which cases are boundary/ABI-specific versus behavior already covered in
+  `test-harness/tests`.
+- Classification: judgment call (test organization); not a functional defect.
+- Smallest fix: split by domain into sibling `tests/*.rs` files (export table,
+  connect/disconnect, statement execution, catalog, diagnostics, timeouts) and
+  move symbol loading plus `with_mock`/fixture setup into `tests/common/mod.rs`.
+  Do not reduce coverage or move cases between tiers in the same change.
 - Scope: one test-only PR.
 
-### F11 — low — unbounded fetch loops
+## Rejected or withdrawn (non-actionable)
 
-- **Resolved:** `feat/fetch-loop-bounds` — each of the four listed loops caps at
-  `MAX_FETCH_ROWS = 2 * 100 + 1` (two host pages plus one) and panics if a
-  `SQL_SUCCESS` arrives past the cap, so a success-forever sidecar fails instead
-  of hanging. The sibling catalog test files named in `docs/deferred.md` keep
-  the pattern and are a follow-up.
-- Evidence: `test-harness/tests/statement_columns.rs:123-133`,
-  `statement_tables.rs:87-97`, `statement_row_count.rs:64-70`,
-  `statement_get_type_info.rs:109-119`.
-- Fix: bound each loop (e.g. `PAGE_SIZE * 2 + 1`) and assert on overflow.
-- Scope: one test-only PR.
-
-### F13 — low — no aggregate parameter-size cap
-
-- Evidence: `sdk/src/odbc/convert/parameter.rs:28-30` caps one parameter at
-  1 MiB; `:62-81` collects all bindings with no running total; the 64 MiB frame
-  limit is applied only in `write_frame` (`ipc/frame.rs:16,24-35`).
-- Fix: accumulate the encoded size and fail with `HY090` before allocating past
-  `MAX_FRAME_BYTES`.
-- Scope: one PR.
-
-### F14 — low — `SQL_DIAG_RETURNCODE` after a warning-only success
-
-- **Resolved:** `feat/diag-returncode` — `DiagSink` records the operation's
-  return code (`clear` success, `set` error, `push` success-with-info), both
-  adapters report it, and a warning-only call reports `SQL_SUCCESS_WITH_INFO`.
-  Describe-column and column-attribute truncation now `push` their `01004`
-  instead of an error `set`, and `record_return` records `SQL_NO_DATA` for the
-  fetch, get-data, and unset-catalog paths.
-- Evidence: `sdk/src/odbc/ffi/diagnostics.rs:138-148,241-251` report `SQL_ERROR`
-  whenever any record exists; warning pushes (`common.rs:134-135,153-154`,
-  `connection.rs:207,271,404-405`) create records on `SQL_SUCCESS_WITH_INFO`.
-- Problem: a `01004`/`01S02`/`01S07` warning reports `SQL_ERROR` as the last
-  return code, which can make an application treat truncation as failure.
-- Fix: record the last return code in `DiagSink` and report it from both
-  adapters; add an ABI assertion after a truncation call.
-- Scope: one PR.
-
-## Rejected (non-actionable)
-
-- **F12 — dead descriptor/registry helpers.** `unbind_parameter` is coherent
-  planned descriptor-API surface and `live_handles` is test-only; no caller
-  confusion or dead-contract risk was demonstrated, and it is not worth a
-  standalone cleanup PR. Revisit when the descriptor field API lands.
+- **F4 (withdrawn) — the bundled server advertises `supports_cancel` but does
+  not interrupt the work.** Withdrawn by the evaluator in the one counter-round.
+  `crates/flex-odbc-server/src/service.rs:84-88` advertises the bit and
+  `:67-81` returns the `HY008` cancel reply while the blocking handler
+  continues, which is exactly the documented contract: ADR 0002 §5
+  (`docs/adr/0002-ipc-concurrency-cancellation.md:210-215`) defines
+  cancellation as advisory, lets the original operation finish with `HY008`,
+  and says a backend that cannot interrupt returns what it produced; the
+  implementation-status note (`:318-320`) says the server SDK advertises
+  `supports_cancel=true` and discards the late result. The advertised bit means
+  "the sidecar processes a `CancelRequest`", not "the backend work stops", so
+  it is not a false capability. The handler-lock stall is a separate
+  one-data-request enforcement question, recorded in `docs/deferred.md` as a
+  follow-up in the shared server crate, not part of this finding.
 
 ## Accepted by design (not findings)
 
-Cross-language duplication in the three samples; the ABI tier's own type aliases
-and constants; `ffi/statement.rs` as one domain module (ADR 0003/D16); the
-host-local close path (D19); the DM-gated parent-teardown race; the recorded
-`SQLGetData` and malformed-success deviations; sample-level cancellation, idle
-reuse, async, the DM 3.x path, and the remaining wide surface (all deferred).
+- **Advisory cancellation** — ADR 0002 §5 and the phase-7 implementation-status
+  note; the host's statement-cancel no-op and the server's late-result discard
+  follow it (F4).
+- **Setup Win32 adapters beside the engine** — `sdk/src/setup/dialog.rs`,
+  `setup/src/confirm.rs`, and `setup/src/installer.rs` are the accepted
+  exception to the `platform.rs` rule (ADR 0005 decision 13).
+- **Cross-language sample duplication** — accepted by the prior audit; the
+  shared `crates/flex-odbc-server` prevents a second server implementation.
+- **`sdk/src/odbc/ffi/statement.rs` as one domain module** — ADR 0003/D16 allow
+  a per-domain module; prior F12 was rejected. F6 concerns the ABI *test* file,
+  not this module.
+- **Registry/locking invariants** — the evaluator verified that the registry is
+  never held across an object lock or I/O, fetch releases the result lock
+  across the round trip, and teardown joins with a bounded runtime shutdown.
+- **Documentation drift** — stale `wire-protocol.md`, `odbc-behavior.md`,
+  `DEVELOPMENT.md`, `CLAUDE.md`, and the 86/87/88 export-count prose are
+  already tracked in `docs/architecture/doc-code-audit.md` (D5–D17) and belong
+  to the docs pass, not a new finding.
+- **Protocol-error-is-fatal** — pinned by
+  `docs/test-specs/phase-7/grpc-transport-client.md:80,102`; only the
+  `Internal`-status consequence is questioned in F3.
 
 ## Suggested order
 
-1. **F1** (high, correctness of the IPC deadline) and **F2** (liveness of
-   `free_env`) first — both in `sidecar.rs`.
-2. **F4 + F6** together (SQLSTATE consistency), then **F3**, **F5**.
-3. The low items as small independent PRs, **F8** (docs) last so it records the
-   final behavior.
+Ranked by structural impact, not effort:
+
+1. **F1** (high) — liveness of every free/disconnect path; needs the small
+   phase-7 spec decision plus a fixed teardown bound and hang tests.
+2. **F3** (medium) — blast radius of one contained server panic; decide the
+   host/server contract, then implement one side of it.
+3. **F2** (medium) — a clean, documented-rule violation and a recurrence after
+   F14; mechanical and independently reviewable.
+4. **F5** (low) — dead code removal, small and isolated.
+5. **F6** (low) — the largest churn with no behavior change; do it last so the
+   other PRs do not conflict with the split.

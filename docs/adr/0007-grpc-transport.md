@@ -232,9 +232,10 @@ It does not kill the session:
   channel closed, authentication or authorization failed, the protocol
   version is unsupported, or the reply is malformed. Later calls then fail
   fast without blocking, exactly as a dead pipe sidecar does today.
-- If cancellation does not unblock `recv` within a bounded grace period, the
-  transport may tear down the channel and mark the environment dead. That is
-  the backstop, not the first response.
+- The seam contract is what bounds this: `SessionAbort` MUST unblock an
+  in-progress `recv`, and the gRPC implementation enqueues an `Aborted`
+  sentinel before returning, so `recv` returns synchronously and no
+  grace-period watchdog is needed (ADR 0008 §6).
 
 This is a deliberate, recorded difference from the pipe: a timeout loses the
 request, not the session. The `Session` dispatch state machine carries over
@@ -293,8 +294,8 @@ is not. The security model is part of the transport, not an optional layer:
 Explicitly out of this ADR: certificate management UI, token provisioning
 mechanics for a particular deployment, authorization policy language, and
 remote audit-log shipping. ADR 0008 fixes the client-side property keys,
-material shapes, endpoint scheme rules, auth-failure SQLSTATEs, and the abort
-grace period for the model above.
+material shapes, endpoint scheme rules, auth-failure SQLSTATEs, and the
+abort/recv guarantee for the model above.
 
 ### 5. One environment, one session, one channel
 
@@ -473,7 +474,8 @@ substitute a private default.
   `transport_applied_fate` host rule: a missed deadline loses the request, not
   the session. The harness CLI's `--sidecar` path starts each command as a gRPC
   server and runs the lifecycle and golden tiers against the in-process CSV
-  session, and a CI `grpc-conformance` job keeps the tier green.
+  session, and the DLL query tier step in the CI `test` job keeps the tier
+  green.
 - **Server SDKs (C# and Java), landed
   (`7-grpc-server-sdks-csharp-java`):** each sample serves the same unary
   `Sidecar.Call` over a TLS-only listener with bearer-token and/or mutual-TLS

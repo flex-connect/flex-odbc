@@ -200,10 +200,10 @@ New surface in `sdk/src/config.rs` (or a small non-feature-gated
     `localhost` the host is the resolved loopback address and the default
     server name is `localhost`.
 - Validate the PEM bytes with `rustls-pemfile` before handing them to tonic, so
-  a malformed file is `IM001`, not a later handshake failure. A certificate/
-  private-key mismatch is not detected locally in v1; it surfaces as a TLS
-  handshake failure and is therefore `08001` (deviation recorded in
-  `docs/deferred.md`).
+  a malformed file is `IM001`, not a later handshake failure. The
+  certificate/private-key pair is also checked locally at allocation
+  (`7-grpc-auth-material-hardening`): a mismatch is `IM001`, never a handshake
+  `08001`.
 - Build the token metadata value once at connect:
   `authorization: Bearer <token>`. Insert it on **every** unary call in
   `run_call`, so the out-of-band cancel call carries it too. It never enters a
@@ -361,8 +361,9 @@ results in the handoff.
 
 ## Deferred / risks
 
-- Certificate/private-key mismatch detection is not local in v1; it surfaces at
-  the TLS handshake as `08001`. Record in `docs/deferred.md`.
+- Certificate/private-key mismatch is detected locally at allocation and is
+  `IM001` since `7-grpc-auth-material-hardening`; the earlier establish-time
+  `08001` deviation is closed.
 - Encrypted private keys, PKCS#12, and the Windows certificate store are
   deferred by ADR 0008 decision 9.
 - Server SDKs must enforce the matching credential rules; a server that accepts
