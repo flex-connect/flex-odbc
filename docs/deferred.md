@@ -428,7 +428,24 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   provisioned 64-bit machine. Database/schema enumeration stays open
   (2026-12-05).
 
-### 2026-12-06 — Direct-FFI and conformance connect tests read the real ODBC.INI — open
+### 2026-12-08 — Two DSN-seeding Fixture structs restore a deleted ODBC.INI root — open
+- Found by: reviewer, while reviewing `6-test-isolation-odbc-ini`
+- Observed: `test-harness/tests/setup_config_dsn.rs::Fixture` declares `_config`
+  before `_root_guard`, and
+  `test-harness/tests/connection_driver_connect_prompt.rs::Fixture` declares
+  `sidecar` before `_root_guard`. Rust drops struct fields in declaration order,
+  so the shared `DriverConfigFixture` restores the prior
+  `FLEX_ODBC_ODBCINI_ROOT` first, and `_root_guard` then restores the fixture's
+  now-deleted `...-ini` root. The process variable is left pointing at a deleted
+  key after the fixture drops. No test observes it today because every
+  ODBC.INI reader either holds a live fixture or sets its own root.
+- Expected: a fixture restores the environment to its value from before the
+  fixture, never to a deleted intermediate root.
+- Needed: declare `_root_guard` before `_config`/`sidecar` in the two structs
+  (and update the spec's "must not change" note). Low; test-only. Deferred
+  because the spec froze those files and the gate is otherwise green.
+
+### 2026-12-06 — Direct-FFI and conformance connect tests read the real ODBC.INI — resolved
 - Found by: coder, while implementing `6-setup-dsn-resolution`
 - Observed: `sdk/abi-tests/tests/exports.rs` and the mock-conformance tests
   connect with `DSN=mock`, `DSN=café`, `DSN=😀`, and `DSN={a;b}}}` and assert
@@ -442,7 +459,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Status (2026-12-08): the `FLEX_ODBC_CONFIG` half is resolved by
   `5-config-registry-only`, which replaced the file seam with the
   `FLEX_ODBC_ODBCINST_ROOT` registry fixture. The `FLEX_ODBC_ODBCINI_ROOT` half
-  remains open; the shared fixture can set it in the same follow-up.
+  is resolved by `6-test-isolation-odbc-ini` (branch
+  `feat/test-isolation-odbc-ini`): `DriverConfigFixture` now sets
+  `FLEX_ODBC_ODBCINI_ROOT` to a fresh empty `HKCU` root and deletes it on drop.
 
 ### 2026-12-06 — Explicit DRIVER with DSN: reference says no system-information lookup — resolved
 - Found by: reviewer, while reviewing `6-setup-dsn-resolution`
