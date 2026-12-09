@@ -69,7 +69,9 @@ driver behavior to resolve an item silently.
     block).
   - F2 (medium): six truncation sites record `SQL_ERROR` instead of
     `SQL_SUCCESS_WITH_INFO`, so `SQL_DIAG_RETURNCODE` lies (a recurrence after
-    resolved F14).
+    resolved F14). Resolved by `arch-f2-diag-returncode`
+    (`feat/diag-returncode`): `DiagSink::set_warning` records the warning return
+    code at all six sites.
   - F3 (medium): a contained server handler panic maps to fatal
     `IpcError::Protocol` and shuts down the environment; decide the host/server
     contract first.
