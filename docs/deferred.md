@@ -681,6 +681,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Task queue (tooling)
 
+### 2026-12-09 — Repair replay can force-push over a remote-only branch commit — open
+- Found by: reviewer, while splitting the repair push out of the agent
+  (`7-queue-runner-repair-push`)
+- Observed: the agent replays from the local branch tip, while the runner's
+  explicit lease expects the remote tip it recorded after a fetch. When
+  `origin/<branch>` was already ahead of the local branch at record time (for
+  example a replay pushed by hand from another session), the cherry-pick omits
+  the remote-only commit, and the lease still passes because the remote has not
+  moved since; the force-push then drops that commit.
+- Expected: a repair never discards a commit already on the remote branch.
+  Either require the local tip to equal the recorded remote tip before repair,
+  or replay from `origin/<branch>` instead of the local tip.
+- Needed: a follow-up change to `scripts/queue-runner.ps1` with a self-test.
+  Pre-existing — the former plain `--force-with-lease` had the same window — not
+  a regression of `7-queue-runner-repair-push`. No driver or wire change.
+
 ### 2026-12-09 — The background-shell memory reaper kills harness-managed lane runners — open
 - Found by: scheduler, while lane 2 delivered `7-grpc-only-slice3-fixtures` and
   ran slice4's gate

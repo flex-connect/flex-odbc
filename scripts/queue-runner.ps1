@@ -130,10 +130,10 @@ with no local paths is not a conflict and records nothing; a conflict seen
 between that check and the repair records `pr-conflict-unverified`, waits one
 poll interval, and re-samples without consuming `conflict_repair_attempts`. A
 fresh `claude -p` repair agent then replays the reviewed branch commits onto
-`origin/main`, reports the new tip, and does not push (the model allowlist
-denies `git push`). Before spawning it, the runner records the reviewed commit
-subjects and the current remote tip (`git rev-parse origin/<branch>` after a
-fetch); after a zero exit it requires a non-empty replay that still contains
+`origin/main`, reports the new tip, and does not push (the agent's allowlist
+does not cover the force-push form). Before spawning it, the runner records
+the reviewed commit subjects and the current remote tip
+(`git rev-parse origin/<branch>` after a fetch); after a zero exit it requires a non-empty replay that still contains
 every recorded subject, then force-pushes with that tip as an explicit lease.
 A failed lease is a failed repair, never a plain push. Repair is bounded by
 `conflict_repair_attempts` (default 1, per delivery attempt) or

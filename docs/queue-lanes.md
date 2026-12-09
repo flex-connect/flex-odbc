@@ -267,14 +267,14 @@ counted per delivery attempt:
   after a fetch);
 - the runner spawns one fresh `claude -p` repair agent in the lane worktree,
   bounded by `stage_timeout_minutes`, with the task record, the conflicting
-  paths, and the rule that `git rebase`, `git merge`, and `git reset` are
-  denied;
+  paths, and the rule that `git rebase`, `git merge`, `git reset`, and
+  `git push` are denied;
 - the agent runs `git fetch origin`, runs `git checkout -B <branch> origin/main`,
   cherry-picks the reviewed commits oldest first, resolves each conflict keeping
   the reviewed slice content plus main's changes, verifies with
   `cargo fmt --all -- --check` and a targeted `cargo check` for the touched
-  crates, and reports the new branch tip. It does not push: the model allowlist
-  denies `git push`, so the push is the runner's job;
+  crates, and reports the new branch tip. It does not push: the agent's
+  allowlist does not cover the force-push form, so the push is the runner's job;
 - the agent never edits `test-data` baselines or changes specs or expectations
   so a check can pass, and never resolves a conflict by dropping reviewed
   code. A substantive conflict (spec, baseline, or protocol change) is reported
