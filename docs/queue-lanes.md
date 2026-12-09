@@ -262,25 +262,34 @@ tree objects but changes no worktree. Repair is bounded by the queue setting
 `-ConflictRepairAttempts N` override (used when `N` is greater than `0`),
 counted per delivery attempt:
 
+- before spawning the agent, the runner records the reviewed commit subjects
+  and the current remote tip of the branch (`git rev-parse origin/<branch>`,
+  after a fetch);
 - the runner spawns one fresh `claude -p` repair agent in the lane worktree,
   bounded by `stage_timeout_minutes`, with the task record, the conflicting
   paths, and the rule that `git rebase`, `git merge`, and `git reset` are
   denied;
-- the agent runs `git fetch origin`, records the branch tip, runs
-  `git checkout -B <branch> origin/main`, cherry-picks the reviewed commits
-  oldest first, resolves each conflict keeping the reviewed slice content plus
-  main's changes, verifies with `cargo fmt --all -- --check` and a targeted
-  `cargo check` for the touched crates, and pushes with
-  `git push --force-with-lease`;
+- the agent runs `git fetch origin`, runs `git checkout -B <branch> origin/main`,
+  cherry-picks the reviewed commits oldest first, resolves each conflict keeping
+  the reviewed slice content plus main's changes, verifies with
+  `cargo fmt --all -- --check` and a targeted `cargo check` for the touched
+  crates, and reports the new branch tip. It does not push: the model allowlist
+  denies `git push`, so the push is the runner's job;
 - the agent never edits `test-data` baselines or changes specs or expectations
   so a check can pass, and never resolves a conflict by dropping reviewed
   code. A substantive conflict (spec, baseline, or protocol change) is reported
   instead of resolved;
-- the runner records the reviewed commit subjects before the agent runs and
-  verifies the replay afterwards: the range `git rev-list origin/main..<branch>`
-  must be non-empty and contain every recorded subject (cherry-pick preserves
-  subjects). A zero agent exit whose branch lost a reviewed commit is treated
-  as a failed repair, "reviewed commits missing after replay";
+- the runner verifies the replay before it pushes: the range
+  `git rev-list origin/main..<branch>` must be non-empty and contain every
+  recorded subject (cherry-pick preserves subjects). A zero agent exit whose
+  branch lost a reviewed commit is treated as a failed repair, "reviewed
+  commits missing after replay";
+- only after that verification does the runner push, with the recorded remote
+  tip as an explicit lease:
+  `git push --force-with-lease=refs/heads/<branch>:<recorded tip> origin <branch>`.
+  A remote branch that moved since the runner recorded it fails the lease
+  instead of being overwritten; a failed lease is a failed repair and never
+  drops reviewed code;
 - a successful repair appends a `pr-repair` event and the attempt log, and the
   runner re-polls checks. An exhausted or failed repair records the reason and
   lets the attempts policy choose pending or blocked.
