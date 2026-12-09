@@ -14,23 +14,31 @@ use flex_odbc_proto::{
     AuthMethod, BasicAuth, BearerAuth, OAuth2Auth, OAuth2Provider, UidOnlyAuth, auth_material,
 };
 
+use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::oauth::config::{Flow, OAuth2Config};
+use crate::oauth::device::{DeviceCodeClock, DeviceCodePresenter};
 use crate::oauth::http::HttpTransport;
 use crate::oauth::pkce::{self, CodeVerifier};
-use crate::oauth::{InteractiveConsent, discovery, token};
+use crate::oauth::{InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
 use crate::setup::dsn::{ConnectionString, quote_value};
 
-// The OAuth2 engine stays crate-private; the scripted browser and OIDC
-// transport seams are re-exported so the SDK conformance tier can drive
-// interactive consent and token acquisition without a real network or browser.
+// The OAuth2 engine stays crate-private; the scripted browser, OIDC transport,
+// and device-code seams are re-exported so the SDK conformance tier can drive
+// interactive consent, token acquisition, and the device grant without a real
+// network, browser, message box, or clock.
 pub use crate::oauth::browser::{
     LaunchRecord, ScriptedBrowser, install_scripted_browser, take_scripted_browser,
 };
+pub use crate::oauth::device::{
+    DeviceCodePrompt, ScriptedDeviceCodeClock, ScriptedDeviceCodePresenter,
+    install_scripted_device_code_clock, install_scripted_device_code_presenter,
+    take_scripted_device_code_clock, take_scripted_device_code_presenter,
+};
 pub use crate::oauth::http::{
-    DiscoveryMode, RecordedHttpRequest, ScriptedTransport, TokenMode, install_scripted_transport,
-    take_scripted_transport,
+    DeviceAuthorizationMode, DiscoveryMode, RecordedHttpRequest, ScriptedTransport, TokenMode,
+    install_scripted_transport, take_scripted_transport,
 };
 
 /// A host auth configuration defect (ADR 0009 decision 8).
@@ -649,49 +657,69 @@ pub fn echo_connection_string(completed: &str) -> &str {
 }
 
 /// The endpoints a flow needs after discovery fills any absent value.
+#[derive(Debug)]
 struct Endpoints {
     issuer: Option<String>,
     authorization: Option<String>,
     token: String,
+    device_authorization: Option<String>,
 }
 
-/// Resolve the token endpoint (and, for authorization code, the authorization
-/// endpoint), fetching OIDC discovery only when an endpoint is absent.
+/// Resolve the token endpoint (and the flow's other endpoint), fetching OIDC
+/// discovery only when an endpoint is absent.
 fn resolve_endpoints(
     config: &OAuth2Config,
     transport: &dyn HttpTransport,
 ) -> Result<Endpoints, AuthError> {
     // A pre-acquired refresh token runs the refresh grant, which needs only the
-    // token endpoint; the authorization endpoint is not part of that flow.
+    // token endpoint; no other endpoint is part of that flow.
     let needs_authorization =
         config.flow == Flow::AuthorizationCode && config.refresh_token.is_none();
-    if let Some(token) = config.token_endpoint.clone()
+    let needs_device = config.flow == Flow::DeviceCode && config.refresh_token.is_none();
+    let endpoints = if let Some(token) = config.token_endpoint.clone()
         && (!needs_authorization || config.authorization_endpoint.is_some())
+        && (!needs_device || config.device_authorization_endpoint.is_some())
     {
-        return Ok(Endpoints {
+        Endpoints {
             issuer: config.issuer.clone(),
             authorization: config.authorization_endpoint.clone(),
             token,
-        });
+            device_authorization: config.device_authorization_endpoint.clone(),
+        }
+    } else {
+        let Some(issuer) = config.issuer.as_deref() else {
+            return Err(AuthError::config(
+                "the OAuth2 flow requires an endpoint or an issuer for discovery",
+            ));
+        };
+        let metadata = discovery::discover(issuer, transport, config.http_timeout)?;
+        Endpoints {
+            issuer: Some(metadata.issuer),
+            authorization: config
+                .authorization_endpoint
+                .clone()
+                .or(metadata.authorization_endpoint),
+            token: config
+                .token_endpoint
+                .clone()
+                .unwrap_or(metadata.token_endpoint),
+            device_authorization: config
+                .device_authorization_endpoint
+                .clone()
+                .or(metadata.device_authorization_endpoint),
+        }
+    };
+
+    // The authorization-code flow cannot run without its endpoint (ADR 0009
+    // decision 6); the device flow checks its own endpoint only once a request
+    // is actually needed, so a cached token still short-circuits.
+    if needs_authorization && endpoints.authorization.is_none() {
+        return Err(AuthError::protocol(
+            "the OIDC discovery document is missing the required 'authorization_endpoint' field",
+        ));
     }
 
-    let Some(issuer) = config.issuer.as_deref() else {
-        return Err(AuthError::config(
-            "the OAuth2 flow requires an endpoint or an issuer for discovery",
-        ));
-    };
-    let metadata = discovery::discover(issuer, transport, config.http_timeout)?;
-    Ok(Endpoints {
-        issuer: Some(metadata.issuer),
-        authorization: config
-            .authorization_endpoint
-            .clone()
-            .or(Some(metadata.authorization_endpoint)),
-        token: config
-            .token_endpoint
-            .clone()
-            .unwrap_or(metadata.token_endpoint),
-    })
+    Ok(endpoints)
 }
 
 /// One acquired OAuth2 token and the cache partition it occupies.
@@ -703,13 +731,32 @@ pub(crate) struct TokenAcquisition {
     pub cache_key: Option<CacheKey>,
 }
 
+/// The device-grant seams one acquisition uses (RFC 8628).
+///
+/// The presenter and clock are process-global installable seams in tests; the
+/// browser is the same launcher the authorization-code consent uses.
+pub(crate) struct DeviceFlowSeams<'a> {
+    pub presenter: &'a dyn DeviceCodePresenter,
+    /// `None` lets production start its clock from the device authorization
+    /// response time; tests install a scripted clock.
+    pub clock: Option<&'a dyn DeviceCodeClock>,
+    pub browser: &'a dyn BrowserLauncher,
+}
+
+/// The interactive seams one acquisition may use: authorization-code consent
+/// and the device-grant presenter, clock, and browser.
+pub(crate) struct AcquisitionSeams<'a> {
+    pub interactive: Option<&'a dyn InteractiveConsent>,
+    pub device: Option<DeviceFlowSeams<'a>>,
+}
+
 /// Acquire one OAuth2 access token for the host connect slice (ADR 0009
 /// decisions 5-7).
 ///
 /// The pre-connect auth-config merge resolves the configuration; callers pass
 /// the parsed config, the HTTP transport, the process-global cache, the current
-/// Unix time, the application `UID`, the completion-mode consent policy, and,
-/// for the authorization-code flow, an [`InteractiveConsent`] implementation.
+/// Unix time, the application `UID`, the completion-mode consent policy, and
+/// the interactive seams the flow needs.
 pub(crate) fn acquire_oauth2(
     config: &OAuth2Config,
     transport: &dyn HttpTransport,
@@ -717,7 +764,7 @@ pub(crate) fn acquire_oauth2(
     now: u64,
     uid: Option<&str>,
     allow_interactive: bool,
-    interactive: Option<&dyn InteractiveConsent>,
+    seams: AcquisitionSeams<'_>,
 ) -> Result<TokenAcquisition, AuthError> {
     // A pre-acquired access token skips discovery and acquisition entirely.
     if let Some(access_token) = &config.access_token {
@@ -761,7 +808,7 @@ pub(crate) fn acquire_oauth2(
                     token::exchange(transport, &request, config.http_timeout)
                 }
                 Flow::AuthorizationCode => {
-                    let Some(interactive) = interactive else {
+                    let Some(interactive) = seams.interactive else {
                         return Err(AuthError::authorization(
                             "interactive consent is required for the OAuth2 authorization-code flow",
                         ));
@@ -786,6 +833,34 @@ pub(crate) fn acquire_oauth2(
                         verifier.expose(),
                     )?;
                     token::exchange(transport, &request, config.http_timeout)
+                }
+                Flow::DeviceCode => {
+                    // The consent check runs before the device authorization
+                    // request, so a NOPROMPT connect issues no code.
+                    if !allow_interactive {
+                        return Err(AuthError::authorization(
+                            "interactive consent is required for the OAuth2 device authorization grant",
+                        ));
+                    }
+                    let Some(device_seams) = seams.device.as_ref() else {
+                        return Err(AuthError::protocol(
+                            "the OAuth2 device-flow seams are unavailable",
+                        ));
+                    };
+                    let device_endpoint = discovery::device_authorization_endpoint(
+                        endpoints.device_authorization.as_deref(),
+                    )?;
+                    device::acquire(
+                        config,
+                        transport,
+                        device_endpoint,
+                        &token_endpoint,
+                        device::DeviceRunner {
+                            presenter: device_seams.presenter,
+                            clock: device_seams.clock,
+                            browser: device_seams.browser,
+                        },
+                    )
                 }
             }
         },
@@ -837,6 +912,13 @@ pub(crate) fn oauth2_material(
         config.interactive_timeout,
         &*launcher,
     );
+    let presenter = device::device_code_presenter();
+    let clock = device::device_code_clock();
+    let seams = DeviceFlowSeams {
+        presenter: &*presenter,
+        clock: clock.as_deref(),
+        browser: &*launcher,
+    };
     let acquisition = acquire_oauth2(
         &config,
         &*transport,
@@ -844,7 +926,10 @@ pub(crate) fn oauth2_material(
         unix_now(),
         uid,
         allow_interactive,
-        Some(&consent),
+        AcquisitionSeams {
+            interactive: Some(&consent),
+            device: Some(seams),
+        },
     )?;
     let material = acquisition.auth.into_material();
     validate_material(&material)?;
@@ -1676,6 +1761,7 @@ mod tests {
             issuer: None,
             authorization_endpoint: Some("https://issuer.example/authorize".to_owned()),
             token_endpoint: Some("https://issuer.example/token".to_owned()),
+            device_authorization_endpoint: None,
             scope: None,
             redirect_uri: redirect_uri.to_owned(),
             access_token: None,
@@ -1683,6 +1769,55 @@ mod tests {
             http_timeout: Duration::from_secs(5),
             interactive_timeout: Duration::from_secs(5),
         }
+    }
+
+    struct DiscoveryTransport {
+        body: &'static [u8],
+    }
+
+    impl HttpTransport for DiscoveryTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: self.body.to_vec(),
+            })
+        }
+
+        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("endpoint resolution must not POST");
+        }
+    }
+
+    #[test]
+    fn authorization_code_discovery_without_an_authorization_endpoint_is_hy000() {
+        let config = OAuth2Config {
+            flow: Flow::AuthorizationCode,
+            client_id: Some("client".to_owned()),
+            client_secret: None,
+            client_auth: ClientAuth::Basic,
+            issuer: Some("https://issuer-no-authz.example".to_owned()),
+            authorization_endpoint: None,
+            token_endpoint: None,
+            device_authorization_endpoint: None,
+            scope: None,
+            redirect_uri: "http://127.0.0.1:0/callback".to_owned(),
+            access_token: None,
+            refresh_token: None,
+            http_timeout: Duration::from_secs(5),
+            interactive_timeout: Duration::from_secs(5),
+        };
+        let transport = DiscoveryTransport {
+            body: br#"{"issuer":"https://issuer-no-authz.example","token_endpoint":"https://issuer-no-authz.example/token"}"#,
+        };
+        let error = resolve_endpoints(&config, &transport)
+            .expect_err("discovery has no authorization endpoint");
+        assert_eq!(error.sql_state, "HY000");
+        assert!(
+            error.message.contains("authorization_endpoint"),
+            "{}",
+            error.message
+        );
     }
 
     #[test]
@@ -1700,7 +1835,10 @@ mod tests {
             0,
             None,
             true,
-            Some(&consent),
+            AcquisitionSeams {
+                interactive: Some(&consent),
+                device: None,
+            },
         )
         .expect("token acquired");
 

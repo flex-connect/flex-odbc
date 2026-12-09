@@ -124,6 +124,35 @@ pub enum DiscoveryMode {
     NetworkFailure,
 }
 
+/// A deterministic device authorization response for the scripted transport
+/// (RFC 8628 §3.2).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceAuthorizationMode {
+    /// Every required field, `verification_uri_complete`, and `interval=5`.
+    Success,
+    /// Every required field, no `verification_uri_complete`, no `interval`.
+    Minimal,
+    /// Omits `device_code` (`HY000`).
+    MissingDeviceCode,
+    /// Omits `user_code` (`HY000`).
+    MissingUserCode,
+    /// Omits `verification_uri` (`HY000`).
+    MissingVerificationUri,
+    /// Omits `expires_in` (`HY000`).
+    MissingExpiresIn,
+    /// A body that is not valid JSON (`HY000`).
+    Malformed,
+    /// A non-success status with no OAuth `error` (`HY000`).
+    HttpError,
+    /// A non-success status with `{"error":"invalid_client"}` (`28000`).
+    OAuthError,
+    /// The request exceeds its deadline (`08001`).
+    Timeout,
+}
+
+/// The RFC 8628 device access token grant type.
+pub(crate) const DEVICE_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
+
 /// A deterministic token response for the scripted transport.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum TokenMode {
@@ -141,15 +170,25 @@ pub enum TokenMode {
     Timeout,
     /// A success reply that also rotates the refresh token.
     RotatedRefresh,
+    /// The first device poll is `authorization_pending`, the second a token.
+    DevicePendingThenSuccess,
+    /// Device polls are `slow_down`, then `authorization_pending`, then a token.
+    DeviceSlowDownThenSuccess,
+    /// Every device poll is `{"error":"expired_token"}` (`28000`).
+    ExpiredToken,
+    /// A device poll answers a non-JSON-object body on a success status
+    /// (`HY000`).
+    DeviceMalformedError,
 }
 
 /// One request the [`ScriptedTransport`] observed.
 ///
 /// It records the endpoint and only the non-secret form fields. A secret field
-/// (`code`, `code_verifier`, `refresh_token`, `client_secret`, an access token,
-/// or a password) is kept by name in `secret_fields` so its presence is
-/// observable without storing its value. A Basic `Authorization` value is
-/// likewise reduced to whether it was present, so no credential is exposed.
+/// (`code`, `code_verifier`, `device_code`, `user_code`, `refresh_token`,
+/// `client_secret`, an access token, or a password) is kept by name in
+/// `secret_fields` so its presence is observable without storing its value. A
+/// Basic `Authorization` value is likewise reduced to whether it was present,
+/// so no credential is exposed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RecordedHttpRequest {
     pub method: &'static str,
@@ -166,6 +205,8 @@ fn is_secret_form_field(name: &str) -> bool {
         name,
         "code"
             | "code_verifier"
+            | "device_code"
+            | "user_code"
             | "refresh_token"
             | "client_secret"
             | "access_token"
@@ -219,9 +260,11 @@ impl RecordedHttpRequest {
 /// and records only non-secret request fields.
 pub struct ScriptedTransport {
     discovery: DiscoveryMode,
+    device_authorization: DeviceAuthorizationMode,
     token: TokenMode,
     requests: Mutex<Vec<RecordedHttpRequest>>,
     replies: Mutex<u64>,
+    device_polls: Mutex<u64>,
 }
 
 impl Default for ScriptedTransport {
@@ -231,19 +274,28 @@ impl Default for ScriptedTransport {
 }
 
 impl ScriptedTransport {
-    /// A transport whose discovery and token responses both succeed.
+    /// A transport whose discovery, device authorization, and token responses
+    /// all succeed.
     pub fn new() -> Self {
         Self {
             discovery: DiscoveryMode::Success,
+            device_authorization: DeviceAuthorizationMode::Success,
             token: TokenMode::Success,
             requests: Mutex::new(Vec::new()),
             replies: Mutex::new(0),
+            device_polls: Mutex::new(0),
         }
     }
 
     /// Set the discovery response mode.
     pub fn discovery(mut self, mode: DiscoveryMode) -> Self {
         self.discovery = mode;
+        self
+    }
+
+    /// Set the device authorization response mode.
+    pub fn device_authorization(mut self, mode: DeviceAuthorizationMode) -> Self {
+        self.device_authorization = mode;
         self
     }
 
@@ -352,35 +404,158 @@ impl ScriptedTransport {
         })
     }
 
-    fn token_response(&self, _request: &FormRequest) -> Result<HttpResponse, HttpError> {
-        match self.token {
-            TokenMode::Success | TokenMode::RotatedRefresh => {
-                let reply = self.next_reply();
-                let mut body = serde_json::json!({
-                    "access_token": format!("scripted-access-{reply}"),
-                    "token_type": "Bearer",
-                    "expires_in": 3600,
-                });
-                if self.token == TokenMode::RotatedRefresh {
-                    body["refresh_token"] =
-                        serde_json::Value::String(format!("scripted-refresh-{reply}"));
-                }
-                Ok(HttpResponse {
+    fn next_device_poll(&self) -> u64 {
+        let mut polls = self
+            .device_polls
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *polls += 1;
+        *polls
+    }
+
+    fn device_authorization_response(&self) -> Result<HttpResponse, HttpError> {
+        if self.device_authorization == DeviceAuthorizationMode::Timeout {
+            return Err(HttpError::new(
+                "the scripted device authorization request exceeded its deadline",
+            ));
+        }
+        if self.device_authorization == DeviceAuthorizationMode::HttpError {
+            return Ok(HttpResponse {
+                status: 503,
+                headers: Vec::new(),
+                body: Vec::new(),
+            });
+        }
+        if self.device_authorization == DeviceAuthorizationMode::OAuthError {
+            return Ok(HttpResponse {
+                status: 400,
+                headers: Vec::new(),
+                body: br#"{"error":"invalid_client"}"#.to_vec(),
+            });
+        }
+
+        let mut body = serde_json::json!({
+            "device_code": "scripted-device-code",
+            "user_code": "ABCD-1234",
+            "verification_uri": "https://verify.flex-odbc.test/device",
+            "verification_uri_complete":
+                "https://verify.flex-odbc.test/device?user_code=ABCD-1234",
+            "expires_in": 3600,
+            "interval": 5,
+        });
+        let object = body.as_object_mut().expect("a JSON object");
+        match self.device_authorization {
+            DeviceAuthorizationMode::Success => {}
+            DeviceAuthorizationMode::Minimal => {
+                object.remove("verification_uri_complete");
+                object.remove("interval");
+            }
+            DeviceAuthorizationMode::MissingDeviceCode => {
+                object.remove("device_code");
+            }
+            DeviceAuthorizationMode::MissingUserCode => {
+                object.remove("user_code");
+            }
+            DeviceAuthorizationMode::MissingVerificationUri => {
+                object.remove("verification_uri");
+            }
+            DeviceAuthorizationMode::MissingExpiresIn => {
+                object.remove("expires_in");
+            }
+            DeviceAuthorizationMode::Malformed => {
+                return Ok(HttpResponse {
                     status: 200,
                     headers: Vec::new(),
-                    body: body.to_string().into_bytes(),
-                })
+                    body: b"{ this is not JSON".to_vec(),
+                });
             }
-            TokenMode::InvalidGrant => Ok(HttpResponse {
-                status: 400,
+            DeviceAuthorizationMode::HttpError
+            | DeviceAuthorizationMode::OAuthError
+            | DeviceAuthorizationMode::Timeout => unreachable!("handled above"),
+        }
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_string().into_bytes(),
+        })
+    }
+
+    fn success_token(&self) -> HttpResponse {
+        let reply = self.next_reply();
+        let mut body = serde_json::json!({
+            "access_token": format!("scripted-access-{reply}"),
+            "token_type": "Bearer",
+            "expires_in": 3600,
+        });
+        if self.token == TokenMode::RotatedRefresh {
+            body["refresh_token"] = serde_json::Value::String(format!("scripted-refresh-{reply}"));
+        }
+        HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_string().into_bytes(),
+        }
+    }
+
+    fn oauth_error(&self, code: &str) -> HttpResponse {
+        HttpResponse {
+            status: 400,
+            headers: Vec::new(),
+            body: format!(r#"{{"error":"{code}"}}"#).into_bytes(),
+        }
+    }
+
+    fn device_token_response(&self) -> Result<HttpResponse, HttpError> {
+        match self.token {
+            TokenMode::DevicePendingThenSuccess => {
+                if self.next_device_poll() == 1 {
+                    Ok(self.oauth_error("authorization_pending"))
+                } else {
+                    Ok(self.success_token())
+                }
+            }
+            TokenMode::DeviceSlowDownThenSuccess => match self.next_device_poll() {
+                1 => Ok(self.oauth_error("slow_down")),
+                2 => Ok(self.oauth_error("authorization_pending")),
+                _ => Ok(self.success_token()),
+            },
+            TokenMode::ExpiredToken => Ok(self.oauth_error("expired_token")),
+            TokenMode::AccessDenied => Ok(self.oauth_error("access_denied")),
+            TokenMode::InvalidGrant => Ok(self.oauth_error("invalid_grant")),
+            TokenMode::DeviceMalformedError => Ok(HttpResponse {
+                status: 200,
                 headers: Vec::new(),
-                body: br#"{"error":"invalid_grant"}"#.to_vec(),
+                body: b"not a JSON object".to_vec(),
             }),
-            TokenMode::AccessDenied => Ok(HttpResponse {
-                status: 400,
+            TokenMode::Timeout => Err(HttpError::new(
+                "the scripted token request exceeded its deadline",
+            )),
+            TokenMode::NonBearerType => Ok(HttpResponse {
+                status: 200,
                 headers: Vec::new(),
-                body: br#"{"error":"access_denied"}"#.to_vec(),
+                body: br#"{"access_token":"scripted-access","token_type":"mac"}"#.to_vec(),
             }),
+            TokenMode::MalformedToken => Ok(HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: b"not JSON".to_vec(),
+            }),
+            TokenMode::Success | TokenMode::RotatedRefresh => Ok(self.success_token()),
+        }
+    }
+
+    fn token_response(&self, request: &FormRequest) -> Result<HttpResponse, HttpError> {
+        let device_grant = request
+            .fields
+            .iter()
+            .any(|(name, value)| name == "grant_type" && value == DEVICE_GRANT_TYPE);
+        if device_grant {
+            return self.device_token_response();
+        }
+        match self.token {
+            TokenMode::Success | TokenMode::RotatedRefresh => Ok(self.success_token()),
+            TokenMode::InvalidGrant => Ok(self.oauth_error("invalid_grant")),
+            TokenMode::AccessDenied => Ok(self.oauth_error("access_denied")),
             TokenMode::NonBearerType => Ok(HttpResponse {
                 status: 200,
                 headers: Vec::new(),
@@ -394,6 +569,12 @@ impl ScriptedTransport {
             TokenMode::Timeout => Err(HttpError::new(
                 "the scripted token request exceeded its deadline",
             )),
+            // The device-grant variants degrade to a success token off the
+            // device grant so a mixed script never stalls another flow.
+            TokenMode::DevicePendingThenSuccess
+            | TokenMode::DeviceSlowDownThenSuccess
+            | TokenMode::ExpiredToken
+            | TokenMode::DeviceMalformedError => Ok(self.success_token()),
         }
     }
 }
@@ -416,7 +597,14 @@ impl HttpTransport for ScriptedTransport {
         _timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         self.record(RecordedHttpRequest::from_form(request));
-        self.token_response(request)
+        // The device authorization request carries no `grant_type`; every token
+        // request does.
+        let is_token_request = request.fields.iter().any(|(name, _)| name == "grant_type");
+        if is_token_request {
+            self.token_response(request)
+        } else {
+            self.device_authorization_response()
+        }
     }
 }
 

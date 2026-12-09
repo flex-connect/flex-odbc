@@ -492,6 +492,7 @@ mod tests {
             issuer: None,
             authorization_endpoint: Some("https://issuer.example/authorize".to_owned()),
             token_endpoint: Some("https://issuer.example/token".to_owned()),
+            device_authorization_endpoint: None,
             scope: None,
             redirect_uri: redirect_uri.to_owned(),
             access_token: None,
