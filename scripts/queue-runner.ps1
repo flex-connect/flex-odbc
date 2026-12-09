@@ -19,7 +19,11 @@ linked worktree, `.worktrees\lane<N>`, created detached at `origin/main` when
 missing; the primary checkout is never used for lane work. Both lanes take the
 same absolute `-QueuePath`, because each worktree has its own `target/`. Every
 queue read-modify-write the runner performs takes `Enter-QueueLock`, so the
-lanes and the architect's `-Checkpoint` calls cannot lose an update. See
+lanes and the architect's `-Checkpoint` calls cannot lose an update. A run
+with nothing runnable sleeps `-IdlePollSeconds` (default 30) and re-reads the
+queue, so a lane stays up until it is stopped and picks up tasks that become
+runnable later (a dependency completing, an `-Unblock`, a `-SetLane` move, or
+a newly planned task); `-Once` and `-MaxTasks` still exit at their limit. See
 docs/queue-lanes.md.
 
 The queue lives under `target/queue/` because the harness guards `.claude/`
@@ -102,6 +106,8 @@ param(
     [int]$StageTimeoutMinutes = 0,
     [int]$CheckWaitMinutes = 0,
     [int]$MaxTasks = 0,
+    [ValidateRange(1, 3600)]
+    [int]$IdlePollSeconds = 30,
     [int]$QueueNumber = 0,
     [switch]$Plan,
     [switch]$SelfTestCheckWait,
@@ -1500,6 +1506,8 @@ if ($lease -le $timeout) {
 }
 
 $ran = 0
+$idlePolls = 0
+$lastIdleSignature = $null
 $runTimer = [System.Diagnostics.Stopwatch]::StartNew()
 while ($true) {
     $task = $null
@@ -1548,9 +1556,22 @@ while ($true) {
         $pending = @($tasks | Where-Object { $_.status -eq 'pending' }).Count
         $blocked = @($tasks | Where-Object { $_.status -eq 'blocked' }).Count
         $done = @($tasks | Where-Object { $_.status -eq 'done' }).Count
-        Write-Stamped "queue idle: $done done, $blocked blocked, $pending pending (check depends_on or attempts)"
-        break
+        $idleMessage = "queue idle: $done done, $blocked blocked, $pending pending (check depends_on or attempts)"
+        if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) {
+            Write-Stamped $idleMessage
+            break
+        }
+        $idleSignature = "$done/$blocked/$pending"
+        if ($idleSignature -ne $lastIdleSignature -or $idlePolls % 20 -eq 0) {
+            Write-Stamped ("{0}; waiting {1}s for a runnable task" -f $idleMessage, $IdlePollSeconds)
+        }
+        $lastIdleSignature = $idleSignature
+        $idlePolls++
+        Start-Sleep -Seconds $IdlePollSeconds
+        continue
     }
+    $lastIdleSignature = $null
+    $idlePolls = 0
 
     Start-TaskLog $task.id ([int]$task.attempts)
 
