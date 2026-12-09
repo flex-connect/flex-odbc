@@ -44,7 +44,7 @@ driver behavior to resolve an item silently.
   umbrella task stays blocked until slice 4 merges; then
   `7-sidecar-developer-guide` unblocks. ADR 0007 decisions 6 and 7 are frozen.
 
-### 2026-12-08 — Catalog/info deadline SQLSTATE: `HYT01` vs `SQLSetConnectAttr`'s `HYT00` — open
+### 2026-12-08 — Catalog/info deadline SQLSTATE: `HYT01` vs `SQLSetConnectAttr`'s `HYT00` — resolved (deviation)
 - Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
   (Phase 7)
 - Observed: the frozen table in
@@ -56,10 +56,14 @@ driver behavior to resolve an item silently.
   possible to time out in a situation not associated with query execution or
   login" — exactly this case.
 - Expected: one SQLSTATE per operation, fixed by the reference.
-- Needed: slice 2 settles the assignment before it implements the table. If
-  `HYT01` stands, add the omitted `HYT00` sentence and the
-  `SQLGetInfo`/`SQLTables` evidence to the spec's reference basis, or record the
-  deviation. The frozen table is not edited in slice 1.
+- Needed: none. Slice 2 settled it in
+  `docs/test-specs/phase-7/grpc-only-slice2-deadlines.md`: `HYT01` stands.
+  `SQLGetInfo` lists `HYT01` and no `HYT00`; `SQLTables` lists `HYT01` for the
+  connection-timeout source and `HYT00` only for the query-timeout source. The
+  catalog/info row of §3.2 selects `SQL_ATTR_CONNECTION_TIMEOUT`, so `HYT01`
+  matches the source. The `SQLSetConnectAttr` `HYT00` sentence is the documented
+  reference deviation; the frozen table is unchanged. Task
+  `7-grpc-only-slice2-deadlines`.
 
 ### 2026-12-08 — gRPC-only contract slice count reads as four and as five — open
 - Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
