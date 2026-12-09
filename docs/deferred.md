@@ -3147,49 +3147,33 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first
   cancellation design is same-pipe and single-slot (ADR 0002, #1).
-- **Remote/gRPC sidecars: the end-to-end path and CI job now exist.** The
-  design prerequisites landed: the message-level seam, deadline/abort, the
-  transport-agnostic `Session` and `SessionSupervisor`, the `transport.type`
-  selector (#176, ADR 0007), the pipe frame conformance vector, the blocking
-  `SessionTransport` over the unary `Sidecar.Call` (`sdk/src/ipc/grpc.rs`), the
-  transport-selectable `Sidecar` composition that makes a missed deadline
-  cancel the RPC instead of killing the session
-  (`7-grpc-session-composition`, ADR 0007 §3), the TLS/mTLS/bearer-token client
-  with endpoint classification, credential rules, and the `08001`/`08S01`
-  mapping (`7-grpc-client-auth`, ADR 0008), the Rust server SDK
-  (`7-grpc-server-sdk-rust`), the C# and Java server SDKs
-  (`7-grpc-server-sdks-csharp-java`), and the end-to-end harness
-  (`7-grpc-conformance`): `test-harness/tests/grpc_conformance.rs` (feature
-  `grpc`) runs the lifecycle, query, and function-replay tiers against an
-  in-process TLS listener with minted PKI, and the harness CLI's `--grpc` path
-  runs the same tiers and the feature-on DLL. A new `grpc-conformance` CI job
-  keeps the feature build, tests, and DLL query wave green; `build-test` and
-  `scripts/test.ps1` remain feature-free. The host's mid-operation error arms
-  now skip `env.shutdown()` for `IpcError::Timeout`/`IpcError::Aborted`, because
-  the transport has already applied its fate (pipe: killed and reaped, session
-  dead; gRPC: RPC cancelled, session alive). The operator surface is
-  documented in `docs/grpc-deployment.md` (`7-grpc-deployment-docs`): the
-  feature build, property keys, loopback/remote examples, provisioning, the
-  `IM001`/`08001`/`08S01` mapping, and the client timeout and server
-  bounded idle-close policy. Remaining work: deployment automation (remote
-  endpoint provisioning, certificate and token distribution, rotation) and a
-  fuller cross-language conformance matrix. The matrix now exercises mutual TLS
-  in Rust, C# and Java (`7-grpc-mtls-conformance`): a configured client CA with
-  no bearer token, a rejected handshake for a missing or untrusted client
-  certificate, and a successful mTLS handshake/session in each language, with a
-  dedicated `grpc-mtls-conformance` CI job. The C# and Java runs still cover
-  only the server-SDK surface (handshake, session, token auth, cancel, cleanup,
-  and bounds), not the host query/function-replay tiers, and there is no
-  host-to-C#/Java cross-implementation gRPC run. The C# server loads
-  the leaf certificate and key from the PEM; an intermediate chain must be
-  reachable through the platform trust store until a deployment task adds
-  explicit chain loading. The transport
-  imposes an internal 1 s connect timeout so an unreachable endpoint fails
-  fast; the eventual timeout and auth policy may revisit the value. A default
-  build has no gRPC transport: `transport.type=grpc` is parsed and validated
-  but environment allocation stores `IM001` and never connects; with the
-  `grpc` feature it connects `transport.endpoint`. `ipc.mode` is not a
-  configuration key and is ignored if present.
+- **Remote/gRPC sidecars: the transport, server SDKs, and cross-language
+  conformance run.** One ODBC environment opens one TLS channel to a server,
+  connections share it, and `free_env` closes it (ADR 0007 §5); the unary
+  `Sidecar.Call` carries the v1 envelope, and a missed deadline cancels the RPC
+  without killing the session (ADR 0007 §3). The Rust, C#, and Java server SDKs
+  are in `crates/flex-odbc-server` and the two samples. The harness runs the
+  lifecycle, query, and function-replay tiers with the checked-in
+  `function-baselines`/`query-baselines` oracles against an in-process Rust
+  listener (`test-harness/tests/grpc_conformance.rs`), the compiled Rust
+  sample, and the C# and Java sample servers through the start-once `--sidecar`
+  fixture (`docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`).
+  `scripts/test.ps1` runs the base lifecycle through the DLL plus the library
+  golden waves for all three samples; the `rust-sample`, `csharp-sample`, and
+  `java-sample` CI jobs run the base lifecycle and both golden waves in DLL
+  mode against each server. The `grpc-conformance` and `grpc-mtls-conformance`
+  jobs keep the in-process Rust tiers and the cross-language mutual-TLS cases
+  green; the matrix exercises a configured client CA with no bearer token, a
+  rejected handshake for a missing or untrusted client certificate, and a
+  successful mTLS handshake/session in Rust, C#, and Java. The operator surface
+  is in `docs/grpc-deployment.md`: registry keys, loopback/remote examples, the
+  `IM001`/`08001`/`08S01` mapping, and the timeout and bounded idle-close
+  policy. Remaining work: deployment automation (remote endpoint provisioning,
+  certificate and token distribution, rotation) and authorization policy. The
+  C# server loads the leaf certificate and key from the PEM; an intermediate
+  chain must be reachable through the platform trust store until a deployment
+  task adds explicit chain loading. The transport imposes an internal 1 s
+  connect timeout so an unreachable endpoint fails fast.
 - **The Rust sample's gRPC cancel is not an interruptible backend.** The
   server SDK advertises `supports_cancel` on the gRPC hello and answers the
   cancelled call with `HY008` as soon as a cancel arrives, but the sample's
