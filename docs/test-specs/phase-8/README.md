@@ -5,7 +5,7 @@ Frozen test contract for the coder; the architect owns this file.
 
 There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
 applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
-assertion exists. The oracle is the host tests named in the two specs. ADR 0009
+assertion exists. The oracle is the host tests named in the specs. ADR 0009
 is the frozen design and is normative over any capture; there are no captures
 for this phase. The Microsoft ODBC reference is normative for the connection
 entrypoints and for the SQLSTATE meanings; RFC 6749 §2.3.1, RFC 7636,
@@ -26,6 +26,8 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 | `8-oauth-interactive` | `oauth-flows.md` | Browser launch, loopback callback, NOPROMPT and completion-mode policy |
 | `8-oauth-host` | `oauth-flows.md` (the queue record's spec pointer is this README; the substantive contract is `oauth-flows.md` §6-§7; do not hand-edit the queue file) | `SQLConnect`/`SQLDriverConnect` wiring, auth-config merge, SQLSTATE mapping |
 | `8-auth-docs-status` | — | Status, guides, deferred log; no tests |
+| `8-oauth-device-code-contract` | `oauth-device-code.md` | RFC 8628 contract in ADR 0009 decisions 5-10; docs only, no code |
+| `8-oauth-device-code` | `oauth-device-code.md` | Device authorization grant: key surface, device request/polling, presenter, cache, connect wiring |
 
 ## Normative sources and Reference digest
 
@@ -36,6 +38,10 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 - RFC 6749 §2.3.1 (client password), RFC 7636 (PKCE), RFC 8252 (native apps
   and loopback redirects), OpenID Connect Discovery 1.0
   (`/.well-known/openid-configuration`).
+- RFC 8628 (device authorization grant) for `device_code`, with the frozen
+  surface, polling rules, presenter, and SQLSTATEs in `oauth-device-code.md`
+  and ADR 0009 decisions 5-10. The ODBC reference is silent on the device
+  flow, so ADR 0009 decides it.
 
 Verbatim from the pages above. Do not paraphrase.
 
@@ -99,8 +105,13 @@ Reference-gap notes (not conflicts; ADR 0009 decides explicitly):
   local cancellation to `HY008`; the specs follow ADR 0009.
 - The reference defines `28000` as the data source rejecting the user
   identifier or authorization string. ADR 0009 §8 uses it for any credential
-  the data source or sidecar rejects, including OAuth2 `access_denied`, a
-  state/PKCE mismatch, and an `invalid_grant` with no permitted fallback.
+  the data source or sidecar rejects, including OAuth2 `access_denied`,
+  `expired_token`, another device-flow OAuth error, a state/PKCE mismatch, and
+  an `invalid_grant` with no permitted fallback.
+- The reference has no device-flow function and is silent on RFC 8628.
+  `oauth-device-code.md` and ADR 0009 decisions 5-10 decide the flow, and the
+  SQLSTATE mapping above applies to it; `HY008` and `28000` keep the ADR 0009
+  meanings described in the other notes.
 
 ## Credential-family precedence (ADR 0009 §1, verbatim)
 
@@ -133,18 +144,18 @@ occurrence wins.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
 | Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
 | Auth-config exchange transport failure | `08001` |
 | Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
-| OAuth2 `access_denied`, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
-| OAuth2 token/discovery endpoint network or TLS failure | `08001` |
-| Malformed OAuth2 HTTP or JSON response, or a missing/non-Bearer token type | `HY000` |
+| OAuth2 `access_denied`, `expired_token`, another device-flow OAuth error, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
+| OAuth2 token, discovery, or device authorization endpoint network or TLS failure | `08001` |
+| Malformed OAuth2 HTTP or JSON response (including a device authorization response missing a required field), or a missing/non-Bearer token type | `HY000` |
 | Interactive consent timeout or local cancellation | `HY008` |
-| Browser launch failure | `HY000` |
+| Browser launch or device-code presenter failure | `HY000` |
 | Token rejected by the data source after connect | `28000` on that call |
 
 `08001` is a connection-establishment failure; `08S01` stays reserved for the
@@ -281,8 +292,10 @@ From ADR 0009 §9:
   explicit keys.
 - Persistent token cache and save-password / protected storage.
 - Mid-session token refresh and a wire message to push a refreshed token.
-- Device authorization grant, JWT bearer grant, token exchange, DPoP/token
-  binding, and OAuth2 over mutual TLS to the data source.
+- JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over
+  mutual TLS to the data source. The device authorization grant contract is
+  frozen in `oauth-device-code.md` and is implemented by the follow-up
+  `8-oauth-device-code`.
 - Windows integrated authentication (`Trusted_Connection` / SSPI) and
   certificate-based data-source authentication.
 - Encrypted client secrets, Windows Credential Manager, and certificate-store

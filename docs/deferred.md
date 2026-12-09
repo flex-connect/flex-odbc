@@ -349,13 +349,29 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reconnect handshake) before supporting long-lived connections that outlive
   the access token.
 
-### 2026-12-07 — OAuth2 grants beyond code+PKCE and client credentials are out of v1 — open
+### 2026-12-07 — OAuth2 grants beyond code+PKCE, client credentials, and device code are out of v1 — open
 - Found by: architect, while writing ADR 0009
-- Observed: the device authorization grant, JWT bearer grant, token exchange,
-  DPoP/token binding, and OAuth2 over mutual TLS to the data source are not
-  part of the inference or acquisition surface.
-- Expected: ADR 0009 decisions 1 and 5; each adds keys and flow logic.
-- Needed: a later ADR per grant if a target data source requires it.
+- Observed: the JWT bearer grant, token exchange, DPoP/token binding, and
+  OAuth2 over mutual TLS to the data source are not part of the inference or
+  acquisition surface. The device authorization grant was in this set; its
+  contract is now frozen (ADR 0009 decisions 5-10 and
+  `docs/test-specs/phase-8/oauth-device-code.md`) and implemented by queue
+  task `8-oauth-device-code`.
+- Expected: ADR 0009 decisions 1 and 5; each remaining grant adds keys and
+  flow logic.
+- Needed: a later ADR per remaining grant if a target data source requires
+  it.
+
+### 2026-12-09 — Device authorization grant contract frozen; implementation pending — open
+- Found by: architect, task `8-oauth-device-code-contract`
+- Observed: RFC 8628 is frozen in ADR 0009 decisions 5-10 and
+  `docs/test-specs/phase-8/oauth-device-code.md` (key surface, discovery,
+  device authorization, polling with `slow_down` and expiry, token cache,
+  Win32 presenter, NOPROMPT, and SQLSTATEs). `sdk/src/oauth` has no device
+  flow yet.
+- Expected: the contract is normative; the lane-1 follow-up
+  `8-oauth-device-code` implements it without editing docs.
+- Needed: close this entry when that task lands; no further design work.
 
 ### 2026-12-07 — Windows integrated and certificate data-source authentication are out of v1 — open
 - Found by: architect, while writing ADR 0009
