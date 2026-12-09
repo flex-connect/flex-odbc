@@ -2590,7 +2590,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLCopyDesc (Phase 5)
 
-### 2026-12-06 — SQLCopyDesc does not run the DATA_PTR consistency check (`HY021`) — open
+### 2026-12-06 — SQLCopyDesc does not run the DATA_PTR consistency check (`HY021`) — resolved for SQLCopyDesc (capture deviation)
 - Found by: odbc-tester, while capturing `SQLCopyDesc` (Phase 5)
 - Observed: the reference runs a target descriptor consistency check when
   `SQL_DESC_DATA_PTR` is copied and returns `HY021` on a mismatch. No probe
@@ -2598,15 +2598,28 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and copies the type fields, and an IPD `SQL_DESC_DATA_PTR` read is `HY091`.
   The host has no consistency-check model (`SQLSetDescField` has the same open
   item above).
-- Decision (architect, 2026-12-06): the host copies `SQL_DESC_DATA_PTR` as a
-  stored field without a check, matching the `SQLSetDescField` contract. No
-  scenario or `PENDING_REPLAY` entry is added.
 - Update (2026-12-08): the shared helper contract is defined in
   `docs/test-specs/phase-5/sql-set-desc-field.md` (type and octet-length
   validation on the ARD, APD, explicit application descriptor, or IPD; no IRD
-  check). SQLCopyDesc remains a separate queued task (D18) and will reuse it.
-- Needed: capture a mismatch case and implement the check for both
-  `SQLSetDescField` and `SQLCopyDesc`; deferred.
+  check). `Descriptor::check_data_ptr_record` landed for `SQLSetDescField`.
+- Captured (2026-12-08): `copy_desc_apd_to_ipd_data_ptr_inconsistent` copies an
+  APD record (`SQL_C_SLONG` -16, `OCTET_LENGTH` 4, `DATA_PTR` set) into an IPD.
+  The APD write is individually consistent, so the source state materializes;
+  SQLSRV32 returns `SQL_SUCCESS` and leaves the IPD with `CONCISE_TYPE`/`TYPE`
+  -16 and `OCTET_LENGTH` 4. The reference requires `HY021`. The clean positive
+  `copy_desc_apd_to_ipd_data_ptr_consistent` (`SQL_C_BIT`/`SQL_BIT` -7,
+  `OCTET_LENGTH` 1) returns `SQL_SUCCESS` in the capture.
+- Expected (follow the reference): `SQLCopyDesc` runs the shared check on the
+  target record when the copied record carries `SQL_DESC_DATA_PTR`; a mismatch
+  is `SQL_ERROR`/`HY021` with the call aborted and diagnostics on the target.
+  The target IRD `HY016` and source IRD `HY007` gates precede it, and
+  `SQL_DESC_ALLOC_TYPE` is still not copied. Spec:
+  `docs/test-specs/phase-5/sql-copy-desc.md` conflict 7.
+- Fixture state: `copy_desc_apd_to_ipd_data_ptr_inconsistent` is golden because
+  the host has no copy check yet; the implementation commit moves it to
+  `PENDING_REPLAY` with this deviation reason and keeps the consistent scenario
+  golden. `SQLSetDescRec` still copies `SQL_DESC_DATA_PTR` without the helper
+  and remains a separate queued task (D18).
 
 ### 2026-12-06 — A copied ARD-to-APD descriptor is not usable for execution — open
 - Found by: odbc-reviewer, while reviewing `SQLCopyDesc` (Phase 5)
