@@ -31,7 +31,7 @@ Evidence commands used throughout:
 | 0005 | Setup dialog and `SQLDriverConnect` prompting | implemented | accurate |
 | 0006 | Descriptor field API, tranche 1 | implemented, including the set/record/copy/wide follow-ons | refreshed |
 | 0007 | gRPC transport | implemented — gRPC is the only transport | refreshed |
-| 0008 | gRPC authentication material | implemented; `ABORT_GRACE` deferred as recorded | accurate |
+| 0008 | gRPC authentication material | implemented; `ABORT_GRACE` deferred as recorded | accurate; stale feature/`--grpc` bullets refreshed |
 | 0009 | Data-source authentication | implemented | accurate |
 | 0010 | Scrollable cursors, `SQLFetchScroll`, `SQLExtendedFetch` | implemented | refreshed |
 
@@ -152,7 +152,10 @@ historical decision and is explicitly superseded by decision 6.
 | 8. No second transport, no anonymous fallback | implemented | Loopback still requires a credential (`sdk/src/transport.rs:242-264`). |
 | 9. Deferred list | accurate | `docs/deferred.md` matches decisions 9's items. |
 
-Status line is current.
+Status line is current. Its implementation-status bullets repeated the ADR 0007
+`grpc` feature and `--grpc` wording and were refreshed with the same evidence:
+no feature exists (`scripts/test.ps1:119-135`) and the samples reject `--grpc`
+(`samples/rust-sample/src/grpc.rs:330`).
 
 ## ADR 0009 — data-source authentication
 
@@ -219,20 +222,20 @@ the item.
 | D18 | `docs/roadmap.md:47` | descriptor field access and row-wise/array binding remain pending | exports and `attributes.rs` | deferred (not a ledger row) |
 | D19 | `docs/roadmap.md:409-411` | scrollable cursors and `SQLExtendedFetch` are queued | `statement.rs:1623,1649` | fixed in this PR (Phase 9 narrative updated) |
 | D20 | `docs/roadmap.md:486-496` | remote/gRPC transport queued; read timeouts/cancel "landed" with sample hooks deferred to gRPC | gRPC is the only transport; cancellation exported | deferred (not a ledger row) |
-| D21 | `docs/deferred.md:3038-3044,3114-3118,3140-3143` | says every spawned sidecar is in a Job Object and #22's follow-up is open; says a default build has no gRPC transport and needs the `grpc` feature; says `SQLFreeHandle(ENV)` kills/reaps the child; says fetch is "when implemented" | the sidecar process is gone (`sdk/src/sidecar.rs:42,51`); tonic is always built (`scripts/test.ps1:119-121`); fetch is implemented (`sdk/src/odbc/ffi/statement.rs:1625`) | deferred (the log is a living record; the Phase 7 docs pass should resolve these) |
+| D21 | `docs/deferred.md:3038-3044,3114-3118,3140-3143` | says every spawned sidecar is in a Job Object and #22's follow-up is open; says a default build has no gRPC transport and needs the `grpc` feature; says `SQLFreeHandle(ENV)` kills/reaps the child; says fetch is "when implemented" | the sidecar process is gone (`sdk/src/sidecar.rs:42,51`); tonic is always built (`scripts/test.ps1:119-121`); fetch is implemented (`sdk/src/odbc/ffi/statement.rs:1600`) | deferred (the log is a living record; the Phase 7 docs pass should resolve these) |
 | D22 | `docs/queue-lanes.md`, `docs/queue-progress.md` | scheduler mechanics only | no transport or driver-behavior claim contradicts the code | current |
 | D23 | `docs/architecture/code-map.md`, `docs/architecture/design-review.md` | listed as audit inputs | both are untracked and absent from this checkout (`git ls-files` gives no output) | not audited |
 
 ## Changes in this PR
 
 - Added this audit.
-- Refreshed the stale ADR status text for 0001, 0002, 0003, 0006, 0007, and
-  0010: headers plus directly stale implementation-status bullets (the ADR 0002
-  sample/Job Object bullets, ADR 0007's feature/`--grpc`/queued bullets, and
-  ADR 0010's queued bullets). Decision bodies were not rewritten; superseded
-  text is identified here and in the status.
-- Clarified ADR 0007 decision 6's Job Object wording: the sidecar Job Object is
-  deleted, while the setup-provider Job Object remains.
+- Refreshed the stale ADR status text for 0001, 0002, 0003, 0006, 0007,
+  0008, and 0010: headers plus directly stale implementation-status bullets
+  (the ADR 0002 sample/Job Object bullets, ADR 0007's feature/`--grpc`/queued
+  bullets, ADR 0008's feature/`--grpc` bullets, and ADR 0010's queued bullets).
+  Decision bodies were not rewritten, with one clarification: ADR 0007 decision
+  6 now says the sidecar Job Object is deleted while the setup-provider Job
+  Object remains.
 - Refreshed the roadmap ledger rows that the code contradicts: Phase 5 (slice
   2b landed), Phase 7 (gRPC-only and all three server SDKs landed; the stale
   deferred cell no longer lists the SDKs), Phase 9
