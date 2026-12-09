@@ -239,10 +239,18 @@ rerun at most once. When the rerun budget is exhausted, or no run id can be
 extracted, the task records `checks-failed` as before.
 
 While both waits run, the runner also polls PR mergeability with
-`gh pr view --json mergeable,mergeStateStatus`. A `CONFLICTING` PR (or
-`mergeStateStatus: DIRTY`) stops the wait immediately instead of spending
-`check_wait_minutes` on checks GitHub will not start, records a `pr-conflict`
-event naming the conflicting paths, and repairs the branch.
+`gh pr view --json mergeable,mergeStateStatus`. GitHub reports
+`mergeable: UNKNOWN` while it recomputes after a push, so the runner polls that
+state for a bounded window (a fixed script constant, 60 seconds at 10-second
+intervals, not a queue setting) and never treats it as a conflict. Only
+`mergeable: CONFLICTING` (or `mergeStateStatus: DIRTY` with a known mergeable
+state) stops the wait instead of spending `check_wait_minutes` on checks GitHub
+will not start. Even then the runner resolves the conflicting paths locally
+before spending an attempt: a conflict classification with no local paths
+records a `pr-conflict-unverified` event and keeps waiting rather than
+consuming `conflict_repair_attempts`. A verified conflict records a
+`pr-conflict` event naming the paths and repairs the branch. The
+`check_wait_minutes` budgets are unchanged.
 
 Conflicting paths are computed locally with
 `git merge-tree --write-tree --name-only origin/main <branch>`, which writes
@@ -283,7 +291,7 @@ deterministic helper self-tests need no queue file or network:
 
 ```powershell
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
-# eight PASS lines, then: all check-wait self-tests passed
+# ten PASS lines, then: all check-wait self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestTooling
 # one PASS line per case, then: all tooling self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
