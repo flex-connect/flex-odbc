@@ -54,6 +54,22 @@ The Returns out-of-range rule applies to record fields only; a negative
 deviations, both `PENDING_REPLAY`. Landed in
 `7-spec-fix-desc-header-recnum`.
 
+## Superseding note (2026-12-08): explicit application-descriptor association
+
+Decision 1 kept binding an explicitly allocated descriptor to a statement
+(`SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC`) as `HYC00`, and "Out of
+scope this slice" lists it. Under the reference (SQLSetStmtAttr and
+SQLFreeHandle), the host now associates an explicitly allocated descriptor on
+the statement's connection, reports it from `SQLGetStmtAttr`, and routes the
+ARD/APD binds and header attributes through it. `SQL_NULL_DESC` or the
+statement's original implicit handle dissociates and reverts; another implicit
+handle is `HY017`, an explicit descriptor off the connection is `HY024`, and
+freeing the descriptor dissociates it from every statement. The implicit
+descriptor objects and their tokens stay statement-owned for the revert.
+Landed in `5-sql-set-stmt-attr-app-desc`; the captured
+`set_stmt_attr_app_descriptor_assignment` now replays green. The
+`SQL_ATTR_IMP_ROW_DESC`/`SQL_ATTR_IMP_PARAM_DESC` `HY017` rule is unchanged.
+
 ## Context
 
 ADR 0003 introduced `Descriptor` objects, explicit connection-scoped
