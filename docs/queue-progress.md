@@ -43,8 +43,10 @@ Every entry is one object:
 | `reviewer-start` | architect | right after spawning `odbc-reviewer` |
 | `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
+| `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
+| `pr-repair` | runner | a bounded conflict-repair agent succeeded, failed, or was exhausted |
 | `checks-passed` | runner | every PR check completed successfully |
-| `checks-failed` | runner | a check did not pass; `detail` names the failing checks |
+| `checks-failed` | runner | a check completed with a failure, or checks were still pending at the hard cap; `detail` names them |
 | `merged` | runner | the squash merge succeeded |
 
 The architect appends an entry after every stage transition and subagent
@@ -100,10 +102,42 @@ Do not hand-edit `tasks.json`.
   for the stage watchdog. It also prints each `progress` entry beyond the
   count it saw at start as `[HH:mm:ss] <event> - <detail>` and appends the line
   to the attempt log. A missing or empty array prints nothing.
-- Delivery appends and prints `pr-submitted`, `checks-passed` or
-  `checks-failed` (with the failing check names), and `merged`.
+- Delivery appends and prints `pr-submitted`, `pr-conflict` or `pr-repair` when
+  a conflicting PR is detected or repaired, `checks-passed` or `checks-failed`
+  (with the failing or pending check names), and `merged`.
+- When an attempt ends, the runner prints exactly one summary line after the
+  final outcome — after delivery when the architect reached `reviewed` or
+  `pr_open`, otherwise after the done, blocked, timeout, exit, or stop line:
+  the attempt's wall-clock runtime and the same
+  `setup/fixture/coder/review/delivery` totals and `coder-events` count that
+  `-Progress` prints. The runtime starts at the attempt's start time, or at the
+  last `claimed` progress event when the runner resumed without one; it prints
+  `-` only when no claim is recorded. Both use one shared interval helper, so
+  the live line and the report cannot drift.
 - `-Status` prints status, stage, lane, attempts, PR, and `last_error`; it
-  does not print history.
+  does not print history. `-Status -Diagram` appends the lane dependency flow.
+
+## Idle watching
+
+A lane runner that finds nothing runnable does not exit. It sleeps
+`-IdlePollSeconds` (default 30), re-reads the shared queue, and claims the next
+task that becomes runnable — a dependency reaching `done`, a `-SetLane` move
+into the lane, an `-Unblock`, or a task the planner adds. It logs only its own lane's counts, not the whole queue, and only
+when one of them changes:
+
+```text
+[10:04:12] lane 1 idle: 12 done, 1 blocked, 3 pending, 0 running (check depends_on or attempts); checking every 30 seconds
+[10:05:42] lane 1 idle: 12 done, 1 blocked, 3 pending, 1 running (check depends_on or attempts)
+```
+
+The line always contains `(check depends_on or attempts)`. The signature is
+`done/blocked/pending/running`; a change prints a new line and an unchanged
+poll prints nothing. While the lane has nothing running, the line then appends
+`; checking every <n> seconds` so the poll interval is visible; while a task
+is running there is nothing to poll for and that suffix is omitted. Stop a lane
+with Ctrl+C or TaskStop. `-Once` and `-MaxTasks` keep their one-shot exit
+behavior: they print the idle line once, without the trailing
+`checking every <n> seconds`, and exit.
 
 ## Timing report
 
