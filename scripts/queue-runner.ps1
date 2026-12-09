@@ -1506,7 +1506,7 @@ if ($lease -le $timeout) {
 }
 
 $ran = 0
-$idleSince = $null
+$lastIdleSignature = $null
 $runTimer = [System.Diagnostics.Stopwatch]::StartNew()
 while ($true) {
     $task = $null
@@ -1555,18 +1555,21 @@ while ($true) {
         $pending = @($tasks | Where-Object { $_.status -eq 'pending' }).Count
         $blocked = @($tasks | Where-Object { $_.status -eq 'blocked' }).Count
         $done = @($tasks | Where-Object { $_.status -eq 'done' }).Count
-        $idleMessage = "lane $QueueNumber idle: $done done, $blocked blocked, $pending pending (check depends_on or attempts)"
+        $running = @($tasks | Where-Object { $_.status -eq 'claimed' }).Count
+        $idleMessage = "lane $QueueNumber idle: $done done, $blocked blocked, $pending pending, $running running (check depends_on or attempts)"
         if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) {
             Write-Stamped $idleMessage
             break
         }
-        if (-not $idleSince) { $idleSince = [DateTime]::UtcNow }
-        $idleSeconds = [int](([DateTime]::UtcNow - $idleSince).TotalSeconds)
-        Write-Stamped ("{0}; idle {1}s, waiting {2}s for a runnable task" -f $idleMessage, $idleSeconds, $IdlePollSeconds)
+        $idleSignature = "$done/$blocked/$pending/$running"
+        if ($idleSignature -ne $lastIdleSignature) {
+            Write-Stamped $idleMessage
+        }
+        $lastIdleSignature = $idleSignature
         Start-Sleep -Seconds $IdlePollSeconds
         continue
     }
-    $idleSince = $null
+    $lastIdleSignature = $null
 
     Start-TaskLog $task.id ([int]$task.attempts)
 
