@@ -2,7 +2,7 @@
 
 **Flex-ODBC** is a modern, high-performance framework for building native ODBC drivers. By decoupling the platform ODBC API from your database logic, it lets you implement a fully functional driver in **C#, Java, or any language** without touching a single line of raw Win32/ODBC boilerplate.
 
-The host layer is written in Rust: safe handle management, bounded frame parsing, and panic containment at the C ABI boundary.
+The host layer is written in Rust: safe handle management, bounded message decoding, and panic containment at the C ABI boundary.
 
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Rust](https://img.shields.io/badge/Rust-stable-orange.svg)](https://www.rust-lang.org/)
@@ -16,40 +16,41 @@ The host layer is written in Rust: safe handle management, bounded frame parsing
 * **Polyglot Sidecar Support:** Write your data-fetching logic in the language of your choice (Rust, C#, Java, ...).
 * **Broad ODBC 3.5 Surface:** 88 exported entrypoints covering the environment and connection lifecycle, diagnostics, direct and prepared execution, paging fetch, `SQLGetData` conversion, input parameters, column metadata, catalog functions, descriptors, statement and connection attributes, row-wise and array binding, and 30 wide `SQL...W` forms. See [docs/odbc-support.md](docs/odbc-support.md) for the entrypoint-by-entrypoint support matrix, including partial surfaces and known gaps.
 * **Real CSV Backend and Query Tier:** the Rust, C#, and Java samples load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`; the harness `--queries` tier drives execute → fetch → get-data and compares the rows with the SQL Server-captured `query-baselines.json`.
-* **Memory-Safe Host:** Opaque handle registry, bounded framing, and no unwinding across the ODBC C ABI.
+* **Memory-Safe Host:** Opaque handle registry, bounded message decoding, and no unwinding across the ODBC C ABI.
 * **Cross-Platform Ready:** Windows (MSVC) today; the transport and platform layers are isolated for a Linux/unixODBC port.
 
 ---
 
 ## 🏗️ Architecture at a Glance
 
-Flex-ODBC acts as a **High-Speed Bridge**. It handles the complex state management required by the ODBC Driver Manager and forwards requests to your "Backend" via Protobuf-encoded messages.
+Flex-ODBC acts as a **High-Speed Bridge**. It handles the complex state management required by the ODBC Driver Manager and forwards requests to your "Backend" through a TLS gRPC connection.
 
 1.  **SDK (Rust):** The "Bridge" DLL that the OS loads (`flex_odbc.dll`).
 2.  **Schema (Protobuf):** The shared "Contract" for requests and data.
-3.  **Sidecar (Java/C#/anything):** Your custom database implementation.
+3.  **Sidecar (Java/C#/anything):** Your custom database implementation, served as a gRPC server.
 
-Each frame on the wire is a 4-byte little-endian length followed by a
-`Request`/`Response` protobuf envelope (protocol version 1), written to the
-sidecar's stdin and read from its stdout. The host keeps one sidecar per
-environment and serializes data requests over the pipe. Per-request deadlines and
-out-of-band `SQLCancel` are tracked in
-[#1](https://github.com/flex-connect/flex-odbc/issues/1) and ADR 0002;
-`TransportType` selects the transport: `pipe` (the default when absent) or
-`grpc`; a default build compiles the pipe only, and a build with the `grpc`
-feature connects a TLS-only remote sidecar with mTLS or file-based bearer-token
-authentication (ADR 0007, ADR 0008; see
-[docs/grpc-deployment.md](docs/grpc-deployment.md)). Data-source
-authentication is host-side and independent of the transport: the family is
-inferred from the connection string (anonymous, Basic, UID-only, bearer, API
-key, or OAuth2 with PKCE), secrets come from a file, an environment variable,
-or a literal, and a sidecar can advertise its accepted methods and OAuth2
-provider metadata (ADR 0009; see
+The host is always the gRPC client. Each request is the version-1
+`Request`/`Response` protobuf envelope carried by the unary `Sidecar.Call`
+method over TLS gRPC. The host opens one channel per environment and
+serializes data requests over it.
+Request deadlines come from the ODBC attributes: `SQL_ATTR_LOGIN_TIMEOUT` for
+connect and authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations, and
+`SQL_ATTR_CONNECTION_TIMEOUT` for catalog and information calls, with the
+environment handshake bounded by a fixed host constant. A missed deadline
+cancels the in-flight RPC and keeps the session; out-of-band `SQLCancel` is
+capability-negotiated (ADR 0007, ADR 0008; see
+[docs/grpc-deployment.md](docs/grpc-deployment.md)). The transport is TLS-only
+with mutual TLS or a file-based bearer token; there is no plaintext mode.
+Data-source authentication is host-side and independent of the transport: the
+family is inferred from the connection string (anonymous, Basic, UID-only,
+bearer, API key, or OAuth2 with PKCE), secrets come from a file, an
+environment variable, or a literal, and a sidecar can advertise its accepted
+methods and OAuth2 provider metadata (ADR 0009; see
 [docs/adr/0009-data-source-auth.md](docs/adr/0009-data-source-auth.md)).
-Configuration comes only
-from the `ODBCINST.INI` driver key: a `pipe` configuration requires
-`SidecarCommand` and `ProtocolType`. There is no `driver.properties` or
-`FLEX_ODBC_CONFIG`.
+Configuration comes only from the `ODBCINST.INI` driver key:
+`ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]` are
+required, with optional `TransportTls*` material and `TransportTokenFile`.
+There is no `driver.properties` or `FLEX_ODBC_CONFIG`.
 
 ---
 
@@ -76,7 +77,7 @@ py .\scripts\setup-env.py --with-sqlserver   # also Docker Desktop + SQL Server 
 ## 🧪 Testing a sidecar
 
 `test-harness` is a reusable conformance harness for your implementation. Build
-the driver and point the CLI at your sidecar command:
+the driver and point the CLI at your sidecar's gRPC server command:
 
 ```powershell
 cargo build --release -p flex-odbc
@@ -84,17 +85,21 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
   --sidecar "path\to\your-sidecar.exe --your-flag"
 ```
 
-Use `--library` to drive the SDK library linked into the harness instead of the
-DLL. `--sidecar` is repeatable; without it, the harness reads newline-separated
-commands from `FLEX_ODBC_CONFORMANCE_SIDECARS`. It currently covers the
-implemented lifecycle (environment/connection allocation, connect/disconnect,
-diagnostics, reconnect, truncation, non-ASCII, and free/reap); `--replay` also
-drives the captured `SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`,
-`SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
+`--sidecar` is a gRPC server command line: the harness starts each command once
+with freshly minted PKI and a bearer token, then drives it over TLS. It is
+repeatable; without it, the harness reads newline-separated commands from
+`FLEX_ODBC_CONFORMANCE_SIDECARS`, and with neither it runs an in-process CSV
+server. Use `--library` to drive the SDK library linked into the harness instead
+of the DLL. The harness covers the implemented lifecycle
+(environment/connection allocation, connect/disconnect, diagnostics, reconnect,
+truncation, non-ASCII, and free), and `--replay` drives the captured
+`SQLPrepare`, `SQLExecDirect`, `SQLExecute`, `SQLFetch`, `SQLBindCol`,
+`SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`,
 `SQLRowCount`, `SQLFreeStmt`, `SQLCloseCursor`, and descriptor alloc/free
-scenarios, and `--queries` compares the samples'
-execute/fetch/get-data results with `query-baselines.json`. It does not yet
-cover hung sidecars, cancellation, or idle reuse (see #1 and #22).
+scenarios; `--queries` compares the samples' execute/fetch/get-data results with
+`query-baselines.json`. Capability-negotiated cancellation and the
+attribute-derived deadlines, including an unresponsive server, are exercised;
+idle channel reuse (see #22) is not yet covered.
 
 Expected query results and function-level ODBC responses are captured from SQL
 Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.

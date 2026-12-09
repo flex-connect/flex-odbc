@@ -38,6 +38,17 @@ driver behavior to resolve an item silently.
   current-facing surface references a frame vector.
 - Needed: none. Slice 5 removes any remaining current-facing references.
 
+### 2026-12-09 — The three sample READMEs still describe the pipe and `--grpc` surface — open
+- Found by: odbc-reviewer, while reviewing `7-grpc-only-slice5-docs` (Phase 7)
+- Observed: `samples/rust-sample/README.md`, `samples/csharp-sample/README.md`,
+  and `samples/java-sample/README.md` predate slice 4: they document
+  `--grpc`, a `grpc` feature, and pipe/frame server layers, while the samples
+  now run a TLS gRPC server by default with no `--grpc` flag.
+- Expected: the gRPC-only sample surface, as linked from `BUILD.md` and
+  `docs/grpc-deployment.md`.
+- Needed: the queued `7-sidecar-developer-guide` task owns these READMEs;
+  update them there. Docs only; no code change.
+
 ### 2026-12-08 — gRPC `cancel-hang` cannot produce the cancel report line — resolved
 - Found by: odbc-coder, while implementing `7-grpc-only-slice3-fixtures` (Phase 7)
 - Observed: with `MOCK_SIDECAR_MODE=cancel-hang`, the gRPC server SDK intercepts
@@ -66,7 +77,7 @@ driver behavior to resolve an item silently.
   gRPC branch, and `test-harness/tests/transport_failures.rs` no longer has a
   `uses_pipe` split.
 
-### 2026-12-08 — gRPC-only transport is split into ordered slices — open
+### 2026-12-08 — gRPC-only transport is split into ordered slices — resolved
 - Found by: architect, while queue task `7-grpc-only-transport` (Phase 7)
 - Observed: removing the pipe from `sdk/` breaks the harness, ABI tests, mock,
   and samples in the same change; about 1,600 lines of host pipe/config code,
@@ -74,13 +85,10 @@ driver behavior to resolve an item silently.
   and three sample pipe transports must move together, and the timeout
   refactor reaches every `Environment::request` call site.
 - Expected: one green PR per slice, per the task's own instruction.
-- Needed: the implementation slices in
-  `docs/test-specs/phase-7/grpc-only-transport.md` have landed through the
-  slice-4 pipe flip (this task). Slice 5, the current-facing documentation
-  pass, remains; `7-sidecar-developer-guide` unblocks after it, and the
-  umbrella task is removed then. The order and count in the umbrella still read
-  four and five; that discrepancy stays open for slice 5. ADR 0007 decisions 6
-  and 7 are frozen.
+- Needed: none. The implementation slices landed through the slice-4 pipe flip,
+  and slice 5 (this change) completes the current-facing documentation pass.
+  `7-sidecar-developer-guide` unblocks after it, and the umbrella task is
+  removed when this merges. ADR 0007 decisions 6 and 7 are frozen.
 
 ### 2026-12-08 — Catalog/info deadline SQLSTATE: `HYT01` vs `SQLSetConnectAttr`'s `HYT00` — resolved (deviation)
 - Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
@@ -103,7 +111,7 @@ driver behavior to resolve an item silently.
   reference deviation; the frozen table is unchanged. Task
   `7-grpc-only-slice2-deadlines`.
 
-### 2026-12-08 — gRPC-only contract slice count reads as four and as five — open
+### 2026-12-08 — gRPC-only contract slice count reads as four and as five — resolved
 - Found by: odbc-reviewer, while reviewing `7-grpc-only-slice1-contract`
   (Phase 7)
 - Observed: the split entry above and ADR 0007's implementation status say
@@ -111,8 +119,8 @@ driver behavior to resolve an item silently.
   `docs/test-specs/phase-7/grpc-only-transport.md` §4 numbers five including the
   docs-only contract slice and says "slices 1–5".
 - Expected: one count in the current-facing text.
-- Needed: slice 5's documentation pass rewrites the current-facing wording; the
-  frozen spec and ADR are not edited in slice 1.
+- Needed: none. Slice 5 rewrites the current-facing wording; the frozen spec and
+  ADR stay historical.
 
 ### 2026-12-08 — `wire-protocol.md` rule omits the scroll fields — open
 - Found by: architect, while landing `9-scroll-cursor-wire` (Phase 9)
@@ -152,12 +160,13 @@ driver behavior to resolve an item silently.
 
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` still describes the pipe-only wire — open
 - Found by: architect, while writing `7-grpc-deployment-docs`
-- Observed: the path-scoped rule covers the 4-byte frame, one process per
-  environment, and the pipe deadline/cancel path. It does not mention the gRPC
-  unary `Sidecar.Call`, the unchanged envelope over HTTP/2, or the
-  `authorization: Bearer` metadata. After the slice-4 flip the pipe framing,
-  one-process-per-environment, and `ipc.timeout.ms` text is fully stale, and
-  `.claude/rules/odbc-behavior.md`'s connection bullet still says
+- Observed: after the slice-4 flip, the path-scoped rule still describes the
+  4-byte frame codec, stdin/stdout, one process per environment, the pipe
+  writer thread, `ipc.timeout.ms`, and deadline kill/reap. It does not describe
+  the version-1 envelope over the unary gRPC `Sidecar.Call` with TLS and
+  `authorization: Bearer` metadata on every call (including cancel), the 64 MiB
+  bound, or attribute-derived deadlines with cancel-out-of-band and session
+  survival. `.claude/rules/odbc-behavior.md`'s connection bullet still says
   `SQLAllocHandle(ENV)` "spawns the sidecar". The queue brief forbids writes
   under `.claude/` (the harness guards it).
 - Expected: a gRPC-only rewrite — same `PROTOCOL_VERSION` and envelope, no
@@ -663,50 +672,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   WSL VM, or idle agent sessions; serialise the two lanes' heavy gates. Deferred
   until it recurs; no driver or wire change.
 
-### 2026-12-08 — A `blocked` task stops its lane until a manual `/queue unblock` — open
-- Found by: scheduler, while running the gRPC-only slice chain in lane 2
-- Observed: `Test-TaskRunnable` admits only `pending` tasks whose `depends_on`
-  are `done`; once a stage or `Invoke-Delivery` records `blocked`, the lane's
-  main loop finds no runnable task and exits. Stage timeouts retry a hung stage
-  (up to `max_attempts`), but nothing retries a `blocked` task, so the chain
-  waits for a human to run `.\scripts\queue-runner.ps1 -Unblock <id>`.
-  Observed on `5-sql-copy-desc-hy021` (PR #271) and the blocked
-  `7-grpc-only-transport` umbrella.
-- Expected: a `blocked` task that is not terminal should be retried under a
-  bounded policy, or the lane should continue with the next independent
-  runnable task instead of exiting.
-- Needed: decide the policy (retry with backoff vs. skip-and-continue vs. a
-  distinct permanent state) and change `scripts/queue-runner.ps1`; no driver or
-  wire change.
-
-### 2026-12-08 — Delivery never reruns a failed CI job, so a flake burns all attempts — open
-- Found by: scheduler, while unblocking `5-sql-copy-desc-hy021` (PR #271)
-- Observed: `Invoke-Delivery` pushes, opens the PR, waits for checks, and
-  squash-merges, but never reruns a failed job. A flaky `java-sample` job
-  (`GrpcServerTest.handshakeAllocEnvAndFreeEnvOverTls` failing with
-  `DEADLINE_EXCEEDED` on a server-startup race) failed three attempts in a few
-  seconds; `gh run rerun <id> --failed` then passed.
-- Expected: delivery should rerun failed jobs a bounded number of times before
-  counting an attempt as failed, and record the run id so the retry is
-  observable. The runner should also print each task's wall-clock runtime when
-  it finishes; `-Progress` already computes the per-stage intervals, so the
-  data exists and only needs a summary line at completion.
-- Needed: change `Invoke-Delivery` and the task-completion log in
-  `scripts/queue-runner.ps1`; separately, the Java test should wait for server
-  readiness instead of racing a fixed timeout. No driver or wire change.
-
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` treats deadline kill/reap as transport-neutral — open
 - Found by: architect, while refreshing the gRPC status surface
   (`7-grpc-status-refresh`)
-- Observed: the deadline bullet says a missed per-request deadline makes the
-  host "kill and reap the sidecar", which is the pipe's abort action. ADR 0007
-  §3 gives a remote transport a per-request cancel that keeps the session
-  alive, and `sdk/src/ipc/mod.rs` scopes its kill/reap wording to the pipe.
-- Expected: the rule should say the pipe kills and reaps the child on a missed
-  deadline, while a future remote transport cancels the request and keeps the
-  session (ADR 0007).
-- Needed: apply when writes under `.claude/` are permitted; the harness's
-  sensitive-file guard denies architect writes. No code change.
+- Observed: the deadline bullet and the process bullet still describe the pipe:
+  a missed per-request deadline "kills and reaps the sidecar", and one process
+  is spawned per environment. After slice 4 the only transport is TLS gRPC:
+  a missed deadline cancels the in-flight RPC and keeps the session, deadlines
+  come from the ODBC attributes, and `SQLAllocHandle(ENV)` opens a channel.
+- Expected: the rule should state the gRPC behavior — attribute-derived
+  deadlines, cancel-in-flight on expiry with the session kept, and
+  environment-opens-a-channel wording.
+- Needed: apply in the same `.claude/` rewrite as the pipe-only entry above;
+  the harness's sensitive-file guard denies architect writes. No code change.
 
 ### 2026-12-06 — `-Checkpoint` has no `-Notes` option for the architect's gate result — open
 - Found by: architect, while finishing `5-runner-coder-stages`
