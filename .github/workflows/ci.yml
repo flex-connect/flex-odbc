@@ -191,6 +191,15 @@ jobs:
           FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc.dll
         run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
 
+      - name: DLL query tier over gRPC
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = "Stop"
+          $PSNativeCommandUseErrorActionPreference = $true
+          & "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" `
+              --dll "${{ github.workspace }}\target\release\flex_odbc.dll" --queries
+          if ($LASTEXITCODE -ne 0) { throw "the DLL query tier failed" }
+
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
 
@@ -230,8 +239,8 @@ jobs:
         run: .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup
 
   conformance:
-    needs: [changes, build]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
     timeout-minutes: 30
     steps:
@@ -255,32 +264,8 @@ jobs:
             ${{ runner.os }}-cargo-build-
             ${{ runner.os }}-cargo-
 
-      - name: Download binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: flex-odbc-binaries
-          path: artifacts
-
-      - name: Stage downloaded binaries
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug" | Out-Null
-          Copy-Item "artifacts\flex_odbc.dll" "target\release\"
-          Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
-          Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
-
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
-
-      - name: DLL query tier over gRPC
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          & "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" `
-              --dll "${{ github.workspace }}\target\release\flex_odbc.dll" --queries
-          if ($LASTEXITCODE -ne 0) { throw "the DLL query tier failed" }
 
   dm-tier:
     name: Driver Manager tier (provisioned)

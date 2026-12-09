@@ -616,20 +616,21 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   the harness. CI's `build` job runs formatting and lint, builds the release
   DLL and setup DLL, the harness CLI, the mock sidecar, and `rust-sidecar.exe`,
   and uploads all six as the `flex-odbc-binaries` artifact. `test` downloads
-  that artifact and runs the host unit, proto contract, ABI, client simulator,
-  and Driver Manager tiers, while `conformance` downloads the same artifact and
-  runs the harness conformance suite and the DLL query tier. The two jobs run
-  in parallel after `build`, because the harness suite is the long pole. Each
-  sample job needs `build`, downloads the artifact, builds only its own
-  sidecar, and runs the harness in DLL mode against one `--sidecar` command: a
-  base lifecycle invocation plus `--replay --queries`. The sample jobs start
-  as soon as `build` finishes instead of waiting for the tests.
+  that artifact and runs the host unit, proto contract, ABI, DLL query tier,
+  client simulator, and Driver Manager tiers. `conformance` does not depend on
+  `build`: it starts with it and runs the harness conformance suite from its
+  own cache, because the suite builds the binaries it needs and the harness
+  suite is the long pole. Each sample job needs `build`, downloads the
+  artifact, builds only its own sidecar, and runs the harness in DLL mode
+  against one `--sidecar` command: a base lifecycle invocation plus
+  `--replay --queries`. The sample jobs start as soon as `build` finishes
+  instead of waiting for the tests.
 
-The DLL query tier over gRPC runs inside `conformance` against the same default
-build; gRPC is the only transport, so it needs no separate job or
-feature-scoped cache. The Rust harness suite covers mutual TLS against the mock
-sidecar, and the C# and Java sample suites cover it in their own jobs, so there
-is no separate mTLS job. Each Rust job caches `target` under its own key
+The DLL query tier over gRPC runs inside `test` against the same default build;
+gRPC is the only transport, so it needs no separate job or feature-scoped
+cache. The Rust harness suite covers mutual TLS against the mock sidecar, and
+the C# and Java sample suites cover it in their own jobs, so there is no
+separate mTLS job. Each Rust job caches `target` under its own key
 (`cargo-build-`, `cargo-test-`, `cargo-conformance-`) so that the first job to
 finish cannot save a cache that lacks another job's test binaries; the sample
 jobs reuse the `cargo-build-` cache. The restore-keys fall back to
@@ -643,9 +644,9 @@ path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 an all-zero `before`, a diff that cannot be computed, and any other path also
 count as code. `build`, `test`, and `conformance` then skip through a
 job-level `if:` on that output, and the sample jobs and `dm-tier` skip because
-they need `build` and `test`. `test` and `conformance` use `if: !cancelled()`
-so that a failed `build` still fails those required checks instead of leaving
-them unreported; the artifact download then fails and the check goes red. The
+they need `build` and `test`. `test` uses `if: !cancelled()` so that a failed
+`build` still fails that required check instead of leaving it unreported; the
+artifact download then fails and the check goes red. The
 workflow trigger is never filtered: a skipped job is reported as skipped and
 satisfies branch protection, while a `paths-ignore` trigger would leave the
 required checks unreported. The first post-merge documentation-only pull
