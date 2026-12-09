@@ -11,6 +11,11 @@
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::EnvGuard;
 
+/// Two host pages (`PAGE_SIZE` is 100) plus one row, above the largest
+/// expected result. A sidecar that returns `SQL_SUCCESS` forever instead of
+/// `SQL_NO_DATA` fails the test instead of looping unbounded.
+const MAX_FETCH_ROWS: usize = 2 * 100 + 1;
+
 const SQL_INDEX_UNIQUE: u16 = 0;
 const SQL_INDEX_ALL: u16 = 1;
 const SQL_QUICK: u16 = 0;
@@ -105,7 +110,13 @@ fn read_rows(stmt: SQLHSTMT) -> Vec<[Option<String>; 13]> {
     let mut rows = Vec::new();
     loop {
         match fetch(stmt) {
-            SQL_SUCCESS => rows.push(read_row(stmt)),
+            SQL_SUCCESS => {
+                rows.push(read_row(stmt));
+                assert!(
+                    rows.len() <= MAX_FETCH_ROWS,
+                    "SQLFetch returned more than {MAX_FETCH_ROWS} rows without SQL_NO_DATA"
+                );
+            }
             SQL_NO_DATA => break,
             other => panic!("SQLFetch returned {other}"),
         }

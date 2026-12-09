@@ -3333,7 +3333,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Fetch loop bounds (F11)
 
-### 2026-12-07 — Sibling catalog tests keep unbounded fetch loops — open
+### 2026-12-07 — Sibling catalog tests keep unbounded fetch loops — resolved
 - Found by: coder, while implementing `5-fetch-loop-bounds` (F11)
 - Observed: F11 listed four loops, which now cap at `MAX_FETCH_ROWS = 201`.
   Six more test files still loop on `SQLFetch` until `SQL_NO_DATA` with no cap:
@@ -3345,6 +3345,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the same `MAX_FETCH_ROWS` bound and overflow panic as the four F11
   sites.
 - Needed: a follow-up test-only PR.
+- Status (2026-12-08): resolved by `5-catalog-fetch-bounds` (branch
+  `feat/catalog-fetch-bounds`). All six files now cap at
+  `MAX_FETCH_ROWS = 201` with the same overflow panic as the four F11 sites.
+  Test-only; no driver behavior change.
 
 ## Scrollable cursors (Phase 9)
 
