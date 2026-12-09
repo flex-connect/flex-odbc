@@ -5,12 +5,15 @@
 //! stdin/stdout, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|stall-after-alloc-connect|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|garbage|garbage-after-connect|truncated-frame|zero-length-frame|oversized-frame|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|stall-after-alloc-connect|slow|cancel-hang|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
 //!
-//! `hang` serves the handshake and `alloc_env`, then reads each later request
-//! and never replies; `stall-after-alloc-connect` serves the handshake,
-//! `alloc_env`, and `alloc_connect`, then stops reading entirely so a large
-//! following request fills the pipe; `slow` delays every reply by 100 ms.
+//! `hang` serves the handshake, `alloc_env`, `set_env_attr`, `alloc_connect`,
+//! and `free_env`, then reads each later request and never replies;
+//! `hang-<operation>` (for example `hang-get-tables` or `hang-exec-direct`)
+//! stalls only that operation after the handshake; `stall-after-alloc-connect`
+//! serves the handshake, `alloc_env`, and `alloc_connect`, then stops reading
+//! entirely so a large following request fills the pipe; `slow` delays every
+//! reply by 100 ms.
 //! `cancel-hang`
 //! advertises `supports_cancel`, serves the pre-connect requests normally, and
 //! holds a `connect` request without replying while it keeps reading: a
@@ -3446,11 +3449,34 @@ fn main() {
                 .and_then(|mut file| writeln!(file, "request {}", request_name(&body)));
         }
 
-        if mode == "hang" && env_live {
-            // The request was read; never answer it. The host deadline kills
-            // this process.
-            loop {
-                std::thread::sleep(std::time::Duration::from_secs(3600));
+        if env_live && !matches!(&body, request::Body::AllocConnect(_)) {
+            // `hang` holds every post-handshake request except `alloc_connect`
+            // (the host must be able to set a connection attribute before
+            // `connect`) and `free_env` (served so the host's shutdown can reap
+            // the process). `hang-<operation>` holds only that operation, so a
+            // test can reach a catalog or statement call before it stalls.
+            let hang_here = if mode == "hang" {
+                // Serve the pre-connect lifecycle the host needs to reach a
+                // DBC: `alloc_connect` and `set_env_attr`; serve `free_env` so
+                // the host's shutdown can reap the process.
+                !matches!(
+                    &body,
+                    request::Body::AllocConnect(_)
+                        | request::Body::SetEnvAttr(_)
+                        | request::Body::FreeEnv(_)
+                )
+            } else {
+                // The mode names use hyphens (`hang-get-tables`); the request
+                // names use underscores.
+                mode.strip_prefix("hang-")
+                    .is_some_and(|operation| operation.replace('-', "_") == request_name(&body))
+            };
+            if hang_here {
+                // The request was read; never answer it. The host deadline kills
+                // this process.
+                loop {
+                    std::thread::sleep(std::time::Duration::from_secs(3600));
+                }
             }
         }
         if mode == "slow" {
@@ -4680,7 +4706,7 @@ fn main() {
                 std::thread::sleep(std::time::Duration::from_secs(3600));
             }
         }
-        if free_env || die_after {
+        if die_after || (free_env && mode != "hang") {
             break;
         }
     }

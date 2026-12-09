@@ -145,7 +145,6 @@ pub fn registry_value_name(property: &str) -> Option<&'static str> {
         "transport.tls.key" => "TransportTlsKey",
         "transport.tls.server_name" => "TransportTlsServerName",
         "transport.token.file" => "TransportTokenFile",
-        "ipc.timeout.ms" => "IpcTimeoutMs",
         "setup.schema" => "SetupSchema",
         "setup.provider" => "SetupProvider",
         _ => return None,
@@ -186,23 +185,11 @@ impl DriverConfigFixture {
         Self::with_sidecar_command(&format!("\"{}\"", command.display()))
     }
 
-    /// Like [`DriverConfigFixture::with_sidecar`], with `IpcTimeoutMs`.
-    pub fn with_sidecar_and_timeout(command: &Path, timeout_ms: u64) -> Self {
-        Self::with_sidecar_command_and_timeout(&format!("\"{}\"", command.display()), timeout_ms)
-    }
-
     /// A base whose `flex-odbc` key runs the full `command` line over protobuf.
     pub fn with_sidecar_command(command: &str) -> Self {
         let fixture = Self::new();
         fixture.set("SidecarCommand", command);
         fixture.set("ProtocolType", "protobuf");
-        fixture
-    }
-
-    /// Like [`DriverConfigFixture::with_sidecar_command`], with `IpcTimeoutMs`.
-    pub fn with_sidecar_command_and_timeout(command: &str, timeout_ms: u64) -> Self {
-        let fixture = Self::with_sidecar_command(command);
-        fixture.set("IpcTimeoutMs", &timeout_ms.to_string());
         fixture
     }
 

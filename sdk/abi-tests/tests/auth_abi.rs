@@ -38,6 +38,7 @@ type GetDiagRecFn = unsafe extern "system" fn(
     i16,
     *mut i16,
 ) -> SqlReturn;
+type SetConnectAttrFn = unsafe extern "system" fn(SqlHandle, i32, SqlHandle, i32) -> SqlReturn;
 
 const SQL_SUCCESS: SqlReturn = 0;
 const SQL_ERROR: SqlReturn = -1;
@@ -45,6 +46,7 @@ const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
 const SQL_NTS: i16 = -3;
 const SQL_DRIVER_NOPROMPT: u16 = 0;
+const SQL_ATTR_LOGIN_TIMEOUT: i32 = 103;
 
 fn dll_path() -> PathBuf {
     if let Some(path) = std::env::var_os("FLEX_ODBC_DLL") {
@@ -97,12 +99,7 @@ fn library() -> Library {
 }
 
 /// Run `body` with the mock sidecar as the configured implementation.
-fn with_mock(
-    mode: &str,
-    extra: &[(&'static str, &str)],
-    timeout_ms: Option<u64>,
-    body: impl FnOnce(&Library),
-) {
+fn with_mock(mode: &str, extra: &[(&'static str, &str)], body: impl FnOnce(&Library)) {
     let mock = mock_sidecar_path();
     assert!(
         mock.is_file(),
@@ -110,12 +107,7 @@ fn with_mock(
         mock.display()
     );
 
-    let _config = match timeout_ms {
-        Some(timeout_ms) => {
-            DriverConfigFixture::with_sidecar_and_timeout(mock.as_path(), timeout_ms)
-        }
-        None => DriverConfigFixture::with_sidecar(mock.as_path()),
-    };
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
 
     let env = EnvGuard::new();
     env.set("MOCK_SIDECAR_MODE", mode);
@@ -219,7 +211,7 @@ fn diag_state(library: &Library, dbc: SqlHandle) -> String {
 
 #[test]
 fn structured_basic_auth_connects_through_the_dll() {
-    with_mock("auth-both", &[], None, |library| {
+    with_mock("auth-both", &[], |library| {
         let handles = alloc_pair(library);
         assert_eq!(
             sql_connect(library, handles.dbc, "user", "password"),
@@ -231,7 +223,7 @@ fn structured_basic_auth_connects_through_the_dll() {
 
 #[test]
 fn sidecar_without_material_bit_reports_im001_via_diag_rec() {
-    with_mock("auth-none", &[], None, |library| {
+    with_mock("auth-none", &[], |library| {
         let handles = alloc_pair(library);
         assert_eq!(
             driver_connect(library, handles.dbc, "DSN=mock;BearerToken=secret"),
@@ -244,7 +236,7 @@ fn sidecar_without_material_bit_reports_im001_via_diag_rec() {
 
 #[test]
 fn sidecar_rejection_reports_28000_via_diag_rec() {
-    with_mock("auth-reject", &[], None, |library| {
+    with_mock("auth-reject", &[], |library| {
         let handles = alloc_pair(library);
         assert_eq!(
             sql_connect(library, handles.dbc, "user", "password"),
@@ -263,7 +255,6 @@ fn auth_config_success_false_reports_its_sqlstate_via_diag_rec() {
             ("MOCK_SIDECAR_SQLSTATE", "28000"),
             ("MOCK_SIDECAR_MESSAGE", "auth configuration rejected"),
         ],
-        None,
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(
@@ -277,23 +268,34 @@ fn auth_config_success_false_reports_its_sqlstate_via_diag_rec() {
 }
 
 #[test]
-fn auth_config_transport_failure_reports_08001_via_diag_rec() {
-    with_mock("auth-config-hang", &[], Some(200), |library| {
+fn auth_config_expiry_reports_hyt00_via_diag_rec() {
+    with_mock("auth-config-hang", &[], |library| {
         let started = std::time::Instant::now();
         let handles = alloc_pair(library);
+        // SAFETY: the symbol has the ODBC ABI; integer attributes pass the
+        // value in ValuePtr.
+        let set_attr: Symbol<SetConnectAttrFn> = unsafe {
+            library
+                .get(b"SQLSetConnectAttr\0")
+                .expect("SQLSetConnectAttr")
+        };
+        assert_eq!(
+            unsafe { set_attr(handles.dbc, SQL_ATTR_LOGIN_TIMEOUT, 1usize as SqlHandle, 0) },
+            SQL_SUCCESS
+        );
         assert_eq!(
             sql_connect(library, handles.dbc, "user", "password"),
             SQL_ERROR
         );
-        assert_eq!(diag_state(library, handles.dbc), "08001");
-        assert!(started.elapsed() < std::time::Duration::from_secs(2));
+        assert_eq!(diag_state(library, handles.dbc), "HYT00");
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
         free_pair(library, &handles);
     });
 }
 
 #[test]
 fn malformed_auth_config_reply_reports_hy000_via_diag_rec() {
-    with_mock("auth-config-malformed", &[], None, |library| {
+    with_mock("auth-config-malformed", &[], |library| {
         let handles = alloc_pair(library);
         assert_eq!(
             sql_connect(library, handles.dbc, "user", "password"),
@@ -306,7 +308,7 @@ fn malformed_auth_config_reply_reports_hy000_via_diag_rec() {
 
 #[test]
 fn legacy_sidecar_still_connects_with_uid_pwd() {
-    with_mock("auth-none", &[], None, |library| {
+    with_mock("auth-none", &[], |library| {
         let handles = alloc_pair(library);
         assert_eq!(
             sql_connect(library, handles.dbc, "user", "password"),

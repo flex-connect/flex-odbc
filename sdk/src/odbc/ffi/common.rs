@@ -4,6 +4,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use flex_odbc_proto::{OperationResponse, OperationStatus};
 
+use crate::error::IpcError;
 use crate::odbc::attributes::{AttributeValue, value_width};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::{self, HandleObject};
@@ -181,6 +182,33 @@ pub(super) fn operation_succeeded(operation: &OperationResponse) -> bool {
         OperationStatus::NoData | OperationStatus::Error => false,
         OperationStatus::Unspecified => operation.success,
     }
+}
+
+/// Map a failed request onto `SQL_ERROR` and its diagnostic.
+///
+/// A missed deadline is not a transport failure: it posts `timeout_state`
+/// (`HYT00` for a query or login deadline, `HYT01` for a connection deadline).
+/// Any other failure posts `transport_state` (`08S01` after establishment,
+/// `08001` while establishing) and shuts the sidecar down unless the transport
+/// already applied the error's fate.
+pub(super) fn handle_request_failure(
+    diags: &DiagSink,
+    env: &handles::Environment,
+    error: &IpcError,
+    timeout_state: &'static str,
+    transport_state: &'static str,
+    context: &str,
+) -> SQLRETURN {
+    let state = if matches!(error, IpcError::Timeout { .. }) {
+        timeout_state
+    } else {
+        transport_state
+    };
+    diags.set(state, 0, format!("{context}: {error}"));
+    if !error.transport_applied_fate() {
+        env.shutdown();
+    }
+    SQL_ERROR
 }
 
 /// Map a sidecar operation result onto an ODBC return code and diagnostics.

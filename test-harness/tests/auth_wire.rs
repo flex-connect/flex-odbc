@@ -15,10 +15,6 @@ fn config() -> SidecarConfig {
     SidecarConfig::new(Path::new(MOCK))
 }
 
-fn bounded_config() -> SidecarConfig {
-    SidecarConfig::new_with_timeout(Path::new(MOCK), 200)
-}
-
 fn connect_ansi(dbc: SQLHDBC, text: &str) -> (SQLRETURN, Vec<u8>) {
     let mut input = text.as_bytes().to_vec();
     input.push(0);
@@ -318,17 +314,25 @@ fn explicit_family_is_not_switched_on_a_sidecar_mismatch() {
 }
 
 #[test]
-fn auth_config_transport_failure_is_08001() {
-    let sidecar = bounded_config();
+fn auth_config_expiry_is_hyt00() {
+    let sidecar = config();
     sidecar.set_mode("auth-config-hang");
     let started = std::time::Instant::now();
     let env = alloc_env();
     let dbc = alloc_connect(env);
+    // The auth exchange the connect request carries runs under the DBC login
+    // deadline.
+    // SAFETY: the connection is live and integer attributes pass the value in
+    // ValuePtr.
+    assert_eq!(
+        unsafe { SQLSetConnectAttr(dbc, SQL_ATTR_LOGIN_TIMEOUT, 1 as SQLPOINTER, 0) },
+        SQL_SUCCESS
+    );
     let (return_code, _) = connect_ansi(dbc, "DSN=mock;UID=u;PWD=p");
     assert_eq!(return_code, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "auth_config hang");
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYT00", "auth_config hang");
     assert!(
-        started.elapsed() < Duration::from_secs(2),
+        started.elapsed() < Duration::from_secs(5),
         "the exchange deadline must be bounded"
     );
     free(env, dbc);

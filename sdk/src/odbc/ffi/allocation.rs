@@ -11,7 +11,7 @@ use super::common::{
     guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
 };
 use super::connection::release_connection;
-use super::env::alloc_env;
+use super::env::{alloc_env, env_handshake_deadline};
 use super::statement::notify_free_stmt;
 
 #[unsafe(no_mangle)]
@@ -71,7 +71,10 @@ pub unsafe extern "system" fn SQLAllocHandle(
                         None => SQL_INVALID_HANDLE,
                     };
                 }
-                match env.request(request::Body::AllocConnect(AllocConnectRequest {})) {
+                match env.request(
+                    request::Body::AllocConnect(AllocConnectRequest {}),
+                    Some(env_handshake_deadline()),
+                ) {
                     Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                         if operation.connection_id == 0 {
                             env.diags.set(
@@ -195,7 +198,10 @@ pub unsafe extern "system" fn SQLFreeHandle(
                         );
                         return SQL_ERROR;
                     }
-                    let _ = env.request(request::Body::FreeEnv(FreeEnvRequest {}));
+                    let _ = env.request(
+                        request::Body::FreeEnv(FreeEnvRequest {}),
+                        Some(env_handshake_deadline()),
+                    );
                     env.shutdown();
                 }
             }

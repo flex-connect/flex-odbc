@@ -375,8 +375,20 @@ fn statement_attributes() {
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "metadata id on get");
 
-    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "query timeout");
+    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 30), SQL_SUCCESS);
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_QUERY_TIMEOUT),
+        (SQL_SUCCESS, 30),
+        "a positive query timeout is stored without substitution"
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, -1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative query timeout");
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_QUERY_TIMEOUT),
+        (SQL_SUCCESS, 30),
+        "a rejected negative value leaves the stored value"
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 0), SQL_SUCCESS);
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_NUMBER, 1), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "read-only row number");

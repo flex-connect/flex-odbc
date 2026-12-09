@@ -43,7 +43,6 @@ fn config_with(provider: Option<&str>) -> DriverConfig {
         protocol_type: "protobuf".to_owned(),
         transport_endpoint: None,
         grpc_auth: Default::default(),
-        ipc_timeout_ms: 30_000,
         setup_schema: None,
         setup_provider: provider.map(str::to_owned),
     }

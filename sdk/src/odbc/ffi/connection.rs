@@ -15,8 +15,8 @@ use crate::odbc::*;
 use crate::setup::dsn::ConnectionString;
 
 use super::common::{
-    guard, guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
-    set_attribute_error, write_attribute_output,
+    guard, guard_with_handle, handle_operation, handle_operation_ref, handle_request_failure,
+    operation_succeeded, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
     MAX_STRING_UNITS, quote_value, read_bytes, read_string, read_wide_string, write_output_string,
@@ -550,8 +550,13 @@ unsafe fn get_info(
             SQL_ERROR
         }
         Err(InfoError::Transport(error)) => {
+            let state = if matches!(error, crate::error::IpcError::Timeout { .. }) {
+                "HYT01"
+            } else {
+                "08S01"
+            };
             dbc.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
+                .set(state, 0, format!("Sidecar communication failed: {error}"));
             if let Some(env) = handles::get_env(dbc.env)
                 && !error.transport_applied_fate()
             {
@@ -690,7 +695,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         let request = request::Body::Disconnect(DisconnectRequest {
             connection_id: dbc.connection_id,
         });
-        match env.request(request) {
+        match env.request(request, dbc.attributes.connection_timeout()) {
             Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                 dbc.connected.store(false, Ordering::Release);
                 handles::free_statements(dbc_id);
@@ -890,6 +895,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
     };
     let capabilities = env.auth_capabilities();
     let config_base = env.config_base();
+    let login_deadline = dbc.attributes.login_timeout();
     dbc.clear_oauth2_cache_key();
 
     // An unparseable connection string keeps the legacy path; it carries no
@@ -911,7 +917,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
     if capabilities.sends_auth_config() {
         let request =
             request::Body::AuthConfig(auth::auth_config_request(dbc.connection_id, forwarded));
-        match env.request(request) {
+        match env.request(request, login_deadline) {
             Ok(response::Body::AuthConfig(reply)) => {
                 if !reply.success {
                     let state = if reply.sql_state.is_empty() {
@@ -949,15 +955,19 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
                 return SQL_ERROR;
             }
             Err(error) => {
-                dbc.diags.set(
-                    "08001",
-                    0,
-                    format!("Sidecar communication failed during auth_config: {error}"),
+                let transport_state = if error.is_auth_failure() {
+                    "08S01"
+                } else {
+                    "08001"
+                };
+                return handle_request_failure(
+                    &dbc.diags,
+                    &env,
+                    &error,
+                    "HYT00",
+                    transport_state,
+                    "Sidecar communication failed during auth_config",
                 );
-                if !error.transport_applied_fate() {
-                    env.shutdown();
-                }
-                return SQL_ERROR;
             }
         }
     }
@@ -1047,7 +1057,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
         connection_string: forwarded.to_owned(),
         auth,
     });
-    match env.request(request) {
+    match env.request(request, login_deadline) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             dbc.connected.store(true, Ordering::Release);
             dbc.ever_connected.store(true, Ordering::Release);
@@ -1075,20 +1085,19 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             SQL_ERROR
         }
         Err(error) => {
-            let sql_state = if error.is_auth_failure() {
+            let transport_state = if error.is_auth_failure() {
                 "08S01"
             } else {
                 "08001"
             };
-            dbc.diags.set(
-                sql_state,
-                0,
-                format!("Sidecar communication failed: {error}"),
-            );
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
+            handle_request_failure(
+                &dbc.diags,
+                &env,
+                &error,
+                "HYT00",
+                transport_state,
+                "Sidecar communication failed",
+            )
         }
     }
 }
@@ -1370,14 +1379,21 @@ pub(super) fn release_connection(dbc: &Connection) {
     let Some(env) = handles::get_env(dbc.env) else {
         return;
     };
+    let teardown_deadline = dbc.attributes.connection_timeout();
     if dbc.connected.swap(false, Ordering::AcqRel) {
-        let _ = env.request(request::Body::Disconnect(DisconnectRequest {
-            connection_id: dbc.connection_id,
-        }));
+        let _ = env.request(
+            request::Body::Disconnect(DisconnectRequest {
+                connection_id: dbc.connection_id,
+            }),
+            teardown_deadline,
+        );
     }
-    let _ = env.request(request::Body::FreeConnect(FreeConnectRequest {
-        connection_id: dbc.connection_id,
-    }));
+    let _ = env.request(
+        request::Body::FreeConnect(FreeConnectRequest {
+            connection_id: dbc.connection_id,
+        }),
+        teardown_deadline,
+    );
 }
 
 // -------------------------------------------------------------------------
@@ -1472,7 +1488,10 @@ fn allocate_test_connection(
     if env.config_failure().is_some() {
         return handles::alloc_dbc(env_id, 0).ok_or_else(unavailable);
     }
-    match env.request(request::Body::AllocConnect(AllocConnectRequest {})) {
+    match env.request(
+        request::Body::AllocConnect(AllocConnectRequest {}),
+        Some(super::env::env_handshake_deadline()),
+    ) {
         Ok(response::Body::Operation(operation))
             if operation_succeeded(&operation) && operation.connection_id != 0 =>
         {
@@ -1564,7 +1583,10 @@ fn free_test_connection(dbc_id: usize, env_id: usize) {
 #[cfg(windows)]
 fn free_test_environment(env_id: usize) {
     if let Some(env) = handles::get_env(env_id) {
-        let _ = env.request(request::Body::FreeEnv(FreeEnvRequest {}));
+        let _ = env.request(
+            request::Body::FreeEnv(FreeEnvRequest {}),
+            Some(super::env::env_handshake_deadline()),
+        );
         env.shutdown();
     }
     let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id));
