@@ -27,11 +27,12 @@
 //!
 //! ## Deadlines
 //!
-//! Every request and cancel acknowledgement waits under the per-request
-//! deadline from `ipc.timeout.ms`. A missed deadline follows the transport's
-//! fate: the pipe kills the session, so later calls fail fast (ADR 0002
-//! decision 2), while gRPC cancels only the request and keeps the session
-//! usable (ADR 0007 §3).
+//! Each request carries its own deadline, derived from the ODBC attribute that
+//! governs the operation (`None` waits without a deadline). A cancel
+//! acknowledgement waits under the deadline of the operation it targets. A
+//! missed deadline follows the transport's fate: the pipe kills the session,
+//! so later calls fail fast (ADR 0002 decision 2), while gRPC cancels only the
+//! request and keeps the session usable (ADR 0007 §3).
 
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -67,11 +68,18 @@ pub(crate) struct InFlight {
     pub(crate) request_id: u64,
     pub(crate) connection_id: Option<u64>,
     pub(crate) statement_id: Option<u64>,
+    /// The deadline this request waits under. A cancel acknowledgement of this
+    /// request waits under the same deadline.
+    pub(crate) deadline: Option<Duration>,
 }
 
 impl InFlight {
     /// Record the target a request addresses, if any.
-    pub(crate) fn from_body(request_id: u64, body: &request::Body) -> Self {
+    pub(crate) fn from_body(
+        request_id: u64,
+        body: &request::Body,
+        deadline: Option<Duration>,
+    ) -> Self {
         let (connection_id, statement_id) = match body {
             request::Body::Connect(request) => (Some(request.connection_id), None),
             request::Body::Disconnect(request) => (Some(request.connection_id), None),
@@ -137,6 +145,7 @@ impl InFlight {
             request_id,
             connection_id,
             statement_id,
+            deadline,
         }
     }
 
@@ -207,8 +216,11 @@ pub(crate) enum CancelPlan {
     NoOperation,
     /// An operation is in flight but the sidecar cannot cancel it.
     Unsupported,
-    /// Write a `CancelRequest` for this request id.
-    Send { target_request_id: u64 },
+    /// Write a `CancelRequest` for this request id under its deadline.
+    Send {
+        target_request_id: u64,
+        deadline: Option<Duration>,
+    },
 }
 
 pub(crate) fn plan_cancel(
@@ -231,6 +243,7 @@ pub(crate) fn plan_cancel(
         CancelTarget::Statement { .. } => CancelPlan::NoOperation,
         CancelTarget::Connection(_) => CancelPlan::Send {
             target_request_id: record.request_id,
+            deadline: record.deadline,
         },
     }
 }
@@ -255,8 +268,6 @@ pub(crate) struct Session {
     /// error is reported to the in-flight waiter as `Unauthenticated` instead
     /// of the generic closed-session error.
     auth_failed: AtomicBool,
-    /// Per-request deadline; `None` waits unbounded.
-    timeout: Option<Duration>,
     /// Whether responses arrive in request order. The pipe answers in order and
     /// keeps the lone-waiter fallback; gRPC calls may complete out of order
     /// after a timeout, so it drops a response with no waiter.
@@ -266,18 +277,18 @@ pub(crate) struct Session {
 impl Session {
     /// An ordered session: the pipe, and every test that models in-order
     /// delivery.
-    pub(crate) fn new(timeout: Option<Duration>) -> Self {
-        Self::with_order(timeout, true)
+    pub(crate) fn new() -> Self {
+        Self::with_order(true)
     }
 
     /// An unordered session for a transport whose calls may complete out of
     /// order, so a late response is dropped rather than misrouted.
     #[cfg(feature = "grpc")]
-    pub(crate) fn new_remote(timeout: Option<Duration>) -> Self {
-        Self::with_order(timeout, false)
+    pub(crate) fn new_remote() -> Self {
+        Self::with_order(false)
     }
 
-    fn with_order(timeout: Option<Duration>, ordered: bool) -> Self {
+    fn with_order(ordered: bool) -> Self {
         Self {
             pending: Mutex::new(HashMap::new()),
             dead: AtomicBool::new(false),
@@ -286,7 +297,6 @@ impl Session {
             cancel_slot: Mutex::new(()),
             supports_cancel: AtomicBool::new(false),
             auth_failed: AtomicBool::new(false),
-            timeout,
             ordered,
         }
     }
@@ -326,9 +336,14 @@ impl Session {
         *lock(&self.in_flight) = None;
     }
 
-    /// Wait for the reader thread to route this request's response.
-    pub(crate) fn wait(&self, receiver: &Receiver<Response>) -> Result<Response, IpcError> {
-        wait_for(receiver, self.timeout)
+    /// Wait for the reader thread to route this request's response under the
+    /// request's deadline; `None` waits without a deadline.
+    pub(crate) fn wait(
+        &self,
+        receiver: &Receiver<Response>,
+        deadline: Option<Duration>,
+    ) -> Result<Response, IpcError> {
+        wait_for(receiver, deadline)
     }
 
     /// Record the capability the handshake reply advertised.
@@ -540,6 +555,7 @@ mod tests {
             request_id,
             connection_id: Some(connection_id),
             statement_id,
+            deadline: None,
         }
     }
 
@@ -646,7 +662,8 @@ mod tests {
         assert_eq!(
             plan_cancel(Some(record), CancelTarget::Connection(7), true),
             CancelPlan::Send {
-                target_request_id: 42
+                target_request_id: 42,
+                deadline: None,
             }
         );
     }
@@ -770,6 +787,25 @@ mod tests {
         let outcome = cancel_outcome(Err(error), 2, 1);
         assert_eq!(outcome, CancelOutcome::Transport);
         assert_eq!(outcome.sql_state(), Some("08001"));
+    }
+
+    #[test]
+    fn a_none_deadline_waits_for_the_response() {
+        let (sender, receiver) = mpsc::channel::<Response>();
+        let responder = std::thread::spawn(move || {
+            // Longer than any small test deadline, so a default deadline would
+            // have failed this wait.
+            std::thread::sleep(Duration::from_millis(100));
+            let _ = sender.send(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: 7,
+                body: Some(response::Body::Operation(Default::default())),
+            });
+        });
+
+        let response = wait_for(&receiver, None).expect("no deadline waits for the reply");
+        responder.join().expect("responder");
+        assert_eq!(response.request_id, 7);
     }
 
     #[test]

@@ -17,7 +17,6 @@
 //! supply the driver's configuration.
 
 use std::path::PathBuf;
-use std::time::Duration;
 
 use crate::error::ConfigError;
 use crate::platform;
@@ -39,7 +38,6 @@ pub const REGISTRY_TRANSPORT_TLS_CERT: &str = "TransportTlsCert";
 pub const REGISTRY_TRANSPORT_TLS_KEY: &str = "TransportTlsKey";
 pub const REGISTRY_TRANSPORT_TLS_SERVER_NAME: &str = "TransportTlsServerName";
 pub const REGISTRY_TRANSPORT_TOKEN_FILE: &str = "TransportTokenFile";
-pub const REGISTRY_IPC_TIMEOUT_MS: &str = "IpcTimeoutMs";
 pub const REGISTRY_SETUP_SCHEMA: &str = "SetupSchema";
 pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
 
@@ -53,7 +51,6 @@ pub const PROPERTY_TRANSPORT_TLS_CERT: &str = "transport.tls.cert";
 pub const PROPERTY_TRANSPORT_TLS_KEY: &str = "transport.tls.key";
 pub const PROPERTY_TRANSPORT_TLS_SERVER_NAME: &str = "transport.tls.server_name";
 pub const PROPERTY_TRANSPORT_TOKEN_FILE: &str = "transport.token.file";
-pub const PROPERTY_IPC_TIMEOUT_MS: &str = "ipc.timeout.ms";
 pub const PROPERTY_SETUP_SCHEMA: &str = "setup.schema";
 pub const PROPERTY_SETUP_PROVIDER: &str = "setup.provider";
 
@@ -72,9 +69,6 @@ pub const TRANSPORT_AUTH_VALUES: [(&str, &str); 5] = [
 
 /// The `ODBCINST.INI` base key, in production under `HKLM`.
 const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
-
-/// Per-request deadline used when `IpcTimeoutMs` is not configured.
-pub const DEFAULT_IPC_TIMEOUT_MS: u64 = 30_000;
 
 /// The selected message channel. `TransportType` is absent or empty means
 /// `Pipe`.
@@ -117,8 +111,6 @@ pub struct DriverConfig {
     pub transport_endpoint: Option<TransportEndpoint>,
     /// Raw gRPC authentication values; empty for `Pipe`.
     pub grpc_auth: GrpcAuthKeys,
-    /// Per-request deadline in milliseconds; `0` disables it.
-    pub ipc_timeout_ms: u64,
     /// Raw `SetupSchema` value.
     pub setup_schema: Option<PathBuf>,
     /// Raw `SetupProvider` value.
@@ -126,11 +118,6 @@ pub struct DriverConfig {
 }
 
 impl DriverConfig {
-    /// The per-request deadline, or `None` when `IpcTimeoutMs=0`.
-    pub fn ipc_timeout(&self) -> Option<Duration> {
-        (self.ipc_timeout_ms != 0).then(|| Duration::from_millis(self.ipc_timeout_ms))
-    }
-
     /// Resolve the endpoint classification, credentials, and TLS/token
     /// material. `base` is the DLL directory; relative material paths resolve
     /// against it.
@@ -156,7 +143,6 @@ impl DriverConfig {
                 TransportEndpoint::parse(endpoint).expect("a valid test endpoint"),
             ),
             grpc_auth: auth,
-            ipc_timeout_ms: DEFAULT_IPC_TIMEOUT_MS,
             setup_schema: None,
             setup_provider: None,
         }
@@ -375,15 +361,14 @@ struct RegistryValues {
     tls_key: Option<String>,
     tls_server_name: Option<String>,
     token_file: Option<String>,
-    ipc_timeout_ms: Option<String>,
     setup_schema: Option<String>,
     setup_provider: Option<String>,
 }
 
 impl RegistryValues {
-    /// Whether the key supplies any connection configuration. Setup values and
-    /// `IpcTimeoutMs` do not count: they must not turn an otherwise empty key
-    /// into a usable configuration.
+    /// Whether the key supplies any connection configuration. Setup values do
+    /// not count: they must not turn an otherwise empty key into a usable
+    /// configuration.
     fn has_any_connection_value(&self) -> bool {
         [
             &self.sidecar_command,
@@ -454,14 +439,8 @@ impl DriverConfig {
             None => TransportType::Pipe,
         };
 
-        // `IpcTimeoutMs` is the one value where empty is invalid, not absent.
-        let ipc_timeout_ms = match values.ipc_timeout_ms.as_deref() {
-            None => DEFAULT_IPC_TIMEOUT_MS,
-            Some(value) => value
-                .parse::<u64>()
-                .map_err(|_| ConfigError::InvalidIpcTimeout(value.to_owned()))?,
-        };
-
+        // `IpcTimeoutMs` is not a configuration key: a stale value is an
+        // unknown registry value and is ignored.
         let grpc_auth = GrpcAuthKeys {
             ca: value(&values.tls_ca).map(PathBuf::from),
             cert: value(&values.tls_cert).map(PathBuf::from),
@@ -516,7 +495,6 @@ impl DriverConfig {
             protocol_type,
             transport_endpoint,
             grpc_auth,
-            ipc_timeout_ms,
             setup_schema: value(&values.setup_schema).map(PathBuf::from),
             setup_provider: value(&values.setup_provider),
         })
@@ -562,7 +540,6 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
         tls_key: read(REGISTRY_TRANSPORT_TLS_KEY)?,
         tls_server_name: read(REGISTRY_TRANSPORT_TLS_SERVER_NAME)?,
         token_file: read(REGISTRY_TRANSPORT_TOKEN_FILE)?,
-        ipc_timeout_ms: read(REGISTRY_IPC_TIMEOUT_MS)?,
         setup_schema: read(REGISTRY_SETUP_SCHEMA)?,
         setup_provider: read(REGISTRY_SETUP_PROVIDER)?,
     })
@@ -723,11 +700,6 @@ mod tests {
         );
         assert_eq!(loaded.config.protocol_type, "protobuf");
         assert_eq!(loaded.config.transport_endpoint, None);
-        assert_eq!(loaded.config.ipc_timeout_ms, DEFAULT_IPC_TIMEOUT_MS);
-        assert_eq!(
-            loaded.config.ipc_timeout(),
-            Some(Duration::from_millis(DEFAULT_IPC_TIMEOUT_MS))
-        );
     }
 
     #[cfg(windows)]
@@ -905,7 +877,6 @@ mod tests {
             Some(TransportEndpoint::parse("https://host:443").expect("parse"))
         );
         assert_eq!(loaded.config.protocol_type, "protobuf");
-        assert_eq!(loaded.config.ipc_timeout_ms, DEFAULT_IPC_TIMEOUT_MS);
     }
 
     #[cfg(windows)]
@@ -1047,39 +1018,16 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
-    fn registry_ipc_timeout_is_used() {
-        let key = pipe_key();
-        key.set(REGISTRY_IPC_TIMEOUT_MS, "1500");
-        let loaded = load(&key).expect("load");
-        assert_eq!(loaded.config.ipc_timeout_ms, 1500);
-        assert_eq!(
-            loaded.config.ipc_timeout(),
-            Some(Duration::from_millis(1500))
-        );
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_ipc_timeout_zero_disables() {
-        let key = pipe_key();
-        key.set(REGISTRY_IPC_TIMEOUT_MS, "0");
-        let loaded = load(&key).expect("load");
-        assert_eq!(loaded.config.ipc_timeout_ms, 0);
-        assert_eq!(loaded.config.ipc_timeout(), None);
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn registry_ipc_timeout_invalid_is_im001() {
-        for value in ["-1", "soon", ""] {
+    fn registry_stale_ipc_timeout_is_ignored() {
+        for value in ["1500", "0", "-1", "soon", ""] {
             let key = pipe_key();
-            key.set(REGISTRY_IPC_TIMEOUT_MS, value);
-            let error = load(&key).expect_err("invalid timeout");
-            assert!(
-                matches!(&error, ConfigError::InvalidIpcTimeout(actual) if actual == value),
-                "{value}: {error}"
+            key.set("IpcTimeoutMs", value);
+            let loaded = load(&key).expect("a stale timeout is an unknown value");
+            assert_eq!(loaded.config.transport_type, TransportType::Pipe);
+            assert_eq!(
+                loaded.config.implementation_cmd.as_deref(),
+                Some("sidecar.exe")
             );
-            assert_eq!(error.sql_state(), "IM001");
         }
     }
 
@@ -1087,7 +1035,7 @@ mod tests {
     #[test]
     fn registry_ipc_timeout_alone_is_not_found_im002() {
         let key = TestDriverKey::new();
-        key.set(REGISTRY_IPC_TIMEOUT_MS, "1000");
+        key.set("IpcTimeoutMs", "1000");
         let error = load(&key).expect_err("no connection values");
         assert!(matches!(error, ConfigError::NotFound { .. }));
         assert_eq!(error.sql_state(), "IM002");
@@ -1099,7 +1047,7 @@ mod tests {
         let key = TestDriverKey::new();
         key.set(REGISTRY_SETUP_SCHEMA, "schema.json");
         key.set(REGISTRY_SETUP_PROVIDER, "provider.exe");
-        key.set(REGISTRY_IPC_TIMEOUT_MS, "1000");
+        key.set("IpcTimeoutMs", "1000");
         let error = load(&key).expect_err("no connection values");
         assert!(matches!(error, ConfigError::NotFound { .. }));
         assert_eq!(error.sql_state(), "IM002");

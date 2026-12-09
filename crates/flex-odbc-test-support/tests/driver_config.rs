@@ -165,7 +165,6 @@ fn fixture_maps_former_dotted_property_keys() {
         ("transport.tls.key", "TransportTlsKey"),
         ("transport.tls.server_name", "TransportTlsServerName"),
         ("transport.token.file", "TransportTokenFile"),
-        ("ipc.timeout.ms", "IpcTimeoutMs"),
         ("setup.schema", "SetupSchema"),
         ("setup.provider", "SetupProvider"),
     ] {

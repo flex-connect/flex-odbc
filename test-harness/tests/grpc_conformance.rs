@@ -15,8 +15,9 @@ use flex_odbc_test_harness::grpc_conformance::{
     wait_for_live,
 };
 use flex_odbc_test_harness::{
-    DriverApi, LibraryDriver, SQL_ATTR_ODBC_VERSION, SQL_C_CHAR, SQL_ERROR, SQL_HANDLE_DBC,
-    SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS,
+    DriverApi, LibraryDriver, SQL_ATTR_LOGIN_TIMEOUT, SQL_ATTR_ODBC_VERSION,
+    SQL_ATTR_QUERY_TIMEOUT, SQL_C_CHAR, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
+    SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS, SQLSetConnectAttr, SQLSetStmtAttr,
     function_baseline_replay, function_baselines, query_baseline_replay, query_baselines,
 };
 
@@ -27,7 +28,6 @@ fn options<'a>(ca_pem: &'a str, token: Option<&'a str>) -> GrpcConfigOptions<'a>
         ca_pem,
         token,
         client: None,
-        timeout_ms: None,
     }
 }
 
@@ -108,6 +108,38 @@ fn exec_query(
         Some(text.as_mut_slice()),
         SQL_NTS as flex_odbc_test_harness::SQLINTEGER,
     )
+}
+
+fn set_query_timeout(stmt: flex_odbc_test_harness::SQLHANDLE, seconds: isize) {
+    // SAFETY: the statement is live and integer attributes pass the value in
+    // ValuePtr.
+    assert_eq!(
+        unsafe {
+            SQLSetStmtAttr(
+                stmt,
+                SQL_ATTR_QUERY_TIMEOUT,
+                seconds as flex_odbc_test_harness::SQLPOINTER,
+                0,
+            )
+        },
+        SQL_SUCCESS
+    );
+}
+
+fn set_login_timeout(dbc: flex_odbc_test_harness::SQLHANDLE, seconds: isize) {
+    // SAFETY: the connection is live and integer attributes pass the value in
+    // ValuePtr.
+    assert_eq!(
+        unsafe {
+            SQLSetConnectAttr(
+                dbc,
+                SQL_ATTR_LOGIN_TIMEOUT,
+                seconds as flex_odbc_test_harness::SQLPOINTER,
+                0,
+            )
+        },
+        SQL_SUCCESS
+    );
 }
 
 fn free_quietly(
@@ -248,7 +280,6 @@ fn missing_credential_is_im001() {
             ca_pem: &pki.server_cert,
             token: None,
             client: None,
-            timeout_ms: None,
         },
     );
 
@@ -314,7 +345,6 @@ fn mutual_tls_requires_a_client_certificate() {
             ca_pem: &pki.server_cert,
             token: None,
             client: Some((&pki.client_cert, &pki.client_key)),
-            timeout_ms: None,
         },
     );
     let env = allocate_env(&driver);
@@ -345,7 +375,6 @@ fn mutual_tls_rejects_an_untrusted_client_certificate() {
             ca_pem: &pki.server_cert,
             token: None,
             client: Some((&untrusted.client_cert, &untrusted.client_key)),
-            timeout_ms: None,
         },
     );
     let driver = driver();
@@ -392,8 +421,6 @@ fn malformed_reply_is_a_transport_failure_and_kills_the_session() {
             ca_pem: &pki.server_cert,
             token: Some(TOKEN),
             client: None,
-            // Bound a dropped echo to a short deadline instead of the default.
-            timeout_ms: Some(200),
         },
     );
 
@@ -460,7 +487,7 @@ fn oversize_reply_is_rejected_without_allocation_panic() {
 #[test]
 fn per_request_timeout_keeps_the_session_alive() {
     let pki = Pki::generate();
-    let (stub, delay) = StubFactory::delay_first(StubCall::ExecDirect, Duration::from_millis(600));
+    let (stub, delay) = StubFactory::delay_first(StubCall::ExecDirect, Duration::from_millis(1600));
     let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
         flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
         stub,
@@ -471,15 +498,15 @@ fn per_request_timeout_keeps_the_session_alive() {
             ca_pem: &pki.server_cert,
             token: Some(TOKEN),
             client: None,
-            timeout_ms: Some(200),
         },
     );
 
     let driver = driver();
     let (env, dbc) = allocate_and_connect(&driver);
     let stmt = allocate_stmt(&driver, dbc);
+    set_query_timeout(stmt, 1);
     assert_eq!(exec_query(&driver, stmt, "select 1"), SQL_ERROR);
-    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "08S01", "delayed exec_direct");
+    flex_odbc_test_harness::expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYT00", "delayed exec_direct");
     assert_eq!(server.live_connections(), 1, "the channel stays open");
 
     delay.wait();
@@ -504,15 +531,15 @@ fn connection_cancel_reports_hy008_and_the_session_survives() {
         flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
         stub,
     );
-    let mut config_options = options(&pki.server_cert, Some(TOKEN));
-    // Bound the worst-case thread join: a broken cancel would otherwise wait
-    // for the default 30 s `IpcTimeoutMs`.
-    config_options.timeout_ms = Some(2000);
-    let _config = GrpcConfig::new(server.local_addr(), config_options);
+    let _config = GrpcConfig::new(server.local_addr(), options(&pki.server_cert, Some(TOKEN)));
 
     let driver = driver();
     let env = allocate_env(&driver);
     let dbc = allocate_dbc(&driver, env);
+    // Bound the worst-case thread join: a broken cancel would otherwise wait
+    // for the login deadline. The cancel acknowledgement shares the target
+    // connect operation's deadline.
+    set_login_timeout(dbc, 2);
     let dbc_token = dbc as usize;
     let thread = std::thread::spawn(move || {
         let driver = LibraryDriver::default();

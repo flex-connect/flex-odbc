@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use flex_odbc_proto::{request, response};
 
@@ -109,18 +110,22 @@ impl Environment {
         self.next_request_id.store(value, Ordering::Relaxed);
     }
 
-    /// Send one request to this environment's sidecar.
+    /// Send one request to this environment's sidecar under `deadline`.
     ///
     /// The sidecar handle is cloned and the environment lock released before
     /// the round trip; the sidecar's own round-trip slot preserves one data
-    /// request at a time.
-    pub fn request(&self, body: request::Body) -> Result<response::Body, IpcError> {
+    /// request at a time. `None` waits without a deadline.
+    pub fn request(
+        &self,
+        body: request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
         let sidecar = lock(&self.sidecar)
             .as_ref()
             .cloned()
             .ok_or(IpcError::Closed)?;
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-        sidecar.request(request_id, body)
+        sidecar.request(request_id, body, deadline)
     }
 
     /// Send a cancel frame for the in-flight request `target` names.

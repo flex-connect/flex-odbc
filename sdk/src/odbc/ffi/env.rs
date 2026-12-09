@@ -1,10 +1,12 @@
 //! Environment entrypoints.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use flex_odbc_proto::{AllocEnvRequest, HelloRequest, SetEnvAttrRequest, request, response};
 
 use crate::config::{DriverConfig, TransportType};
+use crate::error::IpcError;
 #[cfg(feature = "grpc")]
 use crate::error::SidecarError;
 use crate::ipc::PROTOCOL_VERSION;
@@ -17,6 +19,28 @@ use crate::sidecar::Sidecar;
 use super::common::{
     guard, guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
 };
+
+/// The fixed host deadline for the environment's `hello` and `alloc_env`
+/// handshake, and for environment-level lifecycle requests that have no DBC
+/// attribute yet. No ODBC timeout attribute applies before a DBC exists
+/// (ADR 0007 decision 7).
+pub(super) const ENV_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    static ENV_HANDSHAKE_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The handshake deadline. A unit test can shorten it so the 30 s constant is
+/// not slept through.
+pub(super) fn env_handshake_deadline() -> Duration {
+    #[cfg(test)]
+    if let Some(deadline) = ENV_HANDSHAKE_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
+        return deadline;
+    }
+    ENV_HANDSHAKE_TIMEOUT
+}
 
 /// Spawn or connect the sidecar for an environment and run the handshake and
 /// `alloc_env`.
@@ -61,7 +85,7 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
                     return Ok(());
                 }
             };
-            let sidecar = match Sidecar::connect_grpc(&plan, loaded.config.ipc_timeout()) {
+            let sidecar = match Sidecar::connect_grpc(&plan) {
                 Ok(sidecar) => sidecar,
                 Err(SidecarError::Config(error)) => {
                     env.record_config_failure(&error);
@@ -107,9 +131,8 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
         .unwrap_or_default();
     let spec = CommandSpec::parse(command, Some(&loaded.base))
         .map_err(|error| format!("Cannot launch the sidecar: {error}"))?;
-    let timeout = loaded.config.ipc_timeout();
-    let sidecar = Sidecar::spawn(&spec, timeout)
-        .map_err(|error| format!("Cannot spawn the sidecar: {error}"))?;
+    let sidecar =
+        Sidecar::spawn(&spec).map_err(|error| format!("Cannot spawn the sidecar: {error}"))?;
 
     finish_alloc_env(sidecar, env)
 }
@@ -118,14 +141,26 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
 enum EstablishFailure {
     /// The channel, handshake, or first call failed at the transport level.
     Transport(String),
+    /// The handshake deadline expired. It follows the establish-time rule
+    /// rather than failing the allocation.
+    Timeout(String),
     /// The sidecar answered `alloc_env` but rejected it.
     Rejected(String),
 }
 
 impl EstablishFailure {
+    fn from_ipc(context: &str, error: IpcError) -> Self {
+        let message = format!("{context}: {error}");
+        if matches!(error, IpcError::Timeout { .. }) {
+            Self::Timeout(message)
+        } else {
+            Self::Transport(message)
+        }
+    }
+
     fn message(self) -> String {
         match self {
-            Self::Transport(message) | Self::Rejected(message) => message,
+            Self::Transport(message) | Self::Timeout(message) | Self::Rejected(message) => message,
         }
     }
 }
@@ -133,11 +168,18 @@ impl EstablishFailure {
 /// Run the `hello` and `alloc_env` handshake and install the session.
 ///
 /// Used for the pipe: a handshake or `alloc_env` failure shuts the session
-/// down and is reported as an allocation error with no handle.
+/// down and is reported as an allocation error with no handle. A handshake
+/// deadline follows the establish-time rule instead: the environment stays
+/// host-only with `08001` stored for the connect entrypoints.
 fn finish_alloc_env(sidecar: Sidecar, env: &Environment) -> Result<(), String> {
     match run_handshake(&sidecar) {
         Ok(()) => {
             install_sidecar(sidecar, env);
+            Ok(())
+        }
+        Err(EstablishFailure::Timeout(message)) => {
+            sidecar.shutdown();
+            env.record_config_state("08001", message);
             Ok(())
         }
         Err(failure) => {
@@ -157,7 +199,7 @@ fn finish_alloc_env_grpc(sidecar: Sidecar, env: &Environment) -> Result<(), Stri
             install_sidecar(sidecar, env);
             Ok(())
         }
-        Err(EstablishFailure::Transport(message)) => {
+        Err(EstablishFailure::Transport(message) | EstablishFailure::Timeout(message)) => {
             sidecar.shutdown();
             env.record_config_state("08001", message);
             Ok(())
@@ -177,6 +219,7 @@ fn install_sidecar(sidecar: Sidecar, env: &Environment) {
 /// Send `hello` and `alloc_env`, classifying a transport failure separately
 /// from an `alloc_env` rejection.
 fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
+    let deadline = Some(env_handshake_deadline());
     let hello = sidecar.request(
         0,
         request::Body::Hello(HelloRequest {
@@ -187,6 +230,7 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
             supports_auth_config: true,
             supports_static_cursor: true,
         }),
+        deadline,
     );
     match hello {
         Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {
@@ -209,13 +253,14 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
             ));
         }
         Err(error) => {
-            return Err(EstablishFailure::Transport(format!(
-                "sidecar handshake failed: {error}"
-            )));
+            return Err(EstablishFailure::from_ipc(
+                "sidecar handshake failed",
+                error,
+            ));
         }
     }
 
-    let opened = sidecar.request(1, request::Body::AllocEnv(AllocEnvRequest {}));
+    let opened = sidecar.request(1, request::Body::AllocEnv(AllocEnvRequest {}), deadline);
     match opened {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => Ok(()),
         Ok(response::Body::Operation(operation)) => Err(EstablishFailure::Rejected(
@@ -228,9 +273,7 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
         Ok(_) => Err(EstablishFailure::Transport(
             "sidecar returned an unexpected alloc_env response".to_owned(),
         )),
-        Err(error) => Err(EstablishFailure::Transport(format!(
-            "alloc_env failed: {error}"
-        ))),
+        Err(error) => Err(EstablishFailure::from_ipc("alloc_env failed", error)),
     }
 }
 
@@ -284,10 +327,13 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     *handles::lock(&env.odbc_version) = version;
                     return SQL_SUCCESS;
                 }
-                match env.request(request::Body::SetEnvAttr(SetEnvAttrRequest {
-                    attribute,
-                    value: i64::from(version),
-                })) {
+                match env.request(
+                    request::Body::SetEnvAttr(SetEnvAttrRequest {
+                        attribute,
+                        value: i64::from(version),
+                    }),
+                    Some(env_handshake_deadline()),
+                ) {
                     Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                         *handles::lock(&env.odbc_version) = version;
                         handle_operation_ref(&env.diags, &operation)
@@ -446,7 +492,7 @@ mod tests {
     #[cfg(feature = "grpc")]
     use crate::odbc::ffi::connection::SQLDriverConnect;
     #[cfg(feature = "grpc")]
-    use crate::odbc::ffi::statement::SQLExecDirect;
+    use crate::odbc::ffi::statement::{SQLExecDirect, SQLSetStmtAttr};
     #[cfg(feature = "grpc")]
     use crate::test_certs::TlsIdentity;
 
@@ -710,17 +756,6 @@ mod tests {
     /// whose material lives in `dir`.
     #[cfg(feature = "grpc")]
     fn grpc_tls_config(dir: &Path, endpoint: &str, identity: &TlsIdentity) -> TestDriverKey {
-        grpc_tls_config_with_timeout(dir, endpoint, identity, None)
-    }
-
-    /// Like [`grpc_tls_config`], with an optional `IpcTimeoutMs`.
-    #[cfg(feature = "grpc")]
-    fn grpc_tls_config_with_timeout(
-        dir: &Path,
-        endpoint: &str,
-        identity: &TlsIdentity,
-        timeout_ms: Option<u64>,
-    ) -> TestDriverKey {
         let ca = write_material(dir, "ca.pem", identity.ca_cert.as_bytes());
         let token = write_material(dir, "token", b"env-token\n");
         let key = grpc_key(endpoint);
@@ -736,12 +771,6 @@ mod tests {
             crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
             &token.display().to_string(),
         );
-        if let Some(timeout_ms) = timeout_ms {
-            key.set(
-                crate::config::REGISTRY_IPC_TIMEOUT_MS,
-                &timeout_ms.to_string(),
-            );
-        }
         key
     }
 
@@ -998,8 +1027,9 @@ mod tests {
     }
 
     /// Answers every call successfully, but holds the first `exec_direct` for
-    /// 600 ms and reports when that handler finishes. A host deadline of 200 ms
-    /// misses while the handler keeps running on its blocking task.
+    /// 1600 ms and reports when that handler finishes. The statement's
+    /// `SQL_ATTR_QUERY_TIMEOUT` of one second misses while the handler keeps
+    /// running on its blocking task.
     #[cfg(feature = "grpc")]
     struct DelayedExecServer {
         delayed: AtomicBool,
@@ -1029,7 +1059,7 @@ mod tests {
                 {
                     let completed = self.completed.clone();
                     let _ = tokio::task::spawn_blocking(move || {
-                        std::thread::sleep(Duration::from_millis(600));
+                        std::thread::sleep(Duration::from_millis(1600));
                         let _ = completed.send(());
                     })
                     .await;
@@ -1067,8 +1097,7 @@ mod tests {
         );
 
         let temp = tempfile::tempdir().expect("tempdir");
-        let _key =
-            grpc_tls_config_with_timeout(temp.path(), server.endpoint(), &identity, Some(200));
+        let _key = grpc_tls_config(temp.path(), server.endpoint(), &identity);
 
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
@@ -1108,15 +1137,20 @@ mod tests {
         );
 
         let mut sql = b"select 1\0".to_vec();
+        // SAFETY: the statement is live and one second is a legal value.
+        assert_eq!(
+            unsafe { SQLSetStmtAttr(stmt, SQL_ATTR_QUERY_TIMEOUT, 1 as SQLPOINTER, 0,) },
+            SQL_SUCCESS
+        );
         // SAFETY: the statement is live and the text is NUL-terminated.
         assert_eq!(
             unsafe { SQLExecDirect(stmt, sql.as_mut_ptr(), SQL_NTS.into()) },
             SQL_ERROR,
-            "the delayed call misses the 200 ms deadline"
+            "the delayed call misses the one-second query deadline"
         );
         let stmt_id = handles::from_handle(stmt).expect("stmt handle");
         let statement = handles::get_stmt(stmt_id).expect("stmt");
-        assert_eq!(statement.diags.records()[0].state_str(), "08S01");
+        assert_eq!(statement.diags.records()[0].state_str(), "HYT00");
 
         let sidecar = handles::lock(&env.sidecar)
             .as_ref()
@@ -1144,6 +1178,95 @@ mod tests {
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
         free_environment(env_handle);
         wait_for_live(&server, 0);
+    }
+
+    #[test]
+    fn environment_handshake_timeout_is_thirty_seconds() {
+        assert_eq!(ENV_HANDSHAKE_TIMEOUT, Duration::from_secs(30));
+        assert_eq!(env_handshake_deadline(), ENV_HANDSHAKE_TIMEOUT);
+    }
+
+    /// Holds every `hello` for an hour; only the host's handshake deadline
+    /// ends it.
+    #[cfg(feature = "grpc")]
+    struct HungHelloServer;
+
+    #[cfg(feature = "grpc")]
+    #[async_trait]
+    impl SidecarService for HungHelloServer {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            if matches!(request.body, Some(request::Body::Hello(_))) {
+                tokio::time::sleep(Duration::from_secs(3600)).await;
+            }
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id: request.request_id,
+                body: Some(response::Body::Operation(OperationResponse {
+                    success: true,
+                    connection_id: 1,
+                    ..Default::default()
+                })),
+            }))
+        }
+    }
+
+    #[cfg(feature = "grpc")]
+    #[test]
+    fn hung_handshake_gives_host_only_env_and_08001_on_connect() {
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start_tls(HungHelloServer, &identity, false);
+        let temp = tempfile::tempdir().expect("tempdir");
+        let _key = grpc_tls_config(temp.path(), server.endpoint(), &identity);
+
+        ENV_HANDSHAKE_TIMEOUT_OVERRIDE.with(|cell| cell.set(Some(Duration::from_millis(100))));
+        let env_handle = allocate_environment();
+        ENV_HANDSHAKE_TIMEOUT_OVERRIDE.with(|cell| cell.set(None));
+
+        let env_id = handles::from_handle(env_handle).expect("handle");
+        let env = handles::get_env(env_id).expect("env");
+        assert!(
+            handles::lock(&env.sidecar).is_none(),
+            "a missed handshake leaves a host-only environment"
+        );
+        assert_eq!(
+            stored_state(env_handle).expect("stored failure").sql_state,
+            "08001"
+        );
+
+        let mut dbc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `dbc` is writable and the environment handle is live.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env_handle, &mut dbc) },
+            SQL_SUCCESS
+        );
+        let mut input = b"DSN=test;\0".to_vec();
+        // SAFETY: the input is NUL-terminated and the output is writable.
+        assert_eq!(
+            unsafe {
+                SQLDriverConnect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    input.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    SQL_DRIVER_NOPROMPT,
+                )
+            },
+            SQL_ERROR
+        );
+        let dbc_id = handles::from_handle(dbc).expect("dbc handle");
+        let connection = handles::get_dbc(dbc_id).expect("dbc");
+        assert_eq!(connection.diags.records()[0].state_str(), "08001");
+
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        free_environment(env_handle);
+        server.shutdown();
     }
 
     #[test]

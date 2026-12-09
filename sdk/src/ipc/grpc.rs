@@ -1092,12 +1092,12 @@ mod tests {
             ..GrpcAuthKeys::default()
         };
         let plan = plan_for(server.endpoint(), dir.path(), auth);
-        let session = Session::connect_grpc(&plan, Some(WAIT)).expect("connect");
+        let session = Session::connect_grpc(&plan).expect("connect");
         session.set_supports_cancel(true);
 
-        session.request(0, hello_body()).expect("hello");
+        session.request(0, hello_body(), Some(WAIT)).expect("hello");
         let data_error = std::thread::scope(|scope| {
-            let handle = scope.spawn(|| session.request(1, connect_body(7)));
+            let handle = scope.spawn(|| session.request(1, connect_body(7), Some(WAIT)));
             started_rx
                 .recv_timeout(WAIT)
                 .expect("the data handler did not start");
@@ -1268,19 +1268,18 @@ mod tests {
     #[test]
     fn mid_session_authentication_rejection_is_fatal() {
         let server = TestServer::start(RejectAfterHello);
-        let session =
-            Session::connect_grpc_plaintext(server.endpoint(), Some(WAIT)).expect("connect");
-        session.request(0, hello_body()).expect("hello");
+        let session = Session::connect_grpc_plaintext(server.endpoint()).expect("connect");
+        session.request(0, hello_body(), Some(WAIT)).expect("hello");
 
         let error = session
-            .request(1, connect_body(7))
+            .request(1, connect_body(7), Some(WAIT))
             .expect_err("the rejected call fails");
         assert!(matches!(error, IpcError::Unauthenticated), "got {error:?}");
         assert!(session.session_is_dead(), "the session is dead");
 
         let started = Instant::now();
         let error = session
-            .request(2, connect_body(7))
+            .request(2, connect_body(7), Some(WAIT))
             .expect_err("a later call fails fast");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
         assert!(started.elapsed() < WAIT);
@@ -1289,15 +1288,14 @@ mod tests {
     #[test]
     fn channel_closes_on_shutdown() {
         let server = TestServer::start(Echo);
-        let session =
-            Session::connect_grpc_plaintext(server.endpoint(), Some(WAIT)).expect("connect");
+        let session = Session::connect_grpc_plaintext(server.endpoint()).expect("connect");
         wait_for_live(&server, 1);
 
         session.shutdown();
         wait_for_live(&server, 0);
 
         let error = session
-            .request(3, connect_body(7))
+            .request(3, connect_body(7), Some(WAIT))
             .expect_err("a request after shutdown fails fast");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
     }

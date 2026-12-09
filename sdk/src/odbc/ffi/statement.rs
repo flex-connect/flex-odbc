@@ -25,8 +25,8 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 
 use super::common::{
-    guard_with_handle, handle_operation, handle_operation_ref, operation_status,
-    operation_succeeded, set_attribute_error, write_attribute_output,
+    guard_with_handle, handle_operation, handle_operation_ref, handle_request_failure,
+    operation_status, operation_succeeded, set_attribute_error, write_attribute_output,
 };
 use super::strings::{
     read_string, read_wide_string, write_desc_rec_name, write_desc_rec_name_wide,
@@ -65,10 +65,13 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
     let Some(env) = handles::get_env(dbc.env) else {
         return;
     };
-    let _ = env.request(request::Body::FreeStmt(FreeStmtRequest {
-        connection_id: dbc.connection_id,
-        statement_id: statement_id as u64,
-    }));
+    let _ = env.request(
+        request::Body::FreeStmt(FreeStmtRequest {
+            connection_id: dbc.connection_id,
+            statement_id: statement_id as u64,
+        }),
+        dbc.attributes.connection_timeout(),
+    );
 }
 
 /// Whether the statement's effective cursor type is static and the connected
@@ -177,7 +180,8 @@ fn exec_direct(
         static_cursor,
         row_limit: row_limit as u64,
     });
-    match env.request(request) {
+    let query_deadline = stmt.attributes.query_timeout();
+    match env.request(request, query_deadline) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -241,14 +245,14 @@ fn exec_direct(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT00",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -394,7 +398,8 @@ fn prepare(
         statement_id: statement_id as u64,
         query: query.clone(),
     });
-    match env.request(request) {
+    let query_deadline = stmt.attributes.query_timeout();
+    match env.request(request, query_deadline) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -418,14 +423,14 @@ fn prepare(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT00",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -696,7 +701,8 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             static_cursor,
             row_limit: row_limit as u64,
         });
-        match env.request(request) {
+        let query_deadline = stmt.attributes.query_timeout();
+        match env.request(request, query_deadline) {
             Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                 // A SUCCESS_WITH_INFO reply installs the prepared result
                 // exactly like SUCCESS and then returns the warning code.
@@ -760,14 +766,14 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 );
                 SQL_ERROR
             }
-            Err(error) => {
-                stmt.diags
-                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                if !error.transport_applied_fate() {
-                    env.shutdown();
-                }
-                SQL_ERROR
-            }
+            Err(error) => handle_request_failure(
+                &stmt.diags,
+                &env,
+                &error,
+                "HYT00",
+                "08S01",
+                "Sidecar communication failed",
+            ),
         }
     })
 }
@@ -1050,7 +1056,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
             statement_id: stmt_id as u64,
             parameter_number: u32::from(parameter_number),
         });
-        let metadata = match env.request(request) {
+        let metadata = match env.request(request, dbc.attributes.connection_timeout()) {
             Ok(response::Body::DescribeParam(reply)) if reply.success => match reply.parameter {
                 Some(parameter) => match parameter_metadata(parameter) {
                     Some(metadata) => metadata,
@@ -1092,12 +1098,14 @@ pub unsafe extern "system" fn SQLDescribeParam(
                 return SQL_ERROR;
             }
             Err(error) => {
-                stmt.diags
-                    .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                if !error.transport_applied_fate() {
-                    env.shutdown();
-                }
-                return SQL_ERROR;
+                return handle_request_failure(
+                    &stmt.diags,
+                    &env,
+                    &error,
+                    "HYT01",
+                    "08S01",
+                    "Sidecar communication failed",
+                );
             }
         };
 
@@ -1454,7 +1462,8 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
                 max_rows: PAGE_SIZE,
                 start_row: next_start_row,
             });
-            let (page, page_return) = match env.request(request) {
+            let query_deadline = stmt.attributes.query_timeout();
+            let (page, page_return) = match env.request(request, query_deadline) {
                 Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                     let page_return = handle_operation_ref(&stmt.diags, &operation);
                     match operation.page {
@@ -1478,12 +1487,14 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
                     return SQL_ERROR;
                 }
                 Err(error) => {
-                    stmt.diags
-                        .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                    if !error.transport_applied_fate() {
-                        env.shutdown();
-                    }
-                    return SQL_ERROR;
+                    return handle_request_failure(
+                        &stmt.diags,
+                        &env,
+                        &error,
+                        "HYT00",
+                        "08S01",
+                        "Sidecar communication failed",
+                    );
                 }
             };
             if page_return == SQL_SUCCESS_WITH_INFO {
@@ -1917,7 +1928,8 @@ unsafe fn fetch_static(
                 max_rows: PAGE_SIZE,
                 start_row: next as u64,
             });
-            let page = match env.request(request) {
+            let query_deadline = stmt.attributes.query_timeout();
+            let page = match env.request(request, query_deadline) {
                 Ok(response::Body::Operation(operation)) if operation.success => {
                     match operation.page {
                         Some(page) => page,
@@ -1940,12 +1952,14 @@ unsafe fn fetch_static(
                     return SQL_ERROR;
                 }
                 Err(error) => {
-                    stmt.diags
-                        .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-                    if !error.transport_applied_fate() {
-                        env.shutdown();
-                    }
-                    return SQL_ERROR;
+                    return handle_request_failure(
+                        &stmt.diags,
+                        &env,
+                        &error,
+                        "HYT00",
+                        "08S01",
+                        "Sidecar communication failed",
+                    );
                 }
             };
 
@@ -2962,7 +2976,7 @@ unsafe fn tables(
 
     let request =
         request::Body::GetTables(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -2986,14 +3000,14 @@ unsafe fn tables(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -3171,7 +3185,7 @@ unsafe fn columns(
 
     let request =
         request::Body::GetColumns(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -3195,14 +3209,14 @@ unsafe fn columns(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -3416,7 +3430,7 @@ unsafe fn primary_keys(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -3440,14 +3454,14 @@ unsafe fn primary_keys(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -3646,7 +3660,7 @@ unsafe fn statistics(
 
     let request =
         request::Body::GetStatistics(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -3670,14 +3684,14 @@ unsafe fn statistics(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -3906,7 +3920,7 @@ unsafe fn special_columns(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -3930,14 +3944,14 @@ unsafe fn special_columns(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -4149,7 +4163,7 @@ unsafe fn foreign_keys(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -4173,14 +4187,14 @@ unsafe fn foreign_keys(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -4375,7 +4389,7 @@ unsafe fn procedures(
 
     let request =
         request::Body::GetProcedures(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -4399,14 +4413,14 @@ unsafe fn procedures(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -4590,7 +4604,7 @@ unsafe fn table_privileges(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -4614,14 +4628,14 @@ unsafe fn table_privileges(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -4833,7 +4847,7 @@ unsafe fn column_privileges(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -4857,14 +4871,14 @@ unsafe fn column_privileges(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 
@@ -5060,7 +5074,7 @@ unsafe fn procedure_columns(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request) {
+    match env.request(request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -5084,14 +5098,14 @@ unsafe fn procedure_columns(
             );
             SQL_ERROR
         }
-        Err(error) => {
-            stmt.diags
-                .set("08S01", 0, format!("Sidecar communication failed: {error}"));
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            SQL_ERROR
-        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        ),
     }
 }
 

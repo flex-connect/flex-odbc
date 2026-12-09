@@ -39,19 +39,16 @@ pub struct Sidecar {
 
 impl Sidecar {
     /// Spawn the pipe sidecar for an environment.
-    pub fn spawn(spec: &CommandSpec, timeout: Option<Duration>) -> Result<Self, SidecarError> {
-        let session = Arc::new(Session::new(timeout));
+    pub fn spawn(spec: &CommandSpec) -> Result<Self, SidecarError> {
+        let session = Arc::new(Session::new());
         let transport = SessionSupervisor::pipe(spec, Arc::clone(&session))?;
         Ok(Self::from_parts(session, transport))
     }
 
     /// Connect to the gRPC sidecar the plan names for an environment.
     #[cfg(feature = "grpc")]
-    pub fn connect_grpc(
-        plan: &crate::transport::GrpcClientPlan,
-        timeout: Option<Duration>,
-    ) -> Result<Self, SidecarError> {
-        let session = Arc::new(Session::new_remote(timeout));
+    pub fn connect_grpc(plan: &crate::transport::GrpcClientPlan) -> Result<Self, SidecarError> {
+        let session = Arc::new(Session::new_remote());
         let transport = SessionSupervisor::grpc(plan, Arc::clone(&session))?;
         Ok(Self::from_parts(session, transport))
     }
@@ -59,11 +56,8 @@ impl Sidecar {
     /// A plaintext channel for the transport tests. Production constructors
     /// never accept plaintext.
     #[cfg(all(test, feature = "grpc"))]
-    pub(crate) fn connect_grpc_plaintext(
-        endpoint: &str,
-        timeout: Option<Duration>,
-    ) -> Result<Self, SidecarError> {
-        let session = Arc::new(Session::new_remote(timeout));
+    pub(crate) fn connect_grpc_plaintext(endpoint: &str) -> Result<Self, SidecarError> {
+        let session = Arc::new(Session::new_remote());
         let transport = SessionSupervisor::grpc_plaintext(endpoint, Arc::clone(&session))?;
         Ok(Self::from_parts(session, transport))
     }
@@ -117,10 +111,14 @@ impl Sidecar {
     }
 
     /// Send one versioned request and decode the enveloped response.
+    ///
+    /// `deadline` is the ODBC attribute's deadline for this operation; `None`
+    /// waits without a deadline.
     pub fn request(
         &self,
         request_id: u64,
         body: request::Body,
+        deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
         // Hold the round-trip slot, never the environment's sidecar lock.
         let _slot = self.session.request_slot();
@@ -129,7 +127,7 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        let in_flight = InFlight::from_body(request_id, &body);
+        let in_flight = InFlight::from_body(request_id, &body, deadline);
         let request = Request {
             protocol_version: PROTOCOL_VERSION,
             request_id,
@@ -158,7 +156,7 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        let response = match self.session.wait(&receiver) {
+        let response = match self.session.wait(&receiver, deadline) {
             Ok(response) => response,
             Err(error) => {
                 self.session.remove_waiter(request_id);
@@ -205,21 +203,29 @@ impl Sidecar {
         match self.session.plan_cancel(target) {
             session::CancelPlan::NoOperation => CancelOutcome::NoOperation,
             session::CancelPlan::Unsupported => CancelOutcome::Unsupported,
-            session::CancelPlan::Send { target_request_id } => {
+            session::CancelPlan::Send {
+                target_request_id,
+                deadline,
+            } => {
                 // At most one cancel control request may be outstanding. A
                 // concurrent cancel is advisory: report success without a
                 // frame rather than blocking or queueing (ADR 0002).
                 let Some(_cancel_slot) = self.session.try_cancel_slot() else {
                     return CancelOutcome::NoOperation;
                 };
-                self.send_cancel(request_id, target_request_id)
+                self.send_cancel(request_id, target_request_id, deadline)
             }
         }
     }
 
     /// Write one `CancelRequest` and wait for its acknowledgement under the
-    /// per-request deadline.
-    fn send_cancel(&self, request_id: u64, target_request_id: u64) -> CancelOutcome {
+    /// deadline of the operation it targets.
+    fn send_cancel(
+        &self,
+        request_id: u64,
+        target_request_id: u64,
+        deadline: Option<Duration>,
+    ) -> CancelOutcome {
         if self.session.is_dead() {
             return CancelOutcome::Transport;
         }
@@ -240,7 +246,7 @@ impl Sidecar {
             return CancelOutcome::Transport;
         }
 
-        let result = self.session.wait(&receiver);
+        let result = self.session.wait(&receiver, deadline);
         if result.is_err() {
             self.session.remove_waiter(request_id);
             if matches!(result, Err(IpcError::Timeout { .. } | IpcError::Closed)) {
@@ -285,7 +291,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::mpsc::{self, Receiver};
 
-    use flex_odbc_proto::{AllocEnvRequest, ConnectRequest};
+    use flex_odbc_proto::{AllocEnvRequest, ConnectRequest, Response};
 
     use crate::ipc::SessionAbort;
 
@@ -304,13 +310,10 @@ mod tests {
     /// The handles make `abort_session` (which leaves them for `terminate` or
     /// `Drop` to join) distinguishable from `terminate` (which joins and takes
     /// them) without blocking.
-    fn test_sidecar(
-        timeout: Option<Duration>,
-        aborts: Arc<AtomicUsize>,
-    ) -> (Sidecar, Receiver<Request>) {
+    fn test_sidecar(aborts: Arc<AtomicUsize>) -> (Sidecar, Receiver<Request>) {
         let (writer, requests) = mpsc::channel::<Request>();
         let sidecar = Sidecar {
-            session: Arc::new(Session::new(timeout)),
+            session: Arc::new(Session::new()),
             transport: SessionSupervisor::from_parts(Box::new(RecordingAbort(aborts)), writer),
             supports_auth_material: AtomicBool::new(false),
             supports_auth_config: AtomicBool::new(false),
@@ -319,26 +322,30 @@ mod tests {
         (sidecar, requests)
     }
 
-    fn in_flight(request_id: u64, connection_id: u64, statement_id: Option<u64>) -> InFlight {
-        InFlight {
+    fn ok_operation(request_id: u64) -> Response {
+        Response {
+            protocol_version: PROTOCOL_VERSION,
             request_id,
-            connection_id: Some(connection_id),
-            statement_id,
+            body: Some(response::Body::Operation(
+                flex_odbc_proto::OperationResponse {
+                    success: true,
+                    ..Default::default()
+                },
+            )),
         }
     }
 
     #[test]
     fn pipe_request_deadline_still_kills_the_session() {
         let aborts = Arc::new(AtomicUsize::new(0));
-        let (sidecar, _requests) =
-            test_sidecar(Some(Duration::from_millis(20)), Arc::clone(&aborts));
+        let (sidecar, _requests) = test_sidecar(Arc::clone(&aborts));
 
         let body = request::Body::Connect(ConnectRequest {
             connection_string: String::new(),
             connection_id: 7,
             auth: None,
         });
-        let error = match sidecar.request(1, body) {
+        let error = match sidecar.request(1, body, Some(Duration::from_millis(20))) {
             Ok(_) => panic!("an unanswered request must time out"),
             Err(error) => error,
         };
@@ -365,18 +372,47 @@ mod tests {
         assert!(sidecar.session.in_flight_is_none());
 
         let error = sidecar
-            .request(2, request::Body::AllocEnv(AllocEnvRequest {}))
+            .request(2, request::Body::AllocEnv(AllocEnvRequest {}), None)
             .expect_err("a dead session must fail fast");
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
     }
 
     #[test]
+    fn a_request_with_no_deadline_waits_for_a_late_response() {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
+
+        let body = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                let request = requests.recv().expect("the request reaches the writer");
+                // Longer than the small deadline the other tests use, so a
+                // substituted private default would have failed this request.
+                std::thread::sleep(Duration::from_millis(100));
+                session.dispatch(ok_operation(request.request_id));
+            });
+
+            sidecar
+                .request(1, request::Body::AllocEnv(AllocEnvRequest {}), None)
+                .expect("no deadline waits for the reply")
+        });
+
+        assert!(matches!(body, response::Body::Operation(_)));
+        assert_eq!(aborts.load(Ordering::SeqCst), 0, "nothing aborted");
+        assert!(!sidecar.session.is_dead());
+    }
+
+    #[test]
     fn a_cancel_ack_deadline_aborts_through_the_seam() {
         let aborts = Arc::new(AtomicUsize::new(0));
-        let (sidecar, _requests) =
-            test_sidecar(Some(Duration::from_millis(20)), Arc::clone(&aborts));
+        let (sidecar, _requests) = test_sidecar(Arc::clone(&aborts));
         sidecar.set_supports_cancel(true);
-        sidecar.session.publish_in_flight(in_flight(1, 7, None));
+        sidecar.session.publish_in_flight(InFlight {
+            request_id: 1,
+            connection_id: Some(7),
+            statement_id: None,
+            deadline: Some(Duration::from_millis(20)),
+        });
 
         let outcome = sidecar.cancel(2, CancelTarget::Connection(7));
 
@@ -481,12 +517,10 @@ mod grpc_tests {
             started,
             dropped: Arc::clone(&dropped),
         });
-        let sidecar =
-            Sidecar::connect_grpc_plaintext(server.endpoint(), Some(Duration::from_millis(300)))
-                .expect("connect");
+        let sidecar = Sidecar::connect_grpc_plaintext(server.endpoint()).expect("connect");
 
         let error = sidecar
-            .request(1, connect_body(7))
+            .request(1, connect_body(7), Some(Duration::from_millis(300)))
             .expect_err("the unanswered request must time out");
         assert!(matches!(error, IpcError::Timeout { .. }), "got {error:?}");
         started_rx
@@ -507,7 +541,7 @@ mod grpc_tests {
         );
 
         let body = sidecar
-            .request(2, connect_body(7))
+            .request(2, connect_body(7), Some(WAIT))
             .expect("the session stays usable");
         assert_operation(body);
     }
@@ -529,8 +563,7 @@ mod grpc_tests {
     #[test]
     fn grpc_abort_during_recv_does_not_end_the_session() {
         let server = TestServer::start(AlwaysOk);
-        let sidecar =
-            Sidecar::connect_grpc_plaintext(server.endpoint(), Some(WAIT)).expect("connect");
+        let sidecar = Sidecar::connect_grpc_plaintext(server.endpoint()).expect("connect");
 
         // The reader is blocked in `recv` with no request in flight.
         sidecar.abort_request();
@@ -540,7 +573,7 @@ mod grpc_tests {
         );
 
         let body = sidecar
-            .request(1, connect_body(7))
+            .request(1, connect_body(7), Some(WAIT))
             .expect("the session stays usable");
         assert_operation(body);
         assert!(!sidecar.session.is_dead());
@@ -575,13 +608,12 @@ mod grpc_tests {
     fn grpc_cancel_ack_timeout_keeps_the_session_alive() {
         let (started, started_rx) = mpsc::channel();
         let server = TestServer::start(CancelNeverAcked { started });
-        let sidecar =
-            Sidecar::connect_grpc_plaintext(server.endpoint(), Some(Duration::from_millis(300)))
-                .expect("connect");
+        let sidecar = Sidecar::connect_grpc_plaintext(server.endpoint()).expect("connect");
         sidecar.set_supports_cancel(true);
 
         let data_error = std::thread::scope(|scope| {
-            let handle = scope.spawn(|| sidecar.request(1, connect_body(7)));
+            let handle = scope
+                .spawn(|| sidecar.request(1, connect_body(7), Some(Duration::from_millis(300))));
             started_rx
                 .recv_timeout(WAIT)
                 .expect("the data handler did not start");
@@ -599,7 +631,7 @@ mod grpc_tests {
         );
 
         let body = sidecar
-            .request(2, connect_body(7))
+            .request(2, connect_body(7), Some(WAIT))
             .expect("the session stays usable");
         assert_operation(body);
     }
@@ -614,7 +646,7 @@ mod grpc_tests {
         let result = std::thread::scope(|scope| {
             let (tx, rx) = mpsc::channel();
             scope.spawn(move || {
-                let _ = tx.send(Sidecar::connect_grpc_plaintext(&endpoint, Some(WAIT)));
+                let _ = tx.send(Sidecar::connect_grpc_plaintext(&endpoint));
             });
             rx.recv_timeout(WAIT)
                 .expect("connect did not return within the bound")

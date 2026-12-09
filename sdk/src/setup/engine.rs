@@ -1104,7 +1104,6 @@ mod tests {
             protocol_type: "protobuf".to_owned(),
             transport_endpoint: None,
             grpc_auth: Default::default(),
-            ipc_timeout_ms: 30_000,
             setup_schema: schema_path,
             setup_provider: provider_command.map(str::to_owned),
         }

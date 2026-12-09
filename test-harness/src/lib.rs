@@ -96,28 +96,13 @@ impl SidecarConfig {
         Self::from_command(&format!("\"{}\"", executable.display()))
     }
 
-    /// Like [`SidecarConfig::new`], with an explicit `IpcTimeoutMs`.
-    pub fn new_with_timeout(executable: &Path, timeout_ms: u64) -> Self {
-        Self::from_command_with_timeout(&format!("\"{}\"", executable.display()), Some(timeout_ms))
-    }
-
     /// Use a full command line as `SidecarCommand`.
     ///
     /// This allows sidecars that are launched through a runtime, such as
     /// `java -jar …` or `dotnet … CSharpSidecar.dll`.
     pub fn from_command(command: &str) -> Self {
-        Self::from_command_with_timeout(command, None)
-    }
-
-    /// Like [`SidecarConfig::from_command`], with an explicit `IpcTimeoutMs`.
-    pub fn from_command_with_timeout(command: &str, timeout_ms: Option<u64>) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
-        let config = match timeout_ms {
-            Some(timeout_ms) => {
-                DriverConfigFixture::with_sidecar_command_and_timeout(command, timeout_ms)
-            }
-            None => DriverConfigFixture::with_sidecar_command(command),
-        };
+        let config = DriverConfigFixture::with_sidecar_command(command);
 
         let report = temp.path().join("report.txt");
         let pidfile = temp.path().join("pid.txt");

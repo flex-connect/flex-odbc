@@ -23,6 +23,7 @@
 
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
+use std::time::Duration;
 
 use crate::odbc::descriptor::Descriptor;
 use crate::odbc::result_set::CursorType;
@@ -105,6 +106,7 @@ pub enum AttributeError {
 pub fn value_width(attribute: SQLINTEGER) -> usize {
     match attribute {
         SQL_ATTR_MAX_ROWS
+        | SQL_ATTR_QUERY_TIMEOUT
         | SQL_ATTR_ROW_ARRAY_SIZE
         | SQL_ATTR_KEYSET_SIZE
         | SQL_ATTR_ROW_NUMBER
@@ -195,6 +197,8 @@ pub struct StatementAttributes {
     /// The effective `SQL_ATTR_CURSOR_SENSITIVITY` value implied by the cursor
     /// consistency table.
     sensitivity: AtomicIsize,
+    /// `SQL_ATTR_QUERY_TIMEOUT` in seconds; 0 means no deadline.
+    query_timeout: AtomicIsize,
 }
 
 impl StatementAttributes {
@@ -207,12 +211,19 @@ impl StatementAttributes {
             requested_cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
             scrollable: AtomicIsize::new(SQL_NONSCROLLABLE),
             sensitivity: AtomicIsize::new(SQL_SENSITIVITY_UNSPECIFIED),
+            query_timeout: AtomicIsize::new(0),
         }
     }
 
     /// The `SQL_ATTR_MAX_ROWS` limit; 0 means unlimited.
     pub fn max_rows(&self) -> usize {
         self.max_rows.load(Ordering::Acquire)
+    }
+
+    /// The statement operation deadline `SQL_ATTR_QUERY_TIMEOUT` names; `None`
+    /// when it is 0.
+    pub fn query_timeout(&self) -> Option<Duration> {
+        seconds_deadline(self.query_timeout.load(Ordering::Acquire))
     }
 
     /// The effective cursor type. A static cursor is stored only when the
@@ -300,15 +311,18 @@ impl StatementAttributes {
                     "SQL_ATTR_RETRIEVE_DATA does not accept {value}"
                 ))),
             },
-            // The host has no cancel frame yet (issue #1), so only the default
-            // of "no timeout" is honest. The IPC deadline (`ipc.timeout.ms`) is
-            // a separate transport bound, not the ODBC query timeout.
-            SQL_ATTR_QUERY_TIMEOUT => match value {
-                0 => Ok(AttributeSet::Applied),
-                _ => Err(AttributeError::Unsupported(
-                    "query timeouts are not implemented",
-                )),
-            },
+            // The driver has no data-source minimum or maximum, so every
+            // nonnegative value is stored and read back without a `01S02`
+            // substitute. 0 means no deadline.
+            SQL_ATTR_QUERY_TIMEOUT => {
+                if value < 0 {
+                    return Err(AttributeError::InvalidValue(
+                        "SQL_ATTR_QUERY_TIMEOUT must not be negative".to_owned(),
+                    ));
+                }
+                self.query_timeout.store(value, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
             SQL_ATTR_USE_BOOKMARKS => match value {
                 SQL_UB_OFF => Ok(AttributeSet::Applied),
                 SQL_UB_ON => Err(AttributeError::Unsupported("bookmarks are not implemented")),
@@ -489,7 +503,7 @@ impl StatementAttributes {
             SQL_ATTR_MAX_ROWS => integer(self.max_rows.load(Ordering::Acquire) as isize),
             SQL_ATTR_NOSCAN => integer(self.noscan.load(Ordering::Acquire)),
             SQL_ATTR_RETRIEVE_DATA => integer(self.retrieve_data.load(Ordering::Acquire)),
-            SQL_ATTR_QUERY_TIMEOUT => integer(0),
+            SQL_ATTR_QUERY_TIMEOUT => integer(self.query_timeout.load(Ordering::Acquire)),
             SQL_ATTR_USE_BOOKMARKS => integer(SQL_UB_OFF),
             SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
             SQL_ATTR_CURSOR_TYPE => integer(self.cursor_type.load(Ordering::Acquire)),
@@ -534,6 +548,12 @@ impl Default for StatementAttributes {
     }
 }
 
+/// Convert a stored timeout attribute in seconds to a deadline; 0 means no
+/// deadline.
+fn seconds_deadline(seconds: isize) -> Option<Duration> {
+    (seconds > 0).then(|| Duration::from_secs(u64::try_from(seconds).unwrap_or(u64::MAX)))
+}
+
 /// The connection attributes the host can honor or report.
 pub struct ConnectionAttributes {
     access_mode: AtomicIsize,
@@ -556,6 +576,18 @@ impl ConnectionAttributes {
         }
     }
 
+    /// The connect and auth-exchange deadline `SQL_ATTR_LOGIN_TIMEOUT` names;
+    /// `None` when it is 0.
+    pub fn login_timeout(&self) -> Option<Duration> {
+        seconds_deadline(self.login_timeout.load(Ordering::Acquire))
+    }
+
+    /// The catalog and information request deadline
+    /// `SQL_ATTR_CONNECTION_TIMEOUT` names; `None` when it is 0.
+    pub fn connection_timeout(&self) -> Option<Duration> {
+        seconds_deadline(self.connection_timeout.load(Ordering::Acquire))
+    }
+
     /// Record one integer-valued attribute.
     pub fn set_integer(&self, attribute: SQLINTEGER, value: isize) -> Result<(), AttributeError> {
         match attribute {
@@ -568,9 +600,8 @@ impl ConnectionAttributes {
                     "SQL_ATTR_ACCESS_MODE does not accept {value}"
                 ))),
             },
-            // Login, packet, connection, and quiet-mode values are recorded for
-            // the application to read back; the pipe transport has no knob for
-            // them, and the reference makes ignoring them the driver's choice.
+            // Login and connection timeouts bound their requests; packet size
+            // and quiet mode are recorded for the application to read back.
             SQL_ATTR_LOGIN_TIMEOUT => {
                 if value < 0 {
                     return Err(AttributeError::InvalidValue(
@@ -748,6 +779,47 @@ mod tests {
         assert_eq!(
             attributes.get(SQL_ATTR_CONCURRENCY),
             Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
+        );
+    }
+
+    #[test]
+    fn statement_query_timeout_round_trips() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(attributes.query_timeout(), None);
+
+        assert_eq!(
+            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 5),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_QUERY_TIMEOUT),
+            Ok(AttributeValue::Integer(5))
+        );
+        assert_eq!(attributes.query_timeout(), Some(Duration::from_secs(5)));
+
+        // 0 is accepted and means no deadline.
+        assert_eq!(
+            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 0),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_QUERY_TIMEOUT),
+            Ok(AttributeValue::Integer(0))
+        );
+        assert_eq!(attributes.query_timeout(), None);
+
+        // A negative value is rejected and leaves the stored value unchanged.
+        assert_eq!(
+            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 7),
+            Ok(AttributeSet::Applied)
+        );
+        assert!(matches!(
+            attributes.set(SQL_ATTR_QUERY_TIMEOUT, -1),
+            Err(AttributeError::InvalidValue(_))
+        ));
+        assert_eq!(
+            attributes.get(SQL_ATTR_QUERY_TIMEOUT),
+            Ok(AttributeValue::Integer(7))
         );
     }
 
@@ -1190,6 +1262,10 @@ mod tests {
         );
         assert_eq!(
             value_width(SQL_ATTR_ROW_ARRAY_SIZE),
+            std::mem::size_of::<SQLULEN>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_QUERY_TIMEOUT),
             std::mem::size_of::<SQLULEN>()
         );
         assert_eq!(

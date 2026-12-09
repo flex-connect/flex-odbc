@@ -16,11 +16,6 @@ pub enum ConfigError {
     #[error("missing required property '{0}'")]
     MissingProperty(&'static str),
 
-    #[error(
-        "invalid IpcTimeoutMs value '{0}': expected a non-negative integer of milliseconds, where 0 disables the deadline"
-    )]
-    InvalidIpcTimeout(String),
-
     #[error("unsupported TransportType '{0}': expected 'pipe' or 'grpc'")]
     InvalidTransportType(String),
 
@@ -104,7 +99,6 @@ impl ConfigError {
             ConfigError::NotFound { .. } => "IM002",
             ConfigError::MissingProperty(_)
             | ConfigError::MissingRegistryValue { .. }
-            | ConfigError::InvalidIpcTimeout(_)
             | ConfigError::InvalidTransportType(_)
             | ConfigError::InapplicableTransportProperty { .. }
             | ConfigError::RegistryOpen { .. }
@@ -261,14 +255,6 @@ mod tests {
                 key: r"HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc".to_owned(),
             }
             .sql_state(),
-            "IM001"
-        );
-    }
-
-    #[test]
-    fn invalid_ipc_timeout_classifies_as_im001() {
-        assert_eq!(
-            ConfigError::InvalidIpcTimeout("soon".to_owned()).sql_state(),
             "IM001"
         );
     }

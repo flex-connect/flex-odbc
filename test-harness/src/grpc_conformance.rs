@@ -88,8 +88,6 @@ pub struct GrpcConfigOptions<'a> {
     pub token: Option<&'a str>,
     /// A client certificate and key for mutual TLS.
     pub client: Option<(&'a str, &'a str)>,
-    /// `IpcTimeoutMs`; absent leaves the default.
-    pub timeout_ms: Option<u64>,
 }
 
 /// A temporary driver key, PEM files, and token file, plus the process-global
@@ -120,9 +118,6 @@ impl GrpcConfig {
             let key_path = write(config.dir(), "client-key.pem", key.as_bytes());
             config.set("TransportTlsCert", &cert_path.display().to_string());
             config.set("TransportTlsKey", &key_path.display().to_string());
-        }
-        if let Some(timeout_ms) = options.timeout_ms {
-            config.set("IpcTimeoutMs", &timeout_ms.to_string());
         }
 
         let env = EnvGuard::new();
@@ -594,7 +589,6 @@ pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<b
             ca_pem: &pki.server_cert,
             token: Some(LOOPBACK_TOKEN),
             client: None,
-            timeout_ms: None,
         },
     );
     let driver = mode.driver()?;
