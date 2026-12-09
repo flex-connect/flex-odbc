@@ -125,10 +125,11 @@ state for a bounded fixed window (60 seconds at 10-second intervals, not a
 queue setting) and never treats it as a conflict. A CONFLICTING PR stops the
 wait immediately, but only a conflict verified with a refreshed local
 `git merge-tree` (which changes no worktree) spends an attempt: the runner
-records a `pr-conflict` event naming the paths and repairs the branch. A
-conflict classification with no local paths records `pr-conflict-unverified`
-and keeps waiting instead of consuming `conflict_repair_attempts`. A fresh
-`claude -p` repair agent then replays the reviewed branch commits onto
+records a `pr-conflict` event naming the paths and repairs the branch. A report
+with no local paths is not a conflict and records nothing; a conflict seen
+between that check and the repair records `pr-conflict-unverified`, waits one
+poll interval, and re-samples without consuming `conflict_repair_attempts`. A
+fresh `claude -p` repair agent then replays the reviewed branch commits onto
 `origin/main` and force-pushes with `--force-with-lease`, bounded by
 `conflict_repair_attempts` (default 1, per delivery attempt) or
 `-ConflictRepairAttempts N`. If repair is exhausted or fails, the attempts
