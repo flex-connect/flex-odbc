@@ -96,8 +96,10 @@ configuration that names `TransportEndpoint`.
 - Mutual TLS is configured by `transport.tls.cert` plus `transport.tls.key`,
   which must be set together. One without the other is a configuration error
   (`IM001`). The certificate file is the client chain, leaf first; the key is
-  an unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1). Encrypted keys and
-  passphrases are deferred (decision 9).
+  an unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1). The pair is
+  validated locally at allocation: the leaf certificate's public key must match
+  the private key, and a mismatch is `IM001`. Encrypted keys and passphrases are
+  deferred (decision 9).
 - **Remote (non-loopback) endpoints require mutual TLS.** The client
   certificate is the host's identity; a bearer token does not substitute for
   it. A token may be configured in addition, but the server still requires the

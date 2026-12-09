@@ -156,8 +156,9 @@ certificate, trust root, or token requires a new environment.
 - PEM only. DER, PKCS#12, encrypted private keys and passphrases, and the
   Windows certificate store are not read in v1.
 - The client certificate file is the chain, leaf first. The key must match the
-  leaf. A mismatched pair is detected at the TLS handshake and reported as
-  `08001`.
+  leaf. The pair is validated locally at `SQLAllocHandle(ENV)`: a mismatched
+  pair is `IM001` and never reaches the TLS handshake. Paths may appear in the
+  diagnostic; PEM contents and key bytes never do.
 - The server certificate must chain to `TransportTlsCa` (or the system roots)
   and be valid for the endpoint host or `TransportTlsServerName`.
 - TLS 1.2 or later is required; TLS 1.3 is preferred. There is no skip-verify,
@@ -258,8 +259,8 @@ The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
 
 | Condition | SQLSTATE |
 |---|---|
-| Missing or invalid key, unreadable or malformed PEM, unreadable or empty token source, invalid token value, invalid endpoint syntax, a loopback endpoint with neither a client certificate nor a token, a remote endpoint without mutual TLS | `IM001` |
-| TLS handshake failure, cert/key mismatch, untrusted/expired/hostname-mismatched server certificate, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
+| Missing or invalid key, unreadable or malformed PEM, cert/key pair mismatch, unreadable or empty token source, invalid token value, invalid endpoint syntax, a loopback endpoint with neither a client certificate nor a token, a remote endpoint without mutual TLS | `IM001` |
+| TLS handshake failure, untrusted/expired/hostname-mismatched server certificate, rejected client certificate, required token rejected on the first call, unreachable endpoint | `08001` |
 | A later call rejected as `UNAUTHENTICATED`/`PERMISSION_DENIED`, expired or revoked token, closed channel, transport failure mid-operation | `08S01` |
 
 A local configuration defect is never `08001`: the environment is allocated

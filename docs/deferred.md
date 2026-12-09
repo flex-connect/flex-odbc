@@ -3102,13 +3102,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   low-severity follow-up from the architecture audit (`7-code-map-evaluation`),
   in the shared server crate rather than the host.
 - **A client certificate/private-key mismatch is detected only at the TLS
-  handshake (`7-grpc-client-auth`, 2026-12-07).** v1 validates that each file is
-  well-formed PEM and that `transport.tls.cert` and `transport.tls.key` are set
-  together, but it does not check that the key matches the certificate. A
-  mismatch is a failed handshake and therefore an establish-time `08001`, not
-  the local `IM001` a malformed file produces. Local detection needs a
-  certificate/key pair check (for example via `rustls` key matching) and can
-  land with the deferred encrypted-key and rotation work (ADR 0008 decision 9).
+  handshake (`7-grpc-client-auth`, 2026-12-07) — resolved by
+  `7-grpc-auth-material-hardening`.** The plan builder now compares the leaf
+  certificate's SubjectPublicKeyInfo with the configured key's public key, so a
+  mismatch is a local `IM001` at `SQLAllocHandle(ENV)`, never an establish-time
+  `08001`. Encrypted private keys and passphrase sourcing remain deferred and
+  need their own ADR decision; certificate provisioning, issuance, the
+  certificate store, and rotation automation remain deferred (ADR 0008
+  decision 9).
 - **#22 is closed as option C: the Job Object landed; reuse and idle shutdown
   are deferred.** Every spawned sidecar is assigned to a process-wide Windows Job
   Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
