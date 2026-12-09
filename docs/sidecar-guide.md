@@ -270,7 +270,7 @@ rows without resending descriptors.
 
 - `OperationResponse.result` is a `Result` whose `columns` carry `name`,
   `type_code` (an ODBC SQL type), `column_size`, `decimal_digits`, and
-  `nullable`. Send it once, with the execute or catalog reply.
+  `nullable`. Send it once, with the prepare, execute, or catalog reply.
 - `OperationResponse.page` is a `Page` with `rows`, `has_more`, `first_row`,
   and `row_count`. `first_row` is the 1-based row number of `rows[0]` and
   `row_count` is the total snapshot size. A forward-only cursor ignores both;
@@ -356,9 +356,10 @@ SQLSTATE ownership is split:
 - The host maps an envelope-level protocol failure, such as a mismatched
   `request_id`, the wrong `protocol_version`, or a reply with no body, to
   `08S01` and shuts the session down.
-- The host maps a well-formed reply of the wrong shape, a missing result on a
-  successful query, or a cell that violates its type family to `HY000`. An
-  `alloc_connect` reply whose `connection_id` is 0 is `08001`.
+- The host maps a well-formed reply of the wrong shape, a cell that violates
+  its type family, or a missing `describe_param` or `get_info` payload to
+  `HY000`. An absent `Result` on prepare, execute, or a catalog call means no
+  columns. An `alloc_connect` reply whose `connection_id` is 0 is `08001`.
 
 `affected_rows` is optional. Send it for a searched `UPDATE`, `INSERT`, or
 `DELETE` so `SQLRowCount` reports the count; the host rejects a value that
@@ -373,16 +374,18 @@ timeout is not a transport failure.
 
 | Deadline | Governs | SQLSTATE on expiry | Handle |
 |---|---|---|---|
-| `SQL_ATTR_LOGIN_TIMEOUT` | `connect`, `auth_config`, OAuth2 acquisition | `HYT00` | DBC |
+| `SQL_ATTR_LOGIN_TIMEOUT` | `connect`, `auth_config` | `HYT00` | DBC |
 | `SQL_ATTR_QUERY_TIMEOUT` | `prepare`, `execute`, `exec_direct`, `fetch` | `HYT00` | Statement |
-| `SQL_ATTR_CONNECTION_TIMEOUT` | catalog calls, `get_info`, `describe_param`, `disconnect`, teardown | `HYT01` | Calling handle |
+| `SQL_ATTR_CONNECTION_TIMEOUT` | catalog calls, `get_info`, `describe_param` | `HYT01` | Calling handle |
 | Fixed 30-second constant | `hello`, `alloc_env`; environment lifecycle requests | `08001` | Environment |
 
 The fixed constant applies because no DBC attribute exists before a connection
 is allocated. A missed `hello` or `alloc_env` deadline leaves a host-only
 environment whose connect entrypoints report the stored `08001`; a transport
-failure on `set_env_attr`, `alloc_connect`, or `free_env` also reports
-`08001`.
+failure on `set_env_attr` or `alloc_connect` also reports `08001`.
+`SQLDisconnect` reports `08S01` for any request error, and teardown
+notifications (`release_connection`, `notify_free_stmt`) discard their errors.
+`SQLFreeHandle(ENV)` drops a `free_env` error and succeeds.
 
 Cancellation is capability-negotiated, not a protocol version bump:
 
@@ -412,8 +415,10 @@ Cancellation is capability-negotiated, not a protocol version bump:
 The host reads configuration only from the registered `ODBCINST.INI` driver
 key, resolved under `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` in the 64-bit
 view. There is no `driver.properties` and no `FLEX_ODBC_CONFIG`; the process
-current directory is never searched. All values are `REG_SZ`. A deployment
-test may set `FLEX_ODBC_ODBCINST_ROOT` to a path relative to `HKCU`.
+current directory is never searched. A value may be `REG_SZ` or
+`REG_EXPAND_SZ`; the host expands `%VAR%` references in an expandable value.
+A deployment test may set `FLEX_ODBC_ODBCINST_ROOT` to a path relative to
+`HKCU`.
 
 Required values:
 
@@ -435,8 +440,9 @@ TransportTlsServerName = sidecar.example.internal
 TransportTokenFile     = sidecar.token
 ```
 
-Paths are absolute or relative to the DLL directory; there is no `~` or
-environment-variable expansion. The token is the first line of the file with
+Paths are absolute or relative to the DLL directory; there is no `~`
+expansion, and environment variables are expanded only when the registry
+value is `REG_EXPAND_SZ`. The token is the first line of the file with
 ASCII whitespace trimmed. Material is read once at
 `SQLAllocHandle(SQL_HANDLE_ENV)`; there is no reload, rotation, or reconnect,
 so a changed certificate or token requires a new environment.
@@ -483,7 +489,8 @@ flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
 
 - `--library` drives the SDK library linked into the harness.
 - `--dll <path>` loads a built `flex_odbc.dll`. Without either flag, the
-  harness uses `target/release/flex_odbc.dll` when present, else `--library`.
+  harness loads the newest built DLL under `target` (release or debug,
+  including build-script output), falling back to `--library`.
 - `--sidecar <command>` is a bare gRPC server command line and is repeatable.
   The harness appends its own `--tls-cert`, `--tls-key`, `--bind
   127.0.0.1:0`, and `--token-file` flags, waits for the server's
@@ -501,13 +508,14 @@ flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
   `--dll`, `--sidecar`, `--replay`, or `--queries`.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every sidecar it
-starts. The CSV samples fail at startup with a stderr message and a nonzero
-exit when the variable is unset or a file is missing or malformed.
+starts. The CSV samples load their fixtures lazily, once per accepted channel;
+a load failure rejects that channel and the server keeps serving.
 
 A representative run against the Rust sample:
 
 ```powershell
 cargo build --release -p flex-odbc
+cargo build -p flex-odbc-rust-sample
 cargo build -p flex-odbc-test-harness
 target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll `
   --replay --queries --sidecar "target\debug\rust-sidecar.exe"
