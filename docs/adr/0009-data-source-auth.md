@@ -1,10 +1,12 @@
 # ADR 0009: Data-source authentication
 
-- **Status:** Accepted (design) and implemented in Phase 8. The wire shape,
-  static credential families, auth-config exchange, OAuth2 engine, interactive
-  consent, and connect integration are landed; the remaining v1 limits are
-  listed under [Implementation status](#implementation-status) and in
-  [docs/deferred.md](../deferred.md).
+- **Status:** Accepted (design) and implemented in Phase 8, except the device
+  authorization grant (RFC 8628): its contract is frozen in decisions 5-10 and
+  is implemented by the follow-up lane-1 task `8-oauth-device-code`. The wire
+  shape, static credential families, auth-config exchange, OAuth2 engine,
+  interactive consent, and connect integration are landed; the remaining v1
+  limits are listed under [Implementation status](#implementation-status) and
+  in [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-auth-adr`)
@@ -288,14 +290,15 @@ defined; all are ASCII case-insensitive connection-string/DSN attributes.
 
 | Key | Required | Meaning |
 |---|---|---|
-| `OAuth2Preset` | no | `oidc`, `authorization_code`, or `client_credentials` |
-| `OAuth2Flow` | no | `authorization_code` (the default unless a preset selects another flow) or `client_credentials` |
+| `OAuth2Preset` | no | `oidc`, `authorization_code`, `client_credentials`, or `device_code` |
+| `OAuth2Flow` | no | `authorization_code` (the default unless a preset selects another flow), `client_credentials`, or `device_code` |
 | `OAuth2ClientId` | conditional | public client identifier; required unless the sidecar auth-config supplies `default_client_id` |
-| `OAuth2ClientSecret` | conditional | secret for a confidential client; required for client credentials |
+| `OAuth2ClientSecret` | conditional | secret for a confidential client; required for client credentials, forbidden for `device_code` |
 | `OAuth2ClientAuth` | no | `basic` (default) or `post` |
 | `OAuth2Issuer` | conditional | issuer for OIDC discovery |
 | `OAuth2AuthorizationEndpoint` | conditional | authorization endpoint (https) |
 | `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
+| `OAuth2DeviceAuthorizationEndpoint` | conditional | device authorization endpoint (https); required for the `device_code` flow unless discovery supplies it |
 | `OAuth2Scope` | no | space-delimited scope string |
 | `OAuth2RedirectUri` | no | loopback redirect; default `http://127.0.0.1:<ephemeral>/callback` |
 | `OAuth2AccessToken` / `OAuth2AccessTokenFile` / `OAuth2AccessTokenEnv` | no | pre-acquired access token sources (decision 2) |
@@ -310,20 +313,28 @@ Presets supply only non-secret defaults:
 | `oidc` | authorization code unless `OAuth2Flow` overrides | `OAuth2Issuer` (discovery supplies the endpoints) |
 | `authorization_code` | authorization code | authorization and token endpoints |
 | `client_credentials` | client credentials | token endpoint, client id, client secret |
+| `device_code` | device code | device authorization and token endpoints (or `OAuth2Issuer` for discovery), client id |
 
 - `OAuth2Flow` overrides the preset's flow. `client_credentials` requires a
   token endpoint and a client secret. `authorization_code` requires an
   authorization endpoint, a token endpoint (or an issuer for discovery), and
   a client id; the client secret is optional for a public client using PKCE.
+- `device_code` requires a device authorization endpoint and a token endpoint
+  (each explicit or supplied by discovery) and a client id. It is a
+  public-client flow in v1: a configured `OAuth2ClientSecret` is `IM001` and
+  no client authentication is sent; PKCE, `OAuth2RedirectUri`, and the loopback
+  callback do not apply.
 - `OAuth2ClientAuth` selects how a configured secret is presented at the
   token endpoint: HTTP Basic (default, RFC 6749 §2.3.1) or form
   `client_secret_post`. A public client sends only `client_id`.
 - An unknown preset or flow, a missing required key, a non-https endpoint, a
-  non-loopback redirect, or a timeout that is not a positive integer is
-  `IM001`.
+  non-loopback redirect in the authorization-code flow, a `device_code` flow
+  with a configured client secret, or a timeout that is not a positive integer
+  is `IM001`.
 - Pre-acquired token sources (`OAuth2AccessToken*`) skip discovery and token
-  acquisition; the token is sent as-is with unknown expiry. A pre-acquired
-  refresh token may be used for a silent refresh.
+  acquisition for every flow, including `device_code`; the token is sent as-is
+  with unknown expiry. A pre-acquired refresh token may be used for a silent
+  refresh.
 - A vendor preset catalog is not part of v1: provider metadata comes from the
   sidecar's auth-config (decision 4) or explicit keys. It is deferred
   (decision 10).
@@ -333,10 +344,14 @@ Presets supply only non-secret defaults:
 **Discovery.** When an endpoint is absent and `OAuth2Issuer` is known, the
 host fetches `<issuer>/.well-known/openid-configuration` over HTTPS. The
 document's `issuer` must match the configured issuer exactly (a trailing
-slash is normalized); a mismatch is `IM001`. `authorization_endpoint` and
-`token_endpoint` must be https and present; malformed metadata is `HY000`, a
-network or TLS failure is `08001`. Metadata is cached per issuer for the
-process lifetime; a new process re-fetches.
+slash is normalized); a mismatch is `IM001`. `authorization_endpoint`,
+`token_endpoint`, and `device_authorization_endpoint` must be https when
+present. The authorization-code flow requires `authorization_endpoint` and
+`token_endpoint`; the device-code flow requires `token_endpoint` and
+`device_authorization_endpoint`. Missing required metadata or a non-https
+advertised endpoint is `HY000` (an explicit key with the same defect is
+`IM001`); a network or TLS failure is `08001`. Metadata is cached per issuer
+for the process lifetime; a new process re-fetches.
 
 **Token requests.**
 
@@ -358,10 +373,39 @@ process lifetime; a new process re-fetches.
   response is classified by its `error` code (decision 8), never by echoing
   the raw body.
 
+**Device authorization (RFC 8628).**
+
+- The device flow `POST`s to the device authorization endpoint with form
+  `client_id` and, when set, `scope`. It sends no client secret, no PKCE
+  `code_verifier`, and no `redirect_uri`.
+- The response must carry `device_code`, `user_code`, `verification_uri`, and
+  a positive `expires_in`; `verification_uri_complete` and `interval` are
+  optional, and an absent `interval` means 5 seconds. A missing required
+  field, bad JSON, or a non-success HTTP status is `HY000`; a network or TLS
+  failure is `08001`.
+- The host presents `user_code` and `verification_uri` (decision 7) and polls
+  the token endpoint with
+  `grant_type=urn:ietf:params:oauth:grant-type:device_code`, `device_code`,
+  and `client_id`, waiting at least `interval` seconds before the first poll
+  and between later polls. Each HTTP request is bounded by
+  `OAuth2HttpTimeoutMs` (a timeout is `08001`).
+- `authorization_pending` keeps polling at the current interval. `slow_down`
+  adds 5 seconds to the interval and keeps polling. `access_denied` and
+  `expired_token` end the flow with `28000`; any other OAuth `error` is
+  classified by its code and is also `28000`, never by echoing the raw body.
+  A malformed token response is `HY000`.
+- Polling ends at the device code's `expires_in` (`28000`, expired) or at
+  `OAuth2InteractiveTimeoutMs` (`HY008`), whichever is reached first. No poll
+  is retried after the bound.
+- A successful token response follows the token-response rules above. The
+  `device_code` is single-use and is neither reused nor persisted.
+
 **Cache.** The token cache is in-memory and process-global; nothing is
 persisted. An entry is partitioned by a SHA-256 key over the client identity
 and grant: issuer (or token endpoint), client id, scope, flow, a hash of the
-client secret, and the application `UID` when supplied. Entries hold the
+client secret, and the application `UID` when supplied. A device-code entry
+uses `flow=device_code` with no secret hash, so it cannot collide with an
+authorization-code entry for the same client and scope. Entries hold the
 access token, expiry, refresh token, and scope; they are zeroized on
 eviction, expiry, or process exit. A token with a known expiry is reused
 while `expires_at - now > 60 seconds`; a token with an unknown expiry (a
@@ -382,46 +426,64 @@ new connection refreshes. This limitation is recorded in `docs/deferred.md`.
 
 ### 7. Interactive flow and NOPROMPT
 
-Only the authorization-code flow is interactive.
+The authorization-code flow and the device-code flow both need user consent;
+the client-credentials flow and a pre-acquired token do not.
 
-- `SQL_DRIVER_NOPROMPT` and `SQLConnect` never open a browser. A cached,
-  unexpired access token, a silent refresh, the client-credentials flow, and
-  a pre-acquired token are allowed; otherwise the connect fails with
-  `SQL_ERROR`/`28000` and a diagnostic saying interactive consent is
-  required. A background service therefore uses client credentials, a
-  pre-acquired token, or a configured refresh token.
+- `SQL_DRIVER_NOPROMPT` and `SQLConnect` never open a browser and never
+  display a device code. A cached, unexpired access token, a silent refresh,
+  the client-credentials flow, and a pre-acquired token are allowed;
+  otherwise the connect fails with `SQL_ERROR`/`28000` and a diagnostic saying
+  interactive consent is required. For `device_code` that check runs before
+  any device authorization request, so no code is issued. A background
+  service therefore uses client credentials, a pre-acquired token, or a
+  configured refresh token.
 - `SQL_DRIVER_PROMPT`, `SQL_DRIVER_COMPLETE`, and
-  `SQL_DRIVER_COMPLETE_REQUIRED` may open the system browser. The connect
-  call's completion mode is the consent policy; there is no separate
-  `OAuth2Interactive` key.
-- The loopback listener binds `127.0.0.1` on an ephemeral port unless
-  `OAuth2RedirectUri` fixes the port, serves exactly one request, validates
-  `state`, returns a minimal HTML page, and closes. A redirect URI must be
+  `SQL_DRIVER_COMPLETE_REQUIRED` may open the system browser or display a
+  device code. The connect call's completion mode is the consent policy; there
+  is no separate `OAuth2Interactive` key.
+- Device code. The prompt completion modes present the code through a
+  `DeviceCodePresenter` seam. The production presenter shows a Win32 message
+  box with `user_code` and `verification_uri`; when `verification_uri_complete`
+  is present it also opens the system browser at it. Because a message box
+  blocks its thread, the production presenter shows it on its own thread while
+  the connect thread polls, and the host dismisses it when polling ends. A
+  failed `verification_uri_complete` launch is not fatal when the base URI and
+  code are visible; a presenter that cannot display the prompt at all is
+  `SQL_ERROR`/`HY000`. A test presenter records the prompt and returns
+  immediately, so no real message box is opened. The device flow opens no
+  loopback listener; `OAuth2RedirectUri` and PKCE do not apply.
+- For the authorization-code flow, the loopback listener binds `127.0.0.1` on
+  an ephemeral port unless `OAuth2RedirectUri` fixes the port, serves exactly
+  one request, validates `state`, returns a minimal HTML page, and closes. A
+  redirect URI must be
   `http` on a loopback host (`127.0.0.1`, `[::1]`, or `localhost`), have no
   query or fragment, and default its path to `/callback`; a non-loopback or
   `https` redirect is `IM001`. A custom application scheme is deferred.
-- The consent wait is bounded by `OAuth2InteractiveTimeoutMs`. A timeout or a
-  local cancellation is `SQL_ERROR`/`HY008`; a failure to launch the browser
-  is `SQL_ERROR`/`HY000`. The application can retry.
+- The consent wait is bounded by `OAuth2InteractiveTimeoutMs` for both
+  interactive flows. A timeout or a local cancellation is `SQL_ERROR`/`HY008`;
+  a failure to launch the browser or the presenter is `SQL_ERROR`/`HY000`. The
+  device flow also stops at the device code's `expires_in`, which is `28000`
+  (decision 6). The application can retry.
 - The browser launch is a `BrowserLauncher` seam so tests can drive the
-  callback without a real browser.
+  callback without a real browser; the device-code prompt is the
+  `DeviceCodePresenter` seam for the same reason.
 
 ### 8. SQLSTATE mapping
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no device authorization endpoint or with a configured client secret | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
 | Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
 | Auth-config exchange transport failure | `08001` |
 | Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
-| OAuth2 `access_denied`, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
-| OAuth2 token/discovery endpoint network or TLS failure | `08001` |
-| Malformed OAuth2 HTTP or JSON response, or a missing/non-Bearer token type | `HY000` |
+| OAuth2 `access_denied`, `expired_token`, another device-flow OAuth error, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
+| OAuth2 token, discovery, or device authorization endpoint network or TLS failure | `08001` |
+| Malformed OAuth2 HTTP or JSON response (including a device authorization response missing a required field), or a missing/non-Bearer token type | `HY000` |
 | Interactive consent timeout or local cancellation | `HY008` |
-| Browser launch failure | `HY000` |
+| Browser launch or device-code presenter failure | `HY000` |
 | Token rejected by the data source after connect | `28000` on that call |
 
 `28000` is the ODBC "invalid authorization specification" state and is the
@@ -444,8 +506,12 @@ authorization.
   the raw response body.
 - The OAuth2 HTTP client logs only the endpoint host, the HTTP status, and
   the OAuth `error` code. It never logs `Authorization`, request or response
-  bodies, `code`, `code_verifier`, `state`, access or refresh tokens,
-  `id_token`, `client_secret`, an API key, or a password.
+  bodies, `code`, `code_verifier`, `state`, `device_code`, `user_code`,
+  `verification_uri`, `verification_uri_complete`, access or refresh tokens,
+  `id_token`, `client_secret`, an API key, or a password. The device-code
+  presenter shows `user_code` and the verification URI to the user by design;
+  diagnostics and logs still never echo either, and the HTTP recorder keeps
+  `device_code` by name only.
 - The connection string is forwarded to the sidecar unchanged; neither the
   host nor the sidecar logs it, and no wire trace may print it. A future
   trace facility must redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken*`,
@@ -453,7 +519,8 @@ authorization.
 - The `SQLDriverConnect` `OutConnectionString` echo keeps ADR 0005's rule: a
   secret is echoed only when the application supplied it, and a secret the
   application did not supply is never added. The echo is never logged.
-- Token cache entries and the `code_verifier` are zeroized when dropped.
+- Token cache entries, the `code_verifier`, and the in-flight `device_code` are
+  zeroized when dropped.
 
 ### 10. Deferred
 
@@ -465,8 +532,10 @@ implementation, and each remains a v1 limitation:
 - Persistent token cache and save-password / protected storage; v1 is
   in-memory only.
 - Mid-session token refresh and a wire message to push a refreshed token.
-- Device authorization grant, JWT bearer grant, token exchange, DPoP/token
-  binding, and OAuth2 over mutual TLS to the data source.
+- JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over
+  mutual TLS to the data source. The device authorization grant is no longer
+  deferred as a design: decisions 5-9 freeze its contract and the follow-up
+  lane-1 task `8-oauth-device-code` implements it.
 - Windows integrated authentication (`Trusted_Connection` / SSPI) and
   certificate-based data-source authentication.
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
@@ -577,6 +646,11 @@ There is no SQL Server capture for this phase; the frozen host contract is
 - **`8-auth-docs-status` — this pass.** Updates this status, `BUILD.md`,
   `DEVELOPMENT.md`, the three sample READMEs, the roadmap ledger, and
   `docs/deferred.md`.
+- **`8-oauth-device-code-contract` — frozen.** Decisions 5-10 and
+  `docs/test-specs/phase-8/oauth-device-code.md` freeze the RFC 8628 key,
+  endpoint, polling, presenter, cache, and SQLSTATE contract. The follow-up
+  lane-1 task `8-oauth-device-code` implements it; no code is part of this
+  contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs` and `sdk/src/oauth/**`;
 ABI tests in `sdk/abi-tests/tests/auth_abi.rs` and `oauth_abi.rs`; SDK
@@ -588,7 +662,7 @@ is the in-process `ScriptedTransport` seam, not a real HTTPS listener (see
 
 Unchanged v1 limits (all recorded in `docs/deferred.md`): vendor OAuth2
 presets, a persistent protected token cache, mid-session token refresh,
-device/JWT-bearer/token-exchange/DPoP grants, Windows integrated and
+JWT-bearer/token-exchange/DPoP grants, Windows integrated and
 certificate data-source authentication, encrypted client secrets and the
 Windows Credential Manager, a custom OAuth2 CA or proxy, a discovery-metadata
 TTL, cancel-during-connect, custom-scheme redirect URIs, and sidecar-owned

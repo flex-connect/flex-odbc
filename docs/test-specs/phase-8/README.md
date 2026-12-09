@@ -26,6 +26,8 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 | `8-oauth-interactive` | `oauth-flows.md` | Browser launch, loopback callback, NOPROMPT and completion-mode policy |
 | `8-oauth-host` | `oauth-flows.md` (the queue record's spec pointer is this README; the substantive contract is `oauth-flows.md` §6-§7; do not hand-edit the queue file) | `SQLConnect`/`SQLDriverConnect` wiring, auth-config merge, SQLSTATE mapping |
 | `8-auth-docs-status` | — | Status, guides, deferred log; no tests |
+| `8-oauth-device-code-contract` | `oauth-device-code.md` | RFC 8628 contract in ADR 0009 decisions 5-10; docs only, no code |
+| `8-oauth-device-code` | `oauth-device-code.md` | Device authorization grant: key surface, device request/polling, presenter, cache, connect wiring |
 
 ## Normative sources and Reference digest
 
@@ -36,6 +38,10 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 - RFC 6749 §2.3.1 (client password), RFC 7636 (PKCE), RFC 8252 (native apps
   and loopback redirects), OpenID Connect Discovery 1.0
   (`/.well-known/openid-configuration`).
+- RFC 8628 (device authorization grant) for `device_code`, with the frozen
+  surface, polling rules, presenter, and SQLSTATEs in `oauth-device-code.md`
+  and ADR 0009 decisions 5-10. The ODBC reference is silent on the device
+  flow, so ADR 0009 decides it.
 
 Verbatim from the pages above. Do not paraphrase.
 
@@ -281,8 +287,10 @@ From ADR 0009 §9:
   explicit keys.
 - Persistent token cache and save-password / protected storage.
 - Mid-session token refresh and a wire message to push a refreshed token.
-- Device authorization grant, JWT bearer grant, token exchange, DPoP/token
-  binding, and OAuth2 over mutual TLS to the data source.
+- JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over
+  mutual TLS to the data source. The device authorization grant contract is
+  frozen in `oauth-device-code.md` and is implemented by the follow-up
+  `8-oauth-device-code`.
 - Windows integrated authentication (`Trusted_Connection` / SSPI) and
   certificate-based data-source authentication.
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
