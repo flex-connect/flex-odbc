@@ -11,8 +11,10 @@
 //! for the `test-trust-roots` feature. It is unreachable from a driver key, DSN,
 //! connection string, or environment variable.
 
-use std::io::BufReader;
 use std::sync::{Mutex, MutexGuard};
+
+use rustls_pki_types::CertificateDer;
+use rustls_pki_types::pem::PemObject;
 
 /// Upper bound on an injected bundle. The seam is a test aid, not a path for
 /// large input; a value above this (including a wildly wrong C length) is
@@ -109,7 +111,7 @@ fn validate(pem: &[u8]) -> Result<(), TrustRootsError> {
         return Err(TrustRootsError::TooLarge);
     }
     let mut certificates = 0;
-    for certificate in rustls_pemfile::certs(&mut BufReader::new(pem)) {
+    for certificate in CertificateDer::pem_slice_iter(pem) {
         let certificate = certificate.map_err(|_| TrustRootsError::InvalidPem)?;
         if !certificate.is_empty() {
             certificates += 1;

@@ -1,0 +1,32 @@
+[package]
+name = "flex-odbc-fuzz"
+version = "0.0.0"
+publish = false
+edition = "2024"
+
+[package.metadata]
+cargo-fuzz = true
+
+[dependencies]
+flex-odbc = { path = "../sdk" }
+flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
+libfuzzer-sys = "0.4"
+prost = "0.14"
+
+# This crate is excluded from the driver workspace; it builds on its own with
+# cargo-fuzz, under nightly Rust.
+[workspace]
+
+[[bin]]
+name = "protobuf"
+path = "fuzz_targets/protobuf.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "config"
+path = "fuzz_targets/config.rs"
+test = false
+doc = false
+bench = false

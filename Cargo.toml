@@ -12,12 +12,23 @@ members = [
     "test-harness",
     "tools/client-simulator",
 ]
+# The fuzz crate is a separate workspace: cargo-fuzz builds it on nightly with
+# sanitizers, and its `libfuzzer-sys` dependency must not enter the driver tree.
+exclude = ["fuzz"]
 
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
 license = "Apache-2.0"
+
+[workspace.lints.rust]
+# Every operation inside an `unsafe fn` needs its own `unsafe` block, so each
+# one carries an auditable SAFETY comment.
+unsafe_op_in_unsafe_fn = "deny"
+
+[workspace.lints.clippy]
+undocumented_unsafe_blocks = "deny"
 
 [workspace.dependencies]
 prost = "0.14"
@@ -36,7 +47,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zeroize = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
-rustls-pemfile = "2"
+rustls-pki-types = "1"
 sha2 = "0.10"
 getrandom = "0.2"
 base64 = "0.22"

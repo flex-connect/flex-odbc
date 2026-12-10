@@ -14,7 +14,7 @@ path = "src/lib.rs"
 [dependencies]
 flex-odbc-proto = { path = "../flex-odbc-proto" }
 prost.workspace = true
-rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
 thiserror.workspace = true
 tokio = { workspace = true, features = [
     "macros",
@@ -31,3 +31,6 @@ zeroize.workspace = true
 rcgen = "0.14"
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
+
+# This crate has no production unsafe code and does not inherit the host lints.
+[lints]

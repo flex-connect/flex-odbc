@@ -1,0 +1,32 @@
+# cargo-deny configuration. Run locally with `cargo deny check`, or with
+# `.\scripts\gate.ps1 -Security`; CI runs the `security` job.
+#
+# The allow list is an allow list on purpose: a license not named here fails
+# the check, so GPL, AGPL, and any other copyleft license stays out unless a
+# maintainer adds it deliberately.
+
+[advisories]
+# A yanked crate in Cargo.lock is an update, not a silence.
+yanked = "deny"
+
+[licenses]
+version = 2
+# Only the licenses present in this dependency tree. A copy-left license is
+# absent by design; adding one is a maintainer decision, not a fix.
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "Apache-2.0 WITH LLVM-exception",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",
+    "Unlicense",
+]
+confidence-threshold = 0.8
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
+allow-git = []

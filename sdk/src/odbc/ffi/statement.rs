@@ -152,9 +152,9 @@ fn exec_direct(
 
     // Snapshot the APD before resetting execution state: a conversion
     // failure is a validation failure and leaves the previous state alone.
+    let apd = stmt.effective_apd();
     // SAFETY: SQLBindParameter requires the application buffers to remain
     // valid until the statement is executed.
-    let apd = stmt.effective_apd();
     let parameters = match unsafe { parameter::parameter_values(&apd.bound_parameters()) } {
         Ok(parameters) => parameters,
         Err(error) => {
@@ -677,9 +677,9 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
 
         // Snapshot the APD before resetting execution state: a conversion
         // failure is a validation failure and leaves the previous state alone.
+        let apd = stmt.effective_apd();
         // SAFETY: SQLBindParameter requires the application buffers to remain
         // valid until the statement is executed.
-        let apd = stmt.effective_apd();
         let parameters = match unsafe { parameter::parameter_values(&apd.bound_parameters()) } {
             Ok(parameters) => parameters,
             Err(error) => {
@@ -2965,6 +2965,8 @@ unsafe fn tables(
     // SAFETY: the caller guarantees each non-null buffer is readable for
     // its length, or NUL-terminated for SQL_NTS.
     let read = if wide {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
@@ -2974,6 +2976,8 @@ unsafe fn tables(
             )
         }
     } else {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
@@ -3174,6 +3178,8 @@ unsafe fn columns(
     // SAFETY: the caller guarantees each non-null buffer is readable for
     // its length, or NUL-terminated for SQL_NTS.
     let read = if wide {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
@@ -3183,6 +3189,8 @@ unsafe fn columns(
             )
         }
     } else {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
@@ -3389,8 +3397,12 @@ unsafe fn primary_keys(
     // SAFETY: the caller guarantees each non-null buffer is readable for
     // its length, or NUL-terminated for SQL_NTS.
     let catalog = if wide {
+        // SAFETY: a non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe { read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1) }
     } else {
+        // SAFETY: a non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe { read_filter(catalog_name.cast::<SQLCHAR>(), name_length1) }
     };
     let catalog = match catalog {
@@ -3401,10 +3413,13 @@ unsafe fn primary_keys(
             return SQL_ERROR;
         }
     };
-    // SAFETY: as above.
     let schema = if wide {
+        // SAFETY: a non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe { read_wide_filter(schema_name.cast::<SQLWCHAR>(), name_length2) }
     } else {
+        // SAFETY: a non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe { read_filter(schema_name.cast::<SQLCHAR>(), name_length2) }
     };
     let schema = match schema {
@@ -3426,11 +3441,13 @@ unsafe fn primary_keys(
         );
         return SQL_ERROR;
     }
-    // SAFETY: the non-null buffer is readable for its length, or
-    // NUL-terminated for SQL_NTS.
     let table = if wide {
+        // SAFETY: the non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe { read_wide_filter(table_name.cast::<SQLWCHAR>(), name_length3) }
     } else {
+        // SAFETY: the non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe { read_filter(table_name.cast::<SQLCHAR>(), name_length3) }
     };
     let table = match table {
@@ -4381,6 +4398,8 @@ unsafe fn procedures(
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
     let read = if wide {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
@@ -4389,6 +4408,8 @@ unsafe fn procedures(
             )
         }
     } else {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
@@ -4593,6 +4614,8 @@ unsafe fn table_privileges(
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
     let read = if wide {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
@@ -4601,6 +4624,8 @@ unsafe fn table_privileges(
             )
         }
     } else {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
@@ -4810,8 +4835,12 @@ unsafe fn column_privileges(
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
     let read: fn(*const std::ffi::c_void, SQLSMALLINT) -> Result<Option<String>, ()> = if wide {
+        // SAFETY: a non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         |pointer, length| unsafe { read_wide_filter(pointer.cast::<SQLWCHAR>(), length) }
     } else {
+        // SAFETY: a non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         |pointer, length| unsafe { read_filter(pointer.cast::<SQLCHAR>(), length) }
     };
     let catalog = match read(catalog_name, name_length1) {
@@ -5060,6 +5089,8 @@ unsafe fn procedure_columns(
     // SAFETY: the caller guarantees each non-null buffer is readable for its
     // length, or NUL-terminated for SQL_NTS.
     let read = if wide {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_wide_filter(catalog_name.cast::<SQLWCHAR>(), name_length1),
@@ -5069,6 +5100,8 @@ unsafe fn procedure_columns(
             )
         }
     } else {
+        // SAFETY: each non-null buffer is readable for its length, or
+        // NUL-terminated for SQL_NTS.
         unsafe {
             (
                 read_filter(catalog_name.cast::<SQLCHAR>(), name_length1),
@@ -6202,24 +6235,29 @@ unsafe fn get_desc_field(
             diags.set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
         }
-        // SAFETY: forwarded from the caller.
         let return_code = match text_width {
-            DescriptorTextWidth::Ansi => unsafe {
-                write_output_string_whole_chars(
-                    value_pointer.cast::<SQLCHAR>(),
-                    buffer_length,
-                    &text,
-                    string_length_pointer,
-                )
-            },
-            DescriptorTextWidth::Wide => unsafe {
-                write_wide_output_string_bytes_whole_units(
-                    value_pointer.cast::<SQLWCHAR>(),
-                    buffer_length,
-                    &text,
-                    string_length_pointer,
-                )
-            },
+            DescriptorTextWidth::Ansi => {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    write_output_string_whole_chars(
+                        value_pointer.cast::<SQLCHAR>(),
+                        buffer_length,
+                        &text,
+                        string_length_pointer,
+                    )
+                }
+            }
+            DescriptorTextWidth::Wide => {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    write_wide_output_string_bytes_whole_units(
+                        value_pointer.cast::<SQLWCHAR>(),
+                        buffer_length,
+                        &text,
+                        string_length_pointer,
+                    )
+                }
+            }
         };
         if return_code == SQL_SUCCESS_WITH_INFO {
             diags.set_warning("01004", 0, "String data, right truncated");
@@ -6406,8 +6444,8 @@ unsafe fn get_desc_rec(
     let name_text = record
         .character_attribute(SQL_DESC_NAME)
         .unwrap_or_default();
-    // SAFETY: forwarded from the caller.
     let name_code = if wide {
+        // SAFETY: forwarded from the caller.
         unsafe {
             write_desc_rec_name_wide(
                 name.cast::<SQLWCHAR>(),
@@ -6417,6 +6455,7 @@ unsafe fn get_desc_rec(
             )
         }
     } else {
+        // SAFETY: forwarded from the caller.
         unsafe { write_desc_rec_name(name, buffer_length, &name_text, string_length_pointer) }
     };
     if name_code == SQL_ERROR {

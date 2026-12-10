@@ -1063,6 +1063,34 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Task queue (tooling)
 
+### 2026-12-10 — Rust CodeQL workflow is manual-only and unverified — open
+- Found by: odbc-coder, while implementing `7-security-scanning-ci` (Phase 7)
+- Observed: `.github/workflows/codeql.yml` analyzes Rust on `windows-latest` with
+  `github/codeql-action` autobuild, but it was added without a workflow run.
+  The queue cannot push a branch or dispatch Actions, and the agent environment
+  had no network access to the GitHub CodeQL documentation to confirm that
+  Rust autobuild supports this Windows-only `cdylib`/C-ABI workspace.
+- Expected: CodeQL analyzes the host crate without breaking a required check.
+  The workflow is deliberately `workflow_dispatch` only, so it can never gate a
+  pull request or leave a red scheduled run; a dispatch that cannot build the
+  workspace stays an Actions-history failure until it is fixed or removed.
+- Needed: dispatch the workflow from a session that can push/publish, read the
+  autobuild log, and either fix the build command or remove the workflow. Do
+  this before treating CodeQL as coverage. No driver, wire, or baseline change.
+
+### 2026-12-10 — Security reviewer checklist is not wired into the reviewer agent — open
+- Found by: odbc-coder, while implementing `7-security-scanning-ci` (Phase 7)
+- Observed: `docs/security-review.md` records the reviewer checklist (no
+  secrets in logs, SQLSTATE text, or error strings; zeroize token paths; TLS
+  verification never disabled; length validation before allocation;
+  registry/config values untrusted), but `.claude/agents/odbc-reviewer.md` does
+  not reference it.
+- Expected: every review checks the five points. The queue brief forbids writes
+  under `.claude/`, and the harness denies them.
+- Needed: a main-session edit to `.claude/agents/odbc-reviewer.md` that links
+  `docs/security-review.md` and requires the checklist on security-relevant
+  slices. No driver or wire change.
+
 ### 2026-12-09 — Repair replay can force-push over a remote-only branch commit — resolved (2026-12-10, task `7-queue-runner-repair-safe-push`)
 - Found by: reviewer, while splitting the repair push out of the agent
   (`7-queue-runner-repair-push`)
