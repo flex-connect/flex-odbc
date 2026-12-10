@@ -163,8 +163,12 @@ pub(crate) mod token_store {
 
     /// `CryptProtectData` with user scope, the fixed entropy, and no UI.
     fn protect(plaintext: &[u8]) -> Option<Vec<u8>> {
+        protect_with(plaintext, ENTROPY)
+    }
+
+    fn protect_with(plaintext: &[u8], entropy_bytes: &[u8]) -> Option<Vec<u8>> {
         let input = blob(plaintext);
-        let entropy = entropy();
+        let entropy = blob(entropy_bytes);
         let mut output = CRYPT_INTEGER_BLOB {
             cbData: 0,
             pbData: std::ptr::null_mut(),
@@ -194,6 +198,52 @@ pub(crate) mod token_store {
             LocalFree(output.pbData.cast());
         }
         Some(bytes)
+    }
+
+    /// Protect with an arbitrary entropy, for the foreign-ciphertext test.
+    #[cfg(test)]
+    pub(crate) fn protect_for_test(plaintext: &[u8], entropy: &[u8]) -> Option<Vec<u8>> {
+        protect_with(plaintext, entropy)
+    }
+
+    /// The on-disk path for `key` under `root`, for the adapter tests.
+    #[cfg(test)]
+    pub(crate) fn entry_path_for_test(root: &Path, key: &CacheKey) -> PathBuf {
+        entry_path(root, key)
+    }
+
+    /// A test-only probe: set when the `CryptUnprotectData` output buffer is
+    /// observed all-zero before `LocalFree`.
+    #[cfg(test)]
+    pub(crate) mod unprotect_probe {
+        use std::sync::atomic::AtomicBool;
+        use std::sync::{Arc, Mutex};
+
+        static PROBE: Mutex<Option<Arc<AtomicBool>>> = Mutex::new(None);
+
+        /// Install a probe and return the handle the caller asserts.
+        pub(crate) fn install() -> Arc<AtomicBool> {
+            let probe = Arc::new(AtomicBool::new(false));
+            *PROBE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&probe));
+            probe
+        }
+
+        /// Remove and return the installed probe, if any.
+        pub(crate) fn take() -> Option<Arc<AtomicBool>> {
+            PROBE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .take()
+        }
+
+        pub(super) fn active() -> Option<Arc<AtomicBool>> {
+            PROBE
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone()
+        }
     }
 
     /// `CryptUnprotectData` with the same entropy. The output buffer is copied
@@ -227,10 +277,19 @@ pub(crate) mod token_store {
         let plaintext = Plaintext::new(
             unsafe { std::slice::from_raw_parts(output.pbData, output.cbData as usize) }.to_vec(),
         );
+        #[cfg(test)]
+        let probe = unprotect_probe::active();
         // SAFETY: the buffer came from CryptUnprotectData and is non-null when
         // the call succeeded; it is cleared before being freed.
         unsafe {
             std::ptr::write_bytes(output.pbData, 0, output.cbData as usize);
+            #[cfg(test)]
+            if let Some(probe) = probe {
+                let cleared = std::slice::from_raw_parts(output.pbData, output.cbData as usize)
+                    .iter()
+                    .all(|byte| *byte == 0);
+                probe.store(cleared, Ordering::SeqCst);
+            }
             LocalFree(output.pbData.cast());
             if !description.is_null() {
                 LocalFree(description.cast());
@@ -604,6 +663,23 @@ pub(crate) mod token_store {
                 );
                 assert!(!format!("{entry:?}").contains(sentinel));
                 assert!(!format!("{key:?}").contains(sentinel));
+            }
+
+            // `DriverConfig` holds only the registry transport values, not
+            // OAuth2 tokens; the config type that carries literal tokens from
+            // the connection string redacts them in `Debug`.
+            let connection = crate::setup::dsn::ConnectionString::parse(&format!(
+                "OAuth2AccessToken={sentinel_access};OAuth2RefreshToken={sentinel_refresh}"
+            ))
+            .expect("connection string");
+            let config =
+                crate::oauth::config::OAuth2Config::parse(&connection).expect("OAuth2 config");
+            let debug = format!("{config:?}");
+            for sentinel in [sentinel_access, sentinel_refresh] {
+                assert!(
+                    !debug.contains(sentinel),
+                    "OAuth2Config Debug carries {sentinel}"
+                );
             }
         }
 

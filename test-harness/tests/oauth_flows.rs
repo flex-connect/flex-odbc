@@ -1493,6 +1493,27 @@ fn reactive_refresh_rewrites_the_persisted_entry() {
         "the rewritten entry is reused"
     );
     assert_eq!(browser.launched().len(), 1, "no second consent");
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    // Past the refreshed token's expiry, the next connect refreshes with the
+    // rotated refresh token written by the reactive path; the scripted
+    // transport rejects any other token with `invalid_grant`.
+    clock.advance(3601);
+    clear_token_cache();
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let requests = transport.token_requests();
+    assert_eq!(requests.len(), 3, "the later connect refreshes");
+    assert_eq!(requests[2].field("grant_type"), Some("refresh_token"));
+    assert!(
+        requests[2].has_field("refresh_token"),
+        "the rotated refresh token is sent"
+    );
+    assert_eq!(root.files().len(), 1, "the refresh rewrites the file");
     free_pair(env, dbc);
     drop(sidecar);
 }

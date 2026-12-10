@@ -401,6 +401,45 @@ mod tests {
 
     const NOW: u64 = 1_800_000_000;
 
+    /// A throwaway `FLEX_ODBC_OAUTH_CACHE_ROOT` for the real-adapter
+    /// sub-cases; it is removed on drop.
+    #[cfg(windows)]
+    struct Root {
+        dir: tempfile::TempDir,
+    }
+
+    #[cfg(windows)]
+    impl Root {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().expect("cache root");
+            // SAFETY: the crate's tests run with `--test-threads=1`.
+            unsafe { std::env::set_var("FLEX_ODBC_OAUTH_CACHE_ROOT", dir.path()) };
+            Self { dir }
+        }
+
+        fn path(&self) -> &std::path::Path {
+            self.dir.path()
+        }
+    }
+
+    #[cfg(windows)]
+    impl Drop for Root {
+        fn drop(&mut self) {
+            // SAFETY: as in `Root::new`.
+            unsafe { std::env::remove_var("FLEX_ODBC_OAUTH_CACHE_ROOT") };
+        }
+    }
+
+    /// The real Unix-seconds clock, so the write-time mtime prune keeps a
+    /// just-written file.
+    #[cfg(windows)]
+    fn real_now() -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("system time")
+            .as_secs()
+    }
+
     fn key(flow: Flow) -> CacheKey {
         CacheKey::new(
             "https://issuer.example",
@@ -566,6 +605,39 @@ mod tests {
         store.put_raw(key, trailing);
         assert!(store.load(&key, NOW).is_none());
         assert!(!store.contains(&key), "a trailing byte is deleted");
+
+        // Foreign ciphertext protected under a different entropy is a miss
+        // and the real adapter deletes the file.
+        #[cfg(windows)]
+        {
+            use crate::platform::token_store::{
+                DpapiTokenStore, entry_path_for_test, protect_for_test,
+            };
+
+            let root = Root::new();
+            let adapter = DpapiTokenStore::new();
+            let now = real_now();
+            let payload = test_payload(
+                &key,
+                1,
+                PAYLOAD_TAG,
+                "access",
+                "Bearer",
+                "refresh",
+                "scope",
+                now + 3600,
+                now,
+            );
+            let foreign =
+                protect_for_test(&payload, b"different application entropy").expect("ciphertext");
+            let path = entry_path_for_test(root.path(), &key);
+            std::fs::write(&path, foreign).expect("write foreign ciphertext");
+            assert!(
+                adapter.load(&key, now).is_none(),
+                "foreign entropy is a miss"
+            );
+            assert!(!path.exists(), "foreign ciphertext is deleted on load");
+        }
     }
 
     #[test]
@@ -713,6 +785,27 @@ mod tests {
         assert!(rejected.bytes().iter().all(|byte| *byte == 0));
         drop(rejected);
         assert!(rejected_probe.load(Ordering::SeqCst));
+
+        // The real adapter clears the `CryptUnprotectData` output buffer
+        // before `LocalFree`.
+        #[cfg(windows)]
+        {
+            use crate::platform::token_store::{DpapiTokenStore, unprotect_probe};
+
+            let _root = Root::new();
+            let adapter = DpapiTokenStore::new();
+            let now = real_now();
+            let persisted = self::entry("SENTINEL-access", Some("SENTINEL-refresh"), now + 3600);
+            adapter.save(&key, &persisted, now);
+            let probe = unprotect_probe::install();
+            let loaded = adapter.load(&key, now).expect("the entry loads");
+            assert_eq!(loaded.access_token.expose(), "SENTINEL-access");
+            assert!(
+                probe.load(Ordering::SeqCst),
+                "the CryptUnprotectData output buffer is cleared before LocalFree"
+            );
+            let _ = unprotect_probe::take();
+        }
     }
 
     #[test]
