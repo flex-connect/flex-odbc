@@ -28,12 +28,12 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-09 — Windows integrated and certificate authentication contract frozen; implementation pending — open
+### 2026-12-09 — Windows integrated and certificate authentication contract proposed; acceptance pending — open
 - Found by: architect, task `8-auth-integrated-cert-adr`
 - Observed: `Trusted_Connection`/SSPI and certificate-based data-source
   authentication have no family or wire shape. They are separate from the
   gRPC mutual TLS in ADR 0008.
-- Expected: ADR 0011 (proposed) freezes the inference keys and precedence, the
+- Expected: ADR 0011 (proposed) defines the inference keys and precedence, the
   `IntegratedAuth`/`CertificateAuth` variants and hello bits, the sidecar-owned
   multi-round SSPI exchange, the certificate sources and key protection,
   NOPROMPT and prompting behavior, SQLSTATEs, and redaction. The private key
@@ -433,12 +433,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Found by: architect, while writing ADR 0009
 - Observed: `Trusted_Connection`/SSPI and certificate-based data-source
   authentication had no family or wire shape.
-- Expected: ADR 0011 (proposed) now freezes the contract for both families;
+- Expected: ADR 0011 (proposed) now defines the contract for both families;
   ADR 0009 decision 1 listed only anonymous, Basic, UID-only, bearer, API key,
   and OAuth2.
 - Needed: none for the design; the implementation is tracked by the
   `2026-12-09 — Windows integrated and certificate authentication contract
-  frozen` entry.
+  proposed` entry.
 
 ### 2026-12-08 — Encrypted client secrets and protected credential storage are deferred — open
 - Found by: architect, while completing the Phase 8 docs pass

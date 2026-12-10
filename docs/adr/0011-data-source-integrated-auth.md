@@ -21,8 +21,9 @@
 - **Wire impact:** additive to protocol version 1. `AuthMaterial` gains
   `integrated = 7` and `certificate = 8`; `AuthMethod` gains
   `AUTH_METHOD_INTEGRATED = 7` and `AUTH_METHOD_CERTIFICATE = 8`; the `hello`
-  handshake gains `supports_integrated_auth = 7` and
-  `supports_certificate_auth = 8` in both directions. No new request/reply
+  handshake gains `supports_integrated_auth = 8` and
+  `supports_certificate_auth = 9` in both directions; field `7` is already
+  reserved by ADR 0009 decision 6 for `supports_auth_refresh`. No new request/reply
   exchange, no existing field change, and no `PROTOCOL_VERSION` bump.
 
 ## Context
@@ -93,12 +94,13 @@ Rules:
 
 - Values are compared case-insensitively after trimming ASCII whitespace. Any
   other value of a recognized key is `IM001`: a typo must not fall through to
-  a weaker family. A `Trusted_Connection` value of `no`/`false`/`0` is not a
-  selector and does not count as a credential key, so
-  `Trusted_Connection=no;UID=...;PWD=...` is Basic.
-- If both keys are present with different truthiness
-  (`Trusted_Connection=yes;Integrated Security=no`), the string is `IM001`.
-  If both are truthy, they agree on integrated.
+  a weaker family.
+- A falsey value alone is not a selector and does not count as a credential
+  key, so `Trusted_Connection=no;UID=...;PWD=...` is Basic. If one key is
+  truthy and the other is present with a falsey value
+  (`Trusted_Connection=yes;Integrated Security=no`), the two keys disagree and
+  the string is `IM001`; if both are truthy, they agree on integrated; if both
+  are falsey or empty, both are ignored.
 - **Integrated and certificate are peer identity selectors.** If both are
   selected, the string is `IM001`: the driver does not choose one identity
   over the other, and the v1 wire shape carries exactly one family. This is
@@ -106,8 +108,10 @@ Rules:
   families are ignored (ADR 0009 decision 1) still applies to the material
   families: `Trusted_Connection=yes;UID=...;PWD=...` is integrated and the
   password is ignored, and `Trusted_Connection=yes;OAuth2ClientId=...` is
-  integrated with the OAuth2 keys ignored. No secret from an ignored family is
-  sent.
+  integrated with the OAuth2 keys ignored. The host does not copy an ignored
+  family's values into `AuthMaterial`; the connection string is still
+  forwarded unchanged (ADR 0009 decision 3), so a literal value such as `PWD`
+  remains in that string, is never logged, and is never used.
 - A selected family with a missing or invalid required key is `IM001`; the
   host does not fall through to a lower family.
 - A vendor `Authentication=...` key remains unknown and forwarded; it does not
@@ -219,14 +223,14 @@ enum CertificateStore {
 
 ```proto
 message HelloRequest {
-    // existing fields 1-6
-    bool supports_integrated_auth = 7;   // host can send IntegratedAuth
-    bool supports_certificate_auth = 8;  // host can send CertificateAuth
+    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh
+    bool supports_integrated_auth = 8;   // host can send IntegratedAuth
+    bool supports_certificate_auth = 9;  // host can send CertificateAuth
 }
 message HelloResponse {
-    // existing fields 1-6
-    bool supports_integrated_auth = 7;   // sidecar can run SSPI
-    bool supports_certificate_auth = 8;  // sidecar can load a certificate
+    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh
+    bool supports_integrated_auth = 8;   // sidecar can run SSPI
+    bool supports_certificate_auth = 9;  // sidecar can load a certificate
 }
 ```
 
@@ -270,17 +274,23 @@ message HelloResponse {
     dialog itself; the dialog is the security package's, and the host owns the
     policy that permits it.
   - A sidecar that cannot display the prompt (non-interactive session, no
-    desktop) fails with `SQL_ERROR`/`HY000`; a user who cancels the prompt, or
-    prompted credentials the data source rejects, is `SQL_ERROR`/`28000`.
+    desktop) fails with `SQL_ERROR`/`HY000`. A user who cancels the prompt
+    returns `SQL_NO_DATA` with no SQLSTATE, following the reference's rule
+    that a cancelled driver-presented dialog returns `SQL_NO_DATA`: the
+    sidecar sets `OperationResponse.status = OPERATION_STATUS_NO_DATA` and the
+    host returns `SQL_NO_DATA`. Prompted credentials the data source rejects
+    are `SQL_ERROR`/`28000`.
 - Interactive integrated authentication is meaningful only for a local
   sidecar on the user's desktop. A remote sidecar that prompts would prompt on
   the server; a remote deployment should use `SQL_DRIVER_NOPROMPT` and a
   service identity, or certificate authentication.
 - The connect is bounded by `SQL_ATTR_LOGIN_TIMEOUT` like any other connect;
   expiry is `SQL_ERROR`/`HYT00` (ADR 0007). A host
-  `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during the exchange is
-  `SQL_ERROR`/`HY008` (ADR 0009 decision 11); the sidecar attempts to abort
-  the SSPI exchange and dismiss any prompt it owns.
+  `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during the exchange follows ADR 0009
+  decision 11: `SQL_ERROR`/`HY008` when the sidecar advertised
+  `supports_cancel`, and `SQL_ERROR`/`HYC00` with no frame and the original
+  deadline otherwise. The sidecar attempts to abort the SSPI exchange and
+  dismiss any prompt it owns.
 - The data source rejects an identity after a completed exchange with
   `SQL_ERROR`/`28000`. A failure inside the exchange because the data-source
   connection or TLS broke is `SQL_ERROR`/`08001`. A malformed token or an
@@ -338,9 +348,9 @@ sends the reference, and the sidecar resolves it on its own host.
 - The certificate family carries one credential. A data source that requires
   a client certificate and a separate user/password is not representable in v1
   and is deferred; the host does not silently combine families.
-- The setup schema marks `CertificatePassword` as `secret` so a DSN does not
-  persist it (ADR 0005). A follow-up implementation adds the key to the setup
-  schema; this ADR does not change the schema.
+- A follow-up implementation will mark `CertificatePassword` as `secret` in
+  the setup schema so a DSN does not persist it (ADR 0005). This ADR does not
+  change the schema.
 
 ### 7. Auth-config merge
 
@@ -384,14 +394,15 @@ This table extends ADR 0009 decision 8. The existing rows are unchanged.
 |---|---|
 | Host configuration defect: an invalid `Trusted_Connection`/`Integrated Security` value, conflicting truthiness across the two keys, integrated and certificate both selected, an incomplete or contradictory certificate selector (no source, both sources, store with a file source, key file or password without a file, relative path, malformed thumbprint), a selected family the sidecar did not advertise, or a sidecar `required = CERTIFICATE` with no selection | `IM001` |
 | Sidecar cannot run SSPI (no security package, unsupported platform) or cannot load the certificate material (missing/unreadable file, no matching thumbprint, no private key, certificate/key mismatch, wrong or missing passphrase, insecure key-file DACL, malformed PKCS#12/PEM) | `IM001` |
-| `allow_ui = false` and the ambient identity is insufficient; the user cancels the credential prompt; prompted credentials are rejected | `28000` |
+| `allow_ui = false` and the ambient identity is insufficient; prompted credentials are rejected | `28000` |
+| The user cancels the SSPI credential prompt | `SQL_NO_DATA` return code, no SQLSTATE (the reference's dialog-cancel rule; the sidecar sets `OPERATION_STATUS_NO_DATA`) |
 | The data source rejects the integrated identity or the certificate principal after a completed TLS handshake | `28000` |
 | The data source rejects the client certificate during the TLS handshake, or the data-source connection or TLS breaks during the exchange | `08001` |
 | Malformed `AuthMaterial` (both or neither certificate source, an unexpected oneof arm, a relative path on the wire) | `HY000` |
 | The sidecar cannot display a prompt that the host allowed | `HY000` |
 | A malformed SSPI token or an unexpected security-package state | `HY000` |
 | Connect timeout (`SQL_ATTR_LOGIN_TIMEOUT`) | `HYT00` |
-| Host `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during the connect | `HY008` |
+| Host `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during the connect | `HY008` when the sidecar advertised `supports_cancel`; `HYC00` with no frame otherwise (ADR 0009 decision 11) |
 | The credential or certificate is rejected on a later operation (mid-session) | `28000` on that call |
 
 `IM001` remains the repo's state for a configuration defect (ADR 0008 §5,
@@ -536,7 +547,7 @@ establishment is `08001`.
   `SspiPromptForCredentials`:
   https://learn.microsoft.com/en-us/windows/win32/api/sspi/nf-sspi-acquirecredentialshandlea,
   https://learn.microsoft.com/en-us/windows/win32/api/sspi/nf-sspi-initializesecuritycontexta,
-  https://learn.microsoft.com/en-us/windows/win32/api/sspi/nf-sspi-sspipromptforcredentials
+  https://learn.microsoft.com/en-us/windows/win32/api/sspi/nf-sspi-sspipromptforcredentialsw
 - Windows certificate APIs: `CertFindCertificateInStore` and
   `CryptAcquireCertificatePrivateKey`:
   https://learn.microsoft.com/en-us/windows/win32/api/wincrypt/nf-wincrypt-certfindcertificateinstore,
