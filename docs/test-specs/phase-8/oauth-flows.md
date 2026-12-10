@@ -7,7 +7,7 @@ Frozen contract for the coder; the architect owns this file.
 Normative sources: ADR 0009 decisions 4-8 (frozen design), the Reference digest
 and shared contract in `README.md`, RFC 6749 §2.3.1, RFC 7636, RFC 8252, and
 OpenID Connect Discovery 1.0. There is no SQL Server capture. Static inference,
-secret sources, and the auth-config wire shape are `auth-wire.md`. The WinHTTP
+bare credential values, and the auth-config wire shape are `auth-wire.md`. The WinHTTP
 proxy and TLS behavior used by the production transport is documented at
 https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview.
 

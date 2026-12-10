@@ -275,7 +275,7 @@ Files to change: `samples/rust-sample/src/controller/mod.rs`,
 ## Required tests
 
 All waits are bounded (2 s). Config, environment, and process-global tests run
-with `--test-threads=1`. Secret-file tests use `tempfile`.
+with `--test-threads=1`.
 
 ### Unit (`sdk/src/**`)
 
@@ -296,8 +296,8 @@ Bare values and removed keys (new `sdk/src/odbc/auth.rs`):
 
 | Test | Contract |
 |---|---|
-| `api_key_is_selected_by_a_value_or_a_name` | A non-empty `ApiKey` selects API key; `ApiKeyName` alone also selects it. |
-| `api_key_name_alone_is_im001` | `ApiKeyName` with no non-empty `ApiKey` is a configuration defect, not anonymous. |
+| `api_key_is_selected_by_a_value_or_a_name` | A non-empty `ApiKey` selects API key; a non-empty `ApiKeyName` alone also selects it. |
+| `api_key_name_alone_is_im001` | A non-empty `ApiKeyName` with no non-empty `ApiKey` is a configuration defect, not anonymous. |
 | `api_key_requires_a_value_not_a_name` | `ApiKey` plus an absent or empty `ApiKeyName` builds the material with an empty name; only a missing value is `IM001`. |
 | `bearer_is_selected_by_a_non_empty_access_token` | `AccessToken` selects Bearer; `BearerToken` does not. |
 | `removed_keys_are_im001_naming_the_replacement` | Each of the ten removed keys is `IM001` and the message names the key and its replacement (or sidecar placement for `ApiKeyLocation`). |

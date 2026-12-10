@@ -6,9 +6,11 @@
   cancel-during-connect, whose contract is decision 11 and is implemented by
   `8-auth-cancel-connect`, mid-session token refresh, whose reactive contract
   is decision 6 and is implemented by `8-oauth-refresh-wire` and
-  `8-oauth-refresh-samples`, and the persistent protected token cache, whose
-  contract is decision 6 and is implemented by `8-oauth-protected-cache`. The
-  wire shape, static credential families,
+  `8-oauth-refresh-samples`, the persistent protected token cache, whose
+  contract is decision 6 and is implemented by `8-oauth-protected-cache`, and
+  the bare-value credential surface, whose contract is decisions 1-3, 5, 8, and
+  9 and is implemented by `8-auth-bare-value-impl`. The wire shape, static
+  credential families,
   auth-config exchange, OAuth2 engine, interactive consent, and connect
   integration are landed; the remaining v1 limits are listed under
   [Implementation status](#implementation-status) and in
@@ -31,8 +33,9 @@
   mid-session `refresh_auth` request/reply (`Request.refresh_auth = 37`,
   `Response.refresh_auth = 15`); the `hello` handshake gains
   `supports_auth_material`, `supports_auth_config`, and
-  `supports_auth_refresh` capability bits. No existing field changes and no
-  `PROTOCOL_VERSION` bump.
+  `supports_auth_refresh` capability bits. No existing released field changes
+  and no `PROTOCOL_VERSION` bump; the unpublished `ApiKeyAuth.location` field
+  and `ApiKeyLocation` enum are removed before publication (decision 3).
 
 ## Context
 
