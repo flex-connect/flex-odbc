@@ -278,7 +278,12 @@ fn validate_property(
     }
 
     let secret = raw.secret.unwrap_or(false);
-    if secret && matches!(kind, PropertyType::Int | PropertyType::Bool) {
+    if secret
+        && matches!(
+            kind,
+            PropertyType::Int | PropertyType::Bool | PropertyType::Enum
+        )
+    {
         return Err(SchemaError::SecretNotAllowed {
             group: group.to_owned(),
             key: raw.key,
@@ -686,6 +691,7 @@ mod tests {
             r#"{"key":"K","label":"L","type":"enum","choices":["a","a"]}"#,
             r#"{"key":"K","label":"L","type":"int","secret":true}"#,
             r#"{"key":"K","label":"L","type":"bool","secret":true}"#,
+            r#"{"key":"K","label":"L","type":"enum","choices":["a"],"secret":true}"#,
             r#"{"key":"K","label":"L","type":"string","min":1}"#,
             r#"{"key":"K","label":"L","type":"string","max":1}"#,
             r#"{"key":"K","label":"L","type":"int","min":5,"max":2}"#,
@@ -697,6 +703,17 @@ mod tests {
             let doc = property_doc(property);
             assert!(Schema::parse(&doc).is_err(), "accepted {property}");
         }
+    }
+
+    #[test]
+    fn secret_enum_is_rejected_by_schema_validation() {
+        let doc =
+            property_doc(r#"{"key":"K","label":"L","type":"enum","choices":["a"],"secret":true}"#);
+        assert!(matches!(
+            Schema::parse(&doc),
+            Err(SchemaError::SecretNotAllowed { .. })
+        ));
+        assert!(Schema::parse(include_str!("../../../config/setup-schema.json")).is_ok());
     }
 
     #[test]

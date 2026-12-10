@@ -776,15 +776,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `DialogModel::try_submit` returns `None` before the write path. Unit tests
   pin the style and the accept/reject cases.
 
-### 2026-12-07 — A schema-valid secret enum renders as an unmasked dropdown — open
+### 2026-12-07 — A schema-valid secret enum renders as an unmasked dropdown — resolved (2026-12-10, task `6-setup-secret-enum`)
 - Found by: coder, while implementing `6-setup-dialog-property-controls`
 - Observed: an `enum` property with `"secret": true` is accepted by schema
   validation but maps to the Enum branch of `control_kind`, so it renders as a
   `CBS_DROPDOWNLIST` combo box with its selected value visible.
 - Expected: the frozen control-mapping precedence puts the Enum branch ahead of
   `secret`; the value is a choice from a declared closed list, not free text.
-- Needed: decide whether a secret enum should be masked or rejected at schema
-  validation in a later change; no production change in this slice.
+- Resolved: schema validation now rejects `secret` on `enum` properties with
+  `SchemaError::SecretNotAllowed`, matching the existing Int/Bool precedent; a
+  `CBS_DROPDOWNLIST` cannot mask its selection, so a masked closed-list control
+  would have to be invented. The `control_kind` precedence is preserved because
+  validation prevents the contradictory Enum-plus-secret shape from ever
+  reaching it.
 
 ### 2026-12-07 — SQLPostInstallerError: Learn page says RETCODE, SDK header declares BOOL — resolved (G7 corrected)
 - Found by: tester, while authoring `6-setup-installer-bool`
