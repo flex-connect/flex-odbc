@@ -19,9 +19,11 @@ task only. Write the queue in place; do not touch another task's record.
 
 Stage machine:
 
-- `fixture` — first create or resume the branch `feat/<slug>` from latest
+- `fixture` — first create or resume the task record's branch from latest
   `main` (`git checkout main`, `git pull`, then `git checkout -b` or checkout
-  the existing branch), so the tester edits the feature branch. Then spawn
+  the existing branch), so the tester edits the task branch. The record's
+  branch is `feat/<slug>` for feature work or `fix/<slug>` for a tooling
+  hotfix; never invent another prefix. Then spawn
   `odbc-tester` with the roadmap's tester brief, filling in the function,
   phase, reference URL, and plan constraints. Wait for its handoff, review the
   tester's diff, and make the fixture commit (scenarios, captured JSON,
