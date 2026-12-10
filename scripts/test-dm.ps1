@@ -402,79 +402,170 @@ function Test-StagedSetup {
     }
 }
 
-# Default tier: provision (only when asked), require the registration, then
-# run the harness lifecycle and propagate its exit code.
-function Invoke-Lifecycle {
-    Test-StagedSetup
+# Provision the driver registration and user DSN tree and return the explicit
+# set of keys and values this run created. New-Item -Force creates missing
+# parent keys implicitly, so record whether every tracked parent existed first:
+# cleanup removes exactly what this run created, deepest first, and never
+# modifies or removes a key or value that was present before the run.
+function New-DmProvisioning {
+    param(
+        [switch]$DriverRegistration,
+        [switch]$EnsureIniRoot,
+        [switch]$CreateUserDsn,
+        [string]$IniRootPath = $IniRoot,
+        [string[]]$ParentKeys = @("HKCU:\SOFTWARE\ODBC", "HKCU:\SOFTWARE"),
+        [string]$DriverKeyPath = $DriverKey,
+        [string]$DriverListKeyPath = $DriverListKey
+    )
 
-    $createdDriverKey = $false
-    $createdDriverListKey = $false
-    $createdDriverListValue = $false
-    $createdSourcesKey = $false
-    $createdSourcesValue = $false
-    $createdDsnKey = $false
-    $exitCode = 0
-    $failure = $null
-    $createdShapeTree = $false
-    $shapeRootRel = $null
-    $parentExistedBefore = @{}
-
-    # New-Item -Force creates missing parent keys implicitly. Remember which
-    # keys existed before the run so the cleanup removes only what this
-    # invocation created, deepest first.
-    $existedBefore = @{}
-    foreach ($key in @("HKCU:\SOFTWARE", "HKCU:\SOFTWARE\ODBC", $IniRoot, $DriverKey, $DriverListKey, $SourcesKey, $DsnKey)) {
-        $existedBefore[$key] = Test-Path $key
+    $sourcesKeyPath = Join-Path $IniRootPath "ODBC Data Sources"
+    $dsnKeyPath = Join-Path $IniRootPath $DsnName
+    $state = [pscustomobject]@{
+        ParentKeys             = @($ParentKeys)
+        IniRootPath            = $IniRootPath
+        SourcesKeyPath         = $sourcesKeyPath
+        DsnKeyPath             = $dsnKeyPath
+        DriverKeyPath          = $DriverKeyPath
+        DriverListKeyPath      = $DriverListKeyPath
+        ExistedBefore          = @{}
+        CreatedDriverKey       = $false
+        CreatedDriverListKey   = $false
+        CreatedDriverListValue = $false
+        CreatedIniRoot         = $false
+        CreatedSourcesKey      = $false
+        CreatedSourcesValue    = $false
+        CreatedDsnKey          = $false
+    }
+    foreach ($key in @($ParentKeys) + @($IniRootPath, $DriverKeyPath, $DriverListKeyPath)) {
+        $state.ExistedBefore[$key] = Test-Path $key
     }
 
     try {
-        if ($Provision) {
+        if ($DriverRegistration) {
             if (-not (Test-Elevated)) {
                 Fail "HKLM driver registration requires an elevated shell; rerun from an elevated 64-bit PowerShell."
             }
 
             # Populate only a driver key this invocation created; an existing
-            # registration is never modified. If it exists, it must point at
-            # the staged DLLs so the harness does not test a stale install.
-            if (Test-Path $DriverKey) {
-                $existing = Get-ItemProperty -Path $DriverKey -ErrorAction SilentlyContinue
+            # registration is never modified. If it exists, it must point at the
+            # staged DLLs so the harness does not test a stale install.
+            if (Test-Path $DriverKeyPath) {
+                $existing = Get-ItemProperty -Path $DriverKeyPath -ErrorAction SilentlyContinue
                 if ($null -eq $existing -or $existing.Driver -ne $Dll -or $existing.Setup -ne $SetupDll) {
                     $existingDriver = if ($null -ne $existing) { $existing.Driver } else { '<missing>' }
                     $existingSetup = if ($null -ne $existing) { $existing.Setup } else { '<missing>' }
-                    Fail "the pre-existing driver key $DriverKey points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
+                    Fail "the pre-existing driver key $DriverKeyPath points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
                 }
             } else {
                 $material = New-TlsMaterial
                 $endpoint = Start-GrpcSidecar -Material $material
                 Set-DriverValues -Endpoint $endpoint -Material $material
                 $script:TrustRoots = $material.CertPath
-                $createdDriverKey = $true
+                $state.CreatedDriverKey = $true
             }
 
-            if (-not (Test-Path $DriverListKey)) {
-                New-Item -Path $DriverListKey -Force | Out-Null
-                $createdDriverListKey = $true
+            if (-not (Test-Path $DriverListKeyPath)) {
+                New-Item -Path $DriverListKeyPath -Force | Out-Null
+                $state.CreatedDriverListKey = $true
             }
-            if (-not (Test-Value $DriverListKey $DriverName)) {
-                New-ItemProperty -Path $DriverListKey -Name $DriverName -Value "Installed" -PropertyType String -Force | Out-Null
-                $createdDriverListValue = $true
+            if (-not (Test-Value $DriverListKeyPath $DriverName)) {
+                New-ItemProperty -Path $DriverListKeyPath -Name $DriverName -Value "Installed" -PropertyType String -Force | Out-Null
+                $state.CreatedDriverListValue = $true
+            }
+        }
+
+        if ($EnsureIniRoot -or $CreateUserDsn) {
+            if (-not (Test-Path $IniRootPath)) {
+                New-Item -Path $IniRootPath -Force | Out-Null
+                $state.CreatedIniRoot = $true
+            }
+        }
+        if ($CreateUserDsn) {
+            if (-not (Test-Path $sourcesKeyPath)) {
+                New-Item -Path $sourcesKeyPath -Force | Out-Null
+                $state.CreatedSourcesKey = $true
+            }
+            if (-not (Test-Value $sourcesKeyPath $DsnName)) {
+                New-ItemProperty -Path $sourcesKeyPath -Name $DsnName -Value $DriverName -PropertyType String -Force | Out-Null
+                $state.CreatedSourcesValue = $true
             }
 
-            if (-not (Test-Path $SourcesKey)) {
-                New-Item -Path $SourcesKey -Force | Out-Null
-                $createdSourcesKey = $true
+            if (-not (Test-Path $dsnKeyPath)) {
+                New-Item -Path $dsnKeyPath -Force | Out-Null
+                New-ItemProperty -Path $dsnKeyPath -Name "DSN" -Value $DsnName -PropertyType String -Force | Out-Null
+                New-ItemProperty -Path $dsnKeyPath -Name "Driver" -Value $DriverName -PropertyType String -Force | Out-Null
+                $state.CreatedDsnKey = $true
             }
-            if (-not (Test-Value $SourcesKey $DsnName)) {
-                New-ItemProperty -Path $SourcesKey -Name $DsnName -Value $DriverName -PropertyType String -Force | Out-Null
-                $createdSourcesValue = $true
-            }
+        }
+    }
+    catch {
+        # Clean up whatever this helper created before the failure, then let the
+        # caller report it.
+        Remove-DmProvisioning -State $state
+        throw
+    }
 
-            if (-not (Test-Path $DsnKey)) {
-                New-Item -Path $DsnKey -Force | Out-Null
-                New-ItemProperty -Path $DsnKey -Name "DSN" -Value $DsnName -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $DsnKey -Name "Driver" -Value $DriverName -PropertyType String -Force | Out-Null
-                $createdDsnKey = $true
+    return $state
+}
+
+# Remove exactly the resources New-DmProvisioning recorded, deepest first.
+# A Remove-Item on a non-empty registry key fails and is ignored, so a parent
+# another process populated meanwhile survives.
+function Remove-DmProvisioning {
+    param($State)
+
+    if ($null -ne $State) {
+        if ($State.CreatedSourcesValue -and (Test-Value $State.SourcesKeyPath $DsnName)) {
+            Remove-ItemProperty -Path $State.SourcesKeyPath -Name $DsnName -ErrorAction SilentlyContinue
+        }
+        if ($State.CreatedSourcesKey) {
+            $remaining = Get-ChildItem -Path $State.SourcesKeyPath -ErrorAction SilentlyContinue
+            if (-not $remaining) {
+                Remove-Item -Path $State.SourcesKeyPath -Force -ErrorAction SilentlyContinue
             }
+        }
+        if ($State.CreatedDsnKey) {
+            Remove-Item -Path $State.DsnKeyPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if ($State.CreatedDriverListValue) {
+            Remove-ItemProperty -Path $State.DriverListKeyPath -Name $DriverName -ErrorAction SilentlyContinue
+        }
+        if ($State.CreatedDriverKey) {
+            Remove-Item -Path $State.DriverKeyPath -Recurse -Force -ErrorAction SilentlyContinue
+        }
+        if ($State.CreatedDriverListKey) {
+            $remaining = Get-ChildItem -Path $State.DriverListKeyPath -ErrorAction SilentlyContinue
+            if (-not $remaining) {
+                Remove-Item -Path $State.DriverListKeyPath -Force -ErrorAction SilentlyContinue
+            }
+        }
+        foreach ($key in @($State.IniRootPath) + @($State.ParentKeys)) {
+            if (-not $State.ExistedBefore[$key]) {
+                Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
+            }
+        }
+    }
+
+    # Stop and reap the tier's gRPC server, then remove the minted TLS
+    # material and token.
+    Stop-TlsMaterial
+}
+
+# Default tier: provision (only when asked), require the registration, then
+# run the harness lifecycle and propagate its exit code.
+function Invoke-Lifecycle {
+    Test-StagedSetup
+
+    $provisioning = $null
+    $exitCode = 0
+    $failure = $null
+    $createdShapeTree = $false
+    $shapeRootRel = $null
+    $parentExistedBefore = @{}
+
+    try {
+        if ($Provision) {
+            $provisioning = New-DmProvisioning -DriverRegistration -CreateUserDsn
         }
 
         if (-not (Test-Path $DriverKey)) {
@@ -577,41 +668,7 @@ function Invoke-Lifecycle {
         if ($failure -or $exitCode -ne 0) {
             Write-DmDiagnostics
         }
-        # Remove only the keys and values this invocation created.
-        if ($createdSourcesValue) {
-            Remove-ItemProperty -Path $SourcesKey -Name $DsnName -ErrorAction SilentlyContinue
-        }
-        if ($createdSourcesKey) {
-            $remaining = Get-ChildItem -Path $SourcesKey -ErrorAction SilentlyContinue
-            if (-not $remaining) {
-                Remove-Item -Path $SourcesKey -Force -ErrorAction SilentlyContinue
-            }
-        }
-        if ($createdDsnKey) {
-            Remove-Item -Path $DsnKey -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        if ($createdDriverListValue) {
-            Remove-ItemProperty -Path $DriverListKey -Name $DriverName -ErrorAction SilentlyContinue
-        }
-        if ($createdDriverKey) {
-            Remove-Item -Path $DriverKey -Recurse -Force -ErrorAction SilentlyContinue
-        }
-        if ($createdDriverListKey) {
-            $remaining = Get-ChildItem -Path $DriverListKey -ErrorAction SilentlyContinue
-            if (-not $remaining) {
-                Remove-Item -Path $DriverListKey -Force -ErrorAction SilentlyContinue
-            }
-        }
-        # A Remove-Item on a non-empty registry key fails and is ignored, so a
-        # parent another process populated meanwhile survives.
-        foreach ($key in @($IniRoot, "HKCU:\SOFTWARE\ODBC", "HKCU:\SOFTWARE")) {
-            if (-not $existedBefore[$key]) {
-                Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
-            }
-        }
-        # Stop and reap the tier's gRPC server, then remove the minted TLS
-        # material and token.
-        Stop-TlsMaterial
+        Remove-DmProvisioning -State $provisioning
     }
 
     if ($failure) {
@@ -622,20 +679,34 @@ function Invoke-Lifecycle {
         # Check only the resources this invocation created; a pre-existing key or
         # a parent another process populated is not ours to remove.
         $leftovers = @()
-        if ($createdDriverKey -and (Test-Path $DriverKey)) {
-            $leftovers += $DriverKey
-        }
-        if ($createdDriverListValue -and (Test-Value $DriverListKey $DriverName)) {
-            $leftovers += "$DriverListKey\$DriverName"
-        }
-        if ($createdDriverListKey -and (Test-Path $DriverListKey)) {
-            $leftovers += $DriverListKey
-        }
-        if ($createdSourcesValue -and (Test-Value $SourcesKey $DsnName)) {
-            $leftovers += "$SourcesKey\$DsnName"
-        }
-        if ($createdDsnKey -and (Test-Path $DsnKey)) {
-            $leftovers += $DsnKey
+        if ($null -ne $provisioning) {
+            $state = $provisioning
+            if ($state.CreatedDriverKey -and (Test-Path $state.DriverKeyPath)) {
+                $leftovers += $state.DriverKeyPath
+            }
+            if ($state.CreatedDriverListValue -and (Test-Value $state.DriverListKeyPath $DriverName)) {
+                $leftovers += "$($state.DriverListKeyPath)\$DriverName"
+            }
+            if ($state.CreatedDriverListKey -and (Test-Path $state.DriverListKeyPath)) {
+                $leftovers += $state.DriverListKeyPath
+            }
+            if ($state.CreatedSourcesValue -and (Test-Value $state.SourcesKeyPath $DsnName)) {
+                $leftovers += "$($state.SourcesKeyPath)\$DsnName"
+            }
+            if ($state.CreatedSourcesKey -and (Test-Path $state.SourcesKeyPath)) {
+                $leftovers += $state.SourcesKeyPath
+            }
+            if ($state.CreatedDsnKey -and (Test-Path $state.DsnKeyPath)) {
+                $leftovers += $state.DsnKeyPath
+            }
+            if ($state.CreatedIniRoot -and (Test-Path $state.IniRootPath)) {
+                $leftovers += $state.IniRootPath
+            }
+            foreach ($key in $state.ParentKeys) {
+                if (-not $state.ExistedBefore[$key] -and (Test-Path $key)) {
+                    $leftovers += $key
+                }
+            }
         }
         if ($createdShapeTree -and $shapeRootRel -and (Test-Path (Join-Path "HKCU:" $shapeRootRel))) {
             $leftovers += (Join-Path "HKCU:" $shapeRootRel)
@@ -671,44 +742,11 @@ function Invoke-SetupSmoke {
 
     Test-StagedSetup
 
-    $createdDriverKey = $false
-    $createdDriverListKey = $false
-    $createdDriverListValue = $false
+    $provisioning = $null
 
     try {
         if ($Provision) {
-            if (-not (Test-Elevated)) {
-                Fail "HKLM driver registration requires an elevated shell; rerun from an elevated 64-bit PowerShell."
-            }
-            # Populate only a driver key this invocation created; an existing
-            # registration is never modified, but it must point at the staged
-            # DLLs so the smoke does not test a stale install.
-            if (Test-Path $DriverKey) {
-                $existing = Get-ItemProperty -Path $DriverKey -ErrorAction SilentlyContinue
-                if ($null -eq $existing -or $existing.Driver -ne $Dll -or $existing.Setup -ne $SetupDll) {
-                    $existingDriver = if ($null -ne $existing) { $existing.Driver } else { '<missing>' }
-                    $existingSetup = if ($null -ne $existing) { $existing.Setup } else { '<missing>' }
-                    Fail "the pre-existing driver key $DriverKey points at '$existingDriver' / '$existingSetup', not the staged DLLs; remove it or run on a clean machine."
-                }
-            } else {
-                $material = New-TlsMaterial
-                $endpoint = Start-GrpcSidecar -Material $material
-                Set-DriverValues -Endpoint $endpoint -Material $material
-                $script:TrustRoots = $material.CertPath
-                $createdDriverKey = $true
-            }
-
-            if (-not (Test-Path $DriverListKey)) {
-                New-Item -Path $DriverListKey -Force | Out-Null
-                $createdDriverListKey = $true
-            }
-            if (-not (Test-Value $DriverListKey $DriverName)) {
-                New-ItemProperty -Path $DriverListKey -Name $DriverName -Value "Installed" -PropertyType String -Force | Out-Null
-                $createdDriverListValue = $true
-            }
-            if (-not (Test-Path $IniRoot)) {
-                New-Item -Path $IniRoot -Force | Out-Null
-            }
+            $provisioning = New-DmProvisioning -DriverRegistration -EnsureIniRoot
         }
 
         # Preconditions for the smoke: a driver key and a user DSN tree.
@@ -749,28 +787,17 @@ function Invoke-SetupSmoke {
         Write-Host "Verification passed: no DSN was written and the driver key is intact." -ForegroundColor Green
     }
     finally {
-        # Clean up only the keys and values this invocation created.
-        if ($Provision) {
-            if ($createdDriverListValue) {
-                Remove-ItemProperty -Path $DriverListKey -Name $DriverName -ErrorAction SilentlyContinue
-            }
-            if ($createdDriverKey) {
-                Remove-Item -Path $DriverKey -Recurse -Force -ErrorAction SilentlyContinue
-            }
-            if ($createdDriverListKey) {
-                $remaining = Get-ChildItem -Path $DriverListKey -ErrorAction SilentlyContinue
-                if (-not $remaining) {
-                    Remove-Item -Path $DriverListKey -Force -ErrorAction SilentlyContinue
-                }
-            }
-            Stop-TlsMaterial
-        }
+        Remove-DmProvisioning -State $provisioning
     }
 }
 
-if ($SetupSmoke) {
-    Invoke-SetupSmoke
-    exit 0
-}
+# Run a tier only when the script is executed, not when a test dot-sources it
+# to exercise the provisioning helpers directly.
+if ($MyInvocation.InvocationName -ne '.') {
+    if ($SetupSmoke) {
+        Invoke-SetupSmoke
+        exit 0
+    }
 
-Invoke-Lifecycle
+    Invoke-Lifecycle
+}
