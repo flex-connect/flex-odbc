@@ -14,10 +14,13 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # CI builds are cold or cache-restored; incremental artifacts only inflate
+  # the shared Cargo cache and slow its save and restore.
+  CARGO_INCREMENTAL: "0"
 
 jobs:
   changes:
-    name: Detect documentation-only changes
+    name: Change detection
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
@@ -82,6 +85,9 @@ jobs:
           toolchain: 1.100.1
           components: rustfmt, clippy
 
+      # Only build saves the shared cache. Every other job restores it, so a
+      # job that finishes first cannot spend minutes compressing a duplicate
+      # that the cache then rejects.
       - name: Cache Cargo
         uses: actions/cache@v6
         with:
@@ -89,9 +95,8 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-build-
             ${{ runner.os }}-cargo-
 
       - name: Check formatting
@@ -137,43 +142,6 @@ jobs:
           if-no-files-found: error
 
   test:
-    needs: [changes]
-    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
-    runs-on: windows-latest
-    timeout-minutes: 30
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Install Rust
-        uses: dtolnay/rust-toolchain@v1
-        with:
-          toolchain: 1.100.1
-
-      - name: Cache Cargo
-        uses: actions/cache@v6
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            target
-          key: ${{ runner.os }}-cargo-test-${{ hashFiles('**/Cargo.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-cargo-test-
-            ${{ runner.os }}-cargo-build-
-            ${{ runner.os }}-cargo-
-
-      # These tiers compile from source and do not load the release DLL, so
-      # they run in parallel with the build job instead of waiting for it.
-      - name: Unit tests (host)
-        run: cargo test -p flex-odbc --lib -- --test-threads=1
-
-      - name: Proto contract tests
-        run: cargo test -p flex-odbc-proto -- --test-threads=1
-
-      - name: Client simulator tests
-        run: cargo test -p client-simulator -- --test-threads=1
-
-  abi:
     needs: [changes, build]
     if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-latest
@@ -187,17 +155,49 @@ jobs:
           toolchain: 1.100.1
 
       - name: Cache Cargo
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-abi-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-abi-
-            ${{ runner.os }}-cargo-test-
-            ${{ runner.os }}-cargo-build-
+            ${{ runner.os }}-cargo-
+
+      # These tiers compile from source and do not load the release DLL.
+      - name: Unit tests (host)
+        run: cargo test -p flex-odbc --lib -- --test-threads=1
+
+      - name: Proto contract tests
+        run: cargo test -p flex-odbc-proto -- --test-threads=1
+
+      - name: Client simulator tests
+        run: cargo test -p client-simulator -- --test-threads=1
+
+  abi_test:
+    name: abi-test
+    needs: [changes, build]
+    if: ${{ !cancelled() && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
             ${{ runner.os }}-cargo-
 
       - name: Download binaries
@@ -268,6 +268,7 @@ jobs:
         run: .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup
 
   conformance:
+    name: Test harness and conformance
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
     runs-on: windows-latest
@@ -281,24 +282,22 @@ jobs:
           toolchain: 1.100.1
 
       - name: Cache Cargo
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-conformance-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-conformance-
-            ${{ runner.os }}-cargo-build-
             ${{ runner.os }}-cargo-
 
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
 
   dm-tier:
-    name: Driver Manager tier (provisioned)
-    needs: [changes, build, test, abi]
+    name: Driver Manager tier
+    needs: [changes, build, test, abi_test]
     if: ${{ always() && !cancelled() && needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-latest
     steps:
@@ -307,17 +306,17 @@ jobs:
         run: |
           $ErrorActionPreference = "Stop"
           $results = @{
-              changes = '${{ needs.changes.result }}'
-              build   = '${{ needs.build.result }}'
-              test    = '${{ needs.test.result }}'
-              abi     = '${{ needs.abi.result }}'
+              changes  = '${{ needs.changes.result }}'
+              build    = '${{ needs.build.result }}'
+              test     = '${{ needs.test.result }}'
+              abi_test = '${{ needs.abi_test.result }}'
           }
-          foreach ($name in @('changes', 'build', 'test', 'abi')) {
+          foreach ($name in @('changes', 'build', 'test', 'abi_test')) {
               if ($results[$name] -notin @('success', 'skipped')) {
                   throw "$name ended $($results[$name])"
               }
           }
-          Write-Host "The Driver Manager tier runs in the abi job; this job preserves the required check name."
+          Write-Host "The Driver Manager tier runs in the abi-test job; this job preserves the required check name."
 
   rust-sample:
     needs: build
@@ -337,15 +336,14 @@ jobs:
           toolchain: 1.100.1
 
       - name: Cache Cargo
-        uses: actions/cache@v6
+        uses: actions/cache/restore@v6
         with:
           path: |
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: ${{ runner.os }}-cargo-build-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            ${{ runner.os }}-cargo-build-
             ${{ runner.os }}-cargo-
 
       - name: Test Rust sample (unit)
