@@ -44,6 +44,8 @@
       "PowerShell(docker inspect:*)",
       "PowerShell(.\\scripts\\test.ps1:*)",
       "PowerShell(scripts\\test.ps1:*)",
+      "PowerShell(.\\scripts\\gate.ps1:*)",
+      "PowerShell(scripts\\gate.ps1:*)",
       "PowerShell(.\\scripts\\build-sdk.ps1:*)",
       "WebFetch(domain:learn.microsoft.com)"
     ],

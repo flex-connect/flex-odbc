@@ -41,9 +41,10 @@ Stage machine:
   your report; anything substantive goes back to `odbc-coder` through a new
   Agent call, then the reviewer again if needed. Record deferrals in
   `docs/deferred.md`. Set `stage: reviewed`.
-- `reviewed` — run the D3 gate once if the reviewer has not, record the gate
-  result in `notes`, set `stage: reviewed`, and stop. The runner performs the
-  delivery: push, PR, CI, and squash merge. Do not push, open a PR, or merge.
+- `reviewed` — run the D3 gate once via `.\scripts\gate.ps1` if the reviewer
+  has not, record the gate result in `notes`, set `stage: reviewed`, and stop.
+  The runner performs the delivery: push, PR, CI, and squash merge. Do not
+  push, open a PR, or merge.
 - `pr_open`, `merged` — delivery stages owned by the runner. Do not act on
   them; if you are started at one, stop and report.
 - `blocked` — stop. The scheduler moves to the next task; a blocked task is

@@ -21,8 +21,9 @@ push, or merge.
   stays exported because only `SQL_DROP` is mapped (roadmap D10).
 - Check wire neutrality when proto files move or change.
 - Verify placement and object ownership against ADR 0003 and `CLAUDE.md`.
-- Run `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
-  -- -D warnings`, and `.\scripts\test.ps1` once, not once per finding. Use
+- Run `.\scripts\gate.ps1` once, not once per finding. It skips the Rust gate
+  for a documentation-only diff and otherwise runs fmt, clippy, and
+  `test.ps1 -Parallel`; pass `-Sequential` to confirm a parallel failure. Use
   PowerShell on Windows (see `CLAUDE.md`). The architect decides worktree
   isolation (roadmap D5).
 - Report in 40 lines or fewer. List findings only as severity, `file:line`,
