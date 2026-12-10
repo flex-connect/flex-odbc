@@ -774,7 +774,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   provisioned 64-bit machine. Database/schema enumeration stays open
   (2026-12-05).
 
-### 2026-12-08 — Two DSN-seeding Fixture structs restore a deleted ODBC.INI root — open
+### 2026-12-08 — Two DSN-seeding Fixture structs restore a deleted ODBC.INI root — resolved (2026-12-09, task `6-setup-fixture-drop-order`)
 - Found by: reviewer, while reviewing `6-test-isolation-odbc-ini`
 - Observed: `test-harness/tests/setup_config_dsn.rs::Fixture` declares `_config`
   before `_root_guard`, and
@@ -787,9 +787,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   ODBC.INI reader either holds a live fixture or sets its own root.
 - Expected: a fixture restores the environment to its value from before the
   fixture, never to a deleted intermediate root.
-- Needed: declare `_root_guard` before `_config`/`sidecar` in the two structs
-  (and update the spec's "must not change" note). Low; test-only. Deferred
-  because the spec froze those files and the gate is otherwise green.
+- Needed: none. `_root_guard` is declared before `_config` and `sidecar` in the
+  two structs, the spec's "must not change" note now freezes that order, and
+  `dropping_the_fixture_restores_the_odbc_ini_root` in each file asserts the
+  prior `FLEX_ODBC_ODBCINI_ROOT` value is restored after the fixture drops.
 
 ### 2026-12-06 — Direct-FFI and conformance connect tests read the real ODBC.INI — resolved
 - Found by: coder, while implementing `6-setup-dsn-resolution`
