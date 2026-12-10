@@ -376,8 +376,41 @@ present. The authorization-code flow requires `authorization_endpoint` and
 `token_endpoint`; the device-code flow requires `token_endpoint` and
 `device_authorization_endpoint`. Missing required metadata or a non-https
 advertised endpoint is `HY000` (an explicit key with the same defect is
-`IM001`); a network or TLS failure is `08001`. Metadata is cached per issuer
-for the process lifetime; a new process re-fetches.
+`IM001`); a network or TLS failure is `08001`.
+
+**Discovery cache.** Metadata is cached per normalized issuer (exactly one
+trailing `/` removed, as above) in a process-global, in-memory cache; nothing
+is persisted, and a new process fetches again.
+
+- **TTL.** An entry is fresh while `now - fetched_at < 300 seconds`, where
+  `fetched_at` is the monotonic time the fetch completed. A fresh entry is
+  served without a request. At `now - fetched_at >= 300 seconds` the entry is
+  stale: the next acquisition re-fetches, and a successful fetch resets
+  `fetched_at`. The TTL is fixed at five minutes in v1; it has no configuration
+  key.
+- **Expiry failure.** A stale entry is not served while its re-fetch runs. If
+  the re-fetch fails, the error is the ordinary discovery mapping — malformed
+  JSON or a missing or non-https required endpoint is `HY000`, an issuer
+  mismatch is `IM001`, a network or TLS failure is `08001` — and the entry is
+  discarded, so the next acquisition fetches again instead of serving metadata
+  past its TTL.
+- **Single-flight.** Concurrent acquisitions that need discovery for the same
+  normalized issuer — a cold fetch, an expiry re-fetch, or a token-failure
+  re-fetch — share one in-flight HTTP request and observe the same result or
+  the same failure.
+- **Token-failure trigger.** When a token request (code exchange,
+  client-credentials, refresh, or device-code poll) against an endpoint
+  supplied by discovery fails with a transport error (`08001`: network, TLS,
+  or timeout), the host re-fetches that issuer's metadata once, best-effort, so
+  a later acquisition uses the new endpoints. The current call still surfaces
+  its original `08001` and does not retry the token request. A successful
+  re-fetch replaces the cached metadata and resets `fetched_at`; a failed
+  re-fetch keeps the previous metadata unchanged and does not replace the error
+  being reported. A token failure that is not a transport error — an OAuth
+  `error` classified by decision 8, a malformed response (`HY000`), or a
+  non-success HTTP status from the endpoint — does not trigger a re-fetch. An
+  explicitly configured endpoint never triggers one: discovery is not
+  consulted, so there is nothing to re-fetch.
 
 **Token requests.**
 
