@@ -1,8 +1,9 @@
 # Agreed architecture findings
 
 Current state (2026-12-10): all five accepted findings (F1, F2, F3, F5, F6) are
-fixed and merged, and F4 remains withdrawn. Each finding below carries a
-**Resolution** line naming the landed task, branch, and PR; the Resolution
+fixed and merged, and F4 remains withdrawn. Each accepted finding below
+carries a **Resolution** line naming the landed task, branch, and PR; the
+Resolution
 section records the evidence. Two follow-ups found alongside the fixes are
 still open and tracked in `docs/deferred.md`.
 
