@@ -1,5 +1,11 @@
 # Agreed architecture findings
 
+Current state (2026-12-10): all five accepted findings (F1, F2, F3, F5, F6) are
+fixed and merged, and F4 remains withdrawn. Each finding below carries a
+**Resolution** line naming the landed task, branch, and PR; the Resolution
+section records the evidence. Two follow-ups found alongside the fixes are
+still open and tracked in `docs/deferred.md`.
+
 Produced by the two-agent anti-pattern audit (2026-12-09) on `origin/main` @
 `5b13492`, in the `feat/code-map-evaluation` worktree. The tree is gRPC-only.
 
@@ -24,8 +30,9 @@ Produced by the two-agent anti-pattern audit (2026-12-09) on `origin/main` @
   exception and did not raise a false placement finding. The agent definition
   was corrected in the 2026-12-09 closeout.
 
-**Status (2026-12-09): all five accepted findings are fixed and merged, and the
-documentation drift is closed.** See Resolution below.
+**Status (2026-12-10): all five accepted findings are fixed and merged, and the
+documentation drift found alongside the audit is closed.** See Resolution below
+for the evidence.
 
 These are findings, not a rewrite plan. Each is scoped to one reviewable PR.
 Fix them through the normal roles (`odbc-coder` for code, architect for docs
@@ -43,6 +50,9 @@ and specs).
 
 ### F1 — high — best-effort teardown notifications can wait forever
 
+- **Resolution:** fixed by `arch-f1-teardown-deadline`
+  (`feat/teardown-deadline`), PR #307 (`58f664d`). Evidence in the Resolution
+  section.
 - Evidence: `sdk/src/odbc/ffi/statement.rs:58-75` — `notify_free_stmt` sends
   `FreeStmt` with `dbc.attributes.connection_timeout()` (`:73`) and ignores the
   reply; `sdk/src/odbc/ffi/allocation.rs:208` (`SQLFreeHandle(STMT)`) and
@@ -79,6 +89,8 @@ and specs).
 
 ### F2 — medium — `SQL_DIAG_RETURNCODE` reports `SQL_ERROR` after truncation warnings
 
+- **Resolution:** fixed by `arch-f2-diag-returncode` (`feat/diag-returncode`),
+  PR #310 (`260c269`). Evidence in the Resolution section.
 - Evidence: `sdk/src/odbc/diag.rs:69-78` — `DiagSink::set` stores
   `last_return_code = SQL_ERROR`; `:81-91` — `push` stores
   `SQL_SUCCESS_WITH_INFO`; `sdk/src/odbc/ffi/diagnostics.rs:138-143` and
@@ -106,6 +118,9 @@ and specs).
 
 ### F3 — medium — a contained server-side handler panic tears down the environment
 
+- **Resolution:** fixed by `arch-f3-server-panic`
+  (`feat/server-panic-mapping`), PR #308 (`8f06b58`). Evidence in the
+  Resolution section.
 - Evidence: `crates/flex-odbc-server/src/service.rs:94-96` answers a handler
   panic with `Status::internal`; `:91-93` answers a closed session with
   `failed_precondition`. `crates/flex-odbc-server/src/session.rs:110-138`
@@ -138,6 +153,9 @@ and specs).
 
 ### F5 — low — dead pipe-era command-line API survives the gRPC-only switch
 
+- **Resolution:** fixed by `arch-f5-dead-command-spec`
+  (`feat/platform-dead-command-spec`), PR #309 (`131787f`). Evidence in the
+  Resolution section.
 - Evidence: `sdk/src/platform.rs:398-426` — `CommandSpec::parse` resolves a
   relative program against `base_dir` (the DLL directory); `:469` —
   `resolve_program`. The only uses are the method's own tests
@@ -157,6 +175,8 @@ and specs).
 
 ### F6 — low — the ABI tier is one 32,237-line file with duplicated symbol loading
 
+- **Resolution:** fixed by `arch-f6-abi-split` (`feat/abi-exports-split`),
+  PR #315 (`aaae092`). Evidence in the Resolution section.
 - Evidence: `sdk/abi-tests/tests/exports.rs` is 32,237 lines (30,554 non-blank) with 98 `#[test]`
   functions and 94 separate `let alloc: Symbol<…>` bindings; its `with_mock`
   helper (`:745`) is used by only 9 cases. `sdk/abi-tests/` also holds
