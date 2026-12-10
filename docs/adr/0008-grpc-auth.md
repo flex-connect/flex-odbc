@@ -8,7 +8,7 @@
   token-file source remains. Amended 2026-12-09 by
   `7-grpc-credential-lifecycle-adr`: decision 10 settles the credential
   lifecycle and the host/tooling boundary; deployment automation remains
-  operator-owned tooling. Amended 2026-12-10 by `7-grpc-system-trust-adr`:
+  operator-owned tooling. Amended 2026-12-09 by `7-grpc-system-trust-adr`:
   decision 1 removes `TransportTlsCa`, decision 2 narrows server trust to the
   Windows system store only, and decision 11 settles the test-only trust seam.
   The deployment and operator guide is
@@ -454,12 +454,13 @@ release build:
 
 - A Cargo feature `test-trust-roots` on `flex-odbc`, off by default. The
   release DLL and every shipped artifact are built without it.
-- Under the feature, a process-global trust-root injection is consulted when
-  the gRPC client plan is built. The injected PEM replaces only the root set;
-  hostname verification, the TLS 1.2 floor, the client identity, and the token
-  path are unchanged. A guard installs the roots before `SQLAllocHandle(ENV)`
-  and clears them when dropped; the test tiers remain serialized
-  (`--test-threads=1`).
+- The seam is compiled for the host crate's own unit tests under `cfg(test)`
+  and for the external tiers under the feature. Under it, a process-global
+  trust-root injection is consulted when the gRPC client plan is built. The
+  injected PEM replaces only the root set; hostname verification, the TLS 1.2
+  floor, the client identity, and the token path are unchanged. A guard
+  installs the roots before `SQLAllocHandle(ENV)` and clears them when
+  dropped; the test tiers remain serialized (`--test-threads=1`).
 - `flex-odbc-test-support` enables the feature and wraps the guard, so the
   fixture hands the server certificate PEM to the seam instead of writing
   `TransportTlsCa` into the driver key.
@@ -475,9 +476,14 @@ release build:
   `flex_odbc.dll` is never used for a TLS conformance run. If a DLL without
   the seam is loaded, the TLS cases fail with an explicit "test trust seam
   absent" error rather than silently falling back to the system store.
+- Release builds are package-scoped (`cargo build --release -p flex-odbc`,
+  never `--workspace --release` for the shipped DLL), so feature unification
+  from a test-only dependency cannot compile the seam into the release
+  artifact. The gate also asserts that the release DLL exports no
+  `FlexOdbcTest*` symbol, in addition to the ODBC export-table check.
 - The seam is unreachable from a driver key, DSN, connection string, or
   environment variable. It exists only in a test artifact compiled with the
-  feature.
+  feature (or the crate's own `cfg(test)` build).
 
 This decision adds no wire field, SQLSTATE, or production configuration.
 Rejected alternatives are in the next section.
@@ -578,7 +584,8 @@ Rejected alternatives are in the next section.
   validation; a server that accepts a call without the required credential
   violates this ADR.
 - The `7-grpc-system-trust` task removes `TransportTlsCa` from
-  `sdk/src/config.rs`, makes `sdk/src/transport.rs` use the native store
+  `sdk/src/config.rs`, removes the config root field from
+  `sdk/src/transport.rs`, makes `sdk/src/ipc/grpc.rs` use the native store
   unconditionally, replaces the fixture's driver-key writes with the test
   seam, and updates the ABI, harness, and script tiers. It changes no wire
   field or SQLSTATE.

@@ -28,7 +28,7 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-10 — gRPC system trust only; follow-ups for the removed CA key — open
+### 2026-12-09 — gRPC system trust only; follow-ups for the removed CA key — open
 - Found by: architect, task `7-grpc-system-trust-adr`
 - Observed: ADR 0008 decisions 1-2 remove `TransportTlsCa` and make the
   Windows system store the only server-trust source; decision 11 settles a
@@ -41,10 +41,12 @@ driver behavior to resolve an item silently.
   decision record; ADR 0008 supersedes its `TransportTlsCa` row. Historical
   test specs stay as written.
 - Needed: the queued `7-grpc-system-trust` implementation removes the key from
-  `sdk/src/config.rs` and the PEM-root branch from `sdk/src/transport.rs`,
-  moves the fixture to the test seam, and updates `scripts/build-sdk.ps1` and
-  `scripts/test-dm.ps1`. The gate builds a feature-enabled test DLL for the
-  ABI and `--dll` tiers; the release DLL and its ODBC export table stay
+  `sdk/src/config.rs` and the PEM-root branch from `sdk/src/transport.rs` and
+  `sdk/src/ipc/grpc.rs`, moves the fixture to the test seam, and updates
+  `scripts/build-sdk.ps1` and `scripts/test-dm.ps1`; its task record must add
+  those scripts to its scope. The gate builds a feature-enabled test DLL for
+  the ABI and `--dll` tiers and asserts the release DLL exports no
+  `FlexOdbcTest*` symbol; the release DLL and its ODBC export table stay
   unchanged. Close this entry when the implementation and
   `8-auth-docs-reconcile` land.
 

@@ -492,8 +492,10 @@ New-ItemProperty -Path $key -Name TransportTokenFile -Value 'sidecar.token' `
   -PropertyType String -Force | Out-Null
 ```
 
-`scripts\build-sdk.ps1 -Register` performs an equivalent registration when
-given the endpoint. The full key reference, endpoint
+The queued `7-grpc-system-trust` makes `scripts\build-sdk.ps1 -Register` take
+the endpoint and credential without `-TlsCa`; until it lands the script still
+requires `-TlsCa`, and the driver ignores the value it writes. The full key
+reference, endpoint
 grammar, TLS provisioning, and
 the configuration and transport failure SQLSTATE table are in
 https://github.com/flex-connect/flex-odbc/blob/main/docs/grpc-deployment.md.

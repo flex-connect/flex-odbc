@@ -55,11 +55,13 @@ sidecar:
 driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
 `config\setup-schema.json` beside the driver, and sets the user
 `FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration also requires the
-sidecar's `-TransportEndpoint` plus, for mutual TLS, the client certificate, or
-`-TokenFile`, because the driver key must carry a usable TLS gRPC
-configuration. Server trust comes from the Windows system store, so there is
-no `-TlsCa` option and no `TransportTlsCa` value (ADR 0008 decisions 1-2).
-Registration requires elevation; run the
+sidecar's `-TransportEndpoint` and a credential (`-TokenFile`, or a client
+certificate pair), because the driver key must carry a usable TLS gRPC
+configuration. Server trust comes from the Windows system store (ADR 0008
+decisions 1-2). The queued `7-grpc-system-trust` updates the script: it removes
+`-TlsCa` and the `TransportTlsCa` write and adds the client-certificate
+options. Until that task lands the script still requires `-TlsCa`, and the
+driver ignores the value it writes. Registration requires elevation; run the
 script from an elevated shell to avoid the prompt. The default build does not
 register; the Driver Manager steps at the end of CI's `build-test` job run
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which provisions
@@ -208,9 +210,9 @@ golden tiers: the lifecycle against the Rust sample, and `--replay` and
 `--queries` against all three samples.
 
 The gRPC TLS tiers need the fixture's minted CA to be trusted. The release
-driver is system-store-only (ADR 0008 decision 2), so the gate also builds a
-**feature-enabled test DLL** and passes it explicitly to the ABI and `--dll`
-tiers, for example:
+driver is system-store-only (ADR 0008 decision 2), so the queued
+`7-grpc-system-trust` adds a **feature-enabled test DLL** that the ABI and
+`--dll` tiers load explicitly:
 
 ```powershell
 cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
@@ -219,9 +221,12 @@ cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dl
 The `test-trust-roots` feature adds a process-global root injection and two
 non-ODBC test exports (`FlexOdbcTestSetTrustRoots` / `FlexOdbcTestClearTrustRoots`).
 It is off in the release build, so `target\release\flex_odbc.dll` and its
-export table are unchanged. A release DLL is never used for a TLS conformance
+export table are unchanged; the gate also asserts that the release DLL exports
+no `FlexOdbcTest*` symbol. A release DLL is never used for a TLS conformance
 run: a DLL without the seam fails the TLS cases with an explicit "test trust
-seam absent" error instead of silently using the system store.
+seam absent" error instead of silently using the system store. Until
+`7-grpc-system-trust` lands, the current tiers still use the fixture's
+`TransportTlsCa` value; the commands below show the target state.
 
 By hand:
 
@@ -270,8 +275,9 @@ target\debug\flex-odbc-test-harness.exe --dll target\test-dll\debug\flex_odbc.dl
 `test-harness` is a reusable conformance harness for any sidecar implementation,
 not just the samples. The implementer-facing walkthrough of the protocol,
 server lifecycle, paging, SQLSTATE ownership, and testing is
-[docs/sidecar-guide.md](docs/sidecar-guide.md). Build the feature-enabled test
-driver and run the CLI against your sidecar:
+[docs/sidecar-guide.md](docs/sidecar-guide.md). The queued
+`7-grpc-system-trust` adds the feature-enabled test driver; the target command
+is:
 
 ```powershell
 cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
