@@ -60,6 +60,22 @@ const SIDECAR_DISCOVERY_URL: &str = "MOCK_SIDECAR_AUTH_OAUTH2_DISCOVERY_URL";
 const SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT: &str =
     "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT";
 
+/// The mock sidecar's `OAuth2Provider.token_response_fields` knobs.
+const TOKEN_RESPONSE_ACCESS_TOKEN: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN";
+const TOKEN_RESPONSE_TOKEN_TYPE: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_TOKEN_TYPE";
+const TOKEN_RESPONSE_EXPIRES_IN: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_EXPIRES_IN";
+const TOKEN_RESPONSE_REFRESH_TOKEN: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_REFRESH_TOKEN";
+const TOKEN_RESPONSE_SCOPE: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_SCOPE";
+const TOKEN_RESPONSE_EXPIRY_MODE: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_EXPIRY_MODE";
+
+/// The non-default JSON keys `TokenMode::RenamedFields` emits. The sidecar map
+/// must name exactly these for the host to parse the scripted reply.
+const RENAMED_ACCESS_TOKEN: &str = "renamed_access_token";
+const RENAMED_TOKEN_TYPE: &str = "renamed_token_type";
+const RENAMED_EXPIRES_IN: &str = "renamed_expires_in";
+const RENAMED_REFRESH_TOKEN: &str = "renamed_refresh_token";
+const RENAMED_SCOPE: &str = "renamed_scope";
+
 /// Clears the process-global seams and points the protected store at a
 /// throwaway directory before and after a test.
 struct Seams {
@@ -305,6 +321,61 @@ fn install_provider(sidecar: &SidecarConfig, suffix: &str) {
 /// endpoints and no issuer, so discovery is the only way the flow can resolve.
 fn discovery_provider(sidecar: &SidecarConfig, url: &str) {
     sidecar.set_env(SIDECAR_DISCOVERY_URL, url);
+}
+
+/// Point the sidecar provider's token-response map at the non-default keys the
+/// `RenamedFields` fixture emits, with the given expiry interpretation.
+fn renamed_field_provider(sidecar: &SidecarConfig, expiry_mode: &str) {
+    sidecar.set_env(TOKEN_RESPONSE_ACCESS_TOKEN, RENAMED_ACCESS_TOKEN);
+    sidecar.set_env(TOKEN_RESPONSE_TOKEN_TYPE, RENAMED_TOKEN_TYPE);
+    sidecar.set_env(TOKEN_RESPONSE_EXPIRES_IN, RENAMED_EXPIRES_IN);
+    sidecar.set_env(TOKEN_RESPONSE_REFRESH_TOKEN, RENAMED_REFRESH_TOKEN);
+    sidecar.set_env(TOKEN_RESPONSE_SCOPE, RENAMED_SCOPE);
+    sidecar.set_env(TOKEN_RESPONSE_EXPIRY_MODE, expiry_mode);
+}
+
+/// A literal pre-acquired token with a fully valid explicit client-credentials
+/// configuration: only the sidecar's token-response map can fail this connect.
+fn literal_token_with_valid_config(unique: &str) -> String {
+    format!(
+        "OAuth2AccessToken=literal-{unique};\
+         OAuth2Preset=client_credentials;\
+         OAuth2ClientId=invalid-map-{unique};\
+         OAuth2ClientSecret=invalid-map-secret-{unique};\
+         OAuth2TokenEndpoint=https://token-invalid-map-{unique}.invalid/token;\
+         OAuth2HttpTimeoutMs=2000"
+    )
+}
+
+/// An invalid sidecar token-response map must fail closed with `IM001` before
+/// any token request, even when a literal access token means no response would
+/// be parsed.
+fn assert_invalid_field_map(
+    transport: &ScriptedTransport,
+    unique: &str,
+    configure: impl Fn(&SidecarConfig),
+) {
+    let sidecar = fixture("auth-both");
+    install_provider(&sidecar, unique);
+    configure(&sidecar);
+    let text = literal_token_with_valid_config(unique);
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_ERROR,
+        "{unique}: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", unique);
+    assert!(
+        transport.requests().is_empty(),
+        "{unique}: an invalid map must fail before any request: {:?}",
+        transport.requests()
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
 }
 
 #[test]
@@ -2504,4 +2575,137 @@ fn discovery_url_issuer_mismatch_is_im001_end_to_end() {
     );
     free_pair(env, dbc);
     drop(sidecar);
+}
+
+#[test]
+fn sidecar_token_response_field_names_drive_the_connect() {
+    let _seams = begin();
+
+    // Relative seconds: the renamed expires_in is a duration, so the computed
+    // expiry is in the future and the second connect reuses the cached token.
+    {
+        let transport =
+            install_scripted_transport(ScriptedTransport::new().token(TokenMode::RenamedFields));
+        let sidecar = fixture("auth-both");
+        install_provider(&sidecar, "renamed-relative");
+        renamed_field_provider(&sidecar, "relative_seconds");
+        let text = client_credentials("renamed-relative");
+
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        assert_eq!(
+            connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let requests = transport.token_requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "one token request expected: {requests:?}"
+        );
+        assert_eq!(requests[0].field("grant_type"), Some("client_credentials"));
+
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        assert_eq!(
+            transport.token_requests().len(),
+            1,
+            "a relative expiry in the future must be reused"
+        );
+        free_pair(env, dbc);
+        drop(sidecar);
+    }
+
+    // Absolute Unix seconds: the same renamed expires_in the relative case
+    // reads as a 3600-second duration is now a 1970 Unix timestamp, so the
+    // token is already expired and the second connect refreshes with the
+    // renamed refresh token instead of reusing the cached access token.
+    {
+        let transport =
+            install_scripted_transport(ScriptedTransport::new().token(TokenMode::RenamedFields));
+        let sidecar = fixture("auth-both");
+        install_provider(&sidecar, "renamed-absolute");
+        renamed_field_provider(&sidecar, "absolute_unix_seconds");
+        let text = client_credentials("renamed-absolute");
+
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        assert_eq!(
+            connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let requests = transport.token_requests();
+        assert_eq!(
+            requests.len(),
+            1,
+            "one token request expected: {requests:?}"
+        );
+        assert_eq!(requests[0].field("grant_type"), Some("client_credentials"));
+
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let requests = transport.token_requests();
+        assert_eq!(
+            requests.len(),
+            2,
+            "a past absolute expiry must not be reused: {requests:?}"
+        );
+        assert_eq!(
+            requests[1].field("grant_type"),
+            Some("refresh_token"),
+            "the renamed refresh_token must drive the silent refresh"
+        );
+        free_pair(env, dbc);
+        drop(sidecar);
+    }
+}
+
+#[test]
+fn invalid_sidecar_token_response_field_map_is_im001_end_to_end() {
+    let _seams = begin();
+    let transport = transport();
+
+    // `error` is reserved for the OAuth error object.
+    assert_invalid_field_map(&transport, "reserved", |sidecar| {
+        sidecar.set_env(TOKEN_RESPONSE_ACCESS_TOKEN, "error");
+    });
+
+    // Two effective names must not collide.
+    assert_invalid_field_map(&transport, "duplicate", |sidecar| {
+        sidecar.set_env(TOKEN_RESPONSE_ACCESS_TOKEN, "duplicate_name");
+        sidecar.set_env(TOKEN_RESPONSE_TOKEN_TYPE, "duplicate_name");
+    });
+
+    // A non-empty name is at most 128 UTF-8 bytes.
+    let over_length = "x".repeat(129);
+    assert_invalid_field_map(&transport, "over-length", |sidecar| {
+        sidecar.set_env(TOKEN_RESPONSE_ACCESS_TOKEN, &over_length);
+    });
+
+    // No C0 control character (U+0000-U+001F) and no DEL (U+007F).
+    assert_invalid_field_map(&transport, "control", |sidecar| {
+        sidecar.set_env(TOKEN_RESPONSE_ACCESS_TOKEN, "bad\u{1}name");
+    });
+    assert_invalid_field_map(&transport, "del", |sidecar| {
+        sidecar.set_env(TOKEN_RESPONSE_ACCESS_TOKEN, "bad\u{7f}name");
+    });
+
+    // An expiry-mode value outside the enum is rejected.
+    assert_invalid_field_map(&transport, "unknown-expiry-mode", |sidecar| {
+        sidecar.set_env(TOKEN_RESPONSE_EXPIRY_MODE, "not_a_mode");
+    });
 }
