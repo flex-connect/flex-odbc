@@ -109,8 +109,8 @@ jobs:
       - name: Build driver
         run: cargo build --release -p flex-odbc
 
-      - name: Build harness and mock sidecar
-        run: cargo build -p flex-odbc-test-harness
+      - name: Build harness, mock sidecar, and callback helper
+        run: cargo build -p flex-odbc-test-harness -p flex-odbc-oauth-callback
 
       - name: Build SDK artifacts
         shell: pwsh
@@ -130,6 +130,7 @@ jobs:
               (Join-Path $release "config\setup-schema.json"),
               (Join-Path $debug "flex-odbc-test-harness.exe"),
               (Join-Path $debug "flex-odbc-mock-sidecar.exe"),
+              (Join-Path $debug "flex-odbc-oauth-callback.exe"),
               (Join-Path $debug "rust-sidecar.exe"))) {
               if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
               Copy-Item $file $artifacts
@@ -318,6 +319,12 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
             ${{ runner.os }}-cargo-
+
+      # A test fixture that is a separate binary is not built by `cargo test`.
+      # The OAuth2 custom-scheme cases stage flex-odbc-oauth-callback.exe from
+      # the target directory, so build it before running the harness tests.
+      - name: Build callback helper fixture
+        run: cargo build -p flex-odbc-oauth-callback
 
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1

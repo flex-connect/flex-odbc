@@ -781,6 +781,7 @@ succeed or skip.
 cargo test -p flex-odbc --lib                                  # unit only
 cargo build --release -p flex-odbc-setup                       # flex_odbc_setup.dll (setup ABI)
 cargo build -p flex-odbc-test-harness                          # CLI + mock sidecar (ABI needs it)
+cargo build -p flex-odbc-oauth-callback                        # callback helper staged by the custom-scheme tests
 cargo test -p flex-odbc-rust-sample -- --test-threads=1        # sample unit tests
 cargo test -p flex-odbc-abi-tests                              # ABI (build both DLLs first)
 cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + SDK -> mock
@@ -827,8 +828,12 @@ The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
 sidecar it starts, so the CSV-backed samples need no manual environment.
 `cargo test -p flex-odbc-test-harness` builds the mock sidecar for its own
 tests; the ABI tests need that binary and `flex_odbc.dll` from a prior
-`cargo build`. `dll_path()` loads the most recently built of the release and
-debug DLLs (override with `FLEX_ODBC_DLL`), so build the profile you mean to
+`cargo build`. A fixture that is a separate binary is not built by `cargo
+test`: the OAuth2 custom-scheme cases spawn `flex-odbc-oauth-callback.exe` from
+the target directory, so run `cargo build -p flex-odbc-oauth-callback` first
+(`scripts/test.ps1` and the CI conformance job do this explicitly).
+`dll_path()` loads the most recently built of the release and debug DLLs
+(override with `FLEX_ODBC_DLL`), so build the profile you mean to
 test; `scripts/test.ps1` builds `--release` first and is the reliable entry
 point. `scripts/test.ps1` builds the Rust, C#, and Java samples, runs
 the lifecycle in library and DLL modes against the Rust sample, and runs
