@@ -792,9 +792,12 @@ the ABI suite serializes on `CONFIG_ENV_LOCK`; four tests would duplicate the
 setup and re-acquire the lock. The precedent is the single
 `attributes_through_the_dll` (line 8592) covering all four ANSI forms.
 
-Add to `EXPORTED` (line 264, currently `[&str; 48]`):
+Add to `sdk/abi-tests/exported-symbols.txt`:
 `"SQLSetConnectAttrW"`, `"SQLGetConnectAttrW"`, `"SQLSetStmtAttrW"`,
-`"SQLGetStmtAttrW"` beside their ANSI entries (lines 309-312). Resolve them
+`"SQLGetStmtAttrW"` beside their ANSI entries. The ABI test
+(`sdk/abi-tests/tests/export_table.rs`) and `scripts/test.ps1` compare the
+actual DLL export table against this shared list in both directions; there is
+no `EXPORTED` array or script export array to grow. Resolve them
 with the existing `SetAttrFn` (line 131) and `GetAttrFn` (line 132); no new
 alias is needed. Reuse `wide` (line 10637) and `diagnostic_state` (line
 10649).
@@ -914,11 +917,14 @@ count):
   Integer branch unchanged.
 - `sdk/src/odbc/ffi/mod.rs`: add the four to the `connection`/`statement`
   re-export lists.
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` `[&str; 48]` -> `[&str; 52]`
-  (line 264), adding the four beside lines 309-312; `exports_all_entrypoints`
-  then covers them. Add `wide_attributes_through_the_dll` (one sectioned
-  test).
-- `scripts/test.ps1`: add the four names beside lines 134-135.
+- `sdk/abi-tests/exported-symbols.txt`: add the four names beside their ANSI
+  entries. `sdk/abi-tests/tests/export_table.rs` compares the actual DLL export
+  table against this shared list in both directions, and `scripts/test.ps1`
+  reads the same list; there is no `EXPORTED` array or script export array to
+  grow. `exports_all_entrypoints` then covers them. Add
+  `wide_attributes_through_the_dll` (one sectioned test).
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 48 exports" -> "the 52 exports"
   (line 1); add four rows after the ANSI attribute rows (lines 66-69) with the
   byte-counted catalog rule, the integer widths, the `24000`/`HY011` gates,

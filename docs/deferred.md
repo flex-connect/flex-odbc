@@ -3762,7 +3762,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply the update when writes under `.claude/` are permitted. No code
   change.
 
-### 2026-12-07 — Phase 5 function specs still describe the removed `EXPORTED` — open
+### 2026-12-07 — Phase 5 function specs still describe the removed `EXPORTED` — resolved (2026-12-10 docs sweep)
 - Found by: architect, while landing `5-export-check-bidirectional` (F7)
 - Observed: the phase-5 per-function specs (for example
   `docs/test-specs/phase-5/wide-attributes.md` and the catalog specs) tell the
@@ -3771,8 +3771,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `sdk/abi-tests/exported-symbols.txt`, and the gates compare the actual table
   rather than a declared length.
 - Expected: future coder briefs and specs name the shared list.
-- Needed: update a spec when its function is next touched, or in a docs-only
-  sweep. No code change.
+- Needed: updated the phase-4/phase-5 specs and coder instructions to name
+  `sdk/abi-tests/exported-symbols.txt` and the actual-table comparison. No code
+  change.
 
 ## Test environment cleanup (F10)
 

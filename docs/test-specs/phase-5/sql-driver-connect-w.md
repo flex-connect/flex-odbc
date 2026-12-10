@@ -376,11 +376,14 @@ Mirror the ANSI tests by name and shape:
 
 ## Shared-file updates (coder)
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 37]` with
-  `SQLDriverConnectW` next to `SQLDriverConnect`; `exports_all_entrypoints`
-  then covers the symbol automatically.
-- `scripts/test.ps1`: add `'SQLDriverConnectW'` to the expected export array
-  (beside `'SQLDriverConnect'`).
+- `sdk/abi-tests/exported-symbols.txt`: add `SQLDriverConnectW` next to
+  `SQLDriverConnect`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol automatically.
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 36 exports" -> "the 37 exports"; add
   a `SQLDriverConnectW` row (reference-derived, ABI
   `driver_connect_w_through_the_dll`) and note the no-capture status.

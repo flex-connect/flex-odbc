@@ -517,10 +517,11 @@ brief.
   is already defined as unsupported; set it to `true`, and add
   `"SQL_API_SQLFOREIGNKEYS"` to the `exported_entrypoints_are_supported` test
   list.
-- **Exports.** `sdk/abi-tests/tests/exports.rs`: `EXPORTED` grows
-  `[&str; 56]` → `[&str; 57]` with `"SQLForeignKeys"` (no W form in this
-  slice). `scripts/test.ps1`: add `'SQLForeignKeys'` to the expected export
-  array, so the dumpbin check reports 57 exports.
+- **Exports.** `sdk/abi-tests/exported-symbols.txt`: add `"SQLForeignKeys"`
+  (no W form in this slice). The ABI test
+  (`sdk/abi-tests/tests/export_table.rs`) and `scripts/test.ps1` compare the
+  actual DLL export table against this shared list in both directions; there is
+  no `EXPORTED` array or script export array to grow.
 - **Supported-function counts.** `test-harness/tests/connection_get_functions.rs`:
   the comment becomes "57 exported symbols over 40 supported ids" (the
   seventeen W symbols are unchanged) and the `set_bits` assertion goes 41 → 42.

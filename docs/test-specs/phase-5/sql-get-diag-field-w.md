@@ -863,12 +863,15 @@ change. No new helper is expected.
 
 ## Shared-file updates (coder)
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 44]` with
-  `"SQLGetDiagFieldW"` beside `"SQLGetDiagField"` (line 273);
-  `exports_all_entrypoints` covers the symbol. Add `GetDiagFieldFn` and
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLGetDiagFieldW"` beside
+  `"SQLGetDiagField"`. `sdk/abi-tests/tests/export_table.rs` compares the
+  actual DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` covers the symbol. Add
+  `GetDiagFieldFn` and
   `get_diag_field_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLGetDiagFieldW'` beside `'SQLGetDiagField'`
-  (line 129).
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 43 exports" -> "the 44 exports"
   (line 1); add a `SQLGetDiagFieldW` row after `SQLGetDiagField` (line 60) with
   UTF-16LE `SQLSTATE`/`MESSAGE_TEXT`, **byte-counted even** `BufferLength` and

@@ -14,9 +14,9 @@ Task goal, verbatim from the queue:
 Architect decisions (fixed; do not reopen):
 
 - `sdk/abi-tests/exported-symbols.txt` is the one checked-in driver export
-  surface (82 `SQL*` names; client-simulator already reads it). The ABI test and
-  `scripts/test.ps1` must read it instead of private copies (`EXPORTED` and the
-  inline `$expected` array).
+  surface (client-simulator already reads it). The ABI test and
+  `scripts/test.ps1` read it as the only expected set; the private `EXPORTED`
+  array and the inline `$expected` array are gone.
 - Both directions fail: an expected name absent from the DLL ("missing export")
   and an actual `SQL*` export absent from the list ("unexpected export").
 - `scripts/test.ps1` additionally checks `flex_odbc_setup.dll`'s
@@ -52,10 +52,10 @@ surface, consumed by client-simulator, the ABI test, and `scripts/test.ps1`.
 - Adding an entrypoint means adding one line here; removing one means deleting
   its line. No second private copy is permitted in the test or the script.
 
-## Required ABI-test behavior (`sdk/abi-tests/tests/exports.rs`)
+## Required ABI-test behavior (`sdk/abi-tests/tests/export_table.rs`)
 
 1. **Read the shared list.** Parse `exported-symbols.txt` (compile-time
-   `include_str!` or a runtime path under `CARGO_MANIFEST_DIR`) instead of the
+   `include_str!` or a runtime path under `CARGO_MANIFEST_DIR`); there is no
    private `EXPORTED` array. Derive the expected driver set from the first
    token of each non-blank, non-comment line.
 2. **Load the actual export table.** Obtain the actual export names from the
@@ -127,8 +127,8 @@ when `dumpbin.exe` is unavailable, and run only after the build succeeds.
 
 - [ ] `cargo build -p flex-odbc` then
       `cargo test -p flex-odbc-abi-tests -- --test-threads=1` passes.
-- [ ] The ABI test reads `exported-symbols.txt`; deleting its private `EXPORTED`
-      array leaves no second driver list.
+- [ ] The ABI test reads `exported-symbols.txt`; the private `EXPORTED` array
+      is gone, leaving no second driver list.
 - [ ] The bidirectional comparison passes on the current 82 exports and prints
       the count.
 - [ ] The synthetic-extra unit test fails if the helper stops reporting

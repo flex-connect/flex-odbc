@@ -542,7 +542,7 @@ scenario, classified for replay. All rows are exercised in
 | `column_privileges_w_transport_failure` | A dead sidecar is `08S01`. | none / portable | ABI 17 |
 | `column_privileges_w_get_functions_id` | `SQLGetFunctions` reports id 56 supported for the ANSI/wide pair. | none / portable | ABI 18 |
 | `column_privileges_w_invalid_handles` | Null, DBC-as-STMT, freed, and post-disconnect statements are `SQL_INVALID_HANDLE`. | none / dm (reference-only; the DM gates invalid handles before the driver) | ABI 19 |
-| `column_privileges_w_export_surface` | `SQLColumnPrivilegesW` is exported and listed in `EXPORTED`; `exports_all_entrypoints` covers it. | none / portable | ABI surface |
+| `column_privileges_w_export_surface` | `SQLColumnPrivilegesW` is exported and listed in `sdk/abi-tests/exported-symbols.txt`; `exports_all_entrypoints` covers it. | none / portable | ABI surface |
 
 The mechanical replay rules in the skill apply to `ScenarioDefinition`s only, so
 these rows carry no `flex`/`capture-only` value. The golden `PENDING_REPLAY`
@@ -724,9 +724,12 @@ handle is already invalid), free the DBC and ENV under the lock, and remove
 
 ### Export surface
 
-- `EXPORTED` in `sdk/abi-tests/tests/exports.rs` grows `[&str; 81]` ->
-  `[&str; 82]` with `"SQLColumnPrivilegesW"` after `"SQLColumnPrivileges"`
-  (line 509), and `exports_all_entrypoints` then covers the symbol; no separate
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLColumnPrivilegesW"` after
+  `"SQLColumnPrivileges"`. `sdk/abi-tests/tests/export_table.rs` compares the
+  actual DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol; no separate
   test body is needed for `column_privileges_w_export_surface`.
 
 ### Unit tests
@@ -838,14 +841,17 @@ Per-scenario replay outcome (no capture scenario is added):
 Numbers recomputed from the tree on this branch; do not copy them from the
 brief.
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` grows `[&str; 81]` ->
-  `[&str; 82]` with `"SQLColumnPrivilegesW"` after `"SQLColumnPrivileges"`
-  (line 509); `exports_all_entrypoints` then covers the symbol. Add
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLColumnPrivilegesW"` after
+  `"SQLColumnPrivileges"`. `sdk/abi-tests/tests/export_table.rs` compares the
+  actual DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add
   `ColumnPrivilegesWFn` (beside `ColumnPrivilegesFn`, line 257), the
   `SQL_API_SQLCOLUMNPRIVILEGES` (56) constant, and
   `column_privileges_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLColumnPrivilegesW'` beside
-  `'SQLColumnPrivileges'` (line 148), so the dumpbin check reports 82 exports.
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 81 exports" -> "the 82 exports"
   (line 1); add a `SQLColumnPrivilegesW` row after `SQLColumnPrivileges`
   (line 93) with UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..4`, the

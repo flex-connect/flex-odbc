@@ -699,9 +699,10 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs`: `primary_keys_w_through_the_dll` (line
-  9376) is the wide ABI shape; the ANSI `SQLForeignKeys` export is already in
-  `EXPORTED` (line 325), so add `ForeignKeysFn` and the wide test beside it.
+- `sdk/abi-tests/tests/catalog.rs`: `primary_keys_w_through_the_dll` is the
+  wide ABI shape; the ANSI `SQLForeignKeys` export is already in
+  `sdk/abi-tests/exported-symbols.txt`, so add `ForeignKeysFn` and the wide test
+  beside it.
 - `test-harness/tests/statement_foreign_keys.rs`: the SDK conformance test of
   record for the ANSI channel (the fourteen reference columns and types, the
   three modes, the literal `c%` probe, the both-null `HY009`, the negative
@@ -778,13 +779,16 @@ Per-scenario replay outcome (no capture scenario is added):
 Numbers recomputed from the tree on this branch; do not copy them from the
 brief.
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` grows `[&str; 57]` -> `[&str;
-  58]` with `"SQLForeignKeysW"` after `"SQLForeignKeys"` (line 325);
-  `exports_all_entrypoints` then covers the symbol. Add `ForeignKeysFn` (beside
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLForeignKeysW"` after
+  `"SQLForeignKeys"`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add `ForeignKeysFn` (beside
   `PrimaryKeysFn`, line 184) and `ForeignKeysWFn` (beside `PrimaryKeysWFn`,
   line 186), and add `foreign_keys_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLForeignKeysW'` beside `'SQLForeignKeys'`
-  (line 136), so the dumpbin check reports 58 exports.
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 57 exports" -> "the 58 exports"
   (line 1); add a `SQLForeignKeysW` row after `SQLForeignKeys` (line 66) with
   UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..6`, all six names as

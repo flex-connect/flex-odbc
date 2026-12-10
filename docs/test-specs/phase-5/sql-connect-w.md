@@ -386,12 +386,15 @@ route the change through the architect as a new fixture commit.
 
 ## Shared-file updates (coder)
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 38]` with
-  `SQLConnectW` next to `SQLConnect`; `exports_all_entrypoints` then covers the
+- `sdk/abi-tests/exported-symbols.txt`: add `SQLConnectW` next to
+  `SQLConnect`. `sdk/abi-tests/tests/export_table.rs` compares the actual DLL
+  export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
   symbol automatically. Add `ConnectWFn` and the `connect_w_through_the_dll`
   test.
-- `scripts/test.ps1`: add `'SQLConnectW'` beside `'SQLConnect'` in the expected
-  export array.
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 37 exports" -> "the 38 exports"; add
   a `SQLConnectW` row (reference-derived, ABI `connect_w_through_the_dll`,
   UTF-16LE `ServerName`/`UserName`/`Authentication`, `SQLWCHAR`-counted

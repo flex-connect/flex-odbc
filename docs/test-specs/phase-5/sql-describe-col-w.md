@@ -524,12 +524,15 @@ stop and route the change through the architect.
 
 ## Shared-file updates (coder)
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 42]` with
-  `"SQLDescribeColW"` beside `"SQLDescribeCol"` (line 223);
-  `exports_all_entrypoints` then covers the symbol. Add `DescribeColWFn` and
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLDescribeColW"` beside
+  `"SQLDescribeCol"`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add `DescribeColWFn` and
   `describe_col_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLDescribeColW'` beside `'SQLDescribeCol'`
-  (line 119).
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 41 exports" -> "the 42 exports"
   (line 1); add a `SQLDescribeColW` row beside `SQLDescribeCol` (line 48) with
   UTF-16LE `ColumnName`, `SQLWCHAR`-counted `BufferLength`/`NameLengthPtr`, the
