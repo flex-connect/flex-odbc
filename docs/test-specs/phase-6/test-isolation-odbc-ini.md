@@ -1,22 +1,27 @@
 # Test isolation: `FLEX_ODBC_ODBCINI_ROOT` in the shared fixture (Phase 6)
 
-Task: `6-test-isolation-odbc-ini`. Branch: `feat/test-isolation-odbc-ini`.
+Task: `6-setup-fixture-drop-order` (follow-up to `6-test-isolation-odbc-ini`).
+Branch: `feat/setup-fixture-drop-order`.
 Test-only: no driver behavior change, no baseline change.
 
 Scope: `DriverConfigFixture` (`crates/flex-odbc-test-support/src/driver_config.rs`)
-sets only `FLEX_ODBC_ODBCINST_ROOT` today. `OdbcIni::from_env()`
-(`sdk/src/setup/registry.rs`) therefore falls back to the developer's real
-`HKCU\SOFTWARE\ODBC\ODBC.INI` and `HKLM\SOFTWARE\ODBC\ODBC.INI` for every ABI
-and mock-conformance connect. A machine with a user DSN named `mock`, `café`,
-`😀`, or `{a;b}}}` resolves and merges that entry instead of echoing the raw
-connection string, so the raw-echo assertions are not hermetic. The fixture must
-also inject a fresh, empty `FLEX_ODBC_ODBCINI_ROOT`.
+sets `FLEX_ODBC_ODBCINST_ROOT` and injects a fresh, empty
+`FLEX_ODBC_ODBCINI_ROOT` (frozen contract below). Without the second root,
+`OdbcIni::from_env()` (`sdk/src/setup/registry.rs`) would fall back to the
+developer's real `HKCU\SOFTWARE\ODBC\ODBC.INI` and `HKLM\SOFTWARE\ODBC\ODBC.INI`
+for every ABI and mock-conformance connect. A machine with a user DSN named
+`mock`, `café`, `😀`, or `{a;b}}}` would resolve and merge that entry instead of
+echoing the raw connection string, so the raw-echo assertions would not be
+hermetic.
 
 This spec is a test-infrastructure change. **There is no ODBC entrypoint under
 test, no Microsoft reference call, and no SQL Server capture.** The
 Reference/Reference-digest and capture-oracle sections are not applicable and
 are recorded as such below. The fixture commit is this spec; the coder's
 test-support and regression-test change follows as the implementation commit.
+The follow-up `6-setup-fixture-drop-order` adds the frozen field order and the
+two drop-order regression tests below; the coder reorders the two `Fixture`
+structs and adds those tests.
 `test-data/expected/*`,
 `function-baselines.json`, `query-baselines.json`, and `REQUIRED_SCENARIOS` are
 untouched.
@@ -53,6 +58,15 @@ There is no Returns/SQLSTATE/argument table to freeze.
    the environment is restored to the outermost prior value.
 5. No production/driver code changes. `sdk/`, `proto/`, the mock, `samples/`,
    and `scripts/` keep their behavior.
+6. Fixture field order (frozen). Rust drops struct fields in declaration order.
+   `test-harness/tests/setup_config_dsn.rs::Fixture` declares `_root_guard`
+   before `_config`, and
+   `test-harness/tests/connection_driver_connect_prompt.rs::Fixture` declares
+   `_root_guard` before `sidecar`. After either fixture drops,
+   `FLEX_ODBC_ODBCINI_ROOT` equals the value it held before that fixture was
+   constructed, never the fixture's deleted intermediate
+   `HKCU\SOFTWARE\FlexOdbcTests\...` root. Only those two field orders change;
+   the fixtures' seeding and tests keep their behavior.
 
 Because every ABI test uses `DriverConfigFixture` directly and every harness
 fixture (`SidecarConfig`, the gRPC conformance and setup tests) wraps it, this
@@ -92,6 +106,41 @@ Assertions, in order:
 14. `assert!(registry::open(Root::CurrentUser, &root).expect("open").is_none());`
     — the injected root tree was deleted.
 
+## Drop-order regression test (frozen)
+
+Rust drops struct fields in declaration order, so each fixture must restore the
+environment after the shared `DriverConfigFixture`/`SidecarConfig` has dropped.
+One test per file: each private `Fixture` is visible only in its own test
+binary, so there is no shared helper to add.
+
+Both tests read the process-global `FLEX_ODBC_ODBCINI_ROOT` with no live
+fixture. They need no new lock: every harness binary runs with
+`--test-threads=1`, and the `DriverConfigFixture` inside the `Fixture` already
+holds its process-wide `LOCK` for the fixture's lifetime and restores the
+variables before releasing it. No `PENDING_REPLAY` entry, no `step_matches`.
+
+### `test-harness/tests/setup_config_dsn.rs`
+
+Function: `dropping_the_fixture_restores_the_odbc_ini_root`. One test.
+
+1. `let prior = std::env::var_os(ODBCINI_ROOT_ENV);`
+2. `let fixture = build_fixture("user", None, None);`
+3. `let injected = std::env::var(ODBCINI_ROOT_ENV).expect("the fixture sets the ODBC.INI root");`
+4. `assert!(injected.starts_with(r"SOFTWARE\FlexOdbcTests\"));`
+5. `assert_ne!(Some(injected.clone().into()), prior);` — the value this fixture
+   injects differs from the pre-fixture value.
+6. `drop(fixture);`
+7. `assert_eq!(std::env::var_os(ODBCINI_ROOT_ENV), prior);` — the prior value is
+   restored, not the fixture's deleted intermediate root. This assertion fails
+   on the current `_config`-before-`_root_guard` order.
+
+### `test-harness/tests/connection_driver_connect_prompt.rs`
+
+Function: `dropping_the_fixture_restores_the_odbc_ini_root`. One test, the same
+seven assertions in its own binary, with
+`let fixture = Fixture::new(SchemaSpec::None, None);` in step 2. It fails on the
+current `sidecar`-before-`_root_guard` order.
+
 ## Affected tests (acceptance set; stay green, no edits)
 
 Every test below reaches `OdbcIni::from_env()` through a `DriverConfigFixture`
@@ -120,28 +169,31 @@ Harness tier:
   `SidecarConfig` line 55).
 - All harness integration tests that construct `SidecarConfig` (40 files under
   `test-harness/tests/`, including the gRPC conformance and setup tests). The
-  four DSN-seeding tests below override the value afterwards and are excluded
-  from the "no edits" rule's effect on them.
+  DSN-seeding fixtures in the next section override the value afterwards and are
+  exempt from the "no edits" rule; `setup_config_dsn.rs` and
+  `connection_driver_connect_prompt.rs` change only the frozen field order.
 
-## Tests that must NOT change
+## Tests that must NOT change (beyond the frozen drop order)
 
 These seed a DSN deliberately and override `FLEX_ODBC_ODBCINI_ROOT` with their
 own `EnvGuard`/fixture after the shared fixture, so the shared empty root is
-only the prior value they restore:
+only the prior value they restore. Their order is already correct — locals drop
+in reverse declaration order, or the fixture restores in its own `Drop` — so
+they stay unchanged:
 
-- `test-harness/tests/setup_config_dsn.rs` (`build_fixture`: `DriverConfigFixture::new()`
-  at line 134, then `EnvGuard::set(ODBCINI_ROOT_ENV, ...)` at line 148).
-- `test-harness/tests/setup_connection_tester.rs` (`SidecarConfig` line 130,
-  then `EnvGuard::set(ODBCINI_ROOT_ENV, ...)` at line 132, repeated at
-  153/179/204/226).
-- `test-harness/tests/connection_driver_connect_prompt.rs`
-  (`EnvGuard::set(ODBCINI_ROOT_ENV, ...)` at line 159; the bad-root case at
-  line 1024).
+- `test-harness/tests/setup_connection_tester.rs` (`SidecarConfig` line 102,
+  then `EnvGuard::set(ODBCINI_ROOT_ENV, ...)` at line 105, repeated at
+  126-127, 155-156, 184-185, and 207-208).
 - `test-harness/src/function_baseline_replay.rs` `mod dsn_fixture` (lines
   67-117), installed per scenario after `SidecarConfig` for
   `driver_connect_registered_dsn_truncated_output` only.
 - `test-harness/tests/setup_engine.rs` — does not use `DriverConfigFixture`; its
-  own `EnvGuard` + `TestRoot` (`fixture()` at lines 107-110) stays as is.
+  own `EnvGuard` + `TestRoot` (`fixture()` at lines 82-88) stays as is.
+
+`test-harness/tests/setup_config_dsn.rs` and
+`test-harness/tests/connection_driver_connect_prompt.rs` are deliberately absent
+from this list: they must change the two field orders frozen in item 6 above
+(and nothing else), so their fixtures restore the prior value.
 
 Why: these tests need a *populated* ODBC.INI. Removing or reordering their
 override would break the scenario, and the shared fixture's fresh root is
@@ -165,10 +217,13 @@ poisoned registry.
 
 - No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no capture, no
   `PENDING_REPLAY` change. This is not a function-replay slice.
-- Assertions: the regression test above is an ordinary `cargo test` unit of the
+- Assertions: the regression tests above are ordinary `cargo test` units of the
   harness tier, not `step_matches`.
 - Acceptance: the ABI `exports` binary and the harness `function_baseline_replay`
-  binary stay green, plus `test_isolation.rs::driver_config_fixture_isolates_odbc_ini`.
+  binary stay green, plus `test_isolation.rs::driver_config_fixture_isolates_odbc_ini`
+  and the two drop-order tests
+  (`setup_config_dsn.rs::dropping_the_fixture_restores_the_odbc_ini_root`,
+  `connection_driver_connect_prompt.rs::dropping_the_fixture_restores_the_odbc_ini_root`).
 
 ## Conflicts / pending
 
@@ -176,3 +231,6 @@ poisoned registry.
   capture. The change closes the open deferred item "2026-12-06 — Direct-FFI
   and conformance connect tests read the real ODBC.INI"; the architect updates
   `docs/deferred.md`, not the tester.
+- The follow-up deferred item "2026-12-08 — Two DSN-seeding Fixture structs
+  restore a deleted ODBC.INI root" is closed by the frozen field order and the
+  two regression tests; the architect updates `docs/deferred.md`.
