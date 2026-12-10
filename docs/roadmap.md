@@ -21,7 +21,7 @@ same commit that completes a phase.
   (`SQLGetDescField(W)`, `SQLSetDescField(W)`, `SQLGetDescRec(W)`,
   `SQLSetDescRec`, `SQLCopyDesc`), `SQLStatistics(W)`, `SQLProcedures(W)`,
   `SQLProcedureColumns`, `SQLNativeSql(W)`, cancellation, and
-  diagnostics (`sdk/abi-tests/tests/exports.rs`, `scripts/test.ps1`).
+  diagnostics (`sdk/abi-tests/tests/`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An
   open cursor is `24000` before the request, text validation matches
@@ -232,7 +232,7 @@ they are scoped to their connection in every message.
 
 **D2 — one PR per function, one commit pair per function.** Shared files
 (`proto/*.proto`, the dispatch `match`, `ffi/`, the export list
-`sdk/abi-tests/exported-symbols.txt` (read by `sdk/abi-tests/tests/exports.rs`
+`sdk/abi-tests/exported-symbols.txt` (read by `sdk/abi-tests/tests/export_table.rs`
 and `scripts/test.ps1`), `tools/sqlserver-baseline/`, and the three sample
 dispatchers) change once per PR instead of colliding across functions. Within
 the function PR: the tester's fixture commit (scenarios, captured JSON,

@@ -8,7 +8,7 @@ reference.
 
 Legend:
 
-- **ABI** — `sdk/abi-tests/tests/exports.rs` loads the built DLL.
+- **ABI** — the domain files under `sdk/abi-tests/tests/` load the built DLL through the shared `tests/common/mod.rs` loader.
 - **SDK** — `test-harness/tests/` against the mock sidecar.
 - **Replay** — `test-data/expected/function-baselines.json` scenarios.
 - **Query** — `test-data/expected/query-baselines.json` cases.
