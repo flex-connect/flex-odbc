@@ -3062,6 +3062,26 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue $threw 'add-task-record' 'an invalid lane must be refused'
     Write-Host 'PASS add-task-record'
 
+    # --- checkpoint-notes --------------------------------------------------
+    $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'fixture'; notes = $null }
+    Set-TaskCheckpoint -Task $task -Now '2026-12-10T00:00:00.0000000Z' `
+        -Event 'gate-done' -Detail 'gate green' -Stage 'reviewed' `
+        -Notes 'gate green: 88 exports' -SetNotes $true
+    Assert-TlEqual $task.notes 'gate green: 88 exports' 'checkpoint-notes' '-Notes sets the record notes'
+    Assert-TlEqual $task.stage 'reviewed' 'checkpoint-notes' '-Stage is applied in the same call'
+    Assert-TlEqual $task.claimed_at '2026-12-10T00:00:00.0000000Z' 'checkpoint-notes' 'claimed_at is refreshed in the same call'
+    Assert-TlEqual (@($task.progress).Count) 1 'checkpoint-notes' '-Event appends one progress entry'
+    Assert-TlEqual $task.progress[0].event 'gate-done' 'checkpoint-notes' 'the event slug is recorded'
+    Assert-TlEqual $task.progress[0].detail 'gate green' 'checkpoint-notes' 'the detail is recorded'
+    Set-TaskCheckpoint -Task $task -Now '2026-12-10T00:01:00.0000000Z' `
+        -Event 'reviewer-start' -Detail 'spawned reviewer' -SetNotes $false
+    Assert-TlEqual $task.notes 'gate green: 88 exports' 'checkpoint-notes' 'omitting -Notes leaves notes unchanged'
+    Assert-TlEqual $task.stage 'reviewed' 'checkpoint-notes' 'omitting -Stage leaves the stage unchanged'
+    $bare = [pscustomobject]@{ id = 'bare'; status = 'claimed'; stage = 'fixture' }
+    Set-TaskCheckpoint -Task $bare -Now '2026-12-10T00:02:00.0000000Z' -Notes 'created' -SetNotes $true
+    Assert-TlEqual $bare.notes 'created' 'checkpoint-notes' 'a record without notes gains the property'
+    Write-Host 'PASS checkpoint-notes'
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
