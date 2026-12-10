@@ -1,7 +1,8 @@
 # Static data-source authentication wire and host policy (Phase 8)
 
-Task: `8-auth-wire-static`, amended by `8-auth-bare-value-surface` and
-`8-oauth-sidecar-discovery-contract`. Branch:
+Task: `8-auth-wire-static`, amended by `8-auth-bare-value-surface`,
+`8-oauth-sidecar-discovery-contract`, and
+`8-oauth-token-response-fields-contract`. Branch:
 `feat/data-source-auth-wire-static`. Frozen contract for the coder; the
 architect owns this file.
 
@@ -207,11 +208,25 @@ message OAuth2Provider {
     repeated OAuth2Flow flows = 6;
     string discovery_url = 7;              // exact discovery document URL
     string device_authorization_endpoint = 8; // RFC 8628 device endpoint
+    OAuth2TokenResponseFields token_response_fields = 9; // JSON key names + expiry mode
 }
 enum OAuth2Flow {
     OAUTH2_FLOW_UNSPECIFIED = 0;
     OAUTH2_FLOW_AUTHORIZATION_CODE = 1;
     OAUTH2_FLOW_CLIENT_CREDENTIALS = 2;
+}
+message OAuth2TokenResponseFields {
+    string access_token = 1;     // default "access_token"
+    string token_type = 2;       // default "token_type"
+    string expires_in = 3;       // default "expires_in"
+    string refresh_token = 4;    // default "refresh_token"
+    string scope = 5;            // default "scope"
+    OAuth2ExpiryMode expiry_mode = 6; // default RELATIVE_SECONDS
+}
+enum OAuth2ExpiryMode {
+    OAUTH2_EXPIRY_MODE_UNSPECIFIED = 0;            // relative seconds
+    OAUTH2_EXPIRY_MODE_RELATIVE_SECONDS = 1;       // expires_in is a duration
+    OAUTH2_EXPIRY_MODE_ABSOLUTE_UNIX_SECONDS = 2;  // expires_in is a Unix time
 }
 ```
 
@@ -221,6 +236,30 @@ enum OAuth2Flow {
   sidecar advertises `supports_auth_config`, and an older sidecar leaves them
   unset. `default_scope` (field 4) stays the full space-delimited scope string;
   there is no repeated-scopes field in v1.
+- `OAuth2Provider.token_response_fields` (field 9) is an optional,
+  wire-compatible addition with no wire version bump (`PROTOCOL_VERSION` stays
+  1); the host reads it only when the sidecar advertises
+  `supports_auth_config`, and an older sidecar leaves it unset. It names the
+  JSON keys of every token response the host parses — the authorization-code
+  exchange, client credentials, the refresh grant, and the device-code poll —
+  plus the expiry mode. An absent or empty name defaults to the RFC 6749 §5.1
+  name (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`);
+  `OAUTH2_EXPIRY_MODE_UNSPECIFIED` and `RELATIVE_SECONDS` both mean relative
+  seconds.
+- Token-response field precedence: explicit connection-string/DSN values win
+  and the sidecar fills only an absent value. v1 defines no connection-string
+  key for these names, so `token_response_fields` is the only override; the
+  application's literal `OAuth2AccessToken`/`OAuth2RefreshToken` pass-through is
+  unchanged and parses no response. The map names JSON keys only; the sidecar
+  never supplies an access token, refresh token, client secret, or scope value.
+- Token-response field validation: a non-empty name is 1-128 UTF-8 bytes and
+  contains no C0 control character (U+0000-U+001F) or DEL (U+007F). The five
+  effective names are distinct and none is `error`, which is reserved for the
+  OAuth error object. An invalid name or an unknown expiry-mode value is
+  `IM001` before any token request; it is validated whenever the sidecar
+  provider is consumed, even when a literal access token means no response is
+  parsed (the same fail-closed rule as `discovery_url`). Diagnostics name the
+  field category, never the name value or a response body.
 
 Merge rules:
 
@@ -409,6 +448,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 |---|---|
 | Host auth configuration defect (unknown/missing key, `PWD` without `UID`, a removed credential key naming its replacement) | `IM001` |
 | Non-https sidecar `OAuth2Provider.discovery_url` (read when `supports_auth_config`) | `IM001` |
+| Invalid `OAuth2Provider.token_response_fields` name or unknown expiry mode (read when `supports_auth_config`) | `IM001` |
 | Inferred bearer, API-key, or OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |

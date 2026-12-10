@@ -405,6 +405,30 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   fields, key parsing, precedence, cache key, and redaction; no further design
   work.
 
+### 2026-12-09 — Sidecar-supplied OAuth2 token-response field names — contract frozen; implementation pending — open
+- Found by: architect, task `8-oauth-token-response-fields-contract`
+- Observed: the host parses token responses with the fixed RFC 6749 names
+  (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`) and a
+  relative-seconds `expires_in`. A host-driven IdP that renames a field or
+  returns an absolute expiry cannot connect without a connector.
+- Expected: ADR 0009 decisions 4 and 6 and
+  `docs/test-specs/phase-8/auth-wire.md` and `oauth-flows.md` freeze the
+  optional `OAuth2Provider.token_response_fields` map (field 9,
+  `OAuth2TokenResponseFields`) with `access_token`, `token_type`,
+  `expires_in`, `refresh_token`, and `scope` names, each defaulting to the
+  RFC 6749 name, plus `expiry_mode` (`relative_seconds` default,
+  `absolute_unix_seconds`). The map applies to every token response (code
+  exchange, client credentials, refresh, and device-code poll); explicit
+  connection-string values win; the sidecar fills only absent values and never
+  supplies an access token, refresh token, client secret, or scope value; a
+  non-empty name is 1 to 128 UTF-8 bytes with no control character; a missing
+  `expires_in` keeps `expires_at = 0`; a missing `refresh_token` keeps the
+  fresh/interactive fallback. No wire version bump; `PROTOCOL_VERSION` stays 1;
+  the fields are gated by `supports_auth_config`.
+- Needed: the lane-1 task `8-oauth-token-response-fields` implements the proto
+  message, merge and validation, parsing, expiry computation, mock modes, and
+  tests; no further design work.
+
 ### 2026-12-07 — Vendor OAuth2 presets are not built into the host — open
 - Found by: architect, while writing ADR 0009
 - Observed: v1 presets are flow bundles (`oidc`, `authorization_code`,

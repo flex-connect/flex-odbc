@@ -47,6 +47,8 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 | `8-oauth-protected-cache` | `oauth-token-cache.md` | `ProtectedTokenStore` seam, DPAPI adapter, second-tier load/save/delete, and the hermetic seam tests |
 | `8-oauth-sidecar-discovery-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6, 9 | Sidecar `discovery_url`/`device_authorization_endpoint`, explicit `OAuth2DiscoveryUrl`, precedence, issuer, SQLSTATEs, cache key, echo redaction; docs only, no code |
 | `8-oauth-sidecar-discovery` | `oauth-flows.md` | Proto fields, key parsing, precedence, cache key, and redaction implementation |
+| `8-oauth-token-response-fields-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6 | Optional `OAuth2Provider.token_response_fields` JSON-key map and expiry mode, precedence, validation, fail-closed `IM001`, fallbacks, and the named unit and SDK-conformance tests; docs only, no code |
+| `8-oauth-token-response-fields` | `oauth-flows.md` | Proto field 9, effective-map parsing for every token response, expiry modes, mock-sidecar knobs, and the unit and SDK-conformance implementation |
 
 ## Normative sources and Reference digest
 
@@ -234,6 +236,12 @@ then `auth`).
   `_AUTHORIZATION_ENDPOINT`, `_TOKEN_ENDPOINT`,
   `_DEVICE_AUTHORIZATION_ENDPOINT`, `_SCOPE`, `_CLIENT_ID` populate
   `OAuth2Provider`; empty means unset.
+- `MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN`, `_TOKEN_TYPE`,
+  `_EXPIRES_IN`, `_REFRESH_TOKEN`, `_SCOPE`, and `_EXPIRY_MODE` populate
+  `OAuth2Provider.token_response_fields`; empty means unset (the RFC 6749
+  default), and `_EXPIRY_MODE` is `relative_seconds` (default),
+  `absolute_unix_seconds`, or an unrecognized value that is emitted as an
+  unknown enum value for the invalid-map `IM001` case.
 - `MOCK_SIDECAR_AUTH_REJECT_FAMILY` names one family or `*` to reject at
   `connect` with `28000`.
 - `MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE` (with `MOCK_SIDECAR_MESSAGE`):
@@ -278,7 +286,8 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
   `expires_in` and `refresh_token`), `invalid_grant`, `access_denied`,
   `non-bearer-type`, `malformed-token`, `timeout` (beyond
   `OAuth2HttpTimeoutMs`), `rotated-refresh` (the first refresh returns a new
-  `refresh_token`).
+  `refresh_token`), `renamed-fields` (`TokenMode::RenamedFields`: the reply
+  keys come from the configured `token_response_fields` map).
 - A real HTTPS listener with a provisioned test CA is the GH-runner-only tier
   under Determinism rules; it is not part of the default gate.
 
@@ -401,6 +410,10 @@ From ADR 0009 §9:
 - Sidecar-driven OAuth2 discovery is contract-frozen by
   `8-oauth-sidecar-discovery-contract` and implemented by
   `8-oauth-sidecar-discovery`.
+- Sidecar-supplied token-response field names and the expiry mode are
+  contract-frozen in ADR 0009 decision 4 (**Sidecar-supplied token-response
+  field names**) and `oauth-flows.md`/`auth-wire.md`; `8-oauth-token-response-fields`
+  implements it.
 - Cancel-during-connect is frozen by ADR 0009 decision 11 and
   `cancel-connect.md`; `8-auth-cancel-connect` implements it. Until then the
   consent wait uses only `OAuth2InteractiveTimeoutMs`.

@@ -3,7 +3,8 @@
 Tasks: `8-oauth-engine`, `8-oauth-interactive`, `8-oauth-host`, and
 `8-oauth-proxy` (fixture `8-oauth-proxy-fixture`). Contract:
 `8-oauth-system-trust-contract`, which supersedes the CA half of
-`8-oauth-ca-proxy-contract`, amended by `8-oauth-sidecar-discovery-contract`.
+`8-oauth-ca-proxy-contract`, amended by `8-oauth-sidecar-discovery-contract`
+and `8-oauth-token-response-fields-contract`.
 Frozen contract for the coder; the architect owns this file.
 
 Normative sources: ADR 0009 decisions 4-9 (frozen design), the Reference digest
@@ -93,6 +94,12 @@ Presets supply only non-secret defaults:
 - The removed `OAuth2AccessTokenFile`/`OAuth2AccessTokenEnv` and
   `OAuth2RefreshTokenFile`/`OAuth2RefreshTokenEnv` keys are `IM001` naming the
   literal key (`auth-wire.md` §2); they are not ignored.
+- There is no connection-string key for the token-response JSON names in v1
+  (no `OAuth2TokenResponse*` surface). The only override is the sidecar
+  `OAuth2Provider.token_response_fields` map (`auth-wire.md` §4, ADR 0009
+  decision 4), read only when the sidecar advertises `supports_auth_config`;
+  the five names default to the RFC 6749 §5.1 names and the expiry mode
+  defaults to relative seconds.
 - There is no vendor preset catalog in v1.
 
 **Custom-scheme redirect (ADR 0009 decision 12).** The loopback default is
@@ -252,10 +259,32 @@ there is no `OAuth2RedirectScheme` key.
   listener, validate `state`, then exchange the `code` with
   `grant_type=authorization_code`, `code`, `redirect_uri`, `client_id`,
   `code_verifier`, and the client secret when configured.
-- The token response must carry `access_token` and a `token_type` of `Bearer`
-  (case-insensitive); a missing or different value is `HY000`. `expires_in` and
-  `refresh_token` are optional. An OAuth `error` response is classified by its
-  `error` code, never by echoing the raw body.
+- The token response is read through the effective field map (`auth-wire.md`
+  §4, ADR 0009 decision 4): the RFC 6749 §5.1 names (`access_token`,
+  `token_type`, `expires_in`, `refresh_token`, `scope`) unless the sidecar
+  supplies `OAuth2Provider.token_response_fields`. The map applies to every
+  token response the host parses: the authorization-code exchange, client
+  credentials, the refresh grant, and the device-code poll. It must carry the
+  effective access-token and token-type keys, and the type must be `Bearer`
+  (case-insensitive); a missing or different value is `HY000` (malformed
+  response). The effective `expires_in` and `refresh_token` keys are optional:
+  a missing or null `expires_in` keeps `expires_at = 0` (unknown expiry, not
+  reused as fresh); a missing `refresh_token` keeps today's fresh/interactive
+  fallback (client credentials re-acquire, authorization code re-runs the
+  interactive flow, a literal `OAuth2RefreshToken` is used as before); a
+  missing `scope` records no scope. `expiry_mode = RELATIVE_SECONDS` (the
+  default, including `UNSPECIFIED`) computes `expires_at = receipt time +
+  expires_in`; `ABSOLUTE_UNIX_SECONDS` uses the value directly as `expires_at`,
+  so a past value is already expired and is not reused. The value is a
+  non-negative integer or a string that parses as one; a negative, fractional,
+  non-numeric, or unparseable value is `HY000`. An invalid field name or an
+  unknown expiry mode is `IM001` before any token request, validated whenever
+  the sidecar provider is consumed, even with a literal access token
+  (fail-closed, like `discovery_url`). The 60-second reuse margin, cache
+  partition, and persisted `expires_at` rules are unchanged, and
+  `OAuth2Auth.expires_at_unix_seconds` carries the computed value (0 for
+  unknown). An OAuth `error` response is classified by its `error` code, never
+  by echoing the raw body.
 - RFC 7636 §4.1 defines the verifier alphabet as the unreserved characters
   `[A-Za-z0-9-._~]`.
 - Every token request uses the enterprise HTTP policy from §1; a TLS, proxy,
@@ -351,7 +380,7 @@ families.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint (including a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`), non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, or an `https://` proxy | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint (including a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`), non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, an `https://` proxy, an invalid `token_response_fields` name (over-length, control character, duplicate, or reserved `error`), or an unknown expiry mode | `IM001` |
 | Inferred OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the OAuth2 material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -398,6 +427,7 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 | `malformed-token` | Token body is invalid JSON or lacks `access_token`. |
 | `timeout` | Token request is delayed beyond `OAuth2HttpTimeoutMs`. |
 | `rotated-refresh` | The first refresh returns a new `refresh_token`; later refreshes accept only the new one. |
+| `renamed-fields` (`TokenMode::RenamedFields`) | The token reply uses the JSON keys named by the configured `token_response_fields` map instead of the RFC 6749 names. |
 
 ## Test seams
 
@@ -513,6 +543,20 @@ Token requests and PKCE (`sdk/src/oauth/token.rs`, `sdk/src/oauth/pkce.rs`):
 | `token_response_requires_access_token_and_bearer_type` | A missing access token or non-Bearer type is `HY000`. |
 | `token_error_is_classified_by_error_code_never_the_body` | `invalid_grant` and `access_denied` map from the code; the raw body is not echoed. |
 
+Token-response field map (`sdk/src/oauth/token.rs`, `sdk/src/oauth/config.rs`):
+
+| Test | Contract |
+|---|---|
+| `token_response_uses_the_standard_field_names_by_default` | With no sidecar map, an empty map, or empty names, the RFC 6749 §5.1 names are read and the expiry mode is relative seconds. |
+| `token_response_renamed_fields_are_parsed_for_every_grant` | A map renaming all five keys is honored by the authorization-code, client-credentials, refresh, and device-code poll parsers; the standard names are then ignored. |
+| `absolute_expiry_mode_uses_the_value_as_expires_at` | `ABSOLUTE_UNIX_SECONDS` sets `expires_at` to the value itself; a past value is already expired and is not reused. |
+| `missing_expires_in_keeps_unknown_expiry` | A missing or null effective `expires_in` leaves `expires_at = 0` and the token is not reused. |
+| `missing_refresh_token_keeps_the_fresh_or_interactive_fallback` | Client credentials re-acquire; authorization code re-runs the interactive flow; a literal `OAuth2RefreshToken` is used. |
+| `invalid_token_response_field_name_is_im001` | A non-empty name over 128 UTF-8 bytes or containing a C0 control character or DEL is `IM001` before any token request. |
+| `reserved_or_duplicate_token_response_field_name_is_im001` | An effective name equal to `error`, or two equal effective names, is `IM001`. |
+| `unknown_token_response_expiry_mode_is_im001` | An expiry-mode value outside the enum is `IM001` before any token request. |
+| `token_response_field_map_is_validated_without_a_token_request` | With a literal `OAuth2AccessToken` (no response parsed), an invalid name or unknown expiry mode is still `IM001` (fail-closed). |
+
 Cache and refresh (`sdk/src/oauth/cache.rs`):
 
 | Test | Contract |
@@ -608,6 +652,8 @@ Transport policy (`sdk/src/oauth/http.rs`):
 | `sidecar_discovery_url_drives_discovery_end_to_end` | Mock `auth-both` with a discovery URL and no explicit endpoints: the host fetches that URL and connects. |
 | `explicit_discovery_url_wins_over_sidecar_provider` | An explicit `OAuth2DiscoveryUrl` is fetched; the sidecar's `discovery_url` is not. |
 | `non_https_sidecar_discovery_url_is_im001_end_to_end` | A non-https sidecar `discovery_url` is `SQL_ERROR`/`IM001` on the DBC. |
+| `sidecar_token_response_field_names_drive_the_connect` | Mock `auth-both` sets `MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN`, `_TOKEN_TYPE`, `_EXPIRES_IN`, `_REFRESH_TOKEN`, `_SCOPE`, and `_EXPIRY_MODE` (`relative_seconds` default or `absolute_unix_seconds`); the scripted token fixture emits the renamed keys (`TokenMode::RenamedFields`), and the connect parses that response and succeeds. |
+| `invalid_sidecar_token_response_field_map_is_im001_end_to_end` | Mock `auth-both` advertises a reserved, duplicate, over-length, or control-character name, or an unknown expiry mode, with a literal access token: `SQL_ERROR`/`IM001` on the DBC before any token request. |
 | `discovery_url_issuer_mismatch_is_im001_end_to_end` | A fetched document whose `issuer` differs from the supplied issuer is `SQL_ERROR`/`IM001` on the DBC. |
 | `custom_scheme_connect_completes_through_the_registered_handler` | A registered scheme plus a test launcher that invokes the callback helper with a valid URI completes the connect; the authorization request carries the exact custom-scheme `redirect_uri`. |
 | `custom_scheme_unregistered_or_foreign_is_im001_without_browser_launch` | A missing registration or another application's `shell\open\command` is `SQL_ERROR`/`IM001` on the DBC and the launcher is never called. |
