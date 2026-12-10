@@ -28,6 +28,22 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-09 — gRPC credential lifecycle contract settled; automation is deployment tooling — resolved
+- Found by: architect, task `7-grpc-credential-lifecycle-adr`
+- Observed: ADR 0008 decision 9 deferred token provisioning, token refresh and
+  rotation, encrypted private keys and passphrase sourcing, Windows
+  certificate-store selection, and certificate issuance and rotation
+  automation without deciding which side owns them.
+- Expected: ADR 0008 decision 10 now fixes a restricted-ACL file as the v1
+  token delivery mechanism, rejects an inherited-handle bootstrap because the
+  host does not spawn the sidecar, keeps read-once/no-refresh semantics with
+  rotation by re-establishment, keeps PEM-only unencrypted keys and no store
+  selection, and assigns issuance, distribution, and rotation ordering to
+  operator deployment tooling. `docs/grpc-deployment.md` records the runbook.
+- Needed: none for the contract. Deployment automation remains operator-owned
+  and outside this repository; a future encrypted-key or certificate-store
+  mode needs its own decision.
+
 ### 2026-12-09 — Windows integrated and certificate authentication contract proposed; acceptance pending — open
 - Found by: architect, task `8-auth-integrated-cert-adr`
 - Observed: `Trusted_Connection`/SSPI and certificate-based data-source
@@ -443,13 +459,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-08 — Encrypted client secrets and protected credential storage are deferred — open
 - Found by: architect, while completing the Phase 8 docs pass
 - Observed: `OAuth2ClientSecret` and the token values are held behind `Secret`
-  and zeroized, but there is no encrypted-at-rest client-secret store, no
-  Windows Credential Manager integration, and no certificate-store selection
-  for client secrets or for the host→sidecar transport (ADR 0008 remains
-  PEM-only). A DSN persists no secret (ADR 0005). The OAuth2 token cache now
-  has a DPAPI-protected persistent tier (ADR 0009 decision 6), but it stores
-  no client secret or DSN secret. Data-source certificate-store selection is a
-  separate layer and is designed in ADR 0011 (proposed).
+  and zeroized, but there is no encrypted-at-rest client-secret store and no
+  Windows Credential Manager integration. A DSN persists no secret (ADR 0005).
+  The OAuth2 token cache now has a DPAPI-protected persistent tier (ADR 0009
+  decision 6), but it stores no client secret or DSN secret. Data-source
+  certificate-store selection is a separate layer and is designed in ADR 0011
+  (proposed). The host→sidecar transport is settled separately: ADR 0008
+  decision 10 keeps unencrypted PEM files, no passphrase source, and no
+  certificate-store selection, with issuance and rotation owned by deployment
+  tooling.
 - Expected: ADR 0009 decision 10; a client-secret store needs a storage design
   and a threat model.
 - Needed: choose a client-secret store only if a target requires one; the
@@ -3287,10 +3305,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `7-grpc-auth-material-hardening`.** The plan builder now compares the leaf
   certificate's SubjectPublicKeyInfo with the configured key's public key, so a
   mismatch is a local `IM001` at `SQLAllocHandle(ENV)`, never an establish-time
-  `08001`. Encrypted private keys and passphrase sourcing remain deferred and
-  need their own ADR decision; certificate provisioning, issuance, the
-  certificate store, and rotation automation remain deferred (ADR 0008
-  decision 9).
+  `08001`. Encrypted private keys and passphrase sourcing are not accepted in
+  v1, certificate-store selection is not a host source, and provisioning,
+  issuance, and rotation automation are operator tooling (ADR 0008 decision
+  10).
 - **#22 is closed as option C: the Job Object landed; reuse and idle shutdown
   are deferred.** Every spawned sidecar is assigned to a process-wide Windows Job
   Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
@@ -3350,12 +3368,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   successful mTLS handshake/session in Rust, C#, and Java. The operator surface
   is in `docs/grpc-deployment.md`: registry keys, loopback/remote examples, the
   `IM001`/`08001`/`08S01` mapping, and the timeout and bounded idle-close
-  policy. Remaining work: deployment automation (remote endpoint provisioning,
-  certificate and token distribution, rotation) and authorization policy. The
-  C# server loads the leaf certificate and key from the PEM; an intermediate
-  chain must be reachable through the platform trust store until a deployment
-  task adds explicit chain loading. The transport imposes an internal 1 s
-  connect timeout so an unreachable endpoint fails fast.
+  policy. The credential lifecycle and its host/tooling boundary are settled
+  in ADR 0008 decision 10 and the deployment guide; deployment automation
+  (endpoint provisioning, certificate and token distribution, rotation) is
+  operator-owned tooling outside this repository. Authorization policy remains
+  open. The C# server loads the leaf certificate and key from the PEM; an
+  intermediate chain must be reachable through the platform trust store until
+  a deployment task adds explicit chain loading. The transport imposes an
+  internal 1 s connect timeout so an unreachable endpoint fails fast.
 - **The Rust sample's gRPC cancel is not an interruptible backend.** The
   server SDK advertises `supports_cancel` on the gRPC hello and answers the
   cancelled call with `HY008` as soon as a cancel arrives, but the sample's

@@ -149,7 +149,10 @@ TransportTlsServerName = sidecar.example.internal
 
 All material is read once at `SQLAllocHandle(SQL_HANDLE_ENV)`. There is no
 in-process reload, rotation, renegotiation, or reconnect: a changed
-certificate, trust root, or token requires a new environment.
+certificate, trust root, or token requires a new environment. Producing,
+delivering, and rotating that material is deployment tooling; the runbook is
+[Credential lifecycle and rotation](#credential-lifecycle-and-rotation) below,
+and the contract is ADR 0008 decision 10.
 
 ### Certificates and keys
 
@@ -184,7 +187,8 @@ openssl x509 -req -in client.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
 
 - `TransportTokenFile` is the only source: the file's first line with leading
   and trailing ASCII whitespace removed. Store it with an ACL restricted to the
-  account that runs the driver, for example:
+  account that runs the driver (and, when the sidecar shares the file, the
+  account that runs the sidecar), for example:
   `icacls sidecar.token /inheritance:r /grant:r "%USERNAME%:R"`.
 - A non-empty value that cannot yield a token (unreadable or empty file) is
   `IM001`; it does **not** fall through to another source.
@@ -197,6 +201,75 @@ openssl x509 -req -in client.csr -CA ca.pem -CAkey ca-key.pem -CAcreateserial \
 - Secrets are held behind a redacted type and best-effort zeroized on drop.
   Diagnostics may name the failing key or path; they never contain the token,
   key bytes, PEM contents, or the `Authorization` header.
+
+## Credential lifecycle and rotation
+
+The host reads every credential once at `SQLAllocHandle(SQL_HANDLE_ENV)`; the
+sidecar reads its copy once at start. Neither reloads, refreshes, renegotiates,
+or reconnects. Minting, distribution, ACLs, and rotation ordering are
+deployment-tooling steps; the driver only reads what the tooling places. ADR
+0008 decision 10 is the contract and the ownership table.
+
+### Token delivery to a local sidecar
+
+Mint a fresh token per sidecar start, write it to a file, and grant read access
+only to the account that runs the host and the account that runs the sidecar:
+
+```powershell
+$bytes = [byte[]](1..32 | ForEach-Object { Get-Random -Maximum 256 })
+$token = [Convert]::ToBase64String($bytes)
+Set-Content -Path C:\flex-odbc\sidecar.token -Value $token -NoNewline -Encoding ascii
+icacls C:\flex-odbc\sidecar.token /inheritance:r `
+  /grant:r "$($env:USERNAME):R" "CONTOSO\svc-flexodbc:R"
+```
+
+Name the same file in the driver key (`TransportTokenFile`) and on the
+sidecar's command line (`--token-file`), or write one copy per account. The
+driver key is machine-scoped, so the file must be readable by every account
+that loads that key; when the token must be per-user, run the host and sidecar
+under one service account. The host does not spawn the sidecar, and v1 has no
+inherited-handle bootstrap.
+
+### Rotating a token
+
+There is no refresh. Rotate by re-establishing:
+
+1. Mint the new token and write it to a new file; do not overwrite the live
+   file in place.
+2. Restart the sidecar with `--token-file` pointing at the new token.
+3. Point `TransportTokenFile` at the new file and allocate a new environment.
+
+Environments allocated before the rotation keep the old token. Once the
+sidecar rejects it, their next call is `08S01`; they are not retried or
+reconnected and must be replaced. An environment allocated after the sidecar
+rotated but still reading a stale token fails its first authenticated call
+with `08001`.
+
+### Certificates: issuance, renewal, and the store
+
+- Issue and renew out of band; keep the CA key offline; distribute the leaf
+  chain and key as ACL-restricted PEM files.
+- Replace a client certificate and key, then allocate a new environment.
+  Replace the sidecar's `--tls-cert` and `--tls-key`, then restart it. A live
+  environment never picks up a new file.
+- The Windows certificate store is not read in v1 and there is no store or
+  thumbprint key. Export what you need to PEM and ACL the files; a
+  store-backed mode is not a configuration option.
+
+### Encrypted keys and passphrases
+
+The key must be an unencrypted PEM (PKCS#8, PKCS#1, or SEC1). There is no
+accepted passphrase source and the driver never prompts. Protect the key at
+rest with a file ACL, optionally plus EFS or BitLocker, and give the driver an
+unencrypted PEM. An encrypted or malformed key is `IM001`.
+
+### Lifecycle SQLSTATEs
+
+The pinned mapping above is unchanged; a lifecycle event reuses it. An
+unreadable, empty, or ACL-denied token file, an encrypted or mismatched key, or
+a bad path is `IM001` at allocation. An expired, rotated, or not-yet-published
+certificate is `08001`. A token revoked under a live environment is `08S01` on
+the next call. Recovery is a new environment after the material is fixed.
 
 ## Server side
 
@@ -282,8 +355,9 @@ retry and no reconnect after any of these failures.
 - Troubleshoot from the sidecar's stderr. A TLS or authentication failure is
   summarized by category; secrets are never logged.
 - Rotating a certificate, trust root, or token means allocating a new
-  environment after updating the material; an existing environment keeps the
-  material it read.
+  environment after deployment tooling updates the material; an existing
+  environment keeps the material it read. Follow
+  [Rotating a token](#rotating-a-token) and the certificate steps above.
 
 ## Documentation follow-ups
 
