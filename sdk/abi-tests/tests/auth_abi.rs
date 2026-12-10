@@ -357,3 +357,60 @@ fn cancel_handle_interrupts_a_hung_connect_through_the_dll() {
         },
     );
 }
+
+/// Connect with `SQLDriverConnect` and return the echoed completed string.
+fn driver_connect_echo(library: &Library, dbc: SqlHandle, text: &str) -> (SqlReturn, String) {
+    let connect: Symbol<DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let mut input = text.as_bytes().to_vec();
+    input.push(0);
+    let mut output = [0u8; 512];
+    let mut length: i16 = 0;
+    // SAFETY: the input is NUL-terminated, the output buffer is writable, and
+    // the handle is live.
+    let return_code = unsafe {
+        connect(
+            dbc,
+            std::ptr::null_mut(),
+            input.as_mut_ptr(),
+            SQL_NTS_LEN,
+            output.as_mut_ptr(),
+            output.len() as i16,
+            &mut length,
+            SQL_DRIVER_NOPROMPT,
+        )
+    };
+    let length = (length.max(0) as usize).min(output.len());
+    (
+        return_code,
+        String::from_utf8_lossy(&output[..length]).into_owned(),
+    )
+}
+
+#[test]
+fn out_connection_string_redacts_oauth2_secrets_via_dll() {
+    with_mock_env("auth-both", &[], |library| {
+        let handles = alloc_pair(library);
+        let input = "DSN=mock;PWD=app-password;\
+             OAuth2AccessToken=app-access-token;\
+             OAuth2RefreshToken=app-refresh-token;\
+             OAuth2ClientSecret=app-client-secret";
+        let (return_code, echo) = driver_connect_echo(library, handles.dbc, input);
+        assert_eq!(return_code, SQL_SUCCESS, "{echo}");
+        assert_eq!(
+            echo,
+            "DSN=mock;PWD=app-password;\
+             OAuth2AccessToken=***;\
+             OAuth2RefreshToken=***;\
+             OAuth2ClientSecret=***"
+        );
+        assert!(
+            echo.contains("PWD=app-password"),
+            "PWD is echoed unchanged: {echo}"
+        );
+        for secret in ["app-access-token", "app-refresh-token", "app-client-secret"] {
+            assert!(!echo.contains(secret), "the echo redacts {secret}: {echo}");
+        }
+        free_pair(library, &handles);
+    });
+}

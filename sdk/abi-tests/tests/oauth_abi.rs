@@ -1,10 +1,11 @@
 //! ABI: OAuth2 connect wiring through the real `flex_odbc.dll`.
 //!
 //! The ABI tier cannot install the SDK's scripted HTTP or browser seams, so
-//! these cases use only explicit connection-string configuration and the
-//! pre-network paths. Build the driver and the mock sidecar first
-//! (`scripts/test.ps1` does both). Override the DLL location with
-//! `FLEX_ODBC_DLL`.
+//! these cases use explicit connection-string configuration, the
+//! sidecar-provided `auth_config` provider fields
+//! (`MOCK_SIDECAR_AUTH_OAUTH2_*`), and the pre-network paths. Build the driver
+//! and the mock sidecar first (`scripts/test.ps1` does both). Override the DLL
+//! location with `FLEX_ODBC_DLL`.
 
 #![allow(non_snake_case)]
 
@@ -19,6 +20,13 @@ fn isolated_cache_root() -> (tempfile::TempDir, String) {
     let text = dir.path().display().to_string();
     (dir, text)
 }
+
+/// The `auth-both` mock's sidecar-provided OAuth2 provider fields.
+const SIDECAR_DISCOVERY_URL: &str = "MOCK_SIDECAR_AUTH_OAUTH2_DISCOVERY_URL";
+const SIDECAR_AUTHORIZATION_ENDPOINT: &str = "MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZATION_ENDPOINT";
+const SIDECAR_TOKEN_ENDPOINT: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT";
+const SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT: &str =
+    "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT";
 
 #[test]
 fn oauth2_noprompt_without_a_token_reports_28000_via_diag_rec() {
@@ -326,6 +334,144 @@ fn oauth2_rejection_without_refresh_capability_is_28000_via_diag_rec() {
             let free: Symbol<FreeHandleFn> =
                 unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
             assert_eq!(unsafe { free(SQL_HANDLE_STMT, stmt) }, SQL_SUCCESS);
+            free_pair(library, &handles);
+        },
+    );
+}
+
+#[test]
+fn non_https_sidecar_discovery_url_reports_im001_via_diag_rec() {
+    with_mock_env(
+        "auth-both",
+        &[(SIDECAR_DISCOVERY_URL, "http://127.0.0.1:1/oidc-config")],
+        |library| {
+            let handles = alloc_pair(library);
+            // No explicit endpoint or discovery point, so only the sidecar's
+            // non-https discovery URL can resolve the flow.
+            assert_eq!(
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "OAuth2ClientId=abi-sidecar-discovery-non-https"
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+            let message = diag_message(library, SQL_HANDLE_DBC, handles.dbc);
+            assert!(message.contains("OAuth2DiscoveryUrl"), "{message}");
+            assert!(
+                message.contains("must use https"),
+                "the diagnostic names the non-https defect: {message}"
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+#[test]
+fn sidecar_discovery_url_network_failure_reports_08001_via_diag_rec() {
+    with_mock_env(
+        "auth-both",
+        &[(SIDECAR_DISCOVERY_URL, "https://127.0.0.1:1/oidc-config")],
+        |library| {
+            let handles = alloc_pair(library);
+            // With no explicit discovery point or endpoint, 08001 proves the
+            // sidecar value became the discovery point; a missing point is
+            // IM001 before any request.
+            assert_eq!(
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "OAuth2ClientId=abi-sidecar-discovery-network;OAuth2HttpTimeoutMs=500"
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "08001");
+            free_pair(library, &handles);
+        },
+    );
+}
+
+#[test]
+fn sidecar_full_provider_config_skips_discovery() {
+    let (_cache, cache_root) = isolated_cache_root();
+    with_mock_env(
+        "auth-both",
+        &[
+            ("FLEX_ODBC_OAUTH_CACHE_ROOT", cache_root.as_str()),
+            (
+                SIDECAR_AUTHORIZATION_ENDPOINT,
+                "https://abi.invalid/authorize",
+            ),
+            (SIDECAR_TOKEN_ENDPOINT, "https://abi.invalid/token"),
+            (
+                SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT,
+                "https://abi.invalid/device",
+            ),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            // The sidecar advertises no discovery_url or issuer, so no discovery
+            // point exists; its endpoints satisfy the device flow, which NOPROMPT
+            // refuses as interactive. A discovery attempt would be IM001.
+            assert_eq!(
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "OAuth2Flow=device_code;OAuth2ClientId=abi-sidecar-full-provider"
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "28000");
+            free_pair(library, &handles);
+        },
+    );
+}
+
+#[test]
+fn explicit_discovery_url_wins_over_sidecar_provider() {
+    // (a) Explicit non-https discovery URL while the sidecar advertises an
+    // unreachable https one: IM001 proves the explicit value won (the sidecar
+    // would have been 08001).
+    with_mock_env(
+        "auth-both",
+        &[(SIDECAR_DISCOVERY_URL, "https://127.0.0.1:1/oidc-config")],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "OAuth2ClientId=abi-explicit-discovery;\
+                     OAuth2DiscoveryUrl=http://127.0.0.1:1/oidc;\
+                     OAuth2HttpTimeoutMs=500"
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
+            free_pair(library, &handles);
+        },
+    );
+
+    // (b) Explicit unreachable https discovery URL while the sidecar advertises
+    // a non-https one: 08001 proves the explicit value won (the sidecar would
+    // have been IM001).
+    with_mock_env(
+        "auth-both",
+        &[(SIDECAR_DISCOVERY_URL, "http://127.0.0.1:1/oidc-config")],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                driver_connect(
+                    library,
+                    handles.dbc,
+                    "OAuth2ClientId=abi-explicit-discovery;\
+                     OAuth2DiscoveryUrl=https://127.0.0.1:1/oidc;\
+                     OAuth2HttpTimeoutMs=500"
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "08001");
             free_pair(library, &handles);
         },
     );
