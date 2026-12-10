@@ -106,7 +106,10 @@ Do not hand-edit `tasks.json`.
   to the attempt log. A missing or empty array prints nothing.
 - Delivery appends and prints `pr-submitted`, `pr-conflict` or `pr-repair` when
   a conflicting PR is detected or repaired, `checks-passed` or `checks-failed`
-  (with the failing or pending check names), and `merged`.
+  (with the failing or pending check names), and `merged`. A repair replays
+  from the recorded remote branch tip, never the local tip, so a commit that
+  exists only on the remote branch survives the leased force-push; the replay
+  must still contain every subject recorded from that remote tip.
 - Triage is on by default (`-NoTriageOnBlock` opts out). Each read-only verdict
   appends a `triage` event (`triage-invalid` when the child times out or
   returns no parseable verdict); the stdout and detail are also appended to

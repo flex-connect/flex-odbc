@@ -125,10 +125,12 @@ local check merges `origin/<branch>` (falling back to the local branch) with
 never mistaken for paths. A fresh `claude -p` repair agent then replays the
 reviewed branch commits onto `origin/main`, reports the new tip, and does not
 push (the agent's allowlist does not cover the force-push form). Before
-spawning it, the runner records the reviewed commit subjects and the current
-remote tip (`git rev-parse origin/<branch>` after a fetch); after a zero exit
-it requires a non-empty replay that still contains every recorded subject,
-then force-pushes with that tip as an explicit lease. A failed lease is a
+spawning it, the runner resolves the remote tip (`git rev-parse origin/<branch>`
+after a fetch), records the reviewed commit subjects from that tip, and tells
+the agent to replay from it rather than from the local branch tip, so a commit
+that exists only on the remote branch is never dropped. After a zero exit it
+requires a non-empty replay that still contains every recorded subject, then
+force-pushes with the remote tip as an explicit lease. A failed lease is a
 failed repair, never a plain push. Repair is bounded by
 `conflict_repair_attempts` (default 1, per delivery attempt). An exhausted or
 failed repair blocks the task immediately, regardless of remaining attempts,
@@ -1548,6 +1550,28 @@ function Get-MissingReplaySubjects {
     @($reviewedSet | Where-Object { $replayedSet -notcontains $_ })
 }
 
+# Resolve the replay source and the reviewed subjects before the repair agent
+# runs. The replay starts from the remote tip, never the local branch tip: the
+# local branch can lag origin/<branch> (for example when a replay was pushed
+# from another session), and replaying from it would omit that remote-only
+# commit, so the leased force-push would drop it.
+function Get-RepairReplayPlan([string]$Branch) {
+    if (-not $Branch) {
+        return [pscustomobject]@{ Ok = $false; Reason = 'task branch missing'; SourceTip = ''; Subjects = @() }
+    }
+    $remoteTipOutput = @(& git -C $script:RepoRoot rev-parse --verify "origin/$Branch" 2>$null | Where-Object { $_ })
+    $remoteTip = if ($remoteTipOutput.Count -gt 0) { ([string]$remoteTipOutput[0]).Trim() } else { '' }
+    if (-not $remoteTip) {
+        return [pscustomobject]@{ Ok = $false; Reason = ("could not resolve origin/{0} before repair; refusing to push without a lease" -f $Branch); SourceTip = ''; Subjects = @() }
+    }
+    [pscustomobject]@{
+        Ok = $true
+        Reason = ''
+        SourceTip = $remoteTip
+        Subjects = @(Get-BranchCommitSubjects $remoteTip)
+    }
+}
+
 function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -1556,6 +1580,16 @@ function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Pa
     $branch = [string]$task.branch
     $pathText = if (@($Paths).Count -gt 0) { @($Paths) -join ', ' } else { '(none reported)' }
     $taskJson = $task | ConvertTo-Json -Depth 10
+    # Fetch first, then resolve the replay plan. The runner pushes with the
+    # recorded remote tip as an explicit lease, so a branch that moved
+    # meanwhile fails the lease instead of being overwritten.
+    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
+    $plan = Get-RepairReplayPlan $branch
+    if (-not $plan.Ok) {
+        return [pscustomobject]@{ Ok = $false; Reason = $plan.Reason }
+    }
+    $replaySource = [string]$plan.SourceTip
+    $reviewedSubjects = @($plan.Subjects)
     $brief = @"
 You are the merge-conflict repair agent for queued task '$TaskId' on PR #$PrNumber.
 The runner detected that branch '$branch' conflicts with origin/main.
@@ -1575,10 +1609,11 @@ with a non-zero status and a one-line reason.
 
 In $script:RepoRoot do exactly this:
 1. git fetch origin
-2. Record the old tip: git rev-parse $branch
+2. The replay base is the remote tip $replaySource. Do not replay from the
+   local branch tip: it can lag origin/$branch and omit a remote-only commit.
 3. git checkout -B $branch origin/main
-4. Cherry-pick the commits from the recorded tip that origin/main does not have,
-   oldest first (git rev-list --reverse origin/main..<old tip>), resolving each
+4. Cherry-pick the commits $replaySource that origin/main does not have, oldest
+   first (git rev-list --reverse origin/main..$replaySource), resolving each
    conflict as above.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
    crates touched by the replay.
@@ -1587,16 +1622,6 @@ In $script:RepoRoot do exactly this:
 Report what you did in one short paragraph, including the new branch tip. Do not
 merge the PR.
 "@
-    # Record the reviewed subjects and the remote tip before the agent runs.
-    # The runner pushes with that tip as an explicit lease, so a branch that
-    # moved meanwhile fails the lease instead of being overwritten.
-    & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
-    $reviewedSubjects = @(Get-BranchCommitSubjects $branch)
-    $remoteTipOutput = @(& git -C $script:RepoRoot rev-parse --verify "origin/$branch" 2>$null | Where-Object { $_ })
-    $remoteTip = if ($remoteTipOutput.Count -gt 0) { ([string]$remoteTipOutput[0]).Trim() } else { '' }
-    if (-not $remoteTip) {
-        return [pscustomobject]@{ Ok = $false; Reason = ("could not resolve origin/{0} before repair; refusing to push without a lease" -f $branch) }
-    }
     $result = Invoke-Claude $brief $timeout $TaskId
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
@@ -1617,11 +1642,11 @@ merge the PR.
     if ($missing.Count -gt 0) {
         return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
     }
-    $lease = 'refs/heads/{0}:{1}' -f $branch, $remoteTip
+    $lease = 'refs/heads/{0}:{1}' -f $branch, $replaySource
     $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
     if ($LASTEXITCODE -ne 0) {
         $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
-        return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $remoteTip, $firstPushError) }
+        return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $replaySource, $firstPushError) }
     }
     [pscustomobject]@{ Ok = $true; Reason = 'conflict repair succeeded' }
 }
