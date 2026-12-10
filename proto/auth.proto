@@ -94,6 +94,10 @@ message OAuth2Provider {
     // Public client id, never a secret.
     string default_client_id = 5;
     repeated OAuth2Flow flows = 6;
+    // The exact OIDC discovery document URL. Optional and wire-compatible.
+    string discovery_url = 7;
+    // The RFC 8628 device authorization endpoint. Optional and wire-compatible.
+    string device_authorization_endpoint = 8;
 }
 
 // Mid-session access-token replacement (ADR 0009 decision 6). Sent only when
