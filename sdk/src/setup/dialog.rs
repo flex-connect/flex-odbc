@@ -76,7 +76,8 @@ pub enum ControlKind {
 ///
 /// Bool, Enum, and Int take precedence; then a secret (password type,
 /// `secret: true`, or the `PWD` key) renders masked; a plain String or Path is
-/// a text edit. Schema validation already rejects `secret` on Int and Bool.
+/// a text edit. Schema validation already rejects `secret` on Int, Bool, and
+/// Enum.
 pub fn control_kind(field: &DialogField) -> ControlKind {
     match field.kind {
         schema::PropertyType::Bool => ControlKind::Checkbox,
@@ -2524,6 +2525,28 @@ mod tests {
             control_kind(&field_of(PropertyType::Enum, false)),
             ControlKind::Dropdown
         );
+    }
+
+    #[test]
+    fn secret_enum_never_reaches_control_kind() {
+        let typed = schema::Schema::parse(
+            r#"{
+              "version": 1,
+              "groups": [{
+                "name": "G",
+                "properties": [
+                  {"key": "Auth", "label": "Auth", "type": "enum",
+                   "choices": ["sql", "windows"]}
+                ]
+              }]
+            }"#,
+        )
+        .expect("a non-secret enum is schema-valid");
+        let mut typed_plan = plan(Mode::Add, Some("Sales"));
+        typed_plan.schema = typed;
+        let model = DialogModel::new(&typed_plan);
+        let tabs = model.tabs();
+        assert_eq!(control_kind(&tabs[0].fields[0]), ControlKind::Dropdown);
     }
 
     #[test]

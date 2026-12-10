@@ -41,7 +41,8 @@ Deliverables:
 
 - `sdk/src/setup/schema.rs`: parse and validate the versioned JSON schema
   (types, required, defaults, choices, groups, secret, bounds); reject unknown
-  versions and duplicate keys.
+  versions, duplicate keys, and `secret` on `int`, `bool`, and `enum`
+  properties.
 - `sdk/src/setup/dsn.rs`: DSN name validation; read/merge/normalize; the
   connection-string parser (case-insensitive keys, braces/`}}`, semicolons,
   `SQL_NTS`, first occurrence wins).
