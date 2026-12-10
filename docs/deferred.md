@@ -759,7 +759,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Setup engine
 
-### 2026-12-07 — `ES_NUMBER` still permits pasted non-digits and blocks a leading minus — open
+### 2026-12-07 — `ES_NUMBER` still permits pasted non-digits and blocks a leading minus — resolved (2026-12-10, task `6-setup-numeric-input`)
 - Found by: coder, while implementing `6-setup-dialog-property-controls`
 - Observed: a numeric property renders as an `EDIT` with `ES_NUMBER`. Win32
   still permits pasting non-digits into that control, and `ES_NUMBER` blocks a
@@ -768,9 +768,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: `engine::validate_values` remains the authority for numeric input;
   a pasted or otherwise out-of-range value is rejected on submit with the
   matching `ProblemKind`, so the dialog never persists an invalid number.
-- Needed: none for this task; constraining input further needs an edit
-  subclass or `EN_CHANGE` validation, and negative bounds need a different
-  control style.
+- Resolved: the `Int` control drops `ES_NUMBER` and renders as a plain `EDIT`
+  (`WS_BORDER | ES_AUTOHSCROLL`), so a leading minus can be typed. No
+  `EN_CHANGE` handler or edit subclass is added; submit-time
+  `engine::validate_values` stays the sole authority (`InvalidType` for a
+  pasted non-integer, `OutOfBounds` outside a negative `min`/`max`), and
+  `DialogModel::try_submit` returns `None` before the write path. Unit tests
+  pin the style and the accept/reject cases.
 
 ### 2026-12-07 — A schema-valid secret enum renders as an unmasked dropdown — open
 - Found by: coder, while implementing `6-setup-dialog-property-controls`
