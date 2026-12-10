@@ -1,10 +1,11 @@
 //! The OAuth2 HTTP seam and its production WinHTTP implementation.
 //!
-//! The transport returns a status, headers, and a body. The production client
-//! uses HTTPS, the Windows system trust store, and the system proxy (ADR 0009
-//! decision 10 defers a custom CA or proxy key). It never logs a request or
-//! response body, an `Authorization` header, a token, a code, a verifier, or a
-//! state value (ADR 0009 decision 9).
+//! The transport returns a status, headers, and a body. Every request carries
+//! the enterprise HTTP policy: the Windows system trust store and the proxy
+//! (ADR 0009 decisions 5-6). The production client uses HTTPS and WinHTTP;
+//! tests inject [`ScriptedTransport`] and assert the recorded policy. The
+//! transport never logs a request or response body, an `Authorization` header,
+//! a token, a code, a verifier, or a state value (ADR 0009 decision 9).
 
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -52,6 +53,85 @@ impl HttpError {
     }
 }
 
+/// How endpoint certificates are validated.
+///
+/// There is no insecure, plaintext, or custom-root variant: the Windows system
+/// trust store is the only trust source (ADR 0009 decision 6).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TlsPolicy {
+    /// The Windows system trust store.
+    System,
+}
+
+/// How an OAuth2 request reaches the endpoint.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProxyPolicy {
+    /// The machine/user WinHTTP configuration, including automatic detection.
+    System,
+    /// A direct connection with no proxy.
+    None,
+    /// One explicit plaintext HTTP proxy for every request, with no bypass
+    /// list.
+    Explicit { host: String, port: u16 },
+}
+
+/// The enterprise HTTP policy applied to every OAuth2 request (ADR 0009
+/// decisions 5-6).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HttpPolicy {
+    pub tls: TlsPolicy,
+    pub proxy: ProxyPolicy,
+}
+
+impl Default for HttpPolicy {
+    fn default() -> Self {
+        Self {
+            tls: TlsPolicy::System,
+            proxy: ProxyPolicy::System,
+        }
+    }
+}
+
+impl HttpPolicy {
+    /// The record a scripted transport keeps: the proxy summary, never trust
+    /// material.
+    fn recorded(&self) -> RecordedHttpPolicy {
+        let proxy = match &self.proxy {
+            ProxyPolicy::System => RecordedProxyPolicy::System,
+            ProxyPolicy::None => RecordedProxyPolicy::None,
+            ProxyPolicy::Explicit { host, port } => RecordedProxyPolicy::Explicit {
+                host: host.clone(),
+                port: *port,
+            },
+        };
+        RecordedHttpPolicy {
+            tls: RecordedTlsPolicy::System,
+            proxy,
+        }
+    }
+}
+
+/// A recorded TLS policy. `System` is the only variant.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RecordedTlsPolicy {
+    System,
+}
+
+/// A recorded proxy policy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RecordedProxyPolicy {
+    System,
+    None,
+    Explicit { host: String, port: u16 },
+}
+
+/// The policy a [`RecordedHttpRequest`] carried.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RecordedHttpPolicy {
+    pub tls: RecordedTlsPolicy,
+    pub proxy: RecordedProxyPolicy,
+}
+
 /// One form POST. The optional `Authorization` value carries RFC 6749 §2.3.1
 /// HTTP Basic client authentication; the form fields carry everything else.
 #[derive(Clone)]
@@ -62,7 +142,8 @@ pub(crate) struct FormRequest {
 }
 
 /// The HTTP seam. Tests inject a scripted transport; production uses
-/// [`WinHttpTransport`].
+/// [`WinHttpTransport`]. The transport carries the [`HttpPolicy`] the engine
+/// selected for the connection.
 pub(crate) trait HttpTransport: Send + Sync {
     fn get_json(&self, url: &str, timeout: Duration) -> Result<HttpResponse, HttpError>;
 
@@ -201,6 +282,8 @@ pub struct RecordedHttpRequest {
     /// The names of secret form fields, without their values.
     pub secret_fields: Vec<String>,
     pub has_basic_authorization: bool,
+    /// The TLS and proxy policy the transport was given for this request.
+    pub policy: RecordedHttpPolicy,
 }
 
 /// A form field whose value must never be stored or printed.
@@ -220,7 +303,7 @@ fn is_secret_form_field(name: &str) -> bool {
 }
 
 impl RecordedHttpRequest {
-    fn from_form(request: &FormRequest) -> Self {
+    fn from_form(request: &FormRequest, policy: &HttpPolicy) -> Self {
         let mut fields = Vec::new();
         let mut secret_fields = Vec::new();
         for (name, value) in &request.fields {
@@ -236,6 +319,7 @@ impl RecordedHttpRequest {
             fields,
             secret_fields,
             has_basic_authorization: request.basic_authorization.is_some(),
+            policy: policy.recorded(),
         }
     }
 
@@ -617,24 +701,33 @@ impl ScriptedTransport {
     }
 }
 
-impl HttpTransport for ScriptedTransport {
-    fn get_json(&self, url: &str, _timeout: Duration) -> Result<HttpResponse, HttpError> {
+impl ScriptedTransport {
+    /// Answer one discovery GET and record it under `policy`.
+    fn get_json_with_policy(
+        &self,
+        url: &str,
+        policy: &HttpPolicy,
+        _timeout: Duration,
+    ) -> Result<HttpResponse, HttpError> {
         self.record(RecordedHttpRequest {
             method: "GET",
             url: url.to_owned(),
             fields: Vec::new(),
             secret_fields: Vec::new(),
             has_basic_authorization: false,
+            policy: policy.recorded(),
         });
         self.discovery_response(url)
     }
 
-    fn post_form(
+    /// Answer one form POST and record it under `policy`.
+    fn post_form_with_policy(
         &self,
         request: &FormRequest,
+        policy: &HttpPolicy,
         _timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
-        self.record(RecordedHttpRequest::from_form(request));
+        self.record(RecordedHttpRequest::from_form(request, policy));
         // The device authorization request carries no `grant_type`; every token
         // request does.
         let is_token_request = request.fields.iter().any(|(name, _)| name == "grant_type");
@@ -643,6 +736,22 @@ impl HttpTransport for ScriptedTransport {
         } else {
             self.device_authorization_response()
         }
+    }
+}
+
+/// A scripted transport carries the default policy when used directly; the
+/// engine wraps the installed one with the connection's [`HttpPolicy`].
+impl HttpTransport for ScriptedTransport {
+    fn get_json(&self, url: &str, timeout: Duration) -> Result<HttpResponse, HttpError> {
+        self.get_json_with_policy(url, &HttpPolicy::default(), timeout)
+    }
+
+    fn post_form(
+        &self,
+        request: &FormRequest,
+        timeout: Duration,
+    ) -> Result<HttpResponse, HttpError> {
+        self.post_form_with_policy(request, &HttpPolicy::default(), timeout)
     }
 }
 
@@ -657,6 +766,28 @@ impl HttpTransport for Arc<ScriptedTransport> {
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         (**self).post_form(request, timeout)
+    }
+}
+
+/// A scripted transport paired with the policy the engine selected for this
+/// connection, so every recorded request carries it.
+struct PolicyTransport {
+    inner: Arc<ScriptedTransport>,
+    policy: HttpPolicy,
+}
+
+impl HttpTransport for PolicyTransport {
+    fn get_json(&self, url: &str, timeout: Duration) -> Result<HttpResponse, HttpError> {
+        self.inner.get_json_with_policy(url, &self.policy, timeout)
+    }
+
+    fn post_form(
+        &self,
+        request: &FormRequest,
+        timeout: Duration,
+    ) -> Result<HttpResponse, HttpError> {
+        self.inner
+            .post_form_with_policy(request, &self.policy, timeout)
     }
 }
 
@@ -683,28 +814,37 @@ pub fn take_scripted_transport() -> Option<Arc<ScriptedTransport>> {
 }
 
 /// The transport the engine uses: the installed scripted transport in tests,
-/// otherwise the production WinHTTP client.
-pub(crate) fn transport() -> Box<dyn HttpTransport> {
+/// otherwise the production WinHTTP client. Both apply `policy` to every
+/// request.
+pub(crate) fn transport(policy: &HttpPolicy) -> Box<dyn HttpTransport> {
     let scripted = SCRIPTED_TRANSPORT
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())
         .clone();
     match scripted {
-        Some(transport) => Box::new(transport),
-        None => Box::new(WinHttpTransport),
+        Some(transport) => Box::new(PolicyTransport {
+            inner: transport,
+            policy: policy.clone(),
+        }),
+        None => Box::new(WinHttpTransport {
+            policy: policy.clone(),
+        }),
     }
 }
 
 /// The production transport: a fresh WinHTTP session per request, delegated to
 /// the platform helper.
 #[cfg(windows)]
-pub(crate) struct WinHttpTransport;
+pub(crate) struct WinHttpTransport {
+    policy: HttpPolicy,
+}
 
 #[cfg(windows)]
 impl HttpTransport for WinHttpTransport {
     fn get_json(&self, url: &str, timeout: Duration) -> Result<HttpResponse, HttpError> {
-        let response = crate::platform::winhttp::https_request("GET", url, &[], None, timeout)
-            .map_err(|error| HttpError::new(error.message))?;
+        let response =
+            crate::platform::winhttp::https_request("GET", url, &[], None, &self.policy, timeout)
+                .map_err(|error| HttpError::new(error.message))?;
         Ok(HttpResponse {
             status: response.status,
             headers: response.headers,
@@ -730,6 +870,7 @@ impl HttpTransport for WinHttpTransport {
             &request.url,
             &headers,
             Some(body.as_bytes()),
+            &self.policy,
             timeout,
         )
         .map_err(|error| HttpError::new(error.message))?;
@@ -742,11 +883,14 @@ impl HttpTransport for WinHttpTransport {
 }
 
 #[cfg(not(windows))]
-pub(crate) struct WinHttpTransport;
+pub(crate) struct WinHttpTransport {
+    policy: HttpPolicy,
+}
 
 #[cfg(not(windows))]
 impl HttpTransport for WinHttpTransport {
     fn get_json(&self, _url: &str, _timeout: Duration) -> Result<HttpResponse, HttpError> {
+        let _ = &self.policy;
         Err(HttpError::new("the OAuth2 HTTP client requires Windows"))
     }
 
@@ -755,6 +899,104 @@ impl HttpTransport for WinHttpTransport {
         _request: &FormRequest,
         _timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
+        let _ = &self.policy;
         Err(HttpError::new("the OAuth2 HTTP client requires Windows"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn explicit_policy() -> HttpPolicy {
+        HttpPolicy {
+            tls: TlsPolicy::System,
+            proxy: ProxyPolicy::Explicit {
+                host: "proxy.example".to_owned(),
+                port: 3128,
+            },
+        }
+    }
+
+    #[test]
+    fn scripted_transport_records_the_tls_and_proxy_policy() {
+        let transport = ScriptedTransport::new();
+        let policy = explicit_policy();
+        let timeout = Duration::from_secs(1);
+
+        transport
+            .get_json_with_policy(
+                "https://issuer.example/.well-known/openid-configuration",
+                &policy,
+                timeout,
+            )
+            .expect("discovery");
+        let request = FormRequest {
+            url: "https://issuer.example/token".to_owned(),
+            fields: vec![("grant_type".to_owned(), "client_credentials".to_owned())],
+            basic_authorization: None,
+        };
+        transport
+            .post_form_with_policy(&request, &policy, timeout)
+            .expect("token");
+
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 2, "discovery then token: {requests:?}");
+        assert_eq!(requests[0].method, "GET");
+        assert_eq!(requests[1].method, "POST");
+        for request in requests {
+            assert_eq!(request.policy.tls, RecordedTlsPolicy::System);
+            assert_eq!(
+                request.policy.proxy,
+                RecordedProxyPolicy::Explicit {
+                    host: "proxy.example".to_owned(),
+                    port: 3128,
+                }
+            );
+        }
+    }
+
+    #[test]
+    fn recorded_policy_is_system_trust_and_never_trust_material() {
+        let transport = ScriptedTransport::new();
+        let policy = explicit_policy();
+        transport
+            .get_json_with_policy(
+                "https://issuer.example/.well-known/openid-configuration",
+                &policy,
+                Duration::from_secs(1),
+            )
+            .expect("discovery");
+
+        let request = transport.requests().remove(0);
+        assert_eq!(request.policy.tls, RecordedTlsPolicy::System);
+        for printed in [format!("{:?}", policy), format!("{:?}", request)] {
+            for forbidden in ["CERTIFICATE", "BEGIN", "fingerprint", "CustomRoots"] {
+                assert!(!printed.contains(forbidden), "{printed}");
+            }
+        }
+    }
+
+    #[test]
+    fn tls_and_proxy_policy_have_no_custom_or_insecure_variant() {
+        // The matches are exhaustive: adding a custom-root, insecure, or
+        // plaintext variant would fail to compile here.
+        match TlsPolicy::System {
+            TlsPolicy::System => {}
+        }
+        for proxy in [
+            ProxyPolicy::System,
+            ProxyPolicy::None,
+            ProxyPolicy::Explicit {
+                host: "proxy.example".to_owned(),
+                port: 3128,
+            },
+        ] {
+            match proxy {
+                ProxyPolicy::System => {}
+                ProxyPolicy::None => {}
+                ProxyPolicy::Explicit { .. } => {}
+            }
+        }
     }
 }

@@ -7,6 +7,7 @@
 
 use std::time::Duration;
 
+use crate::oauth::http::{HttpPolicy, ProxyPolicy, TlsPolicy};
 use crate::odbc::auth::{AuthError, resolve_token_source};
 use crate::secret::Secret;
 use crate::setup::dsn::ConnectionString;
@@ -74,6 +75,9 @@ pub(crate) struct OAuth2Config {
     pub refresh_token: Option<Secret<String>>,
     pub http_timeout: Duration,
     pub interactive_timeout: Duration,
+    /// The proxy applied to every OAuth2 request. The TLS trust source is
+    /// always the Windows system store.
+    pub http_policy: HttpPolicy,
 }
 
 impl OAuth2Config {
@@ -138,6 +142,21 @@ impl OAuth2Config {
             DEFAULT_INTERACTIVE_TIMEOUT_MS,
         )?;
 
+        // The Windows system trust store is the only trust source. A supplied
+        // CA key is rejected rather than ignored, so a user is not misled into
+        // believing certificate pinning is active (ADR 0009 decision 6).
+        for key in ["OAuth2CaFile", "OAuth2CaCert"] {
+            if connection_string.get(key).is_some() {
+                return Err(AuthError::config(format!(
+                    "{key} is not supported; the OAuth2 provider is validated against the Windows system trust store only"
+                )));
+            }
+        }
+        let http_policy = HttpPolicy {
+            tls: TlsPolicy::System,
+            proxy: parse_proxy(connection_string)?,
+        };
+
         let access_token = resolve_token_source(connection_string, "OAuth2AccessToken");
         let refresh_token = resolve_token_source(connection_string, "OAuth2RefreshToken");
 
@@ -189,6 +208,7 @@ impl OAuth2Config {
             refresh_token,
             http_timeout,
             interactive_timeout,
+            http_policy,
         };
         config.validate(preset)?;
         Ok(config)
@@ -321,6 +341,81 @@ fn require_https(endpoint: &str) -> Result<(), AuthError> {
         return Err(AuthError::config("an OAuth2 endpoint must use https"));
     }
     Ok(())
+}
+
+/// Parse `OAuth2Proxy`: absent/empty and `system` are the system policy, `none`
+/// is direct, and an explicit proxy must be `http://host:port` with no
+/// userinfo, path, query, or fragment. An `https://` proxy is deferred and is
+/// a configuration defect in v1.
+fn parse_proxy(connection_string: &ConnectionString) -> Result<ProxyPolicy, AuthError> {
+    let Some(raw) = value(connection_string, "OAuth2Proxy") else {
+        return Ok(ProxyPolicy::System);
+    };
+    if raw.eq_ignore_ascii_case("system") {
+        return Ok(ProxyPolicy::System);
+    }
+    if raw.eq_ignore_ascii_case("none") {
+        return Ok(ProxyPolicy::None);
+    }
+
+    let Some(authority) = strip_prefix_ignore_ascii_case(raw, "http://") else {
+        return Err(invalid_proxy(raw));
+    };
+    if authority.is_empty()
+        || authority
+            .chars()
+            .any(|character| matches!(character, '/' | '?' | '#' | '@'))
+    {
+        return Err(invalid_proxy(raw));
+    }
+
+    let (host, port) = if let Some(inner) = authority.strip_prefix('[') {
+        let end = inner.find(']').ok_or_else(|| invalid_proxy(raw))?;
+        let host = &inner[..end];
+        let rest = &inner[end + 1..];
+        let port = rest.strip_prefix(':').ok_or_else(|| invalid_proxy(raw))?;
+        (host, port)
+    } else {
+        let (host, port) = authority
+            .rsplit_once(':')
+            .ok_or_else(|| invalid_proxy(raw))?;
+        if host.contains(':') {
+            return Err(invalid_proxy(raw));
+        }
+        (host, port)
+    };
+    if host.is_empty()
+        || host
+            .chars()
+            .any(|character| character.is_whitespace() || character.is_control())
+    {
+        return Err(invalid_proxy(raw));
+    }
+    // Only ASCII digits form a port: `+80`, `-1`, and whitespace are defects.
+    if !port.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid_proxy(raw));
+    }
+    let port: u16 = port.parse().map_err(|_| invalid_proxy(raw))?;
+    if port == 0 {
+        return Err(invalid_proxy(raw));
+    }
+    Ok(ProxyPolicy::Explicit {
+        host: host.to_owned(),
+        port,
+    })
+}
+
+fn strip_prefix_ignore_ascii_case<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value
+        .get(..prefix.len())
+        .filter(|candidate| candidate.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
+}
+
+fn invalid_proxy(raw: &str) -> AuthError {
+    AuthError::config(format!(
+        "OAuth2Proxy '{raw}' is invalid; expected 'system', 'none', or 'http://host:port'"
+    ))
 }
 
 /// Validate `OAuth2RedirectUri`, returning the value to send as `redirect_uri`
@@ -503,7 +598,7 @@ fn loopback_host(authority: &str) -> Result<&str, AuthError> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::oauth::cache::TokenCache;
+    use crate::oauth::cache::{CacheKey, TokenCache};
     use crate::oauth::http::HttpError;
     use crate::odbc::auth::{AcquisitionSeams, acquire_oauth2};
 
@@ -806,6 +901,188 @@ mod tests {
                 ..
             } => assert_eq!(expires_at_unix_seconds, 0),
             other => panic!("expected OAuth2, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn proxy_defaults_to_system_and_accepts_none_and_explicit_http() {
+        assert_eq!(
+            parse("OAuth2AccessToken=t")
+                .expect("absent")
+                .http_policy
+                .proxy,
+            ProxyPolicy::System
+        );
+        assert_eq!(
+            parse("OAuth2AccessToken=t;OAuth2Proxy=")
+                .expect("empty")
+                .http_policy
+                .proxy,
+            ProxyPolicy::System
+        );
+        assert_eq!(
+            parse("OAuth2AccessToken=t;OAuth2Proxy=system")
+                .expect("system")
+                .http_policy
+                .proxy,
+            ProxyPolicy::System
+        );
+        assert_eq!(
+            parse("OAuth2AccessToken=t;OAuth2Proxy=SYSTEM")
+                .expect("system is case-insensitive")
+                .http_policy
+                .proxy,
+            ProxyPolicy::System
+        );
+        assert_eq!(
+            parse("OAuth2AccessToken=t;OAuth2Proxy=none")
+                .expect("none")
+                .http_policy
+                .proxy,
+            ProxyPolicy::None
+        );
+
+        let http =
+            parse("OAuth2AccessToken=t;OAuth2Proxy=http://proxy.example:3128").expect("http proxy");
+        assert_eq!(
+            http.http_policy.proxy,
+            ProxyPolicy::Explicit {
+                host: "proxy.example".to_owned(),
+                port: 3128,
+            }
+        );
+        assert_eq!(http.http_policy.tls, TlsPolicy::System);
+
+        let scheme_case = parse("OAuth2AccessToken=t;OAuth2Proxy=HTTP://Proxy.Example:443")
+            .expect("scheme is case-insensitive");
+        assert_eq!(
+            scheme_case.http_policy.proxy,
+            ProxyPolicy::Explicit {
+                host: "Proxy.Example".to_owned(),
+                port: 443,
+            }
+        );
+
+        let ipv6 =
+            parse("OAuth2AccessToken=t;OAuth2Proxy=http://[::1]:8080").expect("bracketed IPv6");
+        assert_eq!(
+            ipv6.http_policy.proxy,
+            ProxyPolicy::Explicit {
+                host: "::1".to_owned(),
+                port: 8080,
+            }
+        );
+    }
+
+    #[test]
+    fn proxy_requires_a_valid_port_and_rejects_userinfo_path_query_fragment() {
+        for value in [
+            "http://proxy.example",
+            "http://proxy.example:",
+            "http://proxy.example:0",
+            "http://proxy.example:65536",
+            "http://proxy.example:abc",
+            "http://proxy.example:+80",
+            "http://proxy.example:-1",
+            "http://user:pass@proxy.example:80",
+            "http://proxy.example:80/",
+            "http://proxy.example:80/path",
+            "http://proxy.example:80?x=1",
+            "http://proxy.example:80#fragment",
+            "http://[::1]",
+        ] {
+            let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
+            let error = parse(&text).expect_err(value);
+            assert_eq!(error.sql_state, "IM001", "{value}");
+        }
+    }
+
+    #[test]
+    fn unknown_proxy_value_is_im001() {
+        for value in [
+            "proxy.example:3128",
+            "socks5://proxy.example:1080",
+            "auto",
+            "direct",
+            "http://",
+            "http://:80",
+        ] {
+            let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
+            let error = parse(&text).expect_err(value);
+            assert_eq!(error.sql_state, "IM001", "{value}");
+        }
+    }
+
+    #[test]
+    fn https_proxy_is_im001() {
+        for value in ["https://127.0.0.1:3128", "HTTPS://proxy.example:443"] {
+            let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
+            let error = parse(&text).expect_err(value);
+            assert_eq!(error.sql_state, "IM001", "{value}");
+        }
+    }
+
+    #[test]
+    fn system_trust_is_the_only_tls_policy() {
+        for text in [
+            "OAuth2AccessToken=t",
+            "OAuth2AccessToken=t;OAuth2Proxy=http://127.0.0.1:3128",
+            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s",
+        ] {
+            let config = parse(text).expect(text);
+            assert_eq!(config.http_policy.tls, TlsPolicy::System, "{text}");
+        }
+    }
+
+    #[test]
+    fn proxy_is_validated_without_an_http_request() {
+        // A pre-acquired token would connect without any request, so a bad
+        // proxy value must fail during configuration parse.
+        for value in ["https://127.0.0.1:3128", "http://h:+80", "socks5://h:1"] {
+            let text = format!("OAuth2AccessToken=t;OAuth2Proxy={value}");
+            let error = parse(&text).expect_err(value);
+            assert_eq!(error.sql_state, "IM001", "{value}");
+        }
+    }
+
+    fn partition_key(config: &OAuth2Config) -> CacheKey {
+        CacheKey::new(
+            config
+                .issuer
+                .as_deref()
+                .or(config.token_endpoint.as_deref())
+                .unwrap_or_default(),
+            config.client_id.as_deref().unwrap_or_default(),
+            config.scope.as_deref().unwrap_or_default(),
+            config.flow,
+            config.client_secret.as_ref(),
+            None,
+        )
+    }
+
+    #[test]
+    fn proxy_does_not_change_the_cache_partition_key() {
+        let base = "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s";
+        let without = parse(base).expect("no proxy");
+        let with = parse(&format!("{base};OAuth2Proxy=http://127.0.0.1:3128")).expect("proxy");
+        assert_eq!(partition_key(&without), partition_key(&with));
+    }
+
+    #[test]
+    fn supplied_ca_keys_are_im001_and_name_the_system_store() {
+        for extra in [
+            "OAuth2CaFile=C:/does-not-exist.pem",
+            "OAuth2CaCert=not-a-certificate",
+            "OAuth2CaFile=C:/does-not-exist.pem;OAuth2CaCert=not-a-certificate",
+        ] {
+            let text = format!("OAuth2AccessToken=pre-acquired;{extra}");
+            let error = parse(&text).expect_err(extra);
+            assert_eq!(error.sql_state, "IM001", "{extra}");
+            assert!(
+                error.message.contains("system trust store"),
+                "{extra}: {}",
+                error.message
+            );
         }
     }
 

@@ -679,17 +679,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `IM001`. The proxy grammar and mapping carry forward.
 - Needed: no further CA design work.
 
-### 2026-12-09 — OAuth2 proxy contract frozen; implementation pending — open
+### 2026-12-09 — OAuth2 proxy contract frozen; implementation pending — resolved (2026-12-10, task `8-oauth-proxy-fixture`)
 - Found by: architect, task `8-oauth-system-trust-contract`
 - Observed: ADR 0009 decisions 5, 6, 8, and 10 and
   `docs/test-specs/phase-8/oauth-flows.md` freeze `OAuth2Proxy` as
   `system`/`none`/explicit-`http`, no proxy credentials, `https://` proxy
-  deferred and `IM001`, and the `IM001`/`08001` mapping. `sdk/src/oauth` has no
+  deferred and `IM001`, and the `IM001`/`08001` mapping. `sdk/src/oauth` had no
   proxy key yet.
-- Expected: the contract is normative; the lane-1 fixture
-  `8-oauth-proxy-fixture` and implementation `8-oauth-proxy` replace the old
-  CA fixture and implement it without editing docs.
-- Needed: close this entry when `8-oauth-proxy` lands; no further design work.
+- Expected: the contract is normative; the lane-1 fixture and implementation
+  replace the old CA fixture and implement it.
+- Needed: none. `OAuth2Proxy` parsing and validation, the per-request policy
+  recording, and the WinHTTP system/none/explicit-http wiring landed with the
+  proxy-only fixture on the same branch. Still deferred: proxy authentication
+  and credential storage, an `https://` proxy, and the GH-runner-only
+  real-TLS/proxy tier.
 
 ### 2026-12-08 — The mock OIDC server is an in-process transport, not a local HTTPS server — resolved
 - Found by: architect, while planning `8-oauth-host`
