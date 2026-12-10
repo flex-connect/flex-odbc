@@ -267,7 +267,7 @@ mod tests {
 
     use super::*;
     use crate::oauth::http::{HttpError, HttpResponse};
-    use crate::setup::dsn::ConnectionString;
+    use crate::setup_engine::dsn::ConnectionString;
 
     fn config(text: &str) -> OAuth2Config {
         OAuth2Config::parse(&ConnectionString::parse(text).expect("connection string"))

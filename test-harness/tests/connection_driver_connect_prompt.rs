@@ -17,12 +17,12 @@ use flex_odbc::odbc::auth::{
     take_scripted_browser, take_scripted_transport,
 };
 use flex_odbc::platform::registry as platform_registry;
-use flex_odbc::setup::dialog::DialogModel;
-use flex_odbc::setup::engine::{
+use flex_odbc::setup_engine::dialog::DialogModel;
+use flex_odbc::setup_engine::engine::{
     DialogOutcome, Mode, ScriptedDialog, SetupEngine, install_scripted_dialog, take_scripted_dialog,
 };
-use flex_odbc::setup::provider::set_provider_timeout_override;
-use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+use flex_odbc::setup_engine::provider::set_provider_timeout_override;
+use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::EnvGuard;
 

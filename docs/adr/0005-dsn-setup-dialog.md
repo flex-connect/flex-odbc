@@ -239,7 +239,7 @@ The host-core rule that OS-specific code lives in `sdk/src/platform.rs` and
 `sdk/src/ipc/` applies to the driver core. The setup surfaces keep their Win32
 adapters beside the setup engine instead of moving them into `platform.rs`:
 
-- `sdk/src/setup/dialog.rs` — `Win32Dialog` and its `win32` submodule (window
+- `sdk/src/setup_engine/dialog.rs` — `Win32Dialog` and its `win32` submodule (window
   class registration, `CreateWindowExW`, the message loop, controls, owner-draw),
   beside the OS-independent `DialogModel` they render.
 - `setup/src/confirm.rs` — `Win32Confirm`, the `MessageBoxW` Yes/No adapter.

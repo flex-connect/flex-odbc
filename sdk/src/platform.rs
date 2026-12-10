@@ -673,7 +673,7 @@ pub(crate) mod token_store {
             // `DriverConfig` holds only the registry transport values, not
             // OAuth2 tokens; the config type that carries literal tokens from
             // the connection string redacts them in `Debug`.
-            let connection = crate::setup::dsn::ConnectionString::parse(&format!(
+            let connection = crate::setup_engine::dsn::ConnectionString::parse(&format!(
                 "OAuth2AccessToken={sentinel_access};OAuth2RefreshToken={sentinel_refresh}"
             ))
             .expect("connection string");

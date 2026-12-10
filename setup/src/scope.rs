@@ -5,7 +5,7 @@
 //! `FlexOdbcScope=User|System`, which is honoured only for
 //! `ODBC_BOTH_DSN`.
 
-use flex_odbc::setup::registry::Scope;
+use flex_odbc::setup_engine::registry::Scope;
 use thiserror::Error;
 
 use crate::attributes::{Attributes, SCOPE_KEY};

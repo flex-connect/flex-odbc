@@ -127,7 +127,7 @@ with this.
 
 Current auto-load paths are only `sdk/src/odbc/**`, `test-harness/**`,
 `docs/test-specs/**`, `tools/sqlserver-baseline/**`. The proposed
-`setup-and-queue.md` paths (`sdk/src/setup/**`, `scripts/**`, `setup/**`) are
+`setup-and-queue.md` paths (`sdk/src/setup_engine/**`, `scripts/**`, `setup/**`) are
 **not** in the current set, so those notes load only incidentally today; a split
 must add those paths deliberately. `test-harness/**` is in both rules
 (`odbc-behavior` and `wire-protocol`), so a harness read loads about 11k tokens.

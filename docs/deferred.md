@@ -472,7 +472,7 @@ driver behavior to resolve an item silently.
 - Observed: `.claude/agents/architecture-evaluator.md:27` still says
   "CLAUDE.md's \"OS-specific code stays in sdk/src/platform.rs\"". ADR 0005
   decision 13 and `CLAUDE.md` now record the setup-surface exception
-  (`sdk/src/setup/dialog.rs`, `setup/src/confirm.rs`, `setup/src/installer.rs`).
+  (`sdk/src/setup_engine/dialog.rs`, `setup/src/confirm.rs`, `setup/src/installer.rs`).
   The queue brief forbids writes under `.claude/`, so the agent file could not
   be updated in this PR.
 - Expected: update the evaluator's placement rule to match `CLAUDE.md`.
@@ -1040,7 +1040,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-06 — Explicit DRIVER with DSN: reference says no system-information lookup — resolved
 - Found by: reviewer, while reviewing `6-setup-dsn-resolution`
-- Observed: `setup::dsn::complete_connection_string` merges the DSN entry even
+- Observed: `setup_engine::dsn::complete_connection_string` merges the DSN entry even
   when the application supplies an explicit `DRIVER`, with the explicit
   `DRIVER` winning. The SQLDriverConnect reference's Driver Guidelines say:
   "If the connection string contains the DRIVER keyword, the driver cannot
@@ -1065,13 +1065,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-06 — Two connection-string `quote_value` implementations — resolved
 - Found by: coder, while implementing `6-setup-schema-dsn`
-- Observed: `sdk/src/setup/dsn.rs` adds `quote_value` with the same
+- Observed: `sdk/src/setup_engine/dsn.rs` adds `quote_value` with the same
   brace/`}}` rule as the existing `sdk/src/odbc/ffi/strings.rs::quote_value`;
   the slice was kept to new files so it did not edit a shared ODBC module.
 - Expected: one quoting rule for connection-string rendering.
 - Resolved: `6-setup-dsn-resolution` widens the rule to the reference grammar's
   full brace set and makes `odbc::ffi::strings::quote_value` delegate to
-  `setup::dsn::quote_value`, with the FFI-helper test pinning it.
+  `setup_engine::dsn::quote_value`, with the FFI-helper test pinning it.
 
 ### 2026-12-06 — Non-null `HWND` confirmation and the generic dialog are not implemented — resolved
 - Found by: coder, while implementing `6-setup-configdsn-headless`
@@ -1131,7 +1131,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-06 — DSN names accept characters `SQLValidDSN` rejects — resolved
 - Found by: reviewer, while reviewing `6-setup-odbcini-config`
-- Observed: `setup::dsn::validate_dsn_name` rejects empty, blank-only,
+- Observed: `setup_engine::dsn::validate_dsn_name` rejects empty, blank-only,
   leading-blank, backslash, and over-length names, but accepts `[]{}(),;?*=!@`,
   which the ConfigDSN page's `SQLValidDSN` text rejects. The phase-1a fixture
   froze the accepted set.
@@ -3718,7 +3718,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   sidecar process path is gone (ADR 0007 §6): the host opens a gRPC channel per
   environment, and there is no child to place in a Job Object. The
   setup-provider Job Object remains for the process the setup engine starts
-  (`platform.rs::keep_child_on_host_exit`, used by `setup/provider.rs`).
+  (`platform.rs::keep_child_on_host_exit`, used by `setup_engine/provider.rs`).
   Cross-environment reuse and `ipc.idle.timeout.ms`
   are **not** implemented (user decision, 2026-12-05): reuse requires `free_env`
   to be a guaranteed full reset of connection/statement/session state in every

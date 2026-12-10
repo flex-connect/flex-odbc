@@ -46,7 +46,7 @@ Evidence commands used throughout:
 
 | Decision | Verdict | Evidence |
 |---|---|---|
-| 1. Process lifetime: spawn at environment allocation, host owns the child | **superseded** | The sidecar child-process path is gone: `sdk/src/sidecar.rs:42,51` has only `connect_grpc`; `sdk/src/supervisor.rs`, `sdk/src/ipc/frame.rs`, and the sidecar Job Object path are absent. The setup-provider Job Object remains (`sdk/src/platform.rs:731-909`, used at `sdk/src/setup/provider.rs:243`). ADR 0007 §6 (`0007-grpc-transport.md:329-352`) records the removal. |
+| 1. Process lifetime: spawn at environment allocation, host owns the child | **superseded** | The sidecar child-process path is gone: `sdk/src/sidecar.rs:42,51` has only `connect_grpc`; `sdk/src/supervisor.rs`, `sdk/src/ipc/frame.rs`, and the sidecar Job Object path are absent. The setup-provider Job Object remains (`sdk/src/platform.rs:731-909`, used at `sdk/src/setup_engine/provider.rs:243`). ADR 0007 §6 (`0007-grpc-transport.md:329-352`) records the removal. |
 | 2. Wire protocol v1: versioned envelope | implemented | `proto/driver.proto:22-24` (`protocol_version` must be 1); `sdk/src/sidecar.rs:133,181-184` sends and validates it; `sdk/src/ipc/mod.rs:24-27`. |
 | 3. Handshake and versioning | implemented | `hello` request/response in `proto/driver.proto:26,63-87`; capability bits at `:75-78,84-87`; `sdk/src/sidecar.rs:74-103`. |
 | 4. Handle mapping and diagnostics | implemented | Opaque tokens in `sdk/src/odbc/handles/registry.rs`; per-handle diagnostics in `sdk/src/odbc/diag.rs` and `sdk/src/odbc/ffi/diagnostics.rs`. |
@@ -103,11 +103,11 @@ bullet were refreshed with the status line.
 
 | Decision | Verdict | Evidence |
 |---|---|---|
-| 1–4. Shared engine, v1 scope, declarative schema, generic dialog/provider | implemented | `sdk/src/setup/engine.rs`, `setup/src/ffi.rs:29,50`, `sdk/src/setup/schema.rs`, `sdk/src/setup/provider.rs`, `sdk/src/setup/dialog.rs`. |
-| 5–8. Mode matrix, connect-time DSN resolution, completion semantics, persistence | implemented | `sdk/src/setup/engine.rs` (`ModePolicy`); `sdk/src/setup/registry.rs`; `driver_completion` handling at `sdk/src/odbc/ffi/connection.rs:196-238,1112`. |
-| 9–11. Driver identity, packaging, testability | implemented | `sdk/src/config.rs`; setup DLL built and exported by `scripts/test.ps1:174-193`; scripted dialog in `sdk/src/setup/engine.rs:211-218`. |
+| 1–4. Shared engine, v1 scope, declarative schema, generic dialog/provider | implemented | `sdk/src/setup_engine/engine.rs`, `setup/src/ffi.rs:29,50`, `sdk/src/setup_engine/schema.rs`, `sdk/src/setup_engine/provider.rs`, `sdk/src/setup_engine/dialog.rs`. |
+| 5–8. Mode matrix, connect-time DSN resolution, completion semantics, persistence | implemented | `sdk/src/setup_engine/engine.rs` (`ModePolicy`); `sdk/src/setup_engine/registry.rs`; `driver_completion` handling at `sdk/src/odbc/ffi/connection.rs:196-238,1112`. |
+| 9–11. Driver identity, packaging, testability | implemented | `sdk/src/config.rs`; setup DLL built and exported by `scripts/test.ps1:174-193`; scripted dialog in `sdk/src/setup_engine/engine.rs:211-218`. |
 | 12. Deferrals | accurate | Database/schema enumeration and `ConfigDriver` remain deferred in `docs/deferred.md`. |
-| 13. Win32 adapter placement | implemented | `sdk/src/setup/dialog.rs`, `setup/src/confirm.rs`, `setup/src/installer.rs`. |
+| 13. Win32 adapter placement | implemented | `sdk/src/setup_engine/dialog.rs`, `setup/src/confirm.rs`, `setup/src/installer.rs`. |
 
 Status line is current (phases 1–4 implemented).
 

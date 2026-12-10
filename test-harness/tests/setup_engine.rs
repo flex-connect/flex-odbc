@@ -10,11 +10,11 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use flex_odbc::platform::registry as platform_registry;
-use flex_odbc::setup::engine::{
+use flex_odbc::setup_engine::engine::{
     DialogOutcome, EngineError, Mode, Outcome, ProblemKind, RunOptions, ScriptedDialog, SetupEngine,
 };
-use flex_odbc::setup::provider::{ProviderError, SetupProvider};
-use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+use flex_odbc::setup_engine::provider::{ProviderError, SetupProvider};
+use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_test_support::EnvGuard;
 
 const STUB: &str = env!("CARGO_BIN_EXE_flex-odbc-stub-provider");

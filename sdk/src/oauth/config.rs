@@ -12,7 +12,7 @@ use flex_odbc_proto::{OAuth2ExpiryMode, OAuth2TokenResponseFields};
 use crate::oauth::http::{HttpPolicy, ProxyPolicy, TlsPolicy};
 use crate::odbc::auth::{AuthError, resolve_token_source};
 use crate::secret::Secret;
-use crate::setup::dsn::ConnectionString;
+use crate::setup_engine::dsn::ConnectionString;
 
 /// The default HTTP deadline.
 pub(crate) const DEFAULT_HTTP_TIMEOUT_MS: u64 = 30_000;
@@ -1523,7 +1523,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn custom_scheme_redirect_requires_a_matching_per_user_registration() {
-        use crate::setup::scheme;
+        use crate::setup_engine::scheme;
 
         struct Root(String);
         impl Drop for Root {

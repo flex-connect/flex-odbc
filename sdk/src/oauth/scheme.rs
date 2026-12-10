@@ -46,7 +46,7 @@ pub fn custom_scheme_pipe_name(redirect_uri: &str) -> Option<String> {
 /// The registration precheck run before the browser is launched. A missing,
 /// foreign, or unreadable per-user registration is `IM001`.
 pub(crate) fn check_registration(scheme: &str) -> Result<(), AuthError> {
-    crate::setup::scheme::check_registered(scheme)
+    crate::setup_engine::scheme::check_registered(scheme)
         .map(|_| ())
         .map_err(|error| {
             AuthError::config(format!(
@@ -85,7 +85,7 @@ impl CallbackPipe {
                 redirect_uri: redirect_uri.to_owned(),
                 state: state.to_owned(),
             };
-            let image = crate::setup::scheme::helper_path();
+            let image = crate::setup_engine::scheme::helper_path();
             let server = crate::platform::oauth_pipe::Server::create(
                 &pipe_name(scheme),
                 image.as_deref(),
@@ -191,8 +191,8 @@ impl ScriptedCustomSchemeLauncher {
 
     /// A launcher that spawns the staged helper binary.
     pub fn helper() -> Self {
-        let path = crate::setup::scheme::helper_path()
-            .unwrap_or_else(|| PathBuf::from(crate::setup::scheme::HELPER_EXE));
+        let path = crate::setup_engine::scheme::helper_path()
+            .unwrap_or_else(|| PathBuf::from(crate::setup_engine::scheme::HELPER_EXE));
         Self {
             forwarder: Forwarder::Helper(path),
             ..Self::new()

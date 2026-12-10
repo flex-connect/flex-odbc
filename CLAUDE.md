@@ -25,7 +25,7 @@ conformance target, not an environment attribute value.
 unixODBC are #4 (`SQLWCHAR` is 16-bit on Windows, 32-bit on unixODBC).
 OS-specific host-core code stays in `sdk/src/platform.rs` and `sdk/src/ipc/`.
 The setup surfaces are the exception: their Win32 adapters live beside the setup
-engine in `sdk/src/setup/dialog.rs`, `setup/src/confirm.rs`, and
+engine in `sdk/src/setup_engine/dialog.rs`, `setup/src/confirm.rs`, and
 `setup/src/installer.rs` (ADR 0005 decision 13).
 
 ## Build, lint, test

@@ -22,7 +22,7 @@ sdk/                       the driver crate -> flex_odbc.dll
   src/transport.rs         endpoint grammar, loopback classification, TLS/token client plan
   src/secret.rs            redacted, zeroizing secret wrapper
   src/config.rs            driver configuration discovery (ODBCINST.INI + properties) and parsing
-  src/setup/               setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog, and the shared dialog model with a thin Win32 adapter (`dialog.rs`)
+  src/setup_engine/        setup engine: property schema, DSN registry, provider contract and process supervision, mode matrix, completion, host validation, provider retry, headless scripted dialog, and the shared dialog model with a thin Win32 adapter (`dialog.rs`)
   src/platform.rs          Windows helpers (module path, command line, registry access)
 crates/flex-odbc-proto/    prost-generated protocol types
 crates/flex-odbc-test-support/  test-only environment guard shared by the ABI and harness tests
@@ -84,7 +84,7 @@ no configuration was found (`ConfigError::NotFound`, or an `Io` error with
 resolution and any request. Failures after a valid load (channel connect,
 handshake, `alloc_env`) still return `SQL_ERROR` with details on stderr.
 
-The setup engine persists DSNs with `sdk/src/setup/registry.rs`: user scope
+The setup engine persists DSNs with `sdk/src/setup_engine/registry.rs`: user scope
 `HKCU\SOFTWARE\ODBC\ODBC.INI`, system scope the `HKLM` counterpart, with
 `[ODBC Data Sources]` and `Driver=` bookkeeping. A data source named `Default`
 (the reference's default data source specification) is written as a section
@@ -399,7 +399,7 @@ its end-to-end handshake path is not part of this minimal run; see
 conformance bar for these SDKs; the full lifecycle, query, and function-replay
 matrix stays on the Rust in-process tier above.
 
-The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup/**`
+The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup_engine/**`
 (schema, DSN registry, merge/normalize, provider contract, the engine's mode
 matrix/completion/validation/retry, and the headless dialog model with its Test
 seam),
@@ -469,7 +469,7 @@ classification are ordinary `cargo test --workspace` cases, and a real connect
 is never attempted there.
 
 Unit tests by file: `config.rs` (29), `odbc/convert/` (60),
-`setup/` (133: dsn 32, dialog 24, registry 35, schema 12, provider 6, engine 24),
+`setup_engine/` (133: dsn 32, dialog 24, registry 35, schema 12, provider 6, engine 24),
 `odbc/attributes.rs` (9), `odbc/descriptor.rs` (16), `odbc/diag.rs` (3),
 `odbc/functions.rs` (8), `odbc/info.rs` (3), `odbc/parameters.rs` (6),
 `odbc/type_info.rs` (6), `odbc/ffi/` (32: common 2, diagnostics 2, env 2,

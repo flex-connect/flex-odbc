@@ -17,7 +17,7 @@ use std::collections::BTreeMap;
 use thiserror::Error;
 
 use crate::platform::registry::{self, Root};
-use crate::setup::dsn::{self, ConnectionString, DsnError};
+use crate::setup_engine::dsn::{self, ConnectionString, DsnError};
 
 /// Test/deployment override: a registry path relative to `HKCU`.
 pub const ODBCINI_ROOT_ENV: &str = "FLEX_ODBC_ODBCINI_ROOT";

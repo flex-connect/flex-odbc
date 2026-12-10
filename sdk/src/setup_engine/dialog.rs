@@ -16,11 +16,11 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use crate::setup::engine::{
+use crate::setup_engine::engine::{
     self, DialogOutcome, DialogPlan, Mode, ModePolicy, NameField, PWD_KEY, ProblemKind,
     PropertyProblem, SetupDialog, TerminalAction,
 };
-use crate::setup::{dsn, schema};
+use crate::setup_engine::{dsn, schema};
 
 const PADDING: i32 = 8;
 const ROW_HEIGHT: i32 = 28;
@@ -1772,8 +1772,8 @@ mod win32 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup::engine::{DialogPlan, Mode};
-    use crate::setup::provider;
+    use crate::setup_engine::engine::{DialogPlan, Mode};
+    use crate::setup_engine::provider;
 
     const SCHEMA: &str = r#"{
       "version": 1,

@@ -9,7 +9,7 @@ use std::io::{Read, Write};
 use std::path::PathBuf;
 use std::time::Duration;
 
-use flex_odbc::setup::provider::{SETUP_CONTRACT, SetupRequest};
+use flex_odbc::setup_engine::provider::{SETUP_CONTRACT, SetupRequest};
 
 fn main() {
     let args = parse_args();

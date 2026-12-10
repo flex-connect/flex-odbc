@@ -569,7 +569,7 @@ mod tests {
     use crate::odbc::{
         SQL_DRIVER_COMPLETE, SQL_DRIVER_COMPLETE_REQUIRED, SQL_DRIVER_NOPROMPT, SQL_DRIVER_PROMPT,
     };
-    use crate::setup::scheme as registration;
+    use crate::setup_engine::scheme as registration;
 
     fn config(redirect_uri: &str, timeout_ms: u64) -> OAuth2Config {
         OAuth2Config {

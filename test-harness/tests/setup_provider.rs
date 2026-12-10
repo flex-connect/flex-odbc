@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 
 use flex_odbc::config::DriverConfig;
 use flex_odbc::error::PlatformError;
-use flex_odbc::setup::provider::{
+use flex_odbc::setup_engine::provider::{
     DEFAULT_PROVIDER_TIMEOUT, MAX_PROVIDER_RESPONSE_BYTES, ProviderError, SETUP_CONTRACT,
     SetupAction, SetupMode, SetupProvider, SetupRequest,
 };

@@ -221,7 +221,7 @@ Format for each: Evidence, File, Saving (estimate), Risk.
   - `odbc-catalog.md` (Tables, Columns, PrimaryKeys, GetInfo, GetTypeInfo)
   - `odbc-bind.md` (BindCol, BindParameter, GetData, conversions: `sdk/src/odbc/convert/**`, `parameters.rs`)
   - `odbc-descriptors.md` (`descriptor.rs`)
-  - `setup-and-queue.md` (path: `sdk/src/setup/**`, `scripts/**`, `setup/**`)
+  - `setup-and-queue.md` (path: `sdk/src/setup_engine/**`, `scripts/**`, `setup/**`)
   Each file gets its own `paths:` list. Keep a short common top section.
 - **Saving (estimate):** each agent loads roughly 30-60% of today's 9k tokens
   instead of all, because path scope is by directory not by function. About

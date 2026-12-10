@@ -802,7 +802,7 @@ pub fn diag_message(library: &Library, handle_type: i16, handle: SqlHandle) -> S
 
 /// Write a user-scope ODBC.INI data source into the fixture's test root.
 pub fn seed_user_dsn(name: &str, values: &BTreeMap<String, String>) {
-    use flex_odbc::setup::registry::{OdbcIni, Scope};
+    use flex_odbc::setup_engine::registry::{OdbcIni, Scope};
     OdbcIni::from_env()
         .write_dsn(Scope::User, name, "flex-odbc", values)
         .unwrap_or_else(|error| panic!("seed DSN {name}: {error:?}"));

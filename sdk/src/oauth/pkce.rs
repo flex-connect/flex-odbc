@@ -123,7 +123,7 @@ pub(crate) fn authorization_url(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::setup::dsn::ConnectionString;
+    use crate::setup_engine::dsn::ConnectionString;
 
     fn config(text: &str) -> OAuth2Config {
         OAuth2Config::parse(&ConnectionString::parse(text).expect("connection string"))

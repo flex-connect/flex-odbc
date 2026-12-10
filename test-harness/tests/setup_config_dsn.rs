@@ -9,10 +9,10 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::platform::registry as platform_registry;
-use flex_odbc::setup::engine::{
+use flex_odbc::setup_engine::engine::{
     Confirmation, DialogOutcome, Mode, NameField, ScriptedConfirm, ScriptedDialog, SetupEngine,
 };
-use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 use flex_odbc_setup::attributes::Attributes;
 use flex_odbc_setup::config_dsn::{
     ODBC_ADD_DSN, ODBC_CONFIG_DSN, ODBC_REMOVE_DSN, config_dsn, config_dsn_with,
