@@ -24,7 +24,7 @@ Replay directly against flex-odbc (no Driver Manager):
 
 Replay through the Windows Driver Manager (opt-in, needs a registered DSN):
   client-simulator replay --fixture <fixture.json> --dm --dsn <name> \
-[--summary] [--strict]
+[--summary] [--strict] [--sample-sql]
 
 Direct mode is hermetic. `--sidecar` defaults to the Rust sample sidecar in
 `target\\debug`. DM mode skips with a clear message when the DSN is not
@@ -56,6 +56,7 @@ pub struct ReplayArgs {
     pub check_data: bool,
     pub dm: bool,
     pub dsn: Option<String>,
+    pub sample_sql: bool,
 }
 
 /// Parse and run the command line.
@@ -133,6 +134,7 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
     let mut check_data = false;
     let mut dm = false;
     let mut dsn = None;
+    let mut sample_sql = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -146,6 +148,7 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
             "--check-data" => check_data = true,
             "--dm" => dm = true,
             "--dsn" => dsn = Some(value(&mut args, "--dsn")?),
+            "--sample-sql" => sample_sql = true,
             "-h" | "--help" => return Ok(Command::Help),
             other => return Err(format!("unknown replay argument '{other}'\n\n{USAGE}")),
         }
@@ -173,6 +176,9 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
                 "--direct requires --library or --dll <path>\n\n{USAGE}"
             ));
         }
+        if sample_sql {
+            return Err(format!("--sample-sql requires --dm\n\n{USAGE}"));
+        }
     }
 
     Ok(Command::Replay(ReplayArgs {
@@ -184,6 +190,7 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
         check_data,
         dm,
         dsn,
+        sample_sql,
     }))
 }
 
@@ -246,6 +253,7 @@ fn replay(args: ReplayArgs) -> Result<(), String> {
     let fixture = Fixture::load(&args.fixture)?;
     let options = Options {
         check_data: args.check_data,
+        sample_sql: args.sample_sql,
     };
 
     if args.dm {
