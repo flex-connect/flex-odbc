@@ -32,6 +32,9 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 | `8-oauth-ca-proxy` | `oauth-flows.md` | CA/proxy parsing and validation, transport policy, hermetic policy tests |
 | `8-auth-cancel-connect-contract` | `cancel-connect.md`, ADR 0009 decision 11 | Cancel-during-connect contract: reference digest, `HY008` observable, advisory race, thread safety, `NOPROMPT`, sidecar fate; docs only, no code |
 | `8-auth-cancel-connect` | `cancel-connect.md` | Host connect-in-progress cancel window, consent wake, and the named unit, ABI, and SDK-conformance tests |
+| `8-oauth-refresh-contract` | `auth-refresh-wire.md`, ADR 0009 decision 6 | Reactive mid-session refresh contract: rejection signal, `refresh_auth` request/reply, capability bit, acquisition and one-retry rules, SQLSTATEs, cancel/deadline interaction; docs only, no code |
+| `8-oauth-refresh-wire` | `auth-refresh-wire.md` | Proto entries, the host refresh-and-retry state machine, the mock modes, and the unit/SDK-conformance tests |
+| `8-oauth-refresh-samples` | `auth-refresh-wire.md` | Rust/C#/Java sidecars accept, replace, reject, and zeroize the refreshed token; cross-implementation tests |
 
 ## Normative sources and Reference digest
 
@@ -41,9 +44,11 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 - `SQLCancelHandle` (connection-handle cancel, another-thread path, `HY008`):
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function?view=sql-server-ver17
 - Appendix A, ODBC error codes: https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
-- RFC 6749 §2.3.1 (client password), RFC 7636 (PKCE), RFC 8252 (native apps
-  and loopback redirects), OpenID Connect Discovery 1.0
-  (`/.well-known/openid-configuration`).
+- RFC 6749 §2.3.1 (client password), §6 (refreshing an access token), RFC 7636
+  (PKCE), RFC 8252 (native apps and loopback redirects), OpenID Connect
+  Discovery 1.0 (`/.well-known/openid-configuration`). The ODBC reference is
+  silent on mid-session credential refresh, so ADR 0009 decision 6 and
+  `auth-refresh-wire.md` decide the reactive signal and retry rules.
 - RFC 8628 (device authorization grant) for `device_code`, with the frozen
   surface, polling rules, presenter, and SQLSTATEs in `oauth-device-code.md`
   and ADR 0009 decisions 5-10. The ODBC reference is silent on the device
@@ -223,6 +228,12 @@ then `auth`).
   fields non-empty, `token_type` equal to `Bearer` case-insensitively; a
   violation is `HY000`. This catches a host wire-shape regression.
 
+Mid-session refresh adds the `auth-refresh-*` mock modes frozen in
+`auth-refresh-wire.md`. They advertise `supports_auth_refresh`, replace the held
+token on a valid `refresh_auth`, record `request refresh_auth` without the token
+value, and can reject, malform, hang, or keep rejecting to prove the one-retry
+bound and the capability gate.
+
 ### Mock OIDC server modes
 
 The default gate's mock OIDC server is the in-process `ScriptedTransport` in
@@ -315,7 +326,9 @@ From ADR 0009 §9:
 - Vendor OAuth2 presets in the host; v1 metadata comes from auth-config or
   explicit keys.
 - Persistent token cache and save-password / protected storage.
-- Mid-session token refresh and a wire message to push a refreshed token.
+- Proactive mid-session token refresh near expiry. The reactive rejected-token
+  path is frozen in ADR 0009 decision 6 and `auth-refresh-wire.md`; the lane-1
+  tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` implement it.
 - JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over
   mutual TLS to the data source. The device authorization grant contract is
   frozen in `oauth-device-code.md` and is implemented by the follow-up

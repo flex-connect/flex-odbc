@@ -338,16 +338,26 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: decide the store (DPAPI, Credential Manager, or none) in a later
   ADR; no Phase 8 task depends on it.
 
-### 2026-12-07 — Mid-session OAuth2 token refresh is not defined — open
+### 2026-12-07 — Mid-session OAuth2 token refresh is not defined — resolved (2026-12-09, task `8-oauth-refresh-contract`)
 - Found by: architect, while writing ADR 0009
 - Observed: the host acquires a token at connect and sends one
   `OAuth2Auth` access token. There is no message to push a refreshed token to
   the sidecar, so a token rejected after connect returns `28000` on that
   call; a new connection refreshes.
 - Expected: ADR 0009 decision 6 records this as a v1 limitation.
-- Needed: design a mid-session auth refresh (a new request/reply or a
-  reconnect handshake) before supporting long-lived connections that outlive
-  the access token.
+- Resolved (2026-12-09, task `8-oauth-refresh-contract`): ADR 0009 decision 6
+  (**Mid-session refresh (reactive)**) and
+  `docs/test-specs/phase-8/auth-refresh-wire.md` freeze exactly one v1 path.
+  The sidecar signals a rejected token with an `OperationResponse`
+  `success = false` / `28000`; the host acquires a fresh token
+  non-interactively from the cache or a refresh grant, sends
+  `Request.refresh_auth = 37` carrying only the access token, and retries the
+  operation once. The capability bit is `supports_auth_refresh = 7` in both
+  hello messages and `PROTOCOL_VERSION` stays 1. A refresh failure is `28000`;
+  a transport failure is `08S01`. Proactive refresh near expiry stays out of
+  v1. The lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples`
+  implement it.
+- Needed: nothing; implementation is queued.
 
 ### 2026-12-07 — OAuth2 grants beyond code+PKCE, client credentials, and device code are out of v1 — open
 - Found by: architect, while writing ADR 0009

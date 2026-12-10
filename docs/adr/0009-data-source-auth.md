@@ -2,11 +2,13 @@
 
 - **Status:** Accepted (design) and implemented in Phase 8, except the device
   authorization grant (RFC 8628), whose contract is frozen in decisions 5-10
-  and is implemented by the follow-up lane-1 task `8-oauth-device-code`, and
+  and is implemented by the follow-up lane-1 task `8-oauth-device-code`,
   cancel-during-connect, whose contract is decision 11 and is implemented by
-  `8-auth-cancel-connect`. The wire shape, static credential families,
-  auth-config exchange, OAuth2 engine, interactive consent, and connect
-  integration are landed; the remaining v1 limits are listed under
+  `8-auth-cancel-connect`, and mid-session token refresh, whose reactive
+  contract is decision 6 and is implemented by `8-oauth-refresh-wire` and
+  `8-oauth-refresh-samples`. The wire shape, static credential families,
+  auth-config exchange, OAuth2 engine, interactive consent, discovery TTL, and
+  connect integration are landed; the remaining v1 limits are listed under
   [Implementation status](#implementation-status) and in
   [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
@@ -23,9 +25,12 @@
   data source.
 - **Wire impact:** additive to protocol version 1. `ConnectRequest` gains an
   `AuthMaterial` field (`auth = 3`); the envelope gains an `auth_config`
-  request/reply (`Request.auth_config = 35`, `Response.auth_config = 14`); the
-  `hello` handshake gains `supports_auth_material` and `supports_auth_config`
-  capability bits. No existing field changes and no `PROTOCOL_VERSION` bump.
+  request/reply (`Request.auth_config = 35`, `Response.auth_config = 14`) and a
+  mid-session `refresh_auth` request/reply (`Request.refresh_auth = 37`,
+  `Response.refresh_auth = 15`); the `hello` handshake gains
+  `supports_auth_material`, `supports_auth_config`, and
+  `supports_auth_refresh` capability bits. No existing field changes and no
+  `PROTOCOL_VERSION` bump.
 
 ## Context
 
@@ -531,10 +536,67 @@ which is interactive only when the connect call allows it (decision 7).
 Without a refresh token or a permitted interactive flow, the connect fails
 with `28000`.
 
-**Mid-session.** The host acquires the token at connect only. There is no
-mid-session refresh or token push in v1; a token the data source rejects
-after the connection is established surfaces as `28000` on that call, and a
-new connection refreshes. This limitation is recorded in `docs/deferred.md`.
+**Mid-session refresh (reactive).** v1 supports exactly one mid-session path:
+the sidecar signals a rejected access token on an operation response, and the
+host acquires a fresh token, sends it, and retries the failed operation once.
+The host does **not** proactively refresh near expiry; the 60-second reuse
+margin above is a connect-time cache rule, never an operation trigger. The
+frozen wire shape, host rules, sidecar behavior, tests, and SQLSTATEs are in
+`docs/test-specs/phase-8/auth-refresh-wire.md`.
+
+- **Capability.** `HelloRequest.supports_auth_refresh = 7` says the host can
+  send a refresh; `HelloResponse.supports_auth_refresh = 7` says the sidecar
+  can accept one. The feature is enabled only when both bits are true.
+  `PROTOCOL_VERSION` stays 1; this is capability negotiation, like
+  cancellation (ADR 0002).
+- **Signal.** When the data source rejects the connection's access token during
+  an operation, the sidecar returns the ordinary `OperationResponse` with
+  `success = false` and `sql_state = "28000"`, having performed no part of the
+  operation and changed no state. Only an OAuth2 connection with the capability
+  enabled treats that reply as a refresh trigger; every other family and every
+  other SQLSTATE is surfaced unchanged. `describe_param`'s own reply is not a
+  trigger.
+- **Wire.** The envelope gains `Request.refresh_auth = 37` carrying
+  `RefreshAuthRequest { connection_id, auth }` (`auth` is the
+  access-token-only `OAuth2Auth`) and `Response.refresh_auth = 15` carrying
+  `RefreshAuthResponse { success, sql_state, error_message }`. The refresh is an
+  ordered data-channel request, not an out-of-band control frame; it takes the
+  normal round-trip slot and is bounded by `ipc.timeout.ms`. The sidecar checks
+  the connection is open, replaces the held token atomically, zeroizes the
+  previous copy, and answers `success = true`; an unknown or closed connection
+  is `08003`, malformed material is `HY000`, and either leaves the held token
+  unchanged.
+- **Acquisition and retry.** The host discards the rejected token, never
+  reuses it, and acquires non-interactively: a different unexpired token
+  refreshed by another connection for the same partition key, or `grant_type=
+  refresh_token` with a cached refresh token (a rotated token replaces the
+  cached one). It never opens a browser, displays a device code, prompts, or
+  repeats a client-credentials grant. It sends only the new access token, then
+  resends the same logical operation once under a new `request_id`. A second
+  `28000` is surfaced and not retried; there is no loop.
+- **Failure.** A refresh acquisition failure (no refresh token, `invalid_grant`,
+  an OAuth `error`, a malformed response, a network or TLS failure, or an HTTP
+  timeout) is `28000` on the original operation and sends no frame;
+  `invalid_grant` also evicts the cache entry. A malformed `RefreshAuthResponse`
+  is `HY000`. A transport failure or missed deadline on the refresh or retry is
+  `08S01` under ADR 0002 and kills the sidecar; no retry follows a transport
+  failure.
+- **Cancel and deadline.** The application sees one blocking operation across
+  the rejection, acquisition, refresh, and retry. A connection-level
+  `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` that wins anywhere in that span makes
+  the original operation `HY008`, cancels the in-flight request, and suppresses
+  the retry; the host registers the refresh and retry as the connection's
+  in-flight request. A statement-level `SQLCancel` stays advisory (no frame,
+  no abort). A canceled operation is never refreshed. Each request carries its
+  own `ipc.timeout.ms` deadline; the retry does not inherit the original
+  budget. `OAuth2InteractiveTimeoutMs` does not apply because acquisition is
+  never interactive.
+- **Lifetime and redaction.** The token is per connection; `SQLDisconnect`
+  drops and zeroizes the sidecar's copy and ends refresh for that connection.
+  The refreshed token and any rotated refresh token update the process-global
+  in-memory cache and may be reused by a later connect. The refresh message
+  carries only the access token, never the refresh token, client secret, or
+  `code_verifier`, and no diagnostic or log includes a token value.
 
 ### 7. Interactive flow and NOPROMPT
 
@@ -644,7 +706,12 @@ implementation, and each remains a v1 limitation:
   sidecar's auth-config or explicit keys.
 - Persistent token cache and save-password / protected storage; v1 is
   in-memory only.
-- Mid-session token refresh and a wire message to push a refreshed token.
+- A proactive mid-session token refresh near expiry. Mid-session refresh is no
+  longer deferred as a design: decision 6 (**Mid-session refresh (reactive)**)
+  freezes the reactive rejected-token path, the `refresh_auth` request/reply,
+  the `supports_auth_refresh` capability bit, and the one-retry bound, and the
+  lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` implement
+  it. Proactive refresh stays out of v1.
 - JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over
   mutual TLS to the data source. The device authorization grant is no longer
   deferred as a design: decisions 5-9 freeze its contract and the follow-up
@@ -846,6 +913,14 @@ There is no SQL Server capture for this phase; the frozen host contract is
   window, `NOPROMPT`/`SQLConnect`, sidecar connection fate, and thread
   safety. The follow-up lane-1 task `8-auth-cancel-connect` implements it; no
   code is part of this contract task.
+- **`8-oauth-refresh-contract` — frozen.** Decision 6 (**Mid-session refresh
+  (reactive)**) and `docs/test-specs/phase-8/auth-refresh-wire.md` freeze the
+  reactive rejected-token path: the `OperationResponse` `28000` signal,
+  `Request.refresh_auth = 37`, `Response.refresh_auth = 15`, the
+  `supports_auth_refresh` bit, non-interactive acquisition, the one-retry
+  bound, the SQLSTATEs, and the cancel/deadline interaction. The follow-up
+  lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` implement
+  it; no code is part of this contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs` and `sdk/src/oauth/**`;
 ABI tests in `sdk/abi-tests/tests/auth_abi.rs` and `oauth_abi.rs`; SDK
@@ -857,10 +932,10 @@ server is the in-process `ScriptedTransport` seam, not a real HTTPS listener
 (see `docs/deferred.md`).
 
 Unchanged v1 limits (all recorded in `docs/deferred.md`): vendor OAuth2
-presets, a persistent protected token cache, mid-session token refresh,
-JWT-bearer/token-exchange/DPoP grants, Windows integrated and
-certificate data-source authentication, encrypted client secrets and the
+presets, a persistent protected token cache, proactive mid-session token
+refresh near expiry, JWT-bearer/token-exchange/DPoP grants, Windows integrated
+and certificate data-source authentication, encrypted client secrets and the
 Windows Credential Manager, OAuth2 proxy authentication, non-PEM trust
 material and CA rotation, a discovery-metadata TTL (contract frozen in decision
-6, implementation pending), custom-scheme redirect
-URIs, and sidecar-owned authorization policy and audit.
+6, implementation pending), custom-scheme redirect URIs, and sidecar-owned
+authorization policy and audit.
