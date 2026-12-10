@@ -61,7 +61,10 @@ pub enum ControlKind {
     Text,
     /// An `EDIT` with `ES_PASSWORD`.
     Password,
-    /// An `EDIT` with `ES_NUMBER`.
+    /// An `EDIT` for an integer value.
+    ///
+    /// It is a plain edit, not an `ES_NUMBER` digit filter, so a typed leading
+    /// minus is accepted; [`engine::validate_values`] is the numeric authority.
     Number,
     /// A `BUTTON` with `BS_AUTOCHECKBOX`.
     Checkbox,
@@ -87,6 +90,26 @@ pub fn control_kind(field: &DialogField) -> ControlKind {
                 ControlKind::Text
             }
         }
+    }
+}
+
+// Win32 edit-control style bits (`winuser.h`), pinned so the window-free style
+// selector and the Windows adapter share one definition.
+const WS_BORDER: u32 = 0x0080_0000;
+const ES_AUTOHSCROLL: u32 = 0x0080;
+const ES_PASSWORD: u32 = 0x0020;
+
+/// The Win32 style bits for a field's edit control.
+///
+/// `Checkbox` and `Dropdown` choose their class in the adapter and have no
+/// style bits here. `Number` deliberately carries no digit restriction:
+/// `ES_NUMBER` blocks a typed leading minus, so the control accepts any text
+/// and [`engine::validate_values`] remains the sole numeric authority.
+pub fn control_style(kind: ControlKind) -> u32 {
+    match kind {
+        ControlKind::Text | ControlKind::Number => WS_BORDER | ES_AUTOHSCROLL,
+        ControlKind::Password => WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD,
+        ControlKind::Checkbox | ControlKind::Dropdown => 0,
     }
 }
 
@@ -530,14 +553,16 @@ mod win32 {
         SystemParametersInfoW, TranslateMessage, WM_SETFONT, WNDCLASSW,
     };
 
-    use super::{ControlKind, DialogModel, DialogOutcome, DialogPlan, ROW_HEIGHT, control_kind};
+    use super::{
+        ControlKind, DialogModel, DialogOutcome, DialogPlan, ES_AUTOHSCROLL, ROW_HEIGHT, WS_BORDER,
+        control_kind, control_style,
+    };
     use crate::odbc::ffi::HostConnectionTester;
 
     // Window styles and messages; pinned so the adapter does not depend on the
     // SDK header spellings.
     const WS_CHILD: u32 = 0x4000_0000;
     const WS_VISIBLE: u32 = 0x1000_0000;
-    const WS_BORDER: u32 = 0x0080_0000;
     const WS_TABSTOP: u32 = 0x0001_0000;
     const WS_CLIPCHILDREN: u32 = 0x0200_0000;
     const WS_CAPTION: u32 = 0x00C0_0000;
@@ -548,9 +573,6 @@ mod win32 {
 
     const WM_SETFONT_REDRAW: usize = 1;
 
-    const ES_AUTOHSCROLL: u32 = 0x0080;
-    const ES_NUMBER: u32 = 0x2000;
-    const ES_PASSWORD: u32 = 0x0020;
     const ES_READONLY: u32 = 0x0800;
     const BS_AUTOCHECKBOX: u32 = 0x0000_0003;
     const BS_PUSHBUTTON: u32 = 0x0000_0000;
@@ -1074,21 +1096,18 @@ mod win32 {
                     }
                     input
                 }
-                ControlKind::Number => {
-                    let style = WS_BORDER | ES_AUTOHSCROLL | ES_NUMBER | WS_TABSTOP;
+                ControlKind::Number | ControlKind::Password | ControlKind::Text => {
                     // SAFETY: `hwnd` is a live parent and the class/text are
                     // terminated.
-                    unsafe { child(hwnd, "EDIT", &field.text, style, id) }
-                }
-                ControlKind::Password => {
-                    let style = WS_BORDER | ES_AUTOHSCROLL | ES_PASSWORD | WS_TABSTOP;
-                    // SAFETY: as above.
-                    unsafe { child(hwnd, "EDIT", &field.text, style, id) }
-                }
-                ControlKind::Text => {
-                    let style = WS_BORDER | ES_AUTOHSCROLL | WS_TABSTOP;
-                    // SAFETY: as above.
-                    unsafe { child(hwnd, "EDIT", &field.text, style, id) }
+                    unsafe {
+                        child(
+                            hwnd,
+                            "EDIT",
+                            &field.text,
+                            control_style(kind) | WS_TABSTOP,
+                            id,
+                        )
+                    }
                 }
             };
             // SAFETY: the label and input are live children of the dialog
@@ -1816,6 +1835,33 @@ mod tests {
         DialogModel::new(&plan)
     }
 
+    const NEGATIVE_RANGE_SCHEMA: &str = r#"{
+      "version": 1,
+      "groups": [{
+        "name": "Connection",
+        "properties": [
+          {"key": "Offset", "label": "Offset", "type": "int", "min": -100, "max": 100}
+        ]
+      }]
+    }"#;
+
+    const NEGATIVE_MIN_SCHEMA: &str = r#"{
+      "version": 1,
+      "groups": [{
+        "name": "Connection",
+        "properties": [
+          {"key": "Offset", "label": "Offset", "type": "int", "min": -10, "max": 10}
+        ]
+      }]
+    }"#;
+
+    fn model_for_schema(schema_json: &str, pairs: &[(&str, &str)]) -> DialogModel {
+        let mut plan = plan(Mode::Add, Some("Sales"));
+        plan.schema = schema::Schema::parse(schema_json).expect("schema");
+        plan.values = values(pairs);
+        DialogModel::new(&plan)
+    }
+
     #[test]
     fn tabs_follow_schema_group_and_property_order() {
         let model = model_with(Mode::Add, Some("Sales"), &[]);
@@ -2089,6 +2135,53 @@ mod tests {
         );
         assert!(out_of_bounds.try_submit().is_none());
         assert_eq!(out_of_bounds.problems()[0].kind, ProblemKind::OutOfBounds);
+    }
+
+    #[test]
+    fn validate_accepts_in_range_negative_int() {
+        let schema = schema::Schema::parse(NEGATIVE_RANGE_SCHEMA).expect("schema");
+        assert!(
+            engine::validate_values(&schema, &values(&[("Offset", "-5")])).is_empty(),
+            "an in-range negative is valid"
+        );
+
+        let mut model = model_for_schema(NEGATIVE_RANGE_SCHEMA, &[("Offset", "-5")]);
+        let Some(DialogOutcome::Submit {
+            values: submitted, ..
+        }) = model.try_submit()
+        else {
+            panic!("an in-range negative submits");
+        };
+        assert_eq!(submitted.get("Offset").map(String::as_str), Some("-5"));
+        assert!(model.problems().is_empty());
+    }
+
+    #[test]
+    fn validate_rejects_pasted_non_digit_int_as_invalid_type() {
+        let schema = schema::Schema::parse(NEGATIVE_RANGE_SCHEMA).expect("schema");
+        let problems = engine::validate_values(&schema, &values(&[("Offset", "12x")]));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].kind, ProblemKind::InvalidType);
+
+        let mut model = model_for_schema(NEGATIVE_RANGE_SCHEMA, &[("Offset", "12x")]);
+        // `try_submit` returning `None` is the dialog's only gate to the write
+        // path, so the pasted value never reaches `persistable_values` or
+        // `write_dsn`.
+        assert!(model.try_submit().is_none());
+        assert_eq!(model.problems()[0].kind, ProblemKind::InvalidType);
+    }
+
+    #[test]
+    fn validate_rejects_negative_below_min_as_out_of_bounds() {
+        let schema = schema::Schema::parse(NEGATIVE_MIN_SCHEMA).expect("schema");
+        let problems = engine::validate_values(&schema, &values(&[("Offset", "-11")]));
+        assert_eq!(problems.len(), 1);
+        assert_eq!(problems[0].kind, ProblemKind::OutOfBounds);
+
+        let mut model = model_for_schema(NEGATIVE_MIN_SCHEMA, &[("Offset", "-11")]);
+        // No outcome means the engine's persistence branch is never reached.
+        assert!(model.try_submit().is_none());
+        assert_eq!(model.problems()[0].kind, ProblemKind::OutOfBounds);
     }
 
     #[test]
@@ -2431,6 +2524,32 @@ mod tests {
             control_kind(&field_of(PropertyType::Enum, false)),
             ControlKind::Dropdown
         );
+    }
+
+    #[test]
+    fn int_edit_style_allows_a_leading_minus() {
+        use schema::PropertyType;
+
+        // `ES_NUMBER` from winuser.h; the selector must not emit it because it
+        // blocks a typed leading minus.
+        const ES_NUMBER: u32 = 0x2000;
+
+        assert_eq!(
+            control_kind(&field_of(PropertyType::Int, false)),
+            ControlKind::Number
+        );
+        let number = control_style(control_kind(&field_of(PropertyType::Int, false)));
+        assert_eq!(number, WS_BORDER | ES_AUTOHSCROLL);
+        assert_eq!(number & ES_NUMBER, 0, "a typed leading minus is allowed");
+
+        let text = control_style(ControlKind::Text);
+        assert_eq!(text, WS_BORDER | ES_AUTOHSCROLL);
+        assert_eq!(text & ES_NUMBER, 0);
+        assert_eq!(text & ES_PASSWORD, 0);
+
+        let password = control_style(ControlKind::Password);
+        assert_ne!(password & ES_PASSWORD, 0, "a secret stays masked");
+        assert_eq!(password & ES_NUMBER, 0);
     }
 
     #[test]
