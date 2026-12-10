@@ -21,8 +21,6 @@ jobs:
       contents: read
       security-events: write
       id-token: write
-      # Scorecard reads workflow and run metadata for several checks.
-      actions: read
     steps:
       - uses: actions/checkout@v7
         with:

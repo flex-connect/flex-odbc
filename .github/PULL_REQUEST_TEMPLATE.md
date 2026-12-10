@@ -16,7 +16,7 @@ Follow the reviewer checklist in `docs/security-review.md` when the change touch
 
 - [ ] Every new `unsafe` block has a `SAFETY` comment.
 - [ ] No secret reaches a log, SQLSTATE text, error string, or `Debug` output.
-- [ ] Token and key material zeroizes on drop.
+- [ ] Token and key material is zeroized on drop.
 - [ ] TLS verification and hostname checks are never disabled.
 - [ ] Lengths and pointers are validated before allocating or reading.
 - [ ] Registry and configuration values are treated as untrusted input.
