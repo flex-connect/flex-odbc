@@ -656,7 +656,9 @@ scrollable fetch, and wide entrypoints.
      Handoff: files changed, commands and pass/fail, `deferred` items
      (40 lines or fewer).
   3. **Reviewer** fetches the reference independently, verifies code, tests,
-     spec/capture agreement, and wire neutrality, and runs the D3 gate once.
+     spec/capture agreement, and wire neutrality, and runs the D3 gate once —
+     except when the coder's green gate already covers the same tree and the
+     review changes nothing; a review fix re-runs the full gate (D3).
      Read/test-only. Findings are severity, `file:line`, and a one-line fix.
 - **Sequencing and consultation.** The tester and coder are sequential for the
   same function: the fixture is the coder's contract and precedes

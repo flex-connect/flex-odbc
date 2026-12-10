@@ -210,6 +210,12 @@ timing is stored outside the task record.
   affected-tests gates and reviewer events excluded): 10 runs, median 3.3 min,
   range 2:47-5:22. Docs-only deliveries (#342, #349, #351) spent 0:19-0:55 in
   delivery because the gate skipped every stage.
+- **Coder to green** has only five complete `coder-start`→`gate-done` records
+  in the after window (4:12, 5:43, 6:29, 14:14, and 18:29; median 6:29),
+  because docs-only tasks and targeted affected-tests gates have no such
+  interval. That small, mixed sample is not comparable to the 9-10 minute
+  pre-change median (n=12); treat it as directional and use the direct gate
+  split below as the reliable measurement.
 - The parallel mode overlaps the independent test tiers and the harness matrix,
   which is where the measured saving sits; `fmt` and `clippy` stay serial in
   `gate.ps1`. The docs-only skip removes the gate entirely for the delivery
