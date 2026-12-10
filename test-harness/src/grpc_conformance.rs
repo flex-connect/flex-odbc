@@ -104,8 +104,6 @@ impl GrpcConfig {
             "TransportEndpoint",
             &format!("https://127.0.0.1:{}", endpoint.port()),
         );
-        let ca = write(config.dir(), "ca.pem", options.ca_pem.as_bytes());
-        config.set("TransportTlsCa", &ca.display().to_string());
         config.set("TransportTlsServerName", "localhost");
         if let Some(token) = options.token {
             let path = write(config.dir(), "token", format!("{token}\n").as_bytes());

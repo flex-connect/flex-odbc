@@ -160,7 +160,6 @@ fn fixture_maps_former_dotted_property_keys() {
         ("protocol.type", "ProtocolType"),
         ("transport.type", "TransportType"),
         ("transport.endpoint", "TransportEndpoint"),
-        ("transport.tls.ca", "TransportTlsCa"),
         ("transport.tls.cert", "TransportTlsCert"),
         ("transport.tls.key", "TransportTlsKey"),
         ("transport.tls.server_name", "TransportTlsServerName"),
@@ -171,12 +170,11 @@ fn fixture_maps_former_dotted_property_keys() {
         assert_eq!(registry_value_name(property), Some(expected));
     }
 
+    // ADR 0008 decision 1 removed the CA key; it is no longer a property.
+    assert_eq!(registry_value_name("transport.tls.ca"), None);
+
     let fixture = DriverConfigFixture::new();
-    fixture.set_property("transport.tls.ca", "ca.pem");
-    assert_eq!(
-        read_string(&fixture, "TransportTlsCa").as_deref(),
-        Some("ca.pem")
-    );
+    assert_eq!(read_string(&fixture, "TransportTlsCa"), None);
 }
 
 #[test]
