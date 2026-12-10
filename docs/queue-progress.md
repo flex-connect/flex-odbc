@@ -200,11 +200,14 @@ report ends with a `checks summary:` line; see
 
 ## Delivery failure classification
 
-The 2026-12-10 dev-flow analysis counted 20 `checks-failed` progress events
-across 115 deliveries. The analysis below classifies every one of them and
-states whether its category can still occur on the current workflow. The
-counts are from the local queue (`target/queue/tasks.json`); the attempt logs
-name the delivery, and the fixing commit is verified in local git history.
+The `7-dev-flow-timing` analysis (2026-12-10, PR #367) counted 20
+`checks-failed` progress events across its 107-delivery window (18.7%). The
+queue now holds 109 task records, 101 of them merged; the same 20 events are
+18.3% of the 109 records (19.8% of the merged deliveries). The analysis below
+classifies every one of them and states whether its category can still occur on
+the current workflow. The counts are from the local queue
+(`target/queue/tasks.json`); the attempt logs name the delivery, and the fixing
+commit is verified in local git history.
 
 | Task | PR | UTC time | Detail | Classification | Cause and fix |
 |---|---|---|---|---|---|
@@ -250,11 +253,10 @@ below).
   each sample CI job runs `flex-odbc-test-harness.exe --dll <test dll> --replay
   --queries`. `#271`'s Java failure has no recorded cause (the attempt log
   only names the context) and the same commit passed on rerun; the Java sample
-  job is unchanged and no `checks-failed` event occurred after `#357` (the
-  13 consecutive first-run passes from `#361` through `#368`, and every later
-  delivery through `#393`). No defect is evidenced, so nothing was changed;
-  the three sample jobs stay parallel (`rust-sample`, `csharp-sample`, and
-  `java-sample` each `needs: build` only).
+  job is unchanged and no `checks-failed` event occurred after `#357`; the 13
+  merged first-run passes are #361-#370, #388, #389, and #393. No defect is
+  evidenced, so nothing was changed; the three sample jobs stay parallel
+  (`rust-sample`, `csharp-sample`, and `java-sample` each `needs: build` only).
 - **Conformance helper/artifact gap (#357).** Fixed and not reproducible.
   `.github/workflows/ci.yml`'s conformance job builds
   `flex-odbc-oauth-callback` with the comment that a separate-binary fixture is

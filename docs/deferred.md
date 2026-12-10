@@ -1174,16 +1174,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-10 — First-run CI failure history has no open reproducible defect — resolved (2026-12-10, task `7-ci-first-run-failures`)
 - Found by: architect, while acting on the 2026-12-10 dev-flow analysis
-- Observed: the shared queue records 20 `checks-failed` events across 115
-  deliveries (18.7%). Eighteen are from 2026-12-08..09 under the pre-#304 CI
+- Observed: the `7-dev-flow-timing` analysis recorded 20 `checks-failed`
+  events across its 107-delivery window (18.7%). The shared queue now holds 109
+  task records (101 merged), where the same 20 events are 18.3% (19.8% of the
+  merged deliveries). Eighteen are from 2026-12-08..09 under the pre-#304 CI
   layout and the old check-wait logic: 12 are real defects fixed by `debdad7`
   (#246), `32792eb` (#249), and `eb8251f` (#252); 3 are check-wait bugs (an
   immediate failure on an empty rollup or on a check at the completion cap)
   fixed by `db488db` (#285); and 3 are one Java-sample flake (#271) that passed
   on the same commit's rerun. The other 2 are #357's conformance-helper gap,
   fixed by `c09e1d5`. The `build-test` and legacy sample contexts are retired
-  by #304 and #346. No `checks-failed` event occurs after #357; every later
-  delivery through #393 is a first-run pass.
+  by #304 and #346. No `checks-failed` event occurs after #357; the 13 merged
+  first-run passes are #361-#370, #388, #389, and #393.
 - Expected: a fixes-only follow-up. The conformance callback helper is already
   built by the conformance job and staged in the Build artifact; the current
   gate exercises the DLL replay path that #246 missed; pending/no-rollup checks
