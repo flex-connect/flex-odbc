@@ -3634,8 +3634,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   specs `docs/test-specs/phase-2/sql-fetch.md` and
   `docs/test-specs/phase-2/sql-get-data.md`.
 - Residual: `.claude/rules/odbc-behavior.md` still describes the `SQLFetch`
-  and `SQLGetData` no-result cases as `HY010`. The sensitive-file guard denies
-  writes under `.claude/`; update those bullets when such writes are permitted.
+  and `SQLGetData` no-result cases as `HY010`, and its `SQLFreeStmt` bullet
+  does not say that `SQL_CLOSE` with no cursor open has no effect (so an
+  executed non-query stays `24000`). The sensitive-file guard denies writes
+  under `.claude/`; update those three bullets when such writes are permitted.
   No code change.
 
 - Typed and NULL cells: the fixture CSV format has no quoting and no NULL

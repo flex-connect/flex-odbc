@@ -189,8 +189,10 @@ same commit that completes a phase.
 - `SQLFreeHandle(SQL_HANDLE_STMT)` and `SQLFreeStmt(SQL_DROP)` send a
   best-effort `free_stmt` before the local free; the reply and any IPC error
   are ignored. `SQL_CLOSE` clears the buffered cursor so the next `SQLFetch` is
-  `HY010`; `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed with nothing bound; an
-  unknown option is `SQL_ERROR`/`HY092`.
+  `HY010`; with no cursor open it has no effect, so an executed non-query keeps
+  its executed state and the next `SQLFetch`/`SQLGetData` is `24000`;
+  `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed with nothing bound; an unknown
+  option is `SQL_ERROR`/`HY092`.
 - `SQLCloseCursor` closes the cursor opened on the statement and discards the
   buffered `Page`; it is host-local and sends nothing to the sidecar (D19).
   With no cursor open it is `SQL_ERROR`/`24000`, a stale handle or a

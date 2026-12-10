@@ -1609,7 +1609,6 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 SQL_FETCH_NEXT,
                 0,
                 FetchContract::Standard,
-                true,
             )
         }
     })
@@ -1636,7 +1635,6 @@ pub unsafe extern "system" fn SQLFetchScroll(
                 fetch_orientation,
                 fetch_offset,
                 FetchContract::Standard,
-                true,
             )
         }
     })
@@ -1667,7 +1665,6 @@ pub unsafe extern "system" fn SQLExtendedFetch(
                     row_count: row_count as usize,
                     row_status: row_status_array as usize,
                 },
-                true,
             )
         }
     })
@@ -1680,7 +1677,6 @@ unsafe fn fetch_rowset(
     orientation_code: SQLSMALLINT,
     offset: SQLLEN,
     contract: FetchContract,
-    cursor_state_24000: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -1707,7 +1703,7 @@ unsafe fn fetch_rowset(
         }
     };
     if !cursor_open {
-        if cursor_state_24000 && stmt.row_count().is_some() {
+        if stmt.row_count().is_some() {
             stmt.diags.set(
                 "24000",
                 0,
