@@ -430,11 +430,12 @@ created.
 present after that cleanup. `-SetupSmoke` keeps the interactive
 `SystemRoot\System32\odbcad32.exe` Test-button flow unchanged; it rejects the
 32-bit SysWOW64 administrator and verifies that no DSN was left behind.
-`build-test` runs `.\scripts\build-sdk.ps1` and then
+The `abi` job runs `.\scripts\build-sdk.ps1` and then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` at the end on a
 GitHub-hosted `windows-latest` runner. The small required `dm-tier` gate job
 preserves the `CI / Driver Manager tier (provisioned)` status-check name, which
-branch protection requires. The default hermetic gate
+branch protection requires; it fails unless `changes`, `build`, `test`, and
+`abi` all succeed or skip. The default hermetic gate
 stays DM-free: the CLI argument validation and the skip/fail SQLSTATE
 classification are ordinary `cargo test --workspace` cases, and a real connect
 is never attempted there.
@@ -617,9 +618,11 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `build` job runs formatting and lint, builds the release
   DLL and setup DLL, the harness CLI, the mock sidecar, and `rust-sidecar.exe`,
-  and uploads all six as the `flex-odbc-binaries` artifact. `test` downloads
-  that artifact and runs the host unit, proto contract, ABI, DLL query tier,
-  client simulator, and Driver Manager tiers. `conformance` does not depend on
+  and uploads all six as the `flex-odbc-binaries` artifact. `test` runs the
+  host unit, proto contract, and client simulator tiers without waiting for
+  `build`, because they compile from source and do not load the release DLL.
+  `abi` needs `build`, downloads the artifact, and runs the ABI tests, the DLL
+  query tier, and the Driver Manager tier. `conformance` does not depend on
   `build`: it starts with it and runs the harness conformance suite from its
   own cache, because the suite builds the binaries it needs and the harness
   suite is the long pole. Each sample job needs `build`, downloads the
@@ -628,14 +631,14 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   `--replay --queries`. The sample jobs start as soon as `build` finishes
   instead of waiting for the tests.
 
-The DLL query tier over gRPC runs inside `test` against the same default build;
+The DLL query tier over gRPC runs inside `abi` against the same default build;
 gRPC is the only transport, so it needs no separate job or feature-scoped
 cache. The Rust harness suite covers mutual TLS against the mock sidecar, and
 the C# and Java sample suites cover it in their own jobs, so there is no
 separate mTLS job. Each Rust job caches `target` under its own key
-(`cargo-build-`, `cargo-test-`, `cargo-conformance-`) so that the first job to
-finish cannot save a cache that lacks another job's test binaries; the sample
-jobs reuse the `cargo-build-` cache. The restore-keys fall back to
+(`cargo-build-`, `cargo-test-`, `cargo-abi-`, `cargo-conformance-`) so that the
+first job to finish cannot save a cache that lacks another job's test binaries;
+the sample jobs reuse the `cargo-build-` cache. The restore-keys fall back to
 `cargo-build-` and then to the bare `cargo-` prefix.
 
 Documentation-only pull requests skip the heavy jobs. The always-running
@@ -645,10 +648,11 @@ path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 `scripts/`, and `.github/` always count as code even when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
 count as code. `build`, `test`, and `conformance` then skip through a
-job-level `if:` on that output, and the sample jobs and `dm-tier` skip because
-they need `build` and `test`. `test` uses `if: !cancelled()` so that a failed
-`build` still fails that required check instead of leaving it unreported; the
-artifact download then fails and the check goes red. The
+job-level `if:` on that output, and the sample jobs and `dm-tier` skip with
+their needs. `test` and `abi` use `if: !cancelled()` so that a failed
+prerequisite still reports their required check instead of leaving it
+unreported; for `abi` the artifact download then fails and the check goes red.
+The
 workflow trigger is never filtered: a skipped job is reported as skipped and
 satisfies branch protection, while a `paths-ignore` trigger would leave the
 required checks unreported. The first post-merge documentation-only pull
@@ -719,7 +723,7 @@ Cross-implementation conformance uses the harness CLI (`test-harness`):
 `flex-odbc-test-harness` runs the lifecycle against every command in
 `FLEX_ODBC_CONFORMANCE_SIDECARS` (or repeated `--sidecar` arguments), either
 through the linked library (`--library`) or a built DLL (`--dll <path>`). CI's
-`build-test` job uploads the release DLL and the harness executable as the
+`build` job uploads the release DLL and the harness executable as the
 `flex-odbc-binaries` artifact. The `rust-sample`, `csharp-sample`, and
 `java-sample` jobs each download it, build only their own sidecar, and run the
 downloaded harness in DLL mode against one `--sidecar` command: a base
@@ -759,8 +763,8 @@ errors after that fail. `--dm` conflicts with `--library`, `--dll`, `--replay`,
 `--queries`, and `--sidecar`, `--dsn` requires `--dm`, and the Driver Manager
 path requires
 no sidecar command because the driver discovers its own.
-`scripts/test-dm.ps1` provisions the registration and invokes it. `build-test`
-runs it at the end on every push to `main` and every pull request against a
+`scripts/test-dm.ps1` provisions the registration and invokes it. The `abi`
+job runs it at the end on every push to `main` and every pull request against a
 GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1` stages the
 DLLs and config, then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` requires an
@@ -768,7 +772,8 @@ elevated runner, registers the driver under HKLM and the test DSN as a user
 DSN under HKCU, requires the run to pass, and verifies the cleanup. The small
 required `dm-tier` gate job preserves the
 `CI / Driver Manager tier (provisioned)` status-check name, which branch
-protection requires.
+protection requires, and fails unless `changes`, `build`, `test`, and `abi` all
+succeed or skip.
 
 ### Running
 
@@ -789,7 +794,7 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
 .\scripts\test-dm.ps1 -Provision                               # create the missing HKLM driver and HKCU DSN (elevated), run, clean up
-.\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the DM sequence CI build-test runs at the end
+.\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the DM sequence CI's abi job runs at the end
 .\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (local only)
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
