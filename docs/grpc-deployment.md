@@ -47,9 +47,11 @@ A configuration requires:
 - TLS material: a client certificate and key pair for a remote endpoint, or
   either that pair or a `TransportTokenFile` for a loopback endpoint.
 
-Unknown values, including a stale `TransportType`, `SidecarCommand`, or
-`IpcTimeoutMs`, are ignored and do not count as configuration. An empty value
-counts as absent.
+Unknown values, including a stale `TransportType`, `SidecarCommand`,
+`IpcTimeoutMs`, or `TransportTlsCa`, are ignored and do not count as
+configuration. An empty value counts as absent. `TransportTlsCa` was removed:
+server trust comes from the Windows system store only (see
+[Trust roots and private CAs](#trust-roots-and-private-cas)).
 
 ### Values
 
@@ -59,7 +61,6 @@ All values are `REG_SZ` under the driver key.
 |---|---|---|
 | `TransportEndpoint` | yes | `https://host[:port]`, no userinfo/path/query/fragment |
 | `ProtocolType` | yes | `protobuf` (case-insensitive) |
-| `TransportTlsCa` | no (system roots when absent) | PEM file of trust roots |
 | `TransportTlsCert` | conditional | PEM file, client certificate chain, leaf first |
 | `TransportTlsKey` | conditional | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1) |
 | `TransportTlsServerName` | no | DNS name used for verification and SNI |
@@ -70,6 +71,27 @@ base, and there is no `~` or environment-variable expansion. `TransportTokenFile
 is the only token source; a driver key carrying `transport.token` or
 `transport.token.env` is ignored.
 
+### Trust roots and private CAs
+
+Server authentication uses the **Windows system trust store, and only that
+store**. There is no trust-root value in the driver key: `TransportTlsCa` is
+removed and is ignored as an unknown value. The driver does not read a PEM
+root bundle, does not replace the store, and does not add a root to it.
+
+- The sidecar's server certificate must chain to a CA the machine store
+  trusts. A public CA works with no local configuration.
+- A private or enterprise CA must be distributed to the machine store by OS
+  policy (for example AD CS or Group Policy) before the environment is
+  allocated. The driver reads whatever the store contains at
+  `SQLAllocHandle(ENV)`; a store change needs a new environment.
+- A deployment that still sets `TransportTlsCa` is not repaired by the key.
+  Remove it and either distribute the root through policy or reissue the
+  sidecar certificate from a CA the store already trusts. If the certificate
+  does not chain, establish fails closed with `08001`; there is no downgrade.
+- The test tiers inject a test root through a feature-gated test seam
+  (ADR 0008 decision 11). That seam is absent from the release DLL and is not
+  a deployment configuration; do not look for a registry or DSN equivalent.
+
 ## Deployment shapes
 
 ### Local (loopback) with mutual TLS
@@ -77,36 +99,34 @@ is the only token source; a driver key carrying `transport.token` or
 ```text
 TransportEndpoint      = https://127.0.0.1:8443
 ProtocolType           = protobuf
-TransportTlsCa         = ca.pem
 TransportTlsCert       = client.pem
 TransportTlsKey        = client-key.pem
 ```
 
-The server certificate must be valid for `127.0.0.1`. A certificate issued for
-`localhost` is usable with either `https://localhost:8443` or
-`TransportTlsServerName=localhost`; the override changes only the verification
-and SNI name, never the connect target.
+The server certificate must chain to the Windows system trust store and be
+valid for `127.0.0.1`. A certificate issued for `localhost` is usable with
+either `https://localhost:8443` or `TransportTlsServerName=localhost`; the
+override changes only the verification and SNI name, never the connect target.
 
 ### Local (loopback) with a bearer token
 
 ```text
 TransportEndpoint      = https://127.0.0.1:8443
 ProtocolType           = protobuf
-TransportTlsCa         = ca.pem
 TransportTokenFile     = sidecar.token
 ```
 
-Loopback still uses TLS; there is no plaintext mode. A loopback token may come
-**only** from `TransportTokenFile`; a `transport.token` or
-`transport.token.env` key is ignored. At least one credential is
-required, so an anonymous loopback channel cannot be configured.
+The server certificate must chain to the system store. Loopback still uses
+TLS; there is no plaintext mode. A loopback token may come **only** from
+`TransportTokenFile`; a `transport.token` or `transport.token.env` key is
+ignored. At least one credential is required, so an anonymous loopback channel
+cannot be configured.
 
 ### Remote with mutual TLS
 
 ```text
 TransportEndpoint      = https://sidecar.example.internal:443
 ProtocolType           = protobuf
-TransportTlsCa         = corp-root.pem
 TransportTlsCert       = client.pem
 TransportTlsKey        = client-key.pem
 # Optional; never a substitute for the client certificate:
@@ -114,10 +134,10 @@ TransportTokenFile     = sidecar.token
 ```
 
 Remote (non-loopback) endpoints **require** `TransportTlsCert` plus
-`TransportTlsKey`; a bearer token does not replace mutual TLS. When
-`TransportTlsCa` is absent, the Windows system trust store is used. When it is
-set, the server chain is validated against exactly those roots; the value
-selects the root set and does not add to the system store.
+`TransportTlsKey`; a bearer token does not replace mutual TLS. The server
+certificate must chain to the Windows system trust store; a private or
+enterprise root is distributed to the machine store by OS policy, not named in
+the driver key (see [Trust roots and private CAs](#trust-roots-and-private-cas)).
 
 A load balancer alias or an IP-reached endpoint whose certificate names a
 different host sets `TransportTlsServerName`:
@@ -148,29 +168,33 @@ TransportTlsServerName = sidecar.example.internal
 ## Provisioning authentication material
 
 All material is read once at `SQLAllocHandle(SQL_HANDLE_ENV)`. There is no
-in-process reload, rotation, renegotiation, or reconnect: a changed
-certificate, trust root, or token requires a new environment. Producing,
+in-process reload, rotation, renegotiation, or reconnect: a changed client
+certificate, a system store changed after allocation, or a changed token
+requires a new environment. Producing,
 delivering, and rotating that material is deployment tooling; the runbook is
 [Credential lifecycle and rotation](#credential-lifecycle-and-rotation) below,
 and the contract is ADR 0008 decision 10.
 
 ### Certificates and keys
 
-- PEM only for configured material. DER and PKCS#12 files, encrypted private
-  keys and passphrases, and the Windows certificate store as a client-identity
-  source are not read in v1; the system trust store is used when
-  `TransportTlsCa` is absent.
+- PEM only for configured client material. DER and PKCS#12 files, encrypted
+  private keys and passphrases, and the Windows certificate store as a
+  client-identity source are not read in v1. Server trust roots come from the
+  Windows system store only; there is no PEM root-bundle value.
 - The client certificate file is the chain, leaf first. The key must match the
   leaf. The pair is validated locally at `SQLAllocHandle(ENV)`: a mismatched
   pair is `IM001` and never reaches the TLS handshake. Paths may appear in the
   diagnostic; PEM contents and key bytes never do.
-- The server certificate must chain to `TransportTlsCa` (or the system roots)
-  and be valid for the endpoint host or `TransportTlsServerName`.
+- The server certificate must chain to a CA in the Windows system store and be
+  valid for the endpoint host or `TransportTlsServerName`.
 - TLS 1.2 or later is required; TLS 1.3 is preferred. There is no skip-verify,
   insecure, cipher, ALPN, or minimum-version key.
 
 A minimal local PKI can be minted for testing with `openssl` (or the harness's
-`rcgen` test PKI). Keep the CA key offline in a real deployment:
+`rcgen` test PKI). Keep the CA key offline in a real deployment. A locally
+minted CA is not trusted by the driver unless its root is distributed to the
+machine store by policy; for hermetic tests, use the harness's feature-gated
+test seam instead of installing the root:
 
 ```text
 openssl req -x509 -newkey rsa:2048 -nodes -days 3650 \
@@ -256,8 +280,8 @@ with `08001`.
   environment never picks up a new file.
 - The Windows certificate store is not read to select a client certificate or
   key in v1 and there is no store or thumbprint key; the system trust store is
-  still used when `TransportTlsCa` is absent. Export what you need to PEM and
-  ACL the files; a store-backed identity mode is not a configuration option.
+  the only server-trust source. Export a client identity to PEM and ACL the
+  files; a store-backed identity mode is not a configuration option.
 
 ### Encrypted keys and passphrases
 
@@ -271,8 +295,8 @@ unencrypted PEM. An encrypted or malformed key is `IM001`.
 The pinned mapping in [Failure SQLSTATEs](#failure-sqlstates) is unchanged; a
 lifecycle event reuses it. A missing, unreadable, empty, encrypted, or
 mismatched token or key file, or a bad path, is `IM001` at allocation. An
-expired or peer-rejected certificate, or one that no longer matches the host's
-trust root, is `08001`. A token revoked under a live environment is `08S01` on
+expired or peer-rejected certificate, or one the system store no longer
+trusts, is `08001`. A token revoked under a live environment is `08S01` on
 the next call. Recovery is a new environment after the material is fixed.
 
 ## Server side
@@ -358,8 +382,8 @@ retry and no reconnect after any of these failures.
   every sidecar it starts.
 - Troubleshoot from the sidecar's stderr. A TLS or authentication failure is
   summarized by category; secrets are never logged.
-- Rotating a certificate, trust root, or token means allocating a new
-  environment after deployment tooling updates the material; an existing
+- Rotating a certificate, a system-store root, or a token means allocating a
+  new environment after deployment tooling updates the material; an existing
   environment keeps the material it read. Follow
   [Rotating a token](#rotating-a-token) and the certificate steps above.
 

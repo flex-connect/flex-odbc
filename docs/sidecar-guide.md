@@ -448,15 +448,20 @@ ProtocolType      = protobuf
 `TransportEndpoint` must be `https://host[:port]` with no userinfo, path,
 query, or fragment. `ProtocolType` is case-insensitive. TLS material is
 required: a client certificate and key for a remote endpoint or mutual TLS, or
-either that pair or a token file for a loopback endpoint.
+either that pair or a token file for a loopback endpoint. Server trust comes
+from the Windows system trust store only; the sidecar's certificate must chain
+to a CA the machine store trusts (ADR 0008 decision 2).
 
 ```text
-TransportTlsCa         = ca.pem
 TransportTlsCert       = client.pem
 TransportTlsKey        = client-key.pem
 TransportTlsServerName = sidecar.example.internal
 TransportTokenFile     = sidecar.token
 ```
+
+There is no `TransportTlsCa` value; a stale one is ignored. A private or
+enterprise root is distributed to the machine store by OS policy, not named in
+the driver key.
 
 Paths are absolute or relative to the DLL directory; there is no `~`
 expansion, and environment variables are expanded only when the registry
@@ -482,14 +487,16 @@ New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' `
   -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name TransportEndpoint `
   -Value 'https://127.0.0.1:8443' -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $key -Name TransportTlsCa -Value 'ca.pem' `
-  -PropertyType String -Force | Out-Null
+# Server trust comes from the Windows system store; no TransportTlsCa value.
 New-ItemProperty -Path $key -Name TransportTokenFile -Value 'sidecar.token' `
   -PropertyType String -Force | Out-Null
 ```
 
-`scripts\build-sdk.ps1 -Register` performs an equivalent registration when
-given the endpoint and trust material. The full key reference, endpoint
+The queued `7-grpc-system-trust` makes `scripts\build-sdk.ps1 -Register` take
+the endpoint and credential without `-TlsCa`; until it lands the script still
+requires `-TlsCa` and the driver still reads the `TransportTlsCa` value it
+writes. The full key
+reference, endpoint
 grammar, TLS provisioning, and
 the configuration and transport failure SQLSTATE table are in
 https://github.com/flex-connect/flex-odbc/blob/main/docs/grpc-deployment.md.
@@ -661,6 +668,7 @@ points for a Rust server.
 - Honor the configured TLS listener and bearer token. There is no anonymous or
   plaintext mode; require a client CA or a token.
 - Register the server's `TransportEndpoint` and `ProtocolType=protobuf` in the
-  driver key, with the trust material or token the host will present.
+  driver key, with the client identity or token the host will present. The
+  server certificate must chain to the Windows system store.
 - Run the harness with `--replay --queries`, then the lifecycle, before
   calling the sidecar done.
