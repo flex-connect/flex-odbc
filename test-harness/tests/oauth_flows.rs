@@ -12,9 +12,10 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flex_odbc::odbc::auth::{
-    DiscoveryMode, ScriptedBrowser, ScriptedCustomSchemeLauncher, ScriptedDeviceCodeClock,
-    ScriptedDeviceCodePresenter, ScriptedDiscoveryClock, ScriptedTransport, TokenMode,
-    clear_token_cache, install_scripted_browser, install_scripted_custom_scheme_launcher,
+    DiscoveryMode, RecordedHttpPolicy, RecordedProxyPolicy, RecordedTlsPolicy, ScriptedBrowser,
+    ScriptedCustomSchemeLauncher, ScriptedDeviceCodeClock, ScriptedDeviceCodePresenter,
+    ScriptedDiscoveryClock, ScriptedTransport, TokenMode, clear_token_cache,
+    install_scripted_browser, install_scripted_custom_scheme_launcher,
     install_scripted_device_code_clock, install_scripted_device_code_presenter,
     install_scripted_discovery_clock, install_scripted_token_clock, install_scripted_transport,
     take_scripted_browser, take_scripted_custom_scheme_launcher, take_scripted_device_code_clock,
@@ -2091,6 +2092,231 @@ fn oauth_callback_helper_forwards_the_uri_and_prints_nothing() {
         requests[0].has_field("code"),
         "the helper's synthetic code reached the token request"
     );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+// --- Enterprise HTTP policy (system trust and proxy) ---
+
+#[test]
+fn system_trust_policy_reaches_the_transport() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-record");
+    // The client-credentials flow with an issuer makes one discovery GET then
+    // one token POST.
+    let text = discovered("system-trust");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2, "discovery then token: {requests:?}");
+    assert_eq!(requests[0].method, "GET", "discovery must be first");
+    assert_eq!(requests[1].method, "POST", "token request must follow");
+    for request in &requests {
+        // `RecordedTlsPolicy` has exactly one variant: no request can carry a
+        // custom-root or otherwise relaxed TLS policy.
+        assert_eq!(
+            request.policy,
+            RecordedHttpPolicy {
+                tls: RecordedTlsPolicy::System,
+                proxy: RecordedProxyPolicy::System,
+            },
+            "{}",
+            request.url
+        );
+    }
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn supplied_ca_key_is_im001_end_to_end() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-record");
+
+    // A literal pre-acquired token would connect without any request, so the
+    // failure is configuration-only, not a network or sidecar result.
+    for extra in [
+        "OAuth2CaFile=C:/does-not-exist.pem",
+        "OAuth2CaCert=not-a-certificate",
+        "OAuth2CaFile=C:/does-not-exist.pem;OAuth2CaCert=not-a-certificate",
+    ] {
+        let text = format!("OAuth2AccessToken=pre-acquired-ca;{extra}");
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        assert_eq!(
+            connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+            SQL_ERROR,
+            "{extra}"
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", extra);
+        free_pair(env, dbc);
+    }
+    assert!(
+        transport.requests().is_empty(),
+        "a supplied CA key must fail before any discovery or token request"
+    );
+    drop(sidecar);
+}
+
+#[test]
+fn explicit_proxy_policy_reaches_the_transport() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-record");
+    let text = format!(
+        "{};OAuth2Proxy=http://127.0.0.1:3128",
+        discovered("proxy-explicit")
+    );
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2, "discovery then token: {requests:?}");
+    assert_eq!(requests[0].method, "GET", "discovery must be first");
+    assert_eq!(requests[1].method, "POST", "token request must follow");
+    for request in &requests {
+        assert_eq!(
+            request.policy,
+            RecordedHttpPolicy {
+                tls: RecordedTlsPolicy::System,
+                proxy: RecordedProxyPolicy::Explicit {
+                    host: "127.0.0.1".to_owned(),
+                    port: 3128,
+                },
+            },
+            "{}",
+            request.url
+        );
+    }
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn https_proxy_is_im001_end_to_end() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-record");
+
+    // A literal pre-acquired token would connect without any request, so the
+    // failure is configuration-only. An https proxy is deferred in v1.
+    let text =
+        "OAuth2AccessToken=pre-acquired-proxy;OAuth2Proxy=https://127.0.0.1:3128".to_string();
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, &text), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "an https proxy");
+    assert!(
+        transport.requests().is_empty(),
+        "an https proxy must fail before any discovery or token request"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn system_and_none_proxy_policies_reach_the_transport() {
+    let _seams = begin();
+    let sidecar = fixture("auth-record");
+
+    // Each case makes exactly one (token) request with a unique cache
+    // partition.
+    let record = |extra: &str, unique: &str| {
+        let transport = transport();
+        let text = format!("{};{extra}", client_credentials(&format!("proxy-{unique}")));
+        let env = alloc_env();
+        let dbc = alloc_connect(env);
+        assert_eq!(
+            connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+            SQL_SUCCESS,
+            "{}",
+            diagnostics(SQL_HANDLE_DBC, dbc)
+        );
+        let policies: Vec<RecordedProxyPolicy> = transport
+            .requests()
+            .into_iter()
+            .map(|request| request.policy.proxy)
+            .collect();
+        free_pair(env, dbc);
+        policies
+    };
+
+    assert_eq!(
+        record("", "absent"),
+        vec![RecordedProxyPolicy::System],
+        "an absent OAuth2Proxy is the system policy"
+    );
+    assert_eq!(
+        record("OAuth2Proxy=system", "system"),
+        vec![RecordedProxyPolicy::System],
+        "OAuth2Proxy=system selects the system policy"
+    );
+    assert_eq!(
+        record("OAuth2Proxy=none", "none"),
+        vec![RecordedProxyPolicy::None],
+        "OAuth2Proxy=none is direct"
+    );
+
+    drop(sidecar);
+}
+
+#[test]
+fn tls_failure_under_system_trust_is_08001() {
+    let _seams = begin();
+    // With only the system store, a scripted discovery network failure is the
+    // hermetic equivalent of a TLS handshake the system trust does not accept.
+    let _transport = install_scripted_transport(
+        ScriptedTransport::new().discovery(DiscoveryMode::NetworkFailure),
+    );
+    let sidecar = fixture("auth-record");
+    let text = discovered("system-trust-failure");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, &text), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08001",
+        "TLS failure under system trust",
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn proxy_connect_failure_is_08001() {
+    let _seams = begin();
+    // The scripted seam has no distinct proxy-failure mode; its token transport
+    // error stands in for a refused CONNECT tunnel or a 407 under the explicit
+    // proxy. The assertion is still an actual transport failure, not a guess.
+    let _transport = install_scripted_transport(ScriptedTransport::new().token(TokenMode::Timeout));
+    let sidecar = fixture("auth-record");
+    let text = format!(
+        "{};OAuth2Proxy=http://127.0.0.1:3128",
+        client_credentials("proxy-failure")
+    );
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, &text), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "proxy CONNECT refused");
     free_pair(env, dbc);
     drop(sidecar);
 }
