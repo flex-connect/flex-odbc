@@ -8,17 +8,21 @@
 //! The environment clones this handle so the registry lock is never held across
 //! a round trip (ADR 0002 decision 3).
 
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 
-use flex_odbc_proto::{CancelRequest, Request, request, response};
+use flex_odbc_proto::{
+    CancelRequest, GetInfoResponse, OAuth2Auth, OperationResponse, RefreshAuthRequest, Request,
+    request, response,
+};
 
 use crate::error::{IpcError, SidecarError};
 use crate::ipc::PROTOCOL_VERSION;
 use crate::ipc::{SessionAbort, SessionParts, SessionReceiver, SessionSender, SessionTransport};
-use crate::odbc::auth::AuthCapabilities;
+use crate::odbc::auth::{self, AuthCapabilities, RefreshContext};
 use crate::session::{self, InFlight, Session, lock};
 
 pub use crate::session::{CancelOutcome, CancelTarget};
@@ -30,11 +34,14 @@ pub struct Sidecar {
     /// The transport halves and their threads.
     transport: TransportRuntime,
     /// Auth capability bits from the handshake (ADR 0009 decision 4).
-    supports_auth_material: std::sync::atomic::AtomicBool,
-    supports_auth_config: std::sync::atomic::AtomicBool,
+    supports_auth_material: AtomicBool,
+    supports_auth_config: AtomicBool,
+    /// Whether the sidecar understands mid-session `refresh_auth` (ADR 0009
+    /// decision 6).
+    supports_auth_refresh: AtomicBool,
     /// Whether the sidecar advertised a static-snapshot cursor (ADR 0010
     /// decision 3).
-    supports_static_cursor: std::sync::atomic::AtomicBool,
+    supports_static_cursor: AtomicBool,
 }
 
 impl Sidecar {
@@ -58,9 +65,10 @@ impl Sidecar {
         Self {
             session,
             transport,
-            supports_auth_material: std::sync::atomic::AtomicBool::new(false),
-            supports_auth_config: std::sync::atomic::AtomicBool::new(false),
-            supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
+            supports_auth_material: AtomicBool::new(false),
+            supports_auth_config: AtomicBool::new(false),
+            supports_auth_refresh: AtomicBool::new(false),
+            supports_static_cursor: AtomicBool::new(false),
         }
     }
 
@@ -89,25 +97,28 @@ impl Sidecar {
 
     /// Record the auth capability bits the handshake reply advertised.
     pub fn set_auth_capabilities(&self, capabilities: AuthCapabilities) {
-        self.supports_auth_material.store(
-            capabilities.supports_auth_material,
-            std::sync::atomic::Ordering::Release,
-        );
-        self.supports_auth_config.store(
-            capabilities.supports_auth_config,
-            std::sync::atomic::Ordering::Release,
-        );
+        self.supports_auth_material
+            .store(capabilities.supports_auth_material, Ordering::Release);
+        self.supports_auth_config
+            .store(capabilities.supports_auth_config, Ordering::Release);
+    }
+
+    /// Record whether the handshake reply advertised mid-session refresh.
+    pub fn set_supports_auth_refresh(&self, supported: bool) {
+        self.supports_auth_refresh
+            .store(supported, Ordering::Release);
+    }
+
+    /// Whether the handshake reply advertised mid-session refresh.
+    pub fn supports_auth_refresh(&self) -> bool {
+        self.supports_auth_refresh.load(Ordering::Acquire)
     }
 
     /// The auth capability bits the handshake reply advertised.
     pub fn auth_capabilities(&self) -> AuthCapabilities {
         AuthCapabilities {
-            supports_auth_material: self
-                .supports_auth_material
-                .load(std::sync::atomic::Ordering::Acquire),
-            supports_auth_config: self
-                .supports_auth_config
-                .load(std::sync::atomic::Ordering::Acquire),
+            supports_auth_material: self.supports_auth_material.load(Ordering::Acquire),
+            supports_auth_config: self.supports_auth_config.load(Ordering::Acquire),
         }
     }
 
@@ -121,6 +132,22 @@ impl Sidecar {
         body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
+        let in_flight = InFlight::from_body(request_id, &body, deadline);
+        self.request_as(request_id, body, deadline, in_flight)
+    }
+
+    /// Send one request with the in-flight record cancellation reads.
+    ///
+    /// A mid-session refresh publishes its frames without a statement id, so a
+    /// statement-level cancel stays advisory while a connection cancel still
+    /// targets them (ADR 0009 decision 6).
+    fn request_as(
+        &self,
+        request_id: u64,
+        body: request::Body,
+        deadline: Option<Duration>,
+        in_flight: InFlight,
+    ) -> Result<response::Body, IpcError> {
         // Hold the round-trip slot, never the environment's sidecar lock.
         let _slot = self.session.request_slot();
 
@@ -128,7 +155,6 @@ impl Sidecar {
             return Err(IpcError::Closed);
         }
 
-        let in_flight = InFlight::from_body(request_id, &body, deadline);
         let request = Request {
             protocol_version: PROTOCOL_VERSION,
             request_id,
@@ -193,6 +219,105 @@ impl Sidecar {
         response
             .body
             .ok_or_else(|| IpcError::Protocol("response carried no body".to_owned()))
+    }
+
+    /// Send one data request, refreshing the OAuth2 access token and retrying
+    /// once when the sidecar rejected it (ADR 0009 decision 6).
+    ///
+    /// The refresh and the retry are ordinary in-flight requests on the
+    /// connection, so a connection cancel targets them. The reply is
+    /// synthesized in the original operation's shape, so a caller maps it with
+    /// its existing operation handler.
+    pub(crate) fn request_with_refresh(
+        &self,
+        next_request_id: &AtomicU64,
+        connection_id: u64,
+        body: request::Body,
+        deadline: Option<Duration>,
+        refresh: Option<&RefreshContext>,
+    ) -> Result<response::Body, IpcError> {
+        let request_id = next_request_id.fetch_add(1, Ordering::Relaxed);
+        let first = self.request(request_id, body.clone(), deadline)?;
+        let Some(context) = refresh else {
+            return Ok(first);
+        };
+        if !self.supports_auth_refresh() || !is_refresh_trigger(&first) {
+            return Ok(first);
+        }
+
+        let refreshed = match auth::refresh_oauth2(context) {
+            Ok(token) => token,
+            Err(error) => {
+                return Ok(failure_body(
+                    &body,
+                    "28000",
+                    &refresh_failure_message(&error),
+                ));
+            }
+        };
+
+        let refresh_id = next_request_id.fetch_add(1, Ordering::Relaxed);
+        let refresh_body = request::Body::RefreshAuth(RefreshAuthRequest {
+            connection_id,
+            auth: Some(OAuth2Auth {
+                access_token: refreshed.access_token.expose().clone(),
+                token_type: refreshed.token_type,
+                expires_at_unix_seconds: refreshed.expires_at_unix_seconds,
+                scope: refreshed.scope,
+                issuer: refreshed.issuer,
+            }),
+        });
+        let reply = match self.request_as(
+            refresh_id,
+            refresh_body,
+            deadline,
+            internal_in_flight(refresh_id, connection_id, deadline),
+        ) {
+            Ok(reply) => classify_refresh_reply(reply),
+            Err(error) => {
+                // A missed deadline or transport failure kills the sidecar and
+                // is reported as `08S01`, not the operation's timeout state.
+                self.shutdown();
+                return Ok(failure_body(
+                    &body,
+                    "08S01",
+                    &format!("Sidecar communication failed during refresh_auth: {error}"),
+                ));
+            }
+        };
+
+        match reply {
+            RefreshReply::Accepted => {
+                let retry_id = next_request_id.fetch_add(1, Ordering::Relaxed);
+                match self.request_as(
+                    retry_id,
+                    body.clone(),
+                    deadline,
+                    internal_in_flight(retry_id, connection_id, deadline),
+                ) {
+                    Ok(reply) => Ok(reply),
+                    Err(error) => {
+                        self.shutdown();
+                        Ok(failure_body(
+                            &body,
+                            "08S01",
+                            &format!(
+                                "Sidecar communication failed during the OAuth2 retry: {error}"
+                            ),
+                        ))
+                    }
+                }
+            }
+            RefreshReply::Rejected { sql_state, message } => {
+                Ok(failure_body(&body, &sql_state, &message))
+            }
+            RefreshReply::Malformed => Ok(failure_body(
+                &body,
+                "HY000",
+                "The sidecar returned an unexpected response to refresh_auth",
+            )),
+            RefreshReply::Cancelled => Ok(failure_body(&body, "HY008", "Operation canceled")),
+        }
     }
 
     /// Cancel the in-flight request `target` names, without taking the
@@ -276,6 +401,89 @@ impl Sidecar {
     fn terminate(&self) {
         self.transport.terminate(&self.session);
     }
+}
+
+/// The in-flight record for an internal refresh or retry frame: a connection
+/// cancel still targets it, but a statement cancel stays advisory.
+fn internal_in_flight(request_id: u64, connection_id: u64, deadline: Option<Duration>) -> InFlight {
+    InFlight {
+        request_id,
+        connection_id: Some(connection_id),
+        statement_id: None,
+        deadline,
+    }
+}
+
+/// The outcome of one `refresh_auth` exchange.
+enum RefreshReply {
+    /// The sidecar replaced the held token.
+    Accepted,
+    /// The sidecar answered `success = false` with this SQLSTATE.
+    Rejected { sql_state: String, message: String },
+    /// The reply body was not a `RefreshAuthResponse`.
+    Malformed,
+    /// The sidecar answered the refresh as a canceled operation (`HY008`).
+    Cancelled,
+}
+
+/// Whether a reply carries the OAuth2 rejection a refresh is triggered by.
+fn is_refresh_trigger(body: &response::Body) -> bool {
+    match body {
+        response::Body::Operation(operation) => {
+            !operation.success && operation.sql_state == "28000"
+        }
+        response::Body::GetInfo(reply) => !reply.success && reply.sql_state == "28000",
+        _ => false,
+    }
+}
+
+/// Map a `refresh_auth` reply onto its outcome.
+fn classify_refresh_reply(body: response::Body) -> RefreshReply {
+    match body {
+        response::Body::RefreshAuth(reply) if reply.success => RefreshReply::Accepted,
+        response::Body::RefreshAuth(reply) => RefreshReply::Rejected {
+            sql_state: if reply.sql_state.is_empty() {
+                "HY000".to_owned()
+            } else {
+                reply.sql_state
+            },
+            message: if reply.error_message.is_empty() {
+                "The sidecar rejected the refreshed access token".to_owned()
+            } else {
+                reply.error_message
+            },
+        },
+        response::Body::Operation(operation) if operation.sql_state == "HY008" => {
+            RefreshReply::Cancelled
+        }
+        _ => RefreshReply::Malformed,
+    }
+}
+
+/// Build a failure reply in the original operation's shape, so the caller's
+/// existing handler maps it unchanged.
+fn failure_body(original: &request::Body, sql_state: &str, message: &str) -> response::Body {
+    if matches!(original, request::Body::GetInfo(_)) {
+        response::Body::GetInfo(GetInfoResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            value: None,
+        })
+    } else {
+        response::Body::Operation(OperationResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            ..Default::default()
+        })
+    }
+}
+
+/// The category-only diagnostic a failed acquisition posts; never a token or
+/// raw body.
+fn refresh_failure_message(error: &auth::AuthError) -> String {
+    format!("The OAuth2 access token refresh failed: {}", error.message)
 }
 
 impl Drop for Sidecar {
@@ -499,7 +707,12 @@ mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use flex_odbc_proto::{AllocEnvRequest, ConnectRequest, Response};
+    use flex_odbc_proto::{AllocEnvRequest, ConnectRequest, DescribeParamResponse, Response};
+
+    use crate::oauth::config::OAuth2Config;
+    use crate::oauth::http::{self, ScriptedTransport, TokenMode};
+    use crate::secret::Secret;
+    use crate::setup::dsn::ConnectionString;
 
     /// Records how often the seam's abort action ran.
     struct RecordingAbort(Arc<AtomicUsize>);
@@ -519,6 +732,7 @@ mod tests {
             transport: TransportRuntime::from_parts(Box::new(RecordingAbort(aborts)), writer),
             supports_auth_material: std::sync::atomic::AtomicBool::new(false),
             supports_auth_config: std::sync::atomic::AtomicBool::new(false),
+            supports_auth_refresh: std::sync::atomic::AtomicBool::new(false),
             supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
         };
         (sidecar, requests)
@@ -691,6 +905,482 @@ mod tests {
             "a concurrent cancel writes no frame"
         );
         assert_eq!(aborts.load(Ordering::SeqCst), 0);
+    }
+
+    // ---- Mid-session OAuth2 refresh (ADR 0009 decision 6) ----
+
+    struct TransportGuard;
+
+    impl Drop for TransportGuard {
+        fn drop(&mut self) {
+            let _ = http::take_scripted_transport();
+        }
+    }
+
+    fn scripted(mode: TokenMode) -> TransportGuard {
+        let _ = http::take_scripted_transport();
+        let _ = http::install_scripted_transport(ScriptedTransport::new().token(mode));
+        TransportGuard
+    }
+
+    fn operation_reply(request_id: u64, success: bool, sql_state: &str) -> Response {
+        Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(response::Body::Operation(
+                flex_odbc_proto::OperationResponse {
+                    success,
+                    sql_state: sql_state.to_owned(),
+                    error_message: String::new(),
+                    ..Default::default()
+                },
+            )),
+        }
+    }
+
+    fn refresh_reply(request_id: u64, success: bool, sql_state: &str) -> Response {
+        Response {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(response::Body::RefreshAuth(
+                flex_odbc_proto::RefreshAuthResponse {
+                    success,
+                    sql_state: sql_state.to_owned(),
+                    error_message: String::new(),
+                },
+            )),
+        }
+    }
+
+    fn exec_body() -> request::Body {
+        request::Body::ExecDirect(flex_odbc_proto::ExecDirectRequest {
+            connection_id: 7,
+            statement_id: 9,
+            query: "SELECT 1".to_owned(),
+            ..Default::default()
+        })
+    }
+
+    fn refresh_context(unique: &str, access: &str, refresh: Option<&str>) -> Arc<RefreshContext> {
+        let text = format!(
+            "OAuth2AccessToken={access};OAuth2ClientId=client-{unique};\
+             OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
+             OAuth2HttpTimeoutMs=1000"
+        );
+        let config =
+            OAuth2Config::parse(&ConnectionString::parse(&text).expect("connection string"))
+                .expect("config");
+        Arc::new(RefreshContext::new(
+            config,
+            Some(format!("https://token-{unique}.invalid/token")),
+            None,
+            Secret::new(access.to_owned()),
+            refresh.map(|token| Secret::new(token.to_owned())),
+            String::new(),
+        ))
+    }
+
+    fn operation_state(body: &response::Body) -> &str {
+        match body {
+            response::Body::Operation(operation) => operation.sql_state.as_str(),
+            response::Body::GetInfo(reply) => reply.sql_state.as_str(),
+            other => panic!("expected an operation reply, got {other:?}"),
+        }
+    }
+
+    /// Run one request that gets a single reply and prove no refresh frame is
+    /// written. Returns the reply the caller surfaced.
+    fn no_refresh(
+        supports: bool,
+        success: bool,
+        sql_state: &str,
+        refresh: Option<&RefreshContext>,
+    ) -> response::Body {
+        let aborts = Arc::new(AtomicUsize::new(0));
+        let (sidecar, requests) = test_sidecar(Arc::clone(&aborts));
+        sidecar.set_supports_auth_refresh(supports);
+        let next = AtomicU64::new(1);
+        let state = sql_state.to_owned();
+        let (result, requests) = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let request = requests.recv().expect("the request reaches the writer");
+                session.dispatch(operation_reply(request.request_id, success, &state));
+                requests
+            });
+            let result = sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_millis(500)),
+                    refresh,
+                )
+                .expect("the original reply is surfaced");
+            (result, handle.join().expect("responder"))
+        });
+        assert!(
+            requests.try_recv().is_err(),
+            "no refresh_auth frame may be written"
+        );
+        result
+    }
+
+    #[test]
+    fn refresh_triggers_only_on_28000_for_an_oauth2_connection_with_the_capability() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("trigger", "trigger-access", Some("trigger-refresh"));
+
+        // A 28000 on an OAuth2 operation with the capability refreshes.
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let saw_refresh = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let first = requests.recv().expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let refresh = requests.recv().expect("refresh");
+                let saw = matches!(refresh.body, Some(request::Body::RefreshAuth(_)));
+                session.dispatch(refresh_reply(refresh.request_id, true, ""));
+                let retry = requests.recv().expect("retry");
+                session.dispatch(operation_reply(retry.request_id, true, ""));
+                saw
+            });
+            sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("retry succeeds");
+            handle.join().expect("responder")
+        });
+        assert!(saw_refresh, "a 28000 must send refresh_auth");
+
+        // A non-OAuth2 family surfaces 28000.
+        assert_eq!(
+            operation_state(&no_refresh(true, false, "28000", None)),
+            "28000"
+        );
+        // A missing capability surfaces 28000.
+        assert_eq!(
+            operation_state(&no_refresh(false, false, "28000", Some(&context))),
+            "28000"
+        );
+        // Another SQLSTATE surfaces unchanged.
+        assert_eq!(
+            operation_state(&no_refresh(true, false, "HY000", Some(&context))),
+            "HY000"
+        );
+    }
+
+    #[test]
+    fn refresh_request_carries_only_the_access_token() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("frame", "frame-access", Some("frame-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                let first = requests.recv().expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let refresh = requests.recv().expect("refresh");
+                match refresh.body {
+                    Some(request::Body::RefreshAuth(refresh)) => {
+                        assert_eq!(refresh.connection_id, 7);
+                        let auth = refresh.auth.expect("OAuth2Auth");
+                        assert!(!auth.access_token.is_empty());
+                        assert_eq!(auth.token_type, "Bearer");
+                        assert!(
+                            !auth.access_token.contains("frame-refresh"),
+                            "the frame must not carry the refresh token"
+                        );
+                    }
+                    other => panic!("expected refresh_auth, got {other:?}"),
+                }
+                session.dispatch(refresh_reply(refresh.request_id, true, ""));
+                let retry = requests.recv().expect("retry");
+                session.dispatch(operation_reply(retry.request_id, true, ""));
+            });
+            sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("retry succeeds");
+        });
+    }
+
+    #[test]
+    fn refresh_without_a_refresh_token_is_28000_and_sends_no_frame() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("no-token", "no-token-access", None);
+        let body = no_refresh(true, false, "28000", Some(&context));
+        assert_eq!(operation_state(&body), "28000");
+    }
+
+    #[test]
+    fn refresh_then_retry_once_and_a_second_28000_is_surfaced() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("twice", "twice-access", Some("twice-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let (body, frames) = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let first = requests.recv().expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let refresh = requests.recv().expect("refresh");
+                session.dispatch(refresh_reply(refresh.request_id, true, ""));
+                let retry = requests.recv().expect("retry");
+                session.dispatch(operation_reply(retry.request_id, false, "28000"));
+                let mut frames = 3;
+                if requests.recv_timeout(Duration::from_millis(200)).is_ok() {
+                    frames += 1;
+                }
+                frames
+            });
+            let body = sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("the second 28000 is surfaced");
+            (body, handle.join().expect("responder"))
+        });
+        assert_eq!(operation_state(&body), "28000");
+        assert_eq!(frames, 3, "exactly one refresh and one retry");
+    }
+
+    #[test]
+    fn proactive_expiry_does_not_trigger_a_refresh() {
+        let context = refresh_context("expiry", "expiry-access", Some("expiry-refresh"));
+        let body = no_refresh(true, true, "", Some(&context));
+        assert!(matches!(body, response::Body::Operation(op) if op.success));
+    }
+
+    #[test]
+    fn refresh_is_not_attempted_when_the_sidecar_lacks_the_capability() {
+        let context = refresh_context("no-cap", "no-cap-access", Some("no-cap-refresh"));
+        let body = no_refresh(false, false, "28000", Some(&context));
+        assert_eq!(operation_state(&body), "28000");
+    }
+
+    #[test]
+    fn no_refresh_is_attempted_after_disconnect() {
+        // A disconnect clears the connection's refresh context, so the
+        // operation sees `None`.
+        let body = no_refresh(true, false, "28000", None);
+        assert_eq!(operation_state(&body), "28000");
+    }
+
+    #[test]
+    fn malformed_refresh_reply_is_hy000() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("malformed", "malformed-access", Some("malformed-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let body = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                let first = requests.recv().expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let refresh = requests.recv().expect("refresh");
+                session.dispatch(ok_operation(refresh.request_id));
+            });
+            sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("malformed reply")
+        });
+        assert_eq!(operation_state(&body), "HY000");
+    }
+
+    #[test]
+    fn sidecar_refresh_rejection_surfaces_the_reply_sql_state() {
+        let _guard = scripted(TokenMode::Success);
+        for sql_state in ["08003", "HY000", "28000"] {
+            let context = refresh_context(
+                &format!("reject-{sql_state}"),
+                "reject-access",
+                Some("reject-refresh"),
+            );
+            let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+            sidecar.set_supports_auth_refresh(true);
+            let next = AtomicU64::new(1);
+            let state = sql_state.to_owned();
+            let body = std::thread::scope(|scope| {
+                let session = Arc::clone(&sidecar.session);
+                scope.spawn(move || {
+                    let first = requests.recv().expect("original");
+                    session.dispatch(operation_reply(first.request_id, false, "28000"));
+                    let refresh = requests.recv().expect("refresh");
+                    session.dispatch(refresh_reply(refresh.request_id, false, &state));
+                });
+                sidecar
+                    .request_with_refresh(
+                        &next,
+                        7,
+                        exec_body(),
+                        Some(Duration::from_secs(2)),
+                        Some(&context),
+                    )
+                    .expect("rejection is surfaced")
+            });
+            assert_eq!(operation_state(&body), sql_state);
+        }
+    }
+
+    #[test]
+    fn refresh_transport_failure_is_08s01_and_kills_the_sidecar() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("transport", "transport-access", Some("transport-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let body = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            scope.spawn(move || {
+                let first = requests.recv().expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let _refresh = requests.recv().expect("refresh");
+                // Never reply: the host's deadline fires.
+            });
+            sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_millis(200)),
+                    Some(&context),
+                )
+                .expect("a transport failure is synthesized")
+        });
+        assert_eq!(operation_state(&body), "08S01");
+        assert!(
+            sidecar.session_is_dead(),
+            "a missed refresh deadline kills the sidecar"
+        );
+    }
+
+    #[test]
+    fn cancel_during_refresh_returns_hy008_and_suppresses_the_retry() {
+        let _guard = scripted(TokenMode::Success);
+        let context = refresh_context("cancel", "cancel-access", Some("cancel-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let (body, frames) = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let first = requests.recv().expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let refresh = requests.recv().expect("refresh");
+                // The server SDK answers a canceled held call with HY008.
+                session.dispatch(operation_reply(refresh.request_id, false, "HY008"));
+                let mut frames = 2;
+                if requests.recv_timeout(Duration::from_millis(200)).is_ok() {
+                    frames += 1;
+                }
+                frames
+            });
+            let body = sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("cancel is surfaced");
+            (body, handle.join().expect("responder"))
+        });
+        assert_eq!(operation_state(&body), "HY008");
+        assert_eq!(frames, 2, "a canceled refresh is not retried");
+    }
+
+    #[test]
+    fn refresh_diagnostic_never_includes_the_access_token() {
+        let _guard = scripted(TokenMode::InvalidGrant);
+        let context = refresh_context(
+            "sentinel",
+            "sentinel-access-token",
+            Some("sentinel-refresh-token"),
+        );
+        assert!(!format!("{context:?}").contains("sentinel-access-token"));
+        assert!(!format!("{context:?}").contains("sentinel-refresh-token"));
+
+        let body = no_refresh(true, false, "28000", Some(&context));
+        let message = match &body {
+            response::Body::Operation(operation) => operation.error_message.clone(),
+            other => panic!("expected an operation reply, got {other:?}"),
+        };
+        assert_eq!(operation_state(&body), "28000");
+        assert!(!message.contains("sentinel-access-token"), "{message}");
+        assert!(!message.contains("sentinel-refresh-token"), "{message}");
+    }
+
+    #[test]
+    fn describe_param_28000_does_not_trigger_a_refresh() {
+        let context = refresh_context("describe", "describe-access", Some("describe-refresh"));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let body = request::Body::DescribeParam(flex_odbc_proto::DescribeParamRequest {
+            connection_id: 7,
+            statement_id: 9,
+            parameter_number: 1,
+        });
+        let (result, requests) = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let request = requests.recv().expect("describe_param");
+                session.dispatch(Response {
+                    protocol_version: PROTOCOL_VERSION,
+                    request_id: request.request_id,
+                    body: Some(response::Body::DescribeParam(DescribeParamResponse {
+                        success: false,
+                        sql_state: "28000".to_owned(),
+                        error_message: String::new(),
+                        parameter: None,
+                    })),
+                });
+                requests
+            });
+            let result = sidecar
+                .request_with_refresh(&next, 7, body, Some(Duration::from_secs(2)), Some(&context))
+                .expect("describe_param reply");
+            (result, handle.join().expect("responder"))
+        });
+        assert!(
+            requests.try_recv().is_err(),
+            "describe_param is not a refresh trigger"
+        );
+        match result {
+            response::Body::DescribeParam(reply) => {
+                assert!(!reply.success);
+                assert_eq!(reply.sql_state, "28000");
+            }
+            other => panic!("expected describe_param, got {other:?}"),
+        }
     }
 }
 

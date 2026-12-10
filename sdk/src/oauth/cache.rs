@@ -222,6 +222,62 @@ impl TokenCache {
         Ok(entry)
     }
 
+    /// Acquire a replacement token after the data source rejected `rejected`
+    /// (ADR 0009 decision 6).
+    ///
+    /// Under the partition's flight, a different unexpired token that another
+    /// connection already refreshed is reused. Otherwise the cached entry's
+    /// refresh token, or `fallback_refresh`, drives the refresh grant; a
+    /// rotated token replaces the cached one. A missing refresh token or an
+    /// `invalid_grant` fails the attempt, and `invalid_grant` evicts the entry.
+    /// Other failures leave the entry so a later call can try again.
+    pub(crate) fn refresh_rejected<F>(
+        &self,
+        key: &CacheKey,
+        now: u64,
+        rejected: &str,
+        fallback_refresh: Option<&str>,
+        refresh: F,
+    ) -> Result<CacheEntry, AuthError>
+    where
+        F: FnOnce(&str) -> Result<AccessToken, AuthError>,
+    {
+        let flight = self.flight(key);
+        let _guard = flight
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+
+        if let Some(entry) = self.reusable(key, now)
+            && entry.access_token.expose() != rejected
+        {
+            return Ok(entry);
+        }
+
+        let entry = self.peek(key);
+        let refresh_token = entry
+            .as_ref()
+            .and_then(|entry| entry.refresh_token.clone())
+            .or_else(|| fallback_refresh.map(|token| Secret::new(token.to_owned())));
+        let Some(refresh_token) = refresh_token else {
+            return Err(AuthError::authorization(
+                "the OAuth2 access token was rejected and no refresh token is available",
+            ));
+        };
+
+        match refresh(refresh_token.expose()) {
+            Ok(token) => {
+                let entry = CacheEntry::from_token(token, now, Some(refresh_token));
+                self.insert(*key, entry.clone());
+                Ok(entry)
+            }
+            Err(error) if error.is_invalid_grant() => {
+                self.evict(key);
+                Err(error)
+            }
+            Err(error) => Err(error),
+        }
+    }
+
     fn reusable(&self, key: &CacheKey, now: u64) -> Option<CacheEntry> {
         let entries = self
             .entries
@@ -621,5 +677,49 @@ mod tests {
         assert!(!verifier.expose().is_empty());
         drop(verifier);
         assert!(verifier_probe.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn refresh_uses_the_cached_refresh_token_and_replaces_a_rotated_one() {
+        let cache = TokenCache::new();
+        let key = key();
+        cache.insert(key, CacheEntry::test(0, Some("old-refresh")));
+
+        let entry = cache
+            .refresh_rejected(&key, 100, "cached-access", None, |refresh_token| {
+                assert_eq!(refresh_token, "old-refresh");
+                Ok(access("refreshed", Some(3600), Some("new-refresh")))
+            })
+            .expect("refresh");
+        assert_eq!(entry.access_token.expose(), "refreshed");
+        assert_eq!(
+            cache
+                .peek(&key)
+                .expect("entry")
+                .refresh_token
+                .clone()
+                .expect("refresh token")
+                .expose(),
+            "new-refresh"
+        );
+    }
+
+    #[test]
+    fn invalid_grant_during_refresh_evicts_the_entry_and_is_28000() {
+        let cache = TokenCache::new();
+        let key = key();
+        cache.insert(key, CacheEntry::test(0, Some("stale-refresh")));
+
+        let error = cache
+            .refresh_rejected(&key, 100, "cached-access", None, |_| {
+                Err(AuthError::invalid_grant("invalid_grant"))
+            })
+            .expect_err("invalid_grant fails the refresh");
+        assert!(error.is_invalid_grant());
+        assert_eq!(error.sql_state, "28000");
+        assert!(
+            cache.peek(&key).is_none(),
+            "an invalid_grant evicts the cache entry"
+        );
     }
 }

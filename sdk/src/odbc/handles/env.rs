@@ -15,6 +15,7 @@ use crate::odbc::{
 };
 use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar};
 
+use super::connection::Connection;
 use super::lock;
 
 /// A driver-configuration failure discovered while allocating an environment.
@@ -111,6 +112,31 @@ impl Environment {
             .ok_or(IpcError::Closed)?;
         let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
         sidecar.request(request_id, body, deadline)
+    }
+
+    /// Send one data request, refreshing and retrying once on a `28000` when
+    /// the connection and the sidecar both support it (ADR 0009 decision 6).
+    ///
+    /// A non-OAuth2 connection or a sidecar without the capability sees the
+    /// reply unchanged.
+    pub fn request_with_refresh(
+        &self,
+        dbc: &Connection,
+        body: request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
+        let sidecar = lock(&self.sidecar)
+            .as_ref()
+            .cloned()
+            .ok_or(IpcError::Closed)?;
+        let refresh = dbc.refresh_context();
+        sidecar.request_with_refresh(
+            &self.next_request_id,
+            dbc.connection_id,
+            body,
+            deadline,
+            refresh.as_deref(),
+        )
     }
 
     /// Send a cancel frame for the in-flight request `target` names.

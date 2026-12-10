@@ -254,7 +254,7 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
         connection_id: dbc.connection_id,
         info_type: u32::from(info_type),
     });
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::GetInfo(reply)) if reply.success => match reply.value {
             Some(get_info_response::Value::Text(text)) => Ok(InfoValue::Text(text)),
             // Both values the host forwards are character strings; a numeric

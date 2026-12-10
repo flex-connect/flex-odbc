@@ -167,6 +167,7 @@ impl ResponseFactory {
             // The CSV sample retains rows per statement and can serve a static
             // snapshot.
             supports_static_cursor: true,
+            supports_auth_refresh: false,
         }
     }
 

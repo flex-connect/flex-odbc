@@ -9,7 +9,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use flex_odbc::odbc::auth::{
     DiscoveryMode, ScriptedBrowser, ScriptedDiscoveryClock, ScriptedTransport, TokenMode,
@@ -856,6 +856,427 @@ fn token_transport_failure_refetches_discovery_but_surfaces_08001() {
         "the refreshed metadata must be reused: {:?}",
         refreshed.discovery_requests()
     );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+// --- Mid-session refresh (Phase 8, ADR 0009 decision 6) --------------------
+
+const WAIT: Duration = Duration::from_secs(2);
+
+/// A client configuration with a refresh token but no pre-acquired access
+/// token, so `connect` runs the `refresh_token` grant.
+fn refresh_connection(unique: &str) -> String {
+    format!(
+        "OAuth2RefreshToken=seed-refresh-{unique};\
+         OAuth2ClientId=refresh-{unique};\
+         OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
+         OAuth2Scope=scope-{unique};\
+         OAuth2HttpTimeoutMs=2000"
+    )
+}
+
+/// A pre-acquired access token plus a refresh token for the mid-session path.
+fn access_and_refresh_connection(unique: &str, access: &str, refresh: &str) -> String {
+    format!(
+        "OAuth2AccessToken={access};\
+         OAuth2RefreshToken={refresh};\
+         OAuth2ClientId=refresh-{unique};\
+         OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
+         OAuth2Scope=scope-{unique};\
+         OAuth2HttpTimeoutMs=2000"
+    )
+}
+
+fn statement(dbc: SQLHDBC) -> SQLHSTMT {
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "SQLAllocHandle(STMT)");
+    stmt
+}
+
+fn exec(stmt: SQLHSTMT) -> SQLRETURN {
+    let mut text = b"SELECT 1\0".to_vec();
+    exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS_LEN as SQLINTEGER)
+}
+
+fn set_query_timeout(stmt: SQLHSTMT, seconds: isize) -> SQLRETURN {
+    // SAFETY: the statement handle is live and an integer attribute passes the
+    // value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, SQL_ATTR_QUERY_TIMEOUT, seconds as SQLPOINTER, 0) }
+}
+
+/// Wait (bounded) until the mock's report contains `line`.
+fn wait_for_report(config: &SidecarConfig, line: &str) {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if config.reported().lines().any(|entry| entry == line) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!(
+        "the mock never reported {line:?}; report:\n{}",
+        config.reported()
+    );
+}
+
+fn wait_exited(pid: u32) {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if process_exited(pid) {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the sidecar did not exit");
+}
+
+#[test]
+fn rejected_token_refreshes_and_retries_once_end_to_end() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-refresh");
+    let text = refresh_connection("refresh-retry");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(
+        transport.token_requests().len(),
+        1,
+        "the connect token grant"
+    );
+
+    let stmt = statement(dbc);
+    assert_eq!(
+        exec(stmt),
+        SQL_SUCCESS,
+        "a refreshed retry succeeds: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let requests = transport.token_requests();
+    assert_eq!(requests.len(), 2, "one mid-session refresh acquisition");
+    assert_eq!(requests[1].field("grant_type"), Some("refresh_token"));
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request exec_direct"), 2, "{report}");
+    assert_eq!(count(&report, "request refresh_auth"), 1, "{report}");
+    assert_eq!(count(&report, "refresh_auth replaced"), 1, "{report}");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn sidecar_without_the_capability_sees_todays_behavior() {
+    let _seams = begin();
+    let sidecar = fixture("auth-reject-no-refresh");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(
+            dbc,
+            SQL_DRIVER_NOPROMPT,
+            "OAuth2AccessToken=no-refresh-gate"
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    assert_eq!(exec(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "28000", "no refresh capability");
+
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request exec_direct"), 1, "{report}");
+    assert_eq!(
+        count(&report, "request refresh_auth"),
+        0,
+        "a sidecar without the bit must never receive the frame: {report}"
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn second_rejection_is_not_retried() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-refresh");
+    sidecar.set_env("MOCK_SIDECAR_AUTH_REJECT_COUNT", "2");
+    let text = refresh_connection("refresh-twice");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    assert_eq!(exec(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "28000", "second rejection");
+
+    assert_eq!(transport.token_requests().len(), 2);
+    let report = sidecar.reported();
+    assert_eq!(
+        count(&report, "request exec_direct"),
+        2,
+        "exactly one retry: {report}"
+    );
+    assert_eq!(count(&report, "request refresh_auth"), 1, "{report}");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn refresh_rejection_is_28000() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-refresh-reject");
+    let text = refresh_connection("refresh-reject");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    assert_eq!(exec(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "28000", "refresh rejected");
+
+    assert_eq!(transport.token_requests().len(), 2);
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request exec_direct"), 1, "{report}");
+    assert_eq!(count(&report, "request refresh_auth"), 1, "{report}");
+    assert_eq!(count(&report, "refresh_auth replaced"), 0, "{report}");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn malformed_refresh_reply_is_hy000() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-refresh-malformed");
+    let text = refresh_connection("refresh-malformed");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    assert_eq!(exec(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "malformed refresh reply");
+
+    assert_eq!(transport.token_requests().len(), 2);
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request exec_direct"), 1, "{report}");
+    assert_eq!(count(&report, "request refresh_auth"), 1, "{report}");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn refresh_hang_is_08s01_and_reaps_the_sidecar() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-refresh-hang");
+    let text = refresh_connection("refresh-hang");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let pid = sidecar.read_pid();
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    assert_eq!(
+        set_query_timeout(stmt, 1),
+        SQL_SUCCESS,
+        "a one-second query deadline"
+    );
+    let started = Instant::now();
+    assert_eq!(exec(stmt), SQL_ERROR);
+    assert!(
+        started.elapsed() < Duration::from_secs(10),
+        "the refresh deadline took {:?}",
+        started.elapsed()
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "08S01", "refresh hang");
+
+    assert_eq!(transport.token_requests().len(), 2);
+    wait_exited(pid);
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn refresh_token_is_never_in_the_mock_report_or_diagnostics() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-refresh-reject");
+    let access = "SENTINEL-access-5c1d";
+    let refresh = "SENTINEL-refresh-9a42";
+    let text = access_and_refresh_connection("refresh-sentinel", access, refresh);
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    assert_eq!(exec(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "28000", "redacted refresh");
+
+    assert_eq!(
+        transport.token_requests().len(),
+        1,
+        "one mid-session refresh acquisition"
+    );
+    let report = sidecar.reported();
+    assert_eq!(
+        count(&report, "request refresh_auth"),
+        1,
+        "the mid-session frame was sent: {report}"
+    );
+    assert!(!report.contains(access), "{report}");
+    assert!(!report.contains(refresh), "{report}");
+    let statement_diagnostics = diagnostics(SQL_HANDLE_STMT, stmt);
+    assert!(
+        !statement_diagnostics.contains(access),
+        "{statement_diagnostics}"
+    );
+    assert!(
+        !statement_diagnostics.contains(refresh),
+        "{statement_diagnostics}"
+    );
+    let connection_diagnostics = diagnostics(SQL_HANDLE_DBC, dbc);
+    assert!(
+        !connection_diagnostics.contains(access),
+        "{connection_diagnostics}"
+    );
+    assert!(
+        !connection_diagnostics.contains(refresh),
+        "{connection_diagnostics}"
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn cancel_during_refresh_is_hy008() {
+    let _seams = begin();
+    let _transport = transport();
+    let sidecar = fixture("auth-refresh-cancel");
+    let text = refresh_connection("refresh-cancel");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let stmt = stmt_token as SQLHSTMT;
+        exec(stmt)
+    });
+    wait_for_report(&sidecar, "request refresh_auth");
+    assert_eq!(
+        cancel_handle(SQL_HANDLE_DBC, dbc),
+        SQL_SUCCESS,
+        "the connection cancel is acknowledged"
+    );
+    assert_eq!(
+        thread.join().expect("the exec_direct thread finishes"),
+        SQL_ERROR,
+        "the canceled operation fails"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancel during refresh");
+
+    let report = sidecar.reported();
+    assert_eq!(
+        count(&report, "request exec_direct"),
+        1,
+        "a canceled operation is never retried: {report}"
+    );
+    assert_eq!(count(&report, "refresh_auth replaced"), 0, "{report}");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn refresh_closed_connection_is_08003() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-refresh-closed");
+    let text = refresh_connection("refresh-closed");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    assert_eq!(exec(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "08003", "closed refresh target");
+
+    assert_eq!(transport.token_requests().len(), 2);
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request exec_direct"), 1, "{report}");
+    assert_eq!(count(&report, "request refresh_auth"), 1, "{report}");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     free_pair(env, dbc);
     drop(sidecar);
 }

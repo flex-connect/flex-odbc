@@ -5,7 +5,14 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//!
+//! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
+//! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
+//! bounds the rejections), then answer `refresh_auth`; `auth-refresh-cancel`
+//! also advertises `supports_cancel`, and `auth-reject-no-refresh` rejects every
+//! data operation without the refresh bit. The report records only the request
+//! name and whether the token was replaced, never the token.
 //!
 //! `hang` serves the handshake, `alloc_env`, `set_env_attr`, `alloc_connect`,
 //! and `free_env`, then holds each later request; `hang-<operation>` (for
@@ -85,8 +92,8 @@ use flex_odbc_proto::{
     AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column, ConnectRequest,
     DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse, HelloResponse,
     OAuth2Provider, OperationResponse, OperationStatus, Page, Parameter, ParameterMetadata,
-    Request, Response, Result as ResultMeta, Row, TimestampValue, Value, auth_material,
-    get_info_response, request, response, value,
+    RefreshAuthRequest, RefreshAuthResponse, Request, Response, Result as ResultMeta, Row,
+    TimestampValue, Value, auth_material, get_info_response, request, response, value,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -864,6 +871,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::GetTablePrivileges(_) => "get_table_privileges",
         request::Body::GetColumnPrivileges(_) => "get_column_privileges",
         request::Body::AuthConfig(_) => "auth_config",
+        request::Body::RefreshAuth(_) => "refresh_auth",
         request::Body::DescribeParam(_) => "describe_param",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
@@ -893,6 +901,9 @@ struct Session {
     /// After an auth mode accepts `connect`, the next data operation fails with
     /// this SQLSTATE and message (a token rejected after connect).
     late_reject: Option<(String, String)>,
+    /// Remaining post-connect data operations an `auth-refresh*` mode rejects
+    /// before it accepts a refreshed token (`MOCK_SIDECAR_AUTH_REJECT_COUNT`).
+    reject_remaining: u32,
     /// Connections on which `set nocount on` suppresses affected-row counts.
     nocount: HashSet<u64>,
 }
@@ -1011,6 +1022,7 @@ impl Session {
             prepared: HashMap::new(),
             active_statement: HashMap::new(),
             late_reject: None,
+            reject_remaining: 0,
             nocount: HashSet::new(),
         }
     }
@@ -3065,6 +3077,11 @@ fn is_auth_mode(mode: &str) -> bool {
     mode.starts_with("auth-")
 }
 
+/// Whether the mode advertises and answers mid-session `refresh_auth`.
+fn is_refresh_mode(mode: &str) -> bool {
+    mode.starts_with("auth-refresh")
+}
+
 /// The hello capability bits each auth mode advertises (README auth modes).
 fn auth_bits(mode: &str) -> (bool, bool) {
     match mode {
@@ -3076,9 +3093,20 @@ fn auth_bits(mode: &str) -> (bool, bool) {
         | "auth-config-malformed"
         | "auth-config-hang"
         | "auth-reject"
-        | "auth-record" => (true, true),
+        | "auth-record"
+        | "auth-reject-no-refresh" => (true, true),
+        mode if is_refresh_mode(mode) => (true, true),
         _ => (false, false),
     }
+}
+
+/// The state and message a rejected post-connect data operation reports.
+fn late_rejection() -> (String, String) {
+    let state =
+        env_var("MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE").unwrap_or_else(|| "28000".to_owned());
+    let message = env_var("MOCK_SIDECAR_MESSAGE")
+        .unwrap_or_else(|| "the data source rejected the token".to_owned());
+    (state, message)
 }
 
 fn auth_config_reply(mode: &str) -> AuthConfigResponse {
@@ -3239,6 +3267,70 @@ fn record_auth(material: &AuthMaterial) {
         .append(true)
         .open(report)
         .and_then(|mut file| writeln!(file, "{line}"));
+}
+
+/// Validate a received `RefreshAuthRequest` exactly as the spec's wire-shape
+/// rules do.
+fn validate_refresh_auth(request: &RefreshAuthRequest) -> Result<(), String> {
+    let Some(auth) = &request.auth else {
+        return Err("refresh_auth carries no OAuth2 material".to_owned());
+    };
+    if auth.access_token.is_empty() {
+        return Err("OAuth2.access_token is empty".to_owned());
+    }
+    if !auth.token_type.eq_ignore_ascii_case("Bearer") {
+        return Err("OAuth2.token_type is not Bearer".to_owned());
+    }
+    Ok(())
+}
+
+fn refresh_failure(sql_state: &str, message: &str) -> RefreshAuthResponse {
+    RefreshAuthResponse {
+        success: false,
+        sql_state: sql_state.to_owned(),
+        error_message: message.to_owned(),
+    }
+}
+
+/// Answer one `refresh_auth` frame according to the mode.
+fn refresh_reply(
+    mode: &str,
+    request: &RefreshAuthRequest,
+    session: &Session,
+    hang: HangMode,
+) -> RefreshAuthResponse {
+    if !is_refresh_mode(mode) {
+        // A peer that did not negotiate the capability must not send this.
+        return refresh_failure("HY000", "refresh_auth is not supported");
+    }
+    if let Err(message) = validate_refresh_auth(request) {
+        return refresh_failure("HY000", &message);
+    }
+    if mode == "auth-refresh-closed"
+        || session.connections.get(&request.connection_id) != Some(&true)
+    {
+        return refresh_failure("08003", "connection not open");
+    }
+    match mode {
+        "auth-refresh-reject" => {
+            refresh_failure("28000", "the sidecar rejected the refreshed access token")
+        }
+        "auth-refresh-hang" => {
+            hold(hang);
+            refresh_failure("08003", "the refresh was abandoned")
+        }
+        "auth-refresh-cancel" => {
+            hold(HangMode::Cancel);
+            refresh_failure("08003", "the refresh was canceled")
+        }
+        _ => {
+            report_line("refresh_auth replaced");
+            RefreshAuthResponse {
+                success: true,
+                ..Default::default()
+            }
+        }
+    }
 }
 
 /// The legacy connection-string path (no structured material).
@@ -3500,15 +3592,31 @@ impl MockState {
             std::thread::sleep(std::time::Duration::from_millis(100));
         }
 
-        // A token rejected after connect fails the next data operation.
-        if matches!(
+        // A token rejected after connect fails the next data operation. The
+        // refresh modes reject a bounded number of operations so a correct host
+        // retries once and succeeds.
+        let data_operation = matches!(
             &body,
             request::Body::ExecDirect(_)
                 | request::Body::Execute(_)
                 | request::Body::Prepare(_)
                 | request::Body::Fetch(_)
-        ) && let Some((state, message)) = session.late_reject.take()
-        {
+        );
+        let rejection = if !data_operation {
+            None
+        } else if is_refresh_mode(&mode) {
+            if session.reject_remaining > 0 {
+                session.reject_remaining -= 1;
+                Some(late_rejection())
+            } else {
+                None
+            }
+        } else if mode == "auth-reject-no-refresh" {
+            Some(late_rejection())
+        } else {
+            session.late_reject.take()
+        };
+        if let Some((state, message)) = rejection {
             self.session = session;
             self.env_live = env_live;
             self.held_connect = held_connect;
@@ -3531,12 +3639,15 @@ impl MockState {
                     response::Body::Hello(HelloResponse {
                         version,
                         implementation: "mock-sidecar".to_owned(),
-                        supports_cancel: mode == "cancel-hang" || mode.starts_with("cancel-"),
+                        supports_cancel: mode == "cancel-hang"
+                            || mode.starts_with("cancel-")
+                            || mode == "auth-refresh-cancel",
                         supports_auth_material,
                         supports_auth_config,
                         // `no-static-cursor` omits the capability so the
                         // unsupported path is testable.
                         supports_static_cursor: mode != "no-static-cursor",
+                        supports_auth_refresh: is_refresh_mode(&mode),
                     }),
                 )
             }
@@ -3609,6 +3720,18 @@ impl MockState {
                     )
                 }
             }
+            request::Body::RefreshAuth(refresh) => {
+                if mode == "auth-refresh-malformed" {
+                    unexpected_body(request_id)
+                } else {
+                    response(
+                        request_id,
+                        response::Body::RefreshAuth(refresh_reply(
+                            &mode, &refresh, &session, self.hang,
+                        )),
+                    )
+                }
+            }
             request::Body::Connect(connect) => {
                 if mode == "cancel-hang" {
                     // Hold one connect without replying so the read loop stays
@@ -3676,6 +3799,12 @@ impl MockState {
                                         session.connections.get_mut(&connect.connection_id)
                                     {
                                         *connected = true;
+                                        if is_refresh_mode(&mode) {
+                                            session.reject_remaining =
+                                                env_var("MOCK_SIDECAR_AUTH_REJECT_COUNT")
+                                                    .and_then(|value| value.parse().ok())
+                                                    .unwrap_or(1);
+                                        }
                                         if let Some(state) =
                                             env_var("MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE")
                                         {

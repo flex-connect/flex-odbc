@@ -997,6 +997,7 @@ mod tests {
             supports_auth_material: true,
             supports_auth_config: true,
             supports_static_cursor: true,
+            supports_auth_refresh: true,
         })
     }
 
@@ -1019,6 +1020,7 @@ mod tests {
                 supports_auth_material: false,
                 supports_auth_config: false,
                 supports_static_cursor: false,
+                supports_auth_refresh: false,
             })),
         })
     }
