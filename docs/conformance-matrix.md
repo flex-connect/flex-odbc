@@ -134,9 +134,8 @@ differ from a strict reading or are not exercised by a capture; each is in
   Guidelines say the driver then cannot read the data source from system
   information. ADR 0005 §6 keeps the merge; recorded in `docs/deferred.md`.
 - `SQLDescribeParam` after `SQLExecDirect` is `HY010`; the reference permits it.
-- Parameter conversions outside the implemented matrix (character-to-timestamp
-  or character-to-decimal, approximate-to-decimal, date/time targets,
-  data-at-execution) are `HYC00`.
+- Parameter conversions outside the implemented matrix (approximate-to-decimal,
+  date/time targets, binary values, data-at-execution) are `HYC00`.
 - Catalog replies that are malformed but successful are not yet hardened to
   `HY000`.
 - `SQL_C_WCHAR` in `SQLBindCol` is Phase 5; thirty wide entrypoints —

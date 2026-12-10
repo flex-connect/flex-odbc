@@ -36,12 +36,12 @@ use crate::platform::decode_ansi;
 /// application-string reads.
 const MAX_PARAMETER_BYTES: usize = 1 << 20;
 
-/// Cap on a parsed numeric-literal exponent magnitude. The mantissa is bounded
-/// by [`MAX_PARAMETER_BYTES`], so any larger positive exponent is guaranteed
-/// outside the representable domain and any larger negative exponent is
-/// guaranteed to lose fractional digits; clamping keeps the following
-/// arithmetic far from overflow.
-const MAX_NUMERIC_EXPONENT: i128 = 1_000_000;
+/// Cap on a parsed numeric-literal exponent magnitude. It must exceed
+/// [`MAX_PARAMETER_BYTES`] so a mantissa of up to that many digits is never
+/// clamped into a plausible value: a larger positive exponent is outside the
+/// representable domain and a larger negative exponent loses fractional digits.
+/// The cap also keeps the following arithmetic far from overflow.
+const MAX_NUMERIC_EXPONENT: i128 = 1 << 21;
 
 /// Encoded overhead of one `repeated Parameter` entry: its field tag plus the
 /// length prefix, at the widest varint.
@@ -629,7 +629,7 @@ fn decimal_text(
     // appending zeros or dropping fractional digits, exactly, before any
     // integer conversion so a large mantissa is not rounded.
     let total_exponent = exponent + i128::from(scale);
-    let magnitude: i64 = if total_exponent >= 0 {
+    let magnitude: i128 = if total_exponent >= 0 {
         let total_digits = significant.len() as i128 + total_exponent;
         // Anything longer than `i64::MAX`'s digits cannot be represented.
         if total_digits > 19 {
@@ -644,12 +644,7 @@ fn decimal_text(
         for _ in 0..total_exponent {
             value *= 10;
         }
-        if value > i128::from(i64::MAX) {
-            return Err(ConvertError::out_of_range(format!(
-                "parameter text {text:?} is outside the representable numeric domain"
-            )));
-        }
-        value as i64
+        value
     } else {
         let drop = (-total_exponent) as u128;
         if drop >= significant.len() as u128 {
@@ -675,24 +670,26 @@ fn decimal_text(
         for &digit in kept {
             value = value * 10 + i128::from(digit);
         }
-        if value > i128::from(i64::MAX) {
-            return Err(ConvertError::out_of_range(format!(
-                "parameter text {text:?} is outside the representable numeric domain"
-            )));
-        }
-        value as i64
+        value
     };
 
+    // Apply the sign in `i128` so `i64::MIN`'s magnitude is accepted; only the
+    // signed value has to fit `i64`.
+    let signed = if negative { -magnitude } else { magnitude };
+    if signed < i128::from(i64::MIN) || signed > i128::from(i64::MAX) {
+        return Err(ConvertError::out_of_range(format!(
+            "parameter text {text:?} is outside the representable numeric domain"
+        )));
+    }
+    let unscaled = signed as i64;
+
     let precision = binding.column_size;
-    if precision > 0 && digit_count(magnitude) > precision as usize {
+    if precision > 0 && digit_count(unscaled) > precision as usize {
         return Err(ConvertError::right_truncation(format!(
             "parameter text {text:?} loses whole digits for precision {precision}"
         )));
     }
-    Ok(DecimalValue {
-        unscaled: if negative { -magnitude } else { magnitude },
-        scale,
-    })
+    Ok(DecimalValue { unscaled, scale })
 }
 
 /// Parse character data as an ODBC numeric-literal and return its sign, its
@@ -1452,6 +1449,26 @@ mod tests {
                 .sql_state,
             "22001"
         );
+
+        // `i64::MIN` is representable; its positive magnitude is not.
+        assert_eq!(
+            decimal_text_result("-9223372036854775808", 19, 0).expect("i64::MIN decimal"),
+            DecimalValue {
+                unscaled: i64::MIN,
+                scale: 0,
+            }
+        );
+        assert_eq!(
+            decimal_text_result("9223372036854775808", 19, 0)
+                .expect_err("i64::MAX plus one")
+                .sql_state,
+            "22003"
+        );
+    }
+
+    #[test]
+    fn numeric_exponent_cap_covers_the_parameter_size_bound() {
+        assert!(MAX_NUMERIC_EXPONENT as usize > MAX_PARAMETER_BYTES);
     }
 
     #[test]
