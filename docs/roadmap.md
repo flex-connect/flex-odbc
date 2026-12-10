@@ -458,8 +458,9 @@ Prerequisites: the Phase 4 catalog/info functions (`SQLGetInfo`,
 `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and
 `SQLPrimaryKeys`) have
 landed, and the ANSI statement/connection attributes have landed; the wide
-entrypoints and array binding have since landed as well. The DM tier runs at the
-end of the `abi` job, with `dm-tier` as the required check name.
+entrypoints and array binding have since landed as well. The DM tier runs in the
+`abi-test` job, with `dm-tier` as the required check name, and the `E2E tests`
+job replays the Power BI fixture over the DM.
 
 **Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host
@@ -472,7 +473,8 @@ available. Details and traces: `docs/deferred.md`.
 
 The first real-application evidence is Power BI Desktop's Import trace,
 documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
-`tools/client-simulator` (`replay --dm --dsn <name>`). It records the
+`tools/client-simulator` (`replay --dm --dsn <name> --sample-sql`), which the
+required `E2E tests` job runs over the Driver Manager. It records the
 Unicode-first call sequence, the pre-connect `SQLGetInfo` probe, the remaining
 attribute/catalog gap (with `SQLGetFunctions` now landed), and the missing
 catalog functions; it is the diagnostic starting point for this tier.

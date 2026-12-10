@@ -1,8 +1,9 @@
 # 64-bit ODBC Driver Manager tier. scripts/test.ps1 stays hermetic and does not
-# reference this script; the Driver Manager tier step at the end of CI's `abi`
-# job runs it on a GitHub-hosted `windows-latest` runner. The required `dm-tier`
-# check name is a gate that depends on `changes`, `build`, `test`, and `abi` and
-# only preserves the check name.
+# reference this script; CI's `abi-test` job runs it on a GitHub-hosted
+# `windows-latest` runner, and the `e2e` job runs it with -ClientSimulator to
+# replay the Power BI fixture over the Driver Manager. The required `dm-tier`
+# check name is a gate that depends on `changes`, `build`, `test`, and
+# `abi_test` and only preserves the check name.
 #
 # Default: run the harness DM lifecycle and query coverage through odbc32.dll
 # (cargo builds the harness when it is stale) against the DLLs staged by
@@ -16,6 +17,7 @@
 # ODBC Drivers value, and the healthy DSN are never modified.
 #
 #   .\scripts\test-dm.ps1                 # lifecycle + query coverage against a provisioned setup
+#   .\scripts\test-dm.ps1 -ClientSimulator # replay the Power BI fixture over the DM
 #   .\scripts\test-dm.ps1 -Provision      # mint TLS material, start the gRPC server, register (elevated)
 #   .\scripts\test-dm.ps1 -RequireRun     # a skip or a harness SKIP/no-PASS is a failure
 #   .\scripts\test-dm.ps1 -VerifyCleanup  # assert this invocation left nothing behind
@@ -40,6 +42,7 @@ param(
     [switch]$Provision,
     [switch]$RequireRun,
     [switch]$VerifyCleanup,
+    [switch]$ClientSimulator,
     [switch]$SetupSmoke,
     [string]$DriverName = "flex-odbc",
     [string]$DsnName = "flex-odbc Test"
@@ -263,6 +266,47 @@ function Test-HarnessOutput {
     return $null
 }
 
+# Replay the checked-in Power BI import fixture through the Driver Manager. The
+# CSV sample catalog does not accept the captured SQL Server text, so the replay
+# uses the fixture's sample mapping.
+function Invoke-ClientSimulator {
+    Push-Location $RepoRoot
+    try {
+        $output = @(& cargo run -q -p client-simulator -- replay `
+            --fixture "test-data\power-bi\import\power-bi-import.json" `
+            --dm --dsn $DsnName --sample-sql --strict 2>&1)
+        $code = $LASTEXITCODE
+    }
+    finally {
+        Pop-Location
+    }
+    foreach ($line in $output) {
+        Write-Host "$line"
+    }
+    return [pscustomobject]@{ ExitCode = $code; Output = $output }
+}
+
+# Apply the exit-code policy and, under -RequireRun, fail a replay that skipped
+# because the DSN was not registered.
+function Test-ClientSimulatorOutput {
+    param($Result)
+    if ($Result.ExitCode -ne 0) {
+        if ($RequireRun) {
+            return "the client simulator exited $($Result.ExitCode)."
+        }
+        return $null
+    }
+    if ($RequireRun) {
+        foreach ($line in $Result.Output) {
+            $text = [string]$line
+            if ($text.StartsWith("DM mode skipped")) {
+                return "the client simulator skipped the DM replay: $text"
+            }
+        }
+    }
+    return $null
+}
+
 function Write-DmDiagnostics {
     Write-Host "DM diagnostics:" -ForegroundColor Yellow
     foreach ($cmdlet in @("Get-OdbcDriver", "Get-OdbcDsn")) {
@@ -421,73 +465,81 @@ function Invoke-Lifecycle {
 
         # The healthy run must not inherit a scratch override.
         Remove-Item Env:FLEX_ODBC_ODBCINST_ROOT -ErrorAction SilentlyContinue
-        $healthy = Invoke-Harness -HarnessArguments @("--dm", "--dsn", $DsnName)
-        $exitCode = $healthy.ExitCode
-        $failure = Test-HarnessOutput -Result $healthy -Label "healthy lifecycle and query coverage" -RequireWideEntrypoints
+        if ($ClientSimulator) {
+            # Replay the checked-in Power BI fixture over the Driver Manager.
+            $e2e = Invoke-ClientSimulator
+            $exitCode = $e2e.ExitCode
+            $failure = Test-ClientSimulatorOutput -Result $e2e
+        }
+        else {
+            $healthy = Invoke-Harness -HarnessArguments @("--dm", "--dsn", $DsnName)
+            $exitCode = $healthy.ExitCode
+            $failure = Test-HarnessOutput -Result $healthy -Label "healthy lifecycle and query coverage" -RequireWideEntrypoints
 
-        # Observe the config-failure diagnostic for both scratch shapes, each in
-        # its own harness process with FLEX_ODBC_ODBCINST_ROOT set for that run
-        # only. The healthy HKLM driver, ODBC Drivers value, and HKCU DSN stay
-        # untouched.
-        if (-not $failure -and $exitCode -eq 0) {
-            $runId = [guid]::NewGuid().ToString("N")
-            $shapeRootRel = "SOFTWARE\FlexOdbcTests\DmConfigFailure\$runId"
-            $missingRel = "$shapeRootRel\missing"
-            $unusableRel = "$shapeRootRel\unusable"
-            $shapeParents = @(
-                "HKCU:\SOFTWARE\FlexOdbcTests",
-                "HKCU:\SOFTWARE\FlexOdbcTests\DmConfigFailure"
-            )
-            foreach ($key in $shapeParents) {
-                $parentExistedBefore[$key] = Test-Path $key
-            }
-
-            try {
-                # missing: an empty base with no flex-odbc driver subkey.
-                New-Item -Path (Join-Path "HKCU:" $missingRel) -Force | Out-Null
-                $createdShapeTree = $true
-                # unusable: a flex-odbc subkey whose endpoint is plaintext (IM001).
-                $unusableFlexKey = Join-Path "HKCU:" "$unusableRel\flex-odbc"
-                New-Item -Path $unusableFlexKey -Force | Out-Null
-                New-ItemProperty -Path $unusableFlexKey -Name "TransportEndpoint" -Value "http://127.0.0.1:1" -PropertyType String -Force | Out-Null
-                New-ItemProperty -Path $unusableFlexKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
-
-                foreach ($shape in @(
-                    @{ Name = "missing"; Root = $missingRel; Label = "config failure (missing)" },
-                    @{ Name = "unusable"; Root = $unusableRel; Label = "config failure (unusable)" }
-                )) {
-                    $env:FLEX_ODBC_ODBCINST_ROOT = $shape.Root
-                    try {
-                        $shapeResult = Invoke-Harness -HarnessArguments @(
-                            "--dm", "--dsn", $DsnName, "--dm-config-failure", $shape.Name
-                        )
-                    }
-                    finally {
-                        Remove-Item Env:FLEX_ODBC_ODBCINST_ROOT -ErrorAction SilentlyContinue
-                    }
-                    $shapeFailure = Test-HarnessOutput -Result $shapeResult -Label $shape.Label
-                    if (-not $failure -and $shapeFailure) {
-                        $failure = $shapeFailure
-                    }
-                    if ($shapeResult.ExitCode -ne 0 -and $exitCode -eq 0) {
-                        $exitCode = $shapeResult.ExitCode
-                    }
-                }
-            }
-            finally {
-                # Remove exactly the scratch tree this invocation created.
-                if ($createdShapeTree) {
-                    Remove-Item -Path (Join-Path "HKCU:" $shapeRootRel) -Recurse -Force -ErrorAction SilentlyContinue
-                }
+            # Observe the config-failure diagnostic for both scratch shapes, each in
+            # its own harness process with FLEX_ODBC_ODBCINST_ROOT set for that run
+            # only. The healthy HKLM driver, ODBC Drivers value, and HKCU DSN stay
+            # untouched.
+            if (-not $failure -and $exitCode -eq 0) {
+                $runId = [guid]::NewGuid().ToString("N")
+                $shapeRootRel = "SOFTWARE\FlexOdbcTests\DmConfigFailure\$runId"
+                $missingRel = "$shapeRootRel\missing"
+                $unusableRel = "$shapeRootRel\unusable"
+                $shapeParents = @(
+                    "HKCU:\SOFTWARE\FlexOdbcTests",
+                    "HKCU:\SOFTWARE\FlexOdbcTests\DmConfigFailure"
+                )
                 foreach ($key in $shapeParents) {
-                    if (-not $parentExistedBefore[$key]) {
-                        $remaining = Get-ChildItem -Path $key -ErrorAction SilentlyContinue
-                        if (-not $remaining) {
-                            Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
+                    $parentExistedBefore[$key] = Test-Path $key
+                }
+
+                try {
+                    # missing: an empty base with no flex-odbc driver subkey.
+                    New-Item -Path (Join-Path "HKCU:" $missingRel) -Force | Out-Null
+                    $createdShapeTree = $true
+                    # unusable: a flex-odbc subkey whose endpoint is plaintext (IM001).
+                    $unusableFlexKey = Join-Path "HKCU:" "$unusableRel\flex-odbc"
+                    New-Item -Path $unusableFlexKey -Force | Out-Null
+                    New-ItemProperty -Path $unusableFlexKey -Name "TransportEndpoint" -Value "http://127.0.0.1:1" -PropertyType String -Force | Out-Null
+                    New-ItemProperty -Path $unusableFlexKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
+
+                    foreach ($shape in @(
+                        @{ Name = "missing"; Root = $missingRel; Label = "config failure (missing)" },
+                        @{ Name = "unusable"; Root = $unusableRel; Label = "config failure (unusable)" }
+                    )) {
+                        $env:FLEX_ODBC_ODBCINST_ROOT = $shape.Root
+                        try {
+                            $shapeResult = Invoke-Harness -HarnessArguments @(
+                                "--dm", "--dsn", $DsnName, "--dm-config-failure", $shape.Name
+                            )
+                        }
+                        finally {
+                            Remove-Item Env:FLEX_ODBC_ODBCINST_ROOT -ErrorAction SilentlyContinue
+                        }
+                        $shapeFailure = Test-HarnessOutput -Result $shapeResult -Label $shape.Label
+                        if (-not $failure -and $shapeFailure) {
+                            $failure = $shapeFailure
+                        }
+                        if ($shapeResult.ExitCode -ne 0 -and $exitCode -eq 0) {
+                            $exitCode = $shapeResult.ExitCode
                         }
                     }
                 }
-                Remove-Item Env:FLEX_ODBC_ODBCINST_ROOT -ErrorAction SilentlyContinue
+                finally {
+                    # Remove exactly the scratch tree this invocation created.
+                    if ($createdShapeTree) {
+                        Remove-Item -Path (Join-Path "HKCU:" $shapeRootRel) -Recurse -Force -ErrorAction SilentlyContinue
+                    }
+                    foreach ($key in $shapeParents) {
+                        if (-not $parentExistedBefore[$key]) {
+                            $remaining = Get-ChildItem -Path $key -ErrorAction SilentlyContinue
+                            if (-not $remaining) {
+                                Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
+                            }
+                        }
+                    }
+                    Remove-Item Env:FLEX_ODBC_ODBCINST_ROOT -ErrorAction SilentlyContinue
+                }
             }
         }
     }
