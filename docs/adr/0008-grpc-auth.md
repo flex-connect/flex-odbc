@@ -72,8 +72,11 @@ configuration that names `TransportEndpoint`.
   decision 1a). The process CWD is never the base. No environment-variable or
   `~` expansion is performed. (`SetupSchema` is deliberately not the model
   here; the setup engine requires it to be absolute.)
-- Certificates, keys, and trust roots are **PEM only** in v1. DER, PKCS#12,
-  and the Windows certificate store are not read (decision 10).
+- Certificates, keys, and trust roots are **PEM only** when configured as
+  files in v1. DER and PKCS#12 files are not read, and the Windows certificate
+  store is not used to select a client certificate or key (decision 10); the
+  system trust store is still consulted when `TransportTlsCa` is absent
+  (decision 2).
 - Every endpoint is `https`, so TLS material applies to loopback and remote
   alike; there is no plaintext mode in which TLS keys would be inapplicable.
 - There is no `transport.tls.insecure`, no skip-verify flag, no cipher or ALPN
@@ -320,13 +323,12 @@ the sidecar. The same token goes into the host's file and the sidecar's file
 `TransportTokenFile` and the sidecar's `--token-file` name it. The ACL is the
 privacy boundary; the directory is not.
 
-The private bootstrap contemplated by decision 3 — an inherited handle — is
-**not adopted in v1**. In the gRPC-only deployment the host neither spawns nor
-supervises the sidecar (ADR 0007), so no parent process can hand a handle to
-the child and there is no control channel for a second one. A handle-passing
-API would be a new OS-specific surface with no caller in this repository. An
-inherited-handle bootstrap can return only with a process supervisor and a new
-decision.
+An inherited-handle private bootstrap is **not adopted in v1**. In the
+gRPC-only deployment the host neither spawns nor supervises the sidecar (ADR
+0007), so no parent process can hand a handle to the child and there is no
+control channel for a second one. A handle-passing API would be a new
+OS-specific surface with no caller in this repository. An inherited-handle
+bootstrap can return only with a process supervisor and a new decision.
 
 The driver key is machine-scoped, so its `TransportTokenFile` must be readable
 by every account that loads the driver. When the token must be per-user, run
@@ -371,11 +373,12 @@ server or client certificate are **deployment tooling**, not driver behavior:
   restarting it. A host that still holds the old trust root, or that sees a
   certificate that does not validate, reports `08001` at establish; a live
   environment never picks up a new file.
-- The Windows certificate store is not a configuration source in v1. There is
-  no store or thumbprint key and the host does not enumerate the store.
-  Tooling may export a certificate and key from the store to PEM and ACL the
-  files; a store-backed mode would need its own selection and
-  private-key-access design.
+- The Windows certificate store is not a client-identity source in v1. There
+  is no store or thumbprint key and the host does not enumerate the store to
+  select a client certificate or key; the system trust store is still read
+  when `TransportTlsCa` is absent (decision 2). Tooling may export a
+  certificate and key from the store to PEM and ACL the files; a store-backed
+  mode would need its own selection and private-key-access design.
 
 #### 10.4 Encrypted private keys and passphrases
 
@@ -414,12 +417,12 @@ Decision 5's mapping is unchanged; these lifecycle events reuse it:
 | Event | SQLSTATE |
 |---|---|
 | Rotated token file unreadable, empty, or ACL-denied at allocation | `IM001` |
-| Encrypted, malformed, or mismatched key material at allocation | `IM001` |
+| Encrypted, malformed, mismatched, missing, or unreadable key material at allocation | `IM001` |
 | Token rotated or revoked while an environment is live | `08S01` on the next call |
 | New environment allocated with a stale token after the sidecar rotated | `08001` on the first authenticated call |
-| Server or client certificate expired, rotated, or not yet published at allocation | `08001` |
+| Server or client certificate expired, or rejected by the peer at establish | `08001` |
 | Server still serving an old certificate, or host holding an old trust root | `08001` |
-| Encrypted key file, or a store-only deployment with no PEM material | `IM001` |
+| Store-only deployment with no PEM material | `IM001` |
 
 No lifecycle event adds a SQLSTATE, a retry, or a reconnect. Recovery is a new
 environment after the material is corrected.

@@ -156,8 +156,10 @@ and the contract is ADR 0008 decision 10.
 
 ### Certificates and keys
 
-- PEM only. DER, PKCS#12, encrypted private keys and passphrases, and the
-  Windows certificate store are not read in v1.
+- PEM only for configured material. DER and PKCS#12 files, encrypted private
+  keys and passphrases, and the Windows certificate store as a client-identity
+  source are not read in v1; the system trust store is used when
+  `TransportTlsCa` is absent.
 - The client certificate file is the chain, leaf first. The key must match the
   leaf. The pair is validated locally at `SQLAllocHandle(ENV)`: a mismatched
   pair is `IM001` and never reaches the TLS handshake. Paths may appear in the
@@ -216,7 +218,7 @@ Mint a fresh token per sidecar start, write it to a file, and grant read access
 only to the account that runs the host and the account that runs the sidecar:
 
 ```powershell
-$bytes = [byte[]](1..32 | ForEach-Object { Get-Random -Maximum 256 })
+$bytes = [System.Security.Cryptography.RandomNumberGenerator]::GetBytes(32)
 $token = [Convert]::ToBase64String($bytes)
 Set-Content -Path C:\flex-odbc\sidecar.token -Value $token -NoNewline -Encoding ascii
 icacls C:\flex-odbc\sidecar.token /inheritance:r `
@@ -252,9 +254,10 @@ with `08001`.
 - Replace a client certificate and key, then allocate a new environment.
   Replace the sidecar's `--tls-cert` and `--tls-key`, then restart it. A live
   environment never picks up a new file.
-- The Windows certificate store is not read in v1 and there is no store or
-  thumbprint key. Export what you need to PEM and ACL the files; a
-  store-backed mode is not a configuration option.
+- The Windows certificate store is not read to select a client certificate or
+  key in v1 and there is no store or thumbprint key; the system trust store is
+  still used when `TransportTlsCa` is absent. Export what you need to PEM and
+  ACL the files; a store-backed identity mode is not a configuration option.
 
 ### Encrypted keys and passphrases
 
@@ -265,10 +268,11 @@ unencrypted PEM. An encrypted or malformed key is `IM001`.
 
 ### Lifecycle SQLSTATEs
 
-The pinned mapping above is unchanged; a lifecycle event reuses it. An
-unreadable, empty, or ACL-denied token file, an encrypted or mismatched key, or
-a bad path is `IM001` at allocation. An expired, rotated, or not-yet-published
-certificate is `08001`. A token revoked under a live environment is `08S01` on
+The pinned mapping in [Failure SQLSTATEs](#failure-sqlstates) is unchanged; a
+lifecycle event reuses it. A missing, unreadable, empty, encrypted, or
+mismatched token or key file, or a bad path, is `IM001` at allocation. An
+expired or peer-rejected certificate, or one that no longer matches the host's
+trust root, is `08001`. A token revoked under a live environment is `08S01` on
 the next call. Recovery is a new environment after the material is fixed.
 
 ## Server side
