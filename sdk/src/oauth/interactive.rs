@@ -590,6 +590,7 @@ mod tests {
             http_timeout: Duration::from_secs(30),
             interactive_timeout: Duration::from_millis(timeout_ms),
             http_policy: crate::oauth::http::HttpPolicy::default(),
+            token_response_fields: crate::oauth::config::TokenResponseFields::default(),
         }
     }
 

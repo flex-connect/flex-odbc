@@ -5,6 +5,10 @@
 //! messages. All files share package `dev.flexconnect.odbc`, so prost generates
 //! a single module.
 
+// The generated envelope's largest oneof variant is the auth-config reply; its
+// size is a wire-shape choice, not a Rust-side layout defect.
+#![allow(clippy::large_enum_variant)]
+
 include!(concat!(env!("OUT_DIR"), "/dev.flexconnect.odbc.rs"));
 
 /// The unary gRPC service binding for the same envelope (ADR 0007 section 2).

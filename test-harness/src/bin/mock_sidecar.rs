@@ -91,9 +91,10 @@ use std::io::Write;
 use flex_odbc_proto::{
     AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column, ConnectRequest,
     DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse, HelloResponse,
-    OAuth2Provider, OperationResponse, OperationStatus, Page, Parameter, ParameterMetadata,
-    RefreshAuthRequest, RefreshAuthResponse, Request, Response, Result as ResultMeta, Row,
-    TimestampValue, Value, auth_material, get_info_response, request, response, value,
+    OAuth2ExpiryMode, OAuth2Provider, OAuth2TokenResponseFields, OperationResponse,
+    OperationStatus, Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse,
+    Request, Response, Result as ResultMeta, Row, TimestampValue, Value, auth_material,
+    get_info_response, request, response, value,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -3191,6 +3192,7 @@ fn auth_provider_from_env() -> Option<OAuth2Provider> {
     let discovery_url = env_var("MOCK_SIDECAR_AUTH_OAUTH2_DISCOVERY_URL").unwrap_or_default();
     let device_authorization_endpoint =
         env_var("MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT").unwrap_or_default();
+    let token_response_fields = token_response_fields_from_env();
     if issuer.is_empty()
         && authorization_endpoint.is_empty()
         && token_endpoint.is_empty()
@@ -3198,6 +3200,7 @@ fn auth_provider_from_env() -> Option<OAuth2Provider> {
         && default_client_id.is_empty()
         && discovery_url.is_empty()
         && device_authorization_endpoint.is_empty()
+        && token_response_fields.is_none()
     {
         return None;
     }
@@ -3210,6 +3213,49 @@ fn auth_provider_from_env() -> Option<OAuth2Provider> {
         flows: Vec::new(),
         discovery_url,
         device_authorization_endpoint,
+        token_response_fields,
+    })
+}
+
+/// An out-of-enum expiry mode value, so the host rejects the map with `IM001`.
+const UNKNOWN_EXPIRY_MODE: i32 = 99;
+
+fn token_response_fields_from_env() -> Option<OAuth2TokenResponseFields> {
+    let access_token =
+        env_var("MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN").unwrap_or_default();
+    let token_type =
+        env_var("MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_TOKEN_TYPE").unwrap_or_default();
+    let expires_in =
+        env_var("MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_EXPIRES_IN").unwrap_or_default();
+    let refresh_token =
+        env_var("MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_REFRESH_TOKEN").unwrap_or_default();
+    let scope = env_var("MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_SCOPE").unwrap_or_default();
+    let expiry_mode = env_var("MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_EXPIRY_MODE");
+    if access_token.is_empty()
+        && token_type.is_empty()
+        && expires_in.is_empty()
+        && refresh_token.is_empty()
+        && scope.is_empty()
+        && expiry_mode.is_none()
+    {
+        return None;
+    }
+    let expiry_mode = match expiry_mode.as_deref() {
+        None => OAuth2ExpiryMode::Oauth2ExpiryModeUnspecified as i32,
+        Some("relative_seconds") => OAuth2ExpiryMode::Oauth2ExpiryModeRelativeSeconds as i32,
+        Some("absolute_unix_seconds") => {
+            OAuth2ExpiryMode::Oauth2ExpiryModeAbsoluteUnixSeconds as i32
+        }
+        // Any other value is emitted outside the enum so the host rejects it.
+        Some(_) => UNKNOWN_EXPIRY_MODE,
+    };
+    Some(OAuth2TokenResponseFields {
+        access_token,
+        token_type,
+        expires_in,
+        refresh_token,
+        scope,
+        expiry_mode,
     })
 }
 

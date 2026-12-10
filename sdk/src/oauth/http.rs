@@ -264,6 +264,8 @@ pub enum TokenMode {
     /// A device poll answers a non-JSON-object body on a success status
     /// (`HY000`).
     DeviceMalformedError,
+    /// A token reply under the non-default keys of a renamed field map.
+    RenamedFields,
 }
 
 /// One request the [`ScriptedTransport`] observed.
@@ -603,6 +605,23 @@ impl ScriptedTransport {
         }
     }
 
+    /// A token reply under the non-default keys a renamed field map names.
+    fn renamed_fields_token(&self) -> HttpResponse {
+        let reply = self.next_reply();
+        let body = serde_json::json!({
+            "renamed_access_token": format!("renamed-access-{reply}"),
+            "renamed_token_type": "Bearer",
+            "renamed_expires_in": 3600,
+            "renamed_refresh_token": format!("renamed-refresh-{reply}"),
+            "renamed_scope": "read",
+        });
+        HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.to_string().into_bytes(),
+        }
+    }
+
     fn oauth_error(&self, code: &str) -> HttpResponse {
         HttpResponse {
             status: 400,
@@ -647,6 +666,7 @@ impl ScriptedTransport {
                 body: b"not JSON".to_vec(),
             }),
             TokenMode::Success | TokenMode::RotatedRefresh => Ok(self.success_token()),
+            TokenMode::RenamedFields => Ok(self.renamed_fields_token()),
         }
     }
 
@@ -691,6 +711,7 @@ impl ScriptedTransport {
             TokenMode::Timeout => Err(HttpError::new(
                 "the scripted token request exceeded its deadline",
             )),
+            TokenMode::RenamedFields => Ok(self.renamed_fields_token()),
             // The device-grant variants degrade to a success token off the
             // device grant so a mixed script never stalls another flow.
             TokenMode::DevicePendingThenSuccess

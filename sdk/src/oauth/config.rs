@@ -7,6 +7,8 @@
 
 use std::time::Duration;
 
+use flex_odbc_proto::{OAuth2ExpiryMode, OAuth2TokenResponseFields};
+
 use crate::oauth::http::{HttpPolicy, ProxyPolicy, TlsPolicy};
 use crate::odbc::auth::{AuthError, resolve_token_source};
 use crate::secret::Secret;
@@ -34,6 +36,132 @@ pub(crate) enum ClientAuth {
     Basic,
     /// `client_secret_post` form fields.
     Post,
+}
+
+/// How the effective `expires_in` value is interpreted (auth-wire.md §4).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ExpiryMode {
+    /// `expires_in` is a duration from the receipt time.
+    RelativeSeconds,
+    /// `expires_in` is an absolute Unix timestamp.
+    AbsoluteUnixSeconds,
+}
+
+/// The effective JSON keys of every token response the host parses, plus the
+/// expiry interpretation (auth-wire.md §4, ADR 0009 decision 4).
+///
+/// An absent or empty sidecar name falls back to the RFC 6749 §5.1 name.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TokenResponseFields {
+    pub access_token: String,
+    pub token_type: String,
+    pub expires_in: String,
+    pub refresh_token: String,
+    pub scope: String,
+    pub expiry_mode: ExpiryMode,
+}
+
+impl Default for TokenResponseFields {
+    fn default() -> Self {
+        Self {
+            access_token: "access_token".to_owned(),
+            token_type: "token_type".to_owned(),
+            expires_in: "expires_in".to_owned(),
+            refresh_token: "refresh_token".to_owned(),
+            scope: "scope".to_owned(),
+            expiry_mode: ExpiryMode::RelativeSeconds,
+        }
+    }
+}
+
+impl TokenResponseFields {
+    /// Resolve the sidecar's optional map onto the RFC 6749 §5.1 defaults and
+    /// validate the five effective names and the expiry mode.
+    ///
+    /// Diagnostics name the field category, never the supplied name value.
+    pub(crate) fn from_provider(fields: &OAuth2TokenResponseFields) -> Result<Self, AuthError> {
+        let defaults = Self::default();
+        let effective = |name: &str, default: &str| {
+            if name.is_empty() {
+                default.to_owned()
+            } else {
+                name.to_owned()
+            }
+        };
+        let expiry_mode = match OAuth2ExpiryMode::try_from(fields.expiry_mode) {
+            Ok(
+                OAuth2ExpiryMode::Oauth2ExpiryModeUnspecified
+                | OAuth2ExpiryMode::Oauth2ExpiryModeRelativeSeconds,
+            ) => ExpiryMode::RelativeSeconds,
+            Ok(OAuth2ExpiryMode::Oauth2ExpiryModeAbsoluteUnixSeconds) => {
+                ExpiryMode::AbsoluteUnixSeconds
+            }
+            Err(_) => {
+                return Err(AuthError::config(
+                    "the sidecar token-response expiry mode is not a known value",
+                ));
+            }
+        };
+        let resolved = Self {
+            access_token: effective(&fields.access_token, &defaults.access_token),
+            token_type: effective(&fields.token_type, &defaults.token_type),
+            expires_in: effective(&fields.expires_in, &defaults.expires_in),
+            refresh_token: effective(&fields.refresh_token, &defaults.refresh_token),
+            scope: effective(&fields.scope, &defaults.scope),
+            expiry_mode,
+        };
+        resolved.validate()?;
+        Ok(resolved)
+    }
+
+    fn validate(&self) -> Result<(), AuthError> {
+        let names = [
+            ("access-token", &self.access_token),
+            ("token-type", &self.token_type),
+            ("expires-in", &self.expires_in),
+            ("refresh-token", &self.refresh_token),
+            ("scope", &self.scope),
+        ];
+        for (category, name) in names {
+            validate_field_name(category, name)?;
+        }
+        for index in 0..names.len() {
+            let (category, name) = names[index];
+            if name == "error" {
+                return Err(AuthError::config(format!(
+                    "the sidecar token-response {category} field name is reserved for the OAuth error object"
+                )));
+            }
+            if names[index + 1..].iter().any(|(_, other)| *other == name) {
+                return Err(AuthError::config(format!(
+                    "the sidecar token-response {category} field name duplicates another effective name"
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+fn validate_field_name(category: &str, name: &str) -> Result<(), AuthError> {
+    if name.is_empty() {
+        return Err(AuthError::config(format!(
+            "the sidecar token-response {category} field name is empty"
+        )));
+    }
+    if name.len() > 128 {
+        return Err(AuthError::config(format!(
+            "the sidecar token-response {category} field name is longer than 128 UTF-8 bytes"
+        )));
+    }
+    if name
+        .chars()
+        .any(|character| (character as u32) < 0x20 || character == '\u{7f}')
+    {
+        return Err(AuthError::config(format!(
+            "the sidecar token-response {category} field name contains a control character"
+        )));
+    }
+    Ok(())
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +209,8 @@ pub(crate) struct OAuth2Config {
     /// The proxy applied to every OAuth2 request. The TLS trust source is
     /// always the Windows system store.
     pub http_policy: HttpPolicy,
+    /// The effective JSON keys of every token response the host parses.
+    pub token_response_fields: TokenResponseFields,
 }
 
 impl OAuth2Config {
@@ -217,6 +347,7 @@ impl OAuth2Config {
             http_timeout,
             interactive_timeout,
             http_policy,
+            token_response_fields: TokenResponseFields::default(),
         };
         config.validate(preset)?;
         Ok(config)
@@ -643,6 +774,87 @@ mod tests {
         ) -> Result<crate::oauth::http::HttpResponse, HttpError> {
             panic!("a pre-acquired token must not make an HTTP request")
         }
+    }
+
+    #[test]
+    fn token_response_field_map_defaults_to_the_standard_names() {
+        let fields = TokenResponseFields::from_provider(&OAuth2TokenResponseFields::default())
+            .expect("defaults");
+        assert_eq!(fields, TokenResponseFields::default());
+        assert_eq!(fields.expiry_mode, ExpiryMode::RelativeSeconds);
+
+        let relative = OAuth2TokenResponseFields {
+            expiry_mode: OAuth2ExpiryMode::Oauth2ExpiryModeRelativeSeconds as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            TokenResponseFields::from_provider(&relative)
+                .expect("relative")
+                .expiry_mode,
+            ExpiryMode::RelativeSeconds
+        );
+        let absolute = OAuth2TokenResponseFields {
+            expiry_mode: OAuth2ExpiryMode::Oauth2ExpiryModeAbsoluteUnixSeconds as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            TokenResponseFields::from_provider(&absolute)
+                .expect("absolute")
+                .expiry_mode,
+            ExpiryMode::AbsoluteUnixSeconds
+        );
+    }
+
+    #[test]
+    fn invalid_token_response_field_name_is_im001() {
+        let over_length = "x".repeat(129);
+        for name in [over_length.as_str(), "bad\u{1}name", "bad\u{7f}name"] {
+            let provider = OAuth2TokenResponseFields {
+                access_token: name.to_owned(),
+                ..Default::default()
+            };
+            let error = TokenResponseFields::from_provider(&provider).expect_err(name);
+            assert_eq!(error.sql_state, "IM001", "{name:?}");
+            assert!(
+                !error.message.contains(name),
+                "diagnostics must not echo the name value: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn reserved_or_duplicate_token_response_field_name_is_im001() {
+        let reserved = OAuth2TokenResponseFields {
+            access_token: "error".to_owned(),
+            ..Default::default()
+        };
+        let error = TokenResponseFields::from_provider(&reserved).expect_err("reserved");
+        assert_eq!(error.sql_state, "IM001");
+        assert!(error.message.contains("access-token"), "{}", error.message);
+
+        let duplicate = OAuth2TokenResponseFields {
+            access_token: "duplicate_name".to_owned(),
+            token_type: "duplicate_name".to_owned(),
+            ..Default::default()
+        };
+        let error = TokenResponseFields::from_provider(&duplicate).expect_err("duplicate");
+        assert_eq!(error.sql_state, "IM001");
+        assert!(
+            !error.message.contains("duplicate_name"),
+            "diagnostics must not echo the name value: {}",
+            error.message
+        );
+    }
+
+    #[test]
+    fn unknown_token_response_expiry_mode_is_im001() {
+        let provider = OAuth2TokenResponseFields {
+            expiry_mode: 99,
+            ..Default::default()
+        };
+        let error = TokenResponseFields::from_provider(&provider).expect_err("unknown mode");
+        assert_eq!(error.sql_state, "IM001");
     }
 
     #[test]

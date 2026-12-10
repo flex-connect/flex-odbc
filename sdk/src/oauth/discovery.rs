@@ -1258,11 +1258,14 @@ mod tests {
 
         // A bare non-2xx token reply with no OAuth `error` is `08001` but not a
         // transport failure, so it must not trigger a re-fetch.
-        let http_error = crate::oauth::token::parse_token_response(&HttpResponse {
-            status: 500,
-            headers: Vec::new(),
-            body: b"body-sentinel".to_vec(),
-        })
+        let http_error = crate::oauth::token::parse_token_response(
+            &HttpResponse {
+                status: 500,
+                headers: Vec::new(),
+                body: b"body-sentinel".to_vec(),
+            },
+            &crate::oauth::config::TokenResponseFields::default(),
+        )
         .expect_err("a bare non-2xx is an endpoint failure");
         assert_eq!(http_error.sql_state, "08001");
         assert!(!http_error.is_transport());
