@@ -1674,7 +1674,12 @@ function Test-PrConflicting {
         $StateProbe = { gh pr view $PrNumber --json mergeable,mergeStateStatus 2>$null }.GetNewClosure()
     }
     if (-not $PathProbe) {
-        $PathProbe = { Get-ConflictingPaths $Branch }.GetNewClosure()
+        # No GetNewClosure() here: it would bind the probe to a new module
+        # where this script's functions are not visible when the runner is
+        # invoked with & (the documented launch form), and the probe would
+        # fail to resolve Get-ConflictingPaths. The probe runs in this
+        # function's scope, so it sees $Branch without a closure.
+        $PathProbe = { Get-ConflictingPaths $Branch }
     }
     $sleep = { param($Seconds) Start-Sleep -Milliseconds ([int][Math]::Ceiling(1000 * [double]$Seconds)) }
     $utcNow = { [DateTime]::UtcNow }
@@ -3094,6 +3099,7 @@ function Invoke-ToolingSelfTests {
     $stateProbe = { '{"mergeable":"CONFLICTING","mergeStateStatus":"DIRTY"}' }
     Assert-TlTrue (-not (Test-PrConflicting -PrNumber '42' -Branch 'b' -StateProbe $stateProbe -PathProbe { @() })) 'conflict-classification' 'a conflict with no local paths is not verified'
     Assert-TlTrue (Test-PrConflicting -PrNumber '42' -Branch 'b' -StateProbe $stateProbe -PathProbe { @('docs/a.md') }) 'conflict-classification' 'a conflict with a local path is verified'
+    Assert-TlTrue (-not (Test-PrConflicting -PrNumber '42' -Branch '' -StateProbe $stateProbe)) 'conflict-classification' 'the default path probe resolves Get-ConflictingPaths (an empty branch has no paths)'
     $paths = @(Get-ConflictPathsFromMergeTree @('0123456789abcdef', 'docs/a.md', 'sdk/b.rs') 1)
     Assert-TlEqual $paths.Count 2 'conflict-classification' 'two conflicted paths'
     Assert-TlEqual $paths[0] 'docs/a.md' 'conflict-classification' 'first path'
