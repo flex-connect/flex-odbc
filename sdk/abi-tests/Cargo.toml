@@ -14,3 +14,6 @@ flex-odbc-test-support = { path = "../../crates/flex-odbc-test-support" }
 flex-odbc-setup = { path = "../../setup" }
 libloading.workspace = true
 tempfile.workspace = true
+
+# This crate has no production unsafe code and does not inherit the host lints.
+[lints]

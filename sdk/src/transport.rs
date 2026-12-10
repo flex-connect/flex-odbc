@@ -269,9 +269,11 @@ pub(crate) fn validate_credentials(
 }
 
 mod plan {
-    use std::io::BufReader;
     use std::net::ToSocketAddrs;
     use std::path::{Path, PathBuf};
+
+    use rustls_pki_types::pem::PemObject;
+    use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 
     use crate::config::{DriverConfig, PROPERTY_TRANSPORT_TOKEN_FILE};
     use crate::error::ConfigError;
@@ -460,9 +462,8 @@ mod plan {
                 path: path.to_owned(),
             });
         }
-        let mut reader = BufReader::new(bytes.as_slice());
         let mut found = false;
-        for certificate in rustls_pemfile::certs(&mut reader) {
+        for certificate in CertificateDer::pem_slice_iter(&bytes) {
             certificate.map_err(|_| ConfigError::InvalidTlsMaterial {
                 path: path.to_owned(),
             })?;
@@ -483,9 +484,8 @@ mod plan {
                 path: path.to_owned(),
             });
         }
-        let mut reader = BufReader::new(bytes.as_slice());
-        match rustls_pemfile::private_key(&mut reader) {
-            Ok(Some(_)) => Ok(Secret::new(bytes)),
+        match PrivateKeyDer::from_pem_slice(&bytes) {
+            Ok(_) => Ok(Secret::new(bytes)),
             _ => Err(ConfigError::InvalidTlsMaterial {
                 path: path.to_owned(),
             }),
@@ -511,17 +511,15 @@ mod plan {
         let invalid_key = || ConfigError::InvalidTlsMaterial {
             path: key_path.to_owned(),
         };
-        let mut cert_reader = BufReader::new(cert_pem);
-        let leaf = match rustls_pemfile::certs(&mut cert_reader).next() {
+        let leaf = match CertificateDer::pem_slice_iter(cert_pem).next() {
             Some(Ok(leaf)) => leaf,
             _ => return Err(invalid_cert()),
         };
         let leaf =
             rustls::server::ParsedCertificate::try_from(&leaf).map_err(|_| invalid_cert())?;
 
-        let mut key_reader = BufReader::new(key_pem);
-        let key = match rustls_pemfile::private_key(&mut key_reader) {
-            Ok(Some(key)) => key,
+        let key = match PrivateKeyDer::from_pem_slice(key_pem) {
+            Ok(key) => key,
             _ => return Err(invalid_key()),
         };
         let signing =

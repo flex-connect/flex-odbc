@@ -1,0 +1,40 @@
+name: Fuzz
+
+# Not a pull-request gate: a fuzzer that runs per PR adds minutes and can fail
+# on an unrelated input. The sweep is weekly and manual.
+on:
+  schedule:
+    - cron: "41 3 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: true
+
+jobs:
+  fuzz:
+    name: Fuzz targets
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      # libFuzzer needs nightly for the sanitizer runtime and -Z flags.
+      - name: Install nightly Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: nightly
+
+      - name: Install cargo-fuzz
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-fuzz@0.13.2
+
+      - name: Fuzz the protobuf envelope
+        run: cargo fuzz run protobuf -- -max_total_time=120 -rss_limit_mb=2048
+
+      - name: Fuzz the config parsers
+        run: cargo fuzz run config -- -max_total_time=120 -rss_limit_mb=2048

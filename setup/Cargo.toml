@@ -11,6 +11,9 @@ description = "ODBC setup DLL exposing ConfigDSN and ConfigDSNW for flex-odbc"
 name = "flex_odbc_setup"
 crate-type = ["cdylib", "rlib"]
 
+[lints]
+workspace = true
+
 [dependencies]
 flex-odbc = { path = "../sdk" }
 thiserror.workspace = true

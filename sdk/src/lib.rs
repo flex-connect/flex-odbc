@@ -12,6 +12,9 @@
 
 #![allow(non_camel_case_types)]
 #![allow(non_snake_case)]
+// Unit tests call the exported ABI directly. Production code documents every
+// unsafe block; test-only calls are short-lived and audited as test code.
+#![cfg_attr(test, allow(clippy::undocumented_unsafe_blocks))]
 
 #[cfg(not(target_pointer_width = "64"))]
 compile_error!(

@@ -272,6 +272,43 @@ cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dl
 target\debug\flex-odbc-test-harness.exe --dll target\test-dll\debug\flex_odbc.dll --queries
 ```
 
+### Security scanning and fuzzing
+
+Dependency and supply-chain scanning uses `cargo-deny` with the checked-in
+`deny.toml`; it reads `Cargo.lock`, needs no Windows build, and runs in the CI
+`Security scan` job on every pull request and push plus a weekly schedule:
+
+```powershell
+cargo install cargo-deny --locked --version 0.22.3   # once per machine
+cargo deny check
+cargo deny check advisories licenses sources          # the CI job's subset
+.\scripts\gate.ps1 -Security                          # gate + cargo deny
+```
+
+The check is an allow list: only the licenses present in the tree are accepted,
+so a new copyleft license fails it. A yanked or vulnerable crate is updated; an
+unavoidable advisory is recorded in `docs/deferred.md`. The default gate stays
+offline and unchanged; `-Security` is opt-in.
+
+The `fuzz/` crate is outside the workspace and builds with `cargo-fuzz` on
+nightly Rust. Its targets decode the version-1 protobuf `Request` and
+`Response` from arbitrary bytes and run the pure `ODBCINST.INI`-free config
+parsers (connection string, transport endpoint, setup schema). Seeds are
+committed under `fuzz/corpus/`; `fuzz/artifacts/` and `fuzz/coverage/` are
+ignored. CI runs a bounded sweep weekly and on manual dispatch, never on a pull
+request:
+
+```powershell
+cargo +nightly fuzz run protobuf
+cargo +nightly fuzz run config
+cargo check --manifest-path fuzz/Cargo.toml          # stable syntax check
+```
+
+The reviewer checklist for authentication, TLS, token, and parser changes is
+[docs/security-review.md](docs/security-review.md). The Rust CodeQL workflow is
+best-effort and schedule/manual-only so an unverified autobuild cannot gate a
+pull request; see `docs/deferred.md`.
+
 ## Testing a sidecar implementation
 
 `test-harness` is a reusable conformance harness for any sidecar implementation,

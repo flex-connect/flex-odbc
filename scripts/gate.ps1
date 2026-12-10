@@ -7,9 +7,13 @@
 # test.ps1 runs with -Parallel by default because the handoff gate is the
 # longest local step. Pass -Sequential for the canonical sequential run, for
 # example to confirm a parallel failure.
+#
+# -Security adds the offline-by-default dependency scan (`cargo deny check`).
+# It runs even for a docs-only change; the default gate stays offline.
 param(
     [string]$Base = 'main',
     [switch]$Sequential,
+    [switch]$Security,
     [int]$Throttle = 4
 )
 
@@ -64,6 +68,22 @@ function Test-DocsOnly {
 
 Push-Location $RepoRoot
 try {
+    if ($Security) {
+        $securityTimer = [System.Diagnostics.Stopwatch]::StartNew()
+        try {
+            if (-not (Get-Command cargo-deny -ErrorAction SilentlyContinue)) {
+                throw "cargo-deny is not installed. Install it with: cargo install cargo-deny --locked --version 0.22.3"
+            }
+            Write-Host "Running cargo deny..." -ForegroundColor Cyan
+            cargo deny check
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo deny failed with exit code $LASTEXITCODE"
+            }
+        } finally {
+            Write-StageTiming 'security' $securityTimer
+        }
+    }
+
     $changed = Get-ChangedPaths -RepoRoot $RepoRoot -Base $Base
     if (Test-DocsOnly -Paths $changed) {
         Write-Host "Docs-only change ($($changed.Count) path(s)); skipping fmt, clippy, and test.ps1." -ForegroundColor Green

@@ -1,0 +1,56 @@
+# Security review checklist
+
+Use this checklist when a change touches the FFI boundary, authentication,
+TLS, token handling, diagnostics, or any parser that consumes data from the
+application, the registry, or the sidecar. It is the reviewer companion to
+`docs/deferred.md`; the automated checks below do not replace the reading.
+
+## Reviewer checklist
+
+1. **No secrets in logs, SQLSTATE text, or error strings.** A token, password,
+   private key, or authorization header must not reach stderr, a diagnostic
+   record, a SQLSTATE message, a `Debug` implementation, or a sidecar request
+   that does not need it. Test with a sentinel value.
+2. **Zeroize on token paths.** Access and refresh tokens, bearer metadata, and
+   PEM key material live in `Secret`/`Zeroize` types and are wiped when their
+   owner drops. Do not copy a token into a `String` that outlives the request
+   or into a log line.
+3. **TLS verification is never disabled.** The release client uses the Windows
+   system store; hostname verification and the TLS floor are always on. A
+   test-only trust-root seam is feature-gated (`test-trust-roots`) and must not
+   exist in the release DLL or its export table.
+4. **Validate lengths before allocating or reading.** Check a C length and a
+   null pointer before constructing a slice or a `Vec`, and bound the size
+   (`MAX_MESSAGE_SIZE`, `MAX_ROOT_BUNDLE`, `MAX_SCHEMA_BYTES`, and each
+   entrypoint's own limit). Do not trust a `BufferLength`, a `TextLength`, or a
+   protobuf length prefix.
+5. **Treat registry and configuration values as untrusted.** The driver key,
+   `ODBCINST.INI` values, the DSN/connection string, the setup schema, and the
+   transport endpoint are input: validate before use, never interpolate them
+   into a command line or a log, and keep the existing fail-closed behavior
+   (`IM002`/`IM001` for unusable configuration).
+
+## Automated checks
+
+```powershell
+cargo install cargo-deny --locked --version 0.22.3   # once per machine
+cargo deny check                                      # advisories, licenses, sources, bans
+.\scripts\gate.ps1 -Security                           # the handoff gate plus cargo deny
+```
+
+`deny.toml` is an allow list: only the licenses already present in the tree are
+accepted, so GPL/AGPL and any new copyleft license fail the check. A yanked or
+vulnerable crate is updated, never ignored; an unavoidable advisory is recorded
+in `docs/deferred.md` and ignored explicitly.
+
+CI runs the same scan in the `Security scan` job on every pull request and push,
+and weekly on a schedule. The fuzz targets run on a weekly/manual schedule, not
+on a pull request:
+
+```powershell
+cargo +nightly fuzz run protobuf   # version-1 envelope decode, both directions
+cargo +nightly fuzz run config     # ODBCINST-free config parsers
+```
+
+The CodeQL workflow is best-effort and schedule/manual-only; see
+`docs/deferred.md` for its current status.

@@ -1681,6 +1681,7 @@ mod win32 {
     /// SAFETY: `state` owns live controls, and `GetFocus` returns this thread's
     /// focused window or null.
     unsafe fn reveal_focus(state: &mut DialogState) {
+        // SAFETY: GetFocus returns this thread's focused window or null.
         let focused = unsafe { GetFocus() };
         let Some(index) = state
             .controls
@@ -1720,6 +1721,7 @@ mod win32 {
     /// SAFETY: `state` owns live controls, and `GetFocus` returns this thread's
     /// focused window or null.
     unsafe fn refocus_off_page_field(state: &DialogState) {
+        // SAFETY: GetFocus returns this thread's focused window or null.
         let focused = unsafe { GetFocus() };
         let Some(index) = state
             .controls

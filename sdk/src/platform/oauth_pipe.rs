@@ -355,6 +355,7 @@ fn wait_overlapped(
                 return if ok != 0 {
                     Wait::Done
                 } else {
+                    // SAFETY: GetLastError has no preconditions.
                     Wait::Failed(unsafe { GetLastError() })
                 };
             }

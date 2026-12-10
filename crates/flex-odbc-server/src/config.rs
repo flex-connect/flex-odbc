@@ -4,6 +4,8 @@ use std::fmt;
 use std::time::Duration;
 
 use flex_odbc_proto::tonic::transport::{Certificate, Identity, ServerTlsConfig};
+use rustls_pki_types::pem::PemObject;
+use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use zeroize::Zeroize;
 
 /// The maximum encoded message size accepted in either direction: 64 MiB,
@@ -177,9 +179,8 @@ impl TlsIdentity {
 }
 
 fn validate_cert_pem(pem: &[u8]) -> Result<(), ServerError> {
-    let mut reader = std::io::BufReader::new(pem);
     let mut found = false;
-    for certificate in rustls_pemfile::certs(&mut reader) {
+    for certificate in CertificateDer::pem_slice_iter(pem) {
         certificate.map_err(|_| {
             ServerError::Config("the certificate PEM could not be parsed".to_owned())
         })?;
@@ -194,9 +195,8 @@ fn validate_cert_pem(pem: &[u8]) -> Result<(), ServerError> {
 }
 
 fn validate_key_pem(pem: &[u8]) -> Result<(), ServerError> {
-    let mut reader = std::io::BufReader::new(pem);
-    match rustls_pemfile::private_key(&mut reader) {
-        Ok(Some(_)) => Ok(()),
+    match PrivateKeyDer::from_pem_slice(pem) {
+        Ok(_) => Ok(()),
         _ => Err(ServerError::Config(
             "the private-key PEM could not be parsed".to_owned(),
         )),

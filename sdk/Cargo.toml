@@ -10,6 +10,9 @@ description = "ODBC driver host that delegates query work to a sidecar process"
 name = "flex_odbc"
 crate-type = ["cdylib", "rlib"]
 
+[lints]
+workspace = true
+
 [features]
 # The ADR 0008 decision 11 test-only trust-root seam. Off by default; the
 # release DLL and every shipped artifact are built without it.
@@ -23,7 +26,7 @@ prost.workspace = true
 sha2.workspace = true
 rustls.workspace = true
 rustls-native-certs = "0.8"
-rustls-pemfile.workspace = true
+rustls-pki-types.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true

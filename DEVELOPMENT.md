@@ -795,7 +795,12 @@ dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample, incl
 mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, including gRPC and checkstyle
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
 .\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel; docs-only skips the Rust gate
+.\scripts\gate.ps1 -Security                                   # the gate plus cargo deny check (needs cargo-deny)
 .\scripts\test.ps1 -Parallel                                   # same gate, throttled parallel test and harness processes
+cargo install cargo-deny --locked --version 0.22.3             # once per machine for the security scan
+cargo deny check                                               # advisories, licenses, sources, and bans
+cargo +nightly fuzz run protobuf                               # fuzz the protobuf envelope decode
+cargo +nightly fuzz run config                                 # fuzz the ODBCINST-free config parsers
 .\scripts\build-sdk.ps1 -Register                              # build and register the 64-bit driver locally (elevated)
 .\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
@@ -807,6 +812,23 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture b
 ```
 
 `-Parallel` runs the package tests, each harness test target, and the harness matrix as separate processes, at most `-Throttle` (default 4) at a time. It covers the same tiers as the sequential gate; the default stays the handoff gate.
+
+`gate.ps1 -Security` adds `cargo deny check` (advisories, licenses, sources, and
+bans) and fails with install instructions when `cargo-deny` is absent. It runs
+before the docs-only early return, so an explicit `-Security` always scans; the
+default gate stays offline. The CI `Security scan` job runs
+`cargo deny check advisories licenses sources` on `ubuntu-latest` for every pull
+request and push and on a weekly schedule; it reads `Cargo.lock`, so it needs no
+Windows build. `.github/dependabot.yml` opens weekly grouped update PRs for
+Cargo, NuGet, Maven, and GitHub Actions.
+
+The `fuzz/` crate is a separate workspace (excluded from the root workspace)
+with `cargo-fuzz` targets for the protobuf `Request`/`Response` decode path and
+the pure config parsers, seeded from `fuzz/corpus/`. The `Fuzz` workflow runs a
+bounded nightly sweep weekly and on manual dispatch, never as a PR gate. The
+Rust `CodeQL` workflow is likewise schedule/manual-only and unverified, so it
+cannot leave a red required check; `docs/deferred.md` tracks it. The reviewer
+checklist is `docs/security-review.md`.
 
 `scripts/cleanup-local.ps1` acts on the primary worktree resolved from
 `git worktree list`, never on the worktree it is run from. It refuses unless the
