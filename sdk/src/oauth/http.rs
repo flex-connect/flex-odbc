@@ -7,6 +7,7 @@
 //! state value (ADR 0009 decision 9).
 
 use std::fmt;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -122,6 +123,9 @@ pub enum DiscoveryMode {
     HttpError,
     /// The TLS handshake fails (`08001`).
     NetworkFailure,
+    /// The first discovery GET succeeds and every later GET fails with the
+    /// same network/TLS error as [`DiscoveryMode::NetworkFailure`].
+    SuccessThenNetworkFailure,
 }
 
 /// A deterministic device authorization response for the scripted transport
@@ -265,6 +269,7 @@ pub struct ScriptedTransport {
     requests: Mutex<Vec<RecordedHttpRequest>>,
     replies: Mutex<u64>,
     device_polls: Mutex<u64>,
+    discovery_fetches: AtomicUsize,
 }
 
 impl Default for ScriptedTransport {
@@ -284,6 +289,7 @@ impl ScriptedTransport {
             requests: Mutex::new(Vec::new()),
             replies: Mutex::new(0),
             device_polls: Mutex::new(0),
+            discovery_fetches: AtomicUsize::new(0),
         }
     }
 
@@ -345,21 +351,30 @@ impl ScriptedTransport {
         *replies
     }
 
+    fn discovery_success_body(issuer: &str) -> Vec<u8> {
+        serde_json::json!({
+            "issuer": issuer,
+            "authorization_endpoint": "https://authorize.flex-odbc.test/authorize",
+            "token_endpoint": "https://token.flex-odbc.test/token",
+        })
+        .to_string()
+        .into_bytes()
+    }
+
     fn discovery_response(&self, url: &str) -> Result<HttpResponse, HttpError> {
         let issuer = url
             .strip_suffix("/.well-known/openid-configuration")
             .unwrap_or(url);
         let (status, body) = match self.discovery {
-            DiscoveryMode::Success => (
-                200,
-                serde_json::json!({
-                    "issuer": issuer,
-                    "authorization_endpoint": "https://authorize.flex-odbc.test/authorize",
-                    "token_endpoint": "https://token.flex-odbc.test/token",
-                })
-                .to_string()
-                .into_bytes(),
-            ),
+            DiscoveryMode::Success => (200, Self::discovery_success_body(issuer)),
+            DiscoveryMode::SuccessThenNetworkFailure => {
+                if self.discovery_fetches.fetch_add(1, Ordering::SeqCst) > 0 {
+                    return Err(HttpError::new(
+                        "the scripted discovery TLS certificate was not trusted",
+                    ));
+                }
+                (200, Self::discovery_success_body(issuer))
+            }
             DiscoveryMode::IssuerMismatch => (
                 200,
                 serde_json::json!({

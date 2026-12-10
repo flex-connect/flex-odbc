@@ -35,6 +35,9 @@ pub use crate::oauth::device::{
     install_scripted_device_code_clock, install_scripted_device_code_presenter,
     take_scripted_device_code_clock, take_scripted_device_code_presenter,
 };
+pub use crate::oauth::discovery::{
+    ScriptedDiscoveryClock, install_scripted_discovery_clock, take_scripted_discovery_clock,
+};
 pub use crate::oauth::http::{
     DeviceAuthorizationMode, DiscoveryMode, RecordedHttpRequest, ScriptedTransport, TokenMode,
     install_scripted_transport, take_scripted_transport,
@@ -57,6 +60,7 @@ pub struct AuthError {
     pub sql_state: &'static str,
     pub message: String,
     invalid_grant: bool,
+    transport: bool,
 }
 
 impl AuthError {
@@ -65,6 +69,7 @@ impl AuthError {
             sql_state: STATE_CONFIG,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
         }
     }
 
@@ -73,6 +78,7 @@ impl AuthError {
             sql_state: STATE_PROTOCOL,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
         }
     }
 
@@ -82,6 +88,19 @@ impl AuthError {
             sql_state: STATE_CONNECTION,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
+        }
+    }
+
+    /// A genuine transport failure (network, TLS, or timeout), which permits
+    /// the one best-effort discovery re-fetch. A bare non-2xx endpoint reply
+    /// is [`AuthError::connection`], not this.
+    pub fn transport(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: STATE_CONNECTION,
+            message: message.into(),
+            invalid_grant: false,
+            transport: true,
         }
     }
 
@@ -91,6 +110,7 @@ impl AuthError {
             sql_state: STATE_AUTHORIZATION,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
         }
     }
 
@@ -100,6 +120,7 @@ impl AuthError {
             sql_state: STATE_AUTHORIZATION,
             message: message.into(),
             invalid_grant: true,
+            transport: false,
         }
     }
 
@@ -109,12 +130,19 @@ impl AuthError {
             sql_state: STATE_TIMEOUT,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
         }
     }
 
     /// Whether the authorization server answered `invalid_grant`.
     pub fn is_invalid_grant(&self) -> bool {
         self.invalid_grant
+    }
+
+    /// Whether the failure was a genuine transport error (network, TLS, or
+    /// timeout) rather than an endpoint reply.
+    pub fn is_transport(&self) -> bool {
+        self.transport
     }
 }
 
@@ -581,6 +609,9 @@ struct Endpoints {
     authorization: Option<String>,
     token: String,
     device_authorization: Option<String>,
+    /// Whether the token endpoint came from discovery rather than an explicit
+    /// `OAuth2TokenEndpoint` (ADR 0009 decision 6).
+    token_discovered: bool,
 }
 
 /// Resolve the token endpoint (and the flow's other endpoint), fetching OIDC
@@ -603,6 +634,7 @@ fn resolve_endpoints(
             authorization: config.authorization_endpoint.clone(),
             token,
             device_authorization: config.device_authorization_endpoint.clone(),
+            token_discovered: false,
         }
     } else {
         let Some(issuer) = config.issuer.as_deref() else {
@@ -625,6 +657,7 @@ fn resolve_endpoints(
                 .device_authorization_endpoint
                 .clone()
                 .or(metadata.device_authorization_endpoint),
+            token_discovered: config.token_endpoint.is_none(),
         }
     };
 
@@ -702,6 +735,7 @@ pub(crate) fn acquire_oauth2(
     }
 
     let endpoints = resolve_endpoints(config, transport)?;
+    let token_discovered = endpoints.token_discovered;
     let token_endpoint = endpoints.token.clone();
     let issuer = endpoints.issuer.clone();
     let key = CacheKey::new(
@@ -713,6 +747,19 @@ pub(crate) fn acquire_oauth2(
         uid,
     );
 
+    // A transport failure against a discovered token endpoint forces one
+    // best-effort metadata re-fetch; the original error is still returned and
+    // the token request is never retried (ADR 0009 decision 6).
+    let refetch_issuer = issuer.clone();
+    let refetch_clock = discovery::now;
+    let refetch = discovery::TokenFailureRefetch::new(
+        discovery::global_cache(),
+        refetch_issuer.as_deref(),
+        transport,
+        config.http_timeout,
+        &refetch_clock,
+    );
+
     let entry = cache.acquire(
         &key,
         now,
@@ -721,12 +768,18 @@ pub(crate) fn acquire_oauth2(
             if let Some(refresh_token) = &config.refresh_token {
                 let request =
                     token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
-                return token::exchange(transport, &request, config.http_timeout);
+                return refetch.guard(
+                    token_discovered,
+                    token::exchange(transport, &request, config.http_timeout),
+                );
             }
             match config.flow {
                 Flow::ClientCredentials => {
                     let request = token::client_credentials_request(config, &token_endpoint)?;
-                    token::exchange(transport, &request, config.http_timeout)
+                    refetch.guard(
+                        token_discovered,
+                        token::exchange(transport, &request, config.http_timeout),
+                    )
                 }
                 Flow::AuthorizationCode => {
                     let Some(interactive) = seams.interactive else {
@@ -753,7 +806,10 @@ pub(crate) fn acquire_oauth2(
                         &grant.code,
                         verifier.expose(),
                     )?;
-                    token::exchange(transport, &request, config.http_timeout)
+                    refetch.guard(
+                        token_discovered,
+                        token::exchange(transport, &request, config.http_timeout),
+                    )
                 }
                 Flow::DeviceCode => {
                     // The consent check runs before the device authorization
@@ -771,24 +827,30 @@ pub(crate) fn acquire_oauth2(
                     let device_endpoint = discovery::device_authorization_endpoint(
                         endpoints.device_authorization.as_deref(),
                     )?;
-                    device::acquire(
+                    // Only the token poll triggers the re-fetch; a failed
+                    // device-authorization request is not a token request.
+                    let authorization =
+                        device::request_authorization(config, transport, device_endpoint)?;
+                    let token = device::poll(
                         config,
                         transport,
-                        device_endpoint,
                         &token_endpoint,
+                        &authorization,
                         device::DeviceRunner {
                             presenter: device_seams.presenter,
                             clock: device_seams.clock,
                             browser: device_seams.browser,
                             cancel: seams.cancel,
                         },
-                    )
+                    );
+                    refetch.guard(token_discovered, token)
                 }
             }
         },
         |refresh_token| {
-            let request = token::refresh_request(config, &token_endpoint, refresh_token)?;
-            token::exchange(transport, &request, config.http_timeout)
+            let token = token::refresh_request(config, &token_endpoint, refresh_token)
+                .and_then(|request| token::exchange(transport, &request, config.http_timeout));
+            refetch.guard(token_discovered, token)
         },
     )?;
 

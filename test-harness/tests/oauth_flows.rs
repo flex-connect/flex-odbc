@@ -9,10 +9,12 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Duration;
 
 use flex_odbc::odbc::auth::{
-    ScriptedBrowser, ScriptedTransport, TokenMode, install_scripted_browser,
-    install_scripted_transport, take_scripted_browser, take_scripted_transport,
+    DiscoveryMode, ScriptedBrowser, ScriptedDiscoveryClock, ScriptedTransport, TokenMode,
+    install_scripted_browser, install_scripted_discovery_clock, install_scripted_transport,
+    take_scripted_browser, take_scripted_discovery_clock, take_scripted_transport,
 };
 use flex_odbc::setup::engine::take_scripted_dialog;
 use flex_odbc::setup::engine::{DialogOutcome, ScriptedDialog, install_scripted_dialog};
@@ -44,6 +46,7 @@ impl Drop for Seams {
         let _ = take_scripted_transport();
         let _ = take_scripted_browser();
         let _ = take_scripted_dialog();
+        let _ = take_scripted_discovery_clock();
     }
 }
 
@@ -51,6 +54,7 @@ fn begin() -> Seams {
     let _ = take_scripted_transport();
     let _ = take_scripted_browser();
     let _ = take_scripted_dialog();
+    let _ = take_scripted_discovery_clock();
     Seams
 }
 
@@ -136,6 +140,18 @@ fn authorization_code(unique: &str) -> String {
          OAuth2Scope=scope-{unique};\
          OAuth2HttpTimeoutMs=2000;\
          OAuth2InteractiveTimeoutMs=2000"
+    )
+}
+
+/// A client-credentials configuration whose endpoints come from discovery:
+/// a unique issuer and no explicit token endpoint.
+fn discovered(unique: &str) -> String {
+    format!(
+        "OAuth2Preset=client_credentials;\
+         OAuth2ClientId=discovered-{unique};\
+         OAuth2ClientSecret=discovered-secret-{unique};\
+         OAuth2Issuer=https://issuer-{unique}.invalid;\
+         OAuth2HttpTimeoutMs=2000"
     )
 }
 
@@ -722,6 +738,124 @@ fn oauth2_secrets_never_appear_in_reports_or_diagnostics() {
     let report = sidecar.reported();
     assert!(!report.contains(sentinel), "{report}");
     assert_eq!(count(&report, "auth oauth2"), 1, "{report}");
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn discovery_ttl_is_enforced_end_to_end() {
+    let _seams = begin();
+    let clock = install_scripted_discovery_clock(ScriptedDiscoveryClock::new());
+    let transport = transport();
+    let sidecar = fixture("auth-record");
+    let text = discovered("ttl");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(
+        transport.discovery_requests().len(),
+        1,
+        "two connects within the TTL must share one discovery GET"
+    );
+
+    clock.advance(Duration::from_secs(300));
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(
+        transport.discovery_requests().len(),
+        2,
+        "the stale entry must be re-fetched exactly once"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn expired_discovery_refetch_failure_is_08001_end_to_end() {
+    let _seams = begin();
+    let clock = install_scripted_discovery_clock(ScriptedDiscoveryClock::new());
+    let transport = install_scripted_transport(
+        ScriptedTransport::new().discovery(DiscoveryMode::SuccessThenNetworkFailure),
+    );
+    let sidecar = fixture("auth-record");
+    let text = discovered("expired");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    clock.advance(Duration::from_secs(301));
+    assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, &text), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "expired discovery refetch");
+    assert_eq!(
+        transport.discovery_requests().len(),
+        2,
+        "the first GET succeeds and the expiry re-fetch is the second"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn token_transport_failure_refetches_discovery_but_surfaces_08001() {
+    let _seams = begin();
+    let first = install_scripted_transport(ScriptedTransport::new().token(TokenMode::Timeout));
+    let sidecar = fixture("auth-record");
+    let text = discovered("token-failure");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, &text), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "token transport failure");
+    assert_eq!(
+        first.discovery_requests().len(),
+        2,
+        "the token 08001 must trigger exactly one metadata re-fetch"
+    );
+    assert_eq!(
+        first.token_requests().len(),
+        1,
+        "the token request must not be retried"
+    );
+
+    // The refreshed metadata is fresh and reused: a later connect issues no
+    // discovery GET and completes against a succeeding token endpoint.
+    let refreshed = transport();
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        refreshed.discovery_requests().is_empty(),
+        "the refreshed metadata must be reused: {:?}",
+        refreshed.discovery_requests()
+    );
     free_pair(env, dbc);
     drop(sidecar);
 }

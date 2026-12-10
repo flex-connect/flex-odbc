@@ -147,7 +147,7 @@ pub(crate) fn exchange(
     timeout: Duration,
 ) -> Result<AccessToken, AuthError> {
     let response = transport.post_form(request, timeout).map_err(|error| {
-        AuthError::connection(format!(
+        AuthError::transport(format!(
             "the OAuth2 token request failed: {}",
             error.message
         ))
