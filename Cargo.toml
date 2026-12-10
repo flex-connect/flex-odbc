@@ -5,6 +5,7 @@ members = [
     "crates/flex-odbc-proto",
     "crates/flex-odbc-test-support",
     "crates/flex-odbc-server",
+    "crates/flex-odbc-oauth-callback",
     "samples/rust-sample",
     "sdk/abi-tests",
     "setup",

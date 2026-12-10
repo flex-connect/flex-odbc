@@ -1414,6 +1414,7 @@ fn prompt_error(error: &EngineError) -> (&'static str, String) {
         | EngineError::SchemaIo { .. }
         | EngineError::Schema(_)
         | EngineError::EmptyDriver => ("IM008", format!("Dialog failed: {error}")),
+        EngineError::Scheme { .. } => ("IM001", format!("{error}")),
     }
 }
 

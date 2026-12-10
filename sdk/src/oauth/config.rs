@@ -66,6 +66,10 @@ pub(crate) struct OAuth2Config {
     pub device_authorization_endpoint: Option<String>,
     pub scope: Option<String>,
     pub redirect_uri: String,
+    /// The normalized lowercase scheme of a private-use custom-scheme redirect
+    /// (ADR 0009 decision 12). `None` for the loopback default and for flows
+    /// that ignore `OAuth2RedirectUri`.
+    pub custom_scheme: Option<String>,
     pub access_token: Option<Secret<String>>,
     pub refresh_token: Option<Secret<String>>,
     pub http_timeout: Duration,
@@ -154,12 +158,14 @@ impl OAuth2Config {
             require_https(endpoint)?;
         }
 
-        // The device flow never opens a loopback listener, so `OAuth2RedirectUri`
-        // is ignored rather than validated or normalized.
-        let redirect_uri = match value(connection_string, "OAuth2RedirectUri") {
-            Some(value) if flow == Flow::DeviceCode => value.to_owned(),
-            Some(value) => validate_redirect(value)?,
-            None => DEFAULT_REDIRECT_URI.to_owned(),
+        // Only the authorization-code flow reads `OAuth2RedirectUri`. The
+        // client-credentials and device-code flows ignore it: they make no
+        // redirect request, so a custom-scheme value is neither validated nor
+        // normalized there (ADR 0009 decision 12).
+        let (redirect_uri, custom_scheme) = match value(connection_string, "OAuth2RedirectUri") {
+            Some(value) if flow == Flow::AuthorizationCode => validate_redirect(value)?,
+            Some(value) => (value.to_owned(), None),
+            None => (DEFAULT_REDIRECT_URI.to_owned(), None),
         };
 
         let client_id = value(connection_string, "OAuth2ClientId").map(str::to_owned);
@@ -178,6 +184,7 @@ impl OAuth2Config {
             device_authorization_endpoint,
             scope,
             redirect_uri,
+            custom_scheme,
             access_token,
             refresh_token,
             http_timeout,
@@ -316,9 +323,103 @@ fn require_https(endpoint: &str) -> Result<(), AuthError> {
     Ok(())
 }
 
+/// Validate `OAuth2RedirectUri`, returning the value to send as `redirect_uri`
+/// and, for a private-use custom scheme, its normalized lowercase scheme.
+///
+/// A loopback `http://` URI keeps its existing grammar. Anything else is
+/// parsed as the path-absolute private-use form `scheme:/path` (ADR 0009
+/// decision 12).
+fn validate_redirect(value: &str) -> Result<(String, Option<String>), AuthError> {
+    if value.to_ascii_lowercase().starts_with("http://") {
+        return Ok((validate_loopback_redirect(value)?, None));
+    }
+    let scheme = validate_custom_scheme_redirect(value)?;
+    Ok((value.to_owned(), Some(scheme)))
+}
+
+/// The normalized scheme of a valid custom-scheme redirect, or `None` for a
+/// loopback URI or an invalid value. The setup engine uses this to decide
+/// whether a saved DSN needs a per-user scheme registration.
+pub(crate) fn custom_scheme_of(value: &str) -> Option<String> {
+    if value.to_ascii_lowercase().starts_with("http://") {
+        return None;
+    }
+    validate_custom_scheme_redirect(value).ok()
+}
+
+/// Validate the path-absolute private-use form `scheme:/path`.
+///
+/// The scheme is `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`, 2..=64 ASCII
+/// characters, and case-insensitive; `http`, `https`, and `file` are reserved.
+/// The path begins with `/`, has one or more non-empty segments, is preserved
+/// exactly, and carries no authority, userinfo, port, query, fragment, or
+/// non-ASCII character. The whole URI is at most 2048 bytes. The authority
+/// form `scheme://host` is rejected.
+fn validate_custom_scheme_redirect(value: &str) -> Result<String, AuthError> {
+    if value.len() > 2048 {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri must be at most 2048 bytes",
+        ));
+    }
+    if !value.is_ascii() {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri must contain only ASCII characters",
+        ));
+    }
+    let Some((scheme, rest)) = value.split_once(':') else {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri must be http on a loopback host or a private-use scheme:/path",
+        ));
+    };
+    if scheme.len() < 2 || scheme.len() > 64 {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri scheme must be 2 to 64 characters",
+        ));
+    }
+    let mut characters = scheme.chars();
+    let first = characters.next().expect("the scheme is non-empty");
+    if !first.is_ascii_alphabetic()
+        || !characters.all(|character| {
+            character.is_ascii_alphanumeric() || matches!(character, '+' | '-' | '.')
+        })
+    {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri scheme must match ALPHA *( ALPHA / DIGIT / \"+\" / \"-\" / \".\" )",
+        ));
+    }
+    let normalized = scheme.to_ascii_lowercase();
+    if matches!(normalized.as_str(), "http" | "https" | "file") {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri must not use the reserved http, https, or file scheme",
+        ));
+    }
+    if rest.contains('?') || rest.contains('#') {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri must not have a query or fragment",
+        ));
+    }
+    if !rest.starts_with('/') {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri path must begin with '/'",
+        ));
+    }
+    if rest.starts_with("//") {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri must use the path-absolute form scheme:/path, not an authority",
+        ));
+    }
+    let segments: Vec<&str> = rest.split('/').collect();
+    if segments.len() < 2 || segments[1..].iter().any(|segment| segment.is_empty()) {
+        return Err(AuthError::config(
+            "OAuth2RedirectUri path must have one or more non-empty segments",
+        ));
+    }
+    Ok(normalized)
+}
+
 /// Validate a loopback redirect: `http`, a loopback host, no query or
 /// fragment, and a `/callback` default path.
-fn validate_redirect(value: &str) -> Result<String, AuthError> {
+fn validate_loopback_redirect(value: &str) -> Result<String, AuthError> {
     if value.contains('?') || value.contains('#') {
         return Err(AuthError::config(
             "OAuth2RedirectUri must not have a query or fragment",
@@ -761,5 +862,139 @@ mod tests {
         // The refresh token is the only acquisition source; the flow is not
         // authorization code, so no authorization endpoint is required.
         assert_eq!(config.flow, Flow::AuthorizationCode);
+    }
+
+    #[test]
+    fn custom_scheme_redirect_accepts_path_absolute_private_scheme() {
+        for (text, scheme) in [
+            ("myapp:/callback", "myapp"),
+            ("com.example.app:/oauth2redirect", "com.example.app"),
+            ("my-app+1:/cb", "my-app+1"),
+            ("MyApp:/Cb", "myapp"),
+        ] {
+            let config =
+                parse(&format!("OAuth2AccessToken=t;OAuth2RedirectUri={text}")).expect(text);
+            assert_eq!(config.custom_scheme.as_deref(), Some(scheme), "{text}");
+            // The configured spelling is sent verbatim to the authorization
+            // server; only the channel identity is lowercased.
+            assert_eq!(config.redirect_uri, text, "{text}");
+        }
+    }
+
+    #[test]
+    fn custom_scheme_redirect_rejects_authority_reserved_and_malformed_forms() {
+        let over_long_uri = format!("myapp:/{}", "a".repeat(2048));
+        let over_long_scheme = format!("{}:/cb", "a".repeat(65));
+        for text in [
+            "myapp://callback".to_owned(),
+            "myapp:/callback?x=1".to_owned(),
+            "myapp:/callback#fragment".to_owned(),
+            "http:/cb".to_owned(),
+            "https:/cb".to_owned(),
+            "file:/cb".to_owned(),
+            "m:/cb".to_owned(),
+            "myapp:/callb\u{e4}ck".to_owned(),
+            "myapp:".to_owned(),
+            "myapp:/".to_owned(),
+            "myapp:/a//b".to_owned(),
+            over_long_uri,
+            over_long_scheme,
+        ] {
+            let error =
+                parse(&format!("OAuth2AccessToken=t;OAuth2RedirectUri={text}")).expect_err(&text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+        }
+    }
+
+    #[test]
+    fn loopback_default_and_grammar_are_unchanged_with_custom_schemes() {
+        let config = parse("OAuth2AccessToken=t").expect("default redirect");
+        assert_eq!(config.redirect_uri, DEFAULT_REDIRECT_URI);
+        assert_eq!(config.custom_scheme, None);
+
+        for text in [
+            "http://127.0.0.1:1234/callback",
+            "http://localhost/callback",
+            "http://[::1]:1234/callback",
+        ] {
+            let config =
+                parse(&format!("OAuth2AccessToken=t;OAuth2RedirectUri={text}")).expect("loopback");
+            assert_eq!(config.custom_scheme, None, "{text}");
+        }
+        for text in ["https://127.0.0.1/callback", "http://example.com/callback"] {
+            let error =
+                parse(&format!("OAuth2AccessToken=t;OAuth2RedirectUri={text}")).expect_err(text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+        }
+    }
+
+    #[test]
+    fn custom_scheme_is_ignored_for_client_credentials_and_device_code() {
+        // A value the authorization-code flow rejects is ignored, not
+        // validated, by the flows that make no redirect request.
+        parse(
+            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2RedirectUri=myapp://callback",
+        )
+        .expect("client credentials ignore the redirect URI");
+
+        parse(
+            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://d;OAuth2TokenEndpoint=https://t;OAuth2RedirectUri=myapp://callback",
+        )
+        .expect("device code ignores the redirect URI");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn custom_scheme_redirect_requires_a_matching_per_user_registration() {
+        use crate::setup::scheme;
+
+        struct Root(String);
+        impl Drop for Root {
+            fn drop(&mut self) {
+                let _ = crate::platform::registry::delete(
+                    crate::platform::registry::Root::CurrentUser,
+                    &self.0,
+                );
+                // SAFETY: the crate's tests run with `--test-threads=1`.
+                unsafe { std::env::remove_var(scheme::SCHEME_ROOT_ENV) };
+            }
+        }
+
+        let root = format!(
+            "Software\\flex-odbc-tests\\config-scheme-{}",
+            std::process::id()
+        );
+        // SAFETY: the crate's tests run with `--test-threads=1`.
+        unsafe { std::env::set_var(scheme::SCHEME_ROOT_ENV, &root) };
+        let _root = Root(root);
+
+        let error = crate::oauth::scheme::check_registration("myapp").expect_err("missing");
+        assert_eq!(error.sql_state, "IM001");
+
+        scheme::register("myapp").expect("register the driver helper");
+        crate::oauth::scheme::check_registration("myapp").expect("the driver helper is accepted");
+
+        // Another application's command is rejected before any launch.
+        let scheme_root = std::env::var(scheme::SCHEME_ROOT_ENV).expect("root");
+        let other_key = format!("{scheme_root}\\other");
+        let key = crate::platform::registry::create(
+            crate::platform::registry::Root::CurrentUser,
+            &other_key,
+        )
+        .expect("foreign scheme key");
+        crate::platform::registry::write_string(&key, "", "URL:other")
+            .expect("foreign URL protocol");
+        crate::platform::registry::write_string(&key, "URL Protocol", "")
+            .expect("foreign URL Protocol");
+        let command_key = format!("{other_key}\\shell\\open\\command");
+        let key = crate::platform::registry::create(
+            crate::platform::registry::Root::CurrentUser,
+            &command_key,
+        )
+        .expect("foreign command key");
+        crate::platform::registry::write_string(&key, "", r#""C:\Other\other.exe" "%1""#)
+            .expect("foreign command");
+        let error = crate::oauth::scheme::check_registration("other").expect_err("foreign");
+        assert_eq!(error.sql_state, "IM001");
     }
 }

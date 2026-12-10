@@ -44,6 +44,10 @@ pub use crate::oauth::http::{
     DeviceAuthorizationMode, DiscoveryMode, RecordedHttpRequest, ScriptedTransport, TokenMode,
     install_scripted_transport, take_scripted_transport,
 };
+pub use crate::oauth::scheme::{
+    CustomSchemeLaunchRecord, ScriptedCustomSchemeLauncher, custom_scheme_pipe_name,
+    install_scripted_custom_scheme_launcher, take_scripted_custom_scheme_launcher,
+};
 
 /// A host auth configuration defect (ADR 0009 decision 8).
 pub const STATE_CONFIG: &str = "IM001";
@@ -1075,12 +1079,21 @@ pub(crate) fn oauth2_material(
 
     let transport = crate::oauth::http::transport();
     let launcher = crate::oauth::browser::browser_launcher();
-    let consent = crate::oauth::interactive::LoopbackConsent::new(
-        config.redirect_uri.clone(),
-        config.interactive_timeout,
-        &*launcher,
-        cancel,
-    );
+    let consent: Box<dyn InteractiveConsent> = match config.custom_scheme.as_deref() {
+        Some(scheme) => Box::new(crate::oauth::interactive::CustomSchemeConsent::new(
+            scheme.to_owned(),
+            config.redirect_uri.clone(),
+            config.interactive_timeout,
+            &*launcher,
+            cancel,
+        )),
+        None => Box::new(crate::oauth::interactive::LoopbackConsent::new(
+            config.redirect_uri.clone(),
+            config.interactive_timeout,
+            &*launcher,
+            cancel,
+        )),
+    };
     let presenter = device::device_code_presenter();
     let clock = device::device_code_clock();
     let seams = DeviceFlowSeams {
@@ -1096,7 +1109,7 @@ pub(crate) fn oauth2_material(
         uid,
         allow_interactive,
         AcquisitionSeams {
-            interactive: Some(&consent),
+            interactive: Some(&*consent),
             device: Some(seams),
             cancel,
         },
@@ -1912,6 +1925,7 @@ mod tests {
             device_authorization_endpoint: None,
             scope: None,
             redirect_uri: redirect_uri.to_owned(),
+            custom_scheme: None,
             access_token: None,
             refresh_token: None,
             http_timeout: Duration::from_secs(5),
@@ -1950,6 +1964,7 @@ mod tests {
             device_authorization_endpoint: None,
             scope: None,
             redirect_uri: "http://127.0.0.1:0/callback".to_owned(),
+            custom_scheme: None,
             access_token: None,
             refresh_token: None,
             http_timeout: Duration::from_secs(5),

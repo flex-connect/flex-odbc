@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use thiserror::Error;
 
 use crate::config;
-use crate::setup::{dsn, provider, registry, schema};
+use crate::setup::{dsn, provider, registry, schema, scheme};
 
 /// The password key; always secret and never persisted, declared or not.
 pub const PWD_KEY: &str = "PWD";
@@ -342,6 +342,12 @@ pub enum EngineError {
     ProviderInvalid { problems: Vec<PropertyProblem> },
     #[error("ODBC.INI registry failure: {0}")]
     Registry(#[from] registry::RegistryError),
+    #[error("the custom-scheme redirect '{scheme}' cannot be registered: {source}")]
+    Scheme {
+        scheme: String,
+        #[source]
+        source: scheme::SchemeError,
+    },
 }
 
 /// A schema, its raw JSON, the driver description, and an optional provider.
@@ -619,7 +625,15 @@ impl SetupEngine {
         }
 
         if mode == Mode::Remove {
+            let scheme = ini
+                .read_dsn_in(options.scope, requested)?
+                .map(entry_values)
+                .and_then(|values| scheme_registration(&values));
             let existed = ini.remove_dsn(options.scope, requested)?;
+            if let Some(scheme) = scheme {
+                // Best-effort: a foreign key is left in place.
+                let _ = scheme::remove(&scheme);
+            }
             return Ok(Outcome::Removed {
                 dsn: requested.to_owned(),
                 existed,
@@ -756,6 +770,13 @@ impl SetupEngine {
             }),
             Mode::Add | Mode::Configure => {
                 let persisted = self.persistable_values(&candidate);
+                // A custom-scheme redirect is a per-user setup action: register
+                // the driver's helper before the DSN becomes usable. A foreign
+                // registration fails the save and is never overwritten.
+                if let Some(scheme) = scheme_registration(&persisted) {
+                    scheme::register(&scheme)
+                        .map_err(|source| EngineError::Scheme { scheme, source })?;
+                }
                 ini.write_dsn(options.scope, &final_name, self.driver(), &persisted)?;
                 Ok(Outcome::Saved {
                     dsn: final_name,
@@ -931,6 +952,11 @@ fn entry_values(entry: registry::DsnEntry) -> BTreeMap<String, String> {
         .values()
         .map(|(key, value)| (key.to_owned(), value.to_owned()))
         .collect()
+}
+
+/// The normalized custom scheme of a saved `OAuth2RedirectUri`, if any.
+fn scheme_registration(values: &BTreeMap<String, String>) -> Option<String> {
+    lookup(values, "OAuth2RedirectUri").and_then(crate::oauth::config::custom_scheme_of)
 }
 
 fn lookup<'a>(values: &'a BTreeMap<String, String>, key: &str) -> Option<&'a str> {
@@ -1995,5 +2021,38 @@ mod tests {
                 .expect("read")
                 .is_some()
         );
+    }
+
+    #[test]
+    fn run_add_registers_a_custom_scheme_redirect() {
+        let (ini, _root, _env) = fixture();
+        let scheme_root = format!(
+            r"Software\flex-odbc-tests\engine-scheme-{}",
+            std::process::id()
+        );
+        struct SchemeCleanup(String);
+        impl Drop for SchemeCleanup {
+            fn drop(&mut self) {
+                let _ = platform_registry::delete(platform_registry::Root::CurrentUser, &self.0);
+                // SAFETY: the crate's tests run with `--test-threads=1`.
+                unsafe { std::env::remove_var(scheme::SCHEME_ROOT_ENV) };
+            }
+        }
+        // SAFETY: the crate's tests run with `--test-threads=1`.
+        unsafe { std::env::set_var(scheme::SCHEME_ROOT_ENV, &scheme_root) };
+        let _cleanup = SchemeCleanup(scheme_root);
+
+        let engine = engine_with(
+            r#"{"version":1,"groups":[{"name":"Auth","properties":[
+                {"key":"OAuth2RedirectUri","label":"Redirect","type":"string"}
+            ]}]}"#,
+        );
+        let mut options = RunOptions::new(Mode::Add, Scope::User);
+        options.dsn = Some("SchemeDsn".to_owned());
+        options.explicit = values(&[("OAuth2RedirectUri", "myapp:/callback")]);
+
+        let outcome = engine.run(&ini, &options, None).expect("run");
+        assert!(matches!(outcome, Outcome::Saved { .. }));
+        scheme::check_registered("myapp").expect("the scheme is registered on save");
     }
 }

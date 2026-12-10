@@ -315,6 +315,12 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE"
         }
+        # The custom-scheme conformance cases spawn the staged helper from the
+        # target directory.
+        cargo build -q -p flex-odbc-oauth-callback
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build -p flex-odbc-oauth-callback failed with exit code $LASTEXITCODE"
+        }
 
         Write-Host "Checking the default transport..." -ForegroundColor Cyan
         $dependencyTree = cargo tree -p flex-odbc --edges normal

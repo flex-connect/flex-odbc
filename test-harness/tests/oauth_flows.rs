@@ -12,13 +12,14 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use flex_odbc::odbc::auth::{
-    DiscoveryMode, ScriptedBrowser, ScriptedDeviceCodeClock, ScriptedDeviceCodePresenter,
-    ScriptedDiscoveryClock, ScriptedTransport, TokenMode, clear_token_cache,
-    install_scripted_browser, install_scripted_device_code_clock,
-    install_scripted_device_code_presenter, install_scripted_discovery_clock,
-    install_scripted_token_clock, install_scripted_transport, take_scripted_browser,
-    take_scripted_device_code_clock, take_scripted_device_code_presenter,
-    take_scripted_discovery_clock, take_scripted_token_clock, take_scripted_transport,
+    DiscoveryMode, ScriptedBrowser, ScriptedCustomSchemeLauncher, ScriptedDeviceCodeClock,
+    ScriptedDeviceCodePresenter, ScriptedDiscoveryClock, ScriptedTransport, TokenMode,
+    clear_token_cache, install_scripted_browser, install_scripted_custom_scheme_launcher,
+    install_scripted_device_code_clock, install_scripted_device_code_presenter,
+    install_scripted_discovery_clock, install_scripted_token_clock, install_scripted_transport,
+    take_scripted_browser, take_scripted_custom_scheme_launcher, take_scripted_device_code_clock,
+    take_scripted_device_code_presenter, take_scripted_discovery_clock, take_scripted_token_clock,
+    take_scripted_transport,
 };
 use flex_odbc::platform::registry;
 use flex_odbc::setup::engine::take_scripted_dialog;
@@ -61,6 +62,7 @@ impl Drop for Seams {
     fn drop(&mut self) {
         let _ = take_scripted_transport();
         let _ = take_scripted_browser();
+        let _ = take_scripted_custom_scheme_launcher();
         let _ = take_scripted_dialog();
         let _ = take_scripted_discovery_clock();
         let _ = take_scripted_token_clock();
@@ -81,6 +83,7 @@ impl Drop for Seams {
 fn begin() -> Seams {
     let _ = take_scripted_transport();
     let _ = take_scripted_browser();
+    let _ = take_scripted_custom_scheme_launcher();
     let _ = take_scripted_dialog();
     let _ = take_scripted_discovery_clock();
     let _ = take_scripted_token_clock();
@@ -1892,5 +1895,202 @@ fn custom_scheme_is_ignored_for_client_credentials_and_device_code() {
             == Some("urn:ietf:params:oauth:grant-type:device_code")),
         "the device grant must run"
     );
+    drop(sidecar);
+}
+
+/// Stage the callback helper beside the linked SDK (the test executable's
+/// module directory) so `helper_path()` and the registration precheck see it.
+fn stage_callback_helper() {
+    let source = Path::new(MOCK)
+        .parent()
+        .expect("the mock sidecar's target directory")
+        .join("flex-odbc-oauth-callback.exe");
+    let directory = flex_odbc::platform::current_module_dir().expect("the test module directory");
+    let destination = directory.join("flex-odbc-oauth-callback.exe");
+    if destination != source {
+        std::fs::copy(&source, &destination).expect("stage the callback helper");
+    }
+}
+
+/// Stage the helper and write the driver's per-user registration for `scheme`
+/// under the test scheme root.
+fn register_scheme(scheme: &str) {
+    stage_callback_helper();
+    flex_odbc::setup::scheme::register(scheme).expect("register the test scheme");
+}
+
+#[test]
+fn custom_scheme_connect_completes_through_the_registered_handler() {
+    let _seams = begin_with_scheme_root("oauth-custom-scheme-connect");
+    register_scheme("myapp");
+    let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::helper());
+    let transport = transport();
+    let sidecar = fixture("auth-record");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let text = format!(
+        "{};OAuth2RedirectUri=myapp:/callback",
+        authorization_code("a-custom-connect")
+    );
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let records = launcher.launched();
+    assert_eq!(records.len(), 1, "the launcher runs once");
+    assert!(records[0].forwarded, "the callback reached the pipe");
+    let requests = transport.token_requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        requests[0].field("redirect_uri"),
+        Some("myapp:/callback"),
+        "the authorization request carries the custom-scheme redirect"
+    );
+    assert!(requests[0].has_field("code_verifier"));
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn custom_scheme_state_mismatch_is_28000_end_to_end() {
+    let _seams = begin_with_scheme_root("oauth-custom-scheme-state");
+    register_scheme("myapp");
+    let _launcher = install_scripted_custom_scheme_launcher(
+        ScriptedCustomSchemeLauncher::helper().with_state("not-the-state"),
+    );
+    let _transport = transport();
+    let sidecar = fixture("auth-record");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let text = format!(
+        "{};OAuth2RedirectUri=myapp:/callback",
+        authorization_code("a-custom-state")
+    );
+    assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "28000", "custom-scheme state mismatch");
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn custom_scheme_timeout_is_hy008_end_to_end() {
+    let _seams = begin_with_scheme_root("oauth-custom-scheme-timeout");
+    register_scheme("myapp");
+    let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::silent());
+    let _transport = transport();
+    let sidecar = fixture("auth-record");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let text = format!(
+        "{};OAuth2RedirectUri=myapp:/callback",
+        authorization_code("a-custom-timeout").replace(
+            "OAuth2InteractiveTimeoutMs=2000",
+            "OAuth2InteractiveTimeoutMs=200",
+        )
+    );
+    let started = Instant::now();
+    assert_eq!(connect(dbc, SQL_DRIVER_COMPLETE, &text), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY008",
+        "custom-scheme consent timeout",
+    );
+    assert_eq!(launcher.launched().len(), 1, "the launcher runs once");
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "the consent bound is honored"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn custom_scheme_one_shot_rejects_a_second_callback() {
+    let _seams = begin_with_scheme_root("oauth-custom-scheme-one-shot");
+    register_scheme("myapp");
+    let launcher = install_scripted_custom_scheme_launcher(
+        ScriptedCustomSchemeLauncher::helper().second_callback(),
+    );
+    let _transport = transport();
+    let sidecar = fixture("auth-record");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let text = format!(
+        "{};OAuth2RedirectUri=myapp:/callback",
+        authorization_code("a-custom-one-shot")
+    );
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let records = launcher.launched();
+    assert_eq!(records.len(), 1);
+    assert!(
+        records[0].forwarded,
+        "the first callback completes the connect"
+    );
+    assert!(
+        records[0].second_refused,
+        "the host must refuse a second callback"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn oauth_callback_helper_forwards_the_uri_and_prints_nothing() {
+    let _seams = begin_with_scheme_root("oauth-callback-helper-silent");
+    register_scheme("myapp");
+    let launcher = install_scripted_custom_scheme_launcher(ScriptedCustomSchemeLauncher::helper());
+    let transport = transport();
+    let sidecar = fixture("auth-record");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let text = format!(
+        "{};OAuth2RedirectUri=myapp:/callback",
+        authorization_code("a-helper-silent")
+    );
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let records = launcher.launched();
+    assert_eq!(records.len(), 1);
+    assert!(records[0].forwarded, "the helper forwarded the URI");
+    assert!(
+        records[0].stdout.is_empty(),
+        "the helper printed to stdout: {}",
+        records[0].stdout
+    );
+    assert!(
+        records[0].stderr.is_empty(),
+        "the helper printed to stderr: {}",
+        records[0].stderr
+    );
+    let requests = transport.token_requests();
+    assert_eq!(
+        requests[0].field("redirect_uri"),
+        Some("myapp:/callback"),
+        "the forwarded URI reached the authorization request"
+    );
+    assert!(
+        requests[0].has_field("code"),
+        "the helper's synthetic code reached the token request"
+    );
+    free_pair(env, dbc);
     drop(sidecar);
 }
