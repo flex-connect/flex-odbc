@@ -215,6 +215,27 @@ timing is stored outside the task record.
   `gate.ps1`. The docs-only skip removes the gate entirely for the delivery
   window listed above.
 
+A direct same-commit run on `bba330b` (warm `target/`, so `fmt`, `clippy`, and
+the first cargo build were already cached) splits the remaining wall clock:
+
+| Stage | `gate.ps1 -Sequential` | `gate.ps1` (parallel, throttle 4) |
+|---|---:|---:|
+| `fmt` | 0:01 | 0:01 |
+| `clippy` | 0:01 | 0:01 |
+| cargo build | 0:01 | 0:02 |
+| workspace suite | 2:49 | 1:05 |
+| sample builds (C#, Java) | 0:13 | 0:13 |
+| replay/queries (harness matrix) | 0:49 | 0:20 |
+| export check | 0:01 | 0:01 |
+| **`test.ps1` total** | **3:54** | **1:40** |
+| **`gate.ps1` total** | **3:56** | **1:42** |
+
+The suite and the harness matrix are 93% of the sequential test phase and 85%
+of the parallel one; `fmt`, `clippy`, the cargo build, and the export check are
+seconds. Parallel mode cuts the two heavy stages from 169s to 65s and from 49s
+to 20s. A cold `target/` moves most of the wall clock into the build and the
+first suite target, which is why the cached numbers are a floor, not a budget.
+
 ## Why the task record and not a separate progress file
 
 One source of truth, no extra file to create or clean, and the runner already
