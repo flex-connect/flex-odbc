@@ -49,7 +49,7 @@ fn hello_capability_bits_are_read_from_the_sidecar() {
         sidecar.set_mode("auth-none");
         let env = alloc_env();
         let dbc = alloc_connect(env);
-        let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=secret");
+        let (return_code, _) = connect_ansi(dbc, "DSN=mock;AccessToken=secret");
         assert_eq!(return_code, SQL_ERROR);
         expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "auth-none bearer");
         assert_eq!(count(&sidecar.reported(), "request auth_config"), 0);
@@ -62,7 +62,7 @@ fn hello_capability_bits_are_read_from_the_sidecar() {
         sidecar.set_mode("auth-material-only");
         let env = alloc_env();
         let dbc = alloc_connect(env);
-        let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=secret");
+        let (return_code, _) = connect_ansi(dbc, "DSN=mock;AccessToken=secret");
         assert_eq!(
             return_code,
             SQL_SUCCESS,
@@ -81,7 +81,7 @@ fn hello_capability_bits_are_read_from_the_sidecar() {
         sidecar.set_mode("auth-config-only");
         let env = alloc_env();
         let dbc = alloc_connect(env);
-        let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=secret");
+        let (return_code, _) = connect_ansi(dbc, "DSN=mock;AccessToken=secret");
         assert_eq!(return_code, SQL_ERROR);
         expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "auth-config-only bearer");
         let report = sidecar.reported();
@@ -187,12 +187,12 @@ fn auth_material_suppresses_connection_string_credential_parsing() {
 }
 
 #[test]
-fn bearer_token_literal_is_sent_as_bearer_material() {
+fn access_token_literal_is_sent_as_bearer_material() {
     let sidecar = config();
     sidecar.set_mode("auth-both");
     let env = alloc_env();
     let dbc = alloc_connect(env);
-    let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=sentinel-bearer-token");
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;AccessToken=sentinel-bearer-token");
     assert_eq!(
         return_code,
         SQL_SUCCESS,
@@ -206,14 +206,14 @@ fn bearer_token_literal_is_sent_as_bearer_material() {
 }
 
 #[test]
-fn api_key_name_location_and_value_are_sent() {
+fn api_key_name_and_value_are_sent() {
     let sidecar = config();
     sidecar.set_mode("auth-both");
     let env = alloc_env();
     let dbc = alloc_connect(env);
     let (return_code, _) = connect_ansi(
         dbc,
-        "DSN=mock;ApiKey=sentinel-api-key;ApiKeyName=X-Api-Key;ApiKeyLocation=query",
+        "DSN=mock;ApiKey=sentinel-api-key;ApiKeyName=X-Tenant-Key",
     );
     assert_eq!(
         return_code,
@@ -225,10 +225,47 @@ fn api_key_name_location_and_value_are_sent() {
     assert!(
         report
             .lines()
-            .any(|line| line == "auth api_key X-Api-Key query"),
+            .any(|line| line == "auth api_key X-Tenant-Key"),
         "{report}"
     );
     assert!(!report.contains("sentinel-api-key"), "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn api_key_without_a_name_uses_the_sidecar_default() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;ApiKey=sentinel-api-key");
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let report = sidecar.reported();
+    assert!(
+        report.lines().any(|line| line == "auth api_key X-Api-Key"),
+        "{report}"
+    );
+    assert!(!report.contains("sentinel-api-key"), "{report}");
+    free(env, dbc);
+}
+
+#[test]
+fn removed_keys_are_rejected_before_connect() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=sentinel-bearer-token");
+    assert_eq!(return_code, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "removed BearerToken");
+    assert!(!diagnostics(SQL_HANDLE_DBC, dbc).contains("sentinel-bearer-token"));
+    let report = sidecar.reported();
+    assert_eq!(count(&report, "request connect"), 0, "{report}");
     free(env, dbc);
 }
 
@@ -257,7 +294,7 @@ fn inferred_structured_family_without_the_material_bit_is_im001() {
     sidecar.set_mode("auth-none");
     let env = alloc_env();
     let dbc = alloc_connect(env);
-    let (return_code, _) = connect_ansi(dbc, "DSN=mock;BearerToken=secret");
+    let (return_code, _) = connect_ansi(dbc, "DSN=mock;AccessToken=secret");
     assert_eq!(return_code, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "no material bit");
     assert_eq!(count(&sidecar.reported(), "request connect"), 0);
@@ -362,7 +399,7 @@ fn secrets_never_appear_in_the_mock_report_or_diagnostics() {
         sidecar.set_mode("auth-none");
         let env = alloc_env();
         let dbc = alloc_connect(env);
-        let (return_code, _) = connect_ansi(dbc, &format!("DSN=mock;BearerToken={SENTINEL}"));
+        let (return_code, _) = connect_ansi(dbc, &format!("DSN=mock;AccessToken={SENTINEL}"));
         assert_eq!(return_code, SQL_ERROR);
         let diags = diagnostics(SQL_HANDLE_DBC, dbc);
         assert!(!diags.contains(SENTINEL), "{diags}");
@@ -376,7 +413,7 @@ fn secrets_never_appear_in_the_mock_report_or_diagnostics() {
         sidecar.set_mode("auth-both");
         let env = alloc_env();
         let dbc = alloc_connect(env);
-        let (return_code, _) = connect_ansi(dbc, &format!("DSN=mock;BearerToken={SENTINEL}"));
+        let (return_code, _) = connect_ansi(dbc, &format!("DSN=mock;AccessToken={SENTINEL}"));
         assert_eq!(
             return_code,
             SQL_SUCCESS,
@@ -397,11 +434,12 @@ fn out_connection_string_echoes_only_application_supplied_secrets() {
     const ACQUIRED: &str = "sentinel-acquired-secret";
     let sidecar = config();
     sidecar.set_mode("auth-both");
-    sidecar.set_env("MOCK_AUTH_ACQUIRED", ACQUIRED);
     let env = alloc_env();
     let dbc = alloc_connect(env);
 
-    let input = "DSN=mock;UID=u;PWD=app-password;BearerTokenEnv=MOCK_AUTH_ACQUIRED";
+    // The application supplied both the password and the bearer token; the
+    // echo carries them and never adds a sidecar- or engine-supplied secret.
+    let input = "DSN=mock;UID=u;PWD=app-password;AccessToken=app-token";
     let (return_code, echoed) = connect_ansi(dbc, input);
     assert_eq!(
         return_code,
@@ -411,6 +449,7 @@ fn out_connection_string_echoes_only_application_supplied_secrets() {
     );
     let echoed = text(&echoed);
     assert!(echoed.contains("PWD=app-password"), "{echoed}");
+    assert!(echoed.contains("AccessToken=app-token"), "{echoed}");
     assert!(!echoed.contains(ACQUIRED), "{echoed}");
     free(env, dbc);
 }

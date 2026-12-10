@@ -226,7 +226,7 @@ fn sidecar_without_material_bit_reports_im001_via_diag_rec() {
     with_mock("auth-none", &[], |library| {
         let handles = alloc_pair(library);
         assert_eq!(
-            driver_connect(library, handles.dbc, "DSN=mock;BearerToken=secret"),
+            driver_connect(library, handles.dbc, "DSN=mock;AccessToken=secret"),
             SQL_ERROR
         );
         assert_eq!(diag_state(library, handles.dbc), "IM001");

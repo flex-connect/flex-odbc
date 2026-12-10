@@ -126,11 +126,8 @@ mod tests {
     use crate::setup::dsn::ConnectionString;
 
     fn config(text: &str) -> OAuth2Config {
-        OAuth2Config::parse(
-            &ConnectionString::parse(text).expect("connection string"),
-            None,
-        )
-        .expect("config")
+        OAuth2Config::parse(&ConnectionString::parse(text).expect("connection string"))
+            .expect("config")
     }
 
     #[test]

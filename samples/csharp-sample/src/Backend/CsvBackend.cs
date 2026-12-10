@@ -132,20 +132,7 @@ public sealed class CsvBackend : ISidecarBackend
             case AuthMaterial.KindOneofCase.Bearer:
                 return material.Bearer.Token.Length == 0 ? "Bearer.token is empty" : null;
             case AuthMaterial.KindOneofCase.ApiKey:
-                if (material.ApiKey.Name.Length == 0)
-                {
-                    return "ApiKey.name is empty";
-                }
-                if (material.ApiKey.Value.Length == 0)
-                {
-                    return "ApiKey.value is empty";
-                }
-                if (material.ApiKey.Location != ApiKeyLocation.Header
-                    && material.ApiKey.Location != ApiKeyLocation.Query)
-                {
-                    return "ApiKey.location is unknown";
-                }
-                return null;
+                return material.ApiKey.Value.Length == 0 ? "ApiKey.value is empty" : null;
             case AuthMaterial.KindOneofCase.Oauth2:
                 if (material.Oauth2.AccessToken.Length == 0)
                 {

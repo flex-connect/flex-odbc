@@ -30,7 +30,6 @@ import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
-import dev.flexconnect.odbc.proto.ApiKeyLocation;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
@@ -157,18 +156,8 @@ public final class CsvBackend implements SidecarBackend {
                 return material.getBearer().getToken().isEmpty()
                     ? "Bearer.token is empty" : null;
             case API_KEY:
-                if (material.getApiKey().getName().isEmpty()) {
-                    return "ApiKey.name is empty";
-                }
-                if (material.getApiKey().getValue().isEmpty()) {
-                    return "ApiKey.value is empty";
-                }
-                if (material.getApiKey().getLocation() != ApiKeyLocation.API_KEY_LOCATION_HEADER
-                        && material.getApiKey().getLocation()
-                            != ApiKeyLocation.API_KEY_LOCATION_QUERY) {
-                    return "ApiKey.location is unknown";
-                }
-                return null;
+                return material.getApiKey().getValue().isEmpty()
+                    ? "ApiKey.value is empty" : null;
             case OAUTH2:
                 if (material.getOauth2().getAccessToken().isEmpty()) {
                     return "OAuth2.access_token is empty";

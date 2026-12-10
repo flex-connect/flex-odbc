@@ -41,7 +41,7 @@ pub struct Environment {
     /// A failed environment is host-only and every connect reports this.
     config_failure: Mutex<Option<ConfigFailure>>,
     /// The base directory the configuration loader resolved (the DLL
-    /// directory). Relative auth secret paths resolve against it (ADR 0009 §2).
+    /// directory), retained for configuration-relative file paths.
     config_base: Mutex<Option<PathBuf>>,
     pub diags: DiagSink,
     next_request_id: AtomicU64,

@@ -310,7 +310,6 @@ mod tests {
                 "OAuth2RefreshToken=r;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client",
             )
             .expect("connection string"),
-            None,
         )
         .expect("config")
     }

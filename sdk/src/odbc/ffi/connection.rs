@@ -921,7 +921,6 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
         return SQL_ERROR;
     };
     let capabilities = env.auth_capabilities();
-    let config_base = env.config_base();
     let login_deadline = dbc.attributes.login_timeout();
     dbc.clear_oauth2_cache_key();
     // A DBC cancel signals this window; the host-side consent and token waits
@@ -1039,7 +1038,6 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
                 match auth::oauth2_material(
                     &explicit,
                     provider.as_ref(),
-                    config_base.as_deref(),
                     allow_interactive,
                     Some(cancel),
                 ) {
@@ -1055,11 +1053,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             } else {
                 match parsed.as_ref() {
                     Some(connection_string) => {
-                        match auth::build_validated_material(
-                            family,
-                            connection_string,
-                            config_base.as_deref(),
-                        ) {
+                        match auth::build_validated_material(family, connection_string) {
                             Ok(material) => Some(material),
                             Err(error) => {
                                 dbc.diags.set(error.sql_state, 0, error.message);
@@ -1081,13 +1075,8 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
                 return SQL_ERROR;
             }
             let explicit = parsed.clone().unwrap_or_else(empty_connection_string);
-            match auth::oauth2_material(
-                &explicit,
-                Some(&provider),
-                config_base.as_deref(),
-                allow_interactive,
-                Some(cancel),
-            ) {
+            match auth::oauth2_material(&explicit, Some(&provider), allow_interactive, Some(cancel))
+            {
                 Ok((material, key)) => {
                     cache_key = key;
                     Some(material)
