@@ -1,6 +1,14 @@
 # Dependency updates. Grouped by ecosystem so a weekly sweep is one or two
-# reviewable pull requests; major bumps stay separate because they can change
-# behavior. Security advisories open their own PR regardless of this schedule.
+# reviewable pull requests. Major bumps are ignored here: they need code
+# changes, so they are taken as a deliberate upgrade task instead of a PR that
+# can never go green. (For a 0.x dependency, a change of the first non-zero
+# component counts as major, so windows-sys 0.59 -> 0.61 and getrandom
+# 0.2 -> 0.4 are covered too.) Security advisories open their own PR
+# regardless of this schedule. GitHub Actions majors stay enabled: a stale
+# action runtime breaks CI rather than the driver.
+#
+# A green Dependabot PR enables auto-merge itself (dependabot-auto-merge.yml)
+# and merges once the required checks pass.
 version: 2
 updates:
   - package-ecosystem: cargo
@@ -16,6 +24,10 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   # The fuzz crate is a detached workspace with its own Cargo.lock.
   - package-ecosystem: cargo
@@ -31,6 +43,10 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: nuget
     directory: "/samples/csharp-sample/src"
@@ -45,6 +61,10 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: nuget
     directory: "/samples/csharp-sample/test"
@@ -59,6 +79,10 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: nuget
     directory: "/tools/sqlserver-baseline"
@@ -73,6 +97,10 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: maven
     directory: "/samples/java-sample"
@@ -87,6 +115,10 @@ updates:
         update-types:
           - minor
           - patch
+    ignore:
+      - dependency-name: "*"
+        update-types:
+          - version-update:semver-major
 
   - package-ecosystem: github-actions
     directory: "/"
