@@ -79,7 +79,7 @@ jobs:
   security:
     name: Security scan
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
 
@@ -88,11 +88,10 @@ jobs:
         with:
           toolchain: 1.100.1
 
-      # The action installs the exact cargo-deny release; it does not build it.
+      # Build from the pinned crate rather than adding a third-party action, so
+      # the scan needs no Actions-allowlist change.
       - name: Install cargo-deny
-        uses: taiki-e/install-action@v2
-        with:
-          tool: cargo-deny@0.22.3
+        run: cargo install cargo-deny --locked --version 0.22.3
 
       - name: Dependency and supply-chain scan
         run: cargo deny check advisories licenses sources

@@ -17,6 +17,21 @@ updates:
           - minor
           - patch
 
+  # The fuzz crate is a detached workspace with its own Cargo.lock.
+  - package-ecosystem: cargo
+    directory: "/fuzz"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    commit-message:
+      prefix: deps
+    groups:
+      fuzz-minor:
+        applies-to: version-updates
+        update-types:
+          - minor
+          - patch
+
   - package-ecosystem: nuget
     directory: "/samples/csharp-sample/src"
     schedule:
@@ -84,3 +99,6 @@ updates:
       github-actions:
         patterns:
           - "*"
+        update-types:
+          - minor
+          - patch

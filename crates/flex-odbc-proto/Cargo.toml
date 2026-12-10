@@ -19,5 +19,5 @@ prost-build.workspace = true
 protoc-bin-vendored = "3"
 tonic-prost-build.workspace = true
 
-# This crate has no production unsafe code and does not inherit the host lints.
 [lints]
+workspace = true
