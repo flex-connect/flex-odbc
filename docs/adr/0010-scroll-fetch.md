@@ -2,8 +2,9 @@
 
 - **Status:** Accepted and implemented. `9-scroll-fetch-spec`,
   `9-scroll-cursor-wire`, `9-sql-fetch-scroll`, and `9-sql-extended-fetch`
-  landed; `SQLFetchScroll` and `SQLExtendedFetch` are exported. Decision 10
-  lists the deferred cursor features.
+  landed; `SQLFetchScroll` and `SQLExtendedFetch` are exported.
+  `9-sql-retrieve-data-off` later landed the `SQL_RD_OFF` fetch gate
+  (decision 5). Decision 10 lists the remaining deferred cursor features.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `9-scroll-fetch-adr`)
@@ -300,8 +301,13 @@ cursor does the same. A stale or bogus handle is `SQL_INVALID_HANDLE`.
   cursor with rowset size greater than 1 is `HY109`; a scrollable cursor with
   rowset size greater than 1 is `HYC00`, because `SQL_GD_BLOCK` stays
   unadvertised. With rowset size 1 it reads the positioned row as today.
-- `SQL_ATTR_RETRIEVE_DATA` is accepted and stored, but data is still retrieved;
-  honoring `SQL_RD_OFF` is deferred (decision 10).
+- `SQL_ATTR_RETRIEVE_DATA` is honored. `SQL_RD_ON` (the default) retrieves and
+  writes bound columns as before. `SQL_RD_OFF` positions the cursor and writes
+  the row status, rows-fetched, and `SQL_ATTR_ROW_NUMBER` outputs without
+  writing bound columns or posting per-row conversion diagnostics; the fetch
+  still consumes the row. `SQLGetData` still reads the positioned row: the
+  reference suppresses retrieval by the fetch entrypoints only and defines no
+  error for a read on a `SQL_RD_OFF` row.
 
 Return codes for `SQLFetchScroll`:
 
@@ -468,8 +474,6 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
   `SQL_FETCH_BOOKMARK`, and `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`.
 - Positioned update/delete and bulk operations (`SQLSetPos`,
   `SQLBulkOperations`, `SQL_ATTR_ROW_OPERATION_PTR`).
-- Honoring `SQL_ATTR_RETRIEVE_DATA = SQL_RD_OFF` (position without retrieving
-  bound data).
 - Static-cursor detection of its own updates/deletes/inserts
   (`SQL_CA2_SENSITIVITY_*`).
 - Per-row diagnostic record ordering beyond the required `01S01` first record;

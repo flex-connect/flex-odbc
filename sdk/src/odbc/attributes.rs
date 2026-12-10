@@ -220,6 +220,12 @@ impl StatementAttributes {
         self.max_rows.load(Ordering::Acquire)
     }
 
+    /// `SQL_ATTR_RETRIEVE_DATA`: `true` for `SQL_RD_ON` (the default) and
+    /// `false` for `SQL_RD_OFF`, which suppresses bound-column retrieval.
+    pub fn retrieve_data(&self) -> bool {
+        self.retrieve_data.load(Ordering::Acquire) != SQL_RD_OFF
+    }
+
     /// The statement operation deadline `SQL_ATTR_QUERY_TIMEOUT` names; `None`
     /// when it is 0.
     pub fn query_timeout(&self) -> Option<Duration> {

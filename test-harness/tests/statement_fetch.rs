@@ -6,13 +6,71 @@
 //! two cases a SQL Server capture cannot express: the `FetchRequest` path
 //! (`fetch-batches` mode) and statement invalidation after a disconnect.
 
-use flex_odbc::odbc::convert::types::SQL_C_CHAR;
+use std::ffi::c_void;
+
+use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const NORMAL_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const NO_RESULT_QUERY: &[u8] = b"set nocount on\0";
+
+/// A bound data buffer left at this sentinel means the driver wrote nothing.
+const SLONG_SENTINEL: i32 = 0x7F7F_7F7F;
+/// A bound indicator cell left at this sentinel means the driver wrote nothing.
+const INDICATOR_SENTINEL: SQLLEN = -99_999;
+
+fn set_attribute(stmt: SQLHSTMT, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
+    // SAFETY: the statement handle is live and integer attributes are passed by
+    // value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value as SQLPOINTER, 0) }
+}
+
+fn get_uinteger(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGER) {
+    let mut value: SQLUINTEGER = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live and the output buffer is the width
+    // the statement attributes read here use.
+    let return_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+fn get_ulen(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLULEN) {
+    let mut value: SQLULEN = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live and the output buffer is the
+    // SQLULEN width `SQL_ATTR_ROW_NUMBER` uses.
+    let return_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLULEN>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+fn bind_slong(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    data: *mut c_void,
+    indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    // SAFETY: the caller keeps the target and indicator valid while the binding
+    // is in effect and sizes them for a `SQL_C_SLONG` target.
+    unsafe { SQLBindCol(stmt, column, SQL_C_SLONG, data, 0, indicator) }
+}
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -240,6 +298,204 @@ fn statement_fetch_cursor_state_without_a_result_set() {
         "24000",
         "close cursor on a non-query",
     );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// `SQL_RD_OFF` before execute positions the cursor without writing the bound
+/// buffers; `SQL_ATTR_ROW_NUMBER` still reports the positioned row.
+#[test]
+fn retrieve_data_off_fetch_single_row() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_OFF),
+        SQL_SUCCESS
+    );
+    let mut data = [SLONG_SENTINEL; 1];
+    let mut indicator = [INDICATOR_SENTINEL; 1];
+    assert_eq!(
+        bind_slong(stmt, 1, data.as_mut_ptr().cast(), indicator.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    execute(stmt, NORMAL_QUERY);
+
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(data, [SLONG_SENTINEL], "the bound data buffer was written");
+    assert_eq!(
+        indicator,
+        [INDICATOR_SENTINEL],
+        "the bound indicator buffer was written"
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 1));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// The default `SQL_RD_ON` keeps writing the bound buffers.
+#[test]
+fn retrieve_data_on_default_fetch() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_RETRIEVE_DATA),
+        (SQL_SUCCESS, SQL_RD_ON as SQLUINTEGER)
+    );
+    let mut data = [SLONG_SENTINEL; 1];
+    let mut indicator = [INDICATOR_SENTINEL; 1];
+    assert_eq!(
+        bind_slong(stmt, 1, data.as_mut_ptr().cast(), indicator.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    execute(stmt, NORMAL_QUERY);
+
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(data, [1]);
+    assert_eq!(indicator, [4]);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// `SQL_RD_OFF` on an open cursor is honored immediately (no `01S02`), the next
+/// fetch skips the bound writes, and `SQL_RD_ON` restores retrieval.
+#[test]
+fn retrieve_data_off_open_cursor_toggle() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    let mut data = [SLONG_SENTINEL; 1];
+    let mut indicator = [INDICATOR_SENTINEL; 1];
+    assert_eq!(
+        bind_slong(stmt, 1, data.as_mut_ptr().cast(), indicator.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    execute(stmt, NORMAL_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((data[0], indicator[0]), (1, 4));
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_diag_rec(SQL_HANDLE_STMT, stmt, 1).0,
+        SQL_NO_DATA,
+        "a set on an open cursor must not post 01S02"
+    );
+    data = [SLONG_SENTINEL];
+    indicator = [INDICATOR_SENTINEL];
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        (data[0], indicator[0]),
+        (SLONG_SENTINEL, INDICATOR_SENTINEL)
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 2));
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_ON),
+        SQL_SUCCESS
+    );
+    data = [SLONG_SENTINEL];
+    indicator = [INDICATOR_SENTINEL];
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!((data[0], indicator[0]), (3, 4));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// The value set before execute reads back through `SQLGetStmtAttr`.
+#[test]
+fn retrieve_data_off_read_back() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_RETRIEVE_DATA),
+        (SQL_SUCCESS, SQL_RD_OFF as SQLUINTEGER)
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// `SQLGetData` still reads the row a `SQL_RD_OFF` fetch positioned, even when
+/// the column is also bound (the reference is silent; driver-defined).
+#[test]
+fn retrieve_data_off_get_data() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_OFF),
+        SQL_SUCCESS
+    );
+    let mut data = [SLONG_SENTINEL; 1];
+    let mut indicator = [INDICATOR_SENTINEL; 1];
+    assert_eq!(
+        bind_slong(stmt, 1, data.as_mut_ptr().cast(), indicator.as_mut_ptr()),
+        SQL_SUCCESS
+    );
+    execute(stmt, NORMAL_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(
+        (data[0], indicator[0]),
+        (SLONG_SENTINEL, INDICATOR_SENTINEL)
+    );
+
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "SQLGetData: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(indicator, Some(1));
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");

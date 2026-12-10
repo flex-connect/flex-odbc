@@ -43,6 +43,12 @@ fn set_rowset_size(stmt: SQLHSTMT, size: usize) {
     assert_eq!(return_code, SQL_SUCCESS);
 }
 
+fn set_attribute(stmt: SQLHSTMT, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
+    // SAFETY: the statement handle is live and integer attributes are passed by
+    // value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value as SQLPOINTER, 0) }
+}
+
 fn bind(
     stmt: SQLHSTMT,
     column: SQLUSMALLINT,
@@ -181,6 +187,71 @@ fn statement_extended_fetch_all_error_rows_warn_with_row_groups() {
     assert_eq!(
         sql_states(SQL_HANDLE_STMT, stmt),
         ["01S01", "22002", "01S01", "22002"]
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}
+
+/// `SQL_RD_OFF` still fills the call's `RowCountPtr`/`RowStatusArray` but writes
+/// no bound buffer and opens no `01S01` group, even for a target that would
+/// otherwise truncate.
+#[test]
+fn retrieve_data_off_extended_fetch() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_OFF),
+        SQL_SUCCESS
+    );
+    set_rowset_size(stmt, 2);
+    // A four-byte character target truncates the first row, so `SQL_RD_ON`
+    // would produce a `01S01`/`01004` group for it.
+    const SENTINEL: u8 = 0x7F;
+    const INDICATOR_SENTINEL: SQLLEN = -99_999;
+    let mut data = [SENTINEL; 8];
+    let mut indicators = [INDICATOR_SENTINEL; 2];
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_CHAR,
+            data.as_mut_ptr().cast(),
+            4,
+            indicators.as_mut_ptr(),
+        ),
+        SQL_SUCCESS
+    );
+    execute(stmt, NAME_QUERY);
+
+    let mut row_count: SQLULEN = 0;
+    let mut status = [0u16; 2];
+    assert_eq!(
+        extended_fetch(stmt, &mut row_count, &mut status),
+        SQL_SUCCESS,
+        "diagnostics: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(row_count, 2);
+    assert_eq!(status, [SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]);
+    assert_eq!(data, [SENTINEL; 8], "the bound data buffer was written");
+    assert_eq!(
+        indicators, [INDICATOR_SENTINEL; 2],
+        "the bound indicator buffers were written"
+    );
+    assert!(
+        sql_states(SQL_HANDLE_STMT, stmt).is_empty(),
+        "a SQL_RD_OFF fetch must post no per-row diagnostic: {:?}",
+        sql_states(SQL_HANDLE_STMT, stmt)
     );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");

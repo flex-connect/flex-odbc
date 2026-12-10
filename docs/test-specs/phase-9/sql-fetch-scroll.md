@@ -673,3 +673,270 @@ Their names are added to the expected replayable set in
 - The bound `customer_id` read-back pins the first row of each rowset. For a
   rowset above 1 the capture helper records one column-wise buffer, so the
   remaining rows are asserted by `rowsFetched`/`rowStatus`, not by id.
+
+---
+
+## SQL_ATTR_RETRIEVE_DATA = SQL_RD_OFF
+
+Host-only Phase 9 follow-up to the scrollable-cursor design (ADR 0010). This
+section specifies how the fetch path honors `SQL_ATTR_RETRIEVE_DATA`. The
+attribute is already accepted and read back by `SQLSetStmtAttr`; today the
+fetch path ignores it. There is **no SQL Server capture for this behavior**:
+SQLSRV32 has no scenario here, and the fixture is this spec only. Do not add a
+`tools/sqlserver-baseline` scenario, a `REQUIRED_SCENARIOS` name, or a
+`function-baselines.json` entry for any scenario below. Every scenario is
+host-only, no capture.
+
+This section specifies the behavior behind the open `docs/deferred.md` entry
+"2026-12-07 — `SQL_ATTR_RETRIEVE_DATA = SQL_RD_OFF` is accepted but not
+honored".
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/scrolling-and-fetching-rows-odbc?view=sql-server-ver17
+
+The `SQLSetStmtAttr` Returns and full SQLSTATE table are digested earlier in
+this spec; the rows this section relies on are repeated verbatim here. The
+`SQLFetchScroll` and `SQLExtendedFetch` Returns/SQLSTATE tables are also
+digested earlier in this spec.
+
+### SQLSetStmtAttr reference digest (verbatim, this attribute)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or
+> SQL\_INVALID\_HANDLE.
+
+SQLSTATE rows used here:
+
+> | 01S02 | Option value changed | The driver did not support the value specified in *ValuePtr*, or the value specified in *ValuePtr* was invalid because of implementation working conditions, so the driver substituted a similar value. (**SQLGetStmtAttr** can be called to determine the temporarily substituted value.) The substitute value is valid for the *StatementHandle* until the cursor is closed, at which point the statement attribute reverts to its previous value. The statement attributes that can be changed are: SQL\_ATTR\_CONCURRENCY SQL\_ATTR\_CURSOR\_TYPE SQL\_ATTR\_KEYSET\_SIZE SQL\_ATTR\_MAX\_LENGTH SQL\_ATTR\_MAX\_ROWS SQL\_ATTR\_QUERY\_TIMEOUT SQL\_ATTR\_ROW\_ARRAY\_SIZE SQL\_ATTR\_SIMULATE\_CURSOR (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+> | 24000 | Invalid cursor state | The *Attribute* was SQL\_ATTR\_CONCURRENCY, SQL\_ATTR\_CURSOR\_TYPE, SQL\_ATTR\_SIMULATE\_CURSOR, or SQL\_ATTR\_USE\_BOOKMARKS, and the cursor was open. |
+> | HY024 | Invalid attribute value | Given the specified *Attribute* value, an invalid value was specified in *ValuePtr*. (The Driver Manager returns this SQLSTATE only for connection and statement attributes that accept a discrete set of values, such as SQL\_ATTR\_ACCESS\_MODE or SQL\_ ATTR\_ASYNC\_ENABLE. For all other connection and statement attributes, the driver must verify the value specified in *ValuePtr*.) The *Attribute* argument was SQL\_ATTR\_APP\_ROW\_DESC or SQL\_ATTR\_APP\_PARAM\_DESC, and *ValuePtr* was an explicitly allocated descriptor handle that is not on the same connection as the *StatementHandle* argument. |
+
+Attribute rule (verbatim):
+
+> **SQL\_ATTR\_RETRIEVE\_DATA** (ODBC 2.0) An SQLULEN value: SQL\_RD\_ON =
+> **SQLFetchScroll** and, in ODBC *3.x*, **SQLFetch** retrieve data after it
+> positions the cursor to the specified location. This is the default.
+> SQL\_RD\_OFF = **SQLFetchScroll** and, in ODBC *3.x*, **SQLFetch** do not
+> retrieve data after it positions the cursor. By setting
+> SQL\_RETRIEVE\_DATA to SQL\_RD\_OFF, an application can verify that a row
+> exists or retrieve a bookmark for the row without incurring the overhead of
+> retrieving rows. For more information, see [Scrolling and Fetching
+> Rows](../develop-app/scrolling-and-fetching-rows-odbc). The value of this
+> attribute can be set on an open cursor; however, the setting might not take
+> effect immediately, in which case the driver will return SQLSTATE 01S02
+> (Option value changed) and reset the attribute to its original value.
+
+Argument rule (verbatim):
+
+> *StringLength* [Input] If *Attribute* is an ODBC-defined attribute and
+> *ValuePtr* is an integer, *StringLength* is ignored.
+
+### SQLFetch reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA,
+> SQL\_STILL\_EXECUTING, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Comments used here:
+
+> If no columns are bound, **SQLFetch** returns no data but does move the block
+> cursor forward. The data can still be retrieved by using **SQLGetData**. If
+> the cursor is a multirow cursor (that is, the SQL\_ATTR\_ROW\_ARRAY\_SIZE is
+> greater than 1), **SQLGetData** can be called only if SQL\_GD\_BLOCK is
+> returned when **SQLGetInfo** is called with an *InfoType* of
+> SQL\_GETDATA\_EXTENSIONS.
+
+> After **SQLFetch** returns, the current row is the first row of the rowset.
+
+> The contents of the bound data buffer and the length/indicator buffer are
+> undefined if **SQLFetch** or **SQLFetchScroll** does not return SQL\_SUCCESS
+> or SQL\_SUCCESS\_WITH\_INFO.
+
+### SQLFetchScroll reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA,
+> SQL\_STILL\_EXECUTING, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Comments used here:
+
+> After **SQLFetchScroll** returns, the current row is the first row of the
+> rowset.
+
+> If no columns are bound, **SQLFetchScroll** does not return data but does
+> move the block cursor to the specified position. Whether data can be
+> retrieved from unbound columns of a block cursor with **SQLGetData** depends
+> on the driver. This capability is supported if a call to **SQLGetInfo**
+> returns the SQL\_GD\_BLOCK bit for the SQL\_GETDATA\_EXTENSIONS information
+> type.
+
+Error handling (verbatim), the `01S01` rule:
+
+> In each group of status records that applies to an individual row, the first
+> status record returned by SQLExtendedFetch must contain SQLSTATE 01S01 (Error
+> in row); **SQLFetchScroll** does not return this SQLSTATE.
+
+### SQLExtendedFetch reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA,
+> SQL\_STILL\_EXECUTING, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Arguments used here:
+
+> *RowCountPtr* [Output] Pointer to a buffer in which to return the number of
+> rows actually fetched. This buffer is used in the same manner as the buffer
+> specified by the SQL\_ATTR\_ROWS\_FETCHED\_PTR statement attribute. This
+> buffer is used only by **SQLExtendedFetch**. It is not used by **SQLFetch**
+> or **SQLFetchScroll**.
+
+> *RowStatusArray* [Output] Pointer to an array in which to return the status
+> of each row. This array is used in the same manner as the array specified by
+> the SQL\_ATTR\_ROW\_STATUS\_PTR statement attribute.
+
+Comment used here:
+
+> **SQLExtendedFetch** and **SQLFetchScroll** use different rowset sizes.
+> **SQLExtendedFetch** uses the value of the SQL\_ROWSET\_SIZE statement
+> attribute, and **SQLFetchScroll** uses the value of the
+> SQL\_ATTR\_ROW\_ARRAY\_SIZE statement attribute.
+
+### SQLGetData reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA,
+> SQL\_STILL\_EXECUTING, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Comments used here:
+
+> **SQLGetData** returns the data in a specified column. **SQLGetData** can be
+> called only after one or more rows have been fetched from the result set by
+> **SQLFetch**, **SQLFetchScroll**, or **SQLExtendedFetch**.
+
+SQLSTATE row used here:
+
+> | 24000 | Invalid cursor state | (DM) The function was called without first calling **SQLFetch** or **SQLFetchScroll** to position the cursor on the row of data required. (DM) The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. A cursor was open on the *StatementHandle* and **SQLFetch** or **SQLFetchScroll** had been called, but the cursor was positioned before the start of the result set or after the end of the result set. |
+
+### Scrolling and Fetching Rows reference digest (verbatim)
+
+> In some cases, the application might want to position the cursor without
+> retrieving any data. For example, it might want to test whether a row exists
+> or just get the bookmark for the row without bringing other data across the
+> network. To do this, it sets the SQL\_ATTR\_RETRIEVE\_DATA statement
+> attribute to SQL\_RD\_OFF. The variable bound to the bookmark column (if
+> any) is always updated, regardless of the setting of this statement
+> attribute.
+
+### Reference decisions for this section
+
+- `SQL_RD_OFF` suppresses **data retrieval by `SQLFetch`/`SQLFetchScroll`
+  only**. Neither the attribute rule nor the `SQLGetData` page defines an
+  error or SQLSTATE for `SQLGetData` on a row positioned by a `SQL_RD_OFF`
+  fetch. The reference is silent, so the host behavior is driver-defined:
+  **`SQLGetData` still reads the positioned row** (scenario 7). Do not invent
+  an SQLSTATE for this case.
+- The open-cursor caveat is conditional ("might not take effect
+  immediately"). Flex can apply the setting immediately, so the set is
+  `SQL_SUCCESS` with no `01S02` substitution (scenario 5).
+- `SQL_RD_ON` remains the default and keeps today's behavior exactly. Row
+  status, rows fetched, and `SQL_ATTR_ROW_NUMBER` semantics are unchanged for
+  both values; `SQL_RD_OFF` only skips bound-column conversion and writes.
+- `SQL_ATTR_ROW_NUMBER` reports the positioned row; the reference says "the
+  current row is the first row of the rowset", so after a `SQL_RD_OFF` fetch
+  it is the rowset's first row.
+- `SQLExtendedFetch`'s `RowCountPtr`/`RowStatusArray` are call outputs, not
+  the 3.x statement attributes. With no conversion there is no row error, so
+  no per-row `01S01` diagnostic group is produced (the `01S01` rule applies
+  only when a row has a status record).
+
+### Scenarios
+
+Names are after the ODBC entrypoints without the `SQL` prefix (`fetch`,
+`fetch_scroll`, `extended_fetch`, `get_data`, `set_stmt_attr`, `get_stmt_attr`).
+
+- `retrieve_data_off_fetch_single_row` - `SQLFetch` with `SQL_RD_OFF` set
+  before execute positions the row without writing bound buffers.
+- `retrieve_data_on_default_fetch` - the default `SQL_RD_ON` keeps today's
+  bound-buffer writes.
+- `retrieve_data_off_fetch_scroll` - `SQLFetchScroll` with `SQL_RD_OFF`
+  updates row status and rows fetched, skips bound writes, and reports the
+  rowset's first row in `SQL_ATTR_ROW_NUMBER`.
+- `retrieve_data_off_extended_fetch` - `SQLExtendedFetch` with `SQL_RD_OFF`
+  updates `RowCountPtr`/`RowStatusArray`, skips bound writes, and produces no
+  per-row `01S01`.
+- `retrieve_data_off_open_cursor_toggle` - setting `SQL_RD_OFF` on an open
+  cursor is `SQL_SUCCESS` (no `01S02`), the next fetch honors it, and setting
+  `SQL_RD_ON` restores retrieval.
+- `retrieve_data_off_read_back` - the value set before execute reads back
+  through `SQLGetStmtAttr`.
+- `retrieve_data_off_get_data` - `SQLGetData` on a row positioned by a
+  `SQL_RD_OFF` fetch still reads the cell even though the column is bound
+  (reference-silent, driver-defined).
+- `retrieve_data_invalid_value` - a value other than `SQL_RD_ON`/`SQL_RD_OFF`
+  stays `SQL_ERROR`/`HY024`.
+
+### Expected outcomes
+
+All rows are host-only, no capture. Result set:
+`select customer_id from customers order by customer_id` (six rows, ids 1-6).
+
+| Scenario | Expected outcome (flex) | Reference basis |
+| --- | --- | --- |
+| `retrieve_data_off_fetch_single_row` | set `SQL_RD_OFF` before execute; `SQLFetch` -> `SQL_SUCCESS`; cursor at row 1; the bound data buffer and indicator buffer keep sentinel values (untouched); `SQL_ATTR_ROW_NUMBER` = 1 | `SQL_RD_OFF` positions without retrieving; current row is the first row of the rowset |
+| `retrieve_data_on_default_fetch` | `SQL_RD_ON` default; `SQLFetch` -> `SQL_SUCCESS`; bound data buffer holds 1 and the indicator holds its converted length, as today | `SQL_RD_ON` is the default |
+| `retrieve_data_off_fetch_scroll` | static cursor, rowset 2, `SQL_RD_OFF`: `NEXT` -> `SQL_SUCCESS`, statuses `[SUCCESS, SUCCESS]`, rows fetched 2, bound buffer untouched, `ROW_NUMBER` = 1; `ABSOLUTE 3` -> `SQL_SUCCESS`, statuses `[SUCCESS, SUCCESS]`, rows fetched 2, bound buffer still untouched, `ROW_NUMBER` = 3 | `SQL_RD_OFF` applies to `SQLFetchScroll`; current row is the rowset's first row |
+| `retrieve_data_off_extended_fetch` | `SQL_ROWSET_SIZE` 2, `SQL_RD_OFF`: `SQLExtendedFetch(NEXT, 0, ...)` -> `SQL_SUCCESS`; `*RowCountPtr` = 2; `RowStatusArray` `[SQL_ROW_SUCCESS, SQL_ROW_SUCCESS]`; bound-column buffer untouched; no `01S01` diagnostic group (the function posts no row-level diagnostic) | `RowCountPtr`/`RowStatusArray` are the 2.x outputs; `01S01` opens only a row's status-record group |
+| `retrieve_data_off_open_cursor_toggle` | after `SQLFetch` positions row 1, `SQLSetStmtAttr(SQL_RD_OFF)` -> `SQL_SUCCESS` (no `01S02`); the next `SQLFetch` advances to row 2 with the bound buffer untouched and `SQL_ATTR_ROW_NUMBER` = 2; `SQLSetStmtAttr(SQL_RD_ON)` -> `SQL_SUCCESS`; the next `SQLFetch` advances to row 3 and writes the bound buffer (3) | the `01S02` caveat is conditional; flex honors the value immediately; an OFF fetch still consumes the row |
+| `retrieve_data_off_read_back` | `SQLSetStmtAttr(SQL_RD_OFF)` before execute -> `SQL_SUCCESS`; `SQLGetStmtAttr(SQL_ATTR_RETRIEVE_DATA)` -> `SQL_SUCCESS` and reads back `SQL_RD_OFF` (0) | the attribute value is set and retrievable |
+| `retrieve_data_off_get_data` | rowset 1, column 1 bound with a sentinel data buffer and indicator; `SQL_RD_OFF` set before execute; `SQLFetch` -> `SQL_SUCCESS` with the bound data buffer and indicator keeping their sentinels (untouched); `SQLGetData(1, SQL_C_CHAR, ...)` -> `SQL_SUCCESS` with `customer_id` (1) | `SQL_RD_OFF` suppresses bound-column writes only; `SQLGetData` still reads the positioned row; reference silent on an error, host behavior is driver-defined |
+| `retrieve_data_invalid_value` | `SQLSetStmtAttr(SQL_ATTR_RETRIEVE_DATA, 2)` -> `SQL_ERROR`/`HY024`; the attribute still reads `SQL_RD_ON` (unchanged today) | `HY024` invalid attribute value |
+
+Invariant: `SQL_RD_ON` and every existing row-status, rows-fetched, and
+`SQL_ATTR_ROW_NUMBER` semantic stay exactly as today. `SQL_RD_OFF` changes only
+whether bound-column data conversion/writes happen after positioning.
+
+### Replay plan
+
+- `DriverApi` methods needed: `fetch`, `fetch_scroll`, `extended_fetch`,
+  `get_data`, and the existing `set_stmt_attr_handle` /
+  `get_stmt_attr_handle`.
+- Classification: this section adds no `ScenarioDefinition`, so the scenarios
+  carry no `replay` / `portability` field and are **not** added to
+  `REQUIRED_SCENARIOS` or `function-baselines.json`. Were they baseline
+  scenarios, each would be `replay: "flex"` / `portability: "portable"`.
+  They are host-only, no capture; there is no capture oracle.
+- Replay test location and scenario filter: the coder implements the scenarios
+  as test-harness conformance tests, named `retrieve_data_*`, in
+  `test-harness/tests/statement_fetch.rs` (1, 2, 5, 6, 7),
+  `statement_static_cursor.rs` (3), `statement_extended_fetch.rs` (4), and
+  `statement_attributes.rs` (8). No `function_baseline_replay.rs` filter or
+  scenario set changes.
+- `PENDING_REPLAY` entries this spec adds or removes: **none**. There is no
+  baseline scenario and no capture deviation, so no entry is added and no
+  golden-list name changes.
+- Assertions: direct conformance assertions; `step_matches` does not apply.
+- Per-scenario outcome: all eight are implemented and expected green once the
+  fetch path honors the attribute; none is pending.
+
+### Conflicts / pending
+
+- The open `docs/deferred.md` entry (2026-12-07) says "suppress bound-column
+  writes and `SQLGetData` read state for `SQL_RD_OFF`". The reference
+  suppresses only `SQLFetch`/`SQLFetchScroll` data retrieval and is silent on
+  `SQLGetData`, so this spec pins `SQLGetData` as still reading the positioned
+  row. The architect should reconcile the deferred entry's wording when it is
+  closed.
+- No capture deviation and no `PENDING_REPLAY` entry. If a future SQL Server
+  capture contradicts the reference, record it in `docs/deferred.md` and keep
+  this spec's host expectation.
