@@ -162,9 +162,13 @@ cached token, a silent refresh, client credentials, or a pre-acquired token.
 The token cache is in-memory and process-global, reuses a token while it has
 more than 60 seconds left, and shares one concurrent acquisition. A
 DPAPI-protected per-user second tier is frozen in ADR 0009 decision 6 and
-implemented by the follow-up `8-oauth-protected-cache`. The OAuth2
-HTTP client requires HTTPS and uses the Windows system trust store and system
-proxy. The full key reference and SQLSTATE table are in
+implemented by the follow-up `8-oauth-protected-cache`. The OAuth2 HTTP client
+requires HTTPS and validates provider certificates against the Windows system
+trust store only; there is no external PEM trust-root key, and a connection
+string that sets `OAuth2CaFile` or `OAuth2CaCert` is `IM001`. `OAuth2Proxy`
+selects `system` (the default), `none`, or an explicit `http://host:port`
+proxy; an `https://` proxy is `IM001`. The full key reference and SQLSTATE
+table are in
 [docs/adr/0009-data-source-auth.md](docs/adr/0009-data-source-auth.md).
 
 Structured authentication is negotiated in the `hello` handshake. A sidecar
