@@ -13,8 +13,10 @@
 //! `--test-threads=1`.
 
 use std::path::Path;
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
+use flex_odbc::odbc::auth::{ScriptedBrowser, install_scripted_browser, take_scripted_browser};
 use flex_odbc::odbc::convert::types::SQL_C_CHAR;
 use flex_odbc_test_harness::*;
 
@@ -344,4 +346,162 @@ fn a_finished_operation_is_not_cancelled() {
     assert_ne!(indicator, SQL_NULL_DATA);
     assert!(!bytes.is_empty());
     free_all(&driver, env, dbc, stmt);
+}
+
+/// Clears the process-global browser seam before and after a test.
+struct BrowserSeam;
+
+impl Drop for BrowserSeam {
+    fn drop(&mut self) {
+        let _ = take_scripted_browser();
+    }
+}
+
+fn begin_browser_seam() -> BrowserSeam {
+    let _ = take_scripted_browser();
+    BrowserSeam
+}
+
+/// Wait (bounded) until the scripted browser records a launch.
+fn wait_for_launch(browser: &Arc<ScriptedBrowser>) {
+    let deadline = Instant::now() + WAIT;
+    while Instant::now() < deadline {
+        if !browser.launched().is_empty() {
+            return;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("the browser was never launched; the consent wait was not entered");
+}
+
+/// An explicit authorization-code configuration with a long interactive
+/// timeout, so only a cancel can end the consent wait within the bound.
+fn authorization_code(unique: &str) -> String {
+    format!(
+        "OAuth2ClientId=client-{unique};\
+         OAuth2AuthorizationEndpoint=https://authorize-{unique}.invalid/authorize;\
+         OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
+         OAuth2Scope=scope-{unique};\
+         OAuth2HttpTimeoutMs=2000;\
+         OAuth2InteractiveTimeoutMs=30000"
+    )
+}
+
+/// `SQLDriverConnect` with `SQL_DRIVER_COMPLETE`; a prompting mode needs a
+/// non-null window handle.
+fn complete_connect(dbc: SQLHDBC, text: &str) -> SQLRETURN {
+    let mut input = text.as_bytes().to_vec();
+    input.push(0);
+    let mut output = [0u8; 4096];
+    let mut length: SQLSMALLINT = 0;
+    // SAFETY: the input is NUL-terminated, the output is writable for its
+    // length, and the window handle is an opaque non-null value.
+    unsafe {
+        SQLDriverConnect(
+            dbc,
+            1234 as SQLHWND,
+            input.as_mut_ptr(),
+            SQL_NTS_LEN,
+            output.as_mut_ptr(),
+            output.len() as SQLSMALLINT,
+            &mut length,
+            SQL_DRIVER_COMPLETE,
+        )
+    }
+}
+
+#[test]
+fn connection_cancel_interrupts_an_in_flight_connect() {
+    let config = mock();
+    config.set_mode("cancel-hang");
+    let driver = LibraryDriver::default();
+    let (env_return, env) = driver.alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
+    assert_eq!(env_return, SQL_SUCCESS, "SQLAllocHandle(ENV)");
+    let (dbc_return, dbc) = driver.alloc_handle(SQL_HANDLE_DBC, env);
+    assert_eq!(dbc_return, SQL_SUCCESS, "SQLAllocHandle(DBC)");
+
+    let dbc_token = dbc as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        let dbc = dbc_token as SQLHDBC;
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut out = [0u8; 128];
+        driver.driver_connect(dbc, &mut input, &mut out).0
+    });
+    wait_for_report(&config, "request connect");
+    assert_eq!(
+        driver.cancel_handle(SQL_HANDLE_DBC, dbc),
+        SQL_SUCCESS,
+        "the cancel is acknowledged"
+    );
+    assert_eq!(
+        thread.join().expect("the connect thread finishes"),
+        SQL_ERROR,
+        "the cancelled connect fails"
+    );
+    let diagnostic = driver.diagnostics(SQL_HANDLE_DBC, dbc);
+    assert!(
+        diagnostic.starts_with("HY008"),
+        "the connection carries HY008: {diagnostic}"
+    );
+
+    // The DBC stayed allocated and was not left connected: freeing it succeeds.
+    assert_eq!(driver.free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(driver.free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn connection_cancel_before_connect_request_never_sends_connect() {
+    let _seams = begin_browser_seam();
+    let config = mock();
+    config.set_mode("auth-both");
+    let browser = install_scripted_browser(ScriptedBrowser::silent());
+
+    let driver = LibraryDriver::default();
+    let (env_return, env) = driver.alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
+    assert_eq!(env_return, SQL_SUCCESS, "SQLAllocHandle(ENV)");
+    let (dbc_return, dbc) = driver.alloc_handle(SQL_HANDLE_DBC, env);
+    assert_eq!(dbc_return, SQL_SUCCESS, "SQLAllocHandle(DBC)");
+
+    let text = authorization_code("a-cancel");
+    let dbc_token = dbc as usize;
+    let (sender, receiver) = std::sync::mpsc::channel();
+    let thread = std::thread::spawn(move || {
+        let dbc = dbc_token as SQLHDBC;
+        let result = complete_connect(dbc, &text);
+        let _ = sender.send(result);
+    });
+
+    wait_for_launch(&browser);
+    let started = Instant::now();
+    assert_eq!(
+        driver.cancel_handle(SQL_HANDLE_DBC, dbc),
+        SQL_SUCCESS,
+        "the cancel is acknowledged"
+    );
+    let return_code = receiver
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the cancel wakes the host-side consent wait within 2 s");
+    let elapsed = started.elapsed();
+    assert_eq!(return_code, SQL_ERROR, "the cancelled connect fails");
+    assert!(
+        elapsed < Duration::from_secs(2),
+        "the connect must return within 2 s, took {elapsed:?}"
+    );
+    thread.join().expect("the connect thread finishes");
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY008",
+        "cancelled connect during the consent wait",
+    );
+
+    let report = config.reported();
+    assert!(
+        !report.lines().any(|line| line == "request connect"),
+        "the host-side cancel must send no connect request: {report}"
+    );
+
+    assert_eq!(driver.free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(driver.free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }
