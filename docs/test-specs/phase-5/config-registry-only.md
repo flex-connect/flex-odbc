@@ -526,11 +526,15 @@ Add:
 - `auth.rs::driver_config_debug_redacts_every_auth_secret` - replace with
   `auth_material_debug_redacts_every_auth_secret`: keep the connection-material
   sentinels; drop the `DriverConfig::parse`/`transport.token` part.
-- All connection-string token tests (`token_source_precedence_is_file_env_literal`,
-  `selected_token_source_does_not_fall_through`, `secret_file_is_first_line_ascii_trimmed`,
-  `relative_secret_paths_resolve_against_the_config_directory`, and the rest) -
-  keep unchanged: they exercise `BearerToken`/`BearerTokenFile`/`BearerTokenEnv`
-  in a connection string, not the removed transport token keys.
+- Connection-string token tests - superseded by `8-auth-bare-value-surface` and
+  `8-auth-bare-value-impl`. `BearerToken`/`BearerTokenFile`/`BearerTokenEnv`
+  are removed credential keys (the literal key is `AccessToken`), so
+  `token_source_precedence_is_file_env_literal`,
+  `selected_token_source_does_not_fall_through`,
+  `secret_file_is_first_line_ascii_trimmed`, and
+  `relative_secret_paths_resolve_against_the_config_directory` do not survive
+  that contract; do not preserve them in the registry-only migration. The
+  surviving static-credential tests use `AccessToken` and `ApiKey` literals.
 
 ### `sdk/abi-tests/tests/exports.rs`
 

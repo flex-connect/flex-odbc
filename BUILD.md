@@ -134,19 +134,23 @@ present, highest precedence first.
 | Family | Defining key |
 |---|---|
 | OAuth2 | any `OAuth2*` key |
-| API key | any of `ApiKey`, `ApiKeyFile`, `ApiKeyEnv`, `ApiKeyName`, `ApiKeyLocation` |
-| Bearer | any of `BearerToken`, `BearerTokenFile`, `BearerTokenEnv` |
+| API key | any of `ApiKey`, `ApiKeyName` |
+| Bearer | `AccessToken` |
 | Basic | `UID` and `PWD` |
 | UID-only | `UID` without `PWD` |
 | Anonymous | no credential key |
 
 A selected family with a missing or invalid required key is `IM001` and does
-not fall through to a lower family; `PWD` without `UID` is `IM001`. Bearer
-tokens, API keys, and pre-acquired OAuth2 tokens resolve from `<Prefix>File`
-(the first ASCII-trimmed line), then `<Prefix>Env` (the variable it names),
-then the literal `<Prefix>` value. Only the selected source is read; a file
-path is absolute or relative to the configuration directory, never the process
-CWD.
+not fall through to a lower family; `PWD` without `UID` is `IM001`. The host
+carries bare per-connection values: `ApiKey` is the API-key secret and
+`ApiKeyName` is an optional parameter/header name (the sidecar applies it, or
+its configured default, and owns header/query placement); `AccessToken` is the
+bearer token; `OAuth2AccessToken` and `OAuth2RefreshToken` are literal
+pre-acquired tokens. The host does not read credential files or environment
+variables. A connection string that still sets a removed key (`ApiKeyFile`,
+`ApiKeyEnv`, `ApiKeyLocation`, `BearerToken`, `BearerTokenFile`,
+`BearerTokenEnv`, or an OAuth2 access/refresh File/Env key) is `IM001` naming
+the replacement.
 
 OAuth2 uses `OAuth2Preset` (`oidc`, `authorization_code`,
 `client_credentials`) plus the `OAuth2*` endpoint, scope, client, redirect, and

@@ -6,9 +6,11 @@
   cancel-during-connect, whose contract is decision 11 and is implemented by
   `8-auth-cancel-connect`, mid-session token refresh, whose reactive contract
   is decision 6 and is implemented by `8-oauth-refresh-wire` and
-  `8-oauth-refresh-samples`, and the persistent protected token cache, whose
-  contract is decision 6 and is implemented by `8-oauth-protected-cache`. The
-  wire shape, static credential families,
+  `8-oauth-refresh-samples`, the persistent protected token cache, whose
+  contract is decision 6 and is implemented by `8-oauth-protected-cache`, and
+  the bare-value credential surface, whose contract is decisions 1-3, 5, 8, and
+  9 and is implemented by `8-auth-bare-value-impl`. The wire shape, static
+  credential families,
   auth-config exchange, OAuth2 engine, interactive consent, and connect
   integration are landed; the remaining v1 limits are listed under
   [Implementation status](#implementation-status) and in
@@ -31,8 +33,9 @@
   mid-session `refresh_auth` request/reply (`Request.refresh_auth = 37`,
   `Response.refresh_auth = 15`); the `hello` handshake gains
   `supports_auth_material`, `supports_auth_config`, and
-  `supports_auth_refresh` capability bits. No existing field changes and no
-  `PROTOCOL_VERSION` bump.
+  `supports_auth_refresh` capability bits. No existing released field changes
+  and no `PROTOCOL_VERSION` bump; the unpublished `ApiKeyAuth.location` field
+  and `ApiKeyLocation` enum are removed before publication (decision 3).
 
 ## Context
 
@@ -41,8 +44,7 @@ host forwards the application's connection string unchanged, and a sidecar
 that wants credentials parses `UID`/`PWD` (or a vendor key) itself. That is
 sufficient for Basic authentication and anonymous access, but not for:
 
-- bearer tokens and API keys delivered through files, environment variables,
-  or literals;
+- bearer tokens and API keys carried as literal connection-string/DSN values;
 - OAuth2, where the host owns the interactive browser flow, PKCE, token
   caching, and refresh, and the sidecar must never see a refresh token or a
   client secret;
@@ -78,8 +80,8 @@ Families, highest precedence first:
 | Precedence | Family | Defining condition | Material |
 |---|---|---|---|
 | 1 | OAuth2 | any `OAuth2*` key | `OAuth2Auth` access token |
-| 2 | API key | any of `ApiKey`, `ApiKeyFile`, `ApiKeyEnv`, `ApiKeyName`, `ApiKeyLocation` | `ApiKeyAuth` |
-| 3 | Bearer | any of `BearerToken`, `BearerTokenFile`, `BearerTokenEnv` | `BearerAuth` |
+| 2 | API key | any of `ApiKey`, `ApiKeyName` | `ApiKeyAuth` |
+| 3 | Bearer | `AccessToken` | `BearerAuth` |
 | 4 | Basic | `UID` and `PWD` both present | `BasicAuth` |
 | 5 | UID-only | `UID` present and `PWD` absent | `UidOnlyAuth` |
 | 6 | Anonymous | no credential key | `AnonymousAuth` |
@@ -97,48 +99,64 @@ Rules:
   credential key is present). A `UID` with an empty `PWD` value is Basic with
   an empty password (the application supplied the key); a `PWD` key that is
   absent selects UID-only.
-- An empty value counts as absent for the token-source keys in decision 2; it
-  does not count as absent for `UID`/`PWD`, whose presence is the signal.
+- An empty value counts as absent for `ApiKey`, `ApiKeyName`, `AccessToken`,
+  `OAuth2AccessToken`, and `OAuth2RefreshToken`; it does not count as absent
+  for `UID`/`PWD`, whose presence is the signal. `ApiKeyName` alone selects
+  the API-key family, and a missing `ApiKey` value is then `IM001`; it does
+  not fall through to anonymous.
 - An unknown key, including a vendor `Authentication=...` key, is forwarded
-  like any other attribute and does not select a family.
+  like any other attribute and does not select a family. A **removed**
+  credential key is not unknown: it is `IM001` before inference, naming the
+  replacement (decision 2).
 
 Inference runs in the host before the auth-config exchange (decision 4), so
 the host knows which family it *would* use and can merge the sidecar's answer.
 
-### 2. Secret sources and precedence
+### 2. Bare credential values and sidecar-owned placement
 
-Bearer tokens, API keys, and pre-acquired OAuth2 access/refresh tokens may
-come from three sources, in this precedence order **(highest first)**:
+The host carries **bare per-connection credential values**. It does not read
+credential files, does not read environment variables, and does not decide
+where an API key is placed. The values are literal connection-string or DSN
+attributes:
 
-1. `<prefix>File` — the value is a path; the secret is the file's first line
-   with leading and trailing ASCII whitespace removed.
-2. `<prefix>Env` — the value is the *name* of an environment variable; the
-   host reads that variable.
-3. `<prefix>` — the literal value in the connection string or DSN.
+| Key | Family | Meaning |
+|---|---|---|
+| `ApiKey` | API key | the secret value; required |
+| `ApiKeyName` | API key | the parameter/header name; optional, and empty counts as absent |
+| `AccessToken` | Bearer | the bearer token value; required |
+| `OAuth2AccessToken` | OAuth2 | a pre-acquired access token; optional |
+| `OAuth2RefreshToken` | OAuth2 | a pre-acquired refresh token; optional |
 
-Only the highest-precedence key with a non-empty value is resolved.
-Lower-precedence keys are ignored and not validated. If the selected source
-cannot yield a value — an unreadable or empty file, or a named variable that
-is unset or empty — the connect fails with `IM001`; it does not fall through.
-This mirrors ADR 0008 §3 and prevents a typo from silently selecting a
-checked-in literal.
-
-- A file path is absolute, or relative to the configuration directory the
-  property loader consulted (never the process CWD), following ADR 0008 §1.
-  No `~` or environment expansion is performed.
 - A literal secret in an application connection string is normal: the
   application supplied it. It is still never logged (decision 9). The setup
   engine does not persist `PWD` or schema properties marked `secret` (ADR
   0005).
-- API keys additionally require `ApiKeyName` (the header or query parameter
-  name). `ApiKeyLocation` is `header` (the default) or `query`; any other
-  value is `IM001`.
-- Bearer material is sent by the sidecar as `Authorization: Bearer <token>`.
-  An API key is sent as the named header or query parameter. Basic is the
-  data source's native user/password mechanism (for HTTP sources,
-  `Authorization: Basic`); UID-only supplies the user without a password.
-  The sidecar maps the material to its adapter's mechanism; the host contract
-  is the family, not the HTTP header.
+- `ApiKeyName` is not placement policy. It names the parameter or header the
+  sidecar should apply, because the name can differ per user or tenant. When
+  it is absent or empty, the sidecar uses its configured default name. The
+  sidecar owns whether the key is applied as a header or a query parameter;
+  the host sends no location field.
+- The sidecar applies the material: Bearer as `Authorization: Bearer
+  <token>`, an API key under the supplied (or default) name in its own chosen
+  placement, and Basic as the data source's native user/password mechanism
+  (for HTTP sources, `Authorization: Basic`); UID-only supplies the user
+  without a password. The host contract is the family and the bare values,
+  not the HTTP header.
+- **Removed keys are rejected, not ignored.** A completed connection string
+  that still sets `ApiKeyFile`, `ApiKeyEnv`, `ApiKeyLocation`, `BearerToken`,
+  `BearerTokenFile`, `BearerTokenEnv`, `OAuth2AccessTokenFile`,
+  `OAuth2AccessTokenEnv`, `OAuth2RefreshTokenFile`, or
+  `OAuth2RefreshTokenEnv` fails with `IM001` before inference. The diagnostic
+  names the removed key and its replacement (or, for `ApiKeyLocation`, that
+  the sidecar owns the placement). Presence is the signal: an empty value is
+  still a removed key, and the error fires even when a valid replacement key
+  is also present. This prevents a stale DSN from silently authenticating
+  with a value the application did not intend.
+- The replacement mapping is: `ApiKeyFile`/`ApiKeyEnv` → `ApiKey`;
+  `BearerToken`/`BearerTokenFile`/`BearerTokenEnv` → `AccessToken`;
+  `OAuth2AccessTokenFile`/`OAuth2AccessTokenEnv` → `OAuth2AccessToken`;
+  `OAuth2RefreshTokenFile`/`OAuth2RefreshTokenEnv` → `OAuth2RefreshToken`;
+  `ApiKeyLocation` has no replacement because the sidecar owns placement.
 
 ### 3. `AuthMaterial` wire shape
 
@@ -170,13 +188,8 @@ message BasicAuth { string user = 1; string password = 2; }
 message UidOnlyAuth { string user = 1; }
 message BearerAuth { string token = 1; }
 message ApiKeyAuth {
-    string name = 1;
-    string value = 2;
-    ApiKeyLocation location = 3;
-}
-enum ApiKeyLocation {
-    API_KEY_LOCATION_HEADER = 0;
-    API_KEY_LOCATION_QUERY = 1;
+    string name = 1;            // optional; empty means the sidecar default
+    string value = 2;           // required secret
 }
 message OAuth2Auth {
     string access_token = 1;
@@ -189,8 +202,11 @@ message OAuth2Auth {
 
 - Exactly one `kind` is set. A missing kind, an empty required field, or a
   `token_type` other than `Bearer` (case-insensitive) is a protocol error
-  (`SQL_ERROR`/`HY000`). The host validates the token response before it
-  builds this message, so a well-behaved host never sends a non-Bearer type.
+  (`SQL_ERROR`/`HY000`). `ApiKeyAuth.value` is required; `ApiKeyAuth.name`
+  may be empty, in which case the sidecar applies its configured default name.
+  `BearerAuth.token` carries the `AccessToken` value and keeps its field name.
+  The host validates the token response before it builds this message, so a
+  well-behaved host never sends a non-Bearer type.
 - The material is per connection, sent once on `connect`. The sidecar holds
   only what the connection needs and zeroizes it on disconnect or free.
 - **Refresh tokens, client secrets, and `code_verifier` values never cross
@@ -310,8 +326,8 @@ defined; all are ASCII case-insensitive connection-string/DSN attributes.
 | `OAuth2DeviceAuthorizationEndpoint` | conditional | device authorization endpoint (https); required for the `device_code` flow unless discovery supplies it |
 | `OAuth2Scope` | no | space-delimited scope string |
 | `OAuth2RedirectUri` | no | loopback redirect; default `http://127.0.0.1:<ephemeral>/callback` |
-| `OAuth2AccessToken` / `OAuth2AccessTokenFile` / `OAuth2AccessTokenEnv` | no | pre-acquired access token sources (decision 2) |
-| `OAuth2RefreshToken` / `OAuth2RefreshTokenFile` / `OAuth2RefreshTokenEnv` | no | refresh token sources (decision 2) |
+| `OAuth2AccessToken` | no | literal pre-acquired access token (decision 2) |
+| `OAuth2RefreshToken` | no | literal pre-acquired refresh token (decision 2) |
 | `OAuth2HttpTimeoutMs` | no | HTTP deadline; default 30000 |
 | `OAuth2InteractiveTimeoutMs` | no | consent wait; default 300000 |
 | `OAuth2CaFile` | no | PEM bundle of trust roots; absolute, or relative to the DLL directory |
@@ -343,10 +359,11 @@ Presets supply only non-secret defaults:
   non-loopback redirect in the authorization-code flow, a `device_code` flow
   with a configured client secret, or a timeout that is not a positive integer
   is `IM001`.
-- Pre-acquired token sources (`OAuth2AccessToken*`) skip discovery and token
+- A literal pre-acquired token (`OAuth2AccessToken`) skips discovery and token
   acquisition for every flow, including `device_code`; the token is sent as-is
-  with unknown expiry. A pre-acquired refresh token may be used for a silent
-  refresh.
+  with unknown expiry. A literal `OAuth2RefreshToken` may be used for a silent
+  refresh. The removed `OAuth2AccessTokenFile`/`Env` and
+  `OAuth2RefreshTokenFile`/`Env` keys are `IM001` (decision 2).
 - A vendor preset catalog is not part of v1: provider metadata comes from the
   sidecar's auth-config (decision 4) or explicit keys. It is deferred
   (decision 10).
@@ -570,9 +587,9 @@ without opening a browser again. It is host-local and adds no wire field.
   no `code_verifier`, no `state`, no in-flight `device_code`, no `UID` text,
   and no issuer text. Client-credentials entries (re-acquirable without
   interaction), entries without a refresh token, entries with unknown expiry,
-  and every static credential family (`BearerToken*`, `ApiKey*`, `PWD`, an
+  and every static credential family (`AccessToken`, `ApiKey`, `PWD`, an
   explicit `OAuth2AccessToken`) stay in-memory only and are never written.
-  A literal, file, or environment token is never cached.
+  A literal token is never cached.
 - **Adjacent secret storage stays out.** Save-password, DSN secret
   persistence, encrypted client-secret storage, and Windows Credential
   Manager remain out of scope: ADR 0005 still stores no secret in a DSN, and
@@ -778,7 +795,7 @@ the client-credentials flow and a pre-acquired token do not.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable `OAuth2CaFile`, malformed PEM in either CA key, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable `OAuth2CaFile`, malformed PEM in either CA key, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -808,7 +825,7 @@ operation, not `08001` (see `docs/test-specs/phase-8/auth-refresh-wire.md`).
   zeroized on drop. `AuthMaterial` construction uses it; the proto message
   itself cannot zeroize, so the host drops it promptly after send and the
   sidecar drops it after use (best effort).
-- Diagnostics name the key or source that failed and never the value. A
+- Diagnostics name the key that failed and never the value. A
   rejected credential is reported by category ("authentication failed"), with
   the OAuth `error` code when the authorization server supplied one, never
   the raw response body.
@@ -822,8 +839,8 @@ operation, not `08001` (see `docs/test-specs/phase-8/auth-refresh-wire.md`).
   `device_code` by name only.
 - The connection string is forwarded to the sidecar unchanged; neither the
   host nor the sidecar logs it, and no wire trace may print it. A future
-  trace facility must redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken*`,
-  `OAuth2RefreshToken*`, `BearerToken*`, and `ApiKey*`.
+  trace facility must redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
+  `OAuth2RefreshToken`, `AccessToken`, and `ApiKey`.
 - The `SQLDriverConnect` `OutConnectionString` echo keeps ADR 0005's rule: a
   secret is echoed only when the application supplied it, and a secret the
   application did not supply is never added. The echo is never logged.
@@ -1019,10 +1036,9 @@ There is no SQL Server capture for this phase; the frozen host contract is
 - **`8-auth-wire-static` — landed.** The additive wire shape
   (`ConnectRequest.auth = 3`, `Request.auth_config = 35`,
   `Response.auth_config = 14`, and the two hello capability bits) in
-  `proto/auth.proto` and `proto/driver.proto`; family inference, file/env/
-  literal secret sources, anonymous/Basic/UID-only/bearer/API-key material,
-  the auth-config exchange and merge, and diagnostic redaction in
-  `sdk/src/odbc/auth.rs`. The mock gains the `auth-*` modes, and the three
+  `proto/auth.proto` and `proto/driver.proto`; family inference,
+  anonymous/Basic/UID-only/bearer/API-key material, the auth-config exchange
+  and merge, and diagnostic redaction in `sdk/src/odbc/auth.rs`. The mock gains the `auth-*` modes, and the three
   samples advertise both bits and accept anonymous/Basic.
 - **`8-oauth-engine` — landed.** The key surface and presets, OIDC discovery,
   PKCE (S256 only), client-credentials and authorization-code token requests,
@@ -1072,6 +1088,16 @@ There is no SQL Server capture for this phase; the frozen host contract is
   store-unavailable fallback, and the `FLEX_ODBC_OAUTH_CACHE_ROOT` test
   override. The follow-up lane-1 task `8-oauth-protected-cache` implements it;
   no code is part of this contract task.
+- **`8-auth-bare-value-surface` — frozen.** Decisions 1-3, 5, 8, and 9 and
+  `docs/test-specs/phase-8/auth-wire.md` freeze the bare-value surface: the
+  host carries `ApiKey` (value) with an optional `ApiKeyName`, `AccessToken`,
+  and literal `OAuth2AccessToken`/`OAuth2RefreshToken`; the sidecar owns
+  API-key placement. `ApiKeyAuth` keeps `name = 1` and `value = 2` and drops
+  `location` and the `ApiKeyLocation` enum; `BearerAuth` is unchanged. The
+  file/env and placement keys are removed, and a connection string that still
+  sets one is `IM001` naming the replacement. The follow-up lane-1 task
+  `8-auth-bare-value-impl` implements it; no code is part of this contract
+  task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
 the DPAPI adapter in `sdk/src/platform.rs`;

@@ -33,7 +33,7 @@ failure SQLSTATEs.
 | Diagnostics | Per-handle diagnostic records, return codes, ANSI/wide text | Supplies `sql_state` and `error_message` for its failures |
 | ODBC attributes | Stores and validates stmt/connect/env attributes | Receives `set_env_attr` and the execution-time values it implies |
 | Configuration | Reads the `ODBCINST.INI` driver key, resolves DSNs and connection strings | Receives the final connection string plus optional auth material |
-| Data-source auth | Infers the credential family, resolves secrets, runs OAuth2 and PKCE | Validates received material or parses the string when no material is sent |
+| Data-source auth | Infers the credential family, carries bare credential values, runs OAuth2 and PKCE | Validates received material, applies the API-key name/placement, or parses the string when no material is sent |
 | Transport auth | TLS client, optional client certificate, bearer token metadata | TLS listener, optional mutual TLS, bearer token check |
 | Data transport | One channel per environment, request ids, deadlines, paging policy, cancel scheduling | gRPC service, one application session per channel |
 | Result conversion | Converts typed cells to the application's C targets | Produces typed cells that match each column's SQL type family |
@@ -182,12 +182,23 @@ handshake:
 
 `AuthMaterial` carries exactly one family: anonymous, basic, UID-only, bearer,
 API key, or OAuth2. The host validates the material before sending it. A
-material with no kind, an empty required field, an unknown API-key location, or
-a non-`Bearer` OAuth2 token type is `HY000`. A host configuration defect, such
-as a missing token source or `PWD` without `UID`, is `IM001`. A sidecar that
-rejects otherwise well-formed credentials answers `28000`. A malformed
+material with no kind, an empty required field, or a non-`Bearer` OAuth2 token
+type is `HY000`. A host configuration defect, such as a missing credential
+value, `PWD` without `UID`, or a removed credential key, is `IM001`. A sidecar
+that rejects otherwise well-formed credentials answers `28000`. A malformed
 `auth_config` reply is `HY000`; an authentication transport failure is `08001`
 while establishing and `08S01` after a session exists.
+
+The host carries **bare values**; the sidecar owns how they are applied. The
+wire material is `ApiKeyAuth { name, value }`, `BearerAuth { token }`, and
+`OAuth2Auth { access_token, ... }`. `ApiKeyAuth.name` is optional: when it is
+empty the sidecar uses its configured default name. The sidecar chooses
+whether the key is a header or a query parameter; there is no location field.
+A sidecar that accepts API keys should document its default name and placement.
+The removed `ApiKeyFile`/`ApiKeyEnv`/`ApiKeyLocation`,
+`BearerToken`/`BearerTokenFile`/`BearerTokenEnv`, and OAuth2
+access/refresh File/Env keys never reach the wire: the host rejects them with
+`IM001` before `auth_config` or `connect`.
 
 # 6. The request and response contract for every operation
 
