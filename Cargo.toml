@@ -50,7 +50,7 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rustls-pki-types = "1"
 sha2 = "0.10"
 getrandom = "0.2"
-base64 = "0.22"
+base64 = "0.23"
 
 [profile.release]
 # catch_unwind at the ODBC FFI boundary requires unwinding: a panic must become
