@@ -220,11 +220,17 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
 
 /// Set an environment attribute.
 ///
-/// Only `SQL_ATTR_ODBC_VERSION` is implemented; it must be set before any
-/// connection handle is allocated under the environment. Both `SQL_OV_ODBC2`
-/// and `SQL_OV_ODBC3` are accepted so the ODBC 2.x allocation wrappers remain
-/// usable. `SQL_OV_ODBC3_80` is above this driver's ODBC 3.5 conformance target
-/// and is rejected with `HY024`.
+/// `SQL_ATTR_ODBC_VERSION` must be set before any connection handle is
+/// allocated under the environment. Both `SQL_OV_ODBC2` and `SQL_OV_ODBC3` are
+/// accepted so the ODBC 2.x allocation wrappers remain usable.
+/// `SQL_OV_ODBC3_80` is above this driver's ODBC 3.5 conformance target and is
+/// rejected with `HY024`.
+///
+/// `SQL_ATTR_OUTPUT_NTS` accepts `SQL_TRUE` and stores no state: the getter
+/// always reports `SQL_TRUE`. It is allowed before or after a connection and on
+/// a host-only environment because it sends no sidecar frame and touches no
+/// sequence-gated value. `SQL_FALSE` is `HYC00`; any other integer is `HY024`.
+/// Any other attribute id is `HY092`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLSetEnvAttr(
     environment_handle: SQLHENV,
@@ -308,6 +314,30 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                         }
                         SQL_ERROR
                     }
+                }
+            }
+            SQL_ATTR_OUTPUT_NTS => {
+                // For this attribute ValuePtr is the integer itself, not a
+                // pointer to it. The set is host-local and stores no state: the
+                // getter always reports SQL_TRUE, and no connection or sidecar
+                // gate applies.
+                let requested = value as isize as SQLINTEGER;
+                if requested == SQL_TRUE as SQLINTEGER {
+                    SQL_SUCCESS
+                } else if requested == SQL_FALSE as SQLINTEGER {
+                    env.diags.set(
+                        "HYC00",
+                        0,
+                        "Optional feature not implemented: SQL_ATTR_OUTPUT_NTS cannot be SQL_FALSE",
+                    );
+                    SQL_ERROR
+                } else {
+                    env.diags.set(
+                        "HY024",
+                        0,
+                        format!("Invalid value {requested} for SQL_ATTR_OUTPUT_NTS"),
+                    );
+                    SQL_ERROR
                 }
             }
             _ => {
@@ -1252,6 +1282,175 @@ mod tests {
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
             SQL_SUCCESS
         );
+    }
+
+    #[test]
+    fn set_env_attr_output_nts_accepts_true_rejects_false_and_other() {
+        let env = handles::alloc_env();
+        let handle = handles::to_handle(env);
+        let env_object = handles::get_env(env).expect("env");
+
+        // SAFETY: freshly allocated live handle; ValuePtr is the integer
+        // itself, not a pointer to it.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_OUTPUT_NTS,
+                    SQL_TRUE as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(get_env_attr(handle, SQL_ATTR_OUTPUT_NTS), (SQL_SUCCESS, 1));
+
+        // SQL_FALSE, including a null ValuePtr (the integer 0), is HYC00.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_OUTPUT_NTS,
+                    SQL_FALSE as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+        // SAFETY: as above; a null ValuePtr is the guarded case under test.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(handle, SQL_ATTR_OUTPUT_NTS, std::ptr::null_mut(), 0),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+
+        // Any other integer is HY024 and stores no state.
+        for invalid in [2isize, -1] {
+            // SAFETY: as above; ValuePtr is the integer itself.
+            unsafe {
+                assert_eq!(
+                    SQLSetEnvAttr(handle, SQL_ATTR_OUTPUT_NTS, invalid as SQLPOINTER, 0),
+                    SQL_ERROR
+                );
+            }
+            assert_eq!(
+                env_object.diags.records()[0].state_str(),
+                "HY024",
+                "value {invalid}"
+            );
+        }
+        assert_eq!(get_env_attr(handle, SQL_ATTR_OUTPUT_NTS), (SQL_SUCCESS, 1));
+
+        // A foreign id stays HY092, checked before the OUTPUT_NTS value.
+        // SAFETY: as above.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(handle, 12_345, std::ptr::null_mut(), 0),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(env_object.diags.records()[0].state_str(), "HY092");
+
+        // The set is allowed after a connection handle is allocated; the
+        // ODBC-version gate does not apply to it.
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        // SAFETY: the environment handle is live and a DBC is allocated.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handle,
+                    SQL_ATTR_OUTPUT_NTS,
+                    SQL_TRUE as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+        }
+        assert_eq!(get_env_attr(handle, SQL_ATTR_OUTPUT_NTS), (SQL_SUCCESS, 1));
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+
+        // A null, freed, or wrong-type handle is SQL_INVALID_HANDLE.
+        // SAFETY: a null handle is never dereferenced.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    std::ptr::null_mut(),
+                    SQL_ATTR_OUTPUT_NTS,
+                    SQL_TRUE as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_INVALID_HANDLE
+            );
+        }
+        let stale = handles::to_handle(handles::alloc_env());
+        assert_eq!(handles::free(SQL_HANDLE_ENV, stale), SQL_SUCCESS);
+        // SAFETY: the freed token is never dereferenced.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    stale,
+                    SQL_ATTR_OUTPUT_NTS,
+                    SQL_TRUE as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_INVALID_HANDLE
+            );
+        }
+        let wrong_type = handles::alloc_dbc(env, 1).expect("dbc");
+        // SAFETY: a DBC token is not an environment handle.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    handles::to_handle(wrong_type),
+                    SQL_ATTR_OUTPUT_NTS,
+                    SQL_TRUE as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_INVALID_HANDLE
+            );
+        }
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(wrong_type)),
+            SQL_SUCCESS
+        );
+        assert_eq!(handles::free(SQL_HANDLE_ENV, handle), SQL_SUCCESS);
+
+        // A configuration-failed environment accepts the set with no sidecar.
+        let _key = TestDriverKey::empty();
+        let host_handle = allocate_environment();
+        let host_id = handles::from_handle(host_handle).expect("handle");
+        let host_env = handles::get_env(host_id).expect("env");
+        assert!(handles::lock(&host_env.sidecar).is_none());
+        // SAFETY: the environment handle is live and host-only.
+        unsafe {
+            assert_eq!(
+                SQLSetEnvAttr(
+                    host_handle,
+                    SQL_ATTR_OUTPUT_NTS,
+                    SQL_TRUE as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                SQLSetEnvAttr(
+                    host_handle,
+                    SQL_ATTR_OUTPUT_NTS,
+                    SQL_FALSE as isize as SQLPOINTER,
+                    0
+                ),
+                SQL_ERROR
+            );
+        }
+        assert_eq!(host_env.diags.records()[0].state_str(), "HYC00");
+        free_environment(host_handle);
     }
 
     #[test]

@@ -213,3 +213,206 @@ fn get_env_attr_host_only_environment() {
 
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }
+
+fn get_output_nts(env: SQLHENV) -> (SQLRETURN, SQLUINTEGER) {
+    get_uinteger(env, SQL_ATTR_OUTPUT_NTS, 4, std::ptr::null_mut())
+}
+
+#[test]
+fn set_env_attr_output_nts_true_is_success() {
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+    let env = alloc_env();
+
+    // SQL_TRUE is accepted and stores no state; the getter keeps its fixed 1.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+
+    // StringLength is ignored for an integer ValuePtr.
+    // SAFETY: the handle is live and ValuePtr is the integer itself.
+    assert_eq!(
+        unsafe { SQLSetEnvAttr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as isize as SQLPOINTER, 4,) },
+        SQL_SUCCESS
+    );
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn set_env_attr_output_nts_false_is_hyc00() {
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+    let env = alloc_env();
+
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_FALSE as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "OUTPUT_NTS SQL_FALSE");
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+
+    // A null ValuePtr is the integer 0 (SQL_FALSE), not HY009.
+    // SAFETY: a null ValuePtr is the guarded case under test.
+    assert_eq!(
+        unsafe { SQLSetEnvAttr(env, SQL_ATTR_OUTPUT_NTS, std::ptr::null_mut(), 0) },
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "OUTPUT_NTS null ValuePtr");
+
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn set_env_attr_output_nts_other_value_is_hy024() {
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+    let env = alloc_env();
+
+    for invalid in [2, -1] {
+        assert_eq!(set_env_attr(env, SQL_ATTR_OUTPUT_NTS, invalid), SQL_ERROR);
+        expect_sqlstate(
+            SQL_HANDLE_ENV,
+            env,
+            "HY024",
+            "OUTPUT_NTS integer other than TRUE/FALSE",
+        );
+    }
+
+    // A pointer to an integer rather than the integer itself is HY024.
+    let mut two: SQLINTEGER = 2;
+    // SAFETY: the pointer is passed as the integer value; it is never
+    // dereferenced by SQLSetEnvAttr.
+    assert_eq!(
+        unsafe {
+            SQLSetEnvAttr(
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                std::ptr::addr_of_mut!(two).cast(),
+                0,
+            )
+        },
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HY024", "OUTPUT_NTS pointer value");
+
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn set_env_attr_output_nts_after_connection_is_allowed() {
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    // The OUTPUT_NTS set is not sequence-gated.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+
+    // The version set keeps its HY010-after-connection gate.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_ENV,
+        env,
+        "HY010",
+        "ODBC version after a connection",
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn set_env_attr_output_nts_on_host_only_env_succeeds() {
+    let _config = DriverConfigFixture::empty();
+    let env = alloc_env();
+
+    // No sidecar frame is needed, so the host-only environment accepts TRUE.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+
+    // FALSE remains HYC00 on the host-only path.
+    assert_eq!(
+        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_FALSE as SQLLEN),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "host-only OUTPUT_NTS FALSE");
+
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn set_env_attr_output_nts_invalid_handle() {
+    // SAFETY: the null handle is never dereferenced.
+    assert_eq!(
+        unsafe {
+            SQLSetEnvAttr(
+                std::ptr::null_mut(),
+                SQL_ATTR_OUTPUT_NTS,
+                SQL_TRUE as isize as SQLPOINTER,
+                0,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    // A DBC token is not an environment handle.
+    assert_eq!(
+        unsafe { SQLSetEnvAttr(dbc, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as isize as SQLPOINTER, 0,) },
+        SQL_INVALID_HANDLE
+    );
+
+    let stale = alloc_env();
+    assert_eq!(free_handle(SQL_HANDLE_ENV, stale), SQL_SUCCESS);
+    assert_eq!(
+        unsafe {
+            SQLSetEnvAttr(
+                stale,
+                SQL_ATTR_OUTPUT_NTS,
+                SQL_TRUE as isize as SQLPOINTER,
+                0,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn set_env_attr_unknown_attribute_is_hy092() {
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+    let env = alloc_env();
+
+    for attribute in [12_345, SQL_ATTR_ACCESS_MODE, SQL_ATTR_CONNECTION_POOLING] {
+        assert_eq!(
+            set_env_attr(env, attribute, SQL_TRUE as SQLLEN),
+            SQL_ERROR,
+            "attribute {attribute}"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_ENV,
+            env,
+            "HY092",
+            "unsupported environment attribute",
+        );
+    }
+
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
