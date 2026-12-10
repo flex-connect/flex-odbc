@@ -184,7 +184,7 @@ fn exec_direct(
         row_limit: row_limit as u64,
     });
     let query_deadline = stmt.attributes.query_timeout();
-    match env.request(request, query_deadline) {
+    match env.request_with_refresh(dbc, request, query_deadline) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -402,7 +402,7 @@ fn prepare(
         query: query.clone(),
     });
     let query_deadline = stmt.attributes.query_timeout();
-    match env.request(request, query_deadline) {
+    match env.request_with_refresh(dbc, request, query_deadline) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -705,7 +705,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             row_limit: row_limit as u64,
         });
         let query_deadline = stmt.attributes.query_timeout();
-        match env.request(request, query_deadline) {
+        match env.request_with_refresh(&dbc, request, query_deadline) {
             Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                 // A SUCCESS_WITH_INFO reply installs the prepared result
                 // exactly like SUCCESS and then returns the warning code.
@@ -1469,7 +1469,8 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
                 start_row: next_start_row,
             });
             let query_deadline = stmt.attributes.query_timeout();
-            let (page, page_return) = match env.request(request, query_deadline) {
+            let (page, page_return) = match env.request_with_refresh(&dbc, request, query_deadline)
+            {
                 Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                     let page_return = handle_operation_ref(&stmt.diags, &operation);
                     match operation.page {
@@ -1936,7 +1937,7 @@ unsafe fn fetch_static(
                 start_row: next as u64,
             });
             let query_deadline = stmt.attributes.query_timeout();
-            let page = match env.request(request, query_deadline) {
+            let page = match env.request_with_refresh(dbc, request, query_deadline) {
                 Ok(response::Body::Operation(operation)) if operation.success => {
                     match operation.page {
                         Some(page) => page,
@@ -2983,7 +2984,7 @@ unsafe fn tables(
 
     let request =
         request::Body::GetTables(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -3192,7 +3193,7 @@ unsafe fn columns(
 
     let request =
         request::Body::GetColumns(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -3437,7 +3438,7 @@ unsafe fn primary_keys(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -3667,7 +3668,7 @@ unsafe fn statistics(
 
     let request =
         request::Body::GetStatistics(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -3927,7 +3928,7 @@ unsafe fn special_columns(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -4170,7 +4171,7 @@ unsafe fn foreign_keys(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -4396,7 +4397,7 @@ unsafe fn procedures(
 
     let request =
         request::Body::GetProcedures(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -4611,7 +4612,7 @@ unsafe fn table_privileges(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -4854,7 +4855,7 @@ unsafe fn column_privileges(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
@@ -5081,7 +5082,7 @@ unsafe fn procedure_columns(
         stmt_id as u64,
         PAGE_SIZE,
     ));
-    match env.request(request, dbc.attributes.connection_timeout()) {
+    match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.

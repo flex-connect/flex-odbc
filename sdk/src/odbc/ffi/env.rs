@@ -168,6 +168,7 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
             supports_auth_material: true,
             supports_auth_config: true,
             supports_static_cursor: true,
+            supports_auth_refresh: true,
         }),
         deadline,
     );
@@ -175,6 +176,7 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
         Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {
             sidecar.set_supports_cancel(hello.supports_cancel);
             sidecar.set_supports_static_cursor(hello.supports_static_cursor);
+            sidecar.set_supports_auth_refresh(hello.supports_auth_refresh);
             sidecar.set_auth_capabilities(AuthCapabilities {
                 supports_auth_material: hello.supports_auth_material,
                 supports_auth_config: hello.supports_auth_config,
@@ -738,6 +740,7 @@ mod tests {
                     supports_auth_material: false,
                     supports_auth_config: false,
                     supports_static_cursor: false,
+                    supports_auth_refresh: false,
                 }),
                 Some(request::Body::FreeEnv(_)) => {
                     self.free_env.store(true, Ordering::SeqCst);
@@ -786,6 +789,7 @@ mod tests {
                     supports_auth_material: false,
                     supports_auth_config: false,
                     supports_static_cursor: false,
+                    supports_auth_refresh: false,
                 }),
                 Some(request::Body::Connect(_)) if !self.reject_hello => {
                     return Err(Status::permission_denied("connect rejected"));
@@ -975,6 +979,7 @@ mod tests {
                     supports_auth_material: false,
                     supports_auth_config: false,
                     supports_static_cursor: false,
+                    supports_auth_refresh: false,
                 }),
                 Some(request::Body::ExecDirect(_))
                     if !self.delayed.swap(true, Ordering::SeqCst) =>

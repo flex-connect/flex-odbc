@@ -135,6 +135,7 @@ impl SessionHandler for TestSession {
                         supports_auth_material: false,
                         supports_auth_config: false,
                         supports_static_cursor: false,
+                        supports_auth_refresh: false,
                     }),
                 ),
                 close: false,
@@ -220,6 +221,7 @@ fn hello(request_id: u64) -> Request {
             supports_auth_material: false,
             supports_auth_config: false,
             supports_static_cursor: false,
+            supports_auth_refresh: false,
         }),
     )
 }

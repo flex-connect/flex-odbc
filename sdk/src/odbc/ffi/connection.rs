@@ -721,6 +721,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
         match env.request(request, dbc.attributes.connection_timeout()) {
             Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                 dbc.connected.store(false, Ordering::Release);
+                dbc.clear_refresh_context();
                 handles::free_statements(dbc_id);
                 handles::free_descriptors(dbc_id);
                 handle_operation_ref(&dbc.diags, &operation)
@@ -730,6 +731,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 // keep the host state in sync so a later connect is not 08002.
                 if operation.sql_state == "08003" {
                     dbc.connected.store(false, Ordering::Release);
+                    dbc.clear_refresh_context();
                     handles::free_statements(dbc_id);
                     handles::free_descriptors(dbc_id);
                 }
@@ -757,6 +759,7 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                     env.shutdown();
                 }
                 dbc.connected.store(false, Ordering::Release);
+                dbc.clear_refresh_context();
                 handles::free_statements(dbc_id);
                 handles::free_descriptors(dbc_id);
                 SQL_ERROR
@@ -923,6 +926,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
     let capabilities = env.auth_capabilities();
     let login_deadline = dbc.attributes.login_timeout();
     dbc.clear_oauth2_cache_key();
+    dbc.clear_refresh_context();
     // A DBC cancel signals this window; the host-side consent and token waits
     // observe it, and it is re-checked before every pre-connect frame
     // (ADR 0009 decision 11).
@@ -1018,6 +1022,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
     }
 
     let mut cache_key = None;
+    let mut refresh_context = None;
     let auth = match selection {
         auth::Selection::Family(family) => {
             if !capabilities.sends_connect_auth() {
@@ -1041,8 +1046,9 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
                     allow_interactive,
                     Some(cancel),
                 ) {
-                    Ok((material, key)) => {
+                    Ok((material, key, context)) => {
                         cache_key = key;
+                        refresh_context = Some(context);
                         Some(material)
                     }
                     Err(error) => {
@@ -1077,8 +1083,9 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             let explicit = parsed.clone().unwrap_or_else(empty_connection_string);
             match auth::oauth2_material(&explicit, Some(&provider), allow_interactive, Some(cancel))
             {
-                Ok((material, key)) => {
+                Ok((material, key, context)) => {
                     cache_key = key;
+                    refresh_context = Some(context);
                     Some(material)
                 }
                 Err(error) => {
@@ -1107,6 +1114,9 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             dbc.ever_connected.store(true, Ordering::Release);
             if let Some(key) = cache_key {
                 dbc.remember_oauth2_cache_key(key);
+            }
+            if let Some(context) = refresh_context {
+                dbc.remember_refresh_context(std::sync::Arc::new(context));
             }
             handle_operation_ref(&dbc.diags, &operation)
         }

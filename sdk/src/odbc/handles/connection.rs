@@ -1,11 +1,12 @@
 //! Connection handle.
 
 use std::collections::HashSet;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
 use crate::oauth::ConnectCancel;
 use crate::oauth::cache::{CacheKey, TokenCache};
+use crate::odbc::auth::RefreshContext;
 use crate::odbc::diag::DiagSink;
 use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
 
@@ -32,6 +33,9 @@ pub struct Connection {
     /// The token-cache partition this connection acquired an OAuth2 token for.
     /// A data call reporting `28000` evicts it so a new connect refreshes.
     oauth2_cache_key: Mutex<Option<CacheKey>>,
+    /// The OAuth2 state a mid-session refresh needs (ADR 0009 decision 6).
+    /// Cleared on disconnect; absent for a non-OAuth2 connection.
+    refresh: Mutex<Option<Arc<RefreshContext>>>,
     /// The connect-in-progress window a DBC cancel observes (ADR 0009 §11).
     connect: ConnectCancel,
     pub diags: DiagSink,
@@ -49,6 +53,7 @@ impl Connection {
             attributes: crate::odbc::attributes::ConnectionAttributes::new(),
             cursor_name_lock: Mutex::new(()),
             oauth2_cache_key: Mutex::new(None),
+            refresh: Mutex::new(None),
             connect: ConnectCancel::new(),
             diags: DiagSink::new(),
         }
@@ -98,6 +103,31 @@ impl Connection {
         if let Some(key) = key {
             TokenCache::global().evict(&key);
         }
+    }
+
+    /// Remember the OAuth2 refresh state a successful connect established.
+    pub(crate) fn remember_refresh_context(&self, context: Arc<RefreshContext>) {
+        *self
+            .refresh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(context);
+    }
+
+    /// Forget the OAuth2 refresh state (a disconnect or a new connect start).
+    pub(crate) fn clear_refresh_context(&self) {
+        *self
+            .refresh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
+    }
+
+    /// The OAuth2 refresh state for this connection, if it connected with
+    /// OAuth2 and has not disconnected.
+    pub(crate) fn refresh_context(&self) -> Option<Arc<RefreshContext>> {
+        self.refresh
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
     }
 
     /// `SQLEndTran` for a connection scope.

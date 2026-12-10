@@ -50,6 +50,9 @@ message Request {
         GetSpecialColumnsRequest get_special_columns = 36;
         // Pre-connect auth configuration exchange (ADR 0009 decision 4).
         AuthConfigRequest auth_config = 35;
+        // Mid-session access-token refresh (ADR 0009 decision 6). Sent only
+        // when both peers advertised `supports_auth_refresh`.
+        RefreshAuthRequest refresh_auth = 37;
         // Out-of-band cancellation control (ADR 0002). Sent only when the
         // sidecar advertised `HelloResponse.supports_cancel`.
         CancelRequest cancel = 30;
@@ -65,6 +68,7 @@ message Response {
         GetInfoResponse get_info = 12;
         DescribeParamResponse describe_param = 13;
         AuthConfigResponse auth_config = 14;
+        RefreshAuthResponse refresh_auth = 15;
         CancelResponse cancel = 30;
     }
 }
@@ -76,6 +80,7 @@ message HelloRequest {
     bool supports_auth_material = 4; // the host can send ConnectRequest.auth
     bool supports_auth_config = 5;   // the host can send auth_config
     bool supports_static_cursor = 6; // the host can ask for a static snapshot
+    bool supports_auth_refresh = 7;  // the host can send refresh_auth
 }
 
 message HelloResponse {
@@ -85,6 +90,7 @@ message HelloResponse {
     bool supports_auth_material = 4; // the sidecar understands ConnectRequest.auth
     bool supports_auth_config = 5;   // the sidecar understands auth_config
     bool supports_static_cursor = 6; // the sidecar can serve a static snapshot
+    bool supports_auth_refresh = 7;  // the sidecar understands refresh_auth
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

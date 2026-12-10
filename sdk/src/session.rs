@@ -70,6 +70,7 @@ impl InFlight {
             request::Body::FreeConnect(request) => (Some(request.connection_id), None),
             request::Body::GetInfo(request) => (Some(request.connection_id), None),
             request::Body::AuthConfig(request) => (Some(request.connection_id), None),
+            request::Body::RefreshAuth(request) => (Some(request.connection_id), None),
             request::Body::Prepare(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }

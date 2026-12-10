@@ -8,6 +8,8 @@
 //! Secret values live behind [`Secret`] until the proto message is built, and
 //! diagnostics name the key, never the value.
 
+use std::sync::Mutex;
+
 use flex_odbc_proto::{
     AnonymousAuth, ApiKeyAuth, AuthConfigRequest, AuthConfigResponse, AuthMaterial, AuthMethod,
     BasicAuth, BearerAuth, OAuth2Auth, OAuth2Provider, UidOnlyAuth, auth_material,
@@ -676,10 +678,15 @@ fn resolve_endpoints(
 /// One acquired OAuth2 token and the cache partition it occupies.
 ///
 /// `cache_key` is `None` for a pre-acquired access token, which has no cache
-/// entry to evict when the data source later rejects it.
+/// entry to evict when the data source later rejects it. `config`,
+/// `token_endpoint`, and `refresh_token` are retained so the connection can
+/// refresh mid-session (ADR 0009 decision 6).
 pub(crate) struct TokenAcquisition {
     pub auth: ResolvedAuth,
     pub cache_key: Option<CacheKey>,
+    pub config: OAuth2Config,
+    pub token_endpoint: Option<String>,
+    pub refresh_token: Option<Secret<String>>,
 }
 
 /// The device-grant seams one acquisition uses (RFC 8628).
@@ -731,6 +738,9 @@ pub(crate) fn acquire_oauth2(
                 issuer: config.issuer.clone().unwrap_or_default(),
             },
             cache_key: None,
+            config: config.clone(),
+            token_endpoint: config.token_endpoint.clone(),
+            refresh_token: config.refresh_token.clone(),
         });
     }
 
@@ -864,10 +874,184 @@ pub(crate) fn acquire_oauth2(
             } else {
                 entry.scope.clone()
             },
-            issuer: issuer.unwrap_or_default(),
+            issuer: issuer.clone().unwrap_or_default(),
         },
         cache_key: Some(key),
+        config: config.clone(),
+        token_endpoint: Some(token_endpoint),
+        refresh_token: entry
+            .refresh_token
+            .clone()
+            .or_else(|| config.refresh_token.clone()),
     })
+}
+
+/// The per-connection state a mid-session access-token refresh needs
+/// (ADR 0009 decision 6).
+///
+/// The tokens are secret; `Debug` prints only the endpoint and partition.
+pub(crate) struct RefreshContext {
+    config: OAuth2Config,
+    token_endpoint: Option<String>,
+    cache_key: Option<CacheKey>,
+    issuer: String,
+    current: Mutex<Secret<String>>,
+    refresh_token: Mutex<Option<Secret<String>>>,
+}
+
+impl RefreshContext {
+    pub(crate) fn new(
+        config: OAuth2Config,
+        token_endpoint: Option<String>,
+        cache_key: Option<CacheKey>,
+        access_token: Secret<String>,
+        refresh_token: Option<Secret<String>>,
+        issuer: String,
+    ) -> Self {
+        Self {
+            config,
+            token_endpoint,
+            cache_key,
+            issuer,
+            current: Mutex::new(access_token),
+            refresh_token: Mutex::new(refresh_token),
+        }
+    }
+
+    fn rejected(&self) -> Secret<String> {
+        Secret::new(
+            self.current
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .expose()
+                .clone(),
+        )
+    }
+
+    fn fallback_refresh(&self) -> Option<Secret<String>> {
+        self.refresh_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .as_ref()
+            .map(|token| Secret::new(token.expose().clone()))
+    }
+
+    fn replace(&self, access_token: Secret<String>, refresh_token: Option<Secret<String>>) {
+        *self
+            .current
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = access_token;
+        *self
+            .refresh_token
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = refresh_token;
+    }
+}
+
+impl std::fmt::Debug for RefreshContext {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("RefreshContext")
+            .field("token_endpoint", &self.token_endpoint)
+            .field("cache_key", &self.cache_key)
+            .finish_non_exhaustive()
+    }
+}
+
+/// The access token a mid-session refresh produced, with the metadata the
+/// `refresh_auth` frame carries.
+pub(crate) struct RefreshedToken {
+    pub access_token: Secret<String>,
+    pub token_type: String,
+    pub expires_at_unix_seconds: i64,
+    pub scope: String,
+    pub issuer: String,
+}
+
+/// Acquire a replacement access token for a rejected one (ADR 0009 decision
+/// 6).
+///
+/// Non-interactive only: it reuses another connection's fresher token under
+/// the same cache partition, or runs the refresh grant with a cached or
+/// fallback refresh token. It never starts an authorization-code, device-code,
+/// or client-credentials flow. An `invalid_grant` evicts the cache entry.
+pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken, AuthError> {
+    let now = unix_now();
+    let rejected = context.rejected();
+    let fallback = context.fallback_refresh();
+    let transport = crate::oauth::http::transport();
+    let refresh = |refresh_token: &str| -> Result<token::AccessToken, AuthError> {
+        let Some(endpoint) = context.token_endpoint.as_deref() else {
+            return Err(AuthError::authorization(
+                "the OAuth2 access token was rejected and no token endpoint is available to refresh it",
+            ));
+        };
+        let request = token::refresh_request(&context.config, endpoint, refresh_token)?;
+        token::exchange(&*transport, &request, context.config.http_timeout)
+    };
+
+    let entry = match context.cache_key {
+        Some(key) => TokenCache::global().refresh_rejected(
+            &key,
+            now,
+            rejected.expose(),
+            fallback.as_ref().map(|token| token.expose().as_str()),
+            refresh,
+        )?,
+        None => {
+            let Some(refresh_token) = fallback.as_ref() else {
+                return Err(AuthError::authorization(
+                    "the OAuth2 access token was rejected and no refresh token is available",
+                ));
+            };
+            let refresh_token = refresh_token.expose();
+            let token = refresh(refresh_token)?;
+            return Ok(finish_refresh(context, token, now, refresh_token));
+        }
+    };
+
+    let refreshed = RefreshedToken {
+        access_token: entry.access_token.clone(),
+        token_type: entry.token_type.clone(),
+        expires_at_unix_seconds: entry.expires_at as i64,
+        scope: if entry.scope.is_empty() {
+            context.config.scope.clone().unwrap_or_default()
+        } else {
+            entry.scope.clone()
+        },
+        issuer: context.issuer.clone(),
+    };
+    context.replace(refreshed.access_token.clone(), entry.refresh_token.clone());
+    Ok(refreshed)
+}
+
+fn finish_refresh(
+    context: &RefreshContext,
+    token: token::AccessToken,
+    now: u64,
+    used_refresh: &str,
+) -> RefreshedToken {
+    let expires_at = token
+        .expires_in
+        .map(|seconds| now.saturating_add(seconds))
+        .unwrap_or(0);
+    let scope = token
+        .scope
+        .clone()
+        .unwrap_or_else(|| context.config.scope.clone().unwrap_or_default());
+    let rotated = token
+        .refresh_token
+        .clone()
+        .or_else(|| Some(Secret::new(used_refresh.to_owned())));
+    let refreshed = RefreshedToken {
+        access_token: token.access_token.clone(),
+        token_type: token.token_type.clone(),
+        expires_at_unix_seconds: expires_at as i64,
+        scope,
+        issuer: context.issuer.clone(),
+    };
+    context.replace(refreshed.access_token.clone(), rotated);
+    refreshed
 }
 
 /// Resolve the merged OAuth2 configuration and acquire one access token.
@@ -881,7 +1065,7 @@ pub(crate) fn oauth2_material(
     provider: Option<&OAuth2Provider>,
     allow_interactive: bool,
     cancel: Option<&ConnectCancel>,
-) -> Result<(AuthMaterial, Option<CacheKey>), AuthError> {
+) -> Result<(AuthMaterial, Option<CacheKey>, RefreshContext), AuthError> {
     let merged = match provider {
         Some(provider) => merge_provider_defaults(explicit, provider),
         None => explicit.clone(),
@@ -917,9 +1101,32 @@ pub(crate) fn oauth2_material(
             cancel,
         },
     )?;
-    let material = acquisition.auth.into_material();
+    let TokenAcquisition {
+        auth,
+        cache_key,
+        config,
+        token_endpoint,
+        refresh_token,
+    } = acquisition;
+    let (access_token, issuer) = match &auth {
+        ResolvedAuth::OAuth2 {
+            access_token,
+            issuer,
+            ..
+        } => (access_token.clone(), issuer.clone()),
+        _ => unreachable!("acquire_oauth2 always returns OAuth2 material"),
+    };
+    let context = RefreshContext::new(
+        config,
+        token_endpoint,
+        cache_key,
+        access_token,
+        refresh_token,
+        issuer,
+    );
+    let material = auth.into_material();
     validate_material(&material)?;
-    Ok((material, acquisition.cache_key))
+    Ok((material, cache_key, context))
 }
 
 fn unix_now() -> u64 {

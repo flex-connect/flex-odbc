@@ -90,6 +90,10 @@ impl RequestRouter {
                     close: false,
                 };
             }
+            request::Body::RefreshAuth(_) => {
+                // The sample does not advertise `supports_auth_refresh`.
+                ResponseFactory::failure("HY000", "refresh_auth is not supported")
+            }
             request::Body::Connect(connect) => ConnectionHandler::connect(
                 backend,
                 connect.connection_id,

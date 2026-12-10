@@ -96,6 +96,19 @@ message OAuth2Provider {
     repeated OAuth2Flow flows = 6;
 }
 
+// Mid-session access-token replacement (ADR 0009 decision 6). Sent only when
+// both peers advertised `supports_auth_refresh`.
+message RefreshAuthRequest {
+    uint64 connection_id = 1;
+    OAuth2Auth auth = 2;
+}
+
+message RefreshAuthResponse {
+    bool success = 1;
+    string sql_state = 2;
+    string error_message = 3;
+}
+
 enum OAuth2Flow {
     OAUTH2_FLOW_UNSPECIFIED = 0;
     OAUTH2_FLOW_AUTHORIZATION_CODE = 1;

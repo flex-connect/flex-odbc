@@ -38,11 +38,13 @@ type GetDiagRecFn = unsafe extern "system" fn(
     i16,
     *mut i16,
 ) -> SqlReturn;
+type ExecDirectFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> SqlReturn;
 
 const SQL_SUCCESS: SqlReturn = 0;
 const SQL_ERROR: SqlReturn = -1;
 const SQL_HANDLE_ENV: i16 = 1;
 const SQL_HANDLE_DBC: i16 = 2;
+const SQL_HANDLE_STMT: i16 = 3;
 const SQL_NTS: i16 = -3;
 const SQL_DRIVER_NOPROMPT: u16 = 0;
 
@@ -98,6 +100,11 @@ fn library() -> Library {
 
 /// Run `body` with the mock sidecar as the configured implementation.
 fn with_mock(mode: &str, body: impl FnOnce(&Library)) {
+    with_mock_env(mode, &[], body);
+}
+
+/// Run `body` with the mock sidecar configured with extra environment values.
+fn with_mock_env(mode: &str, extra: &[(&'static str, &str)], body: impl FnOnce(&Library)) {
     let mock = mock_sidecar_path();
     assert!(
         mock.is_file(),
@@ -108,6 +115,9 @@ fn with_mock(mode: &str, body: impl FnOnce(&Library)) {
     let _config = DriverConfigFixture::with_sidecar(mock.as_path());
     let env = EnvGuard::new();
     env.set("MOCK_SIDECAR_MODE", mode);
+    for &(name, value) in extra {
+        env.set(name, value);
+    }
 
     let library = library();
     body(&library);
@@ -161,15 +171,15 @@ fn driver_connect(library: &Library, dbc: SqlHandle, text: &str) -> SqlReturn {
     }
 }
 
-fn diag_state(library: &Library, dbc: SqlHandle) -> String {
+fn diag_state(library: &Library, handle_type: i16, handle: SqlHandle) -> String {
     let get: Symbol<GetDiagRecFn> = unsafe { library.get(b"SQLGetDiagRec\0") }.expect("get diag");
     let mut state = [0u8; 6];
     let mut native: i32 = 0;
     // SAFETY: the buffers are sized and the handle is live.
     let return_code = unsafe {
         get(
-            SQL_HANDLE_DBC,
-            dbc,
+            handle_type,
+            handle,
             1,
             state.as_mut_ptr(),
             &mut native,
@@ -195,7 +205,7 @@ fn oauth2_noprompt_without_a_token_reports_28000_via_diag_rec() {
             driver_connect(library, handles.dbc, connection_string),
             SQL_ERROR
         );
-        assert_eq!(diag_state(library, handles.dbc), "28000");
+        assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "28000");
         free_pair(library, &handles);
     });
 }
@@ -213,7 +223,7 @@ fn oauth2_discovery_network_failure_reports_08001_via_diag_rec() {
             driver_connect(library, handles.dbc, connection_string),
             SQL_ERROR
         );
-        assert_eq!(diag_state(library, handles.dbc), "08001");
+        assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "08001");
         free_pair(library, &handles);
     });
 }
@@ -232,4 +242,59 @@ fn pre_acquired_access_token_connects_without_network() {
         );
         free_pair(library, &handles);
     });
+}
+
+#[test]
+fn oauth2_rejection_without_refresh_capability_is_28000_via_diag_rec() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.txt");
+    let report_text = report.display().to_string();
+    with_mock_env(
+        "auth-material-only",
+        &[
+            ("MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE", "28000"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(
+                driver_connect(library, handles.dbc, "OAuth2AccessToken=abi-refresh-gate"),
+                SQL_SUCCESS
+            );
+
+            // SAFETY: the symbols have the ODBC ABI asserted above.
+            let alloc: Symbol<AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("alloc");
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the output pointer is writable and the connection is live.
+            assert_eq!(
+                unsafe { alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt) },
+                SQL_SUCCESS
+            );
+            let exec: Symbol<ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("exec direct");
+            let mut text = b"SELECT 1\0".to_vec();
+            // SAFETY: the text is NUL-terminated and the statement is live.
+            assert_eq!(
+                unsafe { exec(stmt, text.as_mut_ptr(), SQL_NTS as i32) },
+                SQL_ERROR
+            );
+            assert_eq!(
+                diag_state(library, SQL_HANDLE_STMT, stmt),
+                "28000",
+                "the capability-gated rejection is surfaced unchanged"
+            );
+
+            let recorded = std::fs::read_to_string(&report).unwrap_or_default();
+            assert!(
+                !recorded.contains("request refresh_auth"),
+                "a sidecar without the bit must never receive refresh_auth: {recorded}"
+            );
+
+            let free: Symbol<FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("free");
+            assert_eq!(unsafe { free(SQL_HANDLE_STMT, stmt) }, SQL_SUCCESS);
+            free_pair(library, &handles);
+        },
+    );
 }
