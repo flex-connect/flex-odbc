@@ -494,7 +494,8 @@ New-ItemProperty -Path $key -Name TransportTokenFile -Value 'sidecar.token' `
 
 The queued `7-grpc-system-trust` makes `scripts\build-sdk.ps1 -Register` take
 the endpoint and credential without `-TlsCa`; until it lands the script still
-requires `-TlsCa`, and the driver ignores the value it writes. The full key
+requires `-TlsCa` and the driver still reads the `TransportTlsCa` value it
+writes. The full key
 reference, endpoint
 grammar, TLS provisioning, and
 the configuration and transport failure SQLSTATE table are in

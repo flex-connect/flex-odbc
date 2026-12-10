@@ -60,8 +60,9 @@ certificate pair), because the driver key must carry a usable TLS gRPC
 configuration. Server trust comes from the Windows system store (ADR 0008
 decisions 1-2). The queued `7-grpc-system-trust` updates the script: it removes
 `-TlsCa` and the `TransportTlsCa` write and adds the client-certificate
-options. Until that task lands the script still requires `-TlsCa`, and the
-driver ignores the value it writes. Registration requires elevation; run the
+options. Until that task lands the script still requires `-TlsCa` and the
+driver still reads the `TransportTlsCa` value it writes. Registration requires
+elevation; run the
 script from an elevated shell to avoid the prompt. The default build does not
 register; the Driver Manager steps at the end of CI's `build-test` job run
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which provisions
