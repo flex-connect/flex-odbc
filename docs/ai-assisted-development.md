@@ -209,7 +209,7 @@ PowerShell, because the build tree and the queue are both local to it.
 .\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
 .\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath 'C:\src\flex-odbc\target\queue\tasks.json'
 
-# Run one task, or drain after the in-flight task.
+# Run one task, or ask a running lane to drain after the in-flight task.
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
 .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
 

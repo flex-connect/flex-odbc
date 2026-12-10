@@ -964,8 +964,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   front-matter description still names `.claude/queue/tasks.json` even though
   the queue is `target/queue/tasks.json`. `.claude/agents/task-architect.md`
   still creates the branch with `git checkout main` / `git pull` and checkpoints
-  the queue by hand instead of through the locked command. The run-mode and
-  `-Plan` briefs in `scripts/queue-runner.ps1` carry the lane number, the
+  the queue by hand instead of through the locked command. The run-mode briefs
+  in `scripts/queue-runner.ps1` and the planner brief in
+  `scripts/queue-planner.ps1` carry the lane number, the
   branch-from-`origin/main` rule, and the `-Checkpoint` command until the agent
   files can be edited; `docs/queue-lanes.md` is the contract.
 - Expected: the planner assigns `queue: 1` to Phase 5 work and `queue: 2` to

@@ -26,22 +26,17 @@ failed-check gate from #195.
 
 ### Setting resolution and precedence
 
-Queue-level key `check_wait_minutes` (integer minutes). Script parameter
-`-CheckWaitMinutes <int>`; `0` means unset. Resolver
+Queue-level key `check_wait_minutes` (integer minutes). Resolver
 `Get-CheckWaitMinutes($queue)` returns, in order:
 
-1. `-CheckWaitMinutes` when it is greater than `0`;
-2. `$queue.check_wait_minutes` when the property is present and greater than
+1. `$queue.check_wait_minutes` when the property is present and greater than
    `0`;
-3. `15`.
+2. `15`.
 
-A negative or zero CLI value and a negative, zero, or absent queue value both
-fall through to the next rule. Keep the existing `Get-TaskTimeout` /
-`Get-StageTimeout` shape: the parameter wins, then the queue field, then the
-default. Read the CLI value unqualified (`$CheckWaitMinutes`), as
-`Get-TaskTimeout` reads `$TaskTimeoutMinutes`, so the self-test can set and
-restore `$script:CheckWaitMinutes` in its own script scope and have dynamic
-lookup expose it to the resolver.
+A negative, zero, or absent queue value falls through to the default. There is
+no per-run CLI override; change the queue setting instead. Keep the existing
+`Get-TaskTimeout` / `Get-StageTimeout` shape: the queue field, then the
+default.
 
 ### Two sequential budgets
 
@@ -102,7 +97,7 @@ with `GetNewClosure()`.
 | `first-probe-registers` | first `Probe` call returns a real check line | helper returns that result, one probe, `Sleep` never called |
 | `registration-succeeds-after-retries` | `Probe` returns `no checks reported` twice, then a real line | helper returns the third result; fake clock advanced 20s |
 | `registration-budget-expires` | `WaitMinutes 1`; `Probe` always `no checks reported` | helper returns `$null`; exactly 6 probes (t=0,10,20,30,40,50); clock reaches 60s |
-| `setting-precedence` | queue without the field, then `check_wait_minutes = 12`, then CLI override | `15`, then `12`, then the override (`$script:CheckWaitMinutes` set and restored) |
+| `setting-precedence` | queue without the field, then `check_wait_minutes = 12` | `15`, then `12` |
 | `completed-failure-blocks` | `COMPLETED`/`FAILURE`, `COMPLETED`/`SUCCESS`, non-`COMPLETED` `CheckRun`s | `Ok = $false`, `Ok = $true`, `Ok = $false` |
 | `missing-rollup-blocks` | `Get-CheckVerdict $null` and `@()` | both `Ok = $false` |
 
@@ -133,11 +128,10 @@ Expected after implementation: six `PASS` lines, then
 
 ## Docs that must change with the implementation (coder/architect)
 
-- `scripts/queue-runner.ps1` header: document `-CheckWaitMinutes` and
-  `-SelfTestCheckWait`.
+- `scripts/queue-runner.ps1` header: document `-SelfTestCheckWait`.
 - `docs/queue-lanes.md`: document the queue-level `check_wait_minutes`
-  (default `15`), the CLI override, and that delivery waits out registration
-  and completion separately.
+  (default `15`) and that delivery waits out registration and completion
+  separately.
 
 ## Conflicts / pending
 

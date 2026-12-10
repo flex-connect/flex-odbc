@@ -13,7 +13,7 @@ Argument: `$ARGUMENTS`
 
 Run the matching command with the PowerShell tool and relay its output:
 
-- `init`: `.\scripts\queue-runner.ps1 -Plan`
+- `init`: `.\scripts\queue-planner.ps1`
 - `next`: `.\scripts\queue-runner.ps1 -Once`
 - `status` (default): `.\scripts\queue-runner.ps1 -Status`
 - `unblock <id>`: `.\scripts\queue-runner.ps1 -Unblock <id>`

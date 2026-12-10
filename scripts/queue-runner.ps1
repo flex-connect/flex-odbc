@@ -19,13 +19,14 @@ missing; the primary checkout is never used for lane work. Both lanes take the
 same absolute `-QueuePath`, because each worktree has its own `target/`. Every
 queue read-modify-write the runner performs takes `Enter-QueueLock`, so the
 lanes and the architect's `-Checkpoint` calls cannot lose an update. A run
-with nothing runnable sleeps `-IdlePollSeconds` (default 30) and re-reads the
+with nothing runnable sleeps 30 seconds and re-reads the
 queue, so a lane stays up until it is stopped and picks up tasks that become
 runnable later (a dependency completing, an `-Unblock`, a `-SetLane` move, or
-a newly planned task); `-Once` and `-MaxTasks` still exit at their limit. A run
-stops cleanly with `-StopAfterCurrent`, a lane-scoped `lane<N>.stop` sentinel
-beside the queue file, or Ctrl+C: it finishes the in-flight task and its
-delivery before exiting. See docs/queue-lanes.md.
+a newly planned task); `-Once` exits after one task. A run
+stops cleanly with a lane-scoped `lane<N>.stop` sentinel beside the queue file
+(written from another shell by `-StopAfterCurrent` or `-GracefullyStop`) or
+Ctrl+C: it finishes the in-flight task and its delivery before exiting. See
+docs/queue-lanes.md.
 
 The queue lives under `target/queue/` because the harness guards `.claude/`
 against writes. A task is killed at `task_timeout_minutes`; a stage that makes
@@ -44,11 +45,10 @@ task's merged commit touched `samples/`. It reads the local queue and local git
 history only; no network or `gh`.
 
 .NOTES
-`-QueueNumber 1|2` is required for a run and for `-SetLane`; `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-CompleteTask`, `-Checkpoint`,
-and `-AddTask` work without it.
-A run ignores `-RepoRoot`: lane N always resolves `.worktrees\lane<N>` under
-the primary checkout.
+`-QueueNumber 1|2` is required for a run, `-SetLane`, `-StopAfterCurrent`, and
+`-GracefullyStop`; `-Status`, `-Progress`, `-Unblock`, `-Remove`, `-Checkpoint`,
+and `-AddTask` work without it. Run `scripts/queue-planner.ps1` to plan.
+A run resolves lane N under `.worktrees\lane<N>` of the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
 include finished tasks. `-Status -QueueNumber N` filters to one lane;
 `-Progress -QueueNumber N` filters the report the same way. Add `-Diagram` to
@@ -59,18 +59,6 @@ dependencies they transitively wait on.
 `-Remove <task-id>` takes the queue lock and drops a task record, refusing a
 claimed task and printing the removed status. It is the locked alternative to
 hand-editing `tasks.json`; use `-Unblock` to retry or `-SetLane` to move a task.
-
-`-CompleteTask <task-id> [-Pr <url>]` takes the queue lock and closes
-a `claimed` or `blocked` task whose PR was merged outside the runner, such as a
-task at stage `pr_open` or a blocked task. It refuses an unknown id and any
-other status. It resolves the PR from `-Pr` when given and otherwise from the
-task's `pr` field, reads the state with `gh pr view <n> --json state`, and
-proceeds only when it is `MERGED`; an `OPEN` or `CLOSED` PR is refused. When
-`gh` cannot be read, it proceeds only when `-Pr` was supplied as an explicitly
-verified URL. It sets `status` to `done` and `stage` to `merged`, records the
-PR, clears the claim and `last_error`, stamps `finished_at`, and appends a
-`merged` progress event. The lock is released before the `gh` call and re-taken
-before the write.
 
 `-AddTask <file>` reads one JSON task record and appends it under the queue
 lock, refusing an existing id, any status other than `pending`, and a `branch`
@@ -105,32 +93,22 @@ path so both lanes and every `-Checkpoint` see one queue.
 
 Delivery waits for CI in two sequential budgets: first for a queued check run
 to register, then a fresh budget for it to finish. Each is
-`check_wait_minutes` (default 15) from the queue; `-CheckWaitMinutes N`
-overrides it for one run. Only completed non-success conclusions fail; a check
-still IN_PROGRESS or QUEUED when the completion budget expires keeps waiting
-under a hard cap of one more `check_wait_minutes`, then fails with the pending
-names. The rollup verdict, not the watch exit code, decides the merge.
+`check_wait_minutes` (default 15) from the queue. Only completed non-success
+conclusions fail; a check still IN_PROGRESS or QUEUED when the completion
+budget expires keeps waiting under a hard cap of one more
+`check_wait_minutes`, then fails with the pending names. The rollup verdict,
+not the watch exit code, decides the merge.
 
-A failed rollup is not counted immediately: each delivery reruns the failing
-workflow runs with `gh run rerun <id> --failed` up to `check_rerun_attempts`
-(default 1, 0 disables) or `-CheckRerunAttempts N` (used when N is greater than
-0), records a `checks-rerun` event naming the run ids, and waits a bounded
-budget for the rerun to start before judging the rollup again. Only an exhausted
-budget or an unextractable run id records `checks-failed`.
-
-Blocked-task recovery runs in three layers. (1) The bounded CI rerun above.
-(2) After attempt exhaustion the runner fingerprints each blocked `last_error`,
-normalizing timestamps, temp paths, and hashes, and auto-unblocks a task only
-when the error is a known transient class (CI flake, gh/network, killed stage
-timeout, dirty worktree), at most once per distinct fingerprint; it records an
-`auto-unblock` event with the class and fingerprint. (3) With `-TriageOnBlock`,
-a read-only `claude -p` (plan permission mode; no Write/Edit) returns a strict
-JSON verdict `{"action":"retry|skip|defer|escalate","reason":"...","evidence":"..."}`
-and the runner, the sole mutator, applies it under a fresh queue lock: retry
+Blocked-task recovery is a read-only triage by default. A `claude -p` in plan
+permission mode (no Write/Edit) returns a strict JSON verdict
+`{"action":"retry|skip|defer|escalate","reason":"...","evidence":"..."}` and
+the runner, the sole mutator, applies it under a fresh queue lock: retry
 resets attempts with a hard budget of two per task, skip keeps the task blocked
 with the reason, defer keeps it blocked and prints a ready-to-paste
-docs/deferred.md entry, and escalate pauses the lane without killing it. The
-default run stays deterministic because triage runs only when requested.
+docs/deferred.md entry, and escalate pauses the lane without killing it. Triage
+runs after a delivery or architect block and at the top of each iteration.
+`-NoTriageOnBlock` opts out for a deterministic run. Two consecutive invalid
+verdicts settle the task without spawning another triage child.
 
 While checks are waited for, the runner polls PR mergeability. GitHub reports
 `mergeable: UNKNOWN` while it recomputes after a push, so the runner polls that
@@ -141,17 +119,20 @@ wait immediately, but only a conflict verified with a refreshed local
 records a `pr-conflict` event naming the paths and repairs the branch. A report
 with no local paths is not a conflict and records nothing; a conflict seen
 between that check and the repair records `pr-conflict-unverified`, waits one
-poll interval, and re-samples without consuming `conflict_repair_attempts`. A
-fresh `claude -p` repair agent then replays the reviewed branch commits onto
-`origin/main`, reports the new tip, and does not push (the agent's allowlist
-does not cover the force-push form). Before spawning it, the runner records
-the reviewed commit subjects and the current remote tip
-(`git rev-parse origin/<branch>` after a fetch); after a zero exit it requires a non-empty replay that still contains
-every recorded subject, then force-pushes with that tip as an explicit lease.
-A failed lease is a failed repair, never a plain push. Repair is bounded by
-`conflict_repair_attempts` (default 1, per delivery attempt) or
-`-ConflictRepairAttempts N`. If repair is exhausted or fails, the attempts
-policy chooses pending or blocked.
+poll interval, and re-samples without consuming `conflict_repair_attempts`. The
+local check merges `origin/<branch>` (falling back to the local branch) with
+`git merge-tree --write-tree --name-only --no-messages`, so diagnostics are
+never mistaken for paths. A fresh `claude -p` repair agent then replays the
+reviewed branch commits onto `origin/main`, reports the new tip, and does not
+push (the agent's allowlist does not cover the force-push form). Before
+spawning it, the runner records the reviewed commit subjects and the current
+remote tip (`git rev-parse origin/<branch>` after a fetch); after a zero exit
+it requires a non-empty replay that still contains every recorded subject,
+then force-pushes with that tip as an explicit lease. A failed lease is a
+failed repair, never a plain push. Repair is bounded by
+`conflict_repair_attempts` (default 1, per delivery attempt). An exhausted or
+failed repair blocks the task immediately, regardless of remaining attempts,
+and the triage pass decides what happens next.
 
 `-SelfTestCheckWait` runs the ten check-wait self-tests (no queue file or
 network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
@@ -159,24 +140,23 @@ lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestTooling` covers the diagram, attempt-summary, conflict-path,
 conflict-state, task-branch-gate, and replay-subject-gate helpers.
-`-SelfTestTriage` runs the blocked-task-recovery self-tests (error
-fingerprinting, transient
-classification, the CI rerun setting, the triage budget guard, verdict parsing,
-the triage log path, and the auto-unblock decision) the same way, and
+`-SelfTestTriage` runs the blocked-task-recovery self-tests (the triage budget
+guard, verdict parsing, and the triage log path) the same way, and
 `-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
 sentinel path.
 
-A run stops in three ways. `-StopAfterCurrent` exits after the current task's
-delivery (or immediately when nothing is runnable). A `lane<N>.stop` file
-beside the queue — `Join-Path (Split-Path -Parent $QueuePath) 'lane1.stop'` —
-is checked every iteration, including while idle; the runner prints that it is
-draining, removes the file, and exits after the in-flight task and its delivery
-complete. The other lane's file is ignored and left in place. Ctrl+C drains the
-same way: the first press prints `finishing <task-id> then exiting; press
-Ctrl+C again to abort` and the second press aborts. The handler never kills the
-architect process or abandons a claimed task, and delivery always completes
-before exit. A hard-killed claim is reclaimed after `lease_minutes` or once the
-owner PID is gone; a clean drain leaves no claim.
+A run stops in two ways. A `lane<N>.stop` file beside the queue —
+`Join-Path (Split-Path -Parent $QueuePath) 'lane1.stop'` — is checked every
+iteration, including while idle; the runner prints that it is draining, removes
+the file, and exits after the in-flight task and its delivery complete. Write
+it from another shell with `-QueueNumber N -StopAfterCurrent` (or
+`-GracefullyStop`); those switches only write the sentinel and exit. The other
+lane's file is ignored and left in place. Ctrl+C drains the same way: the first
+press prints `finishing <task-id> then exiting; press Ctrl+C again to abort`
+and the second press aborts. The handler never kills the architect process or
+abandons a claimed task, and delivery always completes before exit. A
+hard-killed claim is reclaimed after `lease_minutes` or once the owner PID is
+gone; a clean drain leaves no claim. Use `-Once` for a bounded one-task run.
 
 A lane runner creates its branch from `origin/main` (`git fetch origin` then
 `git checkout -b <branch> origin/main`) and never checks out local `main`.
@@ -196,11 +176,11 @@ The progress event contract is docs/queue-progress.md; the runner brief carries
 it to the task architect.
 
 .EXAMPLE
-.\scripts\queue-runner.ps1 -Plan
+.\scripts\queue-planner.ps1
 .\scripts\queue-runner.ps1 -QueueNumber 1
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
 .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
-New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
+.\scripts\queue-runner.ps1 -QueueNumber 1 -GracefullyStop
 .\scripts\queue-runner.ps1 -Status
 .\scripts\queue-runner.ps1 -Status -All
 .\scripts\queue-runner.ps1 -Status -QueueNumber 2
@@ -209,12 +189,10 @@ New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
-.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
 .\scripts\queue-runner.ps1 -AddTask .\new-task.json
-.\scripts\queue-runner.ps1 -QueueNumber 1 -TriageOnBlock
-.\scripts\queue-runner.ps1 -QueueNumber 2 -CheckRerunAttempts 2
+.\scripts\queue-runner.ps1 -QueueNumber 1 -NoTriageOnBlock
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
 .\scripts\queue-runner.ps1 -SelfTestTooling
 .\scripts\queue-runner.ps1 -SelfTestTriage
@@ -223,26 +201,17 @@ New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
 [CmdletBinding()]
 param(
     [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\tasks.json'),
-    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot),
     [string]$ClaudePath = '',
-    [int]$TaskTimeoutMinutes = 0,
-    [int]$StageTimeoutMinutes = 0,
-    [int]$CheckWaitMinutes = 0,
-    [int]$CheckRerunAttempts = 0,
-    [int]$ConflictRepairAttempts = 0,
-    [int]$MaxTasks = 0,
-    [ValidateRange(1, 3600)]
-    [int]$IdlePollSeconds = 30,
     [int]$QueueNumber = 0,
-    [switch]$Plan,
     [switch]$SelfTestCheckWait,
     [switch]$SelfTestRebalance,
     [switch]$SelfTestLaneWorktree,
     [switch]$SelfTestTooling,
     [switch]$SelfTestTriage,
     [switch]$SelfTestGracefulStop,
-    [switch]$TriageOnBlock,
+    [switch]$NoTriageOnBlock,
     [switch]$StopAfterCurrent,
+    [switch]$GracefullyStop,
     [switch]$Once,
     [switch]$Status,
     [switch]$All,
@@ -250,8 +219,6 @@ param(
     [switch]$Progress,
     [string]$Unblock,
     [string]$Remove,
-    [string]$CompleteTask,
-    [string]$Pr,
     [string]$SetLane,
     [string]$AddTask,
     [string]$Checkpoint,
@@ -270,12 +237,13 @@ $script:LanePauseReason = ''
 $script:DrainRequested = $false
 $script:InterruptCount = 0
 $script:CurrentTaskId = ''
+$script:TriageEnabled = -not [bool]$NoTriageOnBlock
+$RepoRoot = Split-Path -Parent $PSScriptRoot
 # Resolve against the caller's PowerShell location, not the process working
-# directory (where the shell was started), so a relative -QueuePath or
-# -RepoRoot works. .NET's GetFullPath uses the process CWD and would resolve
+# directory (where the shell was started), so a relative -QueuePath works.
+# .NET's GetFullPath uses the process CWD and would resolve
 # '.\target\queue\tasks.json' outside the repository.
 $QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($QueuePath)
-$RepoRoot = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($RepoRoot)
 $script:QueueNumberSet = $PSBoundParameters.ContainsKey('QueueNumber')
 
 function Assert-QueueNumber([int]$Number) {
@@ -322,7 +290,6 @@ function Get-LaneStopPath([string]$Path, [int]$Lane) {
 function Get-GracefulStopDecision {
     param(
         [bool]$StopSignal,
-        [bool]$StopAfterCurrent,
         [bool]$TaskInFlight,
         [int]$InterruptCount
     )
@@ -330,8 +297,7 @@ function Get-GracefulStopDecision {
     # before exiting; exit: stop now, nothing is in flight; abort: the second
     # interruption falls through to the default console abort.
     if ($InterruptCount -ge 2) { return 'abort' }
-    $stop = $StopSignal -or $StopAfterCurrent -or ($InterruptCount -ge 1)
-    if (-not $stop) { return 'continue' }
+    if (-not ($StopSignal -or ($InterruptCount -ge 1))) { return 'continue' }
     if ($TaskInFlight) { return 'drain' }
     return 'exit'
 }
@@ -441,7 +407,7 @@ function Write-ProcessOutput($Result) {
 
 function Read-Queue {
     if (-not (Test-Path -LiteralPath $QueuePath)) {
-        throw "Queue not found: $QueuePath. Run with -Plan first."
+        throw "Queue not found: $QueuePath. Run scripts/queue-planner.ps1 first."
     }
     $queue = Get-Content -Raw -LiteralPath $QueuePath | ConvertFrom-Json
     if ($null -eq $queue.tasks) {
@@ -710,138 +676,6 @@ function Add-QueueTaskRecord($queue, $record) {
     $record
 }
 
-# A merged-outside-the-runner close only applies to a task a runner or architect
-# still holds: blocked (including stage pr_open) or a claimed task at any stage.
-function Test-CompleteTaskStatus([string]$Status) {
-    $Status -eq 'claimed' -or $Status -eq 'blocked'
-}
-
-# Accept a full pull-request URL and return the number gh uses.
-function ConvertTo-PrNumber([string]$Value) {
-    $text = if ($null -eq $Value) { '' } else { ([string]$Value).Trim() }
-    if ($text -match '^https?://\S+/pull/([0-9]+)(?:$|[/?#])') { return $Matches[1] }
-    throw "Could not read a PR number from '$Value'; pass a full pull request URL like https://github.com/owner/repo/pull/123."
-}
-
-# -Pr wins over the task's stored PR; the stored value is trimmed and recorded.
-function Resolve-CompleteTaskPr($Task, [string]$ExplicitPr) {
-    $supplied = -not [string]::IsNullOrWhiteSpace($ExplicitPr)
-    $value = if ($supplied) {
-        $ExplicitPr.Trim()
-    } elseif ($Task -and $Task.PSObject.Properties['pr'] -and $Task.pr) {
-        ([string]$Task.pr).Trim()
-    } else {
-        ''
-    }
-    if (-not $value) {
-        $id = if ($Task -and $Task.PSObject.Properties['id']) { [string]$Task.id } else { '' }
-        throw "Task '$id' has no PR; pass -Pr with the merged pull request URL."
-    }
-    [pscustomobject]@{
-        Number   = ConvertTo-PrNumber $value
-        Value    = $value
-        Supplied = $supplied
-    }
-}
-
-# Returns $null when the PR state allows the close, otherwise a refusal message.
-# Any non-empty state other than MERGED refuses, regardless of gh's exit code;
-# an unreadable (empty) state proceeds only for an explicit -Pr.
-function Get-CompleteTaskStateRefusal([string]$PrNumber, [string]$PrState, [bool]$PrSupplied) {
-    if ($PrState -eq 'MERGED') { return $null }
-    if ($PrState) {
-        return "PR #$PrNumber is $PrState; only a MERGED pull request completes a task."
-    }
-    if ($PrSupplied) { return $null }
-    return "Could not verify PR #$PrNumber with gh; pass -Pr with the merged pull request URL to proceed."
-}
-
-# Apply the close to one task record. The caller owns the queue lock and save.
-function Set-CompleteTaskRecord($Task, [string]$PrValue, [string]$PrNumber) {
-    $detail = "PR #$PrNumber was merged outside the runner"
-    $Task.status = 'done'
-    $Task.stage = 'merged'
-    $Task | Add-Member -NotePropertyName pr -NotePropertyValue $PrValue -Force
-    $Task | Add-Member -NotePropertyName claimed_at -NotePropertyValue $null -Force
-    $Task | Add-Member -NotePropertyName claimed_by_pid -NotePropertyValue $null -Force
-    $Task | Add-Member -NotePropertyName last_error -NotePropertyValue $null -Force
-    $Task | Add-Member -NotePropertyName finished_at -NotePropertyValue (Get-UtcNow) -Force
-    Add-TaskProgressEvent $Task 'merged' $detail
-    $detail
-}
-
-# The -CompleteTask command. The probes exist so the self-tests can drive the
-# real lock/read/validate/resolve/state/apply/save sequence in memory: no gh,
-# no queue file, and no filesystem lock.
-function Invoke-CompleteTaskCommand {
-    param(
-        [string]$TaskId,
-        [string]$ExplicitPr,
-        [scriptblock]$LockProbe = { Enter-QueueLock },
-        [scriptblock]$ReadProbe = { Read-Queue },
-        [scriptblock]$SaveProbe = { param($q) Save-Queue $q },
-        [scriptblock]$StateProbe = {
-            param([string]$Number)
-            $state = ''
-            Push-Location $script:RepoRoot
-            try {
-                $state = ([string](& gh pr view $Number --json state --jq '.state' 2>$null)).Trim()
-            } catch {
-                $state = ''
-            } finally {
-                Pop-Location
-            }
-            $state
-        }
-    )
-
-    # Phase 1: validate the id, status, and PR under the lock, then release it
-    # before gh so a slow network call never blocks the other lane.
-    $lock = & $LockProbe
-    try {
-        $queue = & $ReadProbe
-        $target = Find-Task $queue $TaskId
-        if (-not $target) { throw "No task with id '$TaskId'." }
-        $targetStatus = [string]$target.status
-        if (-not (Test-CompleteTaskStatus $targetStatus)) {
-            throw "Task '$TaskId' is $targetStatus/$($target.stage); -CompleteTask closes only a claimed or blocked task."
-        }
-        $resolvedPr = Resolve-CompleteTaskPr $target $ExplicitPr
-    } finally {
-        $lock.Dispose()
-    }
-
-    # gh runs with no queue lock held. A non-zero exit is not special: any
-    # non-empty state other than MERGED refuses. Only an exception or an empty
-    # stdout is an unreadable state, and only an explicit -Pr may proceed then.
-    $prState = ''
-    try {
-        $prState = ([string](& $StateProbe $resolvedPr.Number)).Trim()
-    } catch {
-        $prState = ''
-    }
-    $refusal = Get-CompleteTaskStateRefusal $resolvedPr.Number $prState $resolvedPr.Supplied
-    if ($refusal) { throw $refusal }
-
-    # Phase 2: re-read and re-validate because the task may have changed while
-    # gh was running, then apply and save.
-    $lock = & $LockProbe
-    try {
-        $queue = & $ReadProbe
-        $target = Find-Task $queue $TaskId
-        if (-not $target) { throw "No task with id '$TaskId'." }
-        $targetStatus = [string]$target.status
-        if (-not (Test-CompleteTaskStatus $targetStatus)) {
-            throw "Task '$TaskId' is now $targetStatus/$($target.stage); -CompleteTask closes only a claimed or blocked task."
-        }
-        $detail = Set-CompleteTaskRecord $target $resolvedPr.Value $resolvedPr.Number
-        & $SaveProbe $queue
-    } finally {
-        $lock.Dispose()
-    }
-    Write-Host ("{0} - done/merged - {1}" -f $TaskId, $detail)
-}
-
 function Get-TaskTouches($Task) {
     if (-not $Task.PSObject.Properties['touches'] -or $null -eq $Task.touches) { return @() }
     @($Task.touches | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
@@ -917,19 +751,16 @@ function Get-MaxAttempts($queue) {
 }
 
 function Get-TaskTimeout($queue) {
-    if ($TaskTimeoutMinutes -gt 0) { return $TaskTimeoutMinutes }
     if ($queue.PSObject.Properties['task_timeout_minutes'] -and $queue.task_timeout_minutes) { return [int]$queue.task_timeout_minutes }
     return 90
 }
 
 function Get-StageTimeout($queue) {
-    if ($StageTimeoutMinutes -gt 0) { return $StageTimeoutMinutes }
     if ($queue.PSObject.Properties['stage_timeout_minutes'] -and $queue.stage_timeout_minutes) { return [int]$queue.stage_timeout_minutes }
     return 40
 }
 
 function Get-CheckWaitMinutes($queue) {
-    if ($CheckWaitMinutes -gt 0) { return $CheckWaitMinutes }
     if ($queue.PSObject.Properties['check_wait_minutes'] -and [int]$queue.check_wait_minutes -gt 0) {
         return [int]$queue.check_wait_minutes
     }
@@ -937,17 +768,8 @@ function Get-CheckWaitMinutes($queue) {
 }
 
 function Get-ConflictRepairAttempts($queue) {
-    if ($ConflictRepairAttempts -gt 0) { return $ConflictRepairAttempts }
     if ($queue.PSObject.Properties['conflict_repair_attempts'] -and $null -ne $queue.conflict_repair_attempts) {
         return [Math]::Max(0, [int]$queue.conflict_repair_attempts)
-    }
-    return 1
-}
-
-function Get-CheckRerunAttempts($queue) {
-    if ($CheckRerunAttempts -gt 0) { return $CheckRerunAttempts }
-    if ($queue.PSObject.Properties['check_rerun_attempts'] -and $null -ne $queue.check_rerun_attempts) {
-        return [Math]::Max(0, [int]$queue.check_rerun_attempts)
     }
     return 1
 }
@@ -1154,85 +976,8 @@ function Set-TaskFailure($task, [string]$Message) {
     }
 }
 
-# Blocked-task recovery. A normalized error fingerprint plus a class lets the
-# runner retry a known-transient block at most once; a read-only triage verdict
-# covers the rest when -TriageOnBlock is set.
-function Get-ErrorFingerprint([string]$Message) {
-    $text = [string]$Message
-    if (-not $text) { return [pscustomobject]@{ Hash = ''; Text = '' } }
-    $text = $text -replace '(?i)\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?', '<timestamp>'
-    $text = $text -replace '(?i)\b\d{4}-\d{2}-\d{2}\b', '<date>'
-    $text = $text -replace '(?i)%TEMP%(?:[\\/][^\s''"]*)?', '<temp>'
-    $text = $text -replace '(?i)(?:[A-Za-z]:)?(?:[\\/][^\\/\s''"]+)*[\\/](?:Temp|tmp)(?=[\\/]|\s|$)(?:[\\/][^\s''"]*)?', '<temp>'
-    $text = $text -replace '(?i)\b(?:PR|pull\s+request|pull)\s*#?\d+', '<pr>'
-    $text = $text -replace '(?i)\bruns?[/ ]#?\d+', '<run>'
-    $text = $text -replace '#\d+', '#<n>'
-    $text = $text -replace '(?i)\b[0-9a-f]{7,64}\b', '<hash>'
-    $text = ($text -replace '\s+', ' ').Trim()
-    $sha = [System.Security.Cryptography.SHA256]::Create()
-    try {
-        $digest = $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($text))
-    } finally {
-        $sha.Dispose()
-    }
-    $hash = -join ($digest[0..5] | ForEach-Object { $_.ToString('x2') })
-    [pscustomobject]@{ Hash = $hash; Text = $text }
-}
-
-function Get-TransientClass([string]$Message) {
-    if (-not $Message) { return $null }
-    if ($Message -match '(?i)(checks?\s+failed|checks?\s+still\s+pending|still\s+pending|no\s+checks\s+in\s+rollup|no\s+checks\s+reported)') {
-        return 'ci-flake'
-    }
-    if ($Message -match '(?i)(\bgh\b|github|network|connection\s+(?:reset|refused|timed\s+out|closed|aborted)|\bcould\s+not\s+connect\b|tls|\b50[23]\b|could\s+not\s+read\s+(?:the\s+)?(?:check\s+)?rollup)') {
-        return 'gh-network'
-    }
-    if ($Message -match '(?i)(timed\s+out|time\s*out|stage\s+timeout|no\s+queue\s+checkpoint|killed)') {
-        return 'killed-stage-timeout'
-    }
-    if ($Message -match '(?i)(dirty|worktree|local\s+changes|uncommitted|would\s+be\s+overwritten)') {
-        return 'dirty-worktree'
-    }
-    return $null
-}
-
-function Get-TransientReason([string]$Class) {
-    switch ($Class) {
-        'ci-flake' { return 'transient CI check failure' }
-        'gh-network' { return 'transient GitHub/network error' }
-        'killed-stage-timeout' { return 'stage or task timeout' }
-        'dirty-worktree' { return 'dirty worktree left by a killed process' }
-        default { return 'transient error' }
-    }
-}
-
-function Test-AutoUnblockRecorded($Task, [string]$Fingerprint) {
-    if (-not $Fingerprint) { return $false }
-    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
-    foreach ($entry in @($Task.progress)) {
-        if ([string]$entry.event -ne 'auto-unblock') { continue }
-        if (([string]$entry.detail) -match 'fingerprint=([0-9a-f]+)' -and $Matches[1] -eq $Fingerprint) {
-            return $true
-        }
-    }
-    $false
-}
-
-function Get-TransientRecoveryDecision($Task) {
-    $message = [string]$Task.last_error
-    if (-not $message) { return $null }
-    $class = Get-TransientClass $message
-    if (-not $class) { return $null }
-    $fingerprint = Get-ErrorFingerprint $message
-    if (-not $fingerprint.Hash) { return $null }
-    if (Test-AutoUnblockRecorded $Task $fingerprint.Hash) { return $null }
-    [pscustomobject]@{
-        Class       = $class
-        Fingerprint = $fingerprint.Hash
-        Reason      = Get-TransientReason $class
-    }
-}
-
+# Blocked-task recovery: a read-only triage verdict decides whether a blocked
+# task retries, stays blocked, is deferred, or pauses the lane.
 function Test-LastProgressTriage($Task) {
     if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
     $entries = @($Task.progress)
@@ -1253,24 +998,17 @@ function Get-TriageRetryCount($Task) {
         }).Count
 }
 
-function Invoke-TransientRecovery($queue) {
-    $changed = $false
-    foreach ($task in (Get-Tasks $queue)) {
-        if ([string]$task.status -ne 'blocked') { continue }
-        if ((Get-TaskLane $task) -ne $QueueNumber) { continue }
-        # A recorded triage verdict is authoritative; do not override it.
-        if (Test-LastProgressTriage $task) { continue }
-        $decision = Get-TransientRecoveryDecision $task
-        if ($null -eq $decision) { continue }
-        $task.status = 'pending'
-        $task.attempts = 0
-        $task.claimed_at = $null
-        $task.claimed_by_pid = $null
-        Add-TaskProgressEvent $task 'auto-unblock' ('class={0} fingerprint={1}: {2}' -f $decision.Class, $decision.Fingerprint, $decision.Reason)
-        Write-Stamped ('auto-unblock {0}: {1} failure cleared for one retry' -f $task.id, $decision.Class)
-        $changed = $true
+# Trailing invalid verdicts. Two in a row settle the task so an invalid child
+# cannot respawn on every idle poll.
+function Get-ConsecutiveInvalidTriageCount($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
+    $entries = @($Task.progress)
+    $count = 0
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        if ([string]$entries[$i].event -ne 'triage-invalid') { break }
+        $count++
     }
-    if ($changed) { Save-Queue $queue }
+    $count
 }
 
 function Get-TaskCompact($Task) {
@@ -1311,7 +1049,7 @@ function Get-LastCiConclusion($Task) {
     if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
         $last = ''
         foreach ($entry in @($Task.progress)) {
-            if ([string]$entry.event -in @('checks-failed', 'checks-rerun')) {
+            if ([string]$entry.event -eq 'checks-failed') {
                 $last = '{0}: {1}' -f ([string]$entry.event), ([string]$entry.detail)
             }
         }
@@ -1386,6 +1124,27 @@ function Build-TriageBrief($Task, [string]$LogPath) {
     $gitStatus = (@(& git -C $script:RepoRoot status --short 2>$null) -join "`n")
     $gitLog = (@(& git -C $script:RepoRoot log --oneline -8 2>$null) -join "`n")
     $ci = Get-LastCiConclusion $Task
+    $pr = if ($Task.PSObject.Properties['pr'] -and $Task.pr) { [string]$Task.pr } else { '(none)' }
+    $branch = if ($Task.PSObject.Properties['branch'] -and $Task.branch) { [string]$Task.branch } else { '(none)' }
+    $conflictEntries = @()
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        $conflictEntries = @($Task.progress |
+            Where-Object { [string]$_.event -in @('pr-conflict', 'pr-conflict-unverified', 'pr-repair') } |
+            Select-Object -Last 5)
+    }
+    $conflictEvents = if ($conflictEntries.Count -gt 0) {
+        (@($conflictEntries | ForEach-Object {
+            '{0} {1} - {2}' -f ([string]$_.at), ([string]$_.event), ([string]$_.detail)
+        }) -join "`n")
+    } else {
+        '(no pr-conflict or pr-repair events)'
+    }
+    $conflictPaths = '(not checked)'
+    $conflictEvidence = ([string]$Task.last_error -match '(?i)conflict') -or ($conflictEntries.Count -gt 0)
+    if ($conflictEvidence -and $Task.PSObject.Properties['branch'] -and $Task.branch) {
+        $paths = @(Get-ConflictingPaths ([string]$Task.branch))
+        $conflictPaths = if ($paths.Count -gt 0) { $paths -join ', ' } else { '(none detected locally)' }
+    }
     @"
 You are a read-only triage agent for a blocked queued task in flex-odbc.
 You cannot change anything: do not edit code, specs, or baselines; do not run
@@ -1397,8 +1156,12 @@ Return strict JSON only, with no prose and no code fence:
 {"action":"retry|skip|defer|escalate","reason":"one line","evidence":"short"}
 
 Meaning:
-- retry: the block is a transient or fixable environment problem; the runner may
-  retry up to a hard budget of two.
+- retry: the block is a transient or fixable environment problem AND a replay
+  is feasible: the conflicting paths are mechanical and the reviewed commits
+  can be cherry-picked onto origin/main without dropping reviewed code. If the
+  conflict is substantive (spec, baseline, protocol), or the paths cannot be
+  determined, choose defer or escalate. The runner may retry up to a hard
+  budget of two.
 - skip: the task should stay blocked; its reason is recorded and it does not
   satisfy dependents.
 - defer: the issue is real but must be recorded in docs/deferred.md first.
@@ -1406,6 +1169,15 @@ Meaning:
 
 Task record (JSON):
 $compact
+
+PR: $pr
+Branch: $branch
+
+Last pr-conflict/pr-conflict-unverified/pr-repair events:
+$conflictEvents
+
+Locally detected conflicting paths:
+$conflictPaths
 
 Progress timeline:
 $timeline
@@ -1505,6 +1277,9 @@ function Register-InvalidTriageVerdict([string]$TaskId, [string]$Detail, [string
         $task = Find-Task $queue $TaskId
         if ($task -and (Test-TaskNeedsTriage $task)) {
             Add-TaskProgressEvent $task 'triage-invalid' $line
+            if ((Get-ConsecutiveInvalidTriageCount $task) -ge 2) {
+                Add-TaskProgressEvent $task 'triage' ('triage invalid budget exhausted: {0}' -f $Detail)
+            }
             Save-Queue $queue
         }
     } finally {
@@ -1541,38 +1316,38 @@ function Get-TriageCandidates($queue) {
     @(Get-Tasks $queue | Where-Object { (Get-TaskLane $_) -eq $QueueNumber -and (Test-TaskNeedsTriage $_) })
 }
 
-function Invoke-TriageCycle {
-    if ($script:LanePaused) { return }
-    $queue = Read-Queue
-    foreach ($candidate in (Get-TriageCandidates $queue)) {
-        if ($script:LanePaused) { break }
-        $fresh = Find-Task (Read-Queue) $candidate.id
-        if (-not $fresh -or -not (Test-TaskNeedsTriage $fresh)) { continue }
-        Write-Stamped ('triage {0}: spawning read-only triage (last error: {1})' -f $candidate.id, $fresh.last_error)
-        Invoke-TriageTask $candidate.id
+function Invoke-TriageForTask([string]$TaskId) {
+    if (-not $script:TriageEnabled -or $script:LanePaused) { return }
+    # Honor an operator stop: do not start a triage child after a drain.
+    if ($script:DrainRequested -or $script:InterruptCount -ge 1) { return }
+    $fresh = Find-Task (Read-Queue) $TaskId
+    if (-not $fresh -or -not (Test-TaskNeedsTriage $fresh)) { return }
+    Write-Stamped ('triage {0}: spawning read-only triage (last error: {1})' -f $fresh.id, $fresh.last_error)
+    Invoke-TriageTask $TaskId
+    if ($script:LanePaused) {
+        Write-Stamped ('lane {0} paused by triage: {1}' -f $QueueNumber, $script:LanePauseReason)
     }
 }
 
-function Get-CheckRunId($Check) {
-    foreach ($name in @('detailsUrl', 'link')) {
-        if (-not $Check.PSObject.Properties[$name]) { continue }
-        $value = [string]$Check.$name
-        if ($value -match '/runs/(\d+)') { return $Matches[1] }
+function Invoke-TriageCycle {
+    if (-not $script:TriageEnabled -or $script:LanePaused) { return }
+    $queue = Read-Queue
+    foreach ($candidate in (Get-TriageCandidates $queue)) {
+        if ($script:LanePaused) { break }
+        Invoke-TriageForTask $candidate.id
     }
-    ''
 }
 
 function Get-CheckVerdict($Rollup) {
     if ($null -eq $Rollup) {
-        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @(); FailingRuns = @() }
+        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
     }
     $checks = @($Rollup)
     if ($checks.Count -eq 0) {
-        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @(); FailingRuns = @() }
+        return [pscustomobject]@{ Ok = $false; Pending = @('no checks in rollup'); Failures = @() }
     }
     $pending = @()
     $failures = @()
-    $failingRuns = @()
     foreach ($check in $checks) {
         if ($null -eq $check) {
             $failures += 'null check in rollup'
@@ -1588,8 +1363,6 @@ function Get-CheckVerdict($Rollup) {
                     $pending += ('{0} {1}' -f $name, $status)
                 } elseif ($conclusion -notin @('SUCCESS', 'SKIPPED', 'NEUTRAL')) {
                     $failures += ('{0} {1}' -f $name, $(if ($conclusion) { $conclusion } else { 'conclusion missing' }))
-                    $runId = Get-CheckRunId $check
-                    if ($runId) { $failingRuns += $runId }
                 }
             }
             'StatusContext' {
@@ -1610,10 +1383,9 @@ function Get-CheckVerdict($Rollup) {
         }
     }
     return [pscustomobject]@{
-        Ok          = ($failures.Count -eq 0 -and $pending.Count -eq 0)
-        Pending     = @($pending)
-        Failures    = @($failures)
-        FailingRuns = @($failingRuns | Where-Object { $_ } | Select-Object -Unique)
+        Ok       = ($failures.Count -eq 0 -and $pending.Count -eq 0)
+        Pending  = @($pending)
+        Failures = @($failures)
     }
 }
 
@@ -1709,12 +1481,23 @@ function Test-PrConflicting {
     $paths.Count -gt 0
 }
 
+# Prefer the pushed tip; the local branch can be stale.
+function Get-ConflictMergeRef([string]$Branch, [bool]$RemoteExists) {
+    if (-not $Branch) { return '' }
+    if ($RemoteExists) { return "origin/$Branch" }
+    $Branch
+}
+
 function Get-ConflictPathsFromMergeTree($Output, [int]$ExitCode) {
     if ($ExitCode -eq 0) { return @() }
+    if ($ExitCode -gt 1) { return @() }   # git error, not a conflict
     $lines = @($Output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
     if ($lines.Count -le 1) { return @() }
-    # The first line is the written tree OID; with --name-only the rest are paths.
-    @($lines | Select-Object -Skip 1)
+    # The first line is the written tree OID; with --name-only the rest are
+    # paths. Drop informational/conflict messages in case the caller did not
+    # pass --no-messages.
+    $diagnostic = '^(Auto-merging\s|CONFLICT\s*\(|CONFLICT:\s|Merge conflict in\s|warning:\s|fatal:\s|error:\s|hint:\s)'
+    @($lines | Select-Object -Skip 1 | Where-Object { $_ -notmatch $diagnostic })
 }
 
 function Get-ConflictingPaths([string]$Branch) {
@@ -1723,7 +1506,16 @@ function Get-ConflictingPaths([string]$Branch) {
         # A stale origin/main would hide a conflict; refresh it, but fall back
         # to the local refs when the fetch fails.
         & git -C $script:RepoRoot fetch --quiet origin 2>$null | Out-Null
-        $output = @(& git -C $script:RepoRoot merge-tree --write-tree --name-only origin/main $Branch 2>$null)
+
+        # The remote tip is authoritative. The local branch can be stale, for
+        # example after a delivery resumed at stage pr_open from another
+        # worktree; merging it can miss the real conflict.
+        $remoteRef = "origin/$Branch"
+        $remoteTip = @(& git -C $script:RepoRoot rev-parse --verify --quiet $remoteRef 2>$null)
+        $remoteExists = ($LASTEXITCODE -eq 0 -and $remoteTip.Count -gt 0)
+        $mergeRef = Get-ConflictMergeRef $Branch $remoteExists
+
+        $output = @(& git -C $script:RepoRoot merge-tree --write-tree --name-only --no-messages origin/main $mergeRef 2>$null)
         if ($LASTEXITCODE -eq 0) { return @() }
         Get-ConflictPathsFromMergeTree $output $LASTEXITCODE
     } catch { @() }
@@ -1868,9 +1660,6 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     $branch = if ($task) { [string]$task.branch } else { '' }
     $n = Get-CheckWaitMinutes $queue
     $script:ConflictRepairsUsed = 0
-    $rerunLimit = Get-CheckRerunAttempts $queue
-    $rerunsUsed = 0
-    $rerunRequested = @{}
 
     $probe = {
         $lines = @(gh pr checks $PrNumber 2>&1)
@@ -1941,42 +1730,6 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
             }
             $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
             if ($verdict.Failures.Count -gt 0) {
-                $runIds = @($verdict.FailingRuns | Where-Object { $_ -and -not $rerunRequested.ContainsKey([string]$_) } |
-                    Select-Object -Unique)
-                if ($rerunsUsed -lt $rerunLimit -and $runIds.Count -gt 0) {
-                    $rerunsUsed++
-                    $requested = @()
-                    foreach ($runId in $runIds) {
-                        $rerunRequested[[string]$runId] = $true
-                        & gh run rerun $runId --failed 2>&1 | Out-Null
-                        if ($LASTEXITCODE -eq 0) {
-                            $requested += [string]$runId
-                        } else {
-                            Write-RunnerLog ('    PR #{0}: gh run rerun {1} failed (exit {2})' -f $PrNumber, $runId, $LASTEXITCODE)
-                        }
-                    }
-                    if ($requested.Count -gt 0) {
-                        $names = ($requested -join ', ')
-                        Add-DeliveryProgress $TaskId 'checks-rerun' ('PR #{0} rerun {1}/{2}: run(s) {3}' -f $PrNumber, $rerunsUsed, $rerunLimit, $names)
-                        Write-RunnerLog ('    PR #{0}: rerun {1}/{2} for run(s) {3}; waiting for the rerun to start' -f $PrNumber, $rerunsUsed, $rerunLimit, $names)
-                        # Wait bounded for the stale pre-rerun failure to clear so
-                        # it is not counted again; a genuinely new failure exits
-                        # the wait early.
-                        $rerunDeadline = ([DateTime]::UtcNow).AddMinutes($n)
-                        while (([DateTime]::UtcNow) -lt $rerunDeadline) {
-                            $slice = ($rerunDeadline - [DateTime]::UtcNow).TotalSeconds
-                            Start-Sleep -Seconds ([int][Math]::Min(30, [Math]::Max(1, $slice)))
-                            $rerunJson = gh pr view $PrNumber --json statusCheckRollup 2>$null
-                            if ($LASTEXITCODE -ne 0 -or -not $rerunJson) { break }
-                            $rerunVerdict = Get-CheckVerdict (($rerunJson | ConvertFrom-Json).statusCheckRollup)
-                            if ($rerunVerdict.Failures.Count -eq 0) { break }
-                            $stale = @($rerunVerdict.FailingRuns | Where-Object { $requested -contains [string]$_ })
-                            if ($stale.Count -eq 0) { break }
-                        }
-                        $hardDeadline = ([DateTime]::UtcNow).AddMinutes($n)
-                        continue
-                    }
-                }
                 $names = ($verdict.Failures -join ', ')
                 Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
                 Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
@@ -2145,7 +1898,10 @@ Generated by the task queue.
                 $current.last_error = $message
                 $current.claimed_at = $null
                 $current.claimed_by_pid = $null
-                if ([int]$current.attempts -ge (Get-MaxAttempts $queue)) {
+                # A failed merge-conflict repair is substantive, not a
+                # transient CI flake: block it now and let triage decide.
+                $conflictFailure = $message -match '^merge conflict repair failed for PR #\d+'
+                if ($conflictFailure -or [int]$current.attempts -ge (Get-MaxAttempts $queue)) {
                     $current.status = 'blocked'
                 } else {
                     $current.status = 'pending'
@@ -2577,24 +2333,10 @@ function Invoke-CheckWaitSelfTests {
     Write-Host 'PASS registration-budget-expires'
 
     # --- setting-precedence ------------------------------------------------
-    $savedVar = Get-Variable -Name CheckWaitMinutes -Scope Script -ErrorAction SilentlyContinue
-    $savedExists = $null -ne $savedVar
-    $saved = if ($savedExists) { $savedVar.Value } else { $null }
-    try {
-        $script:CheckWaitMinutes = 0
-        $queue = [pscustomobject]@{ tasks = @() }
-        Assert-CwEqual (Get-CheckWaitMinutes $queue) 15 'setting-precedence' 'default when absent'
-        $queue = [pscustomobject]@{ tasks = @(); check_wait_minutes = 12 }
-        Assert-CwEqual (Get-CheckWaitMinutes $queue) 12 'setting-precedence' 'queue check_wait_minutes'
-        $script:CheckWaitMinutes = 20
-        Assert-CwEqual (Get-CheckWaitMinutes $queue) 20 'setting-precedence' 'CLI override wins'
-    } finally {
-        if ($savedExists) {
-            $script:CheckWaitMinutes = $saved
-        } else {
-            Remove-Variable -Name CheckWaitMinutes -Scope Script -ErrorAction SilentlyContinue
-        }
-    }
+    $queue = [pscustomobject]@{ tasks = @() }
+    Assert-CwEqual (Get-CheckWaitMinutes $queue) 15 'setting-precedence' 'default when absent'
+    $queue = [pscustomobject]@{ tasks = @(); check_wait_minutes = 12 }
+    Assert-CwEqual (Get-CheckWaitMinutes $queue) 12 'setting-precedence' 'queue check_wait_minutes'
     Write-Host 'PASS setting-precedence'
 
     # --- completed-failure-blocks ------------------------------------------
@@ -3125,6 +2867,22 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $paths[0] 'docs/a.md' 'conflict-classification' 'first path'
     Assert-TlEqual $paths[1] 'sdk/b.rs' 'conflict-classification' 'second path'
     Assert-TlEqual (@(Get-ConflictPathsFromMergeTree @('0123456789abcdef') 0)).Count 0 'conflict-classification' 'a clean merge has no paths'
+    $mixed = @(
+        '0123456789abcdef',
+        'docs/a.md',
+        'Auto-merging docs/a.md',
+        'CONFLICT (content): Merge conflict in docs/a.md',
+        'sdk/b.rs'
+    )
+    $paths = @(Get-ConflictPathsFromMergeTree $mixed 1)
+    Assert-TlEqual $paths.Count 2 'conflict-classification' 'diagnostic messages are filtered from paths'
+    Assert-TlEqual $paths[0] 'docs/a.md' 'conflict-classification' 'first real path after diagnostics'
+    Assert-TlEqual $paths[1] 'sdk/b.rs' 'conflict-classification' 'second real path after diagnostics'
+    Assert-TlEqual (@(Get-ConflictPathsFromMergeTree @('0123', 'CONFLICT (content): Merge conflict in x') 1)).Count 0 'conflict-classification' 'a diagnostic-only conflict has no paths'
+    Assert-TlEqual (@(Get-ConflictPathsFromMergeTree @('0123', 'docs/a.md') 2)).Count 0 'conflict-classification' 'a git error is not a conflict'
+    Assert-TlEqual (Get-ConflictMergeRef 'feat/x' $true) 'origin/feat/x' 'conflict-classification' 'the remote tip is preferred'
+    Assert-TlEqual (Get-ConflictMergeRef 'feat/x' $false) 'feat/x' 'conflict-classification' 'the local branch is the fallback'
+    Assert-TlEqual (Get-ConflictMergeRef '' $true) '' 'conflict-classification' 'no branch has no merge ref'
     Write-Host 'PASS conflict-classification'
 
     # --- task-branch-gate --------------------------------------------------
@@ -3137,26 +2895,12 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS task-branch-gate'
 
     # --- conflict-repair-setting -------------------------------------------
-    $savedVar = Get-Variable -Name ConflictRepairAttempts -Scope Script -ErrorAction SilentlyContinue
-    $savedExists = $null -ne $savedVar
-    $saved = if ($savedExists) { $savedVar.Value } else { $null }
-    try {
-        $script:ConflictRepairAttempts = 0
-        $queue = [pscustomobject]@{ tasks = @() }
-        Assert-TlEqual (Get-ConflictRepairAttempts $queue) 1 'conflict-repair-setting' 'default when absent'
-        $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 2 }
-        Assert-TlEqual (Get-ConflictRepairAttempts $queue) 2 'conflict-repair-setting' 'queue conflict_repair_attempts'
-        $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 0 }
-        Assert-TlEqual (Get-ConflictRepairAttempts $queue) 0 'conflict-repair-setting' 'an explicit zero disables repair'
-        $script:ConflictRepairAttempts = 3
-        Assert-TlEqual (Get-ConflictRepairAttempts $queue) 3 'conflict-repair-setting' 'CLI override wins'
-    } finally {
-        if ($savedExists) {
-            $script:ConflictRepairAttempts = $saved
-        } else {
-            Remove-Variable -Name ConflictRepairAttempts -Scope Script -ErrorAction SilentlyContinue
-        }
-    }
+    $queue = [pscustomobject]@{ tasks = @() }
+    Assert-TlEqual (Get-ConflictRepairAttempts $queue) 1 'conflict-repair-setting' 'default when absent'
+    $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 2 }
+    Assert-TlEqual (Get-ConflictRepairAttempts $queue) 2 'conflict-repair-setting' 'queue conflict_repair_attempts'
+    $queue = [pscustomobject]@{ tasks = @(); conflict_repair_attempts = 0 }
+    Assert-TlEqual (Get-ConflictRepairAttempts $queue) 0 'conflict-repair-setting' 'an explicit zero disables repair'
     Write-Host 'PASS conflict-repair-setting'
 
     # --- replay-subject-gate -----------------------------------------------
@@ -3197,112 +2941,6 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue $threw 'add-task-record' 'an invalid lane must be refused'
     Write-Host 'PASS add-task-record'
 
-    # --- complete-task -----------------------------------------------------
-    $claimed = [pscustomobject]@{ id = 'claimed'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/282' }
-    $blocked = [pscustomobject]@{ id = 'blocked'; status = 'blocked'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/283' }
-    $pending = [pscustomobject]@{ id = 'pending'; status = 'pending'; stage = 'fixture' }
-    Assert-TlTrue (Test-CompleteTaskStatus 'claimed') 'complete-task' 'a claimed task may complete'
-    Assert-TlTrue (Test-CompleteTaskStatus 'blocked') 'complete-task' 'a blocked task may complete'
-    Assert-TlTrue (-not (Test-CompleteTaskStatus 'pending')) 'complete-task' 'a pending task is refused'
-    Assert-TlTrue (-not (Test-CompleteTaskStatus 'done')) 'complete-task' 'a done task is refused'
-
-    $resolved = Resolve-CompleteTaskPr $claimed ''
-    Assert-TlEqual $resolved.Number '282' 'complete-task' 'the stored URL yields the PR number'
-    Assert-TlEqual $resolved.Value 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'the stored URL is recorded'
-    Assert-TlEqual $resolved.Supplied $false 'complete-task' 'a stored PR is not an explicit -Pr'
-    $resolved = Resolve-CompleteTaskPr $claimed 'https://github.com/flex-connect/flex-odbc/pull/999'
-    Assert-TlEqual $resolved.Number '999' 'complete-task' '-Pr overrides the stored PR'
-    Assert-TlEqual $resolved.Supplied $true 'complete-task' 'an explicit -Pr is marked supplied'
-    $resolved = Resolve-CompleteTaskPr $blocked ''
-    Assert-TlEqual $resolved.Number '283' 'complete-task' 'the stored URL of a second task yields its number'
-    Assert-TlEqual (ConvertTo-PrNumber 'https://github.com/flex-connect/flex-odbc/pull/123') '123' 'complete-task' 'a URL yields a number'
-    $threw = $false
-    try { ConvertTo-PrNumber '456' | Out-Null } catch { $threw = $true }
-    Assert-TlTrue $threw 'complete-task' 'a bare number is not a pull request URL'
-    $threw = $false
-    try { Resolve-CompleteTaskPr $pending '' | Out-Null } catch { $threw = $true }
-    Assert-TlTrue $threw 'complete-task' 'a task with no PR and no -Pr is refused'
-    $threw = $false
-    try { Resolve-CompleteTaskPr $pending '456' | Out-Null } catch { $threw = $true }
-    Assert-TlTrue $threw 'complete-task' 'an explicit -Pr must be a pull request URL'
-
-    Assert-TlTrue ($null -eq (Get-CompleteTaskStateRefusal '1' 'MERGED' $false)) 'complete-task' 'a MERGED PR is accepted'
-    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' 'OPEN' $false)) 'complete-task' 'an OPEN PR is refused'
-    Assert-TlTrue ((Get-CompleteTaskStateRefusal '1' 'OPEN' $false) -match 'OPEN') 'complete-task' 'a refusal names the PR state'
-    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' 'CLOSED' $false)) 'complete-task' 'a CLOSED PR is refused'
-    Assert-TlTrue ($null -eq (Get-CompleteTaskStateRefusal '1' '' $true)) 'complete-task' 'an unreadable gh result proceeds with -Pr'
-    Assert-TlTrue ($null -ne (Get-CompleteTaskStateRefusal '1' '' $false)) 'complete-task' 'an unreadable gh result without -Pr is refused'
-    Assert-TlTrue ((Get-CompleteTaskStateRefusal '1' '' $false) -match 'Could not verify PR #1') 'complete-task' 'an unreadable refusal names the PR'
-
-    $apply = [pscustomobject]@{
-        id = 'apply'; status = 'blocked'; stage = 'pr_open'; attempts = 2
-        claimed_at = '2026-01-01T00:00:00Z'; claimed_by_pid = 42; last_error = 'boom'; pr = $null
-    }
-    $detail = Set-CompleteTaskRecord $apply 'https://github.com/flex-connect/flex-odbc/pull/282' '282'
-    Assert-TlEqual $apply.status 'done' 'complete-task' 'the completing record is done'
-    Assert-TlEqual $apply.stage 'merged' 'complete-task' 'the completing record is at stage merged'
-    Assert-TlEqual $apply.pr 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'the resolved PR is recorded'
-    Assert-TlEqual $apply.claimed_at $null 'complete-task' 'the claim timestamp is cleared'
-    Assert-TlEqual $apply.claimed_by_pid $null 'complete-task' 'the claim PID is cleared'
-    Assert-TlEqual $apply.last_error $null 'complete-task' 'the error is cleared'
-    Assert-TlTrue ($null -ne $apply.finished_at) 'complete-task' 'finished_at is stamped'
-    Assert-TlEqual (@($apply.progress).Count) 1 'complete-task' 'one progress event is appended'
-    Assert-TlEqual $apply.progress[0].event 'merged' 'complete-task' 'the progress event is merged'
-    Assert-TlEqual $apply.progress[0].detail 'PR #282 was merged outside the runner' 'complete-task' 'the detail names the PR'
-    Assert-TlEqual $detail 'PR #282 was merged outside the runner' 'complete-task' 'the returned detail matches the event'
-
-    # Drive the real dispatch with in-memory seams: no gh, no queue file, and
-    # no filesystem lock. Each case replaces the shared fixture.
-    function Invoke-CompleteTaskCase {
-        param([object[]]$Tasks, [string]$TaskId, [string]$ExplicitPr, [string]$State)
-        $script:CtQueue = [pscustomobject]@{ tasks = @($Tasks) }
-        $script:CtSaved = $null
-        $script:CtState = $State
-        $script:CtError = $null
-        try {
-            Invoke-CompleteTaskCommand -TaskId $TaskId -ExplicitPr $ExplicitPr `
-                -LockProbe { [System.IO.MemoryStream]::new() } `
-                -ReadProbe { $script:CtQueue } `
-                -SaveProbe { param($q) $script:CtSaved = $q } `
-                -StateProbe { param($n) $script:CtState } 6>$null
-        } catch {
-            $script:CtError = $_.Exception.Message
-        }
-    }
-
-    $claimedTask = [pscustomobject]@{ id = 'dispatch-merged'; status = 'claimed'; stage = 'pr_open'; attempts = 1; pr = 'https://github.com/flex-connect/flex-odbc/pull/282' }
-    Invoke-CompleteTaskCase @($claimedTask) 'dispatch-merged' '' 'MERGED'
-    Assert-TlEqual $script:CtError $null 'complete-task' 'a claimed MERGED task completes through the dispatch'
-    $savedTask = @($script:CtSaved.tasks)[0]
-    Assert-TlEqual $savedTask.status 'done' 'complete-task' 'dispatch sets status done'
-    Assert-TlEqual $savedTask.stage 'merged' 'complete-task' 'dispatch sets stage merged'
-    Assert-TlTrue ($null -ne $savedTask.finished_at) 'complete-task' 'dispatch stamps finished_at'
-    Assert-TlEqual $savedTask.pr 'https://github.com/flex-connect/flex-odbc/pull/282' 'complete-task' 'dispatch records the PR URL'
-    Assert-TlEqual (@($savedTask.progress).Count) 1 'complete-task' 'dispatch appends one progress event'
-    Assert-TlEqual $savedTask.progress[0].event 'merged' 'complete-task' 'dispatch appends the merged event'
-
-    Invoke-CompleteTaskCase @() 'unknown' '' 'MERGED'
-    Assert-TlTrue ($script:CtError -match "No task with id 'unknown'") 'complete-task' 'dispatch refuses an unknown id'
-    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save an unknown id'
-
-    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-pending'; status = 'pending'; stage = 'fixture' }) 'dispatch-pending' '' 'MERGED'
-    Assert-TlTrue ($script:CtError -match 'closes only a claimed or blocked task') 'complete-task' 'dispatch refuses a pending task'
-    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save a pending task'
-
-    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-closed'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/284' }) 'dispatch-closed' '' 'CLOSED'
-    Assert-TlTrue ($script:CtError -match 'CLOSED') 'complete-task' 'dispatch refuses a CLOSED PR'
-    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save a CLOSED PR'
-
-    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-unreadable'; status = 'claimed'; stage = 'pr_open'; pr = 'https://github.com/flex-connect/flex-odbc/pull/285' }) 'dispatch-unreadable' '' ''
-    Assert-TlTrue ($script:CtError -match 'Could not verify PR #285') 'complete-task' 'dispatch refuses an unreadable state without -Pr'
-    Assert-TlTrue ($null -eq $script:CtSaved) 'complete-task' 'dispatch does not save an unreadable state without -Pr'
-
-    Invoke-CompleteTaskCase @([pscustomobject]@{ id = 'dispatch-explicit'; status = 'blocked'; stage = 'pr_open' }) 'dispatch-explicit' 'https://github.com/flex-connect/flex-odbc/pull/286' ''
-    Assert-TlEqual $script:CtError $null 'complete-task' 'dispatch completes an unreadable state with -Pr'
-    $savedTask = @($script:CtSaved.tasks)[0]
-    Assert-TlEqual $savedTask.status 'done' 'complete-task' 'dispatch completes the explicit-PR record'
-    Assert-TlEqual $savedTask.pr 'https://github.com/flex-connect/flex-odbc/pull/286' 'complete-task' 'dispatch records the explicit -Pr'
-    Write-Host 'PASS complete-task'
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -3315,45 +2953,37 @@ function Invoke-GracefulStopSelfTests {
         }
     }
 
-    function Get-GsDecision([bool]$Signal, [bool]$After, [bool]$InFlight, [int]$Interrupts) {
-        Get-GracefulStopDecision -StopSignal $Signal -StopAfterCurrent $After -TaskInFlight $InFlight -InterruptCount $Interrupts
+    function Get-GsDecision([bool]$Signal, [bool]$InFlight, [int]$Interrupts) {
+        Get-GracefulStopDecision -StopSignal $Signal -TaskInFlight $InFlight -InterruptCount $Interrupts
     }
 
     # --- continue-when-idle -------------------------------------------------
-    Assert-GsEqual (Get-GsDecision $false $false $false 0) 'continue' 'continue-when-idle' 'no signal and no task keeps claiming'
+    Assert-GsEqual (Get-GsDecision $false $false 0) 'continue' 'continue-when-idle' 'no signal and no task keeps claiming'
     Write-Host 'PASS continue-when-idle'
 
     # --- continue-with-task -------------------------------------------------
-    Assert-GsEqual (Get-GsDecision $false $false $true 0) 'continue' 'continue-with-task' 'a task in flight does not stop the loop'
+    Assert-GsEqual (Get-GsDecision $false $true 0) 'continue' 'continue-with-task' 'a task in flight does not stop the loop'
     Write-Host 'PASS continue-with-task'
 
     # --- signal-no-task-exits -----------------------------------------------
-    Assert-GsEqual (Get-GsDecision $true $false $false 0) 'exit' 'signal-no-task-exits' 'a stop file with nothing in flight exits at the loop check'
+    Assert-GsEqual (Get-GsDecision $true $false 0) 'exit' 'signal-no-task-exits' 'a stop file with nothing in flight exits at the loop check'
     Write-Host 'PASS signal-no-task-exits'
 
     # --- signal-in-flight-drains --------------------------------------------
-    Assert-GsEqual (Get-GsDecision $true $false $true 0) 'drain' 'signal-in-flight-drains' 'a stop file with a task in flight drains'
+    Assert-GsEqual (Get-GsDecision $true $true 0) 'drain' 'signal-in-flight-drains' 'a stop file with a task in flight drains'
     Write-Host 'PASS signal-in-flight-drains'
 
-    # --- stop-after-current-no-task-exits -----------------------------------
-    Assert-GsEqual (Get-GsDecision $false $true $false 0) 'exit' 'stop-after-current-no-task-exits' '-StopAfterCurrent with nothing runnable does not idle-watch'
-    Write-Host 'PASS stop-after-current-no-task-exits'
-
-    # --- stop-after-current-in-flight-drains --------------------------------
-    Assert-GsEqual (Get-GsDecision $false $true $true 0) 'drain' 'stop-after-current-in-flight-drains' '-StopAfterCurrent finishes the in-flight task and its delivery'
-    Write-Host 'PASS stop-after-current-in-flight-drains'
-
     # --- first-interrupt-drains ---------------------------------------------
-    Assert-GsEqual (Get-GsDecision $false $false $true 1) 'drain' 'first-interrupt-drains' 'the first Ctrl+C drains an in-flight task'
+    Assert-GsEqual (Get-GsDecision $false $true 1) 'drain' 'first-interrupt-drains' 'the first Ctrl+C drains an in-flight task'
     Write-Host 'PASS first-interrupt-drains'
 
     # --- first-interrupt-idle-exits -----------------------------------------
-    Assert-GsEqual (Get-GsDecision $false $false $false 1) 'exit' 'first-interrupt-idle-exits' 'the first Ctrl+C exits an idle lane'
+    Assert-GsEqual (Get-GsDecision $false $false 1) 'exit' 'first-interrupt-idle-exits' 'the first Ctrl+C exits an idle lane'
     Write-Host 'PASS first-interrupt-idle-exits'
 
     # --- second-interrupt-aborts --------------------------------------------
-    Assert-GsEqual (Get-GsDecision $false $false $true 2) 'abort' 'second-interrupt-aborts' 'the second Ctrl+C aborts an in-flight task'
-    Assert-GsEqual (Get-GsDecision $false $false $false 2) 'abort' 'second-interrupt-aborts' 'the second Ctrl+C aborts an idle lane'
+    Assert-GsEqual (Get-GsDecision $false $true 2) 'abort' 'second-interrupt-aborts' 'the second Ctrl+C aborts an in-flight task'
+    Assert-GsEqual (Get-GsDecision $false $false 2) 'abort' 'second-interrupt-aborts' 'the second Ctrl+C aborts an idle lane'
     Write-Host 'PASS second-interrupt-aborts'
 
     # --- lane-stop-path -----------------------------------------------------
@@ -3377,71 +3007,6 @@ function Invoke-TriageSelfTests {
             throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
         }
     }
-
-    # --- fingerprint-normalization -----------------------------------------
-    $left = 'fatal: CI checks failed at 2026-12-09T14:33:50.1234567Z in C:\Users\alice\AppData\Local\Temp\tmp123\a.log (commit deadbeef1234) for PR #123 run 456'
-    $right = 'fatal: CI   checks failed at 2026-12-08T01:02:03Z in C:\Users\bob\AppData\Local\Temp\tmp999\b.log (commit cafe12345678) for PR #999 run 777'
-    $fpLeft = Get-ErrorFingerprint $left
-    $fpRight = Get-ErrorFingerprint $right
-    Assert-TrEqual $fpLeft.Hash $fpRight.Hash 'fingerprint-normalization' 'timestamps, temp paths, hashes, and numbers normalize away'
-    Assert-TrEqual $fpLeft.Text $fpRight.Text 'fingerprint-normalization' 'normalized text matches'
-    $fpOther = Get-ErrorFingerprint 'disk full while writing the artifact'
-    Assert-TrTrue ($fpOther.Hash -ne $fpLeft.Hash) 'fingerprint-normalization' 'distinct messages have distinct fingerprints'
-    Assert-TrEqual ($fpLeft.Hash.Length) 12 'fingerprint-normalization' 'short stable hash'
-    $fpRunSix = Get-ErrorFingerprint 'workflow run 123456 failed'
-    $fpRunSeven = Get-ErrorFingerprint 'workflow run 1234567 failed'
-    Assert-TrEqual $fpRunSeven.Text 'workflow <run> failed' 'fingerprint-normalization' 'a pure-digit run id is a run, not a hash'
-    Assert-TrEqual $fpRunSix.Hash $fpRunSeven.Hash 'fingerprint-normalization' 'six- and seven-digit run ids fingerprint alike'
-    Write-Host 'PASS fingerprint-normalization'
-
-    # --- transient-classification ------------------------------------------
-    Assert-TrEqual (Get-TransientClass 'PR #1 checks failed: build FAILURE') 'ci-flake' 'transient-classification' 'checks failed'
-    Assert-TrEqual (Get-TransientClass 'checks still pending at the hard cap') 'ci-flake' 'transient-classification' 'checks still pending'
-    Assert-TrEqual (Get-TransientClass 'no checks in rollup') 'ci-flake' 'transient-classification' 'no checks in rollup'
-    Assert-TrEqual (Get-TransientClass 'could not read the check rollup (gh pr view exit 1)') 'gh-network' 'transient-classification' 'gh/rollup'
-    Assert-TrEqual (Get-TransientClass 'connection reset by peer (TLS handshake, HTTP 503)') 'gh-network' 'transient-classification' 'network/TLS/503'
-    Assert-TrEqual (Get-TransientClass 'could not connect to github.com (HTTP 502)') 'gh-network' 'transient-classification' 'could not connect/502'
-    Assert-TrEqual (Get-TransientClass 'connection failed') $null 'transient-classification' 'a bare connection failure is not transient'
-    Assert-TrEqual (Get-TransientClass 'stage timeout after 40 minutes without a queue checkpoint') 'killed-stage-timeout' 'transient-classification' 'stage timeout'
-    Assert-TrEqual (Get-TransientClass 'task killed by the runner') 'killed-stage-timeout' 'transient-classification' 'killed'
-    Assert-TrEqual (Get-TransientClass 'cannot checkout: local changes would be overwritten') 'dirty-worktree' 'transient-classification' 'dirty worktree'
-    Assert-TrEqual (Get-TransientClass 'reviewer found a spec defect') $null 'transient-classification' 'unknown wording stays unclassified'
-    Write-Host 'PASS transient-classification'
-
-    # --- check-rerun-setting -----------------------------------------------
-    $savedVar = Get-Variable -Name CheckRerunAttempts -Scope Script -ErrorAction SilentlyContinue
-    $savedExists = $null -ne $savedVar
-    $saved = if ($savedExists) { $savedVar.Value } else { $null }
-    try {
-        $script:CheckRerunAttempts = 0
-        $queue = [pscustomobject]@{ tasks = @() }
-        Assert-TrEqual (Get-CheckRerunAttempts $queue) 1 'check-rerun-setting' 'default when absent'
-        $queue = [pscustomobject]@{ tasks = @(); check_rerun_attempts = 2 }
-        Assert-TrEqual (Get-CheckRerunAttempts $queue) 2 'check-rerun-setting' 'queue check_rerun_attempts'
-        $queue = [pscustomobject]@{ tasks = @(); check_rerun_attempts = 0 }
-        Assert-TrEqual (Get-CheckRerunAttempts $queue) 0 'check-rerun-setting' 'an explicit zero disables reruns'
-        $script:CheckRerunAttempts = 3
-        Assert-TrEqual (Get-CheckRerunAttempts $queue) 3 'check-rerun-setting' 'CLI override wins'
-    } finally {
-        if ($savedExists) {
-            $script:CheckRerunAttempts = $saved
-        } else {
-            Remove-Variable -Name CheckRerunAttempts -Scope Script -ErrorAction SilentlyContinue
-        }
-    }
-    Write-Host 'PASS check-rerun-setting'
-
-    # --- check-run-ids -----------------------------------------------------
-    $failed = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'COMPLETED'; conclusion = 'FAILURE'; detailsUrl = 'https://github.com/o/r/actions/runs/12345/job/678' }
-    $context = [pscustomobject]@{ __typename = 'StatusContext'; context = 'lint'; state = 'FAILURE' }
-    $verdict = Get-CheckVerdict -Rollup @($failed, $context)
-    Assert-TrEqual (@($verdict.FailingRuns).Count) 1 'check-run-ids' 'one workflow run id is extracted from detailsUrl'
-    Assert-TrEqual $verdict.FailingRuns[0] '12345' 'check-run-ids' 'run id value'
-    Assert-TrEqual (@($verdict.Failures).Count) 2 'check-run-ids' 'the human-readable failures are unchanged'
-    $success = [pscustomobject]@{ __typename = 'CheckRun'; name = 'build'; status = 'COMPLETED'; conclusion = 'SUCCESS'; detailsUrl = 'https://github.com/o/r/actions/runs/9/job/1' }
-    $passVerdict = Get-CheckVerdict -Rollup @($success)
-    Assert-TrEqual (@($passVerdict.FailingRuns).Count) 0 'check-run-ids' 'a passing run contributes no id'
-    Write-Host 'PASS check-run-ids'
 
     # --- triage-guard-and-budget -------------------------------------------
     $blocked = [pscustomobject]@{ id = 't'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x' }
@@ -3469,6 +3034,17 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual (Get-TriageRetryCount $retried) 1 'triage-guard-and-budget' 'one prior retry is counted'
     $retried.progress = @($retried.progress) + [pscustomobject]@{ event = 'triage'; detail = 'triage retry 2/2: flake' }
     Assert-TrEqual (Get-TriageRetryCount $retried) 2 'triage-guard-and-budget' 'two prior retries are counted; the third draws the budget'
+    $twoInvalid = [pscustomobject]@{
+        id = 'ii'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'x'
+        progress = @(
+            [pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: one' },
+            [pscustomobject]@{ event = 'triage-invalid'; detail = 'triage invalid: two' }
+        )
+    }
+    Assert-TrEqual (Get-ConsecutiveInvalidTriageCount $twoInvalid) 2 'triage-guard-and-budget' 'two trailing invalid verdicts are counted'
+    $twoInvalid.progress = @($twoInvalid.progress) + [pscustomobject]@{ event = 'triage'; detail = 'triage invalid budget exhausted: two' }
+    Assert-TrEqual (Get-ConsecutiveInvalidTriageCount $twoInvalid) 0 'triage-guard-and-budget' 'a settling triage event breaks the invalid run'
+    Assert-TrTrue (-not (Test-TaskNeedsTriage $twoInvalid)) 'triage-guard-and-budget' 'the invalid budget settles the task'
     Write-Host 'PASS triage-guard-and-budget'
 
     # --- verdict-parsing ---------------------------------------------------
@@ -3509,21 +3085,11 @@ Done.
         $script:LogPath = $savedLogPath
     }
     Write-Host 'PASS triage-log-path'
-
-    # --- auto-unblock-decision ---------------------------------------------
-    $transient = [pscustomobject]@{ id = 'a'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'could not read the check rollup (gh pr view exit 1)' }
-    $decision = Get-TransientRecoveryDecision $transient
-    Assert-TrTrue ($null -ne $decision) 'auto-unblock-decision' 'a transient block is recoverable'
-    Assert-TrEqual $decision.Class 'gh-network' 'auto-unblock-decision' 'class'
-    $transient | Add-Member -NotePropertyName progress -NotePropertyValue @(
-        [pscustomobject]@{ event = 'auto-unblock'; detail = ('class={0} fingerprint={1}: retry' -f $decision.Class, $decision.Fingerprint) }
-    )
-    Assert-TrEqual (Get-TransientRecoveryDecision $transient) $null 'auto-unblock-decision' 'the same fingerprint is not retried twice'
-    $permanent = [pscustomobject]@{ id = 'b'; status = 'blocked'; stage = 'fixture'; attempts = 3; last_error = 'reviewer found a spec defect' }
-    Assert-TrEqual (Get-TransientRecoveryDecision $permanent) $null 'auto-unblock-decision' 'non-transient errors are left blocked'
-    Write-Host 'PASS auto-unblock-decision'
 }
 
+# The runner entrypoint. scripts/queue-planner.ps1 dot-sources this file for the
+# queue and IPC helpers and relies on this function not running on a dot-source.
+function Invoke-QueueRunnerMain {
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
 
@@ -3594,63 +3160,6 @@ if ($SelfTestTriage) {
 }
 
 if ($script:QueueNumberSet) { Assert-QueueNumber $QueueNumber }
-
-if ($Plan) {
-    $planTimer = [System.Diagnostics.Stopwatch]::StartNew()
-    Ensure-QueueDirectory
-    Ensure-LogDirectory
-    $script:LogPath = Join-Path (Get-LogDirectory) ("plan-{0}.log" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
-    $lock = Enter-QueueLock
-    try {
-        if (-not (Test-Path -LiteralPath $QueuePath)) {
-            [pscustomobject]@{
-                version = 1; updated_at = (Get-UtcNow); lease_minutes = 120
-                task_timeout_minutes = 90; stage_timeout_minutes = 40
-                check_wait_minutes = 15
-                conflict_repair_attempts = 1
-                max_attempts = 3; tasks = @()
-            } | ConvertTo-Json -Depth 20 | Set-Content -LiteralPath $QueuePath -Encoding utf8
-        }
-    } finally {
-        $lock.Dispose()
-    }
-    $brief = @"
-Read .claude/agents/queue-planner.md and follow it exactly.
-Produce exactly this file and no other: $QueuePath
-Do not write under .claude/ or target/queue-planner/; the queue path above is the only output.
-Write the tasks for the next unlanded work in docs/roadmap.md.
-Assign lanes: every Phase 5 task carries queue: 1; every Phase 6 setup or Driver Manager task carries queue: 2. A task with no queue field means lane 1; always emit the field.
-Every task must carry touches: a JSON array of repo-relative files or directory prefixes the slice will change (for example ["sdk/src/config.rs"]). An idle lane moves a task only when its touches are disjoint from every other unfinished task in its lane, so an inaccurate or missing list prevents rebalancing.
-Do not implement, commit, push, or run builds.
-"@
-    Write-RunnerLog '==> planning'
-    $timeout = if ($TaskTimeoutMinutes -gt 0) { $TaskTimeoutMinutes } else { 90 }
-    $result = Invoke-Claude $brief $timeout
-    Write-ProcessOutput $result
-    Write-Tail $result.Stdout
-    if ($result.TimedOut) { throw "planner timed out after $timeout minutes. Log: $script:LogPath" }
-    if ($result.ExitCode -ne 0) { throw "planner failed (exit $($result.ExitCode)). Log: $script:LogPath" }
-    $queue = $null
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-    } finally {
-        $lock.Dispose()
-    }
-    $tasks = Get-Tasks $queue
-    if ($tasks.Count -eq 0) {
-        throw "planner produced no tasks; it may have written elsewhere. Queue: $QueuePath"
-    }
-    foreach ($task in $tasks) { [void](Get-TaskLane $task) }
-    $bad = @($tasks | Where-Object { $_.branch -and (Get-TaskBranchError ([string]$_.branch)) })
-    if ($bad) { Write-Warning "Planner emitted branches that are neither feat/ nor fix/: $($bad.id -join ', ')" }
-    $untouched = @($tasks | Where-Object { @(Get-TaskTouches $_).Count -eq 0 })
-    if ($untouched) { Write-Warning "Planner emitted tasks without touches (they will not be rebalanced): $($untouched.id -join ', ')" }
-    Write-Stamped "planned $($tasks.Count) tasks (log: $script:LogPath)"
-    $planTimer.Stop()
-    Write-Host ("plan elapsed {0}" -f $planTimer.Elapsed.ToString('hh\:mm\:ss'))
-    return
-}
 
 if ($Status) {
     $laneFilter = 0
@@ -3731,8 +3240,13 @@ if ($Remove) {
     return
 }
 
-if ($CompleteTask) {
-    Invoke-CompleteTaskCommand -TaskId $CompleteTask -ExplicitPr $Pr
+if ($StopAfterCurrent -or $GracefullyStop) {
+    if (-not $script:QueueNumberSet) {
+        throw '-QueueNumber 1 or 2 is required with -StopAfterCurrent or -GracefullyStop.'
+    }
+    $stopPath = Get-LaneStopPath $QueuePath $QueueNumber
+    New-Item -ItemType File -Path $stopPath -Force | Out-Null
+    Write-Host ("requested lane {0} to stop after its current task: {1}" -f $QueueNumber, $stopPath)
     return
 }
 
@@ -3798,7 +3312,7 @@ if ($AddTask) {
 }
 
 if (-not $script:QueueNumberSet) {
-    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Plan, -Status, -Progress, -Unblock, -Remove, -CompleteTask, -Checkpoint, -AddTask, or -SetLane for the other modes.'
+    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Status, -Progress, -Unblock, -Remove, -Checkpoint, -AddTask, or -SetLane for the other modes.'
 }
 
 # A first Ctrl+C drains and a second aborts. The handler only sets flags and
@@ -3827,7 +3341,7 @@ try {
     Use-LaneWorktree $QueueNumber
 
     $queue = Read-Queue
-    if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run with -Plan or /queue init.' }
+    if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run scripts/queue-planner.ps1 or /queue init.' }
     foreach ($task in (Get-Tasks $queue)) { [void](Get-TaskLane $task) }
     $timeout = Get-TaskTimeout $queue
     $stageTimeout = Get-StageTimeout $queue
@@ -3853,23 +3367,15 @@ try {
             $script:DrainRequested = $true
             Write-Stamped ("lane {0} stop file detected; draining" -f $QueueNumber)
         }
-        # -StopAfterCurrent still has to claim its one task, so only an external
-        # drain (sentinel or Ctrl+C) stops the loop before the claim attempt.
-        $decision = Get-GracefulStopDecision -StopSignal $script:DrainRequested -StopAfterCurrent $false -TaskInFlight $false -InterruptCount $script:InterruptCount
+        # A drain (sentinel or Ctrl+C) stops the loop before the claim attempt.
+        $decision = Get-GracefulStopDecision -StopSignal $script:DrainRequested -TaskInFlight $false -InterruptCount $script:InterruptCount
         if ($decision -eq 'abort') { break }
         if ($decision -eq 'exit') {
             Write-Stamped ("lane {0} drained; exiting" -f $QueueNumber)
             break
         }
 
-        if ($TriageOnBlock) {
-            # Settle layer 2 first so only genuinely remaining blocks are triaged.
-            $recoveryLock = Enter-QueueLock
-            try {
-                Invoke-TransientRecovery (Read-Queue)
-            } finally {
-                $recoveryLock.Dispose()
-            }
+        if ($script:TriageEnabled) {
             Invoke-TriageCycle
             if ($script:LanePaused) {
                 Write-Stamped ('lane {0} paused by triage: {1}' -f $QueueNumber, $script:LanePauseReason)
@@ -3884,10 +3390,9 @@ try {
             Reset-StaleClaims $queue
             $queue = Read-Queue
             Block-Exhausted $queue
-            Invoke-TransientRecovery $queue
             $queue = Read-Queue
             $task = Get-RunnableTask $queue $QueueNumber
-            if (-not $task -and -not $StopAfterCurrent) {
+            if (-not $task) {
                 $task = Get-StealableTask $queue $QueueNumber
                 if ($task) {
                     $fromLane = Get-TaskLane $task
@@ -3904,7 +3409,6 @@ try {
                     Save-Queue $queue
                     Write-Stamped ('<== {0} blocked: invalid branch {1}' -f $task.id, $task.branch)
                     $task = $null
-                    if ($StopAfterCurrent) { break }
                     continue
                 }
                 $task.status = 'claimed'
@@ -3928,13 +3432,13 @@ try {
             $done = @($tasks | Where-Object { $_.status -eq 'done' }).Count
             $running = @($tasks | Where-Object { $_.status -eq 'claimed' }).Count
             $idleMessage = "lane $QueueNumber idle: $done done, $blocked blocked, $pending pending, $running running (check depends_on or attempts)"
-            $idleDecision = Get-GracefulStopDecision -StopSignal $script:DrainRequested -StopAfterCurrent ([bool]$StopAfterCurrent) -TaskInFlight $false -InterruptCount $script:InterruptCount
-            if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks) -or $idleDecision -eq 'exit' -or $idleDecision -eq 'abort') {
+            $idleDecision = Get-GracefulStopDecision -StopSignal $script:DrainRequested -TaskInFlight $false -InterruptCount $script:InterruptCount
+            if ($Once -or $idleDecision -eq 'exit' -or $idleDecision -eq 'abort') {
                 Write-Stamped $idleMessage
                 break
             }
             $watchMessage = if ($running -eq 0) {
-                "$idleMessage; checking every $IdlePollSeconds seconds"
+                "$idleMessage; checking every 30 seconds"
             } else {
                 $idleMessage
             }
@@ -3943,7 +3447,7 @@ try {
                 Write-Stamped $watchMessage
             }
             $lastIdleSignature = $idleSignature
-            Start-Sleep -Seconds $IdlePollSeconds
+            Start-Sleep -Seconds 30
             continue
         }
         $lastIdleSignature = $null
@@ -3962,9 +3466,11 @@ try {
             }
             Write-CompletionSummary $task.id $attemptStarted
             $ran++
+            Invoke-TriageForTask $task.id
             $script:CurrentTaskId = ''
-            if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
-            if ($script:DrainRequested -or $StopAfterCurrent) { break }
+            if ($script:LanePaused) { break }
+            if ($Once) { break }
+            if ($script:DrainRequested) { break }
             continue
         }
 
@@ -4017,10 +3523,11 @@ Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other ag
         # One summary per attempt, after the final outcome (including delivery
         # when the architect reached reviewed/pr_open).
         Write-CompletionSummary $task.id $attemptStarted
+        Invoke-TriageForTask $task.id
         $script:CurrentTaskId = ''
-
-        if ($Once -or ($MaxTasks -gt 0 -and $ran -ge $MaxTasks)) { break }
-        if ($script:DrainRequested -or $StopAfterCurrent) { break }
+        if ($script:LanePaused) { break }
+        if ($Once) { break }
+        if ($script:DrainRequested) { break }
     }
 
     $runTimer.Stop()
@@ -4028,3 +3535,6 @@ Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other ag
 } finally {
     [Console]::remove_CancelKeyPress($cancelHandler)
 }
+}
+
+if ($MyInvocation.InvocationName -ne '.') { Invoke-QueueRunnerMain }
