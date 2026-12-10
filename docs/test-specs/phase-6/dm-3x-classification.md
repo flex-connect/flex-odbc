@@ -269,43 +269,19 @@ only place checks 1-3 execute end to end. The coder's local gate is
   It never widens the pre-connect `SQLGetInfo` answer or the skip set to make
   the run pass.
 
-### Proposed `docs/deferred.md` resolution (the architect owns the file)
+### Applied `docs/deferred.md` resolution (PR #258)
 
-Resolution for the item "The DM's 3.x path faults at SQLExecDirect before the
-driver is entered — open". Write it only after the confirming `dm-tier` run,
-substituting the PR number, date, and observed result:
-
-```
-### 2026-12-02 — The DM's 3.x path faults at SQLExecDirect before the driver is entered — resolved (retested through the provisioned DM tier)
-- Resolved (2026-12-<dd>): retested on a 3.x-classified connection in the
-  provisioned `dm-tier` run (PR #<n>), the confirming run per
-  `docs/test-specs/phase-6/dm-ci.md`. `SQLGetInfo(SQL_DRIVER_ODBC_VER)` through
-  `odbc32.dll` reports the exact value `"03.50"`,
-  `SQLBindCol(SQL_C_TYPE_TIMESTAMP = 93)`
-  reaches the driver unchanged (the 2.x rewrite to 11 and `HY003` no longer
-  occur), and the ANSI `SQLExecDirect` and `SQLExecDirectW` query cases complete
-  without the pre-driver access violation. The classification is pinned by
-  `docs/test-specs/phase-6/dm-3x-classification.md`. No driver behavior or
-  reference rule was relaxed: the pre-connect host-owned `SQLGetInfo` answer
-  (PR #194) remains the DM-required deviation, and forwarded info still
-  requires an open connection.
-```
-
-Add to the earlier item "The DM classifies flex-odbc as ODBC 2.x ... —
-resolved (pre-connect classification)", replacing its "Needed later: re-run the
-DM tier and confirm SQL_C_TYPE_TIMESTAMP reaches the driver as 93" line:
-
-```
-- Confirmed by the provisioned `dm-tier` run (PR #<n>): `SQL_C_TYPE_TIMESTAMP`
-  reaches the driver as 93; see the resolved 3.x-path item below.
-```
-
-If the confirming run instead faults, keep the item open with:
-
-```
-- Still open (<date>): the provisioned `dm-tier` run (PR #<n>) faulted at the
-  first `SQLExecDirect`; the last `PASS` line and the DM trace boundary
-  (`ENTER SQLExecDirect` with no `EXIT`) are recorded, and the native stack
-  (cdb or a WER local dump) is still needed to name the missing entrypoint. Do
-  not relax any reference rule or widen the pre-connect answer as a workaround.
-```
+The confirming provisioned `dm-tier` run passed in PR #258 (merged
+2026-12-08), so the item "The DM's 3.x path faults at SQLExecDirect before the
+driver is entered" is recorded in `docs/deferred.md` as resolved (retest pinned
+by the provisioned DM tier). The recorded outcome: every provisioned run
+classifies flex-odbc as ODBC 3.x, `SQL_C_TYPE_TIMESTAMP` (93) reaches the
+driver unchanged (the 2.x rewrite to 11 and `HY003` no longer occur), and the
+ANSI `SQLExecDirect` and `SQLExecDirectW` cases complete without the pre-driver
+access violation. The classification is pinned by this spec. No driver behavior
+or reference rule was relaxed: the pre-connect host-owned `SQLGetInfo` answer
+(PR #194) remains the DM-required deviation, and forwarded info still requires
+an open connection. The host's `SQL_DRIVER_ODBC_VER` value became the exact
+`"03.50"` in PR #266 (task `6-driver-odbc-3-5`); the classification stays ODBC
+3.x. If a future run faults, reopen the deferred item with its last `PASS` line
+and the `ENTER SQLExecDirect` trace boundary.

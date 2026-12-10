@@ -1343,8 +1343,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `08003` row says only `SQL_ODBC_VER` can be returned without an open
   connection.
 - Decision (architect): keep `is_host_owned` limited to the eight implemented
-  values so the Windows DM's pre-connect probe path is unchanged; revisit with
-  the deferred DM 3.x classification work.
+  values so the Windows DM's pre-connect probe path is unchanged. The DM 3.x
+  classification work has since landed and probes `SQL_DRIVER_ODBC_VER`, not
+  `SQL_ODBC_VER`, so this relaxation is a separate reference-conformance item
+  with no DM dependency; it remains open and should be queued on its own.
 - Needed: allow `SQL_ODBC_VER` on a never-connected DBC (and after disconnect)
   and pin it with a host-only test.
 
@@ -1755,7 +1757,8 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   This is the DM-required deviation from the reference's open-connection rule
   (PR #194); forwarded `SQL_DBMS_NAME`/`SQL_DBMS_VER` still require a
   connection. The DM tier now exercises the 3.x path; the `SQLExecDirect` fault
-  in the next item must be retested against the current wide/attribute surface.
+  in the next item was retested and pinned against the current wide/attribute
+  surface (PR #258).
 
 ### 2026-12-02 — The DM's 3.x path faults at SQLExecDirect before the driver is entered — resolved (retest pinned by the provisioned DM tier)
 - Found by: architect, while validating the SQLGetInfo DM classification
@@ -1782,13 +1785,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the current Phase 4 slices; keep this item open as the prerequisite for the
   DM tier. Revisit when the attribute/wide-entrypoint surface is wider, or when
   a debugger is available to identify the faulting entrypoint.
-- Updated (2026-12-08, task `6-dm-3x-exec-direct-fault`): retested on the
-  current surface. Since the pre-connect `SQLGetInfo` answer landed (PR #194),
-  every provisioned `dm-tier` run classifies flex-odbc as ODBC 3.x (`"03.52"`)
+- Updated (2026-12-08, task `6-dm-3x-exec-direct-fault`, PR #258): retested on
+  the current surface. Since the pre-connect `SQLGetInfo` answer landed (PR
+  #194), every provisioned `dm-tier` run classifies flex-odbc as ODBC 3.x (the
+  host now reports `"03.50"`; the capture's `"03.52"` is SQL Server's value)
   and drives ANSI `SQLExecDirect` and `SQLExecDirectW` through `odbc32.dll`;
   those merges passed, so the pre-driver access violation no longer reproduces.
-  The retest is now pinned in the opt-in DM run: it asserts
-  `SQLGetInfo(SQL_DRIVER_ODBC_VER)` starts with `03`, binds
+  The retest is now pinned in the opt-in DM run: it asserts the exact
+  `SQLGetInfo(SQL_DRIVER_ODBC_VER)` text `"03.50"`, binds
   `SQL_C_TYPE_TIMESTAMP` (93) through the DM, and then executes both statement
   entrypoints on that connection
   (`docs/test-specs/phase-6/dm-3x-classification.md`). The missing entrypoint
@@ -1797,7 +1801,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   attribute/`SQLGetFunctions`/wide-entrypoint surface, not to one export. The
   local session could not run the provisioned tier (medium integrity, so no
   HKLM driver key; no cdb/procdump; registry inspection blocked), so the pull
-  request's `dm-tier` job is the confirming run. If that run faults, reopen
+  request's `dm-tier` job was the confirming run. If a future run faults, reopen
   this item with its last `PASS` line and the `ENTER SQLExecDirect` trace
   boundary; a native stack is still needed to name the entrypoint.
 - Needed: no driver or host change. The DM-required pre-connect
