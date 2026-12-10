@@ -1,6 +1,7 @@
 # Static data-source authentication wire and host policy (Phase 8)
 
-Task: `8-auth-wire-static`, amended by `8-auth-bare-value-surface`. Branch:
+Task: `8-auth-wire-static`, amended by `8-auth-bare-value-surface` and
+`8-oauth-sidecar-discovery-contract`. Branch:
 `feat/data-source-auth-wire-static`. Frozen contract for the coder; the
 architect owns this file.
 
@@ -201,9 +202,11 @@ message OAuth2Provider {
     string issuer = 1;
     string authorization_endpoint = 2;
     string token_endpoint = 3;
-    string default_scope = 4;
-    string default_client_id = 5;      // public client id, never a secret
+    string default_scope = 4;              // full space-delimited string
+    string default_client_id = 5;          // public client id, never a secret
     repeated OAuth2Flow flows = 6;
+    string discovery_url = 7;              // exact discovery document URL
+    string device_authorization_endpoint = 8; // RFC 8628 device endpoint
 }
 enum OAuth2Flow {
     OAUTH2_FLOW_UNSPECIFIED = 0;
@@ -211,6 +214,13 @@ enum OAuth2Flow {
     OAUTH2_FLOW_CLIENT_CREDENTIALS = 2;
 }
 ```
+
+- `OAuth2Provider.discovery_url` (field 7) and
+  `device_authorization_endpoint` (field 8) are optional, wire-compatible
+  additions with no wire version bump; the host reads them only when the
+  sidecar advertises `supports_auth_config`, and an older sidecar leaves them
+  unset. `default_scope` (field 4) stays the full space-delimited scope string;
+  there is no repeated-scopes field in v1.
 
 Merge rules:
 
@@ -220,6 +230,12 @@ Merge rules:
 - Explicit connection-string/DSN values always win; the sidecar fills only
   values the application and preset leave absent. A client secret, refresh
   token, or access token is never taken from the sidecar.
+- Sidecar full endpoints fill absent values; a sidecar `discovery_url` fills an
+  absent discovery point and wins over a sidecar `issuer`; the host fetches
+  exactly the supplied URL instead of `<issuer>/.well-known/openid-configuration`;
+  no discovery runs when the explicit or sidecar endpoints already satisfy the
+  selected flow. A sidecar `device_authorization_endpoint` fills an absent
+  device authorization endpoint.
 - If the application supplied no family key (the anonymous candidate) and the
   sidecar sets `required`, the host selects that family and acquires its
   material using the sidecar's provider metadata.
@@ -240,8 +256,14 @@ Merge rules:
 - Diagnostics name the key and never the value.
 - The connection string is forwarded unchanged and never logged; no wire trace
   may print it.
-- `OutConnectionString` echoes a secret only when the application supplied it
-  and never adds a sidecar-supplied or acquired secret.
+- `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` never
+  appear in diagnostics, trace output, `Debug`, any recorded or logged HTTP
+  body, or the `SQLDriverConnect` output string.
+- `OutConnectionString` redacts each supplied `OAuth2AccessToken`,
+  `OAuth2RefreshToken`, and `OAuth2ClientSecret` value to `***`, even when the
+  application supplied it. For every other secret it echoes a value only when
+  the application supplied it and never adds a sidecar-supplied or acquired
+  secret. `PWD` echo behavior is unchanged, and the echo is never logged.
 
 ## Mock sidecar auth modes and sample routing defaults
 
@@ -325,6 +347,10 @@ Capability and merge (new `sdk/src/odbc/auth.rs`):
 | `sidecar_with_neither_bit_keeps_the_legacy_path` | Bearer/API-key/OAuth2 inferred is `IM001`; Basic/UID-only/anonymous stay available. |
 | `empty_methods_list_means_no_auth_configuration` | The host uses its own inference and explicit keys. |
 | `explicit_values_win_over_sidecar_defaults` | Explicit client id, scope, and endpoints are not overwritten. |
+| `sidecar_discovery_url_fills_an_absent_discovery_point` | With no explicit discovery point, the sidecar's `discovery_url` supplies it and wins over a sidecar `issuer`. |
+| `explicit_discovery_point_wins_over_sidecar_provider` | An explicit `OAuth2DiscoveryUrl`/`OAuth2Issuer` is kept; the sidecar's `discovery_url` is not used. |
+| `sidecar_full_endpoints_mean_no_discovery` | Sidecar authorization/token (and device) endpoints satisfy the selected flow, so no discovery request is made. |
+| `sidecar_provider_never_carries_a_secret` | The provider reply has no client secret, refresh token, or access token; the host takes none from it. |
 | `sidecar_required_anonymous_is_selected_when_no_family_key_is_present` | No application family + `required = ANONYMOUS` selects anonymous. |
 | `sidecar_required_family_without_a_material_source_is_im001` | No application family and `required = BASIC`, `UID_ONLY`, `BEARER`, or `API_KEY` is `IM001`; only `ANONYMOUS` and `OAUTH2` (with provider metadata) are satisfiable. |
 | `auth_config_request_carries_connection_id_and_raw_string_with_no_secret` | The request has only `connection_id` and the raw string. |
@@ -336,6 +362,9 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `driver_config_debug_redacts_every_auth_secret` | No `PWD`, bearer, API-key, OAuth2 access/refresh, or client-secret value appears in `Debug`. |
 | `auth_diagnostics_name_the_key_never_the_value` | A failed literal value names the key and not the secret; a removed key names the key and replacement. |
 | `out_connection_string_echo_adds_no_secret_the_application_did_not_supply` | An acquired or sidecar-supplied secret is never added to the echo. |
+| `out_connection_string_redacts_oauth2_secrets_to_stars` | A supplied `OAuth2AccessToken`, `OAuth2RefreshToken`, or `OAuth2ClientSecret` is echoed as `***`. |
+| `pwd_echo_is_unchanged` | `PWD` echo behavior is unchanged by the OAuth2 redaction rule. |
+| `oauth2_secrets_never_appear_in_diagnostics_trace_debug_or_recorded_http_bodies` | The three values are absent from every diagnostic, trace, `Debug`, and recorded HTTP body. |
 
 ### ABI (`sdk/abi-tests/tests/auth_abi.rs`)
 
@@ -349,6 +378,8 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `auth_config_transport_failure_reports_08001_via_diag_rec` | Mock `auth-config-hang`: `SQL_ERROR`/`08001`. |
 | `malformed_auth_config_reply_reports_hy000_via_diag_rec` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
 | `legacy_sidecar_still_connects_with_uid_pwd` | Mock `auth-none`; UID/PWD connects through the legacy path. |
+| `non_https_sidecar_discovery_url_reports_im001_via_diag_rec` | Mock `auth-both` advertising an `http` `discovery_url`: `SQL_ERROR`/`IM001` on the DBC. |
+| `out_connection_string_redacts_oauth2_secrets_via_dll` | `SQLDriverConnect` with the three OAuth2 secrets returns an output string with each replaced by `***`. |
 
 ### SDK conformance (`test-harness/tests/auth_wire.rs`)
 
@@ -371,12 +402,17 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `malformed_auth_config_reply_is_hy000` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
 | `secrets_never_appear_in_the_mock_report_or_diagnostics` | A sentinel token is absent from the report, sidecar stderr, and every diagnostic. |
 | `out_connection_string_echoes_only_application_supplied_secrets` | An application `PWD` is echoed; an acquired secret is not added. |
+| `sidecar_discovery_url_drives_discovery_end_to_end` | Mock `auth-both` with a discovery URL and no explicit endpoints: the host fetches that URL and connects. |
+| `explicit_discovery_url_wins_over_sidecar_provider` | An explicit `OAuth2DiscoveryUrl` is fetched; the sidecar's `discovery_url` is not. |
+| `non_https_sidecar_discovery_url_is_im001_end_to_end` | A non-https sidecar `discovery_url` is `SQL_ERROR`/`IM001` on the DBC. |
+| `out_connection_string_redacts_application_supplied_oauth2_secrets` | The `SQLDriverConnect` output string replaces each application-supplied OAuth2 secret with `***`. |
 
 ## SQLSTATE matrix for this slice
 
 | Condition | SQLSTATE |
 |---|---|
 | Host auth configuration defect (unknown/missing key, `PWD` without `UID`, a removed credential key naming its replacement) | `IM001` |
+| Non-https sidecar `OAuth2Provider.discovery_url` (read when `supports_auth_config`) | `IM001` |
 | Inferred bearer, API-key, or OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |

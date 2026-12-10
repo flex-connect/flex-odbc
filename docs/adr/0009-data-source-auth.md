@@ -276,9 +276,11 @@ message OAuth2Provider {
     string issuer = 1;
     string authorization_endpoint = 2;
     string token_endpoint = 3;
-    string default_scope = 4;
-    string default_client_id = 5;      // public client id, never a secret
+    string default_scope = 4;                     // full space-delimited string
+    string default_client_id = 5;                 // public client id, never a secret
     repeated OAuth2Flow flows = 6;
+    string discovery_url = 7;                     // exact discovery document URL
+    string device_authorization_endpoint = 8;     // RFC 8628 device endpoint
 }
 enum OAuth2Flow {
     OAUTH2_FLOW_UNSPECIFIED = 0;
@@ -310,6 +312,20 @@ Merge rules:
 The exchange is advisory for acquisition and authoritative for the sidecar's
 acceptance: the sidecar still validates the material it receives on `connect`.
 
+**Sidecar-driven OAuth2 discovery.** `OAuth2Provider` gains `discovery_url`
+(field 7) and `device_authorization_endpoint` (field 8). Both are optional; the
+addition is wire-compatible and needs no version bump. The host reads the
+fields only when the sidecar advertises `supports_auth_config`, and an older
+sidecar simply leaves them unset. `default_scope` remains the full
+space-delimited scope string; there is no repeated-scopes field in v1.
+
+- Precedence: explicit connection-string/DSN keys win; sidecar full endpoints
+  fill absent values; a sidecar `discovery_url` fills an absent discovery point
+  and wins over a sidecar `issuer`; the host fetches exactly the supplied URL
+  instead of `<issuer>/.well-known/openid-configuration`; and no discovery runs
+  when the explicit or sidecar endpoints already satisfy the selected flow.
+- The sidecar never supplies a client secret, refresh token, or access token.
+
 ### 5. OAuth2 configuration surface
 
 OAuth2 is selected by any `OAuth2*` key (decision 1). The following keys are
@@ -322,7 +338,8 @@ defined; all are ASCII case-insensitive connection-string/DSN attributes.
 | `OAuth2ClientId` | conditional | public client identifier; required unless the sidecar auth-config supplies `default_client_id` |
 | `OAuth2ClientSecret` | conditional | secret for a confidential client; required for client credentials, forbidden for `device_code` |
 | `OAuth2ClientAuth` | no | `basic` (default) or `post` |
-| `OAuth2Issuer` | conditional | issuer for OIDC discovery |
+| `OAuth2DiscoveryUrl` | conditional | exact OIDC discovery document URL (https); used instead of the issuer-derived URL |
+| `OAuth2Issuer` | conditional | issuer for OIDC discovery when `OAuth2DiscoveryUrl` is absent |
 | `OAuth2AuthorizationEndpoint` | conditional | authorization endpoint (https) |
 | `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
 | `OAuth2DeviceAuthorizationEndpoint` | conditional | device authorization endpoint (https); required for the `device_code` flow unless discovery supplies it |
@@ -344,15 +361,16 @@ Presets supply only non-secret defaults:
 
 | Preset | Flow | Requires |
 |---|---|---|
-| `oidc` | authorization code unless `OAuth2Flow` overrides | `OAuth2Issuer` (discovery supplies the endpoints) |
+| `oidc` | authorization code unless `OAuth2Flow` overrides | `OAuth2Issuer` or `OAuth2DiscoveryUrl` (discovery supplies the endpoints) |
 | `authorization_code` | authorization code | authorization and token endpoints |
 | `client_credentials` | client credentials | token endpoint, client id, client secret |
 | `device_code` | device code | device authorization and token endpoints (or `OAuth2Issuer` for discovery), client id |
 
 - `OAuth2Flow` overrides the preset's flow. `client_credentials` requires a
   token endpoint and a client secret. `authorization_code` requires an
-  authorization endpoint, a token endpoint (or an issuer for discovery), and
-  a client id; the client secret is optional for a public client using PKCE.
+  authorization endpoint, a token endpoint (or an issuer or discovery URL for
+  discovery), and a client id; the client secret is optional for a public
+  client using PKCE.
 - `device_code` requires a device authorization endpoint and a token endpoint
   (each explicit or supplied by discovery) and a client id. It is a
   public-client flow in v1: a configured `OAuth2ClientSecret` is `IM001` and
@@ -361,10 +379,15 @@ Presets supply only non-secret defaults:
 - `OAuth2ClientAuth` selects how a configured secret is presented at the
   token endpoint: HTTP Basic (default, RFC 6749 §2.3.1) or form
   `client_secret_post`. A public client sends only `client_id`.
-- An unknown preset or flow, a missing required key, a non-https endpoint, a
-  non-loopback redirect in the authorization-code flow, a `device_code` flow
-  with a configured client secret, or a timeout that is not a positive integer
-  is `IM001`.
+- An unknown preset or flow, a missing required key, a non-https endpoint
+  (including `OAuth2DiscoveryUrl`), a non-loopback redirect in the
+  authorization-code flow, a `device_code` flow with a configured client
+  secret, or a timeout that is not a positive integer is `IM001`.
+- `OAuth2DiscoveryUrl` is an explicit discovery point. When present it wins
+  over `OAuth2Issuer`, and the host fetches exactly that URL instead of
+  `<issuer>/.well-known/openid-configuration`. It is validated whenever
+  present, even when the selected flow makes no request (a pre-acquired access
+  token), so a non-https value is `IM001` rather than an ignored key.
 - A literal pre-acquired token (`OAuth2AccessToken`) skips discovery and token
   acquisition for every flow, including `device_code`; the token is sent as-is
   with unknown expiry. A literal `OAuth2RefreshToken` may be used for a silent
@@ -398,20 +421,31 @@ Presets supply only non-secret defaults:
 
 ### 6. OAuth2 acquisition, cache, and refresh
 
-**Discovery.** When an endpoint is absent and `OAuth2Issuer` is known, the
-host fetches `<issuer>/.well-known/openid-configuration` over HTTPS. The
-document's `issuer` must match the configured issuer exactly (a trailing
-slash is normalized); a mismatch is `IM001`. `authorization_endpoint`,
+**Discovery.** When an endpoint is absent, the host discovers it. The discovery
+point is chosen in this order: an explicit `OAuth2DiscoveryUrl`; else an
+explicit `OAuth2Issuer`; else a sidecar `OAuth2Provider.discovery_url`; else a
+sidecar `issuer`. An explicit key always beats the sidecar. The host fetches a
+discovery URL exactly as supplied over HTTPS; for an issuer it fetches
+`<issuer>/.well-known/openid-configuration`. No discovery runs when the
+explicit and sidecar endpoints already satisfy the selected flow.
+
+If an issuer is supplied (explicit or sidecar), the document's `issuer` must
+match it exactly after exactly one trailing slash is normalized; a mismatch is
+`IM001`. If no issuer is supplied, the document's `issuer` becomes the
+effective issuer and no match is performed. `authorization_endpoint`,
 `token_endpoint`, and `device_authorization_endpoint` must be https when
 present. The authorization-code flow requires `authorization_endpoint` and
 `token_endpoint`; the device-code flow requires `token_endpoint` and
 `device_authorization_endpoint`. Missing required metadata or a non-https
-advertised endpoint is `HY000` (an explicit key with the same defect is
-`IM001`); a network or TLS failure is `08001`.
+advertised endpoint is `HY000`; an explicit key with the same defect is
+`IM001`, as is a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`. A
+network or TLS failure is `08001`.
 
-**Discovery cache.** Metadata is cached per normalized issuer (exactly one
-trailing `/` removed, as above) in a process-global, in-memory cache; nothing
-is persisted, and a new process fetches again.
+**Discovery cache.** Metadata is cached under a discovery cache key in a
+process-global, in-memory cache; nothing is persisted, and a new process
+fetches again. The key is the normalized supplied issuer when one is configured
+(explicit or sidecar), else the exact discovery URL. The document's issuer does
+not key the entry, so a fetch that adopts it does not move the entry.
 
 - **TTL.** An entry is fresh while `now - fetched_at < 300 seconds`, where
   `fetched_at` is the monotonic time the fetch completed. A fresh entry is
@@ -426,14 +460,15 @@ is persisted, and a new process fetches again.
   discarded, so the next acquisition fetches again instead of serving metadata
   past its TTL.
 - **Single-flight.** Concurrent acquisitions that need discovery for the same
-  normalized issuer — a cold fetch, an expiry re-fetch, or a token-failure
+  discovery cache key — a cold fetch, an expiry re-fetch, or a token-failure
   re-fetch — share one in-flight HTTP request and observe the same result or
   the same failure.
 - **Token-failure trigger.** When a token request (code exchange,
   client-credentials, refresh, or device-code poll) against an endpoint
   supplied by discovery fails with a transport error (`08001`: network, TLS,
-  or timeout), the host re-fetches that issuer's metadata once, best-effort, so
-  a later acquisition uses the new endpoints. The current call still surfaces
+  or timeout), the host re-fetches that discovery entry's metadata once,
+  best-effort, so a later acquisition uses the new endpoints. The current call
+  still surfaces
   its original `08001` and does not retry the token request. A successful
   re-fetch replaces the cached metadata and resets `fetched_at`; a failed
   re-fetch keeps the previous metadata unchanged and does not replace the error
@@ -843,12 +878,18 @@ operation, not `08001` (see `docs/test-specs/phase-8/auth-refresh-wire.md`).
   diagnostics and logs still never echo either, and the HTTP recorder keeps
   `device_code` by name only.
 - The connection string is forwarded to the sidecar unchanged; neither the
-  host nor the sidecar logs it, and no wire trace may print it. A future
-  trace facility must redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
+  host nor the sidecar logs it, and no wire trace may print it. Any trace
+  facility redacts `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
   `OAuth2RefreshToken`, `AccessToken`, and `ApiKey`.
-- The `SQLDriverConnect` `OutConnectionString` echo keeps ADR 0005's rule: a
-  secret is echoed only when the application supplied it, and a secret the
-  application did not supply is never added. The echo is never logged.
+- `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` never
+  appear in diagnostics, trace output, `Debug`, any recorded or logged HTTP
+  body, or the `SQLDriverConnect` `OutConnectionString`.
+- The `SQLDriverConnect` `OutConnectionString` echo redacts each supplied
+  `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` value to
+  `***`, even when the application supplied it. For every other secret,
+  ADR 0005's rule applies: a secret is echoed only when the application
+  supplied it, and a secret the application did not supply is never added.
+  `PWD` echo behavior is unchanged. The echo is never logged.
 - Token cache entries, the `code_verifier`, and the in-flight `device_code` are
   zeroized when dropped.
 
@@ -1239,6 +1280,16 @@ There is no SQL Server capture for this phase; the frozen host contract is
   the scheme, and the `IM001`/`HY000`/`HY008`/`28000` mapping. The loopback
   default is unchanged. The follow-up lane-1 task `8-oauth-custom-scheme`
   implements it; no code is part of this contract task.
+- **`8-oauth-sidecar-discovery-contract` — frozen.** Decisions 4, 6, and 9 and
+  `docs/test-specs/phase-8/auth-wire.md` and `oauth-flows.md` freeze
+  sidecar-driven OAuth2 discovery: `OAuth2Provider.discovery_url` (field 7)
+  and `device_authorization_endpoint` (field 8), the explicit
+  `OAuth2DiscoveryUrl` key, the explicit-then-sidecar precedence, exact-URL
+  fetching, issuer matching, the `IM001`/`HY000`/`08001` mapping, the discovery
+  cache key, and echo redaction of `OAuth2AccessToken`, `OAuth2RefreshToken`,
+  and `OAuth2ClientSecret`. No wire version bump. The follow-up lane-1 task
+  `8-oauth-sidecar-discovery` implements it; no code is part of this contract
+  task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
 the DPAPI adapter in `sdk/src/platform.rs`;
@@ -1257,6 +1308,8 @@ and certificate data-source authentication, encrypted client secrets and the
 Windows Credential Manager, OAuth2 proxy authentication, external PEM trust
 roots (the Windows system store is the only source), an `https://` proxy, a
 discovery-metadata TTL (contract frozen in decision
-6, implementation pending), and sidecar-owned authorization policy and audit.
+6, implementation pending), sidecar-driven OAuth2 discovery (contract frozen in
+decision 4, implementation pending in the lane-1 task
+`8-oauth-sidecar-discovery`), and sidecar-owned authorization policy and audit.
 Custom-scheme redirects are frozen by decision 12; implementation is pending
 in the lane-1 task `8-oauth-custom-scheme`.
