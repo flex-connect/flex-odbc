@@ -174,6 +174,31 @@ jobs:
       - name: Proto contract tests
         run: cargo test -p flex-odbc-proto -- --test-threads=1
 
+  client-simulator:
+    name: Client simulator
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@v1
+        with:
+          toolchain: 1.100.1
+
+      - name: Cache Cargo
+        uses: actions/cache/restore@v6
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-cargo-
+
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
 
