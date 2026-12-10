@@ -36,6 +36,8 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 | `8-oauth-system-trust-contract` | `oauth-flows.md`, ADR 0009 decisions 5, 6, 8, 10 | System-trust-only and proxy-only contract; docs only, no code |
 | `8-oauth-proxy-fixture` | `oauth-flows.md` | Replacement proxy-only fixture and `IM001` supplied-CA-key cases; no code |
 | `8-oauth-proxy` | `oauth-flows.md` | Proxy parsing and validation, supplied-CA-key rejection, transport policy, hermetic policy tests |
+| `8-oauth-custom-scheme-contract` | `oauth-flows.md`, ADR 0009 decision 12 | Private-use URI scheme grammar, per-user HKCU registration at setup, one-shot named-pipe callback, foreign-scheme fail-closed behavior, SQLSTATEs; docs only, no code |
+| `8-oauth-custom-scheme` | `oauth-flows.md` | Custom-scheme redirect parsing, registration precheck, callback helper and one-shot pipe, setup surface, unit and conformance tests |
 | `8-auth-cancel-connect-contract` | `cancel-connect.md`, ADR 0009 decision 11 | Cancel-during-connect contract: reference digest, `HY008` observable, advisory race, thread safety, `NOPROMPT`, sidecar fate; docs only, no code |
 | `8-auth-cancel-connect` | `cancel-connect.md` | Host connect-in-progress cancel window, consent wake, and the named unit, ABI, and SDK-conformance tests |
 | `8-oauth-refresh-contract` | `auth-refresh-wire.md`, ADR 0009 decision 6 | Reactive mid-session refresh contract: rejection signal, `refresh_auth` request/reply, capability bit, acquisition and one-retry rules, SQLSTATEs, cancel/deadline interaction; docs only, no code |
@@ -46,15 +48,16 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 
 ## Normative sources and Reference digest
 
-- ADR 0009: `docs/adr/0009-data-source-auth.md` (all eleven decisions).
+- ADR 0009: `docs/adr/0009-data-source-auth.md` (all twelve decisions).
 - `SQLDriverConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
 - `SQLConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlconnect-function?view=sql-server-ver17
 - `SQLCancelHandle` (connection-handle cancel, another-thread path, `HY008`):
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function?view=sql-server-ver17
 - Appendix A, ODBC error codes: https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
 - RFC 6749 §2.3.1 (client password), §6 (refreshing an access token), RFC 7636
-  (PKCE), RFC 8252 (native apps and loopback redirects), OpenID Connect
-  Discovery 1.0 (`/.well-known/openid-configuration`). The ODBC reference is
+  (PKCE), RFC 8252 (native apps, loopback and private-use URI scheme
+  redirects), OpenID Connect Discovery 1.0
+  (`/.well-known/openid-configuration`). The ODBC reference is
   silent on mid-session credential refresh, so ADR 0009 decision 6 and
   `auth-refresh-wire.md` decide the reactive signal and retry rules.
 - RFC 8628 (device authorization grant) for `device_code`, with the frozen
@@ -391,7 +394,8 @@ From ADR 0009 §9:
   consent wait uses only `OAuth2InteractiveTimeoutMs`.
 - Authorization policy (which principal may use which DSN) and audit logging;
   sidecar-owned.
-- Custom-scheme redirect URIs and app-registered protocol handlers.
+- Custom-scheme redirects: the contract is frozen in ADR 0009 decision 12 and
+  `oauth-flows.md`; the lane-1 task `8-oauth-custom-scheme` implements it.
 
 ## Definition of done for the coder
 
@@ -402,6 +406,11 @@ From ADR 0009 §9:
   the proxy grammar, supplied-CA-key rejection, the recorded policy on every
   request, and the `IM001`/`08001` mapping. Real TLS is a GH-runner-only tier;
   the default gate stays hermetic.
+- Custom-scheme redirect: the config grammar and registration-precheck unit
+  tests, the one-shot named-pipe callback tests, the setup registration
+  surface, and the `flex-odbc-oauth-callback.exe` helper staged beside the DLL
+  by `scripts/build-sdk.ps1`. The helper must not log or print the callback
+  code, `state`, or token.
 - ABI tests in `sdk/abi-tests/tests/` that load the DLL and assert return codes
   and SQLSTATEs through `SQLConnect`/`SQLDriverConnect` and `SQLGetDiagRec`.
 - SDK conformance tests in `test-harness/tests/` against the mock sidecar and
