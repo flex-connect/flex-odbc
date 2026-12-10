@@ -666,7 +666,10 @@ implementation, and each remains a v1 limitation:
   `ScriptedTransport` seam; a GH-runner-only tier provisions a test CA when a
   real HTTPS server is needed (see `docs/deferred.md`), and the default gate
   stays hermetic.
-- A discovery-metadata TTL; v1 caches per issuer for the process lifetime.
+- A discovery-metadata TTL is no longer deferred as a design: decision 6
+  (**Discovery cache**) freezes the fixed five-minute TTL, single-flight per
+  issuer, and the expiry and token-failure re-fetch behavior, and the lane-1
+  task `8-oauth-discovery-ttl` implements it.
 - Cancel-during-connect is no longer an open design question: decision 11
   freezes the `SQLCancelHandle(SQL_HANDLE_DBC, ...)` contract and the
   lane-1 task `8-auth-cancel-connect` implements it. Until that lands, the
@@ -858,5 +861,6 @@ presets, a persistent protected token cache, mid-session token refresh,
 JWT-bearer/token-exchange/DPoP grants, Windows integrated and
 certificate data-source authentication, encrypted client secrets and the
 Windows Credential Manager, OAuth2 proxy authentication, non-PEM trust
-material and CA rotation, a discovery-metadata TTL, custom-scheme redirect
+material and CA rotation, a discovery-metadata TTL (contract frozen in decision
+6, implementation pending), custom-scheme redirect
 URIs, and sidecar-owned authorization policy and audit.
