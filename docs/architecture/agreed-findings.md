@@ -236,7 +236,7 @@ in code at `d6904bb` with no regression.
 | F2 | fixed — PR #310 (`260c269`) | `DiagSink::set_warning` stores `SQL_SUCCESS_WITH_INFO` (`sdk/src/odbc/diag.rs:82-91`); error `set` still stores `SQL_ERROR` (`:72-78`); record-return tests are present. |
 | F3 | fixed — PR #308 (`8f06b58`) | `IpcError::Server` (`sdk/src/error.rs:161-167`) is in `transport_applied_fate` (`:202-206`); the connection path maps it to `HY000` without shutdown; `crates/flex-odbc-server/src/service.rs:94-96` answers the contained panic, and `sdk/src/ipc/grpc.rs:446-448` maps only that exact `Internal` message to `Server`. |
 | F4 | withdrawn (2026-12-09) | The advertised `supports_cancel` means the sidecar processes a `CancelRequest`, not that backend work stops; ADR 0002 §5 (`docs/adr/0002-ipc-concurrency-cancellation.md:219-224`) defines cancellation as advisory and lets the original operation finish with `HY008`. Not re-opened. |
-| F5 | fixed — PR #309 (`131787f`) | Only `CommandSpec::parse_absolute` remains (`sdk/src/platform.rs:1111-1115`); `resolve_program` and relative parsing are gone; `setup/provider.rs` is the caller. |
+| F5 | fixed — PR #309 (`131787f`) | Only `CommandSpec::parse_absolute` remains (`sdk/src/platform.rs:1111-1115`); `resolve_program` and relative parsing are gone; `setup_engine/provider.rs` is the caller. |
 | F6 | fixed — PR #315 (`aaae092`) | `sdk/abi-tests/tests/` is split into `export_table.rs`, `connect.rs`, `timeouts.rs`, `catalog.rs`, `diagnostics.rs`, `statement.rs`, `auth_abi.rs`, `oauth_abi.rs`, and `setup_exports.rs`, with the shared loader in `tests/common/mod.rs`. Per-test symbol rebinding remains (about 999 `Symbol<` binds); the accepted resolution was the file split, so it is not re-filed. |
 
 ## Suggested order

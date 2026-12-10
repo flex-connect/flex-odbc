@@ -3687,7 +3687,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   sidecar process path is gone (ADR 0007 §6): the host opens a gRPC channel per
   environment, and there is no child to place in a Job Object. The
   setup-provider Job Object remains for the process the setup engine starts
-  (`platform.rs::keep_child_on_host_exit`, used by `setup/provider.rs`).
+  (`platform.rs::keep_child_on_host_exit`, used by `setup_engine/provider.rs`).
   Cross-environment reuse and `ipc.idle.timeout.ms`
   are **not** implemented (user decision, 2026-12-05): reuse requires `free_env`
   to be a guaranteed full reset of connection/statement/session state in every
