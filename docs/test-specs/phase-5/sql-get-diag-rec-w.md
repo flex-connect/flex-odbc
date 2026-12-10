@@ -468,11 +468,14 @@ stop and route the change through the architect.
 
 ## Shared-file updates (coder)
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 41]` with
-  `"SQLGetDiagRecW"` beside `"SQLGetDiagRec"` (line 221); `exports_all_entrypoints`
-  covers the symbol. Add `GetDiagRecWFn` and `get_diag_rec_w_through_the_dll`.
-- `scripts/test.ps1`: `'SQLGetDiagRec', 'SQLGetDiagField'` becomes
-  `'SQLGetDiagRec', 'SQLGetDiagRecW', 'SQLGetDiagField'` (line 127).
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLGetDiagRecW"` beside
+  `"SQLGetDiagRec"`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` covers the symbol. Add
+  `GetDiagRecWFn` and `get_diag_rec_w_through_the_dll`.
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 40 exports" -> "the 41 exports"
   (line 1); add a `SQLGetDiagRecW` row beside `SQLGetDiagRec` (line 56) with
   UTF-16LE `SqlState`/`MessageText`, `SQLWCHAR`-counted

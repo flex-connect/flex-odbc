@@ -476,7 +476,7 @@ classified for replay. All rows are exercised in
 | `procedures_w_transport_failure` | A dead sidecar is `08S01`. | none / portable | ABI 14 |
 | `procedures_w_get_functions_id` | `SQLGetFunctions` reports id 67 supported for the ANSI/wide pair. | none / portable | ABI 15 |
 | `procedures_w_invalid_handles` | Null, DBC-as-STMT, freed, and post-disconnect statements are `SQL_INVALID_HANDLE`. | none / dm (reference-only; the DM gates invalid handles before the driver) | ABI 16 |
-| `procedures_w_export_surface` | `SQLProceduresW` is exported and listed in `EXPORTED`; `exports_all_entrypoints` covers it. | none / portable | ABI surface |
+| `procedures_w_export_surface` | `SQLProceduresW` is exported and listed in `sdk/abi-tests/exported-symbols.txt`; `exports_all_entrypoints` covers it. | none / portable | ABI surface |
 
 The mechanical replay rules in the skill apply to `ScenarioDefinition`s only, so
 these rows carry no `flex`/`capture-only` value. The golden `PENDING_REPLAY`
@@ -637,8 +637,11 @@ handle is already invalid), free the DBC and ENV under the lock, and remove
 
 ### Export surface
 
-- `EXPORTED` in `sdk/abi-tests/tests/exports.rs` gains `"SQLProceduresW"`
-  beside `"SQLProcedures"`, and `exports_all_entrypoints` then covers the
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLProceduresW"` beside
+  `"SQLProcedures"`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
   symbol; no separate test body is needed for `procedures_w_export_surface`.
 
 ### Unit tests
@@ -730,12 +733,15 @@ Per-scenario replay outcome (no capture scenario is added):
 Numbers recomputed from the tree on this branch; do not copy them from the
 brief.
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` grows `[&str; 72]` -> `[&str;
-  73]` with `"SQLProceduresW"` after `"SQLProcedures"` (line 432);
-  `exports_all_entrypoints` then covers the symbol. Add `ProceduresWFn` (beside
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLProceduresW"` after
+  `"SQLProcedures"`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add `ProceduresWFn` (beside
   `ProceduresFn`, line 215) and `procedures_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLProceduresW'` beside `'SQLProcedures'` (line
-  151), so the dumpbin check reports 73 exports.
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 72 exports" -> "the 73 exports"
   (line 1); remove "ANSI only" from the `SQLProcedures` row (line 84) and add a
   `SQLProceduresW` row after it with UTF-16LE filters, `SQLWCHAR`-counted

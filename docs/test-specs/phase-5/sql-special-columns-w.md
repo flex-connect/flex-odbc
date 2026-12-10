@@ -865,10 +865,10 @@ this PR corrects them while adding the wide form.
   after `SQLSpecialColumns` (line 74); the file is the single export list, so
   `exports_all_entrypoints`, `exports_match_the_checked_in_list`, and
   `scripts/test.ps1` (line 135) pick it up with no other change.
-- `sdk/abi-tests/tests/exports.rs`: add `SpecialColumnsWFn` beside
-  `SpecialColumnsFn` (line 256) and `special_columns_w_through_the_dll`.
-  There is no inline `EXPORTED` array; the test reads
-  `exported-symbols.txt` through `EXPORTED_SYMBOLS` (line 502).
+- `sdk/abi-tests/tests/catalog.rs`: add `SpecialColumnsWFn` beside
+  `SpecialColumnsFn` and `special_columns_w_through_the_dll`. There is no
+  inline `EXPORTED` array; the test reads `exported-symbols.txt` through
+  `EXPORTED_SYMBOLS`.
 - `scripts/test.ps1`: **no change**; it reads the shared export list.
 - `README.md`: line 17 "85 exported entrypoints ... 29 wide `SQL...W` forms"
   -> 86 and 30.

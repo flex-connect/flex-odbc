@@ -485,9 +485,11 @@ Recompute counts from the tree; do not copy them from this brief.
   (id 70) is defined as unsupported; set it to `true` and add
   `"SQL_API_SQLTABLEPRIVILEGES"` to the `exported_entrypoints_are_supported`
   test list.
-- **Exports.** `sdk/abi-tests/tests/exports.rs`: add `"SQLTablePrivileges"` to
-  `EXPORTED` (no W form in this slice) and its ABI test; `scripts/test.ps1`:
-  add `'SQLTablePrivileges'` to the expected export array.
+- **Exports.** `sdk/abi-tests/exported-symbols.txt`: add `"SQLTablePrivileges"`
+  (no W form in this slice). The ABI test
+  (`sdk/abi-tests/tests/export_table.rs`) and `scripts/test.ps1` compare the
+  actual DLL export table against this shared list in both directions; there is
+  no `EXPORTED` array or script export array to grow. Add its ABI test.
 - **Supported-function counts.** Update
   `test-harness/tests/connection_get_functions.rs` (the exported-symbol and
   supported-id counts and the `set_bits` assertion) for the new id.

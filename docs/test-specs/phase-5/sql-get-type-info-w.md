@@ -389,8 +389,8 @@ Add:
 
 - `type GetTypeInfoWFn = unsafe extern "system" fn(SqlHandle, i16) -> SqlReturn;`
   — identical to the existing `GetTypeInfoFn` (line 136) — and resolve
-  `b"SQLGetTypeInfoW\0"`. The symbol is added to the `EXPORTED` array beside
-  `"SQLGetTypeInfo"`.
+  `b"SQLGetTypeInfoW\0"`. The symbol is added to
+  `sdk/abi-tests/exported-symbols.txt` beside `"SQLGetTypeInfo"`.
 - Reuse the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `GetDiagRecFn`, `DriverConnectFn`, `DisconnectFn`, `GetTypeInfoFn` (ANSI,
   for parity), `NumResultColsFn`, `DescribeColFn`, `ColAttributeFn`,
@@ -552,20 +552,22 @@ recompute against merged `main` if `SQLColumnsW` (PR #98) has landed first.
 before starting.** If it succeeds, `SQLColumnsW` is already in the base and
 every "N -> N+1" below shifts by one (export count 47 -> 48, ABI tests
 30 -> 31, wide entrypoints eleven -> twelve, wide-id list gains 40). If it
-fails, the numbers below are exact. Do not guess: `EXPORTED`'s declared length,
-the actual array entries, and `scripts/test.ps1`'s export list must all equal
-`main`'s current count, verified by counting rather than by trusting this
-paragraph.
+fails, the numbers below are exact. Do not guess: the shared
+`sdk/abi-tests/exported-symbols.txt` list and the actual DLL export table must
+agree, verified by counting rather than by trusting this paragraph.
 
 - `sdk/src/odbc/ffi/mod.rs`: add `SQLGetTypeInfoW` to the `statement`
   re-export list beside `SQLGetTypeInfo` (lines 32-37).
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 46]` -> `47`
-  with `"SQLGetTypeInfoW"` beside `"SQLGetTypeInfo"` (line 287);
-  `exports_all_entrypoints` then covers the symbol. Add
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLGetTypeInfoW"` beside
+  `"SQLGetTypeInfo"`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add
   `type GetTypeInfoWFn = unsafe extern "system" fn(SqlHandle, i16) -> SqlReturn;`
   (identical to `GetTypeInfoFn`) and `get_type_info_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLGetTypeInfoW'` beside `'SQLGetTypeInfo'`
-  (line 127).
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 46 exports" -> "the 47 exports"
   (line 1); add a `SQLGetTypeInfoW` row after `SQLGetTypeInfo` (line 56) with:
   no wide arguments (identical `(SQLHSTMT, SQLSMALLINT)` signature), the

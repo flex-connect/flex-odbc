@@ -487,7 +487,7 @@ scenario, classified for replay. All rows are exercised in
 | `table_privileges_w_transport_failure` | A dead sidecar is `08S01`. | none / portable | ABI 15 |
 | `table_privileges_w_get_functions_id` | `SQLGetFunctions` reports id 70 supported for the ANSI/wide pair. | none / portable | ABI 16 |
 | `table_privileges_w_invalid_handles` | Null, DBC-as-STMT, freed, and post-disconnect statements are `SQL_INVALID_HANDLE`. | none / dm (reference-only; the DM gates invalid handles before the driver) | ABI 17 |
-| `table_privileges_w_export_surface` | `SQLTablePrivilegesW` is exported and listed in `EXPORTED`; `exports_all_entrypoints` covers it. | none / portable | ABI surface |
+| `table_privileges_w_export_surface` | `SQLTablePrivilegesW` is exported and listed in `sdk/abi-tests/exported-symbols.txt`; `exports_all_entrypoints` covers it. | none / portable | ABI surface |
 
 The mechanical replay rules in the skill apply to `ScenarioDefinition`s only, so
 these rows carry no `flex`/`capture-only` value. The golden `PENDING_REPLAY`
@@ -643,10 +643,13 @@ handle is already invalid), free the DBC and ENV under the lock, and remove
 
 ### Export surface
 
-- `EXPORTED` in `sdk/abi-tests/tests/exports.rs` gains
-  `"SQLTablePrivilegesW"` beside `"SQLTablePrivileges"` (line 505), and
-  `exports_all_entrypoints` then covers the symbol; no separate test body is
-  needed for `table_privileges_w_export_surface`.
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLTablePrivilegesW"` beside
+  `"SQLTablePrivileges"`. `sdk/abi-tests/tests/export_table.rs` compares the
+  actual DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol; no separate test body is needed for
+  `table_privileges_w_export_surface`.
 
 ### Unit tests
 
@@ -745,13 +748,16 @@ Per-scenario replay outcome (no capture scenario is added):
 Numbers recomputed from the tree on this branch; do not copy them from the
 brief.
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` grows `[&str; 79]` ->
-  `[&str; 80]` with `"SQLTablePrivilegesW"` after `"SQLTablePrivileges"`
-  (line 505); `exports_all_entrypoints` then covers the symbol. Add
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLTablePrivilegesW"` after
+  `"SQLTablePrivileges"`. `sdk/abi-tests/tests/export_table.rs` compares the
+  actual DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add
   `TablePrivilegesWFn` (beside `TablePrivilegesFn`, line 255) and
   `table_privileges_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLTablePrivilegesW'` beside
-  `'SQLTablePrivileges'` (line 158), so the dumpbin check reports 80 exports.
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 79 exports" -> "the 80 exports"
   (line 1); add a `SQLTablePrivilegesW` row after `SQLTablePrivileges` (line
   91) with UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..3`, a literal

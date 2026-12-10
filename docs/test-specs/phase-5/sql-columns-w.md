@@ -652,11 +652,15 @@ through the architect.
 
 ## Shared-file updates (coder)
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 47]` with
-  `"SQLColumnsW"` beside `"SQLColumns"` (lines 289-290);
-  `exports_all_entrypoints` then covers the symbol. Add `ColumnsWFn` and
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLColumnsW"` beside
+  `"SQLColumns"`. `sdk/abi-tests/tests/export_table.rs` compares the actual DLL
+  export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add `ColumnsWFn` and
   `columns_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLColumnsW'` beside `'SQLColumns'` (line 130).
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 46 exports" -> "the 47 exports"
   (line 1); add a `SQLColumnsW` row after `SQLColumns` (line 59) with UTF-16LE
   filters, `SQLWCHAR`-counted `NameLength1..4`, `CatalogName` as a literal

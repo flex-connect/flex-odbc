@@ -668,12 +668,15 @@ through the architect.
 Numbers recomputed from the tree on this branch; do not copy them from the
 brief.
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 56]` with
-  `"SQLPrimaryKeysW"` beside `"SQLPrimaryKeys"` (line 321);
-  `exports_all_entrypoints` then covers the symbol. Add `PrimaryKeysWFn` (beside
+- `sdk/abi-tests/exported-symbols.txt`: add `"SQLPrimaryKeysW"` beside
+  `"SQLPrimaryKeys"`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add `PrimaryKeysWFn` (beside
   `PrimaryKeysFn`, line 184) and `primary_keys_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLPrimaryKeysW'` beside `'SQLPrimaryKeys'`
-  (line 134).
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 55 exports" -> "the 56 exports"
   (line 1); add a `SQLPrimaryKeysW` row after `SQLPrimaryKeys` (line 64) with
   UTF-16LE filters, `SQLWCHAR`-counted `NameLength1..3`, all three names as

@@ -444,11 +444,14 @@ through the architect as a new fixture commit.
 
 ## Shared-file updates (coder)
 
-- `sdk/abi-tests/tests/exports.rs`: `EXPORTED` becomes `[&str; 39]` with
-  `SQLExecDirectW` beside `SQLExecDirect`; `exports_all_entrypoints` then covers
-  the symbol. Add `ExecDirectWFn` and `exec_direct_w_through_the_dll`.
-- `scripts/test.ps1`: add `'SQLExecDirectW'` beside `'SQLExecDirect'` in the
-  expected export array (line 108).
+- `sdk/abi-tests/exported-symbols.txt`: add `SQLExecDirectW` beside
+  `SQLExecDirect`. `sdk/abi-tests/tests/export_table.rs` compares the actual
+  DLL export table against this shared list in both directions, and
+  `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
+  script export array to grow. `exports_all_entrypoints` then covers the
+  symbol. Add `ExecDirectWFn` and `exec_direct_w_through_the_dll`.
+- `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
+  list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 38 exports" -> "the 39 exports"; add
   a `SQLExecDirectW` row (reference-derived; UTF-16LE `StatementText`,
   `SQLWCHAR`-counted `TextLength`, null text `HY009`, bad length `HY090`, shared

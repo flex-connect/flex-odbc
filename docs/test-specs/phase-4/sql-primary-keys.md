@@ -423,10 +423,11 @@ brief.
 - **Functions table.** `sdk/src/odbc/functions.rs`: set
   `SQL_API_SQLPRIMARYKEYS = 65` to `true`, and add it to the
   `exported_entrypoints_are_supported` test list.
-- **Exports.** `sdk/abi-tests/tests/exports.rs`: `EXPORTED` grows `[&str; 54]`
-  → `[&str; 55]` with `"SQLPrimaryKeys"` (no W form in this slice).
-  `scripts/test.ps1`: add `'SQLPrimaryKeys'` to the expected export array, so
-  the dumpbin check reports 55 exports.
+- **Exports.** `sdk/abi-tests/exported-symbols.txt`: add `"SQLPrimaryKeys"`
+  (no W form in this slice). The ABI test
+  (`sdk/abi-tests/tests/export_table.rs`) and `scripts/test.ps1` compare the
+  actual DLL export table against this shared list in both directions; there is
+  no `EXPORTED` array or script export array to grow.
 - **Supported-function counts.** `test-harness/tests/connection_get_functions.rs`:
   the comment becomes "55 exported symbols over 39 supported ids" and the
   `set_bits` assertion goes 40 → 41 (39 driver ids + the two Driver Manager
