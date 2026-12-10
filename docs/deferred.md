@@ -1231,6 +1231,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   harness's sensitive-file guard denies it. `docs/queue-lanes.md` documents the
   lane commands until then. No code change.
 
+### 2026-12-10 — Reviewer and architect agent files still require a duplicate full gate — open
+- Found by: architect, while implementing the delivery overlap and the
+  review-gate policy (`7-dev-flow-timing`)
+- Observed: `.claude/agents/odbc-reviewer.md` tells the reviewer to run the D3
+  gate once unconditionally, and `.claude/agents/task-architect.md` does not
+  describe the runner's early PR submission at `implemented`. The new policy
+  (D3, the orchestration protocol, and the runner-installed architect brief)
+  says the reviewer skips the full gate when the coder's green gate covers the
+  same tree and review changes nothing, and that any review fix re-runs it.
+- Expected: the reviewer file carries the skip condition and the fix rule; the
+  architect file names the early `pr-submitted` event, the unchanged stage,
+  and the merge gate on `reviewed`.
+- Needed: apply when writes under `.claude/` are permitted; the harness's
+  sensitive-file guard denies the queue. The runner brief in
+  `scripts/queue-runner.ps1` and `docs/roadmap.md` carry the contract until
+  then. No driver or wire change.
+
 ## Configuration (issue #3)
 
 ### 2026-12-06 — The DM path for a config-failure diagnostic is untested — open

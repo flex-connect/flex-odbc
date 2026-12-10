@@ -194,6 +194,27 @@ are sorted by `at`; an absent event or interval prints `-`. Records without a
 (`fixture-committed`, `coder-implemented`, `reviewed`) still contribute to the
 printed intervals.
 
+## Gate timing against c33206e
+
+`c33206e` (#334) added `scripts/gate.ps1`, the docs-only skip, and
+`test.ps1 -Parallel`. The progress events measure the result without `gh`:
+`gate-start` to `gate-done` is one gate run, and `coder-start` to `gate-done`
+is the coding-to-green interval. The run is reproducible with `-Progress`; no
+timing is stored outside the task record.
+
+- **Before** (the 2026-12-10 baseline over 88 merged tasks, taken before
+  `gate.ps1` existed): gate step median 5.6 min (n=38, p90 7.2 min); coder
+  writing median 9-10 min (n=12); 29 of 87 deliveries were docs-only or
+  trivial (CI checks at or under 1 min).
+- **After** (tasks merged since `c33206e`, full gate runs only; targeted
+  affected-tests gates and reviewer events excluded): 10 runs, median 3.3 min,
+  range 2:47-5:22. Docs-only deliveries (#342, #349, #351) spent 0:19-0:55 in
+  delivery because the gate skipped every stage.
+- The parallel mode overlaps the independent test tiers and the harness matrix,
+  which is where the measured saving sits; `fmt` and `clippy` stay serial in
+  `gate.ps1`. The docs-only skip removes the gate entirely for the delivery
+  window listed above.
+
 ## Why the task record and not a separate progress file
 
 One source of truth, no extra file to create or clean, and the runner already
