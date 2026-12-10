@@ -106,9 +106,9 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLAllocHandle(SQL_HANDLE_DESC)`, `SQLFreeHandle(SQL_HANDLE_DESC)` | Supported | Explicit connection-scoped descriptors; host-local; freeing the DBC with live descriptors is `HY010`. |
 | `SQLGetDescField`, `SQLGetDescFieldW` | Supported | Header, IRD metadata, ARD/APD binding, and IPD parameter fields over explicit and implicit descriptors. A few captured deviation scenarios remain `PENDING_REPLAY`. |
 | `SQLGetDescRec`, `SQLGetDescRecW` | Supported | Record reads over explicit and implicit descriptors; the captured IRD deviations remain `PENDING_REPLAY`. |
-| `SQLSetDescField`, `SQLSetDescFieldW` | Supported | Header and record writes; the IPD `SQL_DESC_NAME` is read/write per the reference. |
-| `SQLSetDescRec` | Partial | ANSI only (the reference defines no wide form). `SubType` is not stored; an IRD target is `HY016`. |
-| `SQLCopyDesc` | Partial | Copies every field except `SQL_DESC_ALLOC_TYPE`; the `SQL_DESC_DATA_PTR` consistency check (`HY021`) is deferred. |
+| `SQLSetDescField`, `SQLSetDescFieldW` | Supported | Header and record writes; the IPD `SQL_DESC_NAME` is read/write per the reference; a `SQL_DESC_DATA_PTR` write on an ARD, APD, explicit application descriptor, or IPD runs the reference consistency check (`HY021`), and an IPD write forces the check without storing the pointer. |
+| `SQLSetDescRec` | Partial | ANSI only (the reference defines no wide form). Every call runs the `SQL_DESC_DATA_PTR` consistency check on the incoming type and length (`HY021`); a passing IPD write does not store the pointer. `SubType` is not stored; an IRD target is `HY016`. |
+| `SQLCopyDesc` | Partial | Copies every field except `SQL_DESC_ALLOC_TYPE`; copying a record with `SQL_DESC_DATA_PTR` runs the target's consistency check (`HY021`). A copied ARD-to-APD binding is not usable for execution (`docs/deferred.md`). |
 
 ## Statement and connection attributes
 
