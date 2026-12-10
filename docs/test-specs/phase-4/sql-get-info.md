@@ -459,7 +459,7 @@ never matched.
 | `get_info_default_string_functions` | 50 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
 | `get_info_default_async_mode` | 10021 | 4 | `SQL_SUCCESS` | - | return | flex / portable |
 | `get_info_default_driver_hdbc` | 3 | 8 | `SQL_SUCCESS` | - | return | flex / dm |
-| `get_info_reserved_undefined_info_type` | 999 | 256 | `SQL_ERROR` | `HYC00` (capture) | return, sql_state | flex / portable |
+| `get_info_reserved_undefined_info_type` | 999 | 256 | `SQL_ERROR` | `HY096` (host; capture `HYC00`) | return, sql_state | flex / portable |
 | `get_info_driver_specific_info_type` | 1000 | 256 | `SQL_ERROR` | `HYC00` | return, sql_state | flex / portable |
 
 Values recorded for reference only (never matched):
@@ -483,7 +483,7 @@ Values recorded for reference only (never matched):
 | `get_info_default_string_functions` | value 5242879, `stringLength` 4 |
 | `get_info_default_async_mode` | value 2 (`SQL_AM_STATEMENT`), `stringLength` 4 |
 | `get_info_default_driver_hdbc` | value 2689641324720, `stringLength` 8 |
-| `get_info_reserved_undefined_info_type` | `HYC00`, native 0, "Optional feature not implemented" |
+| `get_info_reserved_undefined_info_type` | `HYC00`, native 0, "Optional feature not implemented" (SQLSRV32 capture; the host expectation is `HY096`) |
 | `get_info_driver_specific_info_type` | `HYC00`, native 0, "Optional feature not implemented" |
 
 ## Reference-derived rules
@@ -566,6 +566,11 @@ Values recorded for reference only (never matched):
   `get_info_default_async_mode`. Each reason names the reference default the
   host must return. Remove each entry when the defaults slice lands and the
   scenario replays green.
+- **`get_info_reserved_undefined_info_type` stays `PENDING_REPLAY` forever.**
+  Its reason is the reference-over-capture deviation: the host returns
+  `HY096` where the SQLSRV32 capture recorded `HYC00`. It is not a
+  pending-implementation entry and is never removed when the defaults slices
+  land.
 - **`get_info_driver_odbc_ver` stays golden, no entry changes.** Its `match`
   is `["return"]` only, so the host's new `"03.50"` answer does not disturb the
   captured `"03.52"` (SQL Server's value); the client-simulator also does not
@@ -614,7 +619,7 @@ Per-scenario replay outcome:
 | `get_info_default_string_functions` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, 0L); remove the entry |
 | `get_info_default_async_mode` | `PENDING_REPLAY` (host `HYC00`) | green (`SQL_SUCCESS`, 0); remove the entry |
 | `get_info_default_driver_hdbc` | never replays (dm) | never replays; host-only test pins the `SQLULEN` default |
-| `get_info_reserved_undefined_info_type` (999) | green (host `HYC00` matches the capture) | red: the host follows the reference `HY096`, the capture is the deviation; move it to `PENDING_REPLAY` |
+| `get_info_reserved_undefined_info_type` (999) | green (`HYC00` matched the capture before the range rule) | permanent `PENDING_REPLAY`: the host follows the reference `HY096`; the SQLSRV32 `HYC00` capture is the documented deviation |
 | `get_info_driver_specific_info_type` (1000) | green | green (`HYC00`) |
 
 ## Host-only conformance test
@@ -678,11 +683,15 @@ capture cannot portably assert:
   `SQL_ERROR`/`HYC00`; the reference requires `HY096` because 999 is a literal
   value in the ODBC-reserved low block 0-999 (`SQL_INFO_LAST` is 114 and
   `SQL_INFO_DRIVER_START` is 1000) and ODBC 3.5 defines no InfoType 999.
-  The host follows the reference. The fixture keeps the capture (per the
-  rule that a contradicting capture stays as a documented deviation, never the
-  host expectation) and `get_info_reserved_undefined_info_type` replays green
-  only while the host still returns `HYC00`; when the `HY096` branch lands it
-  turns red and moves to `PENDING_REPLAY`. Recorded in `docs/deferred.md`.
+  The host implements the reference rule: `range_error` in
+  `sdk/src/odbc/info.rs` classifies the ODBC-reserved blocks 0-999 and
+  10000-19999 as `InfoError::Reserved`, and the FFI adapter posts `HY096`
+  (landed in #244). `test-harness/tests/connection_get_info.rs` pins 999,
+  10023, and 19999 as `HY096`. The fixture keeps the capture (per the rule
+  that a contradicting capture stays as a documented deviation, never the host
+  expectation), so `get_info_reserved_undefined_info_type` is a permanent
+  `PENDING_REPLAY` entry in `test-harness/src/function_baseline_replay.rs`.
+  Recorded in `docs/deferred.md`.
 - **InfoType 9999 is driver-specific, not reserved.** 9999 is in the
   driver-specific block 1000-9999 that begins at `SQL_INFO_DRIVER_START` (1000)
   in `um/sql.h`, so the reference's `HYC00` applies. The capture agrees and the
