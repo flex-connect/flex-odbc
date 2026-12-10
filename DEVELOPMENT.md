@@ -689,6 +689,13 @@ required checks unreported. The first post-merge documentation-only pull
 request is the live check that the skip works; any change under `.github/`
 counts as code, so a workflow change still runs the full suite.
 
+Dependency updates are automated. `.github/dependabot.yml` groups minor and
+patch updates per ecosystem and ignores major bumps, which need code changes
+and are taken as an explicit upgrade task; GitHub Actions majors stay enabled
+because a stale action runtime breaks CI. `dependabot-auto-merge.yml` enables
+auto-merge on each Dependabot pull request, so a grouped update lands as soon
+as the required checks pass.
+
 The C# and Java samples implement the same version-1 interface with the same
 layers as the Rust sample:
 
