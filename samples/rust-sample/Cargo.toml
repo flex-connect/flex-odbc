@@ -19,6 +19,7 @@ path = "src/main.rs"
 flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }
 flex-odbc-server = { path = "../../crates/flex-odbc-server" }
 prost.workspace = true
+zeroize.workspace = true
 
 [dev-dependencies]
 rcgen = "0.14"

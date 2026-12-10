@@ -1,7 +1,7 @@
 use flex_odbc_proto::{
     AuthConfigResponse, AuthMethod, CancelResponse, DescribeParamResponse, GetInfoResponse,
-    HelloResponse, OperationResponse, OperationStatus, Page, ParameterMetadata, Response,
-    Result as ResultMeta, get_info_response, response,
+    HelloResponse, OperationResponse, OperationStatus, Page, ParameterMetadata,
+    RefreshAuthResponse, Response, Result as ResultMeta, get_info_response, response,
 };
 
 use crate::PROTOCOL_VERSION;
@@ -167,7 +167,8 @@ impl ResponseFactory {
             // The CSV sample retains rows per statement and can serve a static
             // snapshot.
             supports_static_cursor: true,
-            supports_auth_refresh: false,
+            // The backend holds and replaces one access token per connection.
+            supports_auth_refresh: true,
         }
     }
 
@@ -185,6 +186,29 @@ impl ResponseFactory {
 
     pub fn auth_config_response(request_id: u64, reply: AuthConfigResponse) -> Response {
         Self::response(request_id, response::Body::AuthConfig(reply))
+    }
+
+    /// A successful access-token replacement.
+    pub fn refresh_auth_success() -> RefreshAuthResponse {
+        RefreshAuthResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+        }
+    }
+
+    /// A refused access-token replacement: `08003` for a connection that is
+    /// not open, `HY000` for malformed material or a backend without a token.
+    pub fn refresh_auth_failure(sql_state: &str, message: &str) -> RefreshAuthResponse {
+        RefreshAuthResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+        }
+    }
+
+    pub fn refresh_auth_response(request_id: u64, reply: RefreshAuthResponse) -> Response {
+        Self::response(request_id, response::Body::RefreshAuth(reply))
     }
 
     /// A refusal for a `CancelRequest` that arrived despite the handshake

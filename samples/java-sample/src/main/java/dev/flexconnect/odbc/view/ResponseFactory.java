@@ -10,6 +10,7 @@ import dev.flexconnect.odbc.proto.HelloResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.OperationStatus;
 import dev.flexconnect.odbc.proto.Page;
+import dev.flexconnect.odbc.proto.RefreshAuthResponse;
 import dev.flexconnect.odbc.proto.Response;
 import dev.flexconnect.odbc.proto.Result;
 
@@ -102,7 +103,36 @@ public final class ResponseFactory {
                 .setSupportsCancel(false)
                 .setSupportsAuthMaterial(true)
                 .setSupportsAuthConfig(true)
-                .setSupportsStaticCursor(true))
+                .setSupportsStaticCursor(true)
+                // The backend holds and replaces one access token per connection.
+                .setSupportsAuthRefresh(true))
+            .build();
+    }
+
+    /** A successful access-token replacement. */
+    public static RefreshAuthResponse refreshAuthSuccess() {
+        return RefreshAuthResponse.newBuilder()
+            .setSuccess(true)
+            .build();
+    }
+
+    /**
+     * A refused access-token replacement: {@code 08003} for a connection that
+     * is not open, {@code HY000} for malformed material.
+     */
+    public static RefreshAuthResponse refreshAuthFailure(String sqlState, String message) {
+        return RefreshAuthResponse.newBuilder()
+            .setSuccess(false)
+            .setSqlState(sqlState)
+            .setErrorMessage(message)
+            .build();
+    }
+
+    public static Response refreshAuth(long requestId, RefreshAuthResponse reply) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setRefreshAuth(reply)
             .build();
     }
 

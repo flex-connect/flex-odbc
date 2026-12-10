@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use flex_odbc_proto::{
-    AuthMaterial, DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter,
-    auth_material,
+    AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth, OperationResponse, Parameter,
+    RefreshAuthResponse, auth_material,
 };
 
 use crate::data::CsvDataSource;
@@ -19,6 +19,7 @@ use crate::model::{
 use crate::view::{ResponseFactory, ResultProjection};
 
 use super::Backend;
+use super::held_token::HeldToken;
 
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 
@@ -35,6 +36,8 @@ pub struct CsvBackend {
     active_statement: HashMap<u64, u64>,
     /// Connections on which `set nocount on` suppresses affected-row counts.
     nocount: HashSet<u64>,
+    /// The access token held per open connection after a refresh.
+    tokens: HashMap<u64, HeldToken>,
 }
 
 impl CsvBackend {
@@ -57,6 +60,7 @@ impl CsvBackend {
             prepared: HashMap::new(),
             active_statement: HashMap::new(),
             nocount: HashSet::new(),
+            tokens: HashMap::new(),
         }
     }
 
@@ -140,6 +144,18 @@ fn validate_material(material: &AuthMaterial) -> Result<(), String> {
     }
 }
 
+/// Validate a received refresh material: an access token and a `Bearer`
+/// token type are required.
+fn validate_refresh(auth: &OAuth2Auth) -> Result<(), String> {
+    if auth.access_token.is_empty() {
+        return Err("OAuth2.access_token is empty".to_owned());
+    }
+    if !auth.token_type.eq_ignore_ascii_case("Bearer") {
+        return Err("OAuth2.token_type is not Bearer".to_owned());
+    }
+    Ok(())
+}
+
 /// The captured SQL Server busy error for a connection whose one active
 /// statement already has results pending.
 fn busy_failure() -> OperationResponse {
@@ -147,6 +163,10 @@ fn busy_failure() -> OperationResponse {
 }
 
 impl Backend for CsvBackend {
+    fn free_env(&mut self) {
+        self.tokens.clear();
+    }
+
     fn set_env_attr(&mut self, attribute: i32, value: i64) -> OperationResponse {
         if attribute != SQL_ATTR_ODBC_VERSION {
             return ResponseFactory::failure("HY092", "unsupported environment attribute");
@@ -213,6 +233,7 @@ impl Backend for CsvBackend {
                     .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
                 self.clear_active_connection(connection_id);
                 self.nocount.remove(&connection_id);
+                self.tokens.remove(&connection_id);
                 ResponseFactory::success(connection_id)
             }
             _ => ResponseFactory::failure("08003", "connection not open"),
@@ -227,7 +248,29 @@ impl Backend for CsvBackend {
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
         self.clear_active_connection(connection_id);
         self.nocount.remove(&connection_id);
+        self.tokens.remove(&connection_id);
         ResponseFactory::success(connection_id)
+    }
+
+    fn refresh_auth(
+        &mut self,
+        connection_id: u64,
+        auth: Option<&OAuth2Auth>,
+    ) -> RefreshAuthResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::refresh_auth_failure("08003", "connection not open");
+        }
+        let Some(auth) = auth else {
+            return ResponseFactory::refresh_auth_failure(
+                "HY000",
+                "refresh_auth carries no OAuth2 material",
+            );
+        };
+        if let Err(message) = validate_refresh(auth) {
+            return ResponseFactory::refresh_auth_failure("HY000", &message);
+        }
+        self.tokens.entry(connection_id).or_default().replace(auth);
+        ResponseFactory::refresh_auth_success()
     }
 
     fn prepare(&mut self, connection_id: u64, statement_id: u64, query: &str) -> OperationResponse {
@@ -754,7 +797,12 @@ fn parameter_marker_count(query: &str) -> usize {
 
 #[cfg(test)]
 mod tests {
-    use flex_odbc_proto::{Cell, DecimalValue, Parameter, Value, get_info_response, value};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use flex_odbc_proto::{
+        Cell, DecimalValue, OAuth2Auth, Parameter, Value, get_info_response, value,
+    };
 
     use super::{
         Backend, ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
@@ -2317,5 +2365,214 @@ mod tests {
         let id = backend.alloc_connect().connection_id;
         assert_eq!(backend.get_info(id, 17).sql_state, "08003");
         assert_eq!(backend.get_info(99, 17).sql_state, "08003");
+    }
+
+    fn oauth2(token: &str, token_type: &str) -> OAuth2Auth {
+        OAuth2Auth {
+            access_token: token.to_owned(),
+            token_type: token_type.to_owned(),
+            expires_at_unix_seconds: 1_800,
+            scope: "read".to_owned(),
+            issuer: "issuer".to_owned(),
+        }
+    }
+
+    #[test]
+    fn refresh_auth_accepts_and_replaces_the_held_token() {
+        let (mut backend, id) = connected();
+
+        let first = backend.refresh_auth(id, Some(&oauth2("first", "Bearer")));
+        assert!(first.success);
+        assert!(first.sql_state.is_empty());
+        assert!(first.error_message.is_empty());
+        assert_eq!(
+            backend
+                .tokens
+                .get(&id)
+                .expect("a held token")
+                .access_token(),
+            "first"
+        );
+
+        let second = backend.refresh_auth(id, Some(&oauth2("second", "bearer")));
+        assert!(second.success);
+        assert_eq!(
+            backend
+                .tokens
+                .get(&id)
+                .expect("a held token")
+                .access_token(),
+            "second"
+        );
+    }
+
+    #[test]
+    fn refresh_auth_rejects_an_unknown_closed_or_freed_connection() {
+        let (mut backend, id) = connected();
+
+        assert_eq!(
+            backend
+                .refresh_auth(99, Some(&oauth2("token", "Bearer")))
+                .sql_state,
+            "08003"
+        );
+        assert!(backend.disconnect(id).success);
+        assert_eq!(
+            backend
+                .refresh_auth(id, Some(&oauth2("token", "Bearer")))
+                .sql_state,
+            "08003"
+        );
+
+        let other = backend.alloc_connect().connection_id;
+        assert!(backend.connect(other, "DSN=mock", None).success);
+        assert!(backend.free_connect(other).success);
+        assert_eq!(
+            backend
+                .refresh_auth(other, Some(&oauth2("token", "Bearer")))
+                .sql_state,
+            "08003"
+        );
+    }
+
+    #[test]
+    fn refresh_auth_rejects_malformed_material_and_keeps_the_held_token() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .refresh_auth(id, Some(&oauth2("kept", "Bearer")))
+                .success
+        );
+
+        for malformed in [
+            None,
+            Some(oauth2("", "Bearer")),
+            Some(oauth2("replacement", "")),
+            Some(oauth2("replacement", "Basic")),
+        ] {
+            let reply = backend.refresh_auth(id, malformed.as_ref());
+            assert!(!reply.success);
+            assert_eq!(reply.sql_state, "HY000");
+            assert_eq!(
+                backend
+                    .tokens
+                    .get(&id)
+                    .expect("the held token survives")
+                    .access_token(),
+                "kept"
+            );
+        }
+    }
+
+    #[test]
+    fn disconnect_drops_and_zeroizes_the_held_token() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .refresh_auth(id, Some(&oauth2("first", "Bearer")))
+                .success
+        );
+
+        let probe = Arc::new(AtomicBool::new(false));
+        backend
+            .tokens
+            .get_mut(&id)
+            .expect("a held token")
+            .zeroize_probe = Some(Arc::clone(&probe));
+
+        assert!(backend.disconnect(id).success);
+        assert!(probe.load(Ordering::SeqCst), "the held token is zeroized");
+        assert!(!backend.tokens.contains_key(&id));
+    }
+
+    #[test]
+    fn free_connect_drops_and_zeroizes_the_held_token() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .refresh_auth(id, Some(&oauth2("first", "Bearer")))
+                .success
+        );
+
+        let probe = Arc::new(AtomicBool::new(false));
+        backend
+            .tokens
+            .get_mut(&id)
+            .expect("a held token")
+            .zeroize_probe = Some(Arc::clone(&probe));
+
+        assert!(backend.free_connect(id).success);
+        assert!(probe.load(Ordering::SeqCst), "the held token is zeroized");
+        assert!(!backend.tokens.contains_key(&id));
+    }
+
+    #[test]
+    fn a_replaced_token_is_zeroized() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .refresh_auth(id, Some(&oauth2("first", "Bearer")))
+                .success
+        );
+
+        let probe = Arc::new(AtomicBool::new(false));
+        backend
+            .tokens
+            .get_mut(&id)
+            .expect("a held token")
+            .zeroize_probe = Some(Arc::clone(&probe));
+
+        assert!(
+            backend
+                .refresh_auth(id, Some(&oauth2("second", "Bearer")))
+                .success
+        );
+        assert!(
+            probe.load(Ordering::SeqCst),
+            "the previous copy is zeroized"
+        );
+        assert_eq!(
+            backend
+                .tokens
+                .get(&id)
+                .expect("a held token")
+                .access_token(),
+            "second"
+        );
+    }
+
+    #[test]
+    fn free_env_drops_every_held_token() {
+        let (mut backend, first) = connected();
+        assert!(
+            backend
+                .refresh_auth(first, Some(&oauth2("first", "Bearer")))
+                .success
+        );
+        let second = backend.alloc_connect().connection_id;
+        assert!(backend.connect(second, "DSN=mock", None).success);
+        assert!(
+            backend
+                .refresh_auth(second, Some(&oauth2("second", "Bearer")))
+                .success
+        );
+
+        let first_probe = Arc::new(AtomicBool::new(false));
+        let second_probe = Arc::new(AtomicBool::new(false));
+        backend
+            .tokens
+            .get_mut(&first)
+            .expect("a held token")
+            .zeroize_probe = Some(Arc::clone(&first_probe));
+        backend
+            .tokens
+            .get_mut(&second)
+            .expect("a held token")
+            .zeroize_probe = Some(Arc::clone(&second_probe));
+
+        backend.free_env();
+        assert!(backend.tokens.is_empty());
+        assert!(first_probe.load(Ordering::SeqCst));
+        assert!(second_probe.load(Ordering::SeqCst));
     }
 }

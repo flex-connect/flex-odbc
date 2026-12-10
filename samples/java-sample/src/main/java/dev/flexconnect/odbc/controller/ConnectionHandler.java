@@ -3,7 +3,9 @@ package dev.flexconnect.odbc.controller;
 import dev.flexconnect.odbc.backend.SidecarBackend;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
+import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.RefreshAuthResponse;
 
 /** Connection-level operations. */
 public final class ConnectionHandler {
@@ -28,6 +30,11 @@ public final class ConnectionHandler {
 
     public static OperationResponse freeConnect(SidecarBackend backend, long connectionId) {
         return backend.freeConnect(connectionId);
+    }
+
+    public static RefreshAuthResponse refreshAuth(
+            SidecarBackend backend, long connectionId, OAuth2Auth auth) {
+        return backend.refreshAuth(connectionId, auth);
     }
 
     public static GetInfoResponse getInfo(

@@ -1,4 +1,6 @@
-use flex_odbc_proto::{AuthMaterial, GetInfoResponse, OperationResponse};
+use flex_odbc_proto::{
+    AuthMaterial, GetInfoResponse, OAuth2Auth, OperationResponse, RefreshAuthResponse,
+};
 
 use crate::backend::Backend;
 
@@ -25,6 +27,14 @@ impl ConnectionHandler {
 
     pub fn free_connect<B: Backend>(backend: &mut B, connection_id: u64) -> OperationResponse {
         backend.free_connect(connection_id)
+    }
+
+    pub fn refresh_auth<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        auth: Option<&OAuth2Auth>,
+    ) -> RefreshAuthResponse {
+        backend.refresh_auth(connection_id, auth)
     }
 
     pub fn get_info<B: Backend>(

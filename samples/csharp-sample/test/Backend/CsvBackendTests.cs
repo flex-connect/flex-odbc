@@ -1368,6 +1368,136 @@ public class CsvBackendTests
         Assert.Equal("08003", backend.GetInfo(99, 17).SqlState);
     }
 
+    private static OAuth2Auth OAuth2(string token, string tokenType)
+    {
+        return new OAuth2Auth
+        {
+            AccessToken = token,
+            TokenType = tokenType,
+            ExpiresAtUnixSeconds = 1800,
+            Scope = "read",
+            Issuer = "issuer",
+        };
+    }
+
+    [Fact]
+    public void RefreshAuthAcceptsAndReplacesTheHeldToken()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+
+        RefreshAuthResponse first = backend.RefreshAuth(connectionId, OAuth2("first", "Bearer"));
+        Assert.True(first.Success);
+        Assert.Empty(first.SqlState);
+        Assert.Empty(first.ErrorMessage);
+        Assert.Equal("first", backend.HeldTokenForTest(connectionId)!.AccessToken);
+
+        RefreshAuthResponse second = backend.RefreshAuth(connectionId, OAuth2("second", "bearer"));
+        Assert.True(second.Success);
+        Assert.Equal("second", backend.HeldTokenForTest(connectionId)!.AccessToken);
+    }
+
+    [Fact]
+    public void RefreshAuthRejectsAnUnknownClosedOrFreedConnection()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+
+        Assert.Equal("08003", backend.RefreshAuth(99, OAuth2("token", "Bearer")).SqlState);
+        Assert.True(backend.Disconnect(connectionId).Success);
+        Assert.Equal(
+            "08003",
+            backend.RefreshAuth(connectionId, OAuth2("token", "Bearer")).SqlState);
+
+        ulong other = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(other, "DSN=mock").Success);
+        Assert.True(backend.FreeConnect(other).Success);
+        Assert.Equal("08003", backend.RefreshAuth(other, OAuth2("token", "Bearer")).SqlState);
+    }
+
+    [Fact]
+    public void RefreshAuthRejectsMalformedMaterialAndKeepsTheHeldToken()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+        Assert.True(backend.RefreshAuth(connectionId, OAuth2("kept", "Bearer")).Success);
+
+        OAuth2Auth?[] malformed =
+        {
+            null,
+            OAuth2(string.Empty, "Bearer"),
+            OAuth2("replacement", string.Empty),
+            OAuth2("replacement", "Basic"),
+        };
+        foreach (OAuth2Auth? auth in malformed)
+        {
+            RefreshAuthResponse reply = backend.RefreshAuth(connectionId, auth);
+            Assert.False(reply.Success);
+            Assert.Equal("HY000", reply.SqlState);
+            Assert.Equal("kept", backend.HeldTokenForTest(connectionId)!.AccessToken);
+        }
+    }
+
+    [Fact]
+    public void DisconnectDropsAndZeroizesTheHeldToken()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+        Assert.True(backend.RefreshAuth(connectionId, OAuth2("first", "Bearer")).Success);
+        bool zeroized = false;
+        backend.HeldTokenForTest(connectionId)!.ZeroizeProbe = () => zeroized = true;
+
+        Assert.True(backend.Disconnect(connectionId).Success);
+
+        Assert.True(zeroized);
+        Assert.Null(backend.HeldTokenForTest(connectionId));
+    }
+
+    [Fact]
+    public void FreeConnectDropsAndZeroizesTheHeldToken()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+        Assert.True(backend.RefreshAuth(connectionId, OAuth2("first", "Bearer")).Success);
+        bool zeroized = false;
+        backend.HeldTokenForTest(connectionId)!.ZeroizeProbe = () => zeroized = true;
+
+        Assert.True(backend.FreeConnect(connectionId).Success);
+
+        Assert.True(zeroized);
+        Assert.Null(backend.HeldTokenForTest(connectionId));
+    }
+
+    [Fact]
+    public void AReplacedTokenIsZeroized()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+        Assert.True(backend.RefreshAuth(connectionId, OAuth2("first", "Bearer")).Success);
+        int zeroized = 0;
+        backend.HeldTokenForTest(connectionId)!.ZeroizeProbe = () => zeroized++;
+
+        Assert.True(backend.RefreshAuth(connectionId, OAuth2("second", "Bearer")).Success);
+
+        Assert.Equal(1, zeroized);
+        Assert.Equal("second", backend.HeldTokenForTest(connectionId)!.AccessToken);
+    }
+
+    [Fact]
+    public void FreeEnvDropsEveryHeldToken()
+    {
+        (CsvBackend backend, ulong first) = Connected();
+        Assert.True(backend.RefreshAuth(first, OAuth2("first", "Bearer")).Success);
+        ulong second = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(second, "DSN=mock").Success);
+        Assert.True(backend.RefreshAuth(second, OAuth2("second", "Bearer")).Success);
+        bool firstZeroized = false;
+        bool secondZeroized = false;
+        backend.HeldTokenForTest(first)!.ZeroizeProbe = () => firstZeroized = true;
+        backend.HeldTokenForTest(second)!.ZeroizeProbe = () => secondZeroized = true;
+
+        Assert.True(backend.FreeEnv().Success);
+
+        Assert.True(firstZeroized);
+        Assert.True(secondZeroized);
+        Assert.Null(backend.HeldTokenForTest(first));
+        Assert.Null(backend.HeldTokenForTest(second));
+    }
+
     [Fact]
     public void LoadingAMissingDirectoryFails()
     {

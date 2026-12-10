@@ -85,6 +85,15 @@ public final class RequestRouter {
                     ConnectionHandler.freeConnect(
                         backend, request.getFreeConnect().getConnectionId()));
                 break;
+            case REFRESH_AUTH:
+                response = ResponseFactory.refreshAuth(
+                    request.getRequestId(),
+                    ConnectionHandler.refreshAuth(
+                        backend,
+                        request.getRefreshAuth().getConnectionId(),
+                        request.getRefreshAuth().hasAuth()
+                            ? request.getRefreshAuth().getAuth() : null));
+                break;
             case GET_INFO:
                 response = ResponseFactory.getInfo(
                     request.getRequestId(),
