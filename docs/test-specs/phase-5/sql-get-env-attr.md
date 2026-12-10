@@ -1,10 +1,11 @@
-# SQLGetEnvAttr (Phase 5)
+# SQLGetEnvAttr and SQLSetEnvAttr (Phase 5)
 
 ## Reference
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetenvattr-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetenvattr-function?view=sql-server-ver17
-  (the attribute list and defaults the getter page points to)
-- Both pages fetched 2026-12-08 for this digest.
+  (the attribute list, defaults, and setter rules)
+- The getter page was fetched 2026-12-08; the setter page was fetched
+  2026-12-10 for the setter digest below.
 
 ## Reference digest
 Verbatim from the pages above. Do not paraphrase.
@@ -135,6 +136,77 @@ outcome here. A rejected 380 leaves the stored version unchanged, and
 `SQLGetEnvAttr` keeps reporting the previous `SQL_OV_ODBC2`/`SQL_OV_ODBC3`
 value; the host never reports `SQL_OV_ODBC3_80` (380).
 
+### SQLSetEnvAttr syntax and arguments (setter page, fetched 2026-12-10)
+```cpp
+SQLRETURN SQLSetEnvAttr(
+     SQLHENV      EnvironmentHandle,
+     SQLINTEGER   Attribute,
+     SQLPOINTER   ValuePtr,
+     SQLINTEGER   StringLength);
+```
+
+*EnvironmentHandle* [Input] Environment handle.
+
+*Attribute* [Input] Attribute to set, listed in "Comments."
+
+*ValuePtr* [Input] Pointer to the value to be associated with *Attribute*.
+Depending on the value of *Attribute*, *ValuePtr* will be a 32-bit integer value
+or point to a null-terminated character string.
+
+*StringLength* [Input] If *ValuePtr* points to a character string or a binary
+buffer, this argument should be the length of \**ValuePtr*. For character
+string data, this argument should contain the number of bytes in the string.
+
+If *ValuePtr* is an integer, *StringLength* is ignored.
+
+### Returns (setter)
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+### SQLSTATE (setter; the rows that apply)
+When **SQLSetEnvAttr** returns SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL\_HANDLE\_ENV and a *Handle* of *EnvironmentHandle*. The
+return code associated with each SQLSTATE value is SQL\_ERROR, unless noted
+otherwise. If a driver does not support an environment attribute, the error can
+be returned only during connect time.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| HY009 | Invalid use of null pointer | The Attribute argument identified an environment attribute that required a string value, and the *ValuePtr* argument was a null pointer. |
+| HY010 | Function sequence error | (DM) A connection handle has been allocated on *EnvironmentHandle*. (DM) **SQL\_ATTR\_ODBC\_VERSION** has not been set with **SQLSetEnvAttr** and *Attribute* is not equal to **SQL\_ATTR\_ODBC\_VERSION**. You do not need to set **SQL\_ATTR\_ODBC\_VERSION** explicitly if you are using **SQLAllocHandleStd**. |
+| HY024 | Invalid attribute value | Given the specified *Attribute* value, an invalid value was specified in *ValuePtr*. |
+| HY092 | Invalid attribute/option identifier | (DM) The value specified for the argument *Attribute* was not valid for the version of ODBC supported by the driver. |
+| HYC00 | Optional feature not implemented | The value specified for the argument *Attribute* was a valid ODBC environment attribute for the version of ODBC supported by the driver, but was not supported by the driver. (DM) The *Attribute* argument was SQL\_ATTR\_OUTPUT\_NTS, and *ValuePtr* was SQL\_FALSE. |
+
+The page's other SQLSTATE rows (`01000`, `01S02`, `HY000`, `HY001`, `HY013`,
+`HY090`, `HY117`) are not produced for `SQL_ATTR_ODBC_VERSION` or
+`SQL_ATTR_OUTPUT_NTS`: `HY090` needs a string/binary `StringLength`, which is
+ignored for an integer `ValuePtr`, and this host has no substitution,
+allocation, or suspended-transaction path here.
+
+### Comments (setter rules)
+An application can call **SQLSetEnvAttr** only if no connection handle is
+allocated on the environment. All environment attributes successfully set by
+the application for the environment persist until **SQLFreeHandle** is called
+on the environment. More than one environment handle can be allocated
+simultaneously in ODBC *3.x*.
+
+The format of information set through *ValuePtr* depends on the specified
+*Attribute*. **SQLSetEnvAttr** will accept attribute information in one of two
+different formats: a null-terminated character string or a 32-bit integer
+value. The format of each is noted in the attribute's description.
+
+There are no driver-specific environment attributes.
+
+Connection attributes cannot be set by a call to **SQLSetEnvAttr**. Trying to
+do this will return SQLSTATE HY092 (Invalid attribute/option identifier).
+
+For `SQL_ATTR_OUTPUT_NTS`, *ValuePtr* is a 32-bit integer value, not a pointer
+to one: the integer is passed in the pointer argument and *StringLength* is
+ignored. The attribute-table row (above, quoted from the setter page) is the
+rule: `SQL_TRUE` returns `SQL_SUCCESS`; `SQL_FALSE` returns `SQL_ERROR` and
+`HYC00`.
+
 ## Scope
 
 Host-local: `SQLGetEnvAttr` reads the environment's stored attribute state and
@@ -147,7 +219,36 @@ change applies, and no SQL Server capture can assert a host-defined value.
 There is no wide form. Environment attributes are integer-valued, so the
 reference's `SQLGetEnvAttrW` mention is boilerplate; `SQLGetEnvAttr` takes only
 handles and numerics, and the reference's wide-entrypoint list does not include
-it.
+it. The same holds for `SQLSetEnvAttr`.
+
+### Setter policy (`SQL_ATTR_OUTPUT_NTS`)
+
+- `SQLSetEnvAttr(SQL_ATTR_OUTPUT_NTS, SQL_TRUE)` is `SQL_SUCCESS`. It sends no
+  sidecar frame and stores no state: the getter's fixed `SQL_TRUE` is
+  unchanged, and no other attribute or the ODBC version changes.
+- It is allowed before or after a connection handle is allocated, and on a
+  host-only configuration-failed environment, because it touches neither the
+  sidecar nor a sequence-gated value. The reference's "only if no connection
+  handle is allocated" rule and its `HY010` row are marked "(DM)"; this
+  direct-FFI host does not reproduce that DM sequence screen for
+  `SQL_ATTR_OUTPUT_NTS`. `SQL_ATTR_ODBC_VERSION` keeps its existing host
+  `HY010`-after-connection gate (below).
+- *ValuePtr* is the integer itself (cast into the pointer argument), not a
+  pointer to it. A null `ValuePtr` is therefore the integer 0 (`SQL_FALSE`),
+  and `HY009` does not apply: its row is limited to an attribute that requires
+  a string value.
+- `SQLSetEnvAttr(SQL_ATTR_OUTPUT_NTS, SQL_FALSE)` is `SQL_ERROR`/`HYC00` and
+  changes no state. Any other integer (for example 2, -1, or a pointer to an
+  integer rather than the integer itself) is `SQL_ERROR`/`HY024`.
+- Any other attribute id (an undeclared id, a connection-attribute id, the
+  ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING`, or the Driver-Manager
+  `SQL_ATTR_CP_MATCH`) falls through the setter's unsupported-id `HY092`
+  mapping, checked before the OUTPUT_NTS value. The getter's separate
+  `SQL_ATTR_CP_MATCH` -> `HYC00` policy does not apply to the setter.
+- A null, freed (stale), or wrong-type handle is `SQL_INVALID_HANDLE`.
+- The successful `SQL_ATTR_ODBC_VERSION` set still forwards a `set_env_attr`
+  request to the sidecar (or stores locally on a host-only environment); the
+  OUTPUT_NTS path never sends a frame.
 
 ### Attribute policy
 
@@ -199,6 +300,13 @@ it.
 - `get_env_attr_valid_unsupported_attribute_is_hyc00` - `SQL_ATTR_CP_MATCH` (202, ODBC 3.0) is a valid environment attribute the driver does not support: `SQL_ERROR`/`HYC00`.
 - `get_env_attr_unknown_attribute_is_hy092` - an undeclared id, a connection-attribute id, and the ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING` (201) are `SQL_ERROR`/`HY092`.
 - `get_env_attr_invalid_handle` - a null handle, a freed (stale) environment token, and a DBC token passed as the environment handle are all `SQL_INVALID_HANDLE`.
+- `set_env_attr_output_nts_true_is_success` - `SQL_ATTR_OUTPUT_NTS` set to `SQL_TRUE` is `SQL_SUCCESS` before any connection, sends no sidecar frame, and stores no state (the getter still reports `SQL_TRUE`).
+- `set_env_attr_output_nts_false_is_hyc00` - `SQL_ATTR_OUTPUT_NTS` set to `SQL_FALSE` (including a null `ValuePtr`, which is the integer 0) is `SQL_ERROR`/`HYC00` and leaves the getter at `SQL_TRUE`.
+- `set_env_attr_output_nts_other_value_is_hy024` - `SQL_ATTR_OUTPUT_NTS` set to any integer other than `SQL_TRUE`/`SQL_FALSE` (2, -1, or a pointer to an integer instead of the integer itself) is `SQL_ERROR`/`HY024` and stores no state.
+- `set_env_attr_output_nts_after_connection_is_allowed` - after a DBC is allocated, the OUTPUT_NTS `SQL_TRUE` set is still `SQL_SUCCESS` (not sequence-gated), while the unchanged `SQL_ATTR_ODBC_VERSION` set remains `SQL_ERROR`/`HY010`.
+- `set_env_attr_output_nts_on_host_only_env_succeeds` - a configuration-failed environment with no sidecar accepts the OUTPUT_NTS `SQL_TRUE` set with `SQL_SUCCESS` (and `SQL_FALSE` with `HYC00`), proving no frame is needed.
+- `set_env_attr_output_nts_invalid_handle` - a null environment handle, a freed (stale) environment token, and a DBC token passed as the environment handle are all `SQL_INVALID_HANDLE`.
+- `set_env_attr_unknown_attribute_is_hy092` - an undeclared id, a connection-attribute id, and the ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING` are `SQL_ERROR`/`HY092`, checked before the OUTPUT_NTS value.
 
 ## Expected outcomes
 | Scenario | State | Return | SQLSTATE | Output |
@@ -215,11 +323,19 @@ it.
 | `get_env_attr_valid_unsupported_attribute_is_hyc00` | CP-match id 202 | `SQL_ERROR` | `HYC00` | not asserted |
 | `get_env_attr_unknown_attribute_is_hy092` | 12345 / connection-attr id / pooling id 201 | `SQL_ERROR` | `HY092` | not asserted |
 | `get_env_attr_invalid_handle` | null / stale / DBC handle | `SQL_INVALID_HANDLE` | — | not asserted |
+| `set_env_attr_output_nts_true_is_success` | allocated, never connected | `SQL_SUCCESS` | — | no frame; getter stays `SQL_TRUE` (1) |
+| `set_env_attr_output_nts_false_is_hyc00` | `SQL_FALSE` / null `ValuePtr` | `SQL_ERROR` | `HYC00` | getter stays `SQL_TRUE` |
+| `set_env_attr_output_nts_other_value_is_hy024` | 2 / -1 / pointer-as-integer | `SQL_ERROR` | `HY024` | no state change |
+| `set_env_attr_output_nts_after_connection_is_allowed` | DBC allocated | `SQL_SUCCESS` | — | OUTPUT_NTS allowed; ODBC_VERSION set stays `HY010` |
+| `set_env_attr_output_nts_on_host_only_env_succeeds` | config-failed env, no sidecar | `SQL_SUCCESS` | — | `SQL_FALSE` remains `HYC00` |
+| `set_env_attr_output_nts_invalid_handle` | null / stale / DBC handle | `SQL_INVALID_HANDLE` | — | not asserted |
+| `set_env_attr_unknown_attribute_is_hy092` | 12345 / connection-attr id / pooling id 201 | `SQL_ERROR` | `HY092` | not asserted |
 
-Every scenario is `none` / `portable`: host-local, no `ScenarioDefinition` and
-no capture. The output buffer is not asserted on error because the reference
-does not define its contents. `SQLSetEnvAttr` still forwards its successful
-version set to the sidecar; the getter never does.
+Every scenario above - getter and setter - is `none` / `portable`: host-local,
+no `ScenarioDefinition` and no capture. The output buffer is not asserted on
+error because the reference does not define its contents. The successful
+`SQL_ATTR_ODBC_VERSION` set still forwards its `set_env_attr` request to the
+sidecar; the getter and the `SQL_ATTR_OUTPUT_NTS` setter never do.
 
 ## Replay plan
 - `DriverApi` methods needed: none. No `tools/sqlserver-baseline` scenario or
@@ -227,41 +343,88 @@ version set to the sidecar; the getter never does.
   behavior is host-defined.
 - Replay test location and scenario filter: a new
   `test-harness/tests/environment_attributes.rs` (SDK conformance, direct FFI)
-  covers all twelve scenarios, using the harness FFI the way
+  covers all nineteen scenarios, using the harness FFI the way
   `connection_attributes.rs` and `statement_attributes.rs` do. The same states
   run through the real DLL and C ABI in `sdk/abi-tests/tests/exports.rs`
   (extend `allocates_sets_env_attr_and_frees_through_the_dll` or add an
   `environment_attributes_through_the_dll` test). No `--replay` scenario filter
   changes.
-- Export/ABI bookkeeping for the coder: add `SQLGetEnvAttr` to
-  `sdk/abi-tests/exported-symbols.txt`, `scripts/test.ps1`, and the roadmap
-  ground-truth export count; `sdk/src/odbc/ffi/env.rs` exports the function
-  under `guard_with_handle`, and unit tests there pin the policy.
+- Setter assertions the coder adds to
+  `test-harness/tests/environment_attributes.rs` (reuse `set_env_attr(env,
+  attribute, value)`, whose `SQLLEN` argument is cast to `SQLPOINTER` - the
+  integer itself):
+  - `set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN)` is
+    `SQL_SUCCESS`; the getter still returns `(SQL_SUCCESS, 1)`.
+  - `set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_FALSE as SQLLEN)` is
+    `SQL_ERROR` with `expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", ...)`;
+    likewise a raw `SQLSetEnvAttr(env, SQL_ATTR_OUTPUT_NTS, null_mut(), 0)`.
+  - `set_env_attr(env, SQL_ATTR_OUTPUT_NTS, 2)` / `-1` and a
+    pointer-to-integer value are `SQL_ERROR` with `HY024`; the getter stays 1.
+  - After `alloc_connect(env)`, the OUTPUT_NTS `SQL_TRUE` set is
+    `SQL_SUCCESS`, and the unchanged `SQL_ATTR_ODBC_VERSION` set is
+    `SQL_ERROR`/`HY010`.
+  - An undeclared id, a connection-attribute id, and
+    `SQL_ATTR_CONNECTION_POOLING` are `SQL_ERROR`/`HY092`.
+  - In `get_env_attr_host_only_environment` (or a sibling test using
+    `DriverConfigFixture::empty()`): the OUTPUT_NTS `SQL_TRUE` set is
+    `SQL_SUCCESS` and `SQL_FALSE` is `HYC00`.
+  - Null, freed (stale), and DBC-token environment handles are
+    `SQL_INVALID_HANDLE` for the OUTPUT_NTS set.
+- Unit tests in `sdk/src/odbc/ffi/env.rs` pin the same mapping at the FFI
+  boundary: add `set_env_attr_output_nts_accepts_true_rejects_false_and_other`
+  asserting `SQL_SUCCESS` for `SQL_TRUE`, `HYC00` for `SQL_FALSE`, `HY024` for
+  any other integer, `HY092` for a foreign id, `SQL_INVALID_HANDLE` for
+  null/freed/DBC handles, `SQL_SUCCESS` after `handles::alloc_dbc(env, 1)` for
+  OUTPUT_NTS (with `set_env_attr_after_connection_is_a_sequence_error` still
+  green for ODBC_VERSION), and `SQL_SUCCESS` on a `TestDriverKey::empty()`
+  environment with `handles::lock(&env.sidecar).is_none()`.
+- Export/ABI bookkeeping for the coder: `SQLSetEnvAttr` and `SQLGetEnvAttr`
+  are already exported, so no new symbol, `exported-symbols.txt`,
+  `scripts/test.ps1`, or roadmap export-count change applies. `sdk/src/odbc/ffi/env.rs`
+  keeps both under `guard_with_handle`, and unit tests there pin the policy.
 - `PENDING_REPLAY` entries this spec adds or removes: none. The golden
   `flex`/`portable` set is unchanged, and no entry is pending.
 - Assertions: plain Rust `assert_eq!` on the return code and
   `expect_sqlstate(SQL_HANDLE_ENV, env, "HY092"` / `"HYC00"`, ...)`, not
   `step_matches`. Read `SQL_ATTR_ODBC_VERSION` and `SQL_ATTR_OUTPUT_NTS` into a
   32-bit `SQLINTEGER`/`SQLUINTEGER`, with `BufferLength` set to its size and
-  `StringLengthPtr` exercised as both null and non-null.
-- Scenario outcomes: all twelve are `replay: none` / `portability: portable`
+  `StringLengthPtr` exercised as both null and non-null. The setter's
+  `StringLength` is exercised as 0 and a non-zero value to prove it is
+  ignored.
+- Scenario outcomes: all nineteen are `replay: none` / `portability: portable`
   (host-local, no `ScenarioDefinition`); none is replayed by `--replay` and
-  none is pending. The invalid-handle scenario is a direct-FFI conformance
+  none is pending. Concretely, `set_env_attr_output_nts_true_is_success`,
+  `set_env_attr_output_nts_after_connection_is_allowed`, and
+  `set_env_attr_output_nts_on_host_only_env_succeeds` are expected-success host
+  assertions; `set_env_attr_output_nts_false_is_hyc00`,
+  `set_env_attr_output_nts_other_value_is_hy024`,
+  `set_env_attr_output_nts_invalid_handle`, and
+  `set_env_attr_unknown_attribute_is_hy092` are expected-error host
+  assertions; each is covered by the direct-FFI conformance test, not
+  `--replay`. The invalid-handle scenario is a direct-FFI conformance
   assertion, not a DM-screened capture. Unit tests in
   `sdk/src/odbc/info.rs` and `sdk/src/odbc/ffi/env.rs` follow the same
-  expectations, including the `SQL_OV_ODBC3_80` rejection.
+  expectations, including the `SQL_OV_ODBC3_80` rejection and the setter
+  policy above.
 
 ## Conflicts / pending
 - No reference/capture conflict: no capture exists for a host-defined value.
 - The getter page assigns the always-`SQL_TRUE` `SQL_ATTR_OUTPUT_NTS` result to
   the Driver Manager. The host also serves direct-FFI callers, so it returns the
-  documented `SQL_TRUE`; this stores no state and does not widen the setter.
-- Pre-existing setter gap, outside this task and left unchanged: the landed
-  `SQLSetEnvAttr` accepts only `SQL_ATTR_ODBC_VERSION`, so setting
-  `SQL_ATTR_OUTPUT_NTS` to `SQL_TRUE` returns `HY092`, while the
-  `SQLSetEnvAttr` reference says `SQL_SUCCESS` (and `SQL_FALSE` is `HYC00`).
-  The getter reports the attribute's documented default; the setter asymmetry
-  is flagged for the architect, not resolved here.
+  documented `SQL_TRUE`; this stores no state and is independent of the setter
+  policy above.
+- Resolved by this task: the setter gap recorded in `docs/deferred.md` (every
+  `SQL_ATTR_OUTPUT_NTS` set returning `HY092`) becomes the setter policy above.
+  `SQL_TRUE` is `SQL_SUCCESS`, `SQL_FALSE` is `HYC00`, other values are
+  `HY024`, and the getter's fixed `SQL_TRUE` is independent and unchanged.
+  The `docs/deferred.md` open entry can be marked resolved after the coder
+  lands the behavior.
+- The setter's `HY010`, `HY092`, and `HYC00` rows carry "(DM)" markers: the
+  first is a Driver-Manager sequence screen the host does not reproduce for
+  `SQL_ATTR_OUTPUT_NTS` (it still keeps its own `SQL_ATTR_ODBC_VERSION` gate),
+  and the latter two describe outcomes the reference's attribute table
+  requires the driver to reproduce for direct-FFI callers. No capture
+  contradicts these mappings, so no `PENDING_REPLAY` entry applies.
 - The `docs/deferred.md` `SQLSetEnvAttr` unknown-attribute deviation (captured
   `HY011` vs host `HY092`) is Driver-Manager behavior and is unchanged; no
   scenario here replays it.
