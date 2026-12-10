@@ -3,6 +3,16 @@
 # discard native stderr (2>&1, 2>$null, *>&1): Windows PowerShell 5.1 turns
 # redirected stderr into error records, and $ErrorActionPreference Stop would
 # then abort a cargo that exited 0. Gate on $LASTEXITCODE instead.
+#
+# -Parallel runs the independent test tiers, each harness test target, and the
+# harness tiers in separate processes, throttled to -Throttle at a time. The
+# default is the sequential gate; the parallel mode covers the same tiers and is
+# for local iteration.
+param(
+    [switch]$Parallel,
+    [int]$Throttle = 4
+)
+
 $ErrorActionPreference = "Stop"
 
 function Find-Dumpbin {
@@ -73,6 +83,200 @@ function Restore-QuietEnv {
     }
 }
 
+function Invoke-ParallelJobs {
+    # Run each job in its own process with the parent environment, at most
+    # $Throttle at a time. Per-job logs keep failures readable; throws after
+    # every job finishes when any failed.
+    param(
+        [array]$Jobs,
+        [int]$Throttle = 4,
+        [string]$RepoRoot,
+        [string]$LogRoot
+    )
+
+    if ($Throttle -lt 1) { $Throttle = 1 }
+    if (-not $LogRoot) {
+        $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
+        $LogRoot = Join-Path $RepoRoot "target\test-fast-logs\$stamp"
+    }
+    New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
+
+    $runner = {
+        param($Job, $ExitFile, $LogFile)
+        Set-Location $Job.WorkingDirectory
+        $arguments = @($Job.Args)
+        & $Job.FilePath @arguments *> $LogFile
+        $code = $LASTEXITCODE
+        Set-Content -Path $ExitFile -Value $code
+        exit $code
+    }
+
+    $pending = [System.Collections.Queue]::new()
+    foreach ($job in $Jobs) { $pending.Enqueue($job) }
+    $running = @()
+    $results = @()
+    while ($pending.Count -gt 0 -or $running.Count -gt 0) {
+        while ($running.Count -lt $Throttle -and $pending.Count -gt 0) {
+            $job = $pending.Dequeue()
+            if (-not $job.ContainsKey('WorkingDirectory')) {
+                $job.WorkingDirectory = $RepoRoot
+            }
+            $safeName = ($job.Name -replace '[^A-Za-z0-9_.-]', '_')
+            $logFile = Join-Path $LogRoot ($safeName + '.log')
+            $exitFile = Join-Path $LogRoot ($safeName + '.exit')
+            $processJob = Start-Job -ScriptBlock $runner -ArgumentList $job, $exitFile, $logFile
+            $running += [pscustomobject]@{
+                Name  = $job.Name
+                Job   = $processJob
+                Log   = $logFile
+                Exit  = $exitFile
+                Start = [DateTime]::UtcNow
+            }
+        }
+        if ($running.Count -eq 0) { break }
+        $completed = @(Wait-Job -Job @($running | ForEach-Object { $_.Job }) -Any)
+        foreach ($processJob in $completed) {
+            $item = $running | Where-Object { $_.Job.Id -eq $processJob.Id } | Select-Object -First 1
+            if (-not $item) { continue }
+            $null = Receive-Job -Job $processJob -AutoRemoveJob -Wait
+            $code = if (Test-Path $item.Exit) {
+                [int]((Get-Content $item.Exit -Raw).Trim())
+            } else {
+                1
+            }
+            $seconds = ([DateTime]::UtcNow - $item.Start).TotalSeconds
+            $results += [pscustomobject]@{
+                Name     = $item.Name
+                ExitCode = $code
+                Seconds  = $seconds
+                Log      = $item.Log
+            }
+            $running = @($running | Where-Object { $_.Job.Id -ne $processJob.Id })
+            if ($code -eq 0) {
+                Write-Host ("  {0,-26} {1,7:N1}s  pass" -f $item.Name, $seconds) -ForegroundColor DarkGray
+            } else {
+                Write-Host ("  {0,-26} {1,7:N1}s  FAIL ({2})" -f $item.Name, $seconds, $code) -ForegroundColor Red
+            }
+        }
+    }
+
+    $failed = @($results | Where-Object { $_.ExitCode -ne 0 })
+    if ($failed.Count -gt 0) {
+        foreach ($failure in $failed) {
+            Write-Host ""
+            Write-Host "--- $($failure.Name) (exit $($failure.ExitCode)) ---" -ForegroundColor Red
+            if (Test-Path $failure.Log) {
+                Get-Content $failure.Log -Tail 80 | ForEach-Object { Write-Host $_ }
+            }
+        }
+        throw ("parallel jobs failed: {0}" -f (($failed | ForEach-Object { $_.Name }) -join ', '))
+    }
+    Write-Host "Logs: $LogRoot" -ForegroundColor DarkGray
+    return $results
+}
+
+function Invoke-TestTiers {
+    param([string]$RepoRoot, [int]$Throttle)
+
+    Write-Host "Compiling all test targets..." -ForegroundColor Cyan
+    cargo test -q --workspace --no-run
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo test --workspace --no-run failed with exit code $LASTEXITCODE"
+    }
+
+    # The harness package is most of the test time and its targets run one
+    # after another under a single cargo invocation. Run each target as its
+    # own process instead so the gRPC, replay, and deadline tiers overlap.
+    # Stdout is captured through a file so native stderr stays unredirected
+    # (see the header).
+    $harnessRoot = Join-Path $RepoRoot "test-harness"
+    $harnessJobs = @()
+    $seenExecutables = @{}
+    $artifactFile = [System.IO.Path]::GetTempFileName()
+    try {
+        cargo test -p flex-odbc-test-harness --no-run --message-format=json |
+            Out-File -FilePath $artifactFile -Encoding utf8
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo test -p flex-odbc-test-harness --no-run failed with exit code $LASTEXITCODE"
+        }
+        $artifactLines = Get-Content $artifactFile
+    } finally {
+        Remove-Item $artifactFile -Force -ErrorAction SilentlyContinue
+    }
+    foreach ($line in $artifactLines) {
+        $artifact = $null
+        try { $artifact = $line | ConvertFrom-Json } catch { continue }
+        if ($artifact.reason -ne 'compiler-artifact') { continue }
+        if (-not $artifact.executable) { continue }
+        if (-not $artifact.profile.test) { continue }
+        if ($seenExecutables.ContainsKey($artifact.executable)) { continue }
+        $seenExecutables[$artifact.executable] = $true
+        $harnessJobs += @{
+            Name             = "harness-$($artifact.target.name)"
+            FilePath         = $artifact.executable
+            Args             = @('--test-threads=1')
+            WorkingDirectory = $harnessRoot
+        }
+    }
+
+    # Start the longest tiers first so the throttle's tail stays short.
+    $slowFirst = @('grpc_conformance', 'function_baseline_replay', 'cancel', 'teardown_deadline', 'ipc_deadline')
+    $slowJobs = @($harnessJobs | Where-Object { $slowFirst -contains ($_.Name -replace '^harness-', '') })
+    $otherHarnessJobs = @($harnessJobs | Where-Object { $slowFirst -notcontains ($_.Name -replace '^harness-', '') })
+
+    $packages = @(
+        'flex-odbc',
+        'flex-odbc-abi-tests',
+        'client-simulator',
+        'flex-odbc-test-support',
+        'flex-odbc-proto',
+        'flex-odbc-rust-sample',
+        'flex-odbc-server',
+        'flex-odbc-setup'
+    )
+    $packageJobs = foreach ($package in $packages) {
+        @{
+            Name     = "test-$package"
+            FilePath = 'cargo'
+            Args     = @('test', '-q', '-p', $package, '--', '--test-threads=1')
+        }
+    }
+
+    $jobs = @($slowJobs) + @($packageJobs) + @($otherHarnessJobs)
+    $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
+}
+
+function Invoke-HarnessMatrix {
+    param(
+        [string]$RepoRoot,
+        [string]$Dll,
+        [string[]]$SampleCommands,
+        [int]$Throttle
+    )
+
+    $harness = Join-Path $RepoRoot "target\debug\flex-odbc-test-harness.exe"
+    if (-not (Test-Path $harness)) {
+        throw "flex-odbc-test-harness.exe was not produced by the build."
+    }
+    $rust = $SampleCommands[0]
+    $csharp = $SampleCommands[1]
+    $java = $SampleCommands[2]
+
+    $jobs = @(
+        @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--replay', '--queries', '--sidecar', $csharp) },
+        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--sidecar', $java) },
+        @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--sidecar', $rust) },
+        @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $csharp) },
+        @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $java) },
+        @{ Name = 'lifecycle-rust';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $rust) },
+        @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--sidecar', $rust) },
+        @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--replay', '--queries', '--sidecar', $rust) },
+        @{ Name = 'in-process-lifecycle'; FilePath = $harness; Args = @('--library') },
+        @{ Name = 'in-process-replay';    FilePath = $harness; Args = @('--library', '--replay', '--queries') }
+    )
+    $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
+}
+
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
 
@@ -90,6 +294,7 @@ $pushed = $false
 try {
     Push-Location $RepoRoot
     $pushed = $true
+    $gateTimer = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         Write-Host "Building the driver..." -ForegroundColor Cyan
         cargo build -q --release -p flex-odbc
@@ -148,11 +353,15 @@ try {
         Write-Host "Running tests..." -ForegroundColor Cyan
         # Pin the ABI suite to the release DLL this gate just built.
         $env:FLEX_ODBC_DLL = $Dll
-        # cargo -q already forwards --quiet to libtest. A second -q after --
-        # fails with "Option 'quiet' given more than once" on this toolchain.
-        cargo test -q --workspace -- --test-threads=1
-        if ($LASTEXITCODE -ne 0) {
-            throw "cargo test failed with exit code $LASTEXITCODE"
+        if ($Parallel) {
+            Invoke-TestTiers -RepoRoot $RepoRoot -Throttle $Throttle
+        } else {
+            # cargo -q already forwards --quiet to libtest. A second -q after --
+            # fails with "Option 'quiet' given more than once" on this toolchain.
+            cargo test -q --workspace -- --test-threads=1
+            if ($LASTEXITCODE -ne 0) {
+                throw "cargo test failed with exit code $LASTEXITCODE"
+            }
         }
 
         Write-Host "Checking docs against the export surface..." -ForegroundColor Cyan
@@ -211,10 +420,12 @@ try {
             throw "rust-sidecar.exe was not produced by the build."
         }
 
-        Write-Host "Running the harness against the Rust sample..." -ForegroundColor Cyan
-        cargo run -q -p flex-odbc-test-harness -- --library --sidecar "`"$Sidecar`""
-        if ($LASTEXITCODE -ne 0) {
-            throw "Harness (library) failed with exit code $LASTEXITCODE"
+        if (-not $Parallel) {
+            Write-Host "Running the harness against the Rust sample..." -ForegroundColor Cyan
+            cargo run -q -p flex-odbc-test-harness -- --library --sidecar "`"$Sidecar`""
+            if ($LASTEXITCODE -ne 0) {
+                throw "Harness (library) failed with exit code $LASTEXITCODE"
+            }
         }
 
         # Build the other two samples for the function replay and query tiers.
@@ -242,36 +453,45 @@ try {
             }
         }
 
-        Write-Host "Running the cross-language host lifecycle through the DLL against all samples..." -ForegroundColor Cyan
-        foreach ($Sample in $SampleCommands) {
-            cargo run -q -p flex-odbc-test-harness -- --dll $Dll --sidecar $Sample
+        if ($Parallel) {
+            Write-Host "Running the harness matrix..." -ForegroundColor Cyan
+            Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $Dll -SampleCommands $SampleCommands -Throttle $Throttle
+        } else {
+            Write-Host "Running the cross-language host lifecycle through the DLL against all samples..." -ForegroundColor Cyan
+            foreach ($Sample in $SampleCommands) {
+                cargo run -q -p flex-odbc-test-harness -- --dll $Dll --sidecar $Sample
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Harness DLL lifecycle failed for $Sample"
+                }
+            }
+
+            Write-Host "Running the function replay and query tier against all samples..." -ForegroundColor Cyan
+            foreach ($Sample in $SampleCommands) {
+                cargo run -q -p flex-odbc-test-harness -- --library --replay --queries --sidecar $Sample
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Harness replay/query tier failed for $Sample"
+                }
+            }
+
+            Write-Host "Running the replay and query tier through the DLL against the Rust sample..." -ForegroundColor Cyan
+            cargo run -q -p flex-odbc-test-harness -- --dll $Dll --replay --queries --sidecar "`"$Sidecar`""
             if ($LASTEXITCODE -ne 0) {
-                throw "Harness DLL lifecycle failed for $Sample"
+                throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
+            }
+
+            Write-Host "Running the in-process waves..." -ForegroundColor Cyan
+            cargo run -q -p flex-odbc-test-harness -- --library
+            if ($LASTEXITCODE -ne 0) {
+                throw "In-process lifecycle failed with exit code $LASTEXITCODE"
+            }
+            cargo run -q -p flex-odbc-test-harness -- --library --replay --queries
+            if ($LASTEXITCODE -ne 0) {
+                throw "In-process replay/query tier failed with exit code $LASTEXITCODE"
             }
         }
 
-        Write-Host "Running the function replay and query tier against all samples..." -ForegroundColor Cyan
-        foreach ($Sample in $SampleCommands) {
-            cargo run -q -p flex-odbc-test-harness -- --library --replay --queries --sidecar $Sample
-            if ($LASTEXITCODE -ne 0) {
-                throw "Harness replay/query tier failed for $Sample"
-            }
-        }
-
-        Write-Host "Running the replay and query tier through the DLL against the Rust sample..." -ForegroundColor Cyan
-        cargo run -q -p flex-odbc-test-harness -- --dll $Dll --replay --queries --sidecar "`"$Sidecar`""
-        if ($LASTEXITCODE -ne 0) {
-            throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
-        }
-
-        Write-Host "Running the in-process waves..." -ForegroundColor Cyan
-        cargo run -q -p flex-odbc-test-harness -- --library
-        if ($LASTEXITCODE -ne 0) {
-            throw "In-process lifecycle failed with exit code $LASTEXITCODE"
-        }
-        cargo run -q -p flex-odbc-test-harness -- --library --replay --queries
-        if ($LASTEXITCODE -ne 0) {
-            throw "In-process replay/query tier failed with exit code $LASTEXITCODE"
+        if ($Parallel) {
+            Write-Host ("Parallel gate finished in {0:N1} min." -f $gateTimer.Elapsed.TotalMinutes) -ForegroundColor Green
         }
     } finally {
         if ($pushed) {
