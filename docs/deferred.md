@@ -1791,9 +1791,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   host now reports `"03.50"`; the capture's `"03.52"` is SQL Server's value)
   and drives ANSI `SQLExecDirect` and `SQLExecDirectW` through `odbc32.dll`;
   those merges passed, so the pre-driver access violation no longer reproduces.
-  The retest is now pinned in the opt-in DM run: it asserts the exact
-  `SQLGetInfo(SQL_DRIVER_ODBC_VER)` text `"03.50"`, binds
-  `SQL_C_TYPE_TIMESTAMP` (93) through the DM, and then executes both statement
+  The retest is now pinned in the opt-in DM run: PR #258 pinned the `03` major
+  version, and PR #266 tightened the assertion to the exact
+  `SQLGetInfo(SQL_DRIVER_ODBC_VER)` text `"03.50"`; it also binds
+  `SQL_C_TYPE_TIMESTAMP` (93) through the DM and then executes both statement
   entrypoints on that connection
   (`docs/test-specs/phase-6/dm-3x-classification.md`). The missing entrypoint
   cannot be named retroactively: no native stack was captured and the fault no
