@@ -431,14 +431,14 @@ fn secrets_never_appear_in_the_mock_report_or_diagnostics() {
 
 #[test]
 fn out_connection_string_echoes_only_application_supplied_secrets() {
-    const ACQUIRED: &str = "sentinel-acquired-secret";
     let sidecar = config();
     sidecar.set_mode("auth-both");
     let env = alloc_env();
     let dbc = alloc_connect(env);
 
-    // The application supplied both the password and the bearer token; the
-    // echo carries them and never adds a sidecar- or engine-supplied secret.
+    // The application supplied both the password and the bearer token. The
+    // echo is the application string byte for byte, so it carries them and
+    // adds no sidecar- or engine-supplied secret.
     let input = "DSN=mock;UID=u;PWD=app-password;AccessToken=app-token";
     let (return_code, echoed) = connect_ansi(dbc, input);
     assert_eq!(
@@ -450,6 +450,6 @@ fn out_connection_string_echoes_only_application_supplied_secrets() {
     let echoed = text(&echoed);
     assert!(echoed.contains("PWD=app-password"), "{echoed}");
     assert!(echoed.contains("AccessToken=app-token"), "{echoed}");
-    assert!(!echoed.contains(ACQUIRED), "{echoed}");
+    assert_eq!(echoed, input);
     free(env, dbc);
 }

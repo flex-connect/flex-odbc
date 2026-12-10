@@ -1,7 +1,6 @@
 //! Environment handle.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -40,9 +39,6 @@ pub struct Environment {
     /// The configuration failure that prevented spawning a sidecar, if any.
     /// A failed environment is host-only and every connect reports this.
     config_failure: Mutex<Option<ConfigFailure>>,
-    /// The base directory the configuration loader resolved (the DLL
-    /// directory), retained for configuration-relative file paths.
-    config_base: Mutex<Option<PathBuf>>,
     pub diags: DiagSink,
     next_request_id: AtomicU64,
 }
@@ -54,7 +50,6 @@ impl Environment {
             connections: Mutex::new(HashSet::new()),
             sidecar: Mutex::new(None),
             config_failure: Mutex::new(None),
-            config_base: Mutex::new(None),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
         }
@@ -76,16 +71,6 @@ impl Environment {
     /// The stored configuration failure, if discovery failed.
     pub fn config_failure(&self) -> Option<ConfigFailure> {
         lock(&self.config_failure).clone()
-    }
-
-    /// Record the base directory the loader resolved.
-    pub fn set_config_base(&self, base: Option<PathBuf>) {
-        *lock(&self.config_base) = base;
-    }
-
-    /// The directory relative auth secret paths resolve against.
-    pub fn config_base(&self) -> Option<PathBuf> {
-        lock(&self.config_base).clone()
     }
 
     /// The sidecar's advertised auth capabilities, or neither bit when the

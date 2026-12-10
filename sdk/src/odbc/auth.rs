@@ -1477,7 +1477,7 @@ mod tests {
         let echo = echo_connection_string(completed);
         assert!(echo.contains("PWD=app-password"));
         assert!(echo.contains("AccessToken=app-token"));
-        assert!(!echo.contains("acquired-sentinel"));
+        assert_eq!(echo, completed);
         assert_eq!(material_kind(&material), "bearer");
     }
 
