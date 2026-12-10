@@ -471,6 +471,23 @@ worktrees can deliver without contending for local `main`. Nothing in the
 runner needs local `main` to be current; the next task branches from the
 freshly fetched `origin/main`.
 
+## Delivery overlap
+
+The runner polls the task record every 15 seconds during the architect's run.
+When the record reaches `stage: implemented`, the runner pushes the branch and
+opens (or finds) the PR itself, records `pr` and a `pr-submitted` event, and
+leaves the stage at `implemented`. Review then runs while CI works, instead of
+after it. The runner does not merge early: `reviewed` is still the only stage
+that enters delivery, which re-pushes any review fix, waits for the checks of
+that tip, repairs a conflict, updates a stale branch, and waits again before
+the squash merge. A failed early submission is logged and retried on the next
+poll; delivery repeats the push and PR lookup, so a missed or late submission
+costs only the overlap.
+
+The early event keeps the stage unchanged on purpose: a task that dies during
+review stays at `implemented` and can never be merged without reaching
+`reviewed`.
+
 ## Planner and architect instructions
 
 The planner assigns `queue: 1` to implementation work (Phases 5, 7, and 8

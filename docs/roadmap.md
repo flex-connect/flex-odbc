@@ -272,7 +272,11 @@ spec records the deferred arguments and types; this is why `SQLFetch`,
 
 **D3 — every phase is gated** by `cargo fmt --all -- --check`, `cargo clippy
 --workspace --all-targets -- -D warnings`, and `.\scripts\test.ps1`, plus the
-external-sidecar conformance tier when sidecars are configured.
+external-sidecar conformance tier when sidecars are configured. Run the gate
+once per commit: the reviewer does not repeat a full gate that the coder (or
+the architect) already ran green on the same tree when review changes nothing.
+Any review fix starts a new commit, so it gets a fresh full gate before
+`reviewed`.
 
 **D4 — deferred findings** are recorded in `docs/deferred.md` in the phase PR.
 The driver files them as GitHub issues only in a batch the user approves.
@@ -283,6 +287,19 @@ share the main tree: there is no `--test-threads=1` or `target/` contention
 while agents do not overlap. The architect spawns an agent with worktree
 isolation only when agents would build or test in parallel, or when isolated
 verification of the committed tree is wanted.
+
+Same-tree parallelism stays rejected for two pairs, even though the gate now
+overlaps the PR with review:
+
+- **tester with coder** — the fixture is the coder's contract and must be
+  committed first; a capture written while the coder reads the spec is not a
+  contract.
+- **gate with reviewer** — both build in the same `target/` and run the
+  harness's process-global environment (`FLEX_ODBC_ODBCINST_ROOT`,
+  `MOCK_SIDECAR_*`), and the SQL Server capture is a single shared resource.
+  The measured gate is 3-6 minutes; two same-tree gates double that CPU and
+  can flip timing-sensitive deadline tests, so the reviewer's second gate is
+  removed by policy rather than run beside the first.
 
 **D6 — SQL Server baseline capture lives in one .NET tool.** `tools/sqlserver-baseline`
 is a console app with `load`, `queries`, `functions`, and `all` commands. It
@@ -639,7 +656,9 @@ scrollable fetch, and wide entrypoints.
      Handoff: files changed, commands and pass/fail, `deferred` items
      (40 lines or fewer).
   3. **Reviewer** fetches the reference independently, verifies code, tests,
-     spec/capture agreement, and wire neutrality, and runs the D3 gate once.
+     spec/capture agreement, and wire neutrality, and runs the D3 gate once —
+     except when the coder's green gate already covers the same tree and the
+     review changes nothing; a review fix re-runs the full gate (D3).
      Read/test-only. Findings are severity, `file:line`, and a one-line fix.
 - **Sequencing and consultation.** The tester and coder are sequential for the
   same function: the fixture is the coder's contract and precedes
@@ -654,6 +673,14 @@ scrollable fetch, and wide entrypoints.
   implementation starts the fixture commit is frozen; a genuine capture/spec
   defect stops the work and is resolved by a new fixture commit/re-capture
   before implementation continues.
+- **Delivery overlap and the review gate.** The runner watches the record and
+  submits the PR as soon as the architect checkpoints `implemented`: it pushes
+  the branch, opens or finds the PR, records `pr-submitted`, and leaves the
+  stage alone. CI therefore runs during review, while merge remains gated on
+  `reviewed` plus green checks. The reviewer does not repeat a full D3 gate
+  when the coder's green gate covers the same tree and review changes nothing;
+  any review fix commit gets a fresh full gate before `reviewed`. Same-tree
+  parallelism stays rejected for tester/coder and gate/reviewer (D5).
 
 ### Agent briefs (spawn prompts)
 
@@ -740,7 +767,9 @@ behavior.
 Run the D3 gate once with PowerShell (`.\scripts\gate.ps1`; not once per
 finding) and the replay CLI
 (--library --replay --sidecar "<mock>"); expected: <passed> passed,
-<pending> pending, 0 failed.
+<pending> pending, 0 failed. Skip the full gate only when the architect says
+the coder's green gate covers this exact tree and you change nothing; after
+any fix you make, run the full gate yourself.
 Report in 40 lines or fewer. Findings only: severity, file:line, one-line
 fix. One line if every check passes. Do not edit, commit, push, or merge.
 ```

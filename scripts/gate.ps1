@@ -16,6 +16,15 @@ param(
 $ErrorActionPreference = 'Stop'
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 
+function Write-StageTiming([string]$Stage, $Timer) {
+    if ($null -eq $Timer) { return }
+    $Timer.Stop()
+    $total = [int][Math]::Round($Timer.Elapsed.TotalSeconds)
+    $minutes = [int][Math]::Floor($total / 60)
+    $seconds = $total % 60
+    Write-Host ('[timing] {0} {1:00}:{2:00} ({3}s)' -f $Stage, $minutes, $seconds, $total)
+}
+
 function Get-ChangedPaths {
     param([string]$RepoRoot, [string]$Base)
 
@@ -61,23 +70,38 @@ try {
         return
     }
 
-    Write-Host "Running cargo fmt..." -ForegroundColor Cyan
-    cargo fmt --all -- --check
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo fmt failed with exit code $LASTEXITCODE"
+    $fmtTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        Write-Host "Running cargo fmt..." -ForegroundColor Cyan
+        cargo fmt --all -- --check
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo fmt failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Write-StageTiming 'fmt' $fmtTimer
     }
 
-    Write-Host "Running cargo clippy..." -ForegroundColor Cyan
-    cargo clippy --workspace --all-targets -- -D warnings
-    if ($LASTEXITCODE -ne 0) {
-        throw "cargo clippy failed with exit code $LASTEXITCODE"
+    $clippyTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        Write-Host "Running cargo clippy..." -ForegroundColor Cyan
+        cargo clippy --workspace --all-targets -- -D warnings
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo clippy failed with exit code $LASTEXITCODE"
+        }
+    } finally {
+        Write-StageTiming 'clippy' $clippyTimer
     }
 
     $testArgs = @{}
     if (-not $Sequential) {
         $testArgs = @{ Parallel = $true; Throttle = $Throttle }
     }
-    & (Join-Path $PSScriptRoot 'test.ps1') @testArgs
+    $testsTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        & (Join-Path $PSScriptRoot 'test.ps1') @testArgs
+    } finally {
+        Write-StageTiming 'tests' $testsTimer
+    }
 } finally {
     Pop-Location
 }

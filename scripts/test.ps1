@@ -15,6 +15,20 @@ param(
 
 $ErrorActionPreference = "Stop"
 
+# Each stage prints one idempotent timing line, so an incomplete stage still
+# reports its elapsed time from the finally blocks below.
+$script:TimingPrinted = @{}
+function Complete-Stage([string]$Stage, $Timer) {
+    if ($null -eq $Timer) { return }
+    if ($script:TimingPrinted.ContainsKey($Stage)) { return }
+    $script:TimingPrinted[$Stage] = $true
+    $Timer.Stop()
+    $total = [int][Math]::Round($Timer.Elapsed.TotalSeconds)
+    $minutes = [int][Math]::Floor($total / 60)
+    $seconds = $total % 60
+    Write-Host ('[timing] {0} {1:00}:{2:00} ({3}s)' -f $Stage, $minutes, $seconds, $total)
+}
+
 function Find-Dumpbin {
     $command = Get-Command dumpbin.exe -ErrorAction SilentlyContinue
     if ($command) {
@@ -295,6 +309,11 @@ try {
     Push-Location $RepoRoot
     $pushed = $true
     $gateTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    $buildTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    $suiteTimer = $null
+    $exportTimer = $null
+    $samplesTimer = $null
+    $replayTimer = $null
     try {
         Write-Host "Building the driver..." -ForegroundColor Cyan
         cargo build -q --release -p flex-odbc
@@ -368,7 +387,9 @@ try {
         if (-not $Dll) {
             throw "flex_odbc.dll was not produced by the build."
         }
+        $buildTimer.Stop()
 
+        $suiteTimer = [System.Diagnostics.Stopwatch]::StartNew()
         Write-Host "Running tests..." -ForegroundColor Cyan
         # Pin the ABI suite to the feature-enabled test DLL. A TLS conformance
         # run must never load the system-store-only release DLL.
@@ -383,7 +404,9 @@ try {
                 throw "cargo test failed with exit code $LASTEXITCODE"
             }
         }
+        Complete-Stage 'suite' $suiteTimer
 
+        $exportTimer = [System.Diagnostics.Stopwatch]::StartNew()
         Write-Host "Checking docs against the export surface..." -ForegroundColor Cyan
         & powershell -NoProfile -ExecutionPolicy Bypass -File (Join-Path $PSScriptRoot "check-docs-export-surface.ps1")
         if ($LASTEXITCODE -ne 0) {
@@ -441,9 +464,11 @@ try {
             }
             Write-Host "ConfigDSN and ConfigDSNW match $SetupDll." -ForegroundColor Green
         }
+        Complete-Stage 'export-check' $exportTimer
 
         # The sample is compiled first and driven as an external process: the
         # sample crate must not depend on the harness.
+        $buildTimer.Start()
         Write-Host "Building the Rust sample sidecar..." -ForegroundColor Cyan
         cargo build -q -p flex-odbc-rust-sample
         if ($LASTEXITCODE -ne 0) {
@@ -453,7 +478,9 @@ try {
         if (-not (Test-Path $Sidecar)) {
             throw "rust-sidecar.exe was not produced by the build."
         }
+        Complete-Stage 'build' $buildTimer
 
+        $replayTimer = [System.Diagnostics.Stopwatch]::StartNew()
         if (-not $Parallel) {
             Write-Host "Running the harness against the Rust sample..." -ForegroundColor Cyan
             cargo run -q -p flex-odbc-test-harness -- --library --sidecar "`"$Sidecar`""
@@ -461,8 +488,10 @@ try {
                 throw "Harness (library) failed with exit code $LASTEXITCODE"
             }
         }
+        $replayTimer.Stop()
 
         # Build the other two samples for the function replay and query tiers.
+        $samplesTimer = [System.Diagnostics.Stopwatch]::StartNew()
         Write-Host "Building the C# sample sidecar..." -ForegroundColor Cyan
         dotnet build samples\csharp-sample\src\Sidecar.csproj -c Release --nologo
         if ($LASTEXITCODE -ne 0) {
@@ -473,6 +502,7 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "mvn package (Java sample) failed with exit code $LASTEXITCODE"
         }
+        Complete-Stage 'samples' $samplesTimer
 
         $CSharpSidecar = Join-Path $RepoRoot "samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll"
         $JavaJar = Join-Path $RepoRoot "samples\java-sample\target\java-sidecar.jar"
@@ -487,6 +517,7 @@ try {
             }
         }
 
+        $replayTimer.Start()
         if ($Parallel) {
             Write-Host "Running the harness matrix..." -ForegroundColor Cyan
             Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $TestDll -SampleCommands $SampleCommands -Throttle $Throttle
@@ -523,11 +554,17 @@ try {
                 throw "In-process replay/query tier failed with exit code $LASTEXITCODE"
             }
         }
+        Complete-Stage 'replay-queries' $replayTimer
 
         if ($Parallel) {
             Write-Host ("Parallel gate finished in {0:N1} min." -f $gateTimer.Elapsed.TotalMinutes) -ForegroundColor Green
         }
     } finally {
+        Complete-Stage 'build' $buildTimer
+        Complete-Stage 'suite' $suiteTimer
+        Complete-Stage 'export-check' $exportTimer
+        Complete-Stage 'samples' $samplesTimer
+        Complete-Stage 'replay-queries' $replayTimer
         if ($pushed) {
             Pop-Location
         }
