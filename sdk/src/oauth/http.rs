@@ -351,6 +351,13 @@ impl ScriptedTransport {
         *replies
     }
 
+    fn last_reply(&self) -> u64 {
+        *self
+            .replies
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     fn discovery_success_body(issuer: &str) -> Vec<u8> {
         serde_json::json!({
             "issuer": issuer,
@@ -568,7 +575,23 @@ impl ScriptedTransport {
             return self.device_token_response();
         }
         match self.token {
-            TokenMode::Success | TokenMode::RotatedRefresh => Ok(self.success_token()),
+            TokenMode::Success => Ok(self.success_token()),
+            TokenMode::RotatedRefresh => {
+                // A refresh must carry the token the previous reply issued; a
+                // stale token is `invalid_grant`, so a later success proves
+                // the cache wrote and reused the rotated value.
+                if let Some((_, sent)) = request
+                    .fields
+                    .iter()
+                    .find(|(name, _)| name == "refresh_token")
+                {
+                    let expected = format!("scripted-refresh-{}", self.last_reply());
+                    if sent != &expected {
+                        return Ok(self.oauth_error("invalid_grant"));
+                    }
+                }
+                Ok(self.success_token())
+            }
             TokenMode::InvalidGrant => Ok(self.oauth_error("invalid_grant")),
             TokenMode::AccessDenied => Ok(self.oauth_error("access_denied")),
             TokenMode::NonBearerType => Ok(HttpResponse {

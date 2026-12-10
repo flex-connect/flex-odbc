@@ -28,6 +28,20 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — open
+- Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
+  `8-oauth-protected-cache`
+- Observed: `docs/test-specs/phase-8/oauth-token-cache.md` requires
+  `sentinel_token_is_absent_from_debug_diagnostics_and_file_bytes` to assert
+  `DriverConfig` `Debug`; `DriverConfig` (`sdk/src/config.rs`) carries only
+  registry transport values, while OAuth2 access and refresh tokens live in
+  `OAuth2Config` (`sdk/src/oauth/config.rs`). The test asserts the redaction of
+  `CacheEntry`, `CacheKey`, and `OAuth2Config` `Debug` instead.
+- Expected: the same redaction guarantee, applied to the type that actually
+  carries the tokens; no behavior or SQLSTATE change.
+- Needed: correct the frozen spec's type name when it is next touched; no code
+  change.
+
 ### 2026-12-09 — gRPC system trust only; follow-ups for the removed CA key — open
 - Found by: architect, task `7-grpc-system-trust-adr`
 - Observed: ADR 0008 decisions 1-2 remove `TransportTlsCa` and make the
