@@ -43,6 +43,12 @@ The boundary is deliberate: the sidecar never sees an ODBC handle, a C data
 buffer, or a descriptor. It sees protocol messages and returns protocol
 messages.
 
+The trust boundaries are also separate. The host validates the OAuth2/OIDC
+provider HTTPS connection against the Windows system trust store only; it
+accepts no external PEM trust-root key (`OAuth2CaFile`/`OAuth2CaCert` are
+rejected with `IM001`). TLS between the sidecar and the data source is owned by
+the sidecar and its backend, not by the SDK.
+
 # 3. One-session-per-environment lifecycle
 
 The host opens exactly one TLS channel per ODBC environment at
