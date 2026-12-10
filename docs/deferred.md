@@ -64,6 +64,21 @@ driver behavior to resolve an item silently.
 - Needed: an interactive session outside the queue; the queue brief forbids
   writes under `.claude/`.
 
+### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — open
+- Found by: architect, task `8-auth-docs-reconcile`
+- Observed: the path-scoped rule names `ConnectRequest.auth = 3`,
+  `auth_config = 35`, and the material/config capability bits, but not
+  `supports_auth_refresh` or `Request.refresh_auth = 37` /
+  `Response.refresh_auth = 15` (already recorded above). It also does not state
+  that the auth material carries only bare values (`ApiKey` with an optional
+  `ApiKeyName`, `AccessToken`, and literal `OAuth2AccessToken`/
+  `OAuth2RefreshToken`), that the sidecar owns API-key placement, or that
+  `ApiKeyAuth` has no `location` field and `ApiKeyLocation` is removed.
+- Expected: the rule matches `proto/auth.proto` and `proto/driver.proto`.
+- Needed: an interactive session outside the queue; the queue brief forbids
+  writes under `.claude/`. The auth-entry update remains blocked by the
+  `.claude/` write guard, exactly like the `refresh_auth` entry above.
+
 ### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — open
 - Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
   `8-oauth-protected-cache`
@@ -78,7 +93,20 @@ driver behavior to resolve an item silently.
 - Needed: correct the frozen spec's type name when it is next touched; no code
   change.
 
-### 2026-12-09 — gRPC system trust only; follow-ups for the removed CA key — open
+### 2026-12-10 — `docs/sidecar-guide.md` still describes the removed `-TlsCa` registration — open
+- Found by: `odbc-reviewer`, task `8-auth-docs-reconcile`
+- Observed: `docs/sidecar-guide.md` (the registration section, the paragraph
+  after the driver-key example) still says the queued `7-grpc-system-trust`
+  makes `scripts\build-sdk.ps1 -Register` take the endpoint and credential
+  without `-TlsCa`, and that until it lands the script still requires `-TlsCa`
+  and the driver still reads `TransportTlsCa`. The script takes
+  `-TransportEndpoint` and `-TokenFile` only, and the host ignores the key.
+- Expected: the guide states the current registration surface and the system
+  trust source, matching `BUILD.md`.
+- Needed: update that paragraph in `docs/sidecar-guide.md`, which is outside
+  this task's declared `touches`; no code change.
+
+### 2026-12-09 — gRPC system trust only; follow-ups for the removed CA key — resolved (2026-12-10, tasks `7-grpc-system-trust`, `8-auth-docs-reconcile`)
 - Found by: architect, task `7-grpc-system-trust-adr`
 - Observed: ADR 0008 decisions 1-2 remove `TransportTlsCa` and make the
   Windows system store the only server-trust source; decision 11 settles a
@@ -90,15 +118,21 @@ driver behavior to resolve an item silently.
   and the sample READMEs and reconciles them. ADR 0007 remains the historical
   decision record; ADR 0008 supersedes its `TransportTlsCa` row. Historical
   test specs stay as written.
-- Needed: the queued `7-grpc-system-trust` implementation removes the key from
-  `sdk/src/config.rs` and the PEM-root branch from `sdk/src/transport.rs` and
-  `sdk/src/ipc/grpc.rs`, moves the fixture to the test seam, and updates
-  `scripts/build-sdk.ps1` and `scripts/test-dm.ps1`; its task record must add
-  those scripts to its scope. The gate builds a feature-enabled test DLL for
-  the ABI and `--dll` tiers and asserts the release DLL exports no
+- Needed: the `7-grpc-system-trust` implementation was to remove the key from
+  `sdk/src/config.rs` and the PEM-root branch from the transport, move the
+  fixture to the test seam, and update `scripts/build-sdk.ps1` and
+  `scripts/test-dm.ps1`. The gate builds a feature-enabled test DLL for the
+  ABI and `--dll` tiers and asserts the release DLL exports no
   `FlexOdbcTest*` symbol; the release DLL and its ODBC export table stay
-  unchanged. Close this entry when the implementation and
-  `8-auth-docs-reconcile` land.
+  unchanged.
+- Resolved (2026-12-10, tasks `7-grpc-system-trust` and
+  `8-auth-docs-reconcile`): `7-grpc-system-trust` removed the key and the
+  PEM-root branch, moved the fixture to the feature-gated trust seam, and
+  updated the scripts, gate, and CI; the release DLL still exports no
+  `FlexOdbcTest*` symbol. `8-auth-docs-reconcile` removed the remaining
+  `TransportTlsCa` wording from `DEVELOPMENT.md`, the three sample READMEs,
+  `BUILD.md`, and ADR 0008's implementation status. ADR 0007 remains the
+  historical decision record; historical test specs stay as written.
 
 ### 2026-12-09 — gRPC credential lifecycle contract settled; automation is deployment tooling — resolved
 - Found by: architect, task `7-grpc-credential-lifecycle-adr`
@@ -491,7 +525,23 @@ The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,
 `sdk/src/oauth/`, and the connect wiring). The entries below are the remaining
 v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
-### 2026-12-09 — Sidecar-driven OAuth2 discovery — contract frozen; implementation pending — open
+### 2026-12-10 — Auth-config deadline reports `HYT00`, frozen spec says `08001` — open (deviation)
+- Found by: odbc-reviewer on lane-1 task `8-auth-bare-value-impl`, folded in
+  by task `8-auth-docs-reconcile`
+- Observed: the mock's `auth-config-hang` mode drives the auth-config exchange
+  past `SQL_ATTR_LOGIN_TIMEOUT`. `test-harness/tests/auth_wire.rs::auth_config_expiry_is_hyt00`
+  asserts `SQL_ERROR`/`HYT00`; `docs/test-specs/phase-8/auth-wire.md` names
+  `auth_config_transport_failure_is_08001`, and ADR 0009 decision 8 lists an
+  auth-config exchange transport failure as `08001`.
+- Expected: a deadline is a timeout, so the reference's timeout state (`HYT00`
+  for the login-timeout source; `HYT01` is the connection-timeout source) wins
+  over the frozen spec's generic transport-failure wording. A genuine
+  transport failure before/after the deadline remains `08001`.
+- Needed: correct the frozen spec's case name and expected state, and the ADR
+  decision-8 row, when next touched; no code change. The behavior is
+  reference-aligned.
+
+### 2026-12-09 — Sidecar-driven OAuth2 discovery — resolved (2026-12-10, task `8-oauth-sidecar-discovery`)
 - Found by: architect, task `8-oauth-sidecar-discovery-contract`
 - Observed: the landed auth-config exchange carries `issuer`, full endpoints,
   `default_scope`, and `default_client_id`, but has no `discovery_url` or
@@ -512,6 +562,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: the lane-1 task `8-oauth-sidecar-discovery` implements the proto
   fields, key parsing, precedence, cache key, and redaction; no further design
   work.
+- Resolved (2026-12-10, task `8-oauth-sidecar-discovery`): the proto fields 7-8,
+  the explicit `OAuth2DiscoveryUrl` key, the explicit-then-sidecar precedence,
+  exact-URL fetching, issuer matching, the discovery cache key, and the echo
+  redaction landed. `8-auth-abi-coverage-sidecar-discovery` added ABI cases for
+  sidecar discovery precedence, the non-https `IM001` (naming
+  `OAuth2DiscoveryUrl`), a full sidecar provider config, and echo redaction.
 
 ### 2026-12-09 — Sidecar-supplied OAuth2 token-response field names — contract frozen; implementation pending — open
 - Found by: architect, task `8-oauth-token-response-fields-contract`
@@ -574,6 +630,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   hermetic. Save-password and DSN secret persistence stay out under ADR 0005.
 - Needed: the lane-1 task `8-oauth-protected-cache` implements the store and
   its seam tests; no further design decision is required.
+- Implemented (2026-12-10, task `8-oauth-protected-cache`): the DPAPI per-user
+  file store, the persisted-field set, the partition-key validation, the
+  30-day/64-entry eviction, `invalid_grant` deletion, the store-unavailable
+  fallback, and the `FLEX_ODBC_OAUTH_CACHE_ROOT` override landed. The frozen
+  spec's redaction clause names `DriverConfig`; the test asserts
+  `OAuth2Config`, `CacheEntry`, and `CacheKey` instead (recorded above).
 
 ### 2026-12-07 — Mid-session OAuth2 token refresh is not defined — resolved (2026-12-09, task `8-oauth-refresh-contract`)
 - Found by: architect, while writing ADR 0009
@@ -595,22 +657,26 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and a transport failure is `08S01`. Proactive refresh near expiry stays out of
   v1. The lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples`
   implement it.
-- Needed: nothing; implementation is queued.
+- Needed: nothing.
+- Implemented (2026-12-10, tasks `8-oauth-refresh-wire` and
+  `8-oauth-refresh-samples`): the `28000` signal, `supports_auth_refresh`, the
+  access-token-only `Request.refresh_auth = 37` / `Response.refresh_auth = 15`,
+  the one-retry host path, the mock modes, and the Rust/C#/Java sample support
+  landed. Proactive refresh near expiry remains out of v1.
 
 ### 2026-12-07 — OAuth2 grants beyond code+PKCE, client credentials, and device code are out of v1 — open
 - Found by: architect, while writing ADR 0009
 - Observed: the JWT bearer grant, token exchange, DPoP/token binding, and
   OAuth2 over mutual TLS to the data source are not part of the inference or
-  acquisition surface. The device authorization grant was in this set; its
-  contract is now frozen (ADR 0009 decisions 5-10 and
-  `docs/test-specs/phase-8/oauth-device-code.md`) and implemented by queue
-  task `8-oauth-device-code`.
+  acquisition surface. The device authorization grant is now implemented by
+  queue task `8-oauth-device-code` (contract in ADR 0009 decisions 5-10 and
+  `docs/test-specs/phase-8/oauth-device-code.md`).
 - Expected: ADR 0009 decisions 1 and 5; each remaining grant adds keys and
   flow logic.
 - Needed: a later ADR per remaining grant if a target data source requires
   it.
 
-### 2026-12-09 — Device authorization grant contract frozen; implementation pending — open
+### 2026-12-09 — Device authorization grant contract frozen; implementation landed — resolved (2026-12-10, task `8-oauth-device-code`)
 - Found by: architect, task `8-oauth-device-code-contract`
 - Observed: RFC 8628 is frozen in ADR 0009 decisions 5-10 and
   `docs/test-specs/phase-8/oauth-device-code.md` (key surface, discovery,
@@ -620,6 +686,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the contract is normative; the lane-1 follow-up
   `8-oauth-device-code` implements it without editing docs.
 - Needed: close this entry when that task lands; no further design work.
+- Resolved (2026-12-10, task `8-oauth-device-code`): the `device_code` preset
+  and flow, `OAuth2DeviceAuthorizationEndpoint`, the Win32 presenter, polling
+  with `slow_down`/expiry bounds, the `28000`/`HY000`/`HY008` mapping, and the
+  cache integration landed. The frozen stderr assertion still needs the
+  test-harness accessor recorded in the 2026-12-10 entry below.
 
 ### 2026-12-07 — Windows integrated and certificate data-source authentication are out of v1 — resolved (2026-12-09, task `8-auth-integrated-cert-adr`)
 - Found by: architect, while writing ADR 0009
@@ -714,7 +785,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   GH-runner-only tier that provisions a test CA explicitly; the default gate
   stays hermetic.
 
-### 2026-12-07 — OIDC discovery metadata TTL — contract frozen; implementation pending — open
+### 2026-12-07 — OIDC discovery metadata TTL — resolved (2026-12-10, task `8-oauth-discovery-ttl`)
 - Found by: architect, while writing ADR 0009
 - Observed: ADR 0009 decision 6 cached discovery metadata per issuer for the
   process lifetime; a changed endpoint needed a new process.
@@ -728,8 +799,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: implement it in `8-oauth-discovery-ttl`
   (`sdk/src/oauth/discovery.rs`, `config.rs`, `test-harness/tests/oauth_flows.rs`);
   no wire message and no new SQLSTATE.
+- Resolved (2026-12-10, task `8-oauth-discovery-ttl`): the five-minute TTL
+  measured from fetch completion, per-issuer single-flight, the expiry re-fetch
+  (with the ordinary discovery mapping on failure), and the token-failure
+  re-fetch that keeps the previous metadata landed in `sdk/src/oauth/` with the
+  clock seam and SDK-conformance tests.
 
-### 2026-12-07 — Cancel-during-connect for interactive consent — contract frozen, implementation pending
+### 2026-12-07 — Cancel-during-connect for interactive consent — resolved (2026-12-10, task `8-auth-cancel-connect`)
 - Found by: architect, while writing ADR 0009
 - Observed: the consent wait is bounded by `OAuth2InteractiveTimeoutMs`; there
   is no `SQLCancelHandle(SQL_HANDLE_DBC, ...)` path to abort it. `SQLCancel`
@@ -743,8 +819,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   disconnected.
 - Needed: the lane-1 follow-up `8-auth-cancel-connect` implements it without
   editing docs. Close this entry when that task lands.
+- Resolved (2026-12-10, task `8-auth-cancel-connect`): the another-thread
+  `SQLCancelHandle(SQL_HANDLE_DBC, ...)` path wakes the host-side consent and
+  token-acquisition wait, the original connect returns `HY008`, the cancel is
+  an advisory `SQL_SUCCESS` with no diagnostic, and the DBC stays allocated
+  and disconnected. The sidecar round-trip window keeps the ADR 0002
+  `supports_cancel` rule, and `NOPROMPT`/`SQLConnect` are unchanged.
 
-### 2026-12-09 — Cancel-during-connect contract frozen; implementation pending — open
+### 2026-12-09 — Cancel-during-connect contract frozen; implementation landed — resolved (2026-12-10, task `8-auth-cancel-connect`)
 - Found by: architect, task `8-auth-cancel-connect-contract`
 - Observed: ADR 0009 decision 11 and
   `docs/test-specs/phase-8/cancel-connect.md` freeze
@@ -760,8 +842,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `8-auth-cancel-connect` implements it without editing docs. No proto
   message, export, or `PROTOCOL_VERSION` change.
 - Needed: close this entry when that task lands; no further design work.
+- Resolved (2026-12-10, task `8-auth-cancel-connect`): implemented as frozen;
+  the SDK-conformance cases and the unit tests cover the winning cancel, the
+  advisory race, the sidecar round-trip window, and the no-prompt families.
 
-### 2026-12-08 — Custom-scheme OAuth2 redirect URIs are deferred — resolved (2026-12-09, task `8-oauth-custom-scheme-contract`)
+### 2026-12-08 — Custom-scheme OAuth2 redirect URIs are deferred — resolved (2026-12-10, task `8-oauth-custom-scheme`)
 - Found by: architect, while completing the Phase 8 docs pass
 - Observed: the interactive authorization-code flow accepted only `http`
   loopback redirect URIs (`127.0.0.1`, `[::1]`, or `localhost`, no query or
@@ -776,6 +861,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   mapping. The loopback default is unchanged.
 - Needed: the lane-1 task `8-oauth-custom-scheme` implements it; no further
   design work.
+- Resolved (2026-12-10, task `8-oauth-custom-scheme`): the `scheme:/path`
+  grammar, the per-user `HKCU\Software\Classes` registration at DSN setup, the
+  one-shot named-pipe callback through the `flex-odbc-oauth-callback` helper,
+  the fail-closed behavior, and the `IM001`/`HY000`/`HY008`/`28000` mapping
+  landed. The conformance job builds the callback helper before the harness
+  tier runs.
 
 ### 2026-12-07 — Data-source authorization policy and audit are sidecar-owned — open
 - Found by: architect, while writing ADR 0009
@@ -798,17 +889,35 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   exchange and the material only when the sidecar advertises the capability.
 - Needed: apply when writes under `.claude/` are permitted; no code change.
 
-### 2026-12-07 — The auth sentinel test cannot assert the mock sidecar's stderr — open
+### 2026-12-07 — The auth sentinel test cannot assert the mock sidecar's stderr — retired (obsolete; 2026-12-10, task `8-auth-docs-reconcile`)
 - Found by: reviewer, while reviewing `8-auth-wire-static`
 - Observed: `secrets_never_appear_in_the_mock_report_or_diagnostics` asserts
   the report and diagnostics but not the sidecar's stderr, which the frozen
-  contract names. The SDK spawns the sidecar with inherited stderr
-  (`sdk/src/supervisor.rs`) and exposes no redirection seam; the mock writes
+  contract names. The SDK spawned the sidecar with inherited stderr
+  (`sdk/src/supervisor.rs`) and exposed no redirection seam; the mock writes
   only framing/decode errors, never auth material.
 - Expected: the sentinel is absent from stderr by construction; asserting it
   needs a capture seam the harness does not have.
-- Needed: add a harness stderr-capture seam (or a mock-side redirect) in a
-  later test-infrastructure change; no production change in this slice.
+- Retired (2026-12-10, task `8-auth-docs-reconcile`): the gRPC-only host does
+  not spawn or supervise the sidecar (ADR 0007), so the SDK has no
+  `sdk/src/supervisor.rs` and no stderr of its own to redirect; this entry's
+  premise no longer holds. The test harness spawns each sidecar; the
+  remaining test-only accessor gap is recorded in the 2026-12-10 entry below.
+- Needed: none for the host; see the new entry.
+
+### 2026-12-10 — Auth sentinel stderr assertions lack a harness accessor — open
+- Found by: odbc-device-code reviewer (lane-1 deviation), folded in by task
+  `8-auth-docs-reconcile`
+- Observed: the frozen phase-8 specs name sidecar stderr as an observable for
+  `secrets_never_appear_in_the_mock_report_or_diagnostics`,
+  `refresh_token_is_never_in_the_mock_report_or_diagnostics`, and
+  `device_flow_values_never_appear_in_the_mock_report_diagnostics_or_stderr`.
+  The test harness spawns the sidecar but exposes no stderr accessor, so those
+  cases assert the mock report and diagnostics only. The sidecars write no auth
+  material to stderr by construction.
+- Expected: the sentinel absent from stderr, asserted by the frozen cases.
+- Needed: add a test-harness stderr-capture accessor (or a mock-side redirect)
+  in a test-infrastructure change; no production change.
 
 ## Setup engine
 

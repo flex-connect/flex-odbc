@@ -103,8 +103,10 @@ user/system scope with `SQLGetConfigMode` from the ODBC Installer DLL
 gRPC over TLS is the only transport (ADR 0007, ADR 0008). It is built
 unconditionally; there is no feature gate. Configuration requires
 `ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, with
-optional TLS material (`TransportTlsCa`/`Cert`/`Key`/`ServerName`) and
-`TransportTokenFile`. A loopback endpoint needs a client certificate and key
+optional TLS client material (`TransportTlsCert`/`TransportTlsKey`/
+`TransportTlsServerName`) and `TransportTokenFile`. Server trust comes from
+the Windows system store only; a stale `TransportTlsCa` is unknown and
+ignored. A loopback endpoint needs a client certificate and key
 pair or a token file; a remote (non-loopback) endpoint requires the certificate
 and key pair, so a token alone is not enough. The host opens the TLS channel at
 environment allocation, authenticates before `hello`/`alloc_env`, maps local
@@ -139,38 +141,57 @@ material bit alone skips the exchange, the config bit alone is ignored, and a
 sidecar with neither bit keeps the legacy connection-string path. An inferred
 bearer, API-key, or OAuth2 family without the material bit is `IM001`.
 
-Bearer tokens, API keys, and pre-acquired OAuth2 tokens resolve
-`<Prefix>File` over `<Prefix>Env` over the literal value; the selected source
-does not fall through. The file source reads the first ASCII-trimmed line, and
-a relative path resolves against the configuration directory, never the
-process CWD. `PWD` without `UID` is `IM001`. All secret values are held behind
-`Secret`; diagnostics and logs name the key or source, never the value, and
-the connection string is never logged.
+The host carries bare per-connection values only and never reads credential
+files or environment variables: `ApiKey` is the secret with an optional
+`ApiKeyName` (the sidecar applies the name, or its configured default, and
+owns header/query placement), `AccessToken` is the bearer token, and
+`OAuth2AccessToken`/`OAuth2RefreshToken` are literal pre-acquired tokens. A
+connection string that still sets a removed key (`ApiKeyFile`, `ApiKeyEnv`,
+`ApiKeyLocation`, `BearerToken`, `BearerTokenFile`, `BearerTokenEnv`, or an
+OAuth2 access/refresh File/Env key) is `IM001` naming the replacement;
+`ApiKeyLocation` has none because the sidecar owns placement. `PWD` without
+`UID` is `IM001`. All secret values are held behind `Secret`; diagnostics and
+logs name the key, never the value, and the connection string is never
+logged.
 
-The OAuth2 engine selects its flow from the `OAuth2*` keys and a preset,
-fetching OpenID Connect discovery metadata when an endpoint is absent. The
-authorization-code flow generates a CSPRNG `state` and an S256 PKCE verifier
-and challenge; client credentials authenticate with HTTP Basic (the default)
-or form `client_secret_post`. The process-global token cache partitions entries
+The OAuth2 engine selects its flow from the `OAuth2*` keys and a preset
+(`oidc`, `authorization_code`, `client_credentials`, `device_code`), fetching
+OpenID Connect discovery metadata from `OAuth2Issuer`, an explicit
+`OAuth2DiscoveryUrl`, or a sidecar-supplied discovery point; metadata is
+cached per issuer for five minutes with single-flight. The authorization-code
+flow generates a CSPRNG `state` and an S256 PKCE verifier and challenge and
+accepts a loopback or a registered custom-scheme redirect; the device flow
+polls the token endpoint and presents the user code through a Win32
+presenter. Client credentials authenticate with HTTP Basic (the default) or
+form `client_secret_post`. The process-global token cache partitions entries
 by a SHA-256 key over the client identity and grant, reuses a token while
 `expires_at - now > 60`, shares one concurrent acquisition, refreshes with a
 rotated refresh token, and falls back to a fresh flow only when the caller
-permits it. A DPAPI-protected per-user second tier is frozen in ADR 0009
-decision 6 and implemented by the follow-up `8-oauth-protected-cache`. The
-production HTTP client is WinHTTP over HTTPS with the Windows
-system trust store and system proxy; tests install `ScriptedTransport` and
-`ScriptedBrowser` seams so no real network or browser is used.
+permits it. A DPAPI-protected per-user file tier persists refresh-token-bearing
+authorization-code and device-code entries. A token rejected on a data
+operation triggers one non-interactive refresh and retry (ADR 0009 decision
+6). The production HTTP client is WinHTTP over HTTPS with the Windows
+system trust store and the `OAuth2Proxy` policy (`system`, `none`, or explicit
+`http`); there is no external CA key. Tests install `ScriptedTransport`,
+`ScriptedBrowser`, and `DeviceCodePresenter` seams so no real network, browser,
+or message box is used.
 
 The completion mode is the consent policy: `SQL_DRIVER_NOPROMPT` and
 `SQLConnect` never prompt and fail `28000` when interactive consent would be
 required, while `PROMPT`/`COMPLETE`/`COMPLETE_REQUIRED` may open the system
-browser. The loopback listener binds the host named by `OAuth2RedirectUri`
+browser or display a device code. The loopback listener binds the host named
+by `OAuth2RedirectUri`
 (`127.0.0.1`, `[::1]`, or `localhost`) on the configured or an
 ephemeral port, serves exactly one callback, validates `state`, and closes; a
-consent timeout or local cancellation is `HY008` and a browser-launch failure
-is `HY000`. SQLSTATE mapping: host configuration defects `IM001`, sidecar
-data-source rejection `28000`, auth-config or token/discovery transport
-failure `08001`, malformed reply `HY000`, and a `success = false` auth-config
+custom scheme instead uses the registered `flex-odbc-oauth-callback` helper
+and its named pipe. A second thread's
+`SQLCancelHandle(SQL_HANDLE_DBC, ...)` wakes the consent or token-acquisition
+wait and makes the original connect `HY008` (ADR 0009 decision 11). A consent
+timeout or local cancellation is `HY008` and a browser-launch or presenter
+failure is `HY000`. SQLSTATE mapping: host configuration defects `IM001`,
+sidecar data-source rejection `28000`, auth-config or token/discovery
+transport failure `08001` (an auth-config login deadline is `HYT00`),
+malformed reply `HY000`, and a `success = false` auth-config
 reply posts its own `sql_state`. The full table is ADR 0009 decision 8.
 
 ### Naming conventions
@@ -292,15 +313,15 @@ The test tiers are:
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 19 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 119 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 98 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
-| Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 7 | Static auth material and the auth-config exchange through the DLL |
-| Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 3 | OAuth2 NOPROMPT and discovery-failure SQLSTATEs through the DLL |
+| Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 14 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
+| Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 15 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
 | SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
 | SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
-| SDK conformance | `test-harness/tests/auth_wire.rs` | 15 | Capability negotiation, family inference on the wire, auth-config exchange/merge, legacy fallback, and secret redaction against the mock's `auth-*` modes |
-| SDK conformance | `test-harness/tests/oauth_flows.rs` | 19 | OAuth2 config/presets, discovery, PKCE token flows, cache/single-flight/refresh, interactive consent, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser` |
+| SDK conformance | `test-harness/tests/auth_wire.rs` | 18 | Capability negotiation, family inference on the wire, the bare-value surface and removed-key `IM001`, the auth-config exchange/merge, legacy fallback, and secret redaction against the mock's `auth-*` modes |
+| SDK conformance | `test-harness/tests/oauth_flows.rs` | 59 | OAuth2 config/presets, discovery (issuer, explicit, sidecar) and its TTL, PKCE and device-code token flows, the in-memory and DPAPI cache tiers, reactive refresh, interactive consent and custom schemes, the proxy policy, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser`/`DeviceCodePresenter` |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
@@ -340,13 +361,17 @@ argument rules the host enforces and to the test of record that asserts them.
 
 The Phase 8 authentication tiers have no SQL Server capture; the frozen contract
 is `docs/test-specs/phase-8/`. Unit tests under `sdk/src/odbc/auth.rs` and
-`sdk/src/oauth/**` cover inference, secret resolution, wire construction,
-config validation, discovery, PKCE, the cache, and the loopback listener. The
+`sdk/src/oauth/**` cover inference, the bare-value surface, wire construction,
+config validation, discovery and its TTL, PKCE and device-code polling, the
+in-memory and DPAPI cache tiers, reactive refresh, custom-scheme callbacks,
+and the proxy policy. The
 ABI files load the real DLL and assert return codes and SQLSTATEs through
 `SQLConnect`/`SQLDriverConnect` and `SQLGetDiagRec`. Both SDK-conformance files
-run against the mock's `auth-*` modes and the in-process `ScriptedTransport`
-and `ScriptedBrowser` seams, so the default gate uses no real network, browser,
-or certificate store; `--test-threads=1` is required because the seams and the
+run against the mock's `auth-*` modes and the in-process `ScriptedTransport`,
+`ScriptedBrowser`, and `DeviceCodePresenter` seams, so the default gate uses no
+real network, browser, message box, or certificate store; the custom-scheme
+cases spawn the `flex-odbc-oauth-callback` helper, so build that crate before
+the tier. `--test-threads=1` is required because the seams and the
 gateway config are process-global. The mock OIDC server is that scripted
 transport rather than a local HTTPS listener (see `docs/deferred.md`).
 
@@ -916,7 +941,8 @@ response to exercise the mid-session `08001` paths.
   Rust/C#/Java server SDKs, end-to-end conformance, and the operator guide
   ([docs/grpc-deployment.md](docs/grpc-deployment.md)) are landed. Endpoint
   provisioning, certificate and token distribution/rotation, authorization
-  policy, and audit shipping remain queued (ADR 0007, ADR 0008).
+  policy, and audit shipping remain deferred operator tooling (ADR 0007,
+  ADR 0008).
 
 ## Formatting and lint
 

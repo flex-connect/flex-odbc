@@ -1,22 +1,14 @@
 # ADR 0009: Data-source authentication
 
-- **Status:** Accepted (design) and implemented in Phase 8, except the device
-  authorization grant (RFC 8628), whose contract is frozen in decisions 5-10
-  and is implemented by the follow-up lane-1 task `8-oauth-device-code`,
-  cancel-during-connect, whose contract is decision 11 and is implemented by
-  `8-auth-cancel-connect`, mid-session token refresh, whose reactive contract
-  is decision 6 and is implemented by `8-oauth-refresh-wire` and
-  `8-oauth-refresh-samples`, the persistent protected token cache, whose
-  contract is decision 6 and is implemented by `8-oauth-protected-cache`, the
-  bare-value credential surface, whose contract is decisions 1-3, 5, 8, and 9
-  and is implemented by `8-auth-bare-value-impl`, and custom-scheme redirects,
-  whose contract is decision 12 and is implemented by `8-oauth-custom-scheme`.
-  The wire shape, static
-  credential families,
-  auth-config exchange, OAuth2 engine, interactive consent, and connect
-  integration are landed; the remaining v1 limits are listed under
-  [Implementation status](#implementation-status) and in
-  [docs/deferred.md](../deferred.md).
+- **Status:** Accepted and implemented in Phase 8. The wire shape, static
+  credential families, auth-config exchange, OAuth2 engine, interactive
+  consent, connect integration, the RFC 8628 device authorization grant,
+  cancel-during-connect, reactive mid-session refresh, the DPAPI-protected
+  persistent token cache, the bare-value credential surface, sidecar-driven
+  discovery, discovery-metadata TTL, custom-scheme redirects, and the
+  system-trust-only HTTP policy with `OAuth2Proxy` are landed. The remaining
+  v1 limits are listed under [Implementation status](#implementation-status)
+  and in [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-auth-adr`)
@@ -37,7 +29,7 @@
   `supports_auth_material`, `supports_auth_config`, and
   `supports_auth_refresh` capability bits. No existing released field changes
   and no `PROTOCOL_VERSION` bump; the unpublished `ApiKeyAuth.location` field
-  and `ApiKeyLocation` enum are removed before publication (decision 3).
+  and `ApiKeyLocation` enum are removed (decision 3).
 
 ## Context
 
@@ -977,17 +969,17 @@ implementation, and each remains a v1 limitation:
   store)**) freezes the DPAPI per-user file, its payload, partition-key
   validation, the 30-day and 64-entry eviction, `invalid_grant` deletion, and
   the in-memory fallback, and the lane-1 task `8-oauth-protected-cache`
-  implements it. The host still never persists a client secret.
+  landed that store. The host still never persists a client secret.
 - A proactive mid-session token refresh near expiry. Mid-session refresh is no
   longer deferred as a design: decision 6 (**Mid-session refresh (reactive)**)
   freezes the reactive rejected-token path, the `refresh_auth` request/reply,
   the `supports_auth_refresh` capability bit, and the one-retry bound, and the
-  lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` implement
+  lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` landed
   it. Proactive refresh stays out of v1.
 - JWT bearer grant, token exchange, DPoP/token binding, and OAuth2 over
   mutual TLS to the data source. The device authorization grant is no longer
   deferred as a design: decisions 5-9 freeze its contract and the follow-up
-  lane-1 task `8-oauth-device-code` implements it.
+  lane-1 task `8-oauth-device-code` landed it.
 - Windows integrated authentication (`Trusted_Connection` / SSPI) and
   certificate-based data-source authentication.
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
@@ -1010,23 +1002,23 @@ implementation, and each remains a v1 limitation:
 - A discovery-metadata TTL is no longer deferred as a design: decision 6
   (**Discovery cache**) freezes the fixed five-minute TTL, single-flight per
   issuer, and the expiry and token-failure re-fetch behavior, and the lane-1
-  task `8-oauth-discovery-ttl` implements it.
+  task `8-oauth-discovery-ttl` landed it.
 - Cancel-during-connect is no longer an open design question: decision 11
   freezes the `SQLCancelHandle(SQL_HANDLE_DBC, ...)` contract and the
-  lane-1 task `8-auth-cancel-connect` implements it. Until that lands, the
-  consent wait is bounded only by `OAuth2InteractiveTimeoutMs`.
+  lane-1 task `8-auth-cancel-connect` landed it; the consent and
+  token-acquisition wait is now wakeable.
 - Authorization policy (which principal may use which DSN) and audit logging;
   these are sidecar-owned.
 - Custom-scheme redirect URIs are no longer deferred as a design: decision 12
   freezes the private-use URI scheme grammar, the per-user HKCU registration at
   DSN setup, the one-shot named-pipe callback, the fail-closed behavior when
   another application owns the scheme, and the SQLSTATEs. The lane-1 task
-  `8-oauth-custom-scheme` implements it.
+  `8-oauth-custom-scheme` landed it.
 - Sidecar-supplied token-response field names and the expiry mode are no
   longer deferred as a design: decision 4 (**Sidecar-supplied token-response
   field names**) and decision 6 freeze the optional map, its validation, the
-  merge precedence, and the absent-field fallbacks, and the lane-1 task
-  `8-oauth-token-response-fields` implements it.
+  merge precedence, and the absent-field fallbacks. The lane-1 task
+  `8-oauth-token-response-fields` implements it and is not yet landed.
 
 ### 11. Cancelling an in-progress connect
 
@@ -1293,80 +1285,86 @@ There is no SQL Server capture for this phase; the frozen host contract is
 - **`8-oauth-host` — landed.** Acquisition and the auth-config merge wired into
   `SQLConnect` and `SQLDriverConnect`, with the decision-8 SQLSTATE mapping,
   in `sdk/src/odbc/ffi/connection.rs`.
-- **`8-auth-docs-status` — this pass.** Updates this status, `BUILD.md`,
-  `DEVELOPMENT.md`, the three sample READMEs, the roadmap ledger, and
-  `docs/deferred.md`.
-- **`8-oauth-device-code-contract` — frozen.** Decisions 5-10 and
+- **`8-auth-docs-status` — landed.** The earlier Phase 8 docs pass updated
+  `BUILD.md`, `DEVELOPMENT.md`, the three sample READMEs, the roadmap ledger,
+  and `docs/deferred.md`.
+- **`8-auth-docs-reconcile` — landed.** Reconciles this status, ADR 0008's
+  system-trust status, `BUILD.md`, `DEVELOPMENT.md`, the three sample READMEs,
+  the roadmap Phase 8 ledger, `docs/conformance-matrix.md`, and
+  `docs/deferred.md` with the landed follow-ups.
+- **`8-oauth-device-code-contract` — frozen; implemented.** Decisions 5-10 and
   `docs/test-specs/phase-8/oauth-device-code.md` freeze the RFC 8628 key,
-  endpoint, polling, presenter, cache, and SQLSTATE contract. The follow-up
-  lane-1 task `8-oauth-device-code` implements it; no code is part of this
-  contract task.
+  endpoint, polling, presenter, cache, and SQLSTATE contract. The lane-1 task
+  `8-oauth-device-code` landed the implementation.
 - **`8-oauth-ca-proxy-contract` — superseded (CA half).** Its frozen
   `OAuth2CaFile`/`OAuth2CaCert` replace-the-store trust contract is replaced by
   `8-oauth-system-trust-contract`; its proxy grammar and `IM001`/`08001`
-  mapping carry forward. The follow-up lane-1 task `8-oauth-ca-proxy` does not
+  mapping carry forward. The lane-1 task `8-oauth-ca-proxy` was closed in
+  favor of `8-oauth-proxy`; it does not
   implement the CA half.
-- **`8-oauth-system-trust-contract` — frozen.** Decisions 5, 6, 8, and 10 and
+- **`8-oauth-system-trust-contract` — frozen; implemented.** Decisions 5, 6,
+  8, and 10 and
   `docs/test-specs/phase-8/oauth-flows.md` freeze the OAuth2 HTTP surface:
   Windows system trust only, no `OAuth2CaFile`/`OAuth2CaCert` (a supplied key
   is `IM001` naming the system store), `OAuth2Proxy` as
   system/none/explicit-`http`, `https://` proxy deferred and `IM001`, no proxy
   credentials, no skip-verify or plaintext, and the `IM001`/`08001` mapping.
-  This supersedes the CA half of `8-oauth-ca-proxy`; that fixture must be
-  replaced, not amended. The follow-up lane-1 fixture and implementation tasks
-  are `8-oauth-proxy-fixture` and `8-oauth-proxy`; no code is part of this
-  contract task.
-- **`8-auth-cancel-connect-contract` — frozen.** Decision 11 and
+  This supersedes the CA half of `8-oauth-ca-proxy`; that fixture was replaced,
+  not amended, by `8-oauth-proxy-fixture`. The lane-1 proxy fixture and
+  implementation landed the policy.
+- **`8-auth-cancel-connect-contract` — frozen; implemented.** Decision 11 and
   `docs/test-specs/phase-8/cancel-connect.md` freeze
   `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a connect: the another-thread
   path, the `HY008` observable, the advisory race, the host-side consent
   window, `NOPROMPT`/`SQLConnect`, sidecar connection fate, and thread
-  safety. The follow-up lane-1 task `8-auth-cancel-connect` implements it; no
-  code is part of this contract task.
-- **`8-oauth-refresh-contract` — frozen.** Decision 6 (**Mid-session refresh
-  (reactive)**) and `docs/test-specs/phase-8/auth-refresh-wire.md` freeze the
+  safety. The lane-1 task `8-auth-cancel-connect` landed the implementation.
+- **`8-oauth-refresh-contract` — frozen; implemented.** Decision 6
+  (**Mid-session refresh (reactive)**) and
+  `docs/test-specs/phase-8/auth-refresh-wire.md` freeze the
   reactive rejected-token path: the `OperationResponse` `28000` signal,
   `Request.refresh_auth = 37`, `Response.refresh_auth = 15`, the
   `supports_auth_refresh` bit, non-interactive acquisition, the one-retry
-  bound, the SQLSTATEs, and the cancel/deadline interaction. The follow-up
-  lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` implement
-  it; no code is part of this contract task.
-- **`8-oauth-protected-cache-adr` — frozen.** Decision 6 (**Persistent cache
-  (protected store)**) and `docs/test-specs/phase-8/oauth-token-cache.md`
+  bound, the SQLSTATEs, and the cancel/deadline interaction. The lane-1 tasks
+  `8-oauth-refresh-wire` and `8-oauth-refresh-samples` landed the
+  implementation.
+- **`8-oauth-protected-cache-adr` — frozen; implemented.** Decision 6
+  (**Persistent cache (protected store)**) and
+  `docs/test-specs/phase-8/oauth-token-cache.md`
   freeze the DPAPI per-user file store, the persisted fields, the partition-key
   validation, the 30-day and 64-entry eviction, `invalid_grant` deletion, the
   store-unavailable fallback, and the `FLEX_ODBC_OAUTH_CACHE_ROOT` test
-  override. The follow-up lane-1 task `8-oauth-protected-cache` implements it;
-  no code is part of this contract task.
-- **`8-auth-bare-value-surface` — frozen.** Decisions 1-3, 5, 8, and 9 and
+  override. The lane-1 task `8-oauth-protected-cache` landed the
+  implementation.
+- **`8-auth-bare-value-surface` — frozen; implemented.** Decisions 1-3, 5, 8,
+  and 9 and
   `docs/test-specs/phase-8/auth-wire.md` freeze the bare-value surface: the
   host carries `ApiKey` (value) with an optional `ApiKeyName`, `AccessToken`,
   and literal `OAuth2AccessToken`/`OAuth2RefreshToken`; the sidecar owns
   API-key placement. `ApiKeyAuth` keeps `name = 1` and `value = 2` and drops
   `location` and the `ApiKeyLocation` enum; `BearerAuth` is unchanged. The
   file/env and placement keys are removed, and a connection string that still
-  sets one is `IM001` naming the replacement. The follow-up lane-1 task
-  `8-auth-bare-value-impl` implements it; no code is part of this contract
-  task.
-- **`8-oauth-custom-scheme-contract` — frozen.** Decision 12 and
+  sets one is `IM001` naming the replacement. The lane-1 task
+  `8-auth-bare-value-impl` landed the implementation.
+- **`8-oauth-custom-scheme-contract` — frozen; implemented.** Decision 12 and
   `docs/test-specs/phase-8/oauth-flows.md` freeze private-use URI scheme
   redirects: the `scheme:/path` grammar, the authority-form rejection, the
   per-user `HKCU\Software\Classes` registration at setup, the one-shot
   named-pipe callback, the fail-closed behavior when another application owns
   the scheme, and the `IM001`/`HY000`/`HY008`/`28000` mapping. The loopback
-  default is unchanged. The follow-up lane-1 task `8-oauth-custom-scheme`
-  implements it; no code is part of this contract task.
-- **`8-oauth-sidecar-discovery-contract` — frozen.** Decisions 4, 6, and 9 and
+  default is unchanged. The lane-1 task `8-oauth-custom-scheme` landed the
+  implementation and the `flex-odbc-oauth-callback` helper.
+- **`8-oauth-sidecar-discovery-contract` — frozen; implemented.** Decisions 4,
+  6, and 9 and
   `docs/test-specs/phase-8/auth-wire.md` and `oauth-flows.md` freeze
   sidecar-driven OAuth2 discovery: `OAuth2Provider.discovery_url` (field 7)
   and `device_authorization_endpoint` (field 8), the explicit
   `OAuth2DiscoveryUrl` key, the explicit-then-sidecar precedence, exact-URL
   fetching, issuer matching, the `IM001`/`HY000`/`08001` mapping, the discovery
   cache key, and echo redaction of `OAuth2AccessToken`, `OAuth2RefreshToken`,
-  and `OAuth2ClientSecret`. No wire version bump. The follow-up lane-1 task
-  `8-oauth-sidecar-discovery` implements it; no code is part of this contract
-  task.
-- **`8-oauth-token-response-fields-contract` — frozen.** Decisions 4 and 6
+  and `OAuth2ClientSecret`. No wire version bump. The lane-1 task
+  `8-oauth-sidecar-discovery` landed the implementation.
+- **`8-oauth-token-response-fields-contract` — frozen; implementation
+  pending.** Decisions 4 and 6
   and `docs/test-specs/phase-8/auth-wire.md` and `oauth-flows.md` freeze the
   optional `OAuth2Provider.token_response_fields` map (field 9,
   `OAuth2TokenResponseFields`) with `access_token`, `token_type`,
@@ -1379,8 +1377,8 @@ There is no SQL Server capture for this phase; the frozen host contract is
   `expires_at = 0`; a missing `refresh_token` keeps the fresh/interactive
   fallback. No wire version bump; `PROTOCOL_VERSION` stays 1; the fields are
   gated by `supports_auth_config`. The follow-up lane-1 task
-  `8-oauth-token-response-fields` implements it; no code is part of this
-  contract task.
+  `8-oauth-token-response-fields` implements it and is not yet landed; no code
+  is part of this contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
 the DPAPI adapter in `sdk/src/platform.rs`;
@@ -1395,14 +1393,13 @@ server is the in-process `ScriptedTransport` seam, not a real HTTPS listener
 Unchanged v1 limits (all recorded in `docs/deferred.md`): vendor OAuth2
 presets, save-password and DSN secret persistence, proactive mid-session token
 refresh near expiry, JWT-bearer/token-exchange/DPoP grants, Windows integrated
-and certificate data-source authentication, encrypted client secrets and the
+and certificate data-source authentication (contract proposed in ADR 0011),
+encrypted client secrets and the
 Windows Credential Manager, OAuth2 proxy authentication, external PEM trust
-roots (the Windows system store is the only source), an `https://` proxy, a
-discovery-metadata TTL (contract frozen in decision
-6, implementation pending), sidecar-driven OAuth2 discovery (contract frozen in
-decisions 4, 6, and 9, implementation pending in the lane-1 task
-`8-oauth-sidecar-discovery`), sidecar-supplied token-response field names
-(contract frozen in decisions 4 and 6, implementation pending in the lane-1
-task `8-oauth-token-response-fields`), and sidecar-owned authorization policy
-and audit. Custom-scheme redirects are frozen by decision 12; implementation is
-pending in the lane-1 task `8-oauth-custom-scheme`.
+roots (the Windows system store is the only source), an `https://` proxy,
+sidecar-supplied token-response field names (contract frozen in decisions 4 and
+6; the lane-1 task `8-oauth-token-response-fields` is not yet landed), and
+sidecar-owned authorization policy and audit. The device authorization grant,
+cancel-during-connect, reactive mid-session refresh, the persistent protected
+cache, the bare-value surface, sidecar-driven discovery, the discovery-metadata
+TTL, and custom-scheme redirects are implemented.

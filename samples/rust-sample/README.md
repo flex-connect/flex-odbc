@@ -51,7 +51,7 @@ driver key for the endpoint the server listens on:
 ```text
 TransportEndpoint  = https://127.0.0.1:8443
 ProtocolType       = protobuf
-TransportTlsCa     = ca.pem
+# Server trust comes from the Windows system store; there is no TransportTlsCa value.
 TransportTlsCert   = client.pem
 TransportTlsKey    = client-key.pem
 ```
@@ -60,7 +60,7 @@ A loopback deployment may use `TransportTokenFile = sidecar.token` instead of
 `TransportTlsCert`/`TransportTlsKey`. There is no `driver.properties` and no
 `FLEX_ODBC_CONFIG`; the process current directory is never searched. Paths are
 absolute or relative to the DLL directory. `scripts\build-sdk.ps1 -Register
--TransportEndpoint ... -TlsCa ... -TokenFile ...` writes the same key.
+-TransportEndpoint ... -TokenFile ...` writes the connection values.
 
 The sidecar accepts any non-empty connection string and rejects strings
 containing `FAIL` so the error path can be exercised. It loads the fixture

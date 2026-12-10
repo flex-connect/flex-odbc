@@ -54,14 +54,12 @@ sidecar:
 `.\scripts\build-sdk.ps1 -Register` additionally registers the built 64-bit
 driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
 `config\setup-schema.json` beside the driver, and sets the user
-`FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration also requires the
-sidecar's `-TransportEndpoint` and a credential (`-TokenFile`, or a client
-certificate pair), because the driver key must carry a usable TLS gRPC
-configuration. Server trust comes from the Windows system store (ADR 0008
-decisions 1-2). The queued `7-grpc-system-trust` updates the script: it removes
-`-TlsCa` and the `TransportTlsCa` write and adds the client-certificate
-options. Until that task lands the script still requires `-TlsCa` and the
-driver still reads the `TransportTlsCa` value it writes. Registration requires
+`FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration requires the sidecar's
+`-TransportEndpoint` and `-TokenFile`, because the driver key must carry a
+usable TLS gRPC configuration; server trust comes from the Windows system
+store (ADR 0008 decisions 1-2), and the script writes no `TransportTlsCa`
+value. A client certificate pair is configured by writing `TransportTlsCert`
+and `TransportTlsKey` into the driver key directly. Registration requires
 elevation; run the
 script from an elevated shell to avoid the prompt. The default build does not
 register; the Driver Manager steps at the end of CI's `abi` job run
@@ -164,22 +162,28 @@ variables. A connection string that still sets a removed key (`ApiKeyFile`,
 the replacement.
 
 OAuth2 uses `OAuth2Preset` (`oidc`, `authorization_code`,
-`client_credentials`) plus the `OAuth2*` endpoint, scope, client, redirect, and
-timeout keys; `OAuth2Issuer` enables OpenID Connect discovery. The
-authorization-code flow uses PKCE (S256). Only `SQL_DRIVER_PROMPT`,
-`SQL_DRIVER_COMPLETE`, and `SQL_DRIVER_COMPLETE_REQUIRED` may open the system
-browser; `SQLConnect` and `SQL_DRIVER_NOPROMPT` never prompt and require a
+`client_credentials`, `device_code`) plus the `OAuth2*` endpoint, scope,
+client, redirect, and timeout keys; `OAuth2Issuer` or an explicit
+`OAuth2DiscoveryUrl` enables OpenID Connect discovery, and the sidecar may
+supply either discovery point. The authorization-code flow uses PKCE (S256)
+and either a loopback redirect or a registered custom-scheme redirect; the
+device authorization flow displays a user code through the Win32 presenter.
+Only `SQL_DRIVER_PROMPT`, `SQL_DRIVER_COMPLETE`, and
+`SQL_DRIVER_COMPLETE_REQUIRED` may open the system browser or display a device
+code; `SQLConnect` and `SQL_DRIVER_NOPROMPT` never prompt and require a
 cached token, a silent refresh, client credentials, or a pre-acquired token.
-The token cache is in-memory and process-global, reuses a token while it has
-more than 60 seconds left, and shares one concurrent acquisition. A
-DPAPI-protected per-user second tier is frozen in ADR 0009 decision 6 and
-implemented by the follow-up `8-oauth-protected-cache`. The OAuth2 HTTP client
-requires HTTPS and validates provider certificates against the Windows system
-trust store only; there is no external PEM trust-root key, and a connection
-string that sets `OAuth2CaFile` or `OAuth2CaCert` is `IM001`. `OAuth2Proxy`
-selects `system` (the default), `none`, or an explicit `http://host:port`
-proxy; an `https://` proxy is `IM001`. The full key reference and SQLSTATE
-table are in
+The token cache is process-global and has two tiers: an in-memory tier that
+reuses a token while it has more than 60 seconds left and shares one
+concurrent acquisition, and a DPAPI-protected per-user file tier that
+persists refresh-token-bearing authorization-code and device-code entries. A
+token rejected mid-session triggers one non-interactive refresh and retry.
+Discovery metadata is cached per issuer for five minutes. The OAuth2 HTTP
+client requires HTTPS and validates provider certificates against the Windows
+system trust store only; there is no external PEM trust-root key, and a
+connection string that sets `OAuth2CaFile` or `OAuth2CaCert` is `IM001`.
+`OAuth2Proxy` selects `system` (the default), `none`, or an explicit
+`http://host:port` proxy; an `https://` proxy is `IM001`. The full key
+reference and SQLSTATE table are in
 [docs/adr/0009-data-source-auth.md](docs/adr/0009-data-source-auth.md).
 
 Structured authentication is negotiated in the `hello` handshake. A sidecar
@@ -190,9 +194,10 @@ sidecar then receives `ConnectRequest.auth`. The material bit alone skips the
 exchange but still receives `auth`; the config bit alone is ignored. A sidecar
 with neither bit keeps the legacy connection-string path, and an inferred
 bearer, API-key, or OAuth2 family is `IM001`. A host configuration defect is
-`IM001`, a sidecar rejection is `28000`, an auth-config transport failure is
-`08001`, a malformed reply or browser-launch failure is `HY000`, and a consent
-timeout is `HY008`. Secrets are never logged or echoed unless the application
+`IM001`, a sidecar rejection is `28000`, an auth-config exchange transport
+failure is `08001` (a missed login deadline is `HYT00`), a malformed reply or
+browser-launch failure is `HY000`, and a consent timeout is `HY008`. Secrets
+are never logged or echoed unless the application
 supplied them.
 
 No build flag or extra dependency is needed: the OAuth2 HTTP client uses the
@@ -212,9 +217,8 @@ golden tiers: the lifecycle against the Rust sample, and `--replay` and
 `--queries` against all three samples.
 
 The gRPC TLS tiers need the fixture's minted CA to be trusted. The release
-driver is system-store-only (ADR 0008 decision 2), so the queued
-`7-grpc-system-trust` adds a **feature-enabled test DLL** that the ABI and
-`--dll` tiers load explicitly:
+driver is system-store-only (ADR 0008 decision 2), so the gate builds a
+**feature-enabled test DLL** that the ABI and `--dll` tiers load explicitly:
 
 ```powershell
 cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
@@ -226,9 +230,8 @@ It is off in the release build, so `target\release\flex_odbc.dll` and its
 export table are unchanged; the gate also asserts that the release DLL exports
 no `FlexOdbcTest*` symbol. A release DLL is never used for a TLS conformance
 run: a DLL without the seam fails the TLS cases with an explicit "test trust
-seam absent" error instead of silently using the system store. Until
-`7-grpc-system-trust` lands, the current tiers still use the fixture's
-`TransportTlsCa` value; the commands below show the target state.
+seam absent" error instead of silently using the system store. The tiers load
+that test DLL.
 
 By hand:
 
@@ -315,9 +318,8 @@ so it cannot gate a pull request or leave a scheduled red check; see
 `test-harness` is a reusable conformance harness for any sidecar implementation,
 not just the samples. The implementer-facing walkthrough of the protocol,
 server lifecycle, paging, SQLSTATE ownership, and testing is
-[docs/sidecar-guide.md](docs/sidecar-guide.md). The queued
-`7-grpc-system-trust` adds the feature-enabled test driver; the target command
-is:
+[docs/sidecar-guide.md](docs/sidecar-guide.md). The feature-enabled test
+driver is built with:
 
 ```powershell
 cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
