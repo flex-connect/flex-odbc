@@ -231,8 +231,9 @@ fn set_env_attr_output_nts_true_is_success() {
     assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
 
     // StringLength is ignored for an integer ValuePtr.
+    // SAFETY: the handle is live and ValuePtr is the integer itself.
     assert_eq!(
-        set_env_attr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as SQLLEN),
+        unsafe { SQLSetEnvAttr(env, SQL_ATTR_OUTPUT_NTS, SQL_TRUE as isize as SQLPOINTER, 4,) },
         SQL_SUCCESS
     );
     assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));

@@ -375,6 +375,75 @@ fn environment_attributes_through_the_dll() {
             SQL_SUCCESS
         );
 
+        // SQL_ATTR_OUTPUT_NTS: SQL_TRUE succeeds and stores no state.
+        assert_eq!(
+            set_env_attr(
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                usize::from(SQL_TRUE) as *mut c_void,
+                0
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, u32::from(SQL_TRUE))
+        );
+
+        // SQL_FALSE is HYC00.
+        assert_eq!(
+            set_env_attr(
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                usize::from(SQL_FALSE) as *mut c_void,
+                0
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+            b"HYC00"
+        );
+
+        // Any integer other than SQL_TRUE/SQL_FALSE is HY024.
+        for invalid in [2usize, usize::MAX] {
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_OUTPUT_NTS, invalid as *mut c_void, 0),
+                SQL_ERROR,
+                "value {invalid}"
+            );
+            assert_eq!(
+                &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+                b"HY024"
+            );
+        }
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, u32::from(SQL_TRUE))
+        );
+
+        // An unknown environment id stays HY092.
+        assert_eq!(
+            set_env_attr(env, 12_345, std::ptr::null_mut(), 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+            b"HY092"
+        );
+
         // A rejected set keeps the previous version.
         assert_eq!(
             set_env_attr(env, SQL_ATTR_ODBC_VERSION, 2usize as *mut c_void, 0),
@@ -410,6 +479,27 @@ fn environment_attributes_through_the_dll() {
                 std::ptr::null_mut()
             ),
             (SQL_SUCCESS, 2)
+        );
+
+        // OUTPUT_NTS is allowed after a connection handle is allocated.
+        assert_eq!(
+            set_env_attr(
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                usize::from(SQL_TRUE) as *mut c_void,
+                0
+            ),
+            SQL_SUCCESS
+        );
+
+        // The ODBC-version set keeps its HY010-after-connection gate.
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+            b"HY010"
         );
 
         // SQL_ATTR_CP_MATCH is valid but implemented by the Driver Manager.
