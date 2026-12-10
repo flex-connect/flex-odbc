@@ -1179,3 +1179,42 @@ fn freeing_an_explicit_descriptor_dissociates_every_statement() {
     assert_eq!(free_handle(SQL_HANDLE_STMT, first), SQL_SUCCESS);
     free_statement_connection(env, dbc, second);
 }
+
+/// `SQL_ATTR_RETRIEVE_DATA` accepts only `SQL_RD_ON`/`SQL_RD_OFF`; any other
+/// value is `HY024` and leaves the attribute unchanged.
+#[test]
+fn retrieve_data_invalid_value() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, 2), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY024",
+        "invalid RETRIEVE_DATA value",
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_RETRIEVE_DATA),
+        (SQL_SUCCESS, SQL_RD_ON as SQLUINTEGER)
+    );
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
+}

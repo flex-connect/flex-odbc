@@ -9,6 +9,9 @@
 //! sidecar fetch. `SQLExtendedFetch` shares the positioning engine; its own
 //! row-diagnostic rules are covered in `statement_extended_fetch`.
 
+use std::ffi::c_void;
+
+use flex_odbc::odbc::convert::types::SQL_C_SLONG;
 use flex_odbc_test_harness::*;
 
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
@@ -51,6 +54,40 @@ fn get_uinteger(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLUINTEGE
         )
     };
     (return_code, value)
+}
+
+fn get_ulen(stmt: SQLHSTMT, attribute: SQLINTEGER) -> (SQLRETURN, SQLULEN) {
+    let mut value: SQLULEN = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the statement handle is live and the output buffer is the
+    // SQLULEN width `SQL_ATTR_ROW_NUMBER` uses.
+    let return_code = unsafe {
+        SQLGetStmtAttr(
+            stmt,
+            attribute,
+            std::ptr::addr_of_mut!(value).cast(),
+            std::mem::size_of::<SQLULEN>() as SQLINTEGER,
+            &mut length,
+        )
+    };
+    (return_code, value)
+}
+
+fn set_pointer(stmt: SQLHSTMT, attribute: SQLINTEGER, value: SQLPOINTER) -> SQLRETURN {
+    // SAFETY: the statement handle is live and pointer attributes pass the
+    // address by value in ValuePtr.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value, 0) }
+}
+
+fn bind_slong(
+    stmt: SQLHSTMT,
+    column: SQLUSMALLINT,
+    data: *mut c_void,
+    indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    // SAFETY: the caller keeps the target and indicator valid while the binding
+    // is in effect and sizes them for the rowset.
+    unsafe { SQLBindCol(stmt, column, SQL_C_SLONG, data, 0, indicator) }
 }
 
 fn exec_direct_query(stmt: SQLHSTMT, query: &[u8]) -> SQLRETURN {
@@ -568,5 +605,83 @@ fn static_host_catalog_is_served_locally() {
         !reported.lines().any(|line| line.starts_with("fetch")),
         "a host-built catalog must not request a sidecar page: {reported}"
     );
+    free_all(env, dbc, stmt);
+}
+
+/// `SQL_RD_OFF` on a static cursor updates the row statuses, rows fetched, and
+/// `SQL_ATTR_ROW_NUMBER` while skipping every bound-column write.
+#[test]
+fn retrieve_data_off_fetch_scroll() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_SUCCESS
+    );
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ROW_ARRAY_SIZE, 2), SQL_SUCCESS);
+    let mut statuses = [0xFFFFu16; 2];
+    let mut fetched: SQLULEN = 99;
+    assert_eq!(
+        set_pointer(stmt, SQL_ATTR_ROW_STATUS_PTR, statuses.as_mut_ptr().cast(),),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_pointer(
+            stmt,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            std::ptr::addr_of_mut!(fetched).cast(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_RETRIEVE_DATA, SQL_RD_OFF),
+        SQL_SUCCESS
+    );
+
+    const SLONG_SENTINEL: i32 = 0x7F7F_7F7F;
+    const INDICATOR_SENTINEL: SQLLEN = -99_999;
+    let mut data = [SLONG_SENTINEL; 2];
+    let mut indicators = [INDICATOR_SENTINEL; 2];
+    assert_eq!(
+        bind_slong(stmt, 1, data.as_mut_ptr().cast(), indicators.as_mut_ptr(),),
+        SQL_SUCCESS
+    );
+    assert_eq!(exec_direct_query(stmt, STATIC_QUERY), SQL_SUCCESS);
+
+    statuses = [0xFFFF; 2];
+    fetched = 99;
+    assert_eq!(fetch_scroll_orientation(stmt, SQL_FETCH_NEXT), SQL_SUCCESS);
+    assert_eq!((fetched, statuses), (2, [SQL_ROW_SUCCESS; 2]));
+    assert_eq!(
+        data, [SLONG_SENTINEL; 2],
+        "the bound data buffer was written"
+    );
+    assert_eq!(
+        indicators, [INDICATOR_SENTINEL; 2],
+        "the bound indicator buffers were written"
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 1));
+
+    statuses = [0xFFFF; 2];
+    fetched = 99;
+    assert_eq!(fetch_scroll(stmt, SQL_FETCH_ABSOLUTE, 3), SQL_SUCCESS);
+    assert_eq!((fetched, statuses), (2, [SQL_ROW_SUCCESS; 2]));
+    assert_eq!(
+        data, [SLONG_SENTINEL; 2],
+        "the bound data buffer was written"
+    );
+    assert_eq!(
+        indicators, [INDICATOR_SENTINEL; 2],
+        "the bound indicator buffers were written"
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER), (SQL_SUCCESS, 3));
+
     free_all(env, dbc, stmt);
 }

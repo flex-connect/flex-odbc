@@ -1357,11 +1357,14 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
         let rows_fetched_pointer = contract.row_count_pointer(&stmt);
         let bindings = ard.bound_columns();
         let bind_type = ard.bind_type();
+        // `SQL_RD_OFF` positions without retrieving data, so no bound buffer
+        // (and not even the bind-offset cell) is read or written.
+        let retrieve_data = stmt.attributes.retrieve_data();
         // `SQLExtendedFetch` ignores the row-wise bind offset (ADR 0010
         // decision 7). Otherwise the offset is read once per fetch and never
         // held under a lock. A column-wise binding (0) or no binding at all
         // contributes no offset and does not dereference the pointer.
-        let bind_offset = if contract.is_extended() || bindings.is_empty() {
+        let bind_offset = if !retrieve_data || contract.is_extended() || bindings.is_empty() {
             0
         } else {
             // SAFETY: in row-wise mode the application owns the offset cell and
@@ -1409,23 +1412,30 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
                             let Some(row) = result_set.cursor.current_row() else {
                                 break;
                             };
-                            // SAFETY: the application guarantees every bound
-                            // target is writable for the size its C type
-                            // selects; the binding was validated by SQLBindCol.
-                            match unsafe {
-                                write_row(
-                                    &stmt,
-                                    result_set,
-                                    row,
-                                    &bindings,
-                                    BindLayout {
-                                        bind_type,
-                                        bind_offset,
-                                    },
-                                    row_index,
-                                    contract.is_extended(),
-                                )
-                            } {
+                            // `SQL_RD_OFF` consumes the row without touching
+                            // the bound buffers (or the bind-offset cell).
+                            let outcome = if retrieve_data {
+                                // SAFETY: the application guarantees every
+                                // bound target is writable for the size its C
+                                // type selects; SQLBindCol validated the binding.
+                                unsafe {
+                                    write_row(
+                                        &stmt,
+                                        result_set,
+                                        row,
+                                        &bindings,
+                                        BindLayout {
+                                            bind_type,
+                                            bind_offset,
+                                        },
+                                        row_index,
+                                        contract.is_extended(),
+                                    )
+                                }
+                            } else {
+                                BoundRow::Row(RowOutcome::Success)
+                            };
+                            match outcome {
                                 BoundRow::Row(outcome) => {
                                     if first_row.is_none() {
                                         first_row = Some(row.clone());
@@ -1794,7 +1804,10 @@ unsafe fn fetch_static(
     let rows_fetched_pointer = contract.row_count_pointer(stmt);
     let bindings = ard.bound_columns();
     let bind_type = ard.bind_type();
-    let bind_offset = if contract.is_extended() || bindings.is_empty() {
+    // `SQL_RD_OFF` positions without retrieving data, so no bound buffer (and
+    // not even the bind-offset cell) is read or written.
+    let retrieve_data = stmt.attributes.retrieve_data();
+    let bind_offset = if !retrieve_data || contract.is_extended() || bindings.is_empty() {
         0
     } else {
         // SAFETY: in row-wise mode the application owns the offset cell.
@@ -1885,22 +1898,29 @@ unsafe fn fetch_static(
             let Some(row) = result_set.cursor.take_positioned_row(next) else {
                 break;
             };
-            // SAFETY: the application guarantees every bound target is
-            // writable for the size its C type selects.
-            match unsafe {
-                write_row(
-                    stmt,
-                    result_set,
-                    &row,
-                    &bindings,
-                    BindLayout {
-                        bind_type,
-                        bind_offset,
-                    },
-                    outcomes.len(),
-                    contract.is_extended(),
-                )
-            } {
+            // `SQL_RD_OFF` consumes the row without touching the bound
+            // buffers (or the bind-offset cell).
+            let outcome = if retrieve_data {
+                // SAFETY: the application guarantees every bound target is
+                // writable for the size its C type selects.
+                unsafe {
+                    write_row(
+                        stmt,
+                        result_set,
+                        &row,
+                        &bindings,
+                        BindLayout {
+                            bind_type,
+                            bind_offset,
+                        },
+                        outcomes.len(),
+                        contract.is_extended(),
+                    )
+                }
+            } else {
+                BoundRow::Row(RowOutcome::Success)
+            };
+            match outcome {
                 BoundRow::Row(outcome) => {
                     if first_row.is_none() {
                         first_row = Some(row);
@@ -1985,22 +2005,29 @@ unsafe fn fetch_static(
                 let Some(row) = result_set.cursor.take_positioned_row(next) else {
                     break;
                 };
-                // SAFETY: the application guarantees every bound target is
-                // writable for the size its C type selects.
-                match unsafe {
-                    write_row(
-                        stmt,
-                        result_set,
-                        &row,
-                        &bindings,
-                        BindLayout {
-                            bind_type,
-                            bind_offset,
-                        },
-                        outcomes.len(),
-                        contract.is_extended(),
-                    )
-                } {
+                // `SQL_RD_OFF` consumes the row without touching the bound
+                // buffers (or the bind-offset cell).
+                let outcome = if retrieve_data {
+                    // SAFETY: the application guarantees every bound target is
+                    // writable for the size its C type selects.
+                    unsafe {
+                        write_row(
+                            stmt,
+                            result_set,
+                            &row,
+                            &bindings,
+                            BindLayout {
+                                bind_type,
+                                bind_offset,
+                            },
+                            outcomes.len(),
+                            contract.is_extended(),
+                        )
+                    }
+                } else {
+                    BoundRow::Row(RowOutcome::Success)
+                };
+                match outcome {
                     BoundRow::Row(outcome) => {
                         if first_row.is_none() {
                             first_row = Some(row);
