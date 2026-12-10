@@ -30,9 +30,10 @@ You are the coder for flex-odbc.
 - Edit existing files. Use Write only for new files.
 - While iterating, run only the affected tests quietly (`cargo test -q -p
   <crate> --test <name> -- --test-threads=1`, or a `--replay`-only harness
-  run). Right before handoff, run once: `cargo fmt --all -- --check`,
-  `cargo clippy --workspace --all-targets -- -D warnings`, and
-  `.\scripts\test.ps1`. Use PowerShell on Windows (see `CLAUDE.md`).
+  run). Right before handoff, run once: `.\scripts\gate.ps1`. It skips the
+  Rust gate for a documentation-only diff and otherwise runs fmt, clippy, and
+  `test.ps1 -Parallel`; pass `-Sequential` to confirm a parallel failure. Use
+  PowerShell on Windows (see `CLAUDE.md`).
 - Report in 40 lines or fewer: files changed, commands and pass/fail, deferred
   items. No plan recap. No pasted logs or diffs — failing test names and the
   first error line only.

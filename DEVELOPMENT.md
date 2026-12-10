@@ -782,6 +782,8 @@ cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + 
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample, including gRPC
 mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, including gRPC and checkstyle
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
+.\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel; docs-only skips the Rust gate
+.\scripts\test.ps1 -Parallel                                   # same gate, throttled parallel test and harness processes
 .\scripts\build-sdk.ps1 -Register                              # build and register the 64-bit driver locally (elevated)
 .\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
@@ -791,6 +793,8 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (local only)
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
+
+`-Parallel` runs the package tests, each harness test target, and the harness matrix as separate processes, at most `-Throttle` (default 4) at a time. It covers the same tiers as the sequential gate; the default stays the handoff gate.
 
 `scripts/cleanup-local.ps1` acts on the primary worktree resolved from
 `git worktree list`, never on the worktree it is run from. It refuses unless the

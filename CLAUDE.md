@@ -47,12 +47,16 @@ While iterating, run only the affected tests, quietly:
   `cargo run -q -p flex-odbc-test-harness -- --library --replay --sidecar "target\debug\flex-odbc-mock-sidecar.exe"`
 
 Once, right before handoff — and the reviewer runs this once, not per finding —
-`cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets -- -D warnings`,
-and `.\scripts\test.ps1`. That script builds the release DLL, the mock, and the
-samples, runs the suite and the golden `--replay` / `--queries` tiers, and
-checks the export table. `cargo build --release -p flex-odbc` writes
-`target\release\flex_odbc.dll`. `.\scripts\build-sdk.ps1` builds the DLL and
-sample sidecar and stages `config\setup-schema.json` beside the DLL.
+run `.\scripts\gate.ps1`. It skips the Rust gate when the branch diff against
+`main` is documentation-only (the same rule as the CI `changes` job) and
+otherwise runs `cargo fmt --all -- --check`, `cargo clippy --workspace
+--all-targets -- -D warnings`, and `.\scripts\test.ps1 -Parallel`. Pass
+`-Sequential` to run the canonical sequential test gate. That script builds the
+release DLL, the mock, and the samples, runs the suite and the golden
+`--replay` / `--queries` tiers, and checks the export table. `cargo build
+--release -p flex-odbc` writes `target\release\flex_odbc.dll`.
+`.\scripts\build-sdk.ps1` builds the DLL and sample sidecar and stages
+`config\setup-schema.json` beside the DLL.
 
 Test tiers:
 

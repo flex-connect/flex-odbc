@@ -706,9 +706,10 @@ functions skip the three sample events; wide forms normally skip
 the D3 gate and `gate-done` when it is green. Missing events are valid. Publish
 progress only through `-Checkpoint`; never print progress to stdout.
 While iterating, run only the affected tests quietly. Run the D3 gate once
-right before handoff (fmt, clippy, .\scripts\test.ps1) with PowerShell. Do
-not commit. Report in 40 lines or fewer: files changed; commands and
-pass/fail; deferred items as {title, body, rationale}. No logs or diffs.
+right before handoff (`.\scripts\gate.ps1`; fmt, clippy, and
+`.\scripts\test.ps1`, skipped when the diff is documentation-only) with
+PowerShell. Do not commit. Report in 40 lines or fewer: files changed; commands
+and pass/fail; deferred items as {title, body, rationale}. No logs or diffs.
 ```
 
 **Reviewer** (after the coder's report):
@@ -723,7 +724,8 @@ was hand-edited; replay assertions come from captured Step data and
 step_matches; PENDING_REPLAY is consistent (every entry still fails); wire
 neutrality if proto files moved; and the ODBC reference for disputed
 behavior.
-Run the D3 gate once with PowerShell (not once per finding) and the replay CLI
+Run the D3 gate once with PowerShell (`.\scripts\gate.ps1`; not once per
+finding) and the replay CLI
 (--library --replay --sidecar "<mock>"); expected: <passed> passed,
 <pending> pending, 0 failed.
 Report in 40 lines or fewer. Findings only: severity, file:line, one-line

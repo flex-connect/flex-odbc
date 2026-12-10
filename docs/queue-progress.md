@@ -38,7 +38,7 @@ Every entry is one object:
 | `sample-rust` | odbc-coder | the Rust sample dispatcher is updated |
 | `sample-csharp` | odbc-coder | the C# sample dispatcher is updated |
 | `sample-java` | odbc-coder | the Java sample dispatcher is updated |
-| `gate-start` | odbc-coder | right before the D3 gate (`fmt`, `clippy`, `test.ps1`) |
+| `gate-start` | odbc-coder | right before the D3 gate (`.\scripts\gate.ps1`) |
 | `gate-done` | odbc-coder | the D3 gate is green |
 | `reviewer-start` | architect | right after spawning `odbc-reviewer` |
 | `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings |
