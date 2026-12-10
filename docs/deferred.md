@@ -1372,6 +1372,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `docs/test-specs/phase-4/sql-get-info.md`.
 - Needed: none.
 
+### 2026-12-10 — `.claude/rules/odbc-behavior.md` SQLGetInfo bullet is stale — open
+- Found by: odbc-reviewer, reviewing `4-docs-hy096-closeout` (Phase 4)
+- Observed: the SQLGetInfo bullet still says every other InfoType is
+  `SQL_ERROR`/`HYC00` and lists `SQL_DRIVER_ODBC_VER` as `"03.52"`. The host
+  returns `"03.50"` (`sdk/src/odbc/info.rs`) and classifies ODBC-reserved
+  undefined values (0-999 and 10000-19999) as `HY096`, with `HYC00` only for
+  unsupported driver-specific values.
+- Expected: the path-scoped rule matches the landed behavior and the
+  current-facing spec.
+- Needed: update the bullet in a harness-permitted session; the queue process
+  is not permitted to write under `.claude/`.
+
 ### 2026-12-08 — `SQL_ODBC_VER` requires an open connection — open
 - Found by: odbc-coder, while implementing the `SQLGetInfo` defaults (Phase 4)
 - Observed: after the default-value slice, InfoType 10 (`SQL_ODBC_VER`) returns
