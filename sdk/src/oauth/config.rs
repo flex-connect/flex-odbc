@@ -711,6 +711,7 @@ mod tests {
             AcquisitionSeams {
                 interactive: None,
                 device: None,
+                cancel: None,
             },
         )
         .expect("pre-acquired token");

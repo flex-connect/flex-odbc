@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, Ordering};
 
+use crate::oauth::ConnectCancel;
 use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, SQLSMALLINT};
@@ -31,6 +32,8 @@ pub struct Connection {
     /// The token-cache partition this connection acquired an OAuth2 token for.
     /// A data call reporting `28000` evicts it so a new connect refreshes.
     oauth2_cache_key: Mutex<Option<CacheKey>>,
+    /// The connect-in-progress window a DBC cancel observes (ADR 0009 §11).
+    connect: ConnectCancel,
     pub diags: DiagSink,
 }
 
@@ -46,8 +49,26 @@ impl Connection {
             attributes: crate::odbc::attributes::ConnectionAttributes::new(),
             cursor_name_lock: Mutex::new(()),
             oauth2_cache_key: Mutex::new(None),
+            connect: ConnectCancel::new(),
             diags: DiagSink::new(),
         }
+    }
+
+    /// Enter the connect window for this DBC.
+    ///
+    /// Returning `None` means a connect is already in progress; ODBC permits
+    /// one connect per connection handle. The guard clears the window on every
+    /// return, including an unwinding panic caught at the FFI boundary.
+    pub(crate) fn begin_connect(&self) -> Option<ConnectWindowGuard<'_>> {
+        if !self.connect.begin() {
+            return None;
+        }
+        Some(ConnectWindowGuard(self))
+    }
+
+    /// The cancellation signal a DBC cancel observes.
+    pub(crate) fn connect_cancel(&self) -> &ConnectCancel {
+        &self.connect
     }
 
     /// Remember the cache partition of the token acquired for this connect.
@@ -100,5 +121,14 @@ impl Connection {
         }
         self.diags.clear();
         SQL_SUCCESS
+    }
+}
+
+/// Clears a connection's connect window when the connect call returns.
+pub(crate) struct ConnectWindowGuard<'a>(&'a Connection);
+
+impl Drop for ConnectWindowGuard<'_> {
+    fn drop(&mut self) {
+        self.0.connect.finish();
     }
 }

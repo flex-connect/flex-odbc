@@ -20,7 +20,7 @@ use crate::oauth::config::{Flow, OAuth2Config};
 use crate::oauth::device::{DeviceCodeClock, DeviceCodePresenter};
 use crate::oauth::http::HttpTransport;
 use crate::oauth::pkce::{self, CodeVerifier};
-use crate::oauth::{InteractiveConsent, device, discovery, token};
+use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
 use crate::setup::dsn::{ConnectionString, quote_value};
 
@@ -748,6 +748,9 @@ pub(crate) struct DeviceFlowSeams<'a> {
 pub(crate) struct AcquisitionSeams<'a> {
     pub interactive: Option<&'a dyn InteractiveConsent>,
     pub device: Option<DeviceFlowSeams<'a>>,
+    /// The DBC's connect-in-progress signal; a cancel wakes an interactive
+    /// wait without a sidecar frame (ADR 0009 decision 11).
+    pub cancel: Option<&'a ConnectCancel>,
 }
 
 /// Acquire one OAuth2 access token for the host connect slice (ADR 0009
@@ -859,6 +862,7 @@ pub(crate) fn acquire_oauth2(
                             presenter: device_seams.presenter,
                             clock: device_seams.clock,
                             browser: device_seams.browser,
+                            cancel: seams.cancel,
                         },
                     )
                 }
@@ -897,6 +901,7 @@ pub(crate) fn oauth2_material(
     provider: Option<&OAuth2Provider>,
     config_base: Option<&Path>,
     allow_interactive: bool,
+    cancel: Option<&ConnectCancel>,
 ) -> Result<(AuthMaterial, Option<CacheKey>), AuthError> {
     let merged = match provider {
         Some(provider) => merge_provider_defaults(explicit, provider),
@@ -911,6 +916,7 @@ pub(crate) fn oauth2_material(
         config.redirect_uri.clone(),
         config.interactive_timeout,
         &*launcher,
+        cancel,
     );
     let presenter = device::device_code_presenter();
     let clock = device::device_code_clock();
@@ -929,6 +935,7 @@ pub(crate) fn oauth2_material(
         AcquisitionSeams {
             interactive: Some(&consent),
             device: Some(seams),
+            cancel,
         },
     )?;
     let material = acquisition.auth.into_material();
@@ -1838,6 +1845,7 @@ mod tests {
             AcquisitionSeams {
                 interactive: Some(&consent),
                 device: None,
+                cancel: None,
             },
         )
         .expect("token acquired");

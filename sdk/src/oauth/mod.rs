@@ -8,6 +8,9 @@
 
 #![allow(dead_code)]
 
+use std::sync::{Condvar, Mutex};
+use std::time::Duration;
+
 pub(crate) mod browser;
 pub(crate) mod cache;
 pub(crate) mod config;
@@ -37,6 +40,94 @@ impl std::fmt::Debug for ConsentGrant {
             .field("code", &"***")
             .field("redirect_uri", &self.redirect_uri)
             .finish()
+    }
+}
+
+/// The DBC's connect-in-progress window and its cancellation signal
+/// (ADR 0009 decision 11).
+///
+/// The connect path records the window before any configuration, consent, or
+/// wire work and clears it before returning. `SQLCancelHandle(SQL_HANDLE_DBC,
+/// ...)` observes the window and signals it; a host-side consent or token wait
+/// wakes on the signal and abandons the acquisition with no sidecar frame.
+pub(crate) struct ConnectCancel {
+    state: Mutex<ConnectState>,
+    wake: Condvar,
+}
+
+#[derive(Default)]
+struct ConnectState {
+    in_progress: bool,
+    cancelled: bool,
+}
+
+impl ConnectCancel {
+    pub(crate) fn new() -> Self {
+        Self {
+            state: Mutex::new(ConnectState::default()),
+            wake: Condvar::new(),
+        }
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, ConnectState> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Enter the connect window. Returns `false` when a connect is already in
+    /// progress: one connect may run per DBC.
+    pub(crate) fn begin(&self) -> bool {
+        let mut state = self.lock();
+        if state.in_progress {
+            return false;
+        }
+        state.in_progress = true;
+        state.cancelled = false;
+        true
+    }
+
+    /// Leave the connect window. A cancel observed afterwards is idle.
+    pub(crate) fn finish(&self) {
+        let mut state = self.lock();
+        state.in_progress = false;
+        state.cancelled = false;
+    }
+
+    /// Signal the connect in progress and wake a host-side wait. Returns
+    /// whether a connect was in progress; a signal after it finished is an
+    /// idle cancel and has no effect.
+    pub(crate) fn signal(&self) -> bool {
+        let mut state = self.lock();
+        if !state.in_progress {
+            return false;
+        }
+        state.cancelled = true;
+        self.wake.notify_all();
+        true
+    }
+
+    pub(crate) fn in_progress(&self) -> bool {
+        self.lock().in_progress
+    }
+
+    pub(crate) fn is_cancelled(&self) -> bool {
+        self.lock().cancelled
+    }
+
+    /// Wait up to `duration` for a cancellation, returning `true` when one is
+    /// signalled. The device-code poll uses this between requests so a cancel
+    /// wakes the wait promptly.
+    pub(crate) fn wait_timeout(&self, duration: Duration) -> bool {
+        let state = self.lock();
+        if state.cancelled {
+            return true;
+        }
+        let (state, _) = self
+            .wake
+            .wait_timeout(state, duration)
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        state.cancelled
     }
 }
 

@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use serde_json::{Map, Value};
 
+use crate::oauth::ConnectCancel;
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::config::OAuth2Config;
 use crate::oauth::http::{DEVICE_GRANT_TYPE, FormRequest, HttpResponse, HttpTransport};
@@ -52,6 +53,12 @@ pub(crate) trait DeviceCodeClock: Send + Sync {
     fn now(&self) -> Duration;
     /// Wait for `interval`.
     fn sleep(&self, interval: Duration);
+    /// Wait for `interval`, waking early when `cancel` is signalled. Returns
+    /// `true` when the wait was cancelled.
+    fn sleep_cancellable(&self, interval: Duration, cancel: &ConnectCancel) -> bool {
+        self.sleep(interval);
+        cancel.is_cancelled()
+    }
 }
 
 /// The production clock: elapsed time from construction and a real sleep.
@@ -74,6 +81,10 @@ impl DeviceCodeClock for SystemDeviceCodeClock {
 
     fn sleep(&self, interval: Duration) {
         std::thread::sleep(interval);
+    }
+
+    fn sleep_cancellable(&self, interval: Duration, cancel: &ConnectCancel) -> bool {
+        cancel.wait_timeout(interval)
     }
 }
 
@@ -152,6 +163,8 @@ pub(crate) struct DeviceRunner<'a> {
     /// response time, which is where RFC 8628 measures both bounds.
     pub clock: Option<&'a dyn DeviceCodeClock>,
     pub browser: &'a dyn BrowserLauncher,
+    /// The DBC's connect-in-progress signal, so a cancel wakes the poll.
+    pub cancel: Option<&'a ConnectCancel>,
 }
 
 /// Request a device code and parse the response.
@@ -218,7 +231,14 @@ pub(crate) fn poll(
         }
     };
 
-    let result = poll_until_token(config, transport, token_endpoint, authorization, clock);
+    let result = poll_until_token(
+        config,
+        transport,
+        token_endpoint,
+        authorization,
+        clock,
+        runner.cancel,
+    );
     runner.presenter.dismiss();
     result
 }
@@ -241,6 +261,7 @@ fn poll_until_token(
     token_endpoint: &str,
     authorization: &DeviceAuthorization,
     clock: &dyn DeviceCodeClock,
+    cancel: Option<&ConnectCancel>,
 ) -> Result<AccessToken, AuthError> {
     let client_id = config
         .client_id
@@ -264,12 +285,24 @@ fn poll_until_token(
 
     let mut interval = authorization.interval;
     loop {
+        if cancel.is_some_and(ConnectCancel::is_cancelled) {
+            return Err(cancelled_wait());
+        }
         // RFC 8628 §3.5: wait one interval before every request, including the
         // first. No poll may land on or past a bound.
         if clock.now().saturating_add(interval) >= bound {
             return Err(expired);
         }
-        clock.sleep(interval);
+        let interrupted = match cancel {
+            Some(cancel) => clock.sleep_cancellable(interval, cancel),
+            None => {
+                clock.sleep(interval);
+                false
+            }
+        };
+        if interrupted {
+            return Err(cancelled_wait());
+        }
 
         let request = FormRequest {
             url: token_endpoint.to_owned(),
@@ -291,6 +324,9 @@ fn poll_until_token(
                     error.message
                 ))
             })?;
+        if cancel.is_some_and(ConnectCancel::is_cancelled) {
+            return Err(cancelled_wait());
+        }
 
         match parse_poll_response(&response)? {
             PollOutcome::Pending => {}
@@ -349,6 +385,11 @@ fn device_error(code: &str) -> AuthError {
     AuthError::authorization(format!(
         "the authorization server rejected the device grant: {code}"
     ))
+}
+
+/// A DBC cancel abandons the interactive device wait as `HY008`.
+fn cancelled_wait() -> AuthError {
+    AuthError::timeout("the interactive device authorization was cancelled")
 }
 
 fn parse_authorization_response(response: &HttpResponse) -> Result<DeviceAuthorization, AuthError> {
@@ -668,6 +709,7 @@ mod tests {
             presenter,
             clock: Some(clock),
             browser,
+            cancel: None,
         }
     }
 
@@ -717,6 +759,7 @@ mod tests {
             crate::odbc::auth::AcquisitionSeams {
                 interactive: None,
                 device: Some(seams),
+                cancel: None,
             },
         )
         .map(|acquisition| acquisition.auth)

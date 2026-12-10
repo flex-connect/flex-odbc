@@ -58,6 +58,11 @@ pub unsafe extern "system" fn SQLConnect(
         let Some(dbc) = handles::get_dbc(dbc_id) else {
             return SQL_INVALID_HANDLE;
         };
+        let Some(_window) = dbc.begin_connect() else {
+            dbc.diags.clear();
+            dbc.diags.set("HY010", 0, "Function sequence error");
+            return SQL_ERROR;
+        };
         dbc.diags.clear();
 
         let read = |ptr: *mut SQLCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
@@ -133,6 +138,11 @@ pub unsafe extern "system" fn SQLConnectW(
         let Some(dbc) = handles::get_dbc(dbc_id) else {
             return SQL_INVALID_HANDLE;
         };
+        let Some(_window) = dbc.begin_connect() else {
+            dbc.diags.clear();
+            dbc.diags.set("HY010", 0, "Function sequence error");
+            return SQL_ERROR;
+        };
         dbc.diags.clear();
 
         let read = |ptr: *mut SQLWCHAR, length: SQLSMALLINT, what: &str| -> Option<String> {
@@ -202,6 +212,11 @@ pub unsafe extern "system" fn SQLDriverConnect(
         };
         let Some(dbc) = handles::get_dbc(dbc_id) else {
             return SQL_INVALID_HANDLE;
+        };
+        let Some(_window) = dbc.begin_connect() else {
+            dbc.diags.clear();
+            dbc.diags.set("HY010", 0, "Function sequence error");
+            return SQL_ERROR;
         };
         dbc.diags.clear();
 
@@ -297,6 +312,11 @@ pub unsafe extern "system" fn SQLDriverConnectW(
         };
         let Some(dbc) = handles::get_dbc(dbc_id) else {
             return SQL_INVALID_HANDLE;
+        };
+        let Some(_window) = dbc.begin_connect() else {
+            dbc.diags.clear();
+            dbc.diags.set("HY010", 0, "Function sequence error");
+            return SQL_ERROR;
         };
         dbc.diags.clear();
 
@@ -904,6 +924,10 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
     let config_base = env.config_base();
     let login_deadline = dbc.attributes.login_timeout();
     dbc.clear_oauth2_cache_key();
+    // A DBC cancel signals this window; the host-side consent and token waits
+    // observe it, and it is re-checked before every pre-connect frame
+    // (ADR 0009 decision 11).
+    let cancel = dbc.connect_cancel();
 
     // An unparseable connection string keeps the legacy path; it carries no
     // family the host can infer.
@@ -922,6 +946,10 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
     let mut selection = auth::Selection::Family(inferred);
     let mut provider: Option<OAuth2Provider> = None;
     if capabilities.sends_auth_config() {
+        if cancel.is_cancelled() {
+            dbc.diags.set("HY008", 0, "Operation canceled");
+            return SQL_ERROR;
+        }
         let request =
             request::Body::AuthConfig(auth::auth_config_request(dbc.connection_id, forwarded));
         match env.request(request, login_deadline) {
@@ -952,6 +980,17 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
                         return SQL_ERROR;
                     }
                 }
+            }
+            Ok(response::Body::Operation(operation)) if operation.sql_state == "HY008" => {
+                // A sidecar cancel can answer an in-flight auth_config with the
+                // generic operation shape; the connect's own HY008 stands.
+                let message = if operation.error_message.is_empty() {
+                    "Operation canceled"
+                } else {
+                    operation.error_message.as_str()
+                };
+                dbc.diags.set("HY008", 0, message);
+                return SQL_ERROR;
             }
             Ok(_) => {
                 dbc.diags.set(
@@ -1002,6 +1041,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
                     provider.as_ref(),
                     config_base.as_deref(),
                     allow_interactive,
+                    Some(cancel),
                 ) {
                     Ok((material, key)) => {
                         cache_key = key;
@@ -1046,6 +1086,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
                 Some(&provider),
                 config_base.as_deref(),
                 allow_interactive,
+                Some(cancel),
             ) {
                 Ok((material, key)) => {
                     cache_key = key;
@@ -1058,6 +1099,13 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             }
         }
     };
+
+    // A cancel during the host-side consent or token wait abandons the connect
+    // here: no `connect` request is sent (ADR 0009 decision 11).
+    if cancel.is_cancelled() {
+        dbc.diags.set("HY008", 0, "Operation canceled");
+        return SQL_ERROR;
+    }
 
     let request = request::Body::Connect(ConnectRequest {
         connection_id: dbc.connection_id,
