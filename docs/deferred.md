@@ -334,6 +334,10 @@ driver behavior to resolve an item silently.
   `scripts/test-dm.ps1` also name the `dm-tier` check name as a gate that
   depends on it. `docs/test-specs/phase-6/dm-ci.md` stays as the historical
   record of the original DM job.
+- Correction (2026-12-10): the #334 test-job split replaced `build-test` with
+  `build`, `test`, and `abi`, and moved the Driver Manager steps to the end of
+  `abi`. The current-facing references now name `abi` as the DM runner and
+  `changes`, `build`, `test`, and `abi` as the gate's needs.
 
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` still describes the pipe-only wire — resolved (2026-12-09 closeout)
 - Found by: architect, while writing `7-grpc-deployment-docs`

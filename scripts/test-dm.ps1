@@ -1,8 +1,8 @@
 # 64-bit ODBC Driver Manager tier. scripts/test.ps1 stays hermetic and does not
-# reference this script; the Driver Manager tier step at the end of CI's
-# `build-test` job runs it on a GitHub-hosted `windows-latest` runner. The
-# required `dm-tier` check name is a gate that depends on `build-test` and only
-# preserves the check name.
+# reference this script; the Driver Manager tier step at the end of CI's `abi`
+# job runs it on a GitHub-hosted `windows-latest` runner. The required `dm-tier`
+# check name is a gate that depends on `changes`, `build`, `test`, and `abi` and
+# only preserves the check name.
 #
 # Default: run the harness DM lifecycle and query coverage through odbc32.dll
 # (cargo builds the harness when it is stale) against the DLLs staged by

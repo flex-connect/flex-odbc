@@ -64,11 +64,12 @@ options. Until that task lands the script still requires `-TlsCa` and the
 driver still reads the `TransportTlsCa` value it writes. Registration requires
 elevation; run the
 script from an elevated shell to avoid the prompt. The default build does not
-register; the Driver Manager steps at the end of CI's `build-test` job run
+register; the Driver Manager steps at the end of CI's `abi` job run
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which provisions
 the driver itself. The required `dm-tier` check name is a gate that depends on
-`build-test` and only preserves the check name. The registered setup DLL uses the
-generic DSN dialog described by the staged schema.
+`changes`, `build`, `test`, and `abi` and only preserves the check name. The
+registered setup DLL uses the generic DSN dialog described by the staged
+schema.
 
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
 from the resolved registry driver entry, which is the only source:
