@@ -16,12 +16,16 @@ No `function-baselines.json` / `query-baselines.json` change, no
 `REQUIRED_SCENARIOS` change, and no export-table change in this task. The proto
 additions (`ConnectRequest.auth`, `auth_config`, hello bits) belong to the
 coder's `8-auth-wire-static` slice; this task only freezes their tests.
+`8-auth-bare-value-surface` later reduces `ApiKeyAuth` to `name` and `value`
+and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 
 ## Scope and task split
 
 | Task | Spec | Slice |
 |---|---|---|
-| `8-auth-wire-static` | `auth-wire.md` | Proto messages and hello bits, inference, secret sources, Basic/UID-only/anonymous, bearer/API-key, auth-config exchange, redaction, mock and sample routing defaults |
+| `8-auth-wire-static` | `auth-wire.md` | Proto messages and hello bits, inference, bare credential values, Basic/UID-only/anonymous, bearer/API-key, auth-config exchange, redaction, mock and sample routing defaults |
+| `8-auth-bare-value-surface` | `auth-wire.md`, ADR 0009 decisions 1-3, 5, 8, 9 | Bare credential values and removed file/env/placement keys; sidecar-owned API-key placement; docs only, no code |
+| `8-auth-bare-value-impl` | `auth-wire.md` | Literal-only inference and material, proto reduction, removed-key rejection, mock/sample/test updates |
 | `8-oauth-engine` | `oauth-flows.md` | OAuth2 config and presets, discovery, PKCE, token requests, cache, refresh, `HttpTransport` |
 | `8-oauth-interactive` | `oauth-flows.md` | Browser launch, loopback callback, NOPROMPT and completion-mode policy |
 | `8-oauth-host` | `oauth-flows.md` (the queue record's spec pointer is this README; the substantive contract is `oauth-flows.md` §6-§7; do not hand-edit the queue file) | `SQLConnect`/`SQLDriverConnect` wiring, auth-config merge, SQLSTATE mapping |
@@ -143,8 +147,8 @@ occurrence wins.
 | Precedence | Family | Defining condition | Material |
 |---|---|---|---|
 | 1 | OAuth2 | any `OAuth2*` key | `OAuth2Auth` access token |
-| 2 | API key | any of `ApiKey`, `ApiKeyFile`, `ApiKeyEnv`, `ApiKeyName`, `ApiKeyLocation` | `ApiKeyAuth` |
-| 3 | Bearer | any of `BearerToken`, `BearerTokenFile`, `BearerTokenEnv` | `BearerAuth` |
+| 2 | API key | any of `ApiKey`, `ApiKeyName` | `ApiKeyAuth` |
+| 3 | Bearer | `AccessToken` | `BearerAuth` |
 | 4 | Basic | `UID` and `PWD` both present | `BasicAuth` |
 | 5 | UID-only | `UID` present and `PWD` absent | `UidOnlyAuth` |
 | 6 | Anonymous | no credential key | `AnonymousAuth` |
@@ -155,16 +159,20 @@ occurrence wins.
   does **not** fall through to a lower family.
 - `PWD` without `UID` is `IM001`. A `UID` with an empty `PWD` value is Basic
   with an empty password; an absent `PWD` key selects UID-only.
-- An empty value counts as absent for the token-source keys in decision 2; it
-  does not count as absent for `UID`/`PWD`.
+- `ApiKey` is the required API-key value; `ApiKeyName` is an optional
+  parameter/header name. `ApiKeyName` alone is `IM001`, not anonymous.
+- An empty value counts as absent for `ApiKey`, `ApiKeyName`, `AccessToken`,
+  `OAuth2AccessToken`, and `OAuth2RefreshToken`; it does not count as absent
+  for `UID`/`PWD`.
 - An unknown key, including a vendor `Authentication=...` key, is forwarded and
-  does not select a family.
+  does not select a family. A removed credential key is `IM001`, not unknown
+  (see `auth-wire.md` §2).
 
 ## Consolidated SQLSTATE matrix (ADR 0009 §8, verbatim)
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, unreadable selected file or unset selected variable, invalid API-key location, non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable `OAuth2CaFile`, malformed PEM in either CA key, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an unreadable `OAuth2CaFile`, malformed PEM in either CA key, or an invalid `OAuth2Proxy` value or grammar | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -226,12 +234,16 @@ then `auth`).
   (`28000`).
 - `MOCK_SIDECAR_REPORT` keeps the existing `request <name>` lines (including
   `request connect`) and adds `request auth_config` and `auth <kind>` (plus
-  `auth api_key <name> <location>`). It records request names and non-secret
-  material fields only; it never records a password, token, API-key value,
-  client secret, refresh token, or `code_verifier`.
+  `auth api_key <name>`). It records request names and non-secret material
+  fields only; it never records a password, token, API-key value, client
+  secret, refresh token, or `code_verifier`.
+- The mock applies an API key under the received `name`, or its own default
+  header name `X-Api-Key` when the name is empty. The mock chooses the
+  placement; the host sends no location.
 - The mock validates a received `AuthMaterial`: exactly one kind, required
-  fields non-empty, `token_type` equal to `Bearer` case-insensitively; a
-  violation is `HY000`. This catches a host wire-shape regression.
+  fields non-empty (`ApiKey.value` required, `ApiKey.name` optional),
+  `token_type` equal to `Bearer` case-insensitively; a violation is `HY000`.
+  This catches a host wire-shape regression.
 
 Mid-session refresh adds the `auth-refresh-*` mock modes frozen in
 `auth-refresh-wire.md`. They advertise `supports_auth_refresh`, replace the held
@@ -301,7 +313,7 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 ### Redaction assertions
 
 - `Secret<T>` `Debug` is `Secret(***)`; there is no `Display`.
-- A diagnostic names the key, source, or path that failed and never the value.
+- A diagnostic names the key that failed and never the value.
 - A unique sentinel secret must not appear in `MOCK_SIDECAR_REPORT`, the mock
   sidecar's stderr, any `SQLGetDiagRec` text, or `DriverConfig`'s `Debug`.
 - The OAuth2 HTTP client logs only the endpoint host, HTTP status, and OAuth
@@ -332,13 +344,13 @@ From ADR 0009 §9:
 - All secret material is held behind `Secret<T>`; `AuthMaterial` construction
   uses it. The proto message cannot zeroize, so the host drops it promptly
   after send and the sidecar drops it after use (best effort).
-- Diagnostics name the key or source and never the value. A rejected credential
+- Diagnostics name the key and never the value. A rejected credential
   is reported by category ("authentication failed"), with the OAuth `error`
   code when the authorization server supplied one, never the raw body.
 - The connection string is forwarded unchanged; neither the host nor the
   sidecar logs it, and no wire trace may print it. A future trace facility must
-  redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken*`,
-  `OAuth2RefreshToken*`, `BearerToken*`, and `ApiKey*`.
+  redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
+  `OAuth2RefreshToken`, `AccessToken`, and `ApiKey`.
 - `OutConnectionString` echoes a secret only when the application supplied it
   and never adds one the application did not supply. The echo is never logged.
 - Token cache entries and the `code_verifier` are zeroized when dropped.

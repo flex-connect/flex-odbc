@@ -28,6 +28,21 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-09 — Static credential file/env sources and API-key placement are removed — resolved
+- Found by: architect, task `8-auth-bare-value-surface`
+- Observed: the host previously resolved `ApiKeyFile`/`ApiKeyEnv`,
+  `BearerTokenFile`/`BearerTokenEnv`, and the OAuth2 access/refresh File/Env
+  keys, and `ApiKeyLocation` chose header versus query. The host now carries
+  only bare per-connection values (`ApiKey` with an optional `ApiKeyName`,
+  `AccessToken`, `OAuth2AccessToken`, `OAuth2RefreshToken`) and the sidecar
+  owns placement.
+- Expected: ADR 0009 decisions 1-3, 5, 8, and 9 and the Phase 8 specs
+  (`auth-wire.md`, `oauth-flows.md`, `oauth-device-code.md`,
+  `oauth-token-cache.md`) are amended; a connection string that still sets a
+  removed key is `IM001` naming the replacement.
+- Needed: the lane-1 task `8-auth-bare-value-impl` implements the contract;
+  close this entry when it lands. No further design work.
+
 ### 2026-12-09 — ADR 0008 §6 `ABORT_GRACE` backstop retired — resolved
 - Found by: architect, while closing `7-grpc-abort-grace` (Phase 7)
 - Observed: the gRPC `SessionAbort::abort` enqueues `IpcError::Aborted` on the

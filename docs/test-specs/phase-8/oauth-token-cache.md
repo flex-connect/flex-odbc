@@ -144,13 +144,13 @@ pub(crate) trait ProtectedTokenStore {
 | Any flow with no or empty `refresh_token` | any | never |
 | Any flow with unknown expiry (no `expires_in`, `expires_at == 0`) | any | never |
 | In-flight device authorization (`device_code`, `user_code`, before a token) | device authorization | never |
-| `BearerToken`, `BearerTokenFile`, `BearerTokenEnv` | static | never |
-| `ApiKey`, `ApiKeyFile`, `ApiKeyEnv` | static | never |
+| `AccessToken` | static | never |
+| `ApiKey` | static | never |
 | `PWD`, Basic, UID-only | static | never |
 | Explicit `OAuth2AccessToken` | static | never |
 | Client secret, `code_verifier`, `state`, `UID` text, issuer text | any | never (not payload fields) |
 
-A literal, file, or environment token is never cached at either tier. An entry
+A literal token is never cached at either tier. An entry
 that fails the positive row is kept in memory where the in-memory rules allow
 it (for example a client-credentials token is still reused for 60 seconds) but
 is never written.
@@ -209,7 +209,7 @@ no test sleeps. Tests that mutate `FLEX_ODBC_OAUTH_CACHE_ROOT` run with
 | `client_credentials_is_never_persisted` | A successful client-credentials acquisition writes no file and calls no `save`. |
 | `entry_without_a_refresh_token_is_never_persisted` | A code-flow entry with an empty or absent refresh token writes no file. |
 | `unknown_expiry_is_never_persisted` | A code-flow entry with `expires_at == 0` writes no file. |
-| `static_credential_families_are_never_persisted` | Bearer, API-key, PWD/Basic, UID-only, and explicit `OAuth2AccessToken` paths write no file, including a literal, file, and env token source. |
+| `static_credential_families_are_never_persisted` | Bearer (`AccessToken`), API-key (`ApiKey`), PWD/Basic, UID-only, and explicit `OAuth2AccessToken` paths write no file. All of these are literal values. |
 | `in_flight_device_code_is_never_persisted` | A device authorization before the token poll writes no file; only the acquired token with refresh and expiry is written. |
 | `persisted_entry_is_not_loaded_under_a_different_partition_key` | Changing client id, scope, secret hash, `UID`, or flow yields a miss, so a different identity never reads the entry. |
 | `renamed_file_or_embedded_key_mismatch_is_deleted_and_is_a_miss` | A valid file copied under another key's `<hex>.bin`, and a payload whose embedded key differs, both miss and delete. |

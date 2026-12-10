@@ -1,7 +1,12 @@
 # Static data-source authentication wire and host policy (Phase 8)
 
-Task: `8-auth-wire-static`. Branch: `feat/data-source-auth-wire-static`.
-Frozen contract for the coder; the architect owns this file.
+Task: `8-auth-wire-static`, amended by `8-auth-bare-value-surface`. Branch:
+`feat/data-source-auth-wire-static`. Frozen contract for the coder; the
+architect owns this file.
+
+This spec is the source of truth for `8-auth-bare-value-impl`; where the queue
+record's summary differs (for example on `ApiKeyName` or the `ApiKeyAuth`
+fields), this spec wins.
 
 Normative sources: ADR 0009 decisions 1-4 and 9 (frozen design), the Reference
 digest and shared contract in `README.md`, and the ODBC reference pages cited
@@ -13,7 +18,7 @@ building and forwarding the material and at the auth-config exchange.
 
 - In scope: proto `AuthMaterial`/`ConnectRequest.auth = 3`, the hello
   capability bits, `auth_config` request/reply, host inference and precedence,
-  secret-source resolution, Basic/UID-only/anonymous, bearer/API-key material,
+  bare credential values, Basic/UID-only/anonymous, bearer/API-key material,
   the auth-config merge, redaction, and the mock and sample routing defaults.
 - Out of scope: OAuth2 config validation, discovery, PKCE, token requests,
   cache, refresh, browser/loopback consent, and the connect-entrypoint
@@ -30,42 +35,66 @@ table is verbatim in `README.md`.
 
 - Highest-precedence family whose defining condition is met wins. Lower-family
   keys are ignored, not an error.
+- The API-key family is selected by a non-empty `ApiKey` or by a non-empty
+  `ApiKeyName`; `ApiKey` is the required value. `ApiKeyName` alone is
+  `IM001`, not anonymous.
+- The Bearer family is selected by a non-empty `AccessToken`.
 - A selected family with a missing or invalid required key is `IM001`; no
   fall-through to a lower family.
 - `PWD` without `UID` is `IM001`.
 - A `UID` with an empty `PWD` value is Basic with an empty password; an absent
   `PWD` key is UID-only.
-- An empty value counts as absent for token-source keys but not for
-  `UID`/`PWD`.
+- An empty value counts as absent for `ApiKey`, `ApiKeyName`, `AccessToken`,
+  `OAuth2AccessToken`, and `OAuth2RefreshToken`, but not for `UID`/`PWD`.
 - An unknown or vendor key (for example `Authentication=...`) is forwarded
-  unchanged and selects no family.
+  unchanged and selects no family. A **removed** credential key is not
+  unknown: it is `IM001` (see §2).
 - Inference runs before the auth-config exchange, so the host knows the family
   it would use and can merge the sidecar's answer.
 
-### 2. Secret sources and precedence (ADR 0009 §2)
+### 2. Bare credential values and removed keys (ADR 0009 §2)
 
-Applies to bearer tokens, API keys, and pre-acquired OAuth2 access/refresh
-tokens. Highest first:
+The host carries bare per-connection values. It does not read credential
+files or environment variables, and it does not choose API-key placement.
 
-1. `<prefix>File` — the value is a path; the secret is the file's first line
-   with leading and trailing ASCII whitespace removed.
-2. `<prefix>Env` — the value names an environment variable; the host reads it.
-3. `<prefix>` — the literal value.
+| Key | Family | Required | Meaning |
+|---|---|---|---|
+| `ApiKey` | API key | yes | the secret value |
+| `ApiKeyName` | API key | no | the parameter/header name; empty counts as absent |
+| `AccessToken` | Bearer | yes | the bearer token value |
+| `OAuth2AccessToken` | OAuth2 | no | a literal pre-acquired access token |
+| `OAuth2RefreshToken` | OAuth2 | no | a literal pre-acquired refresh token |
 
-- Only the highest-precedence key with a non-empty value is resolved; lower
-  keys are ignored and not validated.
-- If the selected source cannot yield a value (unreadable or empty file;
-  unset/empty variable), connect fails `IM001`; no fall-through.
-- A file path is absolute or relative to the configuration directory the
-  property loader consulted (never the process CWD). No `~` or environment
-  expansion.
+- `ApiKeyName` is not placement policy. The sidecar applies the supplied name,
+  or its configured default when the name is absent or empty, and owns
+  whether the key is a header or a query parameter. The host sends no
+  location.
+- Bearer material is sent as `Authorization: Bearer <token>`; an API key is
+  applied by the sidecar under the supplied or default name. Basic is the
+  data source's native user/password mechanism; UID-only supplies the user
+  without a password. The host contract is the family and the bare values.
 - A literal secret is normal; it is still never logged.
-- API keys additionally require `ApiKeyName`. `ApiKeyLocation` is `header`
-  (default) or `query`; any other value is `IM001`.
-- Bearer material is sent as `Authorization: Bearer <token>`; an API key as the
-  named header or query parameter. Basic is the data source's native
-  user/password mechanism; UID-only supplies the user without a password. The
-  host contract is the family, not the HTTP header.
+
+**Removed keys.** The completed connection string is scanned before
+inference. Any of these keys, by presence (case-insensitive, even with an
+empty value), is `IM001` and names the replacement:
+
+| Removed key | Replacement / action |
+|---|---|
+| `ApiKeyFile`, `ApiKeyEnv` | `ApiKey` (literal value) |
+| `ApiKeyLocation` | none; the sidecar owns header/query placement |
+| `BearerToken` | `AccessToken` |
+| `BearerTokenFile`, `BearerTokenEnv` | `AccessToken` (literal value) |
+| `OAuth2AccessTokenFile`, `OAuth2AccessTokenEnv` | `OAuth2AccessToken` (literal value) |
+| `OAuth2RefreshTokenFile`, `OAuth2RefreshTokenEnv` | `OAuth2RefreshToken` (literal value) |
+
+- The error fires even when a valid replacement key is also present: a stale
+  DSN must not silently authenticate with a value the application did not
+  intend.
+- The diagnostic contains the removed key and the replacement name (or, for
+  `ApiKeyLocation`, states that the sidecar owns placement). Tests assert
+  `IM001` plus a message substring naming both; never pin full prose.
+- `ApiKeyName` and `AccessToken` are valid keys, not removed ones.
 
 ### 3. `AuthMaterial` and `ConnectRequest.auth` (ADR 0009 §3)
 
@@ -91,13 +120,8 @@ message BasicAuth { string user = 1; string password = 2; }
 message UidOnlyAuth { string user = 1; }
 message BearerAuth { string token = 1; }
 message ApiKeyAuth {
-    string name = 1;
-    string value = 2;
-    ApiKeyLocation location = 3;
-}
-enum ApiKeyLocation {
-    API_KEY_LOCATION_HEADER = 0;
-    API_KEY_LOCATION_QUERY = 1;
+    string name = 1;            // optional; empty means the sidecar default
+    string value = 2;           // required secret
 }
 message OAuth2Auth {
     string access_token = 1;
@@ -114,9 +138,9 @@ message OAuth2Auth {
 - Exactly one `kind` is set. A missing kind, an empty required field, or a
   `token_type` other than `Bearer` (case-insensitive) is a protocol error
   (`SQL_ERROR`/`HY000`). Required non-empty fields are `Basic.user`,
-  `UidOnly.user`, `Bearer.token`, `ApiKey.name`, `ApiKey.value`,
-  `OAuth2.access_token`, and `OAuth2.token_type`; `Basic.password` may be
-  empty (ADR 0009 §1). This enumeration is frozen in "Resolved decisions".
+  `UidOnly.user`, `Bearer.token`, `ApiKey.value`, `OAuth2.access_token`, and
+  `OAuth2.token_type`; `Basic.password` and `ApiKey.name` may be empty (ADR
+  0009 §1-§2). This enumeration is frozen in "Resolved decisions".
 - Material is per connection, sent once on `connect`; the sidecar holds only
   what the connection needs and zeroizes it on disconnect or free.
 - Refresh tokens, client secrets, and `code_verifier` values never cross the
@@ -213,7 +237,7 @@ Merge rules:
 
 - All secret material is held behind `Secret<T>`; `DriverConfig` and any
   `AuthMaterial` builder redact it in `Debug`.
-- Diagnostics name the key or source and never the value.
+- Diagnostics name the key and never the value.
 - The connection string is forwarded unchanged and never logged; no wire trace
   may print it.
 - `OutConnectionString` echoes a secret only when the application supplied it
@@ -268,24 +292,26 @@ Inference (new `sdk/src/odbc/auth.rs`; parser `sdk/src/setup/dsn.rs`):
 | `unknown_and_vendor_keys_do_not_select_a_family` | `Authentication=...` is forwarded and anonymous is selected. |
 | `keys_are_ascii_case_insensitive_and_first_occurrence_wins` | Mixed case matches; a repeated key uses its first value. |
 
-Secret sources (new `sdk/src/odbc/auth.rs`):
+Bare values and removed keys (new `sdk/src/odbc/auth.rs`):
 
 | Test | Contract |
 |---|---|
-| `token_source_precedence_is_file_env_literal` | For `BearerToken*`, `ApiKey*`, `OAuth2AccessToken*`, and `OAuth2RefreshToken*`, file beats env beats literal. |
-| `selected_token_source_does_not_fall_through` | An unreadable/empty file is `IM001` with env and literal set; an unset/empty variable is `IM001` with a literal set. |
-| `secret_file_is_first_line_ascii_trimmed` | Leading/trailing ASCII whitespace is removed; an empty result is `IM001`. |
-| `relative_secret_paths_resolve_against_the_config_directory` | A relative path resolves against the consulted config directory, not the CWD; no `~`/env expansion. |
-| `api_key_location_defaults_to_header_and_rejects_unknown` | Absent is `header`; `query` is accepted; any other value is `IM001`. |
-| `api_key_requires_a_name` | An API-key family with no `ApiKeyName` is `IM001`. |
-| `empty_value_is_absent_for_token_sources_but_not_for_uid_pwd` | `BearerToken=` counts as absent; `PWD=` still selects Basic. |
+| `api_key_is_selected_by_a_value_or_a_name` | A non-empty `ApiKey` selects API key; `ApiKeyName` alone also selects it. |
+| `api_key_name_alone_is_im001` | `ApiKeyName` with no non-empty `ApiKey` is a configuration defect, not anonymous. |
+| `api_key_requires_a_value_not_a_name` | `ApiKey` plus an absent or empty `ApiKeyName` builds the material with an empty name; only a missing value is `IM001`. |
+| `bearer_is_selected_by_a_non_empty_access_token` | `AccessToken` selects Bearer; `BearerToken` does not. |
+| `removed_keys_are_im001_naming_the_replacement` | Each of the ten removed keys is `IM001` and the message names the key and its replacement (or sidecar placement for `ApiKeyLocation`). |
+| `removed_key_wins_over_a_valid_replacement` | `BearerToken` plus `AccessToken`, and `ApiKeyLocation` plus `ApiKey`, are `IM001`. |
+| `removed_key_is_case_insensitive_and_presence_only` | Mixed case matches; an empty removed-key value is still `IM001`. |
+| `empty_value_is_absent_for_values_but_not_for_uid_pwd` | `AccessToken=` and `ApiKey=` count as absent; `PWD=` still selects Basic. |
 
 Wire shape (new `sdk/src/odbc/auth.rs`):
 
 | Test | Contract |
 |---|---|
 | `auth_material_builds_exactly_one_kind_per_family` | Each of the six families builds exactly one `kind` with the expected variant. |
-| `auth_material_rejects_empty_required_fields` | Each required field in §3 empty is `HY000`; `Basic.password` may be empty. |
+| `auth_material_rejects_empty_required_fields` | Each required field in §3 empty is `HY000`; `Basic.password` and `ApiKey.name` may be empty. |
+| `api_key_material_carries_an_optional_name_and_a_value` | `ApiKeyAuth` has only `name` and `value`; no location field is set. |
 | `non_bearer_oauth2_token_type_is_hy000` | A `token_type` other than `Bearer` (any case) is `HY000`. |
 | `oauth2_auth_carries_only_access_token_expiry_scope_issuer` | The built message has no refresh token, client secret, or `code_verifier`. |
 
@@ -308,7 +334,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | Test | Contract |
 |---|---|
 | `driver_config_debug_redacts_every_auth_secret` | No `PWD`, bearer, API-key, OAuth2 access/refresh, or client-secret value appears in `Debug`. |
-| `auth_diagnostics_name_the_key_or_source_never_the_value` | A failed file/env source names the key/path and not the secret. |
+| `auth_diagnostics_name_the_key_never_the_value` | A failed literal value names the key and not the secret; a removed key names the key and replacement. |
 | `out_connection_string_echo_adds_no_secret_the_application_did_not_supply` | An acquired or sidecar-supplied secret is never added to the echo. |
 
 ### ABI (`sdk/abi-tests/tests/auth_abi.rs`)
@@ -317,6 +343,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 |---|---|
 | `structured_basic_auth_connects_through_the_dll` | Mock `auth-both`; `SQLConnect` with UID/PWD returns `SQL_SUCCESS`. |
 | `sidecar_without_material_bit_reports_im001_via_diag_rec` | Mock `auth-none` + a bearer key: `SQL_ERROR`/`IM001` on the DBC. |
+| `removed_bearer_token_key_reports_im001_via_diag_rec` | A connection string with `BearerToken` is `SQL_ERROR`/`IM001` naming `AccessToken`; no `connect` is sent. |
 | `sidecar_rejection_reports_28000_via_diag_rec` | Mock `auth-reject`: `SQL_ERROR`/`28000`. |
 | `auth_config_success_false_reports_its_sqlstate_via_diag_rec` | Mock `auth-config-fail`: `SQL_ERROR` with the reply's state. |
 | `auth_config_transport_failure_reports_08001_via_diag_rec` | Mock `auth-config-hang`: `SQL_ERROR`/`08001`. |
@@ -331,8 +358,10 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `auth_config_is_exchanged_once_before_connect` | The report shows one `auth_config` before `connect`. |
 | `connect_carries_the_inferred_family_authoritatively` | Mock `auth-both` + UID/PWD reports `auth basic` and connects. |
 | `auth_material_suppresses_connection_string_credential_parsing` | The report records the material kind; the connection string is still forwarded unchanged. |
-| `bearer_token_literal_is_sent_as_bearer_material` | The report shows `auth bearer` and never the token value. |
-| `api_key_name_location_and_value_are_sent` | The report shows `auth api_key <name> <location>` and never the value. |
+| `access_token_literal_is_sent_as_bearer_material` | The report shows `auth bearer` and never the token value. |
+| `api_key_name_and_value_are_sent` | The report shows `auth api_key <name>` and never the value; no location is sent. |
+| `api_key_without_a_name_uses_the_sidecar_default` | An absent or empty `ApiKeyName` reports the sidecar's default name. |
+| `removed_keys_are_rejected_before_connect` | A removed key posts `IM001` and the report has no `request connect`. |
 | `legacy_sidecar_without_bits_uses_the_connection_string` | Mock `auth-none`; Basic connects and no `auth_config` is sent. |
 | `inferred_structured_family_without_the_material_bit_is_im001` | Mock `auth-none` + bearer: `IM001` and no `connect`. |
 | `auth_config_success_false_posts_no_connect` | The report has no `request connect`. |
@@ -347,7 +376,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect (unknown/missing key, `PWD` without `UID`, unreadable/empty selected source, unset/empty selected variable, invalid API-key location) | `IM001` |
+| Host auth configuration defect (unknown/missing key, `PWD` without `UID`, a removed credential key naming its replacement) | `IM001` |
 | Inferred bearer, API-key, or OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -359,11 +388,22 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 ## Resolved decisions
 
 - **`AuthMaterial` required fields.** Freeze the list in §3: `Basic.user`,
-  `UidOnly.user`, `Bearer.token`, `ApiKey.name`, `ApiKey.value`,
-  `OAuth2.access_token`, and `OAuth2.token_type` are non-empty;
-  `Basic.password` may be empty and `Anonymous` has none. Rationale: §1 makes
-  an empty `PWD` Basic with an empty password, and every other field is the
-  material itself.
+  `UidOnly.user`, `Bearer.token`, `ApiKey.value`, `OAuth2.access_token`, and
+  `OAuth2.token_type` are non-empty; `Basic.password` and `ApiKey.name` may be
+  empty and `Anonymous` has none. Rationale: §1 makes an empty `PWD` Basic
+  with an empty password, and every other field is the material itself.
+- **`ApiKeyName` stays; placement does not.** `ApiKey` is the value and
+  `ApiKeyName` is an optional parameter/header name, because the name can
+  differ per user or tenant. The sidecar applies the name (or its configured
+  default) and owns header/query placement, so `ApiKeyLocation` is removed.
+  `ApiKeyAuth` keeps `name = 1` and `value = 2`; the proto is unpublished, so
+  the location field and enum are deleted without a compatibility shim.
+- **Bearer is renamed, not re-familied.** The family and `BearerAuth` keep the
+  HTTP scheme name; the host key becomes `AccessToken` and `BearerToken` is
+  removed. `BearerAuth.token` is unchanged on the wire.
+- **Removed keys are hard errors.** A stale key is `IM001` even when empty and
+  even when a valid replacement is present, so a DSN cannot silently fall back
+  to a different credential. The diagnostic names the replacement.
 - **`supports_auth_config` without `supports_auth_material`.** The host sends
   no `auth_config`; the config bit alone is ignored. Rationale: the full
   structured path requires both bits, while `ConnectRequest.auth` is gated by

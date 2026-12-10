@@ -100,8 +100,8 @@ connection-string/DSN attributes.
 | `OAuth2DeviceAuthorizationEndpoint` | conditional | device authorization endpoint (https); required for `device_code` unless discovery supplies it |
 | `OAuth2Scope` | no | space-delimited scope string; sent in the device authorization request when set |
 | `OAuth2RedirectUri` | no | loopback redirect; ignored by the device flow |
-| `OAuth2AccessToken` / `OAuth2AccessTokenFile` / `OAuth2AccessTokenEnv` | no | pre-acquired access token sources; short-circuit every flow |
-| `OAuth2RefreshToken` / `OAuth2RefreshTokenFile` / `OAuth2RefreshTokenEnv` | no | refresh token sources; a silent refresh needs a token endpoint and client id |
+| `OAuth2AccessToken` | no | literal pre-acquired access token; short-circuits every flow |
+| `OAuth2RefreshToken` | no | literal pre-acquired refresh token; a silent refresh needs a token endpoint and client id |
 | `OAuth2HttpTimeoutMs` | no | HTTP deadline per request; default 30000 |
 | `OAuth2InteractiveTimeoutMs` | no | the device-flow consent bound; default 300000 |
 
@@ -115,9 +115,13 @@ requires:
 
 `OAuth2ClientSecret` with `device_code` is `IM001`: v1 supports the public
 client only, sends `client_id` and no client authentication, and does not
-generate PKCE material. A pre-acquired access token still short-circuits the
-flow (no device authorization request and no token request), as for every
-other flow.
+generate PKCE material. A literal pre-acquired access token still
+short-circuits the flow (no device authorization request and no token
+request), as for every other flow.
+
+The removed `OAuth2AccessTokenFile`/`OAuth2AccessTokenEnv` and
+`OAuth2RefreshTokenFile`/`OAuth2RefreshTokenEnv` keys are `IM001` naming the
+literal key (`auth-wire.md` §2); they are not ignored.
 
 ### 2. Discovery (ADR 0009 §6)
 
@@ -237,7 +241,7 @@ trait DeviceCodePresenter: Send + Sync {
 
 | Condition | SQLSTATE |
 |---|---|
-| Missing explicit device authorization endpoint with no issuer, non-https explicit endpoint, configured client secret with `device_code`, unknown flow | `IM001` |
+| Missing explicit device authorization endpoint with no issuer, non-https explicit endpoint, configured client secret with `device_code`, unknown flow, a removed credential key naming the replacement | `IM001` |
 | Device authorization, discovery, or token endpoint network/TLS failure or per-request timeout | `08001` |
 | Malformed device authorization response (missing required field, non-positive `expires_in`/`interval`), discovery metadata missing `device_authorization_endpoint` or advertising a non-https endpoint, malformed token response, non-Bearer token type | `HY000` |
 | Presenter failure | `HY000` |

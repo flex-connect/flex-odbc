@@ -42,8 +42,8 @@ connection-string/DSN attributes.
 | `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
 | `OAuth2Scope` | no | space-delimited scope string |
 | `OAuth2RedirectUri` | no | loopback redirect; default `http://127.0.0.1:<ephemeral>/callback` |
-| `OAuth2AccessToken` / `OAuth2AccessTokenFile` / `OAuth2AccessTokenEnv` | no | pre-acquired access token sources (decision 2) |
-| `OAuth2RefreshToken` / `OAuth2RefreshTokenFile` / `OAuth2RefreshTokenEnv` | no | refresh token sources (decision 2) |
+| `OAuth2AccessToken` | no | literal pre-acquired access token (decision 2) |
+| `OAuth2RefreshToken` | no | literal pre-acquired refresh token (decision 2) |
 | `OAuth2HttpTimeoutMs` | no | HTTP deadline; default 30000 |
 | `OAuth2InteractiveTimeoutMs` | no | consent wait; default 300000 |
 | `OAuth2CaFile` | no | PEM trust bundle; absolute, or relative to the DLL directory |
@@ -68,12 +68,16 @@ Presets supply only non-secret defaults:
 - An unknown preset or flow, a missing required key, a non-https endpoint, a
   non-loopback redirect, or a timeout that is not a positive integer is
   `IM001`.
-- A pre-acquired access-token source skips discovery and acquisition, so
-  `OAuth2Issuer`, both endpoints, and `OAuth2ClientId` are not required; the
-  OAuth2 family is satisfiable from the token source alone. The token is sent
-  as-is with unknown expiry.
-- A pre-acquired refresh token used for silent refresh still requires a token
-  endpoint and a client id (plus a secret when the client is confidential).
+- A literal pre-acquired access token (`OAuth2AccessToken`) skips discovery
+  and acquisition, so `OAuth2Issuer`, both endpoints, and `OAuth2ClientId` are
+  not required; the OAuth2 family is satisfiable from the literal token alone.
+  The token is sent as-is with unknown expiry.
+- A literal pre-acquired refresh token (`OAuth2RefreshToken`) used for silent
+  refresh still requires a token endpoint and a client id (plus a secret when
+  the client is confidential).
+- The removed `OAuth2AccessTokenFile`/`OAuth2AccessTokenEnv` and
+  `OAuth2RefreshTokenFile`/`OAuth2RefreshTokenEnv` keys are `IM001` naming the
+  literal key (`auth-wire.md` §2); they are not ignored.
 - There is no vendor preset catalog in v1.
 
 **Enterprise HTTP keys (ADR 0009 §5-§6).**
@@ -233,8 +237,9 @@ run, in order:
 2. If both capability bits are advertised, send `auth_config` and merge the
    reply. An empty `methods` list means no configuration.
 3. If OAuth2 is selected, validate its keys, then acquire a token:
-   pre-acquired source, cache reuse, silent refresh, client credentials, or the
-   interactive authorization-code flow as the completion mode permits.
+   literal pre-acquired token, cache reuse, silent refresh, client
+   credentials, or the interactive authorization-code flow as the completion
+   mode permits.
 4. Build one `AuthMaterial` and send `connect` with it only when
    `supports_auth_material` is advertised.
 5. Map every failure through §8; a `success = false` auth-config reply posts its
@@ -251,7 +256,7 @@ sidecar does not list is rejected `28000` without switching families.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, non-https endpoint, non-loopback redirect, issuer mismatch, unreadable/unset selected source, invalid timeout, invalid `OAuth2Proxy`, an unreadable `OAuth2CaFile`, or malformed PEM in either CA key | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, non-https endpoint, non-loopback redirect, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, an unreadable `OAuth2CaFile`, or malformed PEM in either CA key | `IM001` |
 | Inferred OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the OAuth2 material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -359,7 +364,7 @@ Configuration (`sdk/src/oauth/config.rs`):
 | `redirect_defaults_to_ephemeral_loopback_callback` | Absent `OAuth2RedirectUri` is `http://127.0.0.1:<ephemeral>/callback`. |
 | `timeouts_must_be_positive_integers` | Zero, negative, or non-numeric is `IM001`; defaults are 30000 and 300000. |
 | `client_auth_defaults_to_basic_and_accepts_post` | Absent is Basic; `post` is accepted; any other value is `IM001`. |
-| `pre_acquired_access_token_requires_no_issuer_endpoints_or_client_id` | The OAuth2 family is satisfiable from the token source alone; no discovery or token request is made. |
+| `pre_acquired_access_token_requires_no_issuer_endpoints_or_client_id` | The OAuth2 family is satisfiable from the literal token alone; no discovery or token request is made. |
 | `pre_acquired_refresh_token_requires_a_token_endpoint_and_client_id` | A silent refresh is allowed with them; a missing token endpoint or client id is `IM001`; a confidential client also needs a secret. |
 | `ca_keys_accept_pem_bundles_and_union_when_both_are_set` | `OAuth2CaFile` alone, `OAuth2CaCert` alone, and both together each yield the union of all certificates. |
 | `relative_ca_file_resolves_against_the_dll_directory` | A relative path is based on the DLL directory; the CWD is never searched. |
@@ -454,7 +459,7 @@ Transport policy (`sdk/src/oauth/http.rs`):
 | `noprompt_with_a_cached_unexpired_token_connects` | A cached token connects without the launcher. |
 | `noprompt_with_a_silent_refresh_connects` | A refresh token connects without the launcher. |
 | `noprompt_with_client_credentials_connects` | The client-credentials flow connects without the launcher. |
-| `noprompt_with_a_pre_acquired_token_connects` | A pre-acquired source connects without the launcher. |
+| `noprompt_with_a_pre_acquired_token_connects` | A literal pre-acquired token connects without the launcher. |
 | `sidecar_required_oauth2_selects_oauth2_with_provider_metadata` | No application family + `required=OAUTH2` uses the sidecar's provider. |
 | `explicit_oauth2_keys_win_over_sidecar_provider_defaults` | Explicit issuer/endpoints/scope/client id are kept. |
 | `sidecar_fills_only_absent_client_id_scope_and_endpoints` | Only absent values are taken from the sidecar. |
@@ -535,8 +540,8 @@ the mock sidecar and mock OIDC server:
   `HY000`.
 - **Pre-acquired access token.** `OAuth2Issuer`, both endpoints, and
   `OAuth2ClientId` are not required; the OAuth2 family is satisfiable from the
-  token source alone. Rationale: §5 says pre-acquired access-token sources skip
-  discovery and acquisition.
+  literal `OAuth2AccessToken` alone. Rationale: §5 says a pre-acquired access
+  token skips discovery and acquisition.
 - **Pre-acquired refresh token.** A silent refresh still requires a token
   endpoint and a client id, plus a secret when the client is confidential.
   Rationale: §6's refresh grant posts to the token endpoint with the client
