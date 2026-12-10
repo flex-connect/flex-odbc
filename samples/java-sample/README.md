@@ -54,7 +54,7 @@ driver key for the endpoint the server listens on:
 ```text
 TransportEndpoint  = https://127.0.0.1:8443
 ProtocolType       = protobuf
-TransportTlsCa     = ca.pem
+# Server trust comes from the Windows system store; there is no TransportTlsCa value.
 TransportTlsCert   = client.pem
 TransportTlsKey    = client-key.pem
 ```

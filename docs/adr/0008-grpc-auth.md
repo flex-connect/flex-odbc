@@ -11,6 +11,9 @@
   operator-owned tooling. Amended 2026-12-09 by `7-grpc-system-trust-adr`:
   decision 1 removes `TransportTlsCa`, decision 2 narrows server trust to the
   Windows system store only, and decision 11 settles the test-only trust seam.
+  The `7-grpc-system-trust` implementation landed 2026-12-10: the host, the
+  fixtures, the scripts, and the conformance tiers use the Windows system
+  store and the feature-gated test trust seam.
   The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md).
 - **Date:** 2026-12-07
@@ -42,8 +45,8 @@ The gap is concrete. `sdk/src/config.rs` validates `transport.type`,
 `transport.endpoint`, and `protocol.type`, but knows nothing about certificates
 or tokens. `sdk/src/odbc/ffi/env.rs` allocates a host-only environment for a
 `grpc` configuration and reports `IM001`; there is no client to authenticate.
-The queued `7-grpc-client-auth` task must implement the client, and its brief
-forbids inventing key names before this ADR lands.
+The `7-grpc-client-auth` task implements the client from the keys this ADR
+fixes.
 
 Scope of this ADR is the **host-side client material and its configuration
 shape**: server trust (the Windows system store), client certificate and key,
@@ -583,12 +586,10 @@ Rejected alternatives are in the next section.
   `sdk/src/odbc/ffi/env.rs`. The server SDK tasks implement the matching
   validation; a server that accepts a call without the required credential
   violates this ADR.
-- The `7-grpc-system-trust` task removes `TransportTlsCa` from
-  `sdk/src/config.rs`, removes the config root field from
-  `sdk/src/transport.rs`, makes `sdk/src/ipc/grpc.rs` use the native store
-  unconditionally, replaces the fixture's driver-key writes with the test
-  seam, and updates the ABI, harness, and script tiers. It changes no wire
-  field or SQLSTATE.
+- Server trust uses the Windows system store in `sdk/src/ipc/grpc.rs`; the
+  conformance fixture loads the feature-gated test trust seam, and the ABI,
+  harness, gate, and script tiers build the test DLL explicitly. The release
+  DLL and its ODBC export table are unchanged by the seam.
 - `PROTOCOL_VERSION = 1` and the pipe wire format are unchanged.
 
 ## Implementation status
@@ -624,16 +625,14 @@ Rejected alternatives are in the next section.
   rotation runbook, failure SQLSTATEs, and the timeout/idle policy. ADR 0007
   remains the parent decision for selector, framing, session fate, and the
   security model.
-- **System trust only, designed (`7-grpc-system-trust-adr`).** Decision 1
+- **System trust only, landed (`7-grpc-system-trust`).** Decision 1
   removes `TransportTlsCa`; decision 2 makes the Windows system store the only
-  server-trust source; decision 11 settles the test-only trust seam. The
-  deployment guide, `BUILD.md`, and the sidecar guide no longer name the key.
-  The implementation is queued as `7-grpc-system-trust`: it removes the key
-  from `sdk/src/config.rs`, makes the transport use the native store
-  unconditionally, and moves the conformance fixture to the feature-gated
-  test seam. Until that task lands, the code still reads the key; this ADR is
-  the contract.
-- **Queued:** the `7-grpc-system-trust` implementation, authorization policy,
-  and audit shipping. Credential issuance, token and certificate
-  distribution, and rotation ordering are deployment tooling outside this
-  repository (decision 10); the host contract for them is settled.
+  server-trust source; decision 11 settles the test-only trust seam. The key is
+  ignored as unknown configuration, the transport uses the native store
+  unconditionally, the conformance fixture uses the feature-gated
+  `test-trust-roots` seam, and the deployment guide, `BUILD.md`,
+  `DEVELOPMENT.md`, and the sample READMEs describe the current surface.
+- **Queued:** authorization policy and audit shipping. Credential issuance,
+  token and certificate distribution, and rotation ordering are deployment
+  tooling outside this repository (decision 10); the host contract for them is
+  settled.
