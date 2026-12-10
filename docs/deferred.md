@@ -1080,7 +1080,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply in the same `.claude/` rewrite as the pipe-only entry above;
   the harness's sensitive-file guard denies architect writes. No code change.
 
-### 2026-12-06 — `-Checkpoint` has no `-Notes` option for the architect's gate result — open
+### 2026-12-06 — `-Checkpoint` has no `-Notes` option for the architect's gate result — resolved (2026-12-10, task `7-queue-runner-checkpoint-notes`)
 - Found by: architect, while finishing `5-runner-coder-stages`
 - Observed: the task-architect role says to record the gate result in the task
   record's `notes`, but `scripts/queue-runner.ps1 -Checkpoint` supports only
@@ -1090,6 +1090,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the same queue lock, so the documented checkpoint path covers the whole
   architect write.
 - Needed: a later tooling task; no driver, wire, or baseline change.
+- Resolved: `Set-TaskCheckpoint` applies `-Notes` to the record's `notes` field
+  in the same locked write as `-Event`, `-Stage`, and the `claimed_at` refresh;
+  `-SelfTestTooling` covers the field update and the omit case.
 
 ### 2026-12-06 — `.claude/agents/odbc-coder.md` does not name the coder sub-stage checkpoints — open
 - Found by: coder, while adding coder sub-stage progress events
