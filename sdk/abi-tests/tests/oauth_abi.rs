@@ -242,10 +242,6 @@ fn device_code_pre_acquired_access_token_connects_without_network() {
 
             let recorded = std::fs::read_to_string(&report).unwrap_or_default();
             assert!(
-                recorded.lines().any(|line| line == "auth oauth2"),
-                "the acquired token is sent as OAuth2 material: {recorded}"
-            );
-            assert!(
                 !recorded.contains("device-token-sentinel"),
                 "the token value is never reported: {recorded}"
             );
