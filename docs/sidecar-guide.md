@@ -220,14 +220,25 @@ explicit OAuth2 key:
 | `flows` | accepted OAuth2 flows |
 | `discovery_url` | exact OIDC discovery document URL; used instead of the issuer-derived URL |
 | `device_authorization_endpoint` | RFC 8628 device authorization endpoint |
+| `token_response_fields` | optional token-response JSON key names (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`, each defaulting to the RFC 6749 name) and `expiry_mode` (`relative_seconds` default or `absolute_unix_seconds`) |
 
-Fields 7 and 8 are optional additions; the host reads them only when the
-sidecar advertises `supports_auth_config`, so there is no version bump. The
-host merges as follows: explicit connection-string/DSN keys win; these fields
-fill only absent values; `discovery_url` fills an absent discovery point and
-wins over `issuer`; and no discovery runs when the merged endpoints already
-satisfy the selected flow. The host fetches a `discovery_url` exactly as
-supplied, and an issuer-derived URL otherwise.
+Fields 7-9 are optional additions; the host reads them only when the sidecar
+advertises `supports_auth_config`, so there is no version bump. The host merges
+as follows: explicit connection-string/DSN keys win; these fields fill only
+absent values; `discovery_url` fills an absent discovery point and wins over
+`issuer`; and no discovery runs when the merged endpoints already satisfy the
+selected flow. The host fetches a `discovery_url` exactly as supplied, and an
+issuer-derived URL otherwise.
+
+`token_response_fields` adapts the host-driven path to an IdP whose token
+response renames a standard field or returns an absolute expiry. The map names
+JSON keys only: the values still come from the IdP response, and the sidecar
+never supplies an access token, refresh token, client secret, or scope value.
+A non-empty name is 1 to 128 UTF-8 bytes and contains no control character;
+the effective names are distinct and none is `error`. An invalid name or an
+unknown expiry mode is `IM001` before any token request. A missing
+`expires_in` keeps an unknown expiry (`expires_at = 0`) and a missing
+`refresh_token` keeps the fresh/interactive fallback.
 
 A sidecar never supplies a client secret, refresh token, or access token. A
 non-https `discovery_url` is `IM001`; a malformed document, a missing endpoint,

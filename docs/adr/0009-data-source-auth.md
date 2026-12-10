@@ -281,11 +281,25 @@ message OAuth2Provider {
     repeated OAuth2Flow flows = 6;
     string discovery_url = 7;                     // exact discovery document URL
     string device_authorization_endpoint = 8;     // RFC 8628 device endpoint
+    OAuth2TokenResponseFields token_response_fields = 9;
 }
 enum OAuth2Flow {
     OAUTH2_FLOW_UNSPECIFIED = 0;
     OAUTH2_FLOW_AUTHORIZATION_CODE = 1;
     OAUTH2_FLOW_CLIENT_CREDENTIALS = 2;
+}
+message OAuth2TokenResponseFields {
+    string access_token = 1;     // default "access_token"
+    string token_type = 2;       // default "token_type"
+    string expires_in = 3;       // default "expires_in"
+    string refresh_token = 4;    // default "refresh_token"
+    string scope = 5;            // default "scope"
+    OAuth2ExpiryMode expiry_mode = 6; // default RELATIVE_SECONDS
+}
+enum OAuth2ExpiryMode {
+    OAUTH2_EXPIRY_MODE_UNSPECIFIED = 0;            // relative seconds
+    OAUTH2_EXPIRY_MODE_RELATIVE_SECONDS = 1;       // expires_in is a duration
+    OAUTH2_EXPIRY_MODE_ABSOLUTE_UNIX_SECONDS = 2;  // expires_in is a Unix time
 }
 ```
 
@@ -325,6 +339,52 @@ space-delimited scope string; there is no repeated-scopes field in v1.
   instead of `<issuer>/.well-known/openid-configuration`; and no discovery runs
   when the explicit or sidecar endpoints already satisfy the selected flow.
 - The sidecar never supplies a client secret, refresh token, or access token.
+
+**Sidecar-supplied token-response field names.** Some IdPs do not use the
+RFC 6749 §5.1 token-response names. `OAuth2Provider.token_response_fields`
+(field 9) is an optional map of JSON key names plus an expiry mode; both are
+wire-compatible additions with no version bump and are read only when the
+sidecar advertises `supports_auth_config`.
+
+- The five names default to `access_token`, `token_type`, `expires_in`,
+  `refresh_token`, and `scope`. An absent field, an empty string, or an
+  `OAUTH2_EXPIRY_MODE_UNSPECIFIED` (or `RELATIVE_SECONDS`) expiry mode keeps
+  the standard behavior. The map applies to every token response the host
+  parses: the authorization-code exchange, client credentials, the refresh
+  grant, and the device-code poll.
+- Precedence: explicit connection-string/DSN values win over the sidecar, and
+  the sidecar fills only an absent value. v1 defines no connection-string key
+  for these names, so the sidecar map is the only override; a later explicit
+  key must still win. The application's literal `OAuth2AccessToken` and
+  `OAuth2RefreshToken` pass-through is unchanged and parses no response.
+- The map names JSON keys only. The sidecar never supplies an access token,
+  refresh token, client secret, or scope value: the values come from the IdP
+  response, and the client secret comes only from the application.
+- Validation: a non-empty name is 1 to 128 UTF-8 bytes and contains no C0
+  control character (U+0000 to U+001F) or DEL (U+007F). The five effective
+  names are distinct and none is `error`, which is reserved for the OAuth
+  error object. An invalid name or an unknown expiry-mode value is `IM001`
+  before any token request; it is validated whenever the sidecar provider is
+  consumed, even when a literal access token means no response is parsed
+  (the same fail-closed rule as `discovery_url`). Diagnostics name the field
+  category, never the name value or the response body.
+- Absent-field fallbacks are unchanged. A response missing the effective
+  access-token or token-type key, or carrying a non-`Bearer` token type, is
+  `HY000`. A missing (or null) `expires_in` keeps `expires_at = 0`, so the
+  token is not reused as fresh. A missing `refresh_token` keeps today's
+  fresh/interactive fallback: client credentials re-acquire, authorization
+  code re-runs the interactive flow, and a literal `OAuth2RefreshToken` is
+  used as before. A missing `scope` records no scope.
+- Expiry mode: `relative_seconds` computes `expires_at = receipt time +
+  expires_in`; `absolute_unix_seconds` uses `expires_in` directly as
+  `expires_at`. In both modes the value is a non-negative integer or a string
+  that parses as one; a negative, fractional, non-numeric, or unparseable
+  value is `HY000` (malformed response). An absolute value in the past leaves
+  the token already expired, so it is not reused and takes the ordinary
+  refresh or fresh-acquisition path. The 60-second reuse margin, cache
+  partition, and persisted `expires_at` rules are unchanged, and
+  `OAuth2Auth.expires_at_unix_seconds` carries the computed value (0 for
+  unknown).
 
 ### 5. OAuth2 configuration surface
 
@@ -396,6 +456,11 @@ Presets supply only non-secret defaults:
 - A vendor preset catalog is not part of v1: provider metadata comes from the
   sidecar's auth-config (decision 4) or explicit keys. It is deferred
   (decision 10).
+- The token-response field names are not connection-string keys in v1. The
+  optional map comes only from
+  `AuthConfigResponse.oauth2.token_response_fields` (decision 4); an older or
+  absent sidecar keeps the RFC 6749 names, and a later explicit key would win
+  over the sidecar.
 - There is no external trust-root configuration. The provider certificate
   chain is validated against the Windows system trust store; hostname
   verification, certificate validity, key usage, and chain building are always
@@ -492,11 +557,17 @@ not key the entry, so a fetch that adopts it does not move the entry.
   listener, validate `state`, then exchange the `code` with `grant_type=
   authorization_code`, `code`, `redirect_uri`, `client_id`, `code_verifier`,
   and the client secret when configured.
-- The token response must carry `access_token` and a `token_type` of `Bearer`
-  (case-insensitive); a missing or different value is `HY000` (malformed
-  response). `expires_in` and `refresh_token` are optional. An OAuth `error`
-  response is classified by its `error` code (decision 8), never by echoing
-  the raw body.
+- The token response is read through the effective field map
+  (decision 4, **Sidecar-supplied token-response field names**): the RFC 6749
+  names unless the sidecar supplies `OAuth2Provider.token_response_fields`.
+  It must carry the effective access-token and token-type keys, and the type
+  must be `Bearer` (case-insensitive); a missing or different value is `HY000`
+  (malformed response). The effective `expires_in` and `refresh_token` keys
+  are optional, and a missing `expires_in` keeps `expires_at = 0` (unknown
+  expiry). In `absolute_unix_seconds` mode the value is an absolute Unix
+  timestamp rather than a duration; a past value is already expired and is
+  not reused. An OAuth `error` response is classified by its `error` code
+  (decision 8), never by echoing the raw body.
 
 **Device authorization (RFC 8628).**
 
@@ -951,6 +1022,11 @@ implementation, and each remains a v1 limitation:
   DSN setup, the one-shot named-pipe callback, the fail-closed behavior when
   another application owns the scheme, and the SQLSTATEs. The lane-1 task
   `8-oauth-custom-scheme` implements it.
+- Sidecar-supplied token-response field names and the expiry mode are no
+  longer deferred as a design: decision 4 (**Sidecar-supplied token-response
+  field names**) and decision 6 freeze the optional map, its validation, the
+  merge precedence, and the absent-field fallbacks, and the lane-1 task
+  `8-oauth-token-response-fields` implements it.
 
 ### 11. Cancelling an in-progress connect
 
@@ -1290,6 +1366,21 @@ There is no SQL Server capture for this phase; the frozen host contract is
   and `OAuth2ClientSecret`. No wire version bump. The follow-up lane-1 task
   `8-oauth-sidecar-discovery` implements it; no code is part of this contract
   task.
+- **`8-oauth-token-response-fields-contract` — frozen.** Decisions 4 and 6
+  and `docs/test-specs/phase-8/auth-wire.md` and `oauth-flows.md` freeze the
+  optional `OAuth2Provider.token_response_fields` map (field 9,
+  `OAuth2TokenResponseFields`) with `access_token`, `token_type`,
+  `expires_in`, `refresh_token`, and `scope` names, each defaulting to the
+  RFC 6749 name, plus `expiry_mode` (`relative_seconds` default,
+  `absolute_unix_seconds`). The map applies to every token response; explicit
+  connection-string values win; the sidecar fills only absent values and never
+  supplies a token, secret, refresh token, or scope value; a non-empty name is
+  bounded and free of control characters; a missing `expires_in` keeps
+  `expires_at = 0`; a missing `refresh_token` keeps the fresh/interactive
+  fallback. No wire version bump; `PROTOCOL_VERSION` stays 1; the fields are
+  gated by `supports_auth_config`. The follow-up lane-1 task
+  `8-oauth-token-response-fields` implements it; no code is part of this
+  contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
 the DPAPI adapter in `sdk/src/platform.rs`;
@@ -1310,6 +1401,8 @@ roots (the Windows system store is the only source), an `https://` proxy, a
 discovery-metadata TTL (contract frozen in decision
 6, implementation pending), sidecar-driven OAuth2 discovery (contract frozen in
 decisions 4, 6, and 9, implementation pending in the lane-1 task
-`8-oauth-sidecar-discovery`), and sidecar-owned authorization policy and audit.
-Custom-scheme redirects are frozen by decision 12; implementation is pending
-in the lane-1 task `8-oauth-custom-scheme`.
+`8-oauth-sidecar-discovery`), sidecar-supplied token-response field names
+(contract frozen in decisions 4 and 6, implementation pending in the lane-1
+task `8-oauth-token-response-fields`), and sidecar-owned authorization policy
+and audit. Custom-scheme redirects are frozen by decision 12; implementation is
+pending in the lane-1 task `8-oauth-custom-scheme`.

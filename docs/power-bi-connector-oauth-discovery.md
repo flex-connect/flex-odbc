@@ -122,22 +122,27 @@ The driver parses the standard RFC 6749 §5.1 JSON object
 | `refresh_token` | no | non-empty string; held in `Secret`; a rotated value replaces the cached one |
 | `scope` | no | string; recorded with the token |
 
-It does **not** understand IdP-specific names or shapes: no `expires_on`, no
-`id_token`, no nested `result`, no vendor error envelope. An OAuth error
-response is classified by its `error` code (`invalid_grant` → `28000` with a
-fresh-flow fallback; other codes → `28000`), never by echoing the body.
+Without a sidecar map it does **not** understand IdP-specific names or shapes:
+no `expires_on`, no `id_token`, no nested `result`, no vendor error envelope.
+An OAuth error response is classified by its `error` code (`invalid_grant` →
+`28000` with a fresh-flow fallback; other codes → `28000`), never by echoing
+the body.
 
-So yes: the driver assumes the token response uses the standard OAuth2 field
-names. That is deliberate — it is an RFC 6749 client, not an IdP-specific
-client. An IdP with a non-standard token response is the connector's job: the
-connector does the exchange in `M`, maps the response, and passes the result as
-`OAuth2AccessToken`; the driver then needs no discovery and no token parsing.
+The host-driven path can adapt to a renamed token response without a
+connector: the sidecar supplies `OAuth2Provider.token_response_fields` (ADR
+0009 decision 4), an optional map of JSON key names for `access_token`,
+`token_type`, `expires_in`, `refresh_token`, and `scope`, each defaulting to
+the RFC 6749 name, plus an `expiry_mode` (`relative_seconds` default or
+`absolute_unix_seconds`). The map names keys only and never supplies a token,
+secret, refresh token, or scope value. A missing `expires_in` keeps an unknown
+expiry; a missing `refresh_token` keeps the fresh/interactive fallback. This
+applies to every token response the host parses (code exchange, client
+credentials, refresh, and device-code poll).
 
-A future enhancement (`8-oauth-token-response-fields`) may let the sidecar
-supply the token-response field names and an expiry mode, so the host can adapt
-to an IdP that renames `expires_in`/`refresh_token` (or `access_token`/
-`token_type`) without a connector. Until then, the host-driven path is
-standard-names-only, and a non-standard IdP is the connector's job.
+The connector-driven path below is unchanged: the connector does the exchange
+in `M`, maps the response itself, and passes the result as
+`OAuth2AccessToken`; the driver then needs no discovery and no token parsing,
+so the sidecar map does not apply.
 
 ## 6. Flow requirements
 
