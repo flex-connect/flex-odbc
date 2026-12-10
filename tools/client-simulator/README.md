@@ -190,9 +190,11 @@ probe.
 - **DIFF** — supported but the return code, SQLSTATE, or compared value
   differs. `--strict` turns DIFF into a process failure.
 - **PENDING** — not in the checked-in export list, exported but not dispatched
-  by direct replay, or a Driver-Manager-owned call in direct mode (for example
-  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`). A DM-implemented call the
-  driver also exports (such as `SQLGetFunctions`) is executed directly.
+  by direct replay, a Driver-Manager-owned call in direct mode (for example
+  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)`), or a function listed in the
+  fixture's `knownMissingFunctions` that the Driver Manager reports as `IM001`
+  because the driver does not export it. A DM-implemented call the driver also
+  exports (such as `SQLGetFunctions`) is executed directly.
 - **FAIL** — a call could not be dispatched (a fixture/symbolization defect),
   or an unexpected panic/error. Never expected in the checked-in fixture.
 

@@ -38,6 +38,11 @@ pub fn run(fixture: &Fixture, backend: &mut dyn Backend, options: &Options) -> R
         .filter(|call| !backend.supports(call))
         .cloned()
         .collect();
+    let known_missing: HashSet<&str> = fixture
+        .known_missing_functions
+        .iter()
+        .map(String::as_str)
+        .collect();
 
     for session in &fixture.sessions {
         if backend.skip_reason().is_some() {
@@ -53,7 +58,14 @@ pub fn run(fixture: &Fixture, backend: &mut dyn Backend, options: &Options) -> R
                 push_pending(&mut report, session, step, "DM session skipped");
                 continue;
             }
-            report.push(run_step(session, step, &mut state, backend, options));
+            report.push(run_step(
+                session,
+                step,
+                &mut state,
+                backend,
+                options,
+                &known_missing,
+            ));
             if let Some(reason) = backend.skip_reason() {
                 report.skipped = Some(reason.to_owned());
             }
@@ -93,6 +105,7 @@ fn run_step(
     state: &mut SessionState,
     backend: &mut dyn Backend,
     options: &Options,
+    known_missing: &HashSet<&str>,
 ) -> StepOutcome {
     let mut outcome = StepOutcome {
         session: session.name.clone(),
@@ -156,6 +169,21 @@ fn run_step(
                         None => thunk,
                     });
                 }
+            }
+
+            // The Driver Manager reports IM001 when the driver does not export
+            // the function. The fixture already documents that call as known
+            // missing, so it is a PENDING gap, not a replay difference.
+            if outcome.status == Status::Diff
+                && known_missing.contains(step.call.as_str())
+                && actual
+                    .diagnostic
+                    .as_ref()
+                    .is_some_and(|record| record.sql_state == "IM001")
+            {
+                outcome.status = Status::Pending;
+                outcome.note =
+                    Some("known missing function: the Driver Manager reports IM001".to_owned());
             }
         }
         Err(reason) => {
