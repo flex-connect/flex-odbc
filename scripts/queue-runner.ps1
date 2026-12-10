@@ -72,10 +72,11 @@ When an attempt ends, the runner prints its wall-clock runtime and the same
 setup/fixture/coder/review/delivery totals as `-Progress`, computed by one
 shared helper.
 
-Use `-Checkpoint <task-id> [-Event <slug>] [-Detail <text>] [-Stage <stage>]`
-for every queue write outside a run: it takes the shared lock, re-reads the
-queue, updates only that task, and saves atomically. Do not hand-edit
-`tasks.json`.
+Use `-Checkpoint <task-id> [-Event <slug>] [-Detail <text>] [-Stage <stage>]
+[-Notes <text>]` for every queue write outside a run: it takes the shared lock,
+re-reads the queue, updates only that task, and saves atomically. `-Notes` sets
+the record's `notes` field in the same locked write, so the architect records
+the gate result without hand-editing the queue. Do not hand-edit `tasks.json`.
 
 Pass the same absolute `-QueuePath` from every lane worktree. It selects the
 shared queue file, its `tasks.json.lock`, and its `logs/` directory; a relative
@@ -194,7 +195,7 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
-.\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder'
+.\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder' -Notes 'gate green: 61 targets, 88 exports'
 .\scripts\queue-runner.ps1 -AddTask .\new-task.json
 .\scripts\queue-runner.ps1 -QueueNumber 1 -NoTriageOnBlock
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
@@ -230,7 +231,10 @@ param(
     [string]$Checkpoint,
     [string]$Event,
     [string]$Detail,
-    [string]$Stage
+    [string]$Stage,
+    # Untyped on purpose: an unbound [string] coerces to '' and would make an
+    # omitted -Notes indistinguishable from -Notes ''.
+    $Notes
 )
 
 #requires -Version 7
@@ -382,6 +386,15 @@ function Add-TaskProgressEvent($Task, [string]$Event, [string]$Detail) {
     } else {
         $Task | Add-Member -NotePropertyName progress -NotePropertyValue @($entry) -Force
     }
+}
+
+function Set-TaskCheckpoint($Task, [string]$Now, [string]$Event, [string]$Detail, [string]$Stage, [string]$Notes, [bool]$SetNotes) {
+    if ($Event) { Add-TaskProgressEvent $Task $Event $Detail }
+    if ($Stage) { $Task.stage = $Stage }
+    if ($SetNotes) {
+        $Task | Add-Member -NotePropertyName notes -NotePropertyValue $Notes -Force
+    }
+    $Task | Add-Member -NotePropertyName claimed_at -NotePropertyValue $Now -Force
 }
 
 function Add-DeliveryProgress([string]$TaskId, [string]$Event, [string]$Detail) {
@@ -3082,6 +3095,30 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $bare.notes 'created' 'checkpoint-notes' 'a record without notes gains the property'
     Write-Host 'PASS checkpoint-notes'
 
+    # --- checkpoint-notes-cli ----------------------------------------------
+    # Exercise the real -Checkpoint path against a throwaway queue, so the
+    # omitted-versus-empty -Notes decision is covered where it is bound.
+    $cliDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-checkpoint-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $cliDir -Force | Out-Null
+    $cliQueue = Join-Path $cliDir 'tasks.json'
+    $queueJson = '{"version":1,"updated_at":"2026-12-10T00:00:00Z","tasks":[{"id":"note-cli","title":"note-cli","status":"claimed","stage":"fixture","attempts":1,"queue":2,"notes":null,"claimed_at":"2026-12-10T00:00:00Z"}]}'
+    [System.IO.File]::WriteAllText($cliQueue, $queueJson, [System.Text.UTF8Encoding]::new($false))
+    try {
+        & $PSCommandPath -Checkpoint 'note-cli' -QueuePath $cliQueue -Event 'gate-done' `
+            -Detail 'gate green' -Stage 'reviewed' -Notes 'gate green: 61 targets' | Out-Null
+        $saved = Get-Content -Raw -LiteralPath $cliQueue | ConvertFrom-Json
+        Assert-TlEqual $saved.tasks[0].notes 'gate green: 61 targets' 'checkpoint-notes-cli' '-Notes reaches the saved record'
+        Assert-TlEqual $saved.tasks[0].stage 'reviewed' 'checkpoint-notes-cli' '-Stage reaches the saved record'
+        & $PSCommandPath -Checkpoint 'note-cli' -QueuePath $cliQueue -Event 'reviewer-start' `
+            -Detail 'spawned reviewer' | Out-Null
+        $saved = Get-Content -Raw -LiteralPath $cliQueue | ConvertFrom-Json
+        Assert-TlEqual $saved.tasks[0].notes 'gate green: 61 targets' 'checkpoint-notes-cli' 'omitting -Notes keeps the saved notes'
+        Assert-TlEqual (@($saved.tasks[0].progress).Count) 2 'checkpoint-notes-cli' 'both progress events are saved'
+    } finally {
+        Remove-Item -Recurse -Force $cliDir
+    }
+    Write-Host 'PASS checkpoint-notes-cli'
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -3432,9 +3469,8 @@ if ($Checkpoint) {
         $queue = Read-Queue
         $task = Find-Task $queue $Checkpoint
         if (-not $task) { throw "No task with id '$Checkpoint'." }
-        if ($Event) { Add-TaskProgressEvent $task $Event $Detail }
-        if ($Stage) { $task.stage = $Stage }
-        $task.claimed_at = $now
+        Set-TaskCheckpoint -Task $task -Now $now -Event $Event -Detail $Detail -Stage $Stage `
+            -Notes $Notes -SetNotes ($null -ne $Notes)
         Save-Queue $queue
     } finally {
         $lock.Dispose()
@@ -3631,7 +3667,7 @@ try {
 You are the task architect for queued task '$($task.id)' on queue lane $QueueNumber.
 Read .claude/agents/task-architect.md and follow it, except where this brief overrides it.
 Read and checkpoint the task record at: $QueuePath
-Checkpoint with: .\scripts\queue-runner.ps1 -Checkpoint '$($task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>]
+Checkpoint with: .\scripts\queue-runner.ps1 -Checkpoint '$($task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json.
 Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($task.branch)' origin/main (or git checkout '$($task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
 Publish progress after every stage transition and subagent spawn through -Checkpoint; it also refreshes claimed_at in the same locked write.

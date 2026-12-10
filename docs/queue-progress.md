@@ -92,8 +92,10 @@ the previous event is that sub-stage's duration. Every checkpoint refreshes
 
 `-Checkpoint` takes `tasks.json.lock`, re-reads the shared queue, appends one
 `progress` entry when `-Event` is given, refreshes `claimed_at`, sets `stage`
-when given, and saves with the same temp-file-plus-move as `Save-Queue`.
-`-QueuePath` selects the queue when it is not the default. It prints one line
+when given, sets `notes` when `-Notes` is given, and saves with the same
+temp-file-plus-move as `Save-Queue`. `-Notes` is how the architect records the
+gate result in the task record without hand-editing the queue. `-QueuePath`
+selects the queue when it is not the default. It prints one line
 (`id - status - stage - claimed_at`) and exits; no `-QueueNumber` is needed.
 Do not hand-edit `tasks.json`.
 
