@@ -104,11 +104,12 @@ message RefreshAuthResponse {
 - Only an operation on an **OAuth2** connection, with the capability enabled,
   treats that reply as a refresh trigger. Basic, UID-only, anonymous, bearer,
   and API-key connections surface `28000` unchanged.
-- The trigger is any operation that replies with `OperationResponse`:
-  `prepare`, `execute`, `exec_direct`, `fetch`, and the catalog and `get_info`
-  requests. `describe_param` has its own reply and is **not** a refresh trigger
-  in v1; its failure is surfaced unchanged, and the next operation can still
-  trigger a refresh.
+- The trigger is any data-operation reply that can carry `success = false` /
+  `28000`: `OperationResponse` for `prepare`, `execute`, `exec_direct`,
+  `fetch`, and the catalog requests, and `GetInfoResponse` for `get_info`.
+  `describe_param` has its own reply and is **not** a refresh trigger in v1;
+  its failure is surfaced unchanged, and the next operation can still trigger
+  a refresh.
 - The host does not further classify the `28000`. A non-token authorization
   failure may cause one wasted refresh and retry; the second `28000` is
   surfaced, so the behavior stays bounded.
@@ -139,10 +140,15 @@ message RefreshAuthResponse {
 4. On success the host sends `Request.refresh_auth` with the connection's
    `connection_id` and the new access token, then resends the **same logical
    operation exactly once** under a new `request_id` with the new token.
-5. A second `28000` is surfaced to the application and **not** retried. Any
-   other reply (success, another SQLSTATE, `SQL_NO_DATA`) is surfaced normally.
-   There is no loop and no queue of deferred operations.
-6. Only the application's currently blocked call is retried. The host does not
+5. If the sidecar replies `success = false`, the host surfaces the reply's
+   `sql_state` on the original operation (`08003` for a closed connection,
+   `HY000` for malformed material, or the sidecar's own state, including
+   `28000`) and does **not** retry.
+6. A second `28000` from the retried operation is surfaced to the application
+   and **not** retried. Any other reply (success, another SQLSTATE,
+   `SQL_NO_DATA`) is surfaced normally. There is no loop and no queue of
+   deferred operations.
+7. Only the application's currently blocked call is retried. The host does not
    replay earlier completed calls or speculative work.
 
 ## Sidecar behavior
@@ -172,7 +178,7 @@ message RefreshAuthResponse {
 | Condition | SQLSTATE |
 |---|---|
 | Refresh acquisition fails: no refresh token, `invalid_grant`, OAuth `error`, malformed response, token-endpoint network/TLS failure, or `OAuth2HttpTimeoutMs` | `28000` on the original operation, no frame sent |
-| Sidecar replies `success = false` for a well-formed `refresh_auth` | `28000` on the original operation; the reply's `sql_state` is named in the diagnostic |
+| Sidecar replies `success = false` for a well-formed `refresh_auth` | the reply's `sql_state` on the original operation (`08003` closed, `HY000` malformed, or the sidecar's own state, including `28000`); no retry |
 | Malformed `RefreshAuthResponse`, or an unexpected response body for `refresh_auth` | `HY000` on the original operation |
 | `refresh_auth` or retry misses `ipc.timeout.ms`, or the transport fails | `08S01` on the original operation, sidecar killed and reaped (ADR 0002); no retry |
 | Cancel wins during the rejection/refresh/retry span | `HY008` on the original operation; no retry |
@@ -195,10 +201,11 @@ later call attempts one refresh again.
   connection's in-flight request, so the existing connection-cancel path
   targets them; the sidecar answers `CancelRequest` for the refresh like any
   other in-flight request.
-- A statement-level `SQLCancel` stays the advisory no-op it is today: it
-  returns `SQL_SUCCESS`, writes no frame, and does not abort the internal
-  refresh or retry. Asynchronous execution stays off (`SQL_ATTR_ASYNC_ENABLE`
-  on is `HYC00`).
+- A statement-level `SQLCancel` keeps its existing behavior: it is advisory,
+  writes no frame, and does not abort the internal refresh or retry. It
+  returns `SQL_SUCCESS` when the sidecar advertises `supports_cancel`, or
+  `HYC00` when it does not and a statement operation is in flight.
+  Asynchronous execution stays off (`SQL_ATTR_ASYNC_ENABLE` on is `HYC00`).
 - A canceled operation is never refreshed. Cancellation is advisory when no
   request is in flight, as it is today (ADR 0002 / decision 11).
 - Each request carries its own `ipc.timeout.ms` deadline; the retry does not
@@ -239,6 +246,7 @@ single-mode fault-injection pattern. The default `ok` mode advertises neither
 | `auth-refresh-malformed` | true | Advertise true and reply with an unrelated body, so the host sees `HY000`. |
 | `auth-refresh-closed` | true | Advertise true and treat the connection as closed (`08003`). |
 | `auth-refresh-hang` | true | Advertise true, read the frame, never reply (host deadline → `08S01`). |
+| `auth-refresh-cancel` | true | Advertise `supports_auth_refresh` and `supports_cancel`; reject the first operation with `28000`, hold the refresh open, and answer a `CancelRequest` targeting it (`accepted`/`success`), so the original operation returns `HY008`. |
 | `auth-reject-no-refresh` | false | Reject every data operation with `28000` and never receive `refresh_auth`; proves the capability gate. |
 
 - A mode that rejects the token (`MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE = 28000`
@@ -251,6 +259,9 @@ single-mode fault-injection pattern. The default `ok` mode advertises neither
   and a `Bearer` `token_type`; a violation is `HY000`.
 - The mock must not record the access token; it records the request name and
   whether it replaced the token.
+- `auth-refresh-cancel` is the only refresh mode that also advertises
+  `supports_cancel`; without that bit the existing cancel path would return
+  `HYC00` for a connection with an operation in flight, not `HY008`.
 
 ## Required tests
 
@@ -272,6 +283,7 @@ TLS in the default gate; the token endpoint is the `ScriptedTransport` seam.
 | `refresh_is_not_attempted_when_the_sidecar_lacks_the_capability` | No frame; `28000` surfaces unchanged. |
 | `no_refresh_is_attempted_after_disconnect` | The frame is not sent; the call is `08003`/`SQL_INVALID_HANDLE` per the existing disconnect rules. |
 | `malformed_refresh_reply_is_hy000` | An unexpected body is `HY000`. |
+| `sidecar_refresh_rejection_surfaces_the_reply_sql_state` | A `success = false` reply with `08003`, `HY000`, or `28000` is returned on the original operation; no retry. |
 | `refresh_transport_failure_is_08s01_and_kills_the_sidecar` | A missed deadline or transport error tears down the sidecar; no retry. |
 | `cancel_during_refresh_returns_hy008_and_suppresses_the_retry` | The original operation is `HY008`; no retry. |
 | `refresh_diagnostic_never_includes_the_access_token` | A sentinel token is absent from every diagnostic and `Debug` output. |
@@ -297,7 +309,8 @@ need no real token endpoint:
 | `malformed_refresh_reply_is_hy000` | `auth-refresh-malformed`: `HY000`. |
 | `refresh_hang_is_08s01_and_reaps_the_sidecar` | `auth-refresh-hang`: `08S01`, child reaped. |
 | `refresh_token_is_never_in_the_mock_report_or_diagnostics` | A sentinel token is absent from the report, stderr, and `SQLGetDiagRec`. |
-| `cancel_during_refresh_is_hy008` | A cancel inside the refresh window returns `HY008` and the retry does not run. |
+| `cancel_during_refresh_is_hy008` | `auth-refresh-cancel`: a connection cancel inside the refresh window returns `HY008` and the retry does not run. |
+| `refresh_closed_connection_is_08003` | `auth-refresh-closed`: the original operation surfaces the reply's `08003` and does not retry. |
 
 ### Cross-implementation (`test-harness` with `--library`/`--dll`)
 

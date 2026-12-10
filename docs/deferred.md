@@ -353,8 +353,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   non-interactively from the cache or a refresh grant, sends
   `Request.refresh_auth = 37` carrying only the access token, and retries the
   operation once. The capability bit is `supports_auth_refresh = 7` in both
-  hello messages and `PROTOCOL_VERSION` stays 1. A refresh failure is `28000`;
-  a transport failure is `08S01`. Proactive refresh near expiry stays out of
+  hello messages and `PROTOCOL_VERSION` stays 1. A refresh-acquisition failure
+  is `28000`, a sidecar `success = false` reply surfaces its own `sql_state`,
+  and a transport failure is `08S01`. Proactive refresh near expiry stays out of
   v1. The lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples`
   implement it.
 - Needed: nothing; implementation is queued.

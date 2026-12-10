@@ -178,6 +178,9 @@ occurrence wins.
 
 `08001` is a connection-establishment failure; `08S01` stays reserved for the
 transport layer (ADR 0002) and is not used for data-source authorization.
+Mid-session token refresh is not a connection-establishment path: its
+acquisition failures follow ADR 0009 decision 6 and surface `28000` on the
+operation, not `08001`, as frozen in `auth-refresh-wire.md`.
 
 ## Shared test infrastructure contract
 

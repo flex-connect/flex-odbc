@@ -7,8 +7,8 @@
   `8-auth-cancel-connect`, and mid-session token refresh, whose reactive
   contract is decision 6 and is implemented by `8-oauth-refresh-wire` and
   `8-oauth-refresh-samples`. The wire shape, static credential families,
-  auth-config exchange, OAuth2 engine, interactive consent, discovery TTL, and
-  connect integration are landed; the remaining v1 limits are listed under
+  auth-config exchange, OAuth2 engine, interactive consent, and connect
+  integration are landed; the remaining v1 limits are listed under
   [Implementation status](#implementation-status) and in
   [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
@@ -550,7 +550,8 @@ frozen wire shape, host rules, sidecar behavior, tests, and SQLSTATEs are in
   `PROTOCOL_VERSION` stays 1; this is capability negotiation, like
   cancellation (ADR 0002).
 - **Signal.** When the data source rejects the connection's access token during
-  an operation, the sidecar returns the ordinary `OperationResponse` with
+  a data operation, the sidecar returns the operation's ordinary reply
+  (`OperationResponse`, or `GetInfoResponse` for `get_info`) with
   `success = false` and `sql_state = "28000"`, having performed no part of the
   operation and changed no state. Only an OAuth2 connection with the capability
   enabled treats that reply as a refresh trigger; every other family and every
@@ -577,17 +578,20 @@ frozen wire shape, host rules, sidecar behavior, tests, and SQLSTATEs are in
 - **Failure.** A refresh acquisition failure (no refresh token, `invalid_grant`,
   an OAuth `error`, a malformed response, a network or TLS failure, or an HTTP
   timeout) is `28000` on the original operation and sends no frame;
-  `invalid_grant` also evicts the cache entry. A malformed `RefreshAuthResponse`
-  is `HY000`. A transport failure or missed deadline on the refresh or retry is
-  `08S01` under ADR 0002 and kills the sidecar; no retry follows a transport
-  failure.
+  `invalid_grant` also evicts the cache entry. A `success = false` reply
+  surfaces the reply's `sql_state` (`08003`, `HY000`, or the sidecar's own
+  state) on the original operation and is not retried. A malformed
+  `RefreshAuthResponse` is `HY000`. A transport failure or missed deadline on
+  the refresh or retry is `08S01` under ADR 0002 and kills the sidecar; no
+  retry follows a transport failure.
 - **Cancel and deadline.** The application sees one blocking operation across
   the rejection, acquisition, refresh, and retry. A connection-level
   `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` that wins anywhere in that span makes
   the original operation `HY008`, cancels the in-flight request, and suppresses
   the retry; the host registers the refresh and retry as the connection's
   in-flight request. A statement-level `SQLCancel` stays advisory (no frame,
-  no abort). A canceled operation is never refreshed. Each request carries its
+  no abort), keeping its existing `SQL_SUCCESS`/`HYC00` rule. A canceled
+  operation is never refreshed. Each request carries its
   own `ipc.timeout.ms` deadline; the retry does not inherit the original
   budget. `OAuth2InteractiveTimeoutMs` does not apply because acquisition is
   never interactive.
@@ -666,7 +670,9 @@ default for a credential the data source rejects. `IM001` remains the repo's
 state for a host-side configuration defect (the same rule ADR 0008 §5 uses
 for transport material). `08001` is a connection-establishment failure;
 `08S01` is reserved for the transport layer (ADR 0002), not for data-source
-authorization.
+authorization. Mid-session token refresh is not a connection-establishment
+path: its acquisition failures follow decision 6 and surface `28000` on the
+operation, not `08001` (see `docs/test-specs/phase-8/auth-refresh-wire.md`).
 
 ### 9. Secret handling and redaction
 
