@@ -9,8 +9,10 @@
 #![allow(dead_code)]
 #![allow(unused_imports)]
 
+pub use std::collections::BTreeMap;
 pub use std::ffi::c_void;
 pub use std::path::{Path, PathBuf};
+pub use std::time::{Duration, Instant};
 
 pub use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 pub use libloading::{Library, Symbol};
@@ -445,6 +447,8 @@ pub const SQL_C_TYPE_DATE: i16 = 91;
 pub const SQL_C_TYPE_TIMESTAMP: i16 = 93;
 pub const SQL_C_DEFAULT: i16 = 99;
 pub const SQL_NULL_DATA: isize = -1;
+pub const SQL_NTS_LEN: i16 = -3;
+pub const SQL_DRIVER_NOPROMPT: u16 = 0;
 pub const SQL_SUCCESS_WITH_INFO: i16 = 1;
 pub const SQL_CLOSE: u16 = 0;
 pub const SQL_DROP: u16 = 1;
@@ -632,6 +636,195 @@ pub fn with_mock(body: impl FnOnce(&Library)) {
 
     let library = library();
     body(&library);
+}
+
+/// Run `body` against the real DLL with the mock sidecar in `mode` and the
+/// extra mock environment values.
+pub fn with_mock_env(mode: &str, extra: &[(&'static str, &str)], body: impl FnOnce(&Library)) {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let env = EnvGuard::new();
+    env.set("MOCK_SIDECAR_MODE", mode);
+    for &(name, value) in extra {
+        env.set(name, value);
+    }
+
+    let library = library();
+    body(&library);
+}
+
+/// An allocated environment and connection pair.
+pub struct Handles {
+    pub env: SqlHandle,
+    pub dbc: SqlHandle,
+}
+
+/// Allocate an ENV and a DBC through the real DLL.
+pub fn alloc_pair(library: &Library) -> Handles {
+    // SAFETY: the symbols have the ODBC ABI asserted above.
+    let alloc: Symbol<AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let mut env: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the output pointer is writable and the input is null.
+    assert_eq!(
+        unsafe { alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env) },
+        SQL_SUCCESS
+    );
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    // SAFETY: the output pointer is writable and the environment is live.
+    assert_eq!(unsafe { alloc(SQL_HANDLE_DBC, env, &mut dbc) }, SQL_SUCCESS);
+    Handles { env, dbc }
+}
+
+/// Free a DBC and its ENV through the real DLL.
+pub fn free_pair(library: &Library, handles: &Handles) {
+    // SAFETY: both handles are live.
+    let free: Symbol<FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    assert_eq!(unsafe { free(SQL_HANDLE_DBC, handles.dbc) }, SQL_SUCCESS);
+    assert_eq!(unsafe { free(SQL_HANDLE_ENV, handles.env) }, SQL_SUCCESS);
+}
+
+/// Connect with `SQLConnect` against the mock data source named `mock`.
+pub fn sql_connect(library: &Library, dbc: SqlHandle, user: &str, password: &str) -> SqlReturn {
+    sql_connect_to(library, dbc, "mock", user, password)
+}
+
+/// Connect with `SQLConnect` against the data source named `server`.
+pub fn sql_connect_to(
+    library: &Library,
+    dbc: SqlHandle,
+    server: &str,
+    user: &str,
+    password: &str,
+) -> SqlReturn {
+    let connect: Symbol<ConnectFn> = unsafe { library.get(b"SQLConnect\0") }.expect("SQLConnect");
+    let mut server = server.as_bytes().to_vec();
+    server.push(0);
+    let mut user = user.as_bytes().to_vec();
+    user.push(0);
+    let mut password = password.as_bytes().to_vec();
+    password.push(0);
+    // SAFETY: the buffers are NUL-terminated and the handle is live.
+    unsafe {
+        connect(
+            dbc,
+            server.as_mut_ptr(),
+            SQL_NTS_LEN,
+            user.as_mut_ptr(),
+            SQL_NTS_LEN,
+            password.as_mut_ptr(),
+            SQL_NTS_LEN,
+        )
+    }
+}
+
+/// Connect with `SQLDriverConnect` and the NOPROMPT completion mode.
+pub fn driver_connect(library: &Library, dbc: SqlHandle, text: &str) -> SqlReturn {
+    let connect: Symbol<DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let mut input = text.as_bytes().to_vec();
+    input.push(0);
+    let mut output = [0u8; 512];
+    // SAFETY: the input is NUL-terminated and the output is writable.
+    unsafe {
+        connect(
+            dbc,
+            std::ptr::null_mut(),
+            input.as_mut_ptr(),
+            SQL_NTS_LEN,
+            output.as_mut_ptr(),
+            output.len() as i16,
+            std::ptr::null_mut(),
+            SQL_DRIVER_NOPROMPT,
+        )
+    }
+}
+
+/// The SQLSTATE of the first diagnostic record on `handle`.
+pub fn diag_state(library: &Library, handle_type: i16, handle: SqlHandle) -> String {
+    let get: Symbol<GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let mut state = [0u8; 6];
+    let mut native: i32 = 0;
+    // SAFETY: the buffers are sized and the handle is live.
+    let return_code = unsafe {
+        get(
+            handle_type,
+            handle,
+            1,
+            state.as_mut_ptr(),
+            &mut native,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        )
+    };
+    assert_eq!(return_code, SQL_SUCCESS, "no diagnostic record");
+    String::from_utf8_lossy(&state[..5]).into_owned()
+}
+
+/// The message text of the first diagnostic record on `handle`.
+pub fn diag_message(library: &Library, handle_type: i16, handle: SqlHandle) -> String {
+    let get: Symbol<GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let mut state = [0u8; 6];
+    let mut native: i32 = 0;
+    let mut message = [0u8; 512];
+    let mut length: i16 = 0;
+    // SAFETY: the buffers are sized and the handle is live.
+    let return_code = unsafe {
+        get(
+            handle_type,
+            handle,
+            1,
+            state.as_mut_ptr(),
+            &mut native,
+            message.as_mut_ptr(),
+            message.len() as i16,
+            &mut length,
+        )
+    };
+    assert!(
+        return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO,
+        "missing diagnostic record (SQLGetDiagRec returned {return_code})"
+    );
+    let length = (length.max(0) as usize).min(message.len());
+    String::from_utf8_lossy(&message[..length]).into_owned()
+}
+
+/// Write a user-scope ODBC.INI data source into the fixture's test root.
+pub fn seed_user_dsn(name: &str, values: &BTreeMap<String, String>) {
+    use flex_odbc::setup::registry::{OdbcIni, Scope};
+    OdbcIni::from_env()
+        .write_dsn(Scope::User, name, "flex-odbc", values)
+        .unwrap_or_else(|error| panic!("seed DSN {name}: {error:?}"));
+}
+
+/// Wait, bounded, until the mock sidecar's report contains `line`.
+pub fn wait_for_report(path: &Path, line: &str, timeout: Duration) {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if std::fs::read_to_string(path)
+            .ok()
+            .is_some_and(|text| text.lines().any(|entry| entry == line))
+        {
+            return;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "the mock never reported {line:?}; report: {:?}",
+            std::fs::read_to_string(path).unwrap_or_default()
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 /// Read a `SQLULEN`-width statement attribute through the real DLL.
