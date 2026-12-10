@@ -18,6 +18,20 @@ when planning:
 whose dependency is an unfinished lane-1 task stays unrunnable until that task
 is `done`.
 
+## Hotfix and tooling tasks
+
+A task branch is `feat/<slug>` for feature work or `fix/<slug>` for a tooling
+hotfix (the queue runner, CI, or docs tooling). Claim and delivery accept both
+prefixes and reject every other one. The runner is the only automated merge
+path, so an out-of-queue PR on a rejected prefix has no owner and stays open —
+the prefix gate is why a hotfix must be a task on `feat/` or `fix/`.
+
+To hand an already-open hotfix PR to the runner, add a pending task whose
+`branch` is the PR's `fix/<slug>` branch and whose `stage` is `pr_open`. The
+runner claims it, checks the branch out in the lane, finds the open PR with
+`gh pr list --head <branch> --state open`, waits for its checks, and
+squash-merges it. Make sure no other worktree has the branch checked out.
+
 ## Rebalancing
 
 When a lane runner finds no runnable task of its own, it may move one runnable

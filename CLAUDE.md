@@ -183,7 +183,9 @@ Guardrails:
 ### Task queue
 
 `target/queue/tasks.json` is local, git-ignored scheduler state. One task is
-one function (D18) and one branch/PR. The main session never implements: it
+one function (D18) and one branch/PR; the branch is `feat/<slug>` for feature
+work or `fix/<slug>` for a tooling hotfix, and the runner refuses any other
+prefix. The main session never implements: it
 runs `.\scripts\queue-runner.ps1` (`/queue init|next|status|unblock`) and
 relays the result. The runner starts a fresh `claude -p` process per task, so
 the model context resets every task; that process is the task's architect and

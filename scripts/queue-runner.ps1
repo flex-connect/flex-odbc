@@ -73,7 +73,8 @@ PR, clears the claim and `last_error`, stamps `finished_at`, and appends a
 before the write.
 
 `-AddTask <file>` reads one JSON task record and appends it under the queue
-lock, refusing an existing id and any status other than `pending`. It applies
+lock, refusing an existing id, any status other than `pending`, and a `branch`
+that is neither `feat/<slug>` nor `fix/<slug>`. It applies
 the new-task defaults (`stage` fixture, zero attempts, no claim, no PR) and
 saves through the same normalizer, so the record lands at the bottom of its
 lane unless a `depends_on` moves it. A record without `touches` is never
@@ -157,8 +158,9 @@ network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestTooling` covers the diagram, attempt-summary, conflict-path,
-conflict-state, and replay-subject-gate helpers. `-SelfTestTriage` runs the
-blocked-task-recovery self-tests (error fingerprinting, transient
+conflict-state, task-branch-gate, and replay-subject-gate helpers.
+`-SelfTestTriage` runs the blocked-task-recovery self-tests (error
+fingerprinting, transient
 classification, the CI rerun setting, the triage budget guard, verdict parsing,
 the triage log path, and the auto-unblock decision) the same way, and
 `-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
@@ -178,8 +180,11 @@ owner PID is gone; a clean drain leaves no claim.
 
 A lane runner creates its branch from `origin/main` (`git fetch origin` then
 `git checkout -b <branch> origin/main`) and never checks out local `main`.
-Delivery merges from the feature branch, then fetches; it leaves the worktree
-on the feature branch, so two worktrees can deliver safely.
+A task branch is `feat/<slug>` for feature work or `fix/<slug>` for a tooling
+hotfix; claim and delivery reject every other prefix, so a hotfix PR can be
+delivered by the queue instead of being left open outside it. Delivery merges
+from the task branch, then fetches; it leaves the worktree on the task branch,
+so two worktrees can deliver safely.
 
 The per-machine, git-ignored `.claude/settings.local.json` must allow Agent,
 Skill, repo-scoped Write/Edit, and git add/commit/checkout/fetch/pull. The
@@ -290,6 +295,16 @@ function Get-TaskLane($Task) {
         throw "Task '$($Task.id)' has invalid queue '$value'; expected 1 or 2."
     }
     $lane
+}
+
+# A task branch is feat/<slug> for feature work or fix/<slug> for a tooling
+# hotfix. The claim and delivery gates reject every other prefix, so the
+# runner never pushes or merges a branch that is not a queued task's. Returns
+# $null when the branch is acceptable, otherwise the message to record.
+function Get-TaskBranchError([string]$Branch) {
+    if (-not $Branch) { return 'task has no branch' }
+    if ($Branch -match '^(feat|fix)/.') { return $null }
+    "branch '$Branch' is not a feat/ or fix/ branch"
 }
 
 function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
@@ -665,6 +680,10 @@ function Add-QueueTaskRecord($queue, $record) {
     $id = if ($record.PSObject.Properties['id']) { [string]$record.id } else { '' }
     if (-not $id) { throw '-AddTask task record has no id.' }
     [void](Get-TaskLane $record)
+    if ($record.PSObject.Properties['branch'] -and $record.branch) {
+        $branchError = Get-TaskBranchError ([string]$record.branch)
+        if ($branchError) { throw "-AddTask $branchError." }
+    }
     if (Find-Task $queue $id) {
         throw "Task '$id' already exists; use -Checkpoint to update it or -Remove first."
     }
@@ -1989,8 +2008,9 @@ function Invoke-Delivery([string]$TaskId) {
     $task = Find-Task $queue $TaskId
     if (-not $task) { return [pscustomobject]@{ Ok = $false; Message = 'task missing' } }
     $branch = [string]$task.branch
-    if ($branch -notmatch '^feat/') {
-        $message = "branch '$branch' is not a feat/ branch"
+    $branchError = Get-TaskBranchError $branch
+    if ($branchError) {
+        $message = $branchError
         $lock = Enter-QueueLock
         try {
             $queue = Read-Queue
@@ -3107,6 +3127,15 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (@(Get-ConflictPathsFromMergeTree @('0123456789abcdef') 0)).Count 0 'conflict-classification' 'a clean merge has no paths'
     Write-Host 'PASS conflict-classification'
 
+    # --- task-branch-gate --------------------------------------------------
+    Assert-TlTrue ($null -eq (Get-TaskBranchError 'feat/oauth-ca-proxy')) 'task-branch-gate' 'a feat/ branch is deliverable'
+    Assert-TlTrue ($null -eq (Get-TaskBranchError 'fix/queue-runner-hotfix')) 'task-branch-gate' 'a fix/ hotfix branch is deliverable'
+    Assert-TlTrue ($null -ne (Get-TaskBranchError 'test/smoke')) 'task-branch-gate' 'another prefix is refused'
+    Assert-TlTrue ($null -ne (Get-TaskBranchError 'feat')) 'task-branch-gate' 'a bare feat is refused'
+    Assert-TlTrue ($null -ne (Get-TaskBranchError 'feat/')) 'task-branch-gate' 'a prefix with no slug is refused'
+    Assert-TlTrue ($null -ne (Get-TaskBranchError '')) 'task-branch-gate' 'an empty branch is refused'
+    Write-Host 'PASS task-branch-gate'
+
     # --- conflict-repair-setting -------------------------------------------
     $savedVar = Get-Variable -Name ConflictRepairAttempts -Scope Script -ErrorAction SilentlyContinue
     $savedExists = $null -ne $savedVar
@@ -3152,6 +3181,11 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (@($q.tasks).Count) 2 'add-task-record' 'the record is appended'
     Apply-NormOrder $q | Out-Null
     Assert-TlEqual (Get-NormOrder $q) 'existing,audit' 'add-task-record' 'the appended task stays last in its lane'
+    $addedHotfix = Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'hotfix'; queue = 2; branch = 'fix/tooling' })
+    Assert-TlEqual $addedHotfix.branch 'fix/tooling' 'add-task-record' 'a fix/ task branch is accepted'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad-branch'; queue = 2; branch = 'test/smoke' }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'a branch that is neither feat/ nor fix/ must be refused'
     $threw = $false
     try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'existing'; queue = 2 }) } catch { $threw = $true }
     Assert-TlTrue $threw 'add-task-record' 'a duplicate id must be refused'
@@ -3608,8 +3642,8 @@ Do not implement, commit, push, or run builds.
         throw "planner produced no tasks; it may have written elsewhere. Queue: $QueuePath"
     }
     foreach ($task in $tasks) { [void](Get-TaskLane $task) }
-    $bad = @($tasks | Where-Object { $_.branch -and ([string]$_.branch) -notmatch '^feat/' })
-    if ($bad) { Write-Warning "Planner emitted non-feat/ branches: $($bad.id -join ', ')" }
+    $bad = @($tasks | Where-Object { $_.branch -and (Get-TaskBranchError ([string]$_.branch)) })
+    if ($bad) { Write-Warning "Planner emitted branches that are neither feat/ nor fix/: $($bad.id -join ', ')" }
     $untouched = @($tasks | Where-Object { @(Get-TaskTouches $_).Count -eq 0 })
     if ($untouched) { Write-Warning "Planner emitted tasks without touches (they will not be rebalanced): $($untouched.id -join ', ')" }
     Write-Stamped "planned $($tasks.Count) tasks (log: $script:LogPath)"
@@ -3863,9 +3897,10 @@ try {
                 }
             }
             if ($task) {
-                if ($task.branch -and ([string]$task.branch) -notmatch '^feat/') {
+                $branchError = if ($task.branch) { Get-TaskBranchError ([string]$task.branch) } else { $null }
+                if ($branchError) {
                     $task.status = 'blocked'
-                    $task.last_error = "branch '$($task.branch)' is not a feat/ branch"
+                    $task.last_error = $branchError
                     Save-Queue $queue
                     Write-Stamped ('<== {0} blocked: invalid branch {1}' -f $task.id, $task.branch)
                     $task = $null
