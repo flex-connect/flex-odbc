@@ -3,16 +3,21 @@
 //! `<issuer>/.well-known/openid-configuration` is fetched over HTTPS when an
 //! endpoint is absent and an issuer is known. The document's `issuer` must
 //! match the configured issuer after exactly one trailing slash is removed from
-//! each side. Metadata is cached per issuer for the process lifetime.
+//! each side. Metadata is cached per normalized issuer for a fixed five-minute
+//! TTL measured from fetch completion on a monotonic clock.
 
 use std::collections::HashMap;
-use std::sync::{Mutex, OnceLock};
-use std::time::Duration;
+use std::sync::{Arc, Condvar, Mutex, OnceLock};
+use std::time::{Duration, Instant};
 
 use serde_json::{Map, Value};
 
 use crate::oauth::http::HttpTransport;
-use crate::odbc::auth::AuthError;
+use crate::odbc::auth::{AuthError, STATE_CONNECTION};
+
+/// The fixed metadata lifetime, measured from fetch completion (ADR 0009
+/// decision 6). It has no configuration key.
+const DISCOVERY_TTL: Duration = Duration::from_secs(300);
 
 /// The endpoints discovery supplies.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -23,11 +28,37 @@ pub(crate) struct DiscoveryMetadata {
     pub device_authorization_endpoint: Option<String>,
 }
 
+/// One cached document and the monotonic time its fetch completed.
+struct CacheEntry {
+    metadata: DiscoveryMetadata,
+    fetched_at: Duration,
+}
+
+/// One in-flight fetch, shared by every acquisition for the same issuer.
+struct Flight {
+    result: Mutex<Option<Result<DiscoveryMetadata, AuthError>>>,
+    done: Condvar,
+    #[cfg(test)]
+    waiters: std::sync::atomic::AtomicUsize,
+}
+
+impl Flight {
+    fn new() -> Self {
+        Self {
+            result: Mutex::new(None),
+            done: Condvar::new(),
+            #[cfg(test)]
+            waiters: std::sync::atomic::AtomicUsize::new(0),
+        }
+    }
+}
+
 /// A per-issuer metadata cache. The engine uses [`global_cache`]; tests build a
 /// local one so they never share state.
 #[derive(Default)]
 pub(crate) struct DiscoveryCache {
-    entries: Mutex<HashMap<String, DiscoveryMetadata>>,
+    entries: Mutex<HashMap<String, CacheEntry>>,
+    flights: Mutex<HashMap<String, Arc<Flight>>>,
 }
 
 impl DiscoveryCache {
@@ -35,19 +66,130 @@ impl DiscoveryCache {
         Self::default()
     }
 
-    fn get(&self, issuer: &str) -> Option<DiscoveryMetadata> {
-        self.entries
+    /// A metadata clone when the entry is younger than [`DISCOVERY_TTL`]. A
+    /// stale entry is never served.
+    fn fresh(&self, key: &str, now: Duration) -> Option<DiscoveryMetadata> {
+        let entries = self
+            .entries
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .get(issuer)
-            .cloned()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.get(key).and_then(|entry| {
+            (now.saturating_sub(entry.fetched_at) < DISCOVERY_TTL).then(|| entry.metadata.clone())
+        })
     }
 
-    fn insert(&self, issuer: String, metadata: DiscoveryMetadata) {
-        self.entries
+    /// Fetch `key` once, sharing the result with every concurrent acquisition.
+    ///
+    /// The leader runs `fetch` without holding a lock; a waiter blocks until
+    /// the leader publishes. A success replaces the entry and sets its
+    /// `fetched_at` to the clock reading taken after the fetch returned; a
+    /// failure leaves any previous entry unchanged and is returned to every
+    /// waiter. A non-forced leader re-checks freshness after it wins the
+    /// flight, so a delayed acquisition cannot issue a second GET for an entry
+    /// a previous leader already refreshed.
+    fn acquire<F>(
+        &self,
+        key: &str,
+        clock: &dyn Fn() -> Duration,
+        reuse_fresh: bool,
+        fetch: F,
+    ) -> Result<DiscoveryMetadata, AuthError>
+    where
+        F: FnOnce() -> Result<DiscoveryMetadata, AuthError>,
+    {
+        let (flight, leader) = {
+            let mut flights = self
+                .flights
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            match flights.get(key) {
+                Some(flight) => (Arc::clone(flight), false),
+                None => {
+                    let flight = Arc::new(Flight::new());
+                    flights.insert(key.to_owned(), Arc::clone(&flight));
+                    (flight, true)
+                }
+            }
+        };
+
+        if leader {
+            let result = if reuse_fresh {
+                match self.fresh(key, clock()) {
+                    Some(metadata) => Ok(metadata),
+                    None => {
+                        let fetched = fetch();
+                        self.store(key, fetched, clock())
+                    }
+                }
+            } else {
+                let fetched = fetch();
+                self.store(key, fetched, clock())
+            };
+            let mut published = flight
+                .result
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *published = Some(result.clone());
+            flight.done.notify_all();
+            drop(published);
+            self.flights
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .remove(key);
+            result
+        } else {
+            #[cfg(test)]
+            flight
+                .waiters
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+            let mut published = flight
+                .result
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            loop {
+                if let Some(result) = published.as_ref() {
+                    return result.clone();
+                }
+                published = flight
+                    .done
+                    .wait(published)
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+            }
+        }
+    }
+
+    /// Store a successful fetch and return it. `fetched_at` is the clock
+    /// reading taken after the fetch completed.
+    fn store(
+        &self,
+        key: &str,
+        result: Result<DiscoveryMetadata, AuthError>,
+        fetched_at: Duration,
+    ) -> Result<DiscoveryMetadata, AuthError> {
+        if let Ok(metadata) = &result {
+            self.entries
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .insert(
+                    key.to_owned(),
+                    CacheEntry {
+                        metadata: metadata.clone(),
+                        fetched_at,
+                    },
+                );
+        }
+        result
+    }
+
+    /// How many acquisitions are waiting on the in-flight fetch for `key`.
+    #[cfg(test)]
+    fn waiters(&self, key: &str) -> usize {
+        self.flights
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(issuer, metadata);
+            .get(key)
+            .map(|flight| flight.waiters.load(std::sync::atomic::Ordering::SeqCst))
+            .unwrap_or(0)
     }
 }
 
@@ -57,27 +199,66 @@ pub(crate) fn global_cache() -> &'static DiscoveryCache {
     CACHE.get_or_init(DiscoveryCache::new)
 }
 
+/// The monotonic time the discovery TTL uses: the installed scripted clock in
+/// tests, otherwise a process-global monotonic system clock.
+pub(crate) fn now() -> Duration {
+    if let Some(clock) = SCRIPTED_DISCOVERY_CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .clone()
+    {
+        return clock.now();
+    }
+    static ORIGIN: OnceLock<Instant> = OnceLock::new();
+    ORIGIN.get_or_init(Instant::now).elapsed()
+}
+
 /// Fetch or reuse the metadata for `issuer`.
 pub(crate) fn discover(
     issuer: &str,
     transport: &dyn HttpTransport,
     timeout: Duration,
 ) -> Result<DiscoveryMetadata, AuthError> {
-    discover_with_cache(global_cache(), issuer, transport, timeout)
+    discover_with_cache(global_cache(), issuer, transport, timeout, &now)
 }
 
-/// Fetch or reuse metadata against an explicit cache.
+/// Fetch or reuse metadata against an explicit cache and clock source.
+///
+/// `clock` is read for the freshness check and again after a fetch returns, so
+/// `fetched_at` is the monotonic time the fetch completed.
 pub(crate) fn discover_with_cache(
     cache: &DiscoveryCache,
     issuer: &str,
     transport: &dyn HttpTransport,
     timeout: Duration,
+    clock: &dyn Fn() -> Duration,
 ) -> Result<DiscoveryMetadata, AuthError> {
     let key = strip_one_trailing_slash(issuer).to_owned();
-    if let Some(metadata) = cache.get(&key) {
+    if let Some(metadata) = cache.fresh(&key, clock()) {
         return Ok(metadata);
     }
+    cache.acquire(&key, clock, true, || fetch(&key, transport, timeout))
+}
 
+/// Force one metadata re-fetch, bypassing the freshness check, against an
+/// explicit cache and clock source. The completion reading is stored.
+pub(crate) fn refetch_with_cache(
+    cache: &DiscoveryCache,
+    issuer: &str,
+    transport: &dyn HttpTransport,
+    timeout: Duration,
+    clock: &dyn Fn() -> Duration,
+) -> Result<DiscoveryMetadata, AuthError> {
+    let key = strip_one_trailing_slash(issuer).to_owned();
+    cache.acquire(&key, clock, false, || fetch(&key, transport, timeout))
+}
+
+/// Fetch and parse one discovery document.
+fn fetch(
+    key: &str,
+    transport: &dyn HttpTransport,
+    timeout: Duration,
+) -> Result<DiscoveryMetadata, AuthError> {
     let url = format!("{key}/.well-known/openid-configuration");
     let response = transport.get_json(&url, timeout).map_err(|error| {
         AuthError::connection(format!(
@@ -91,10 +272,118 @@ pub(crate) fn discover_with_cache(
             response.status
         )));
     }
+    parse(key, &response.body)
+}
 
-    let metadata = parse(&key, &response.body)?;
-    cache.insert(key, metadata.clone());
-    Ok(metadata)
+/// The best-effort metadata re-fetch after a token request's transport failure
+/// (ADR 0009 decision 6).
+///
+/// When the token endpoint came from discovery and the request failed with a
+/// transport error, one forced re-fetch runs. The caller keeps the original
+/// error and does not retry the token request; a failed re-fetch leaves the
+/// previous metadata unchanged.
+pub(crate) struct TokenFailureRefetch<'a> {
+    cache: &'a DiscoveryCache,
+    issuer: Option<&'a str>,
+    transport: &'a dyn HttpTransport,
+    timeout: Duration,
+    clock: &'a dyn Fn() -> Duration,
+}
+
+impl<'a> TokenFailureRefetch<'a> {
+    pub(crate) fn new(
+        cache: &'a DiscoveryCache,
+        issuer: Option<&'a str>,
+        transport: &'a dyn HttpTransport,
+        timeout: Duration,
+        clock: &'a dyn Fn() -> Duration,
+    ) -> Self {
+        Self {
+            cache,
+            issuer,
+            transport,
+            timeout,
+            clock,
+        }
+    }
+
+    /// Return `token` unchanged, after at most one forced re-fetch when it is a
+    /// transport failure against a discovered endpoint.
+    pub(crate) fn guard<T>(
+        &self,
+        token_discovered: bool,
+        token: Result<T, AuthError>,
+    ) -> Result<T, AuthError> {
+        if token_discovered
+            && let Some(issuer) = self.issuer
+            && let Err(error) = &token
+            && error.sql_state == STATE_CONNECTION
+        {
+            let _ =
+                refetch_with_cache(self.cache, issuer, self.transport, self.timeout, self.clock);
+        }
+        token
+    }
+}
+
+/// A scripted monotonic clock for the discovery TTL tests.
+pub struct ScriptedDiscoveryClock {
+    now: Mutex<Duration>,
+}
+
+impl Default for ScriptedDiscoveryClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl ScriptedDiscoveryClock {
+    /// A clock starting at zero.
+    pub fn new() -> Self {
+        Self {
+            now: Mutex::new(Duration::ZERO),
+        }
+    }
+
+    /// Advance the monotonic time.
+    pub fn advance(&self, duration: Duration) {
+        let mut now = self
+            .now
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        *now = now.saturating_add(duration);
+    }
+
+    /// The current monotonic time.
+    pub fn now(&self) -> Duration {
+        *self
+            .now
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+/// Test seam: the clock the discovery TTL uses instead of the system clock.
+static SCRIPTED_DISCOVERY_CLOCK: Mutex<Option<Arc<ScriptedDiscoveryClock>>> = Mutex::new(None);
+
+/// Install a scripted discovery clock and return a handle the caller keeps to
+/// advance it.
+pub fn install_scripted_discovery_clock(
+    clock: ScriptedDiscoveryClock,
+) -> Arc<ScriptedDiscoveryClock> {
+    let clock = Arc::new(clock);
+    *SCRIPTED_DISCOVERY_CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(Arc::clone(&clock));
+    clock
+}
+
+/// Remove and return the installed scripted discovery clock, if any.
+pub fn take_scripted_discovery_clock() -> Option<Arc<ScriptedDiscoveryClock>> {
+    SCRIPTED_DISCOVERY_CLOCK
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .take()
 }
 
 /// Remove exactly one trailing `/` (the spec's trailing-slash rule).
@@ -175,57 +464,89 @@ fn required_string(object: &Map<String, Value>, field: &str) -> Result<String, A
 
 #[cfg(test)]
 mod tests {
-    use std::sync::Mutex;
     use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::{Arc, Mutex};
 
     use super::*;
-    use crate::oauth::http::{HttpError, HttpResponse};
+    use crate::oauth::http::{FormRequest, HttpError, HttpResponse};
 
+    const TIMEOUT: Duration = Duration::from_secs(5);
+    const ISSUER: &str = "https://issuer.example";
+    const OTHER_ISSUER: &str = "https://other.example";
+
+    /// A clock source frozen at one explicit reading.
+    fn constant(now: Duration) -> impl Fn() -> Duration {
+        move || now
+    }
+
+    fn response(body: &str) -> Result<HttpResponse, HttpError> {
+        Ok(HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: body.as_bytes().to_vec(),
+        })
+    }
+
+    fn network_failure() -> Result<HttpResponse, HttpError> {
+        Err(HttpError::new("TLS handshake failed"))
+    }
+
+    /// A transport with a queue of discovery replies (the last repeats) and a
+    /// token reply.
     struct FakeTransport {
         requests: Mutex<Vec<String>>,
-        response: Result<HttpResponse, HttpError>,
-        count: AtomicUsize,
+        replies: Mutex<Vec<Result<HttpResponse, HttpError>>>,
+        reply_index: AtomicUsize,
+        post_reply: Mutex<Result<HttpResponse, HttpError>>,
+        posts: AtomicUsize,
     }
 
     impl FakeTransport {
         fn responding(body: &str) -> Self {
-            Self {
-                requests: Mutex::new(Vec::new()),
-                response: Ok(HttpResponse {
-                    status: 200,
-                    headers: Vec::new(),
-                    body: body.as_bytes().to_vec(),
-                }),
-                count: AtomicUsize::new(0),
-            }
+            Self::sequence(vec![response(body)])
         }
 
         fn failing() -> Self {
+            Self::sequence(vec![network_failure()])
+        }
+
+        fn sequence(replies: Vec<Result<HttpResponse, HttpError>>) -> Self {
             Self {
                 requests: Mutex::new(Vec::new()),
-                response: Err(HttpError::new("TLS handshake failed")),
-                count: AtomicUsize::new(0),
+                replies: Mutex::new(replies),
+                reply_index: AtomicUsize::new(0),
+                post_reply: Mutex::new(network_failure()),
+                posts: AtomicUsize::new(0),
             }
         }
 
         fn requests(&self) -> Vec<String> {
             self.requests.lock().expect("requests").clone()
         }
+
+        fn gets(&self) -> usize {
+            self.requests.lock().expect("requests").len()
+        }
+
+        fn posts(&self) -> usize {
+            self.posts.load(Ordering::SeqCst)
+        }
     }
 
     impl HttpTransport for FakeTransport {
         fn get_json(&self, url: &str, _: Duration) -> Result<HttpResponse, HttpError> {
-            self.count.fetch_add(1, Ordering::SeqCst);
             self.requests.lock().expect("requests").push(url.to_owned());
-            self.response.clone()
+            let index = self.reply_index.fetch_add(1, Ordering::SeqCst);
+            let replies = self.replies.lock().expect("replies");
+            replies
+                .get(index)
+                .cloned()
+                .unwrap_or_else(|| replies.last().expect("a discovery reply").clone())
         }
 
-        fn post_form(
-            &self,
-            _: &crate::oauth::http::FormRequest,
-            _: Duration,
-        ) -> Result<HttpResponse, HttpError> {
-            panic!("discovery must not POST")
+        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            self.posts.fetch_add(1, Ordering::SeqCst);
+            self.post_reply.lock().expect("post reply").clone()
         }
     }
 
@@ -235,13 +556,34 @@ mod tests {
         )
     }
 
+    fn issuer_document(issuer: &str) -> String {
+        document(
+            issuer,
+            "https://issuer.example/authorize",
+            "https://issuer.example/token",
+        )
+    }
+
     fn discover(transport: &FakeTransport, issuer: &str) -> Result<DiscoveryMetadata, AuthError> {
         discover_with_cache(
             &DiscoveryCache::new(),
             issuer,
             transport,
-            Duration::from_secs(5),
+            TIMEOUT,
+            &constant(Duration::ZERO),
         )
+    }
+
+    fn token_attempt(transport: &FakeTransport) -> Result<(), AuthError> {
+        let request = FormRequest {
+            url: "https://issuer.example/token".to_owned(),
+            fields: vec![("grant_type".to_owned(), "client_credentials".to_owned())],
+            basic_authorization: None,
+        };
+        transport
+            .post_form(&request, TIMEOUT)
+            .map(|_| ())
+            .map_err(|error| AuthError::connection(error.message))
     }
 
     #[test]
@@ -366,27 +708,352 @@ mod tests {
     }
 
     #[test]
-    fn discovery_metadata_is_cached_per_issuer_for_the_process_lifetime() {
-        let transport = FakeTransport::responding(&document(
-            "https://issuer.example",
-            "https://issuer.example/authorize",
-            "https://issuer.example/token",
-        ));
+    fn discovery_metadata_is_cached_per_issuer_for_the_ttl() {
+        let transport = FakeTransport::sequence(vec![
+            response(&issuer_document(ISSUER)),
+            response(&document(
+                OTHER_ISSUER,
+                "https://other.example/authorize",
+                "https://other.example/token",
+            )),
+        ]);
         let cache = DiscoveryCache::new();
         discover_with_cache(
             &cache,
-            "https://issuer.example",
+            ISSUER,
             &transport,
-            Duration::from_secs(5),
+            TIMEOUT,
+            &constant(Duration::ZERO),
         )
         .expect("first");
         discover_with_cache(
             &cache,
-            "https://issuer.example",
+            ISSUER,
             &transport,
-            Duration::from_secs(5),
+            TIMEOUT,
+            &constant(Duration::from_secs(299)),
         )
-        .expect("second");
-        assert_eq!(transport.count.load(Ordering::SeqCst), 1);
+        .expect("reused within the TTL");
+        // A trailing slash normalizes to the same entry.
+        discover_with_cache(
+            &cache,
+            "https://issuer.example/",
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(299)),
+        )
+        .expect("normalized reuse");
+        assert_eq!(
+            transport.gets(),
+            1,
+            "the fresh entry must not be re-fetched"
+        );
+
+        // A different normalized issuer is a different key.
+        discover_with_cache(
+            &cache,
+            OTHER_ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(299)),
+        )
+        .expect("a different issuer fetches");
+        assert_eq!(transport.gets(), 2);
+    }
+
+    #[test]
+    fn discovery_metadata_is_refetched_at_the_ttl_boundary() {
+        let transport = FakeTransport::responding(&issuer_document(ISSUER));
+        let cache = DiscoveryCache::new();
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("first");
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(299)),
+        )
+        .expect("299 s is fresh");
+        assert_eq!(transport.gets(), 1);
+
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(300)),
+        )
+        .expect("300 s is stale");
+        assert_eq!(transport.gets(), 2, "exactly one re-fetch at the boundary");
+
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(599)),
+        )
+        .expect("299 s after the reset is fresh");
+        assert_eq!(transport.gets(), 2);
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(600)),
+        )
+        .expect("300 s after the reset is stale");
+        assert_eq!(transport.gets(), 3);
+    }
+
+    #[test]
+    fn expired_discovery_refetch_failure_surfaces_the_discovery_mapping() {
+        for (second, state) in [
+            (response("{ this is not JSON"), "HY000"),
+            (
+                response(&document(
+                    OTHER_ISSUER,
+                    "https://other.example/authorize",
+                    "https://other.example/token",
+                )),
+                "IM001",
+            ),
+            (network_failure(), "08001"),
+        ] {
+            let transport =
+                FakeTransport::sequence(vec![response(&issuer_document(ISSUER)), second]);
+            let cache = DiscoveryCache::new();
+            discover_with_cache(
+                &cache,
+                ISSUER,
+                &transport,
+                TIMEOUT,
+                &constant(Duration::ZERO),
+            )
+            .expect("seed");
+            let error = discover_with_cache(
+                &cache,
+                ISSUER,
+                &transport,
+                TIMEOUT,
+                &constant(Duration::from_secs(300)),
+            )
+            .expect_err("the stale entry is not served");
+            assert_eq!(error.sql_state, state);
+            assert_eq!(transport.gets(), 2);
+
+            // The failed entry stays stale, so the next acquisition fetches
+            // again instead of serving metadata past its TTL.
+            let error = discover_with_cache(
+                &cache,
+                ISSUER,
+                &transport,
+                TIMEOUT,
+                &constant(Duration::from_secs(301)),
+            )
+            .expect_err("the next acquisition fetches again");
+            assert_eq!(error.sql_state, state);
+            assert_eq!(transport.gets(), 3);
+        }
+    }
+
+    /// A transport whose first GET blocks until a second acquisition joins the
+    /// shared flight, then fails every GET.
+    struct GatedFailingTransport {
+        cache: Arc<DiscoveryCache>,
+        key: String,
+        gets: AtomicUsize,
+    }
+
+    impl HttpTransport for GatedFailingTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            if self.gets.fetch_add(1, Ordering::SeqCst) == 0 {
+                while self.cache.waiters(&self.key) == 0 {
+                    std::thread::yield_now();
+                }
+            }
+            network_failure()
+        }
+
+        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("discovery must not POST")
+        }
+    }
+
+    #[test]
+    fn discovery_refetch_is_single_flight_per_issuer() {
+        let cache = Arc::new(DiscoveryCache::new());
+        let seed = FakeTransport::responding(&issuer_document(ISSUER));
+        discover_with_cache(&cache, ISSUER, &seed, TIMEOUT, &constant(Duration::ZERO))
+            .expect("seed");
+
+        let transport = Arc::new(GatedFailingTransport {
+            cache: Arc::clone(&cache),
+            key: ISSUER.to_owned(),
+            gets: AtomicUsize::new(0),
+        });
+        let handles: Vec<_> = (0..2)
+            .map(|_| {
+                let cache = Arc::clone(&cache);
+                let transport = Arc::clone(&transport);
+                std::thread::spawn(move || {
+                    discover_with_cache(
+                        &cache,
+                        ISSUER,
+                        &*transport,
+                        TIMEOUT,
+                        &constant(Duration::from_secs(300)),
+                    )
+                })
+            })
+            .collect();
+
+        let results: Vec<_> = handles
+            .into_iter()
+            .map(|handle| handle.join().expect("thread"))
+            .collect();
+        assert_eq!(
+            transport.gets.load(Ordering::SeqCst),
+            1,
+            "two concurrent acquisitions share one GET"
+        );
+        for result in results {
+            let error = result.expect_err("the shared failure");
+            assert_eq!(error.sql_state, "08001");
+        }
+    }
+
+    #[test]
+    fn token_transport_failure_refetches_discovery_once_without_retrying_the_token_request() {
+        let transport = FakeTransport::responding(&issuer_document(ISSUER));
+        let cache = DiscoveryCache::new();
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("seed");
+
+        let clock = constant(Duration::from_secs(10));
+        let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
+        let guarded = refetch.guard(true, token_attempt(&transport));
+        assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
+        assert_eq!(transport.posts(), 1, "the token request is not retried");
+        assert_eq!(transport.gets(), 2, "exactly one metadata re-fetch");
+
+        // The successful re-fetch reset the TTL from now = 10.
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(309)),
+        )
+        .expect("299 s after the reset is fresh");
+        assert_eq!(transport.gets(), 2);
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(310)),
+        )
+        .expect("300 s after the reset is stale");
+        assert_eq!(transport.gets(), 3);
+    }
+
+    #[test]
+    fn token_transport_failure_with_a_failed_refetch_keeps_the_previous_metadata() {
+        let transport =
+            FakeTransport::sequence(vec![response(&issuer_document(ISSUER)), network_failure()]);
+        let cache = DiscoveryCache::new();
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("seed");
+
+        let clock = constant(Duration::from_secs(250));
+        let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
+        let guarded = refetch.guard(true, token_attempt(&transport));
+        assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
+        assert_eq!(transport.gets(), 2);
+
+        // The previous metadata and its original `fetched_at` are unchanged.
+        let metadata = discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(299)),
+        )
+        .expect("the previous metadata");
+        assert_eq!(metadata.token_endpoint, "https://issuer.example/token");
+        assert_eq!(transport.gets(), 2);
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(300)),
+        )
+        .expect_err("the original 300 s boundary is still in force");
+        assert_eq!(transport.gets(), 3);
+    }
+
+    #[test]
+    fn non_transport_token_failure_does_not_refetch_discovery() {
+        let transport = FakeTransport::responding(&issuer_document(ISSUER));
+        let cache = DiscoveryCache::new();
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("seed");
+        let clock = constant(Duration::from_secs(10));
+        let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
+
+        for error in [
+            AuthError::authorization("the token endpoint rejected the grant"),
+            AuthError::protocol("the token response is malformed"),
+        ] {
+            let guarded: Result<(), AuthError> = refetch.guard(true, Err(error));
+            assert!(guarded.is_err());
+        }
+        assert_eq!(transport.gets(), 1, "only the seed fetch");
+    }
+
+    #[test]
+    fn explicit_token_endpoint_does_not_refetch_discovery() {
+        let transport = FakeTransport::responding(&issuer_document(ISSUER));
+        let cache = DiscoveryCache::new();
+        discover_with_cache(
+            &cache,
+            ISSUER,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("seed");
+        let clock = constant(Duration::from_secs(10));
+        let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
+        let guarded: Result<(), AuthError> = refetch.guard(false, Err(AuthError::connection("x")));
+        assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
+        assert_eq!(transport.gets(), 1, "an explicit endpoint never refetches");
     }
 }

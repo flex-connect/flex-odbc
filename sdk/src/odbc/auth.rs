@@ -35,6 +35,9 @@ pub use crate::oauth::device::{
     install_scripted_device_code_clock, install_scripted_device_code_presenter,
     take_scripted_device_code_clock, take_scripted_device_code_presenter,
 };
+pub use crate::oauth::discovery::{
+    ScriptedDiscoveryClock, install_scripted_discovery_clock, take_scripted_discovery_clock,
+};
 pub use crate::oauth::http::{
     DeviceAuthorizationMode, DiscoveryMode, RecordedHttpRequest, ScriptedTransport, TokenMode,
     install_scripted_transport, take_scripted_transport,
@@ -581,6 +584,9 @@ struct Endpoints {
     authorization: Option<String>,
     token: String,
     device_authorization: Option<String>,
+    /// Whether the token endpoint came from discovery rather than an explicit
+    /// `OAuth2TokenEndpoint` (ADR 0009 decision 6).
+    token_discovered: bool,
 }
 
 /// Resolve the token endpoint (and the flow's other endpoint), fetching OIDC
@@ -603,6 +609,7 @@ fn resolve_endpoints(
             authorization: config.authorization_endpoint.clone(),
             token,
             device_authorization: config.device_authorization_endpoint.clone(),
+            token_discovered: false,
         }
     } else {
         let Some(issuer) = config.issuer.as_deref() else {
@@ -625,6 +632,7 @@ fn resolve_endpoints(
                 .device_authorization_endpoint
                 .clone()
                 .or(metadata.device_authorization_endpoint),
+            token_discovered: config.token_endpoint.is_none(),
         }
     };
 
@@ -702,6 +710,7 @@ pub(crate) fn acquire_oauth2(
     }
 
     let endpoints = resolve_endpoints(config, transport)?;
+    let token_discovered = endpoints.token_discovered;
     let token_endpoint = endpoints.token.clone();
     let issuer = endpoints.issuer.clone();
     let key = CacheKey::new(
@@ -713,82 +722,99 @@ pub(crate) fn acquire_oauth2(
         uid,
     );
 
+    // A transport failure against a discovered token endpoint forces one
+    // best-effort metadata re-fetch; the original error is still returned and
+    // the token request is never retried (ADR 0009 decision 6).
+    let refetch_issuer = issuer.clone();
+    let refetch_clock = discovery::now;
+    let refetch = discovery::TokenFailureRefetch::new(
+        discovery::global_cache(),
+        refetch_issuer.as_deref(),
+        transport,
+        config.http_timeout,
+        &refetch_clock,
+    );
+
     let entry = cache.acquire(
         &key,
         now,
         allow_interactive,
         || {
-            if let Some(refresh_token) = &config.refresh_token {
-                let request =
-                    token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
-                return token::exchange(transport, &request, config.http_timeout);
-            }
-            match config.flow {
-                Flow::ClientCredentials => {
-                    let request = token::client_credentials_request(config, &token_endpoint)?;
-                    token::exchange(transport, &request, config.http_timeout)
+            let token = (|| {
+                if let Some(refresh_token) = &config.refresh_token {
+                    let request =
+                        token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
+                    return token::exchange(transport, &request, config.http_timeout);
                 }
-                Flow::AuthorizationCode => {
-                    let Some(interactive) = seams.interactive else {
-                        return Err(AuthError::authorization(
-                            "interactive consent is required for the OAuth2 authorization-code flow",
-                        ));
-                    };
-                    if !allow_interactive {
-                        return Err(AuthError::authorization(
-                            "interactive consent is required for the OAuth2 authorization-code flow",
-                        ));
+                match config.flow {
+                    Flow::ClientCredentials => {
+                        let request = token::client_credentials_request(config, &token_endpoint)?;
+                        token::exchange(transport, &request, config.http_timeout)
                     }
-                    let verifier = CodeVerifier::generate()?;
-                    let state = pkce::generate_state()?;
-                    let mut endpoint_config = config.clone();
-                    endpoint_config.authorization_endpoint = endpoints.authorization.clone();
-                    let url = pkce::authorization_url(&endpoint_config, &verifier, &state)?;
-                    let grant = interactive.authorize(&url, &state, &verifier)?;
-                    let mut exchange_config = config.clone();
-                    exchange_config.redirect_uri = grant.redirect_uri;
-                    let request = token::authorization_code_request(
-                        &exchange_config,
-                        &token_endpoint,
-                        &grant.code,
-                        verifier.expose(),
-                    )?;
-                    token::exchange(transport, &request, config.http_timeout)
-                }
-                Flow::DeviceCode => {
-                    // The consent check runs before the device authorization
-                    // request, so a NOPROMPT connect issues no code.
-                    if !allow_interactive {
-                        return Err(AuthError::authorization(
-                            "interactive consent is required for the OAuth2 device authorization grant",
-                        ));
+                    Flow::AuthorizationCode => {
+                        let Some(interactive) = seams.interactive else {
+                            return Err(AuthError::authorization(
+                                "interactive consent is required for the OAuth2 authorization-code flow",
+                            ));
+                        };
+                        if !allow_interactive {
+                            return Err(AuthError::authorization(
+                                "interactive consent is required for the OAuth2 authorization-code flow",
+                            ));
+                        }
+                        let verifier = CodeVerifier::generate()?;
+                        let state = pkce::generate_state()?;
+                        let mut endpoint_config = config.clone();
+                        endpoint_config.authorization_endpoint = endpoints.authorization.clone();
+                        let url = pkce::authorization_url(&endpoint_config, &verifier, &state)?;
+                        let grant = interactive.authorize(&url, &state, &verifier)?;
+                        let mut exchange_config = config.clone();
+                        exchange_config.redirect_uri = grant.redirect_uri;
+                        let request = token::authorization_code_request(
+                            &exchange_config,
+                            &token_endpoint,
+                            &grant.code,
+                            verifier.expose(),
+                        )?;
+                        token::exchange(transport, &request, config.http_timeout)
                     }
-                    let Some(device_seams) = seams.device.as_ref() else {
-                        return Err(AuthError::protocol(
-                            "the OAuth2 device-flow seams are unavailable",
-                        ));
-                    };
-                    let device_endpoint = discovery::device_authorization_endpoint(
-                        endpoints.device_authorization.as_deref(),
-                    )?;
-                    device::acquire(
-                        config,
-                        transport,
-                        device_endpoint,
-                        &token_endpoint,
-                        device::DeviceRunner {
-                            presenter: device_seams.presenter,
-                            clock: device_seams.clock,
-                            browser: device_seams.browser,
-                            cancel: seams.cancel,
-                        },
-                    )
+                    Flow::DeviceCode => {
+                        // The consent check runs before the device authorization
+                        // request, so a NOPROMPT connect issues no code.
+                        if !allow_interactive {
+                            return Err(AuthError::authorization(
+                                "interactive consent is required for the OAuth2 device authorization grant",
+                            ));
+                        }
+                        let Some(device_seams) = seams.device.as_ref() else {
+                            return Err(AuthError::protocol(
+                                "the OAuth2 device-flow seams are unavailable",
+                            ));
+                        };
+                        let device_endpoint = discovery::device_authorization_endpoint(
+                            endpoints.device_authorization.as_deref(),
+                        )?;
+                        device::acquire(
+                            config,
+                            transport,
+                            device_endpoint,
+                            &token_endpoint,
+                            device::DeviceRunner {
+                                presenter: device_seams.presenter,
+                                clock: device_seams.clock,
+                                browser: device_seams.browser,
+                                cancel: seams.cancel,
+                            },
+                        )
+                    }
                 }
-            }
+            })();
+            refetch.guard(token_discovered, token)
         },
         |refresh_token| {
-            let request = token::refresh_request(config, &token_endpoint, refresh_token)?;
-            token::exchange(transport, &request, config.http_timeout)
+            let token = token::refresh_request(config, &token_endpoint, refresh_token)
+                .and_then(|request| token::exchange(transport, &request, config.http_timeout));
+            refetch.guard(token_discovered, token)
         },
     )?;
 
