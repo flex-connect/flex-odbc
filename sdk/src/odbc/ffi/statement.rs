@@ -1603,14 +1603,7 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
 pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
-        unsafe {
-            fetch_rowset(
-                statement_handle,
-                SQL_FETCH_NEXT,
-                0,
-                FetchContract::Standard,
-            )
-        }
+        unsafe { fetch_rowset(statement_handle, SQL_FETCH_NEXT, 0, FetchContract::Standard) }
     })
 }
 
