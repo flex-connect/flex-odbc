@@ -28,6 +28,21 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-09 — Windows integrated and certificate authentication contract proposed; acceptance pending — open
+- Found by: architect, task `8-auth-integrated-cert-adr`
+- Observed: `Trusted_Connection`/SSPI and certificate-based data-source
+  authentication have no family or wire shape. They are separate from the
+  gRPC mutual TLS in ADR 0008.
+- Expected: ADR 0011 (proposed) defines the inference keys and precedence, the
+  `IntegratedAuth`/`CertificateAuth` variants and hello bits, the sidecar-owned
+  multi-round SSPI exchange, the certificate sources and key protection,
+  NOPROMPT and prompting behavior, SQLSTATEs, and redaction. The private key
+  never crosses the wire; the host sends a store thumbprint or a sidecar-local
+  path.
+- Needed: accept ADR 0011, then queue the implementation task (proto arms,
+  host inference and validation, sidecar SSPI and certificate paths, tests).
+  No further design work; do not implement before acceptance.
+
 ### 2026-12-09 — Static credential file/env sources and API-key placement are removed — resolved
 - Found by: architect, task `8-auth-bare-value-surface`
 - Observed: the host previously resolved `ApiKeyFile`/`ApiKeyEnv`,
@@ -414,24 +429,27 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `8-oauth-device-code` implements it without editing docs.
 - Needed: close this entry when that task lands; no further design work.
 
-### 2026-12-07 — Windows integrated and certificate data-source authentication are out of v1 — open
+### 2026-12-07 — Windows integrated and certificate data-source authentication are out of v1 — resolved (2026-12-09, task `8-auth-integrated-cert-adr`)
 - Found by: architect, while writing ADR 0009
 - Observed: `Trusted_Connection`/SSPI and certificate-based data-source
-  authentication have no family or wire shape. They are separate from the
-  gRPC mutual TLS in ADR 0008.
-- Expected: ADR 0009 decision 1 lists only anonymous, Basic, UID-only,
-  bearer, API key, and OAuth2.
-- Needed: design the family, the `AuthMaterial` variant, and the SSPI/UI
-  behavior before adding either.
+  authentication had no family or wire shape.
+- Expected: ADR 0011 (proposed) now defines the contract for both families;
+  ADR 0009 decision 1 listed only anonymous, Basic, UID-only, bearer, API key,
+  and OAuth2.
+- Needed: none for the design; the implementation is tracked by the
+  `2026-12-09 — Windows integrated and certificate authentication contract
+  proposed` entry.
 
 ### 2026-12-08 — Encrypted client secrets and protected credential storage are deferred — open
 - Found by: architect, while completing the Phase 8 docs pass
 - Observed: `OAuth2ClientSecret` and the token values are held behind `Secret`
   and zeroized, but there is no encrypted-at-rest client-secret store, no
-  Windows Credential Manager integration, and no certificate-store selection.
-  A DSN persists no secret (ADR 0005). The OAuth2 token cache now has a
-  DPAPI-protected persistent tier (ADR 0009 decision 6), but it stores no
-  client secret or DSN secret.
+  Windows Credential Manager integration, and no certificate-store selection
+  for client secrets or for the host→sidecar transport (ADR 0008 remains
+  PEM-only). A DSN persists no secret (ADR 0005). The OAuth2 token cache now
+  has a DPAPI-protected persistent tier (ADR 0009 decision 6), but it stores
+  no client secret or DSN secret. Data-source certificate-store selection is a
+  separate layer and is designed in ADR 0011 (proposed).
 - Expected: ADR 0009 decision 10; a client-secret store needs a storage design
   and a threat model.
 - Needed: choose a client-secret store only if a target requires one; the
