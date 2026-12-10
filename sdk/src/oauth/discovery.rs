@@ -1,10 +1,13 @@
 //! OpenID Connect Discovery 1.0 (ADR 0009 decision 6).
 //!
-//! `<issuer>/.well-known/openid-configuration` is fetched over HTTPS when an
-//! endpoint is absent and an issuer is known. The document's `issuer` must
-//! match the configured issuer after exactly one trailing slash is removed from
-//! each side. Metadata is cached per normalized issuer for a fixed five-minute
-//! TTL measured from fetch completion on a monotonic clock.
+//! An explicit discovery URL is fetched exactly as supplied over HTTPS; with no
+//! discovery URL, `<issuer>/.well-known/openid-configuration` is fetched when an
+//! endpoint is absent and an issuer is known. When an issuer is supplied
+//! (explicit or sidecar) the document's `issuer` must match it after exactly
+//! one trailing slash is removed from each side; with no supplied issuer the
+//! document's issuer is adopted. Metadata is cached under the normalized
+//! supplied issuer, else the exact discovery URL, for a fixed five-minute TTL
+//! measured from fetch completion on a monotonic clock.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -247,13 +250,61 @@ pub(crate) fn now() -> Duration {
     ORIGIN.get_or_init(Instant::now).elapsed()
 }
 
-/// Fetch or reuse the metadata for `issuer`.
+/// The discovery point metadata is fetched from (ADR 0009 decision 6, §2).
+///
+/// An explicit discovery URL is fetched exactly as supplied; otherwise an
+/// issuer-derived `<issuer>/.well-known/openid-configuration` is fetched. The
+/// supplied issuer is matched against the document when known (explicit or
+/// sidecar), and the same normalized issuer keys the cache entry; with no
+/// supplied issuer the exact discovery URL keys it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct DiscoveryPoint {
+    url: String,
+    issuer: Option<String>,
+    cache_key: String,
+}
+
+impl DiscoveryPoint {
+    /// The discovery point for an explicit discovery URL, else an issuer.
+    ///
+    /// The explicit discovery URL wins over the issuer; both are already
+    /// resolved for the sidecar/application precedence before this point.
+    pub(crate) fn new(discovery_url: Option<&str>, issuer: Option<&str>) -> Option<Self> {
+        let issuer = issuer.filter(|value| !value.is_empty());
+        if let Some(url) = discovery_url.filter(|value| !value.is_empty()) {
+            let cache_key = issuer
+                .map(|issuer| strip_one_trailing_slash(issuer).to_owned())
+                .unwrap_or_else(|| url.to_owned());
+            return Some(Self {
+                url: url.to_owned(),
+                issuer: issuer.map(str::to_owned),
+                cache_key,
+            });
+        }
+        issuer.map(|issuer| {
+            let normalized = strip_one_trailing_slash(issuer);
+            Self {
+                url: format!("{normalized}/.well-known/openid-configuration"),
+                issuer: Some(issuer.to_owned()),
+                cache_key: normalized.to_owned(),
+            }
+        })
+    }
+
+    /// The metadata cache key: the normalized supplied issuer when known, else
+    /// the exact discovery URL.
+    fn cache_key(&self) -> &str {
+        &self.cache_key
+    }
+}
+
+/// Fetch or reuse the metadata for `point`.
 pub(crate) fn discover(
-    issuer: &str,
+    point: &DiscoveryPoint,
     transport: &dyn HttpTransport,
     timeout: Duration,
 ) -> Result<DiscoveryMetadata, AuthError> {
-    discover_with_cache(global_cache(), issuer, transport, timeout, &now)
+    discover_with_cache(global_cache(), point, transport, timeout, &now)
 }
 
 /// Fetch or reuse metadata against an explicit cache and clock source.
@@ -262,39 +313,39 @@ pub(crate) fn discover(
 /// `fetched_at` is the monotonic time the fetch completed.
 pub(crate) fn discover_with_cache(
     cache: &DiscoveryCache,
-    issuer: &str,
+    point: &DiscoveryPoint,
     transport: &dyn HttpTransport,
     timeout: Duration,
     clock: &dyn Fn() -> Duration,
 ) -> Result<DiscoveryMetadata, AuthError> {
-    let key = strip_one_trailing_slash(issuer).to_owned();
-    if let Some(metadata) = cache.fresh(&key, clock()) {
+    let key = point.cache_key();
+    if let Some(metadata) = cache.fresh(key, clock()) {
         return Ok(metadata);
     }
-    cache.acquire(&key, clock, true, || fetch(&key, transport, timeout))
+    cache.acquire(key, clock, true, || fetch(point, transport, timeout))
 }
 
 /// Force one metadata re-fetch, bypassing the freshness check, against an
 /// explicit cache and clock source. The completion reading is stored.
 pub(crate) fn refetch_with_cache(
     cache: &DiscoveryCache,
-    issuer: &str,
+    point: &DiscoveryPoint,
     transport: &dyn HttpTransport,
     timeout: Duration,
     clock: &dyn Fn() -> Duration,
 ) -> Result<DiscoveryMetadata, AuthError> {
-    let key = strip_one_trailing_slash(issuer).to_owned();
-    cache.acquire(&key, clock, false, || fetch(&key, transport, timeout))
+    cache.acquire(point.cache_key(), clock, false, || {
+        fetch(point, transport, timeout)
+    })
 }
 
 /// Fetch and parse one discovery document.
 fn fetch(
-    key: &str,
+    point: &DiscoveryPoint,
     transport: &dyn HttpTransport,
     timeout: Duration,
 ) -> Result<DiscoveryMetadata, AuthError> {
-    let url = format!("{key}/.well-known/openid-configuration");
-    let response = transport.get_json(&url, timeout).map_err(|error| {
+    let response = transport.get_json(&point.url, timeout).map_err(|error| {
         AuthError::transport(format!(
             "the OIDC discovery request failed: {}",
             error.message
@@ -306,19 +357,19 @@ fn fetch(
             response.status
         )));
     }
-    parse(key, &response.body)
+    parse(point, &response.body)
 }
 
 /// The best-effort metadata re-fetch after a token request's transport failure
 /// (ADR 0009 decision 6).
 ///
 /// When the token endpoint came from discovery and the request failed with a
-/// transport error, one forced re-fetch runs. The caller keeps the original
-/// error and does not retry the token request; a failed re-fetch leaves the
-/// previous metadata unchanged.
+/// transport error, one forced re-fetch of the same discovery point runs. The
+/// caller keeps the original error and does not retry the token request; a
+/// failed re-fetch leaves the previous metadata unchanged.
 pub(crate) struct TokenFailureRefetch<'a> {
     cache: &'a DiscoveryCache,
-    issuer: Option<&'a str>,
+    point: Option<DiscoveryPoint>,
     transport: &'a dyn HttpTransport,
     timeout: Duration,
     clock: &'a dyn Fn() -> Duration,
@@ -327,14 +378,14 @@ pub(crate) struct TokenFailureRefetch<'a> {
 impl<'a> TokenFailureRefetch<'a> {
     pub(crate) fn new(
         cache: &'a DiscoveryCache,
-        issuer: Option<&'a str>,
+        point: Option<DiscoveryPoint>,
         transport: &'a dyn HttpTransport,
         timeout: Duration,
         clock: &'a dyn Fn() -> Duration,
     ) -> Self {
         Self {
             cache,
-            issuer,
+            point,
             transport,
             timeout,
             clock,
@@ -349,12 +400,11 @@ impl<'a> TokenFailureRefetch<'a> {
         token: Result<T, AuthError>,
     ) -> Result<T, AuthError> {
         if token_discovered
-            && let Some(issuer) = self.issuer
+            && let Some(point) = &self.point
             && let Err(error) = &token
             && error.is_transport()
         {
-            let _ =
-                refetch_with_cache(self.cache, issuer, self.transport, self.timeout, self.clock);
+            let _ = refetch_with_cache(self.cache, point, self.transport, self.timeout, self.clock);
         }
         token
     }
@@ -425,7 +475,7 @@ fn strip_one_trailing_slash(value: &str) -> &str {
     value.strip_suffix('/').unwrap_or(value)
 }
 
-fn parse(configured_issuer: &str, body: &[u8]) -> Result<DiscoveryMetadata, AuthError> {
+fn parse(point: &DiscoveryPoint, body: &[u8]) -> Result<DiscoveryMetadata, AuthError> {
     let value: Value = serde_json::from_slice(body)
         .map_err(|_| AuthError::protocol("the OIDC discovery document is not valid JSON"))?;
     let object = value
@@ -437,7 +487,11 @@ fn parse(configured_issuer: &str, body: &[u8]) -> Result<DiscoveryMetadata, Auth
     let token_endpoint = required_string(object, "token_endpoint")?;
     let device_authorization_endpoint = optional_string(object, "device_authorization_endpoint");
 
-    if strip_one_trailing_slash(&issuer) != strip_one_trailing_slash(configured_issuer) {
+    // The issuer match applies only when an issuer is known; with no supplied
+    // issuer the document's issuer is adopted without a match.
+    if let Some(configured_issuer) = point.issuer.as_deref()
+        && strip_one_trailing_slash(&issuer) != strip_one_trailing_slash(configured_issuer)
+    {
         return Err(AuthError::config(
             "the OIDC discovery issuer does not match the configured OAuth2Issuer",
         ));
@@ -511,6 +565,22 @@ mod tests {
     /// A clock source frozen at one explicit reading.
     fn constant(now: Duration) -> impl Fn() -> Duration {
         move || now
+    }
+
+    /// Discovery by issuer, the shape most tests use.
+    fn issuer_point(issuer: &str) -> DiscoveryPoint {
+        DiscoveryPoint::new(None, Some(issuer)).expect("an issuer discovery point")
+    }
+
+    /// The issuer form of [`super::discover_with_cache`].
+    fn discover_with_cache(
+        cache: &DiscoveryCache,
+        issuer: &str,
+        transport: &dyn HttpTransport,
+        timeout: Duration,
+        clock: &dyn Fn() -> Duration,
+    ) -> Result<DiscoveryMetadata, AuthError> {
+        super::discover_with_cache(cache, &issuer_point(issuer), transport, timeout, clock)
     }
 
     fn response(body: &str) -> Result<HttpResponse, HttpError> {
@@ -1076,7 +1146,13 @@ mod tests {
         .expect("seed");
 
         let clock = constant(Duration::from_secs(10));
-        let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
+        let refetch = TokenFailureRefetch::new(
+            &cache,
+            Some(issuer_point(ISSUER)),
+            &transport,
+            TIMEOUT,
+            &clock,
+        );
         let guarded = refetch.guard(true, token_attempt(&transport));
         assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
         assert_eq!(transport.posts(), 1, "the token request is not retried");
@@ -1118,7 +1194,13 @@ mod tests {
         .expect("seed");
 
         let clock = constant(Duration::from_secs(250));
-        let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
+        let refetch = TokenFailureRefetch::new(
+            &cache,
+            Some(issuer_point(ISSUER)),
+            &transport,
+            TIMEOUT,
+            &clock,
+        );
         let guarded = refetch.guard(true, token_attempt(&transport));
         assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
         assert_eq!(transport.gets(), 2);
@@ -1158,7 +1240,13 @@ mod tests {
         )
         .expect("seed");
         let clock = constant(Duration::from_secs(10));
-        let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
+        let refetch = TokenFailureRefetch::new(
+            &cache,
+            Some(issuer_point(ISSUER)),
+            &transport,
+            TIMEOUT,
+            &clock,
+        );
 
         for error in [
             AuthError::authorization("the token endpoint rejected the grant"),
@@ -1197,9 +1285,210 @@ mod tests {
         )
         .expect("seed");
         let clock = constant(Duration::from_secs(10));
-        let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
+        let refetch = TokenFailureRefetch::new(
+            &cache,
+            Some(issuer_point(ISSUER)),
+            &transport,
+            TIMEOUT,
+            &clock,
+        );
         let guarded: Result<(), AuthError> = refetch.guard(false, Err(AuthError::transport("x")));
         assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
         assert_eq!(transport.gets(), 1, "an explicit endpoint never refetches");
+    }
+
+    #[test]
+    fn discovery_url_fetches_the_exact_supplied_url() {
+        let url = "https://discovery.example/oidc-config";
+        let point = DiscoveryPoint::new(Some(url), None).expect("discovery URL point");
+        let transport = FakeTransport::responding(&issuer_document("https://adopted.example"));
+
+        let metadata = super::discover_with_cache(
+            &DiscoveryCache::new(),
+            &point,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("discovery");
+
+        assert_eq!(
+            transport.requests(),
+            vec![url.to_owned()],
+            "the exact supplied URL must be fetched, not the issuer's well-known URL"
+        );
+        assert_eq!(metadata.issuer, "https://adopted.example");
+    }
+
+    #[test]
+    fn explicit_discovery_point_wins_over_sidecar_provider() {
+        let explicit_url = "https://discovery.example/oidc-config";
+        let supplied_issuer = "https://issuer.example";
+        let point =
+            DiscoveryPoint::new(Some(explicit_url), Some(supplied_issuer)).expect("explicit point");
+        assert_eq!(
+            point.url, explicit_url,
+            "an explicit discovery URL wins over the issuer"
+        );
+        assert_eq!(
+            point.cache_key(),
+            supplied_issuer,
+            "a known issuer keys the entry"
+        );
+
+        // Without a discovery URL the issuer's well-known URL is fetched.
+        let point = DiscoveryPoint::new(None, Some(supplied_issuer)).expect("issuer point");
+        assert_eq!(
+            point.url,
+            "https://issuer.example/.well-known/openid-configuration"
+        );
+    }
+
+    #[test]
+    fn discovery_url_issuer_must_match_when_supplied() {
+        let point =
+            DiscoveryPoint::new(Some("https://discovery.example/oidc-config"), Some(ISSUER))
+                .expect("point");
+        let mismatch = FakeTransport::responding(&document(
+            OTHER_ISSUER,
+            "https://other.example/authorize",
+            "https://other.example/token",
+        ));
+        let error = super::discover_with_cache(
+            &DiscoveryCache::new(),
+            &point,
+            &mismatch,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect_err("issuer mismatch");
+        assert_eq!(error.sql_state, "IM001");
+
+        let normalized = FakeTransport::responding(&document(
+            "https://issuer.example/",
+            "https://issuer.example/authorize",
+            "https://issuer.example/token",
+        ));
+        super::discover_with_cache(
+            &DiscoveryCache::new(),
+            &point,
+            &normalized,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("one trailing slash is normalized");
+    }
+
+    #[test]
+    fn discovery_url_without_an_issuer_adopts_the_document_issuer() {
+        let point = DiscoveryPoint::new(Some("https://discovery.example/oidc-config"), None)
+            .expect("point");
+        let transport = FakeTransport::responding(&issuer_document(OTHER_ISSUER));
+        let metadata = super::discover_with_cache(
+            &DiscoveryCache::new(),
+            &point,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("no match is performed without a supplied issuer");
+        assert_eq!(metadata.issuer, OTHER_ISSUER);
+    }
+
+    #[test]
+    fn discovery_cache_key_is_the_normalized_issuer_or_the_discovery_url() {
+        // A known issuer keys the entry, so two exact discovery URLs for the
+        // same normalized issuer share it.
+        let cache = DiscoveryCache::new();
+        let first = DiscoveryPoint::new(
+            Some("https://a.example/config"),
+            Some("https://issuer.example/"),
+        )
+        .expect("point");
+        let second = DiscoveryPoint::new(
+            Some("https://b.example/config"),
+            Some("https://issuer.example"),
+        )
+        .expect("point");
+        assert_eq!(first.cache_key(), "https://issuer.example");
+        let transport = FakeTransport::responding(&issuer_document(ISSUER));
+        super::discover_with_cache(
+            &cache,
+            &first,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("first");
+        super::discover_with_cache(
+            &cache,
+            &second,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("shared issuer key");
+        assert_eq!(transport.gets(), 1, "the normalized issuer keys the entry");
+
+        // With no issuer the exact discovery URL keys the entry.
+        let cache = DiscoveryCache::new();
+        let point =
+            DiscoveryPoint::new(Some("https://discovery.example/config"), None).expect("point");
+        assert_eq!(point.cache_key(), "https://discovery.example/config");
+        let transport = FakeTransport::responding(&issuer_document(OTHER_ISSUER));
+        super::discover_with_cache(
+            &cache,
+            &point,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("first");
+        super::discover_with_cache(
+            &cache,
+            &point,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::from_secs(299)),
+        )
+        .expect("the same URL reuses the entry");
+        assert_eq!(transport.gets(), 1);
+        let other = DiscoveryPoint::new(Some("https://other.example/config"), None).expect("point");
+        super::discover_with_cache(
+            &cache,
+            &other,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("a different URL fetches");
+        assert_eq!(transport.gets(), 2);
+    }
+
+    #[test]
+    fn token_transport_failure_refetches_the_same_discovery_url() {
+        let url = "https://discovery.example/oidc-config";
+        let point = DiscoveryPoint::new(Some(url), None).expect("point");
+        let transport = FakeTransport::responding(&issuer_document(OTHER_ISSUER));
+        let cache = DiscoveryCache::new();
+        super::discover_with_cache(
+            &cache,
+            &point,
+            &transport,
+            TIMEOUT,
+            &constant(Duration::ZERO),
+        )
+        .expect("seed");
+
+        let clock = constant(Duration::from_secs(10));
+        let refetch = TokenFailureRefetch::new(&cache, Some(point), &transport, TIMEOUT, &clock);
+        let guarded = refetch.guard(true, token_attempt(&transport));
+        assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
+        assert_eq!(transport.posts(), 1, "the token request is not retried");
+        assert_eq!(
+            transport.requests(),
+            vec![url.to_owned(), url.to_owned()],
+            "the re-fetch repeats the exact discovery URL, not an issuer URL"
+        );
     }
 }

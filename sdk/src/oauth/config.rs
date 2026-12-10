@@ -62,6 +62,9 @@ pub(crate) struct OAuth2Config {
     pub client_secret: Option<Secret<String>>,
     pub client_auth: ClientAuth,
     pub issuer: Option<String>,
+    /// The exact discovery document URL. When present it is the discovery
+    /// point and wins over `issuer`.
+    pub discovery_url: Option<String>,
     pub authorization_endpoint: Option<String>,
     pub token_endpoint: Option<String>,
     pub device_authorization_endpoint: Option<String>,
@@ -161,12 +164,14 @@ impl OAuth2Config {
         let refresh_token = resolve_token_source(connection_string, "OAuth2RefreshToken");
 
         let issuer = value(connection_string, "OAuth2Issuer").map(str::to_owned);
+        let discovery_url = value(connection_string, "OAuth2DiscoveryUrl").map(str::to_owned);
         let authorization_endpoint =
             value(connection_string, "OAuth2AuthorizationEndpoint").map(str::to_owned);
         let token_endpoint = value(connection_string, "OAuth2TokenEndpoint").map(str::to_owned);
         let device_authorization_endpoint =
             value(connection_string, "OAuth2DeviceAuthorizationEndpoint").map(str::to_owned);
         for endpoint in [
+            &discovery_url,
             &authorization_endpoint,
             &token_endpoint,
             &device_authorization_endpoint,
@@ -198,6 +203,7 @@ impl OAuth2Config {
             client_secret,
             client_auth,
             issuer,
+            discovery_url,
             authorization_endpoint,
             token_endpoint,
             device_authorization_endpoint,
@@ -225,6 +231,12 @@ impl OAuth2Config {
         self.client_secret.is_some()
     }
 
+    /// Whether a configured discovery point can supply absent endpoints: an
+    /// explicit discovery URL or an issuer.
+    pub(crate) fn has_discovery_point(&self) -> bool {
+        self.discovery_url.is_some() || self.issuer.is_some()
+    }
+
     fn validate(&self, preset: Option<Preset>) -> Result<(), AuthError> {
         if self.has_pre_acquired_access_token() {
             // A pre-acquired token skips discovery and acquisition, so the
@@ -242,9 +254,9 @@ impl OAuth2Config {
             self.require_token_endpoint()?;
             return Ok(());
         }
-        if preset == Some(Preset::Oidc) && self.issuer.is_none() {
+        if preset == Some(Preset::Oidc) && !self.has_discovery_point() {
             return Err(AuthError::config(
-                "OAuth2Preset=oidc requires OAuth2Issuer for discovery",
+                "OAuth2Preset=oidc requires OAuth2Issuer or OAuth2DiscoveryUrl for discovery",
             ));
         }
         match self.flow {
@@ -284,27 +296,27 @@ impl OAuth2Config {
     }
 
     fn require_authorization_endpoint(&self) -> Result<(), AuthError> {
-        if self.authorization_endpoint.is_none() && self.issuer.is_none() {
+        if self.authorization_endpoint.is_none() && !self.has_discovery_point() {
             return Err(AuthError::config(
-                "the authorization-code flow requires OAuth2AuthorizationEndpoint or OAuth2Issuer",
+                "the authorization-code flow requires OAuth2AuthorizationEndpoint, OAuth2Issuer, or OAuth2DiscoveryUrl",
             ));
         }
         Ok(())
     }
 
     fn require_token_endpoint(&self) -> Result<(), AuthError> {
-        if self.token_endpoint.is_none() && self.issuer.is_none() {
+        if self.token_endpoint.is_none() && !self.has_discovery_point() {
             return Err(AuthError::config(
-                "the OAuth2 flow requires OAuth2TokenEndpoint or OAuth2Issuer",
+                "the OAuth2 flow requires OAuth2TokenEndpoint, OAuth2Issuer, or OAuth2DiscoveryUrl",
             ));
         }
         Ok(())
     }
 
     fn require_device_authorization_endpoint(&self) -> Result<(), AuthError> {
-        if self.device_authorization_endpoint.is_none() && self.issuer.is_none() {
+        if self.device_authorization_endpoint.is_none() && !self.has_discovery_point() {
             return Err(AuthError::config(
-                "the device_code flow requires OAuth2DeviceAuthorizationEndpoint or OAuth2Issuer",
+                "the device_code flow requires OAuth2DeviceAuthorizationEndpoint, OAuth2Issuer, or OAuth2DiscoveryUrl",
             ));
         }
         Ok(())
@@ -787,6 +799,54 @@ mod tests {
             assert_eq!(error.sql_state, "IM001", "{text}");
         }
         parse("OAuth2AccessToken=t;OAuth2TokenEndpoint=https://issuer/token").expect("https");
+    }
+
+    #[test]
+    fn non_https_discovery_url_is_im001() {
+        // Validated whenever present, including with a literal pre-acquired
+        // token that short-circuits discovery (fail closed).
+        for text in [
+            "OAuth2AccessToken=t;OAuth2DiscoveryUrl=http://issuer/.well-known/openid-configuration",
+            "OAuth2Preset=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2DiscoveryUrl=http://issuer/.well-known/openid-configuration",
+        ] {
+            let error = parse(text).expect_err(text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+        }
+        let config = parse("OAuth2AccessToken=t;OAuth2DiscoveryUrl=https://issuer/oidc-config")
+            .expect("https discovery URL");
+        assert_eq!(
+            config.discovery_url.as_deref(),
+            Some("https://issuer/oidc-config")
+        );
+    }
+
+    #[test]
+    fn discovery_url_is_a_discovery_point_for_presets() {
+        // `oidc` accepts a discovery URL instead of an issuer.
+        let config = parse(
+            "OAuth2Preset=oidc;OAuth2DiscoveryUrl=https://issuer/oidc-config;OAuth2ClientId=c",
+        )
+        .expect("a discovery URL supplies the endpoints");
+        assert!(config.has_discovery_point());
+        assert_eq!(config.issuer, None);
+
+        // Any endpoint requirement is satisfiable from the discovery URL.
+        parse(
+            "OAuth2Preset=client_credentials;OAuth2DiscoveryUrl=https://issuer/oidc-config;OAuth2ClientId=c;OAuth2ClientSecret=s",
+        )
+        .expect("client credentials discovers the token endpoint");
+        parse("OAuth2Preset=oidc;OAuth2ClientId=c").expect_err("no discovery point");
+    }
+
+    #[test]
+    fn discovery_url_is_validated_without_a_token_request() {
+        // With a literal access token the engine makes no request, but a bad
+        // discovery URL is still a host configuration defect (fail closed).
+        let config = parse("OAuth2AccessToken=t").expect("literal token");
+        assert!(config.has_pre_acquired_access_token());
+        let error = parse("OAuth2AccessToken=t;OAuth2DiscoveryUrl=http://issuer/config")
+            .expect_err("non-https discovery URL");
+        assert_eq!(error.sql_state, "IM001");
     }
 
     #[test]

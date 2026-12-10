@@ -3188,11 +3188,16 @@ fn auth_provider_from_env() -> Option<OAuth2Provider> {
     let token_endpoint = env_var("MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT").unwrap_or_default();
     let default_scope = env_var("MOCK_SIDECAR_AUTH_OAUTH2_SCOPE").unwrap_or_default();
     let default_client_id = env_var("MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID").unwrap_or_default();
+    let discovery_url = env_var("MOCK_SIDECAR_AUTH_OAUTH2_DISCOVERY_URL").unwrap_or_default();
+    let device_authorization_endpoint =
+        env_var("MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT").unwrap_or_default();
     if issuer.is_empty()
         && authorization_endpoint.is_empty()
         && token_endpoint.is_empty()
         && default_scope.is_empty()
         && default_client_id.is_empty()
+        && discovery_url.is_empty()
+        && device_authorization_endpoint.is_empty()
     {
         return None;
     }
@@ -3203,6 +3208,8 @@ fn auth_provider_from_env() -> Option<OAuth2Provider> {
         default_scope,
         default_client_id,
         flows: Vec::new(),
+        discovery_url,
+        device_authorization_endpoint,
     })
 }
 

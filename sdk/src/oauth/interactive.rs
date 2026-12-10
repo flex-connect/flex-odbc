@@ -578,6 +578,7 @@ mod tests {
             client_secret: None,
             client_auth: ClientAuth::Basic,
             issuer: None,
+            discovery_url: None,
             authorization_endpoint: Some("https://issuer.example/authorize".to_owned()),
             token_endpoint: Some("https://issuer.example/token".to_owned()),
             device_authorization_endpoint: None,

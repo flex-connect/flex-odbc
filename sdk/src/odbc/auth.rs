@@ -545,6 +545,8 @@ pub fn merge_selection(
             if provider.issuer.is_empty()
                 && provider.authorization_endpoint.is_empty()
                 && provider.token_endpoint.is_empty()
+                && provider.discovery_url.is_empty()
+                && provider.device_authorization_endpoint.is_empty()
             {
                 return Err(AuthError::config(
                     "the sidecar requires OAuth2 but supplied no provider endpoint",
@@ -573,13 +575,27 @@ fn method_name(method: AuthMethod) -> &'static str {
 
 /// Fill the OAuth2 provider defaults the application left absent. Explicit
 /// connection-string values always win.
+///
+/// A sidecar `discovery_url` fills an absent discovery point and wins over a
+/// sidecar `issuer`; an explicit `OAuth2DiscoveryUrl` or `OAuth2Issuer` is
+/// kept. The sidecar never supplies a client secret, access token, or refresh
+/// token.
 pub fn merge_provider_defaults(
     explicit: &ConnectionString,
     provider: &OAuth2Provider,
 ) -> ConnectionString {
+    let explicit_discovery_point =
+        explicit.get("OAuth2DiscoveryUrl").is_some() || explicit.get("OAuth2Issuer").is_some();
     let mut defaults = String::new();
+    let mut push = |key: &str, value: &str| {
+        if !value.is_empty() && explicit.get(key).is_none() {
+            defaults.push_str(key);
+            defaults.push('=');
+            defaults.push_str(&quote_value(value));
+            defaults.push(';');
+        }
+    };
     for (key, value) in [
-        ("OAuth2Issuer", provider.issuer.as_str()),
         (
             "OAuth2AuthorizationEndpoint",
             provider.authorization_endpoint.as_str(),
@@ -587,13 +603,19 @@ pub fn merge_provider_defaults(
         ("OAuth2TokenEndpoint", provider.token_endpoint.as_str()),
         ("OAuth2Scope", provider.default_scope.as_str()),
         ("OAuth2ClientId", provider.default_client_id.as_str()),
+        (
+            "OAuth2DeviceAuthorizationEndpoint",
+            provider.device_authorization_endpoint.as_str(),
+        ),
     ] {
-        if !value.is_empty() && explicit.get(key).is_none() {
-            defaults.push_str(key);
-            defaults.push('=');
-            defaults.push_str(&quote_value(value));
-            defaults.push(';');
-        }
+        push(key, value);
+    }
+    // A sidecar discovery URL wins over a sidecar issuer, but not over an
+    // explicit discovery point.
+    if !explicit_discovery_point && !provider.discovery_url.is_empty() {
+        push("OAuth2DiscoveryUrl", provider.discovery_url.as_str());
+    } else {
+        push("OAuth2Issuer", provider.issuer.as_str());
     }
     match ConnectionString::parse(&defaults) {
         Ok(defaults) => explicit.merge(&defaults),
@@ -604,9 +626,88 @@ pub fn merge_provider_defaults(
 /// The connection string echoed to the application after connect.
 ///
 /// The host never adds a resolved or sidecar-supplied secret to the echo: the
-/// completed application string is returned unchanged.
-pub fn echo_connection_string(completed: &str) -> &str {
-    completed
+/// completed application string is returned with every supplied
+/// `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` value
+/// replaced by `***` (key names and separators unchanged). Every other value,
+/// including `PWD`, is echoed unchanged (ADR 0009 decision 9).
+pub fn echo_connection_string(completed: &str) -> String {
+    const SECRET_KEYS: [&str; 3] = [
+        "OAuth2AccessToken",
+        "OAuth2RefreshToken",
+        "OAuth2ClientSecret",
+    ];
+    fn is_blank(byte: u8) -> bool {
+        matches!(byte, b' ' | b'\t')
+    }
+
+    let bytes = completed.as_bytes();
+    let mut echo = String::with_capacity(completed.len());
+    let mut index = 0;
+    while index < bytes.len() {
+        let key_start = index;
+        while index < bytes.len() && bytes[index] != b'=' && bytes[index] != b';' {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] == b';' {
+            // No `=`: copy the segment, including its separator, verbatim.
+            if index < bytes.len() {
+                index += 1;
+            }
+            echo.push_str(&completed[key_start..index]);
+            continue;
+        }
+
+        // `bytes[index] == b'='`. A brace-quoted value may contain `;` and a
+        // doubled `}}` escape, so the value span follows the connection-string
+        // grammar rather than the next `;`.
+        let equals = index;
+        let secret = SECRET_KEYS.iter().any(|key| {
+            completed[key_start..equals]
+                .trim()
+                .eq_ignore_ascii_case(key)
+        });
+        index += 1;
+        while index < bytes.len() && is_blank(bytes[index]) {
+            index += 1;
+        }
+        if index < bytes.len() && bytes[index] == b'{' {
+            index += 1;
+            while index < bytes.len() {
+                if bytes[index] == b'}' {
+                    if index + 1 < bytes.len() && bytes[index + 1] == b'}' {
+                        index += 2;
+                    } else {
+                        index += 1;
+                        break;
+                    }
+                } else {
+                    let character = completed[index..]
+                        .chars()
+                        .next()
+                        .expect("index is on a character boundary");
+                    index += character.len_utf8();
+                }
+            }
+            while index < bytes.len() && is_blank(bytes[index]) {
+                index += 1;
+            }
+        } else {
+            while index < bytes.len() && bytes[index] != b';' {
+                index += 1;
+            }
+        }
+        if secret {
+            echo.push_str(&completed[key_start..=equals]);
+            echo.push_str("***");
+        } else {
+            echo.push_str(&completed[key_start..index]);
+        }
+        if index < bytes.len() && bytes[index] == b';' {
+            echo.push(';');
+            index += 1;
+        }
+    }
+    echo
 }
 
 /// The endpoints a flow needs after discovery fills any absent value.
@@ -619,6 +720,9 @@ struct Endpoints {
     /// Whether the token endpoint came from discovery rather than an explicit
     /// `OAuth2TokenEndpoint` (ADR 0009 decision 6).
     token_discovered: bool,
+    /// The discovery point the endpoints came from, for the one best-effort
+    /// re-fetch after a token transport failure.
+    discovery: Option<discovery::DiscoveryPoint>,
 }
 
 /// Resolve the token endpoint (and the flow's other endpoint), fetching OIDC
@@ -642,14 +746,22 @@ fn resolve_endpoints(
             token,
             device_authorization: config.device_authorization_endpoint.clone(),
             token_discovered: false,
+            discovery: None,
         }
     } else {
-        let Some(issuer) = config.issuer.as_deref() else {
-            return Err(AuthError::config(
-                "the OAuth2 flow requires an endpoint or an issuer for discovery",
-            ));
-        };
-        let metadata = discovery::discover(issuer, transport, config.http_timeout)?;
+        // The discovery point is an explicit discovery URL, else an issuer;
+        // discovery never runs when the explicit or sidecar endpoints already
+        // satisfy the flow (the branch above).
+        let point = discovery::DiscoveryPoint::new(
+            config.discovery_url.as_deref(),
+            config.issuer.as_deref(),
+        )
+        .ok_or_else(|| {
+            AuthError::config(
+                "the OAuth2 flow requires an endpoint, OAuth2DiscoveryUrl, or OAuth2Issuer for discovery",
+            )
+        })?;
+        let metadata = discovery::discover(&point, transport, config.http_timeout)?;
         Endpoints {
             issuer: Some(metadata.issuer),
             authorization: config
@@ -665,6 +777,7 @@ fn resolve_endpoints(
                 .clone()
                 .or(metadata.device_authorization_endpoint),
             token_discovered: config.token_endpoint.is_none(),
+            discovery: Some(point),
         }
     };
 
@@ -763,13 +876,14 @@ pub(crate) fn acquire_oauth2(
     );
 
     // A transport failure against a discovered token endpoint forces one
-    // best-effort metadata re-fetch; the original error is still returned and
-    // the token request is never retried (ADR 0009 decision 6).
-    let refetch_issuer = issuer.clone();
+    // best-effort metadata re-fetch of the same discovery point; the original
+    // error is still returned and the token request is never retried
+    // (ADR 0009 decision 6).
+    let refetch_point = endpoints.discovery.clone();
     let refetch_clock = discovery::now;
     let refetch = discovery::TokenFailureRefetch::new(
         discovery::global_cache(),
-        refetch_issuer.as_deref(),
+        refetch_point,
         transport,
         config.http_timeout,
         &refetch_clock,
@@ -1691,6 +1805,8 @@ mod tests {
             default_scope: "sidecar-scope".to_owned(),
             default_client_id: "sidecar-client".to_owned(),
             flows: Vec::new(),
+            discovery_url: String::new(),
+            device_authorization_endpoint: String::new(),
         };
         let merged = merge_provider_defaults(&explicit, &provider);
         assert_eq!(merged.get("OAuth2ClientId"), Some("app-client"));
@@ -1700,6 +1816,106 @@ mod tests {
             merged.get("OAuth2TokenEndpoint"),
             Some("https://issuer/token")
         );
+    }
+
+    #[test]
+    fn sidecar_discovery_url_fills_an_absent_discovery_point() {
+        let explicit = cs("OAuth2Preset=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret=s");
+        let provider = OAuth2Provider {
+            issuer: "https://sidecar-issuer.example".to_owned(),
+            discovery_url: "https://sidecar.example/oidc-config".to_owned(),
+            token_endpoint: "https://sidecar.example/token".to_owned(),
+            ..Default::default()
+        };
+        let merged = merge_provider_defaults(&explicit, &provider);
+        assert_eq!(
+            merged.get("OAuth2DiscoveryUrl"),
+            Some("https://sidecar.example/oidc-config"),
+            "the sidecar discovery URL supplies the absent discovery point"
+        );
+        assert_eq!(
+            merged.get("OAuth2Issuer"),
+            None,
+            "the sidecar issuer loses to the sidecar discovery URL"
+        );
+        assert_eq!(
+            merged.get("OAuth2TokenEndpoint"),
+            Some("https://sidecar.example/token")
+        );
+    }
+
+    #[test]
+    fn sidecar_provider_is_ignored_when_an_explicit_discovery_point_exists() {
+        let provider = OAuth2Provider {
+            issuer: "https://sidecar-issuer.example".to_owned(),
+            discovery_url: "https://sidecar.example/oidc-config".to_owned(),
+            ..Default::default()
+        };
+        // An explicit issuer is a discovery point; the sidecar discovery URL
+        // is not used.
+        let explicit = cs("OAuth2Issuer=https://app.example;OAuth2ClientId=c;OAuth2ClientSecret=s");
+        let merged = merge_provider_defaults(&explicit, &provider);
+        assert_eq!(merged.get("OAuth2Issuer"), Some("https://app.example"));
+        assert_eq!(merged.get("OAuth2DiscoveryUrl"), None);
+
+        // An explicit discovery URL wins too.
+        let explicit = cs(
+            "OAuth2DiscoveryUrl=https://app.example/oidc-config;OAuth2ClientId=c;OAuth2ClientSecret=s",
+        );
+        let merged = merge_provider_defaults(&explicit, &provider);
+        assert_eq!(
+            merged.get("OAuth2DiscoveryUrl"),
+            Some("https://app.example/oidc-config")
+        );
+    }
+
+    #[test]
+    fn sidecar_device_authorization_endpoint_fills_an_absent_value() {
+        let explicit = cs("OAuth2Flow=device_code;OAuth2ClientId=c");
+        let provider = OAuth2Provider {
+            token_endpoint: "https://sidecar.example/token".to_owned(),
+            device_authorization_endpoint: "https://sidecar.example/device".to_owned(),
+            ..Default::default()
+        };
+        let merged = merge_provider_defaults(&explicit, &provider);
+        assert_eq!(
+            merged.get("OAuth2DeviceAuthorizationEndpoint"),
+            Some("https://sidecar.example/device")
+        );
+
+        let explicit = cs(
+            "OAuth2Flow=device_code;OAuth2ClientId=c;OAuth2DeviceAuthorizationEndpoint=https://app.example/device",
+        );
+        let merged = merge_provider_defaults(&explicit, &provider);
+        assert_eq!(
+            merged.get("OAuth2DeviceAuthorizationEndpoint"),
+            Some("https://app.example/device"),
+            "an explicit endpoint wins"
+        );
+    }
+
+    #[test]
+    fn no_discovery_when_explicit_or_sidecar_endpoints_are_complete() {
+        // Explicit endpoints satisfy the flow.
+        let explicit = cs(
+            "OAuth2Preset=authorization_code;OAuth2ClientId=c;OAuth2AuthorizationEndpoint=https://app.example/authorize;OAuth2TokenEndpoint=https://app.example/token",
+        );
+        let config = OAuth2Config::parse(&explicit).expect("explicit endpoints");
+        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        assert_eq!(endpoints.token, "https://app.example/token");
+        assert!(endpoints.discovery.is_none());
+
+        // Sidecar-supplied endpoints satisfy it too.
+        let provider = OAuth2Provider {
+            authorization_endpoint: "https://sidecar.example/authorize".to_owned(),
+            token_endpoint: "https://sidecar.example/token".to_owned(),
+            default_client_id: "sidecar-client".to_owned(),
+            ..Default::default()
+        };
+        let merged = merge_provider_defaults(&cs("OAuth2Preset=authorization_code"), &provider);
+        let config = OAuth2Config::parse(&merged).expect("sidecar endpoints");
+        let endpoints = resolve_endpoints(&config, &PanicTransport).expect("no discovery");
+        assert_eq!(endpoints.token, "https://sidecar.example/token");
     }
 
     #[test]
@@ -1838,6 +2054,135 @@ mod tests {
         assert_eq!(material_kind(&material), "bearer");
     }
 
+    #[test]
+    fn out_connection_string_redacts_oauth2_secrets_to_stars() {
+        let completed = "DSN=mock;PWD=app-password;\
+             OAuth2AccessToken=access-sentinel;\
+             OAuth2RefreshToken=refresh-sentinel;\
+             OAuth2ClientSecret=client-secret-sentinel";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo,
+            "DSN=mock;PWD=app-password;\
+             OAuth2AccessToken=***;\
+             OAuth2RefreshToken=***;\
+             OAuth2ClientSecret=***",
+            "each supplied OAuth2 secret is redacted; keys and separators are unchanged"
+        );
+        for secret in [
+            "access-sentinel",
+            "refresh-sentinel",
+            "client-secret-sentinel",
+        ] {
+            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        }
+
+        // The key match is case-insensitive and the original spelling is kept.
+        assert_eq!(
+            echo_connection_string("oAuth2accesstoken=x;"),
+            "oAuth2accesstoken=***;"
+        );
+
+        // A brace-quoted secret may contain `;` and the doubled-brace `}}`
+        // escape; the whole braced value is redacted, braces included, so no
+        // part of it leaks and the echo stays parseable.
+        assert_eq!(
+            echo_connection_string("DSN=mock;OAuth2ClientSecret={abc;def}"),
+            "DSN=mock;OAuth2ClientSecret=***"
+        );
+        assert_eq!(
+            echo_connection_string("DSN=mock;OAuth2AccessToken={a}}b};UID=u"),
+            "DSN=mock;OAuth2AccessToken=***;UID=u"
+        );
+        assert_eq!(
+            echo_connection_string("OAuth2RefreshToken=  {r;r}  ;DSN=mock"),
+            "OAuth2RefreshToken=***;DSN=mock"
+        );
+        // A braced non-secret value is echoed verbatim, separators included.
+        assert_eq!(
+            echo_connection_string("PWD={p;w=d}}x};DSN=mock"),
+            "PWD={p;w=d}}x};DSN=mock"
+        );
+    }
+
+    #[test]
+    fn pwd_echo_is_unchanged() {
+        // PWD is not one of the redacted OAuth2 keys.
+        assert_eq!(
+            echo_connection_string("DSN=mock;UID=u;PWD=pwd-sentinel;"),
+            "DSN=mock;UID=u;PWD=pwd-sentinel;"
+        );
+        let echo =
+            echo_connection_string("DSN=mock;UID=u;PWD=pwd-sentinel;OAuth2ClientSecret=client");
+        assert!(echo.contains("PWD=pwd-sentinel"), "{echo}");
+        assert!(echo.contains("OAuth2ClientSecret=***"), "{echo}");
+    }
+
+    #[test]
+    fn oauth2_secrets_never_appear_in_diagnostics_trace_debug_or_recorded_http_bodies() {
+        const ACCESS: &str = "access-sentinel";
+        const REFRESH: &str = "refresh-sentinel";
+        const CLIENT: &str = "client-secret-sentinel";
+        let secrets = [ACCESS, REFRESH, CLIENT];
+
+        // The parsed configuration's `Debug` keeps every secret behind
+        // `Secret(***)`.
+        let config = OAuth2Config::parse(&cs(&format!(
+            "OAuth2Flow=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret={CLIENT};\
+             OAuth2TokenEndpoint=https://token.example/token;\
+             OAuth2AccessToken={ACCESS};OAuth2RefreshToken={REFRESH}"
+        )))
+        .expect("configuration");
+        let rendered = format!("{config:?}");
+        for secret in secrets {
+            assert!(
+                !rendered.contains(secret),
+                "Debug leaked {secret}: {rendered}"
+            );
+        }
+
+        // A host configuration diagnostic names the key, never a value.
+        let error = OAuth2Config::parse(&cs(&format!(
+            "OAuth2AccessToken={ACCESS};OAuth2RefreshToken={REFRESH};\
+             OAuth2ClientSecret={CLIENT};OAuth2DiscoveryUrl=http://issuer/config"
+        )))
+        .expect_err("non-https discovery URL");
+        assert_eq!(error.sql_state, "IM001");
+        for secret in secrets {
+            assert!(!error.message.contains(secret), "{}", error.message);
+        }
+
+        // A recorded token request stores a secret field's name, never its
+        // value, so no recorded body carries a supplied secret.
+        let config = OAuth2Config::parse(&cs(&format!(
+            "OAuth2RefreshToken={REFRESH};OAuth2TokenEndpoint=https://token.example/token;\
+             OAuth2ClientId=c;OAuth2ClientSecret={CLIENT};OAuth2ClientAuth=post"
+        )))
+        .expect("refresh configuration");
+        let transport = crate::oauth::http::ScriptedTransport::new();
+        acquire_oauth2(
+            &config,
+            &transport,
+            &TokenCache::new(),
+            0,
+            None,
+            false,
+            AcquisitionSeams {
+                interactive: None,
+                device: None,
+                cancel: None,
+            },
+        )
+        .expect("refresh token acquired");
+        let recorded = format!("{:?}", transport.requests());
+        for secret in [REFRESH, CLIENT, ACCESS] {
+            assert!(
+                !recorded.contains(secret),
+                "a recorded request leaked {secret}: {recorded}"
+            );
+        }
+    }
+
     struct CapturingTransport {
         response: HttpResponse,
         request: Mutex<Option<FormRequest>>,
@@ -1921,6 +2266,7 @@ mod tests {
             client_secret: None,
             client_auth: ClientAuth::Basic,
             issuer: None,
+            discovery_url: None,
             authorization_endpoint: Some("https://issuer.example/authorize".to_owned()),
             token_endpoint: Some("https://issuer.example/token".to_owned()),
             device_authorization_endpoint: None,
@@ -1937,6 +2283,19 @@ mod tests {
 
     struct DiscoveryTransport {
         body: &'static [u8],
+    }
+
+    /// Fails the test if endpoint resolution attempts any request.
+    struct PanicTransport;
+
+    impl HttpTransport for PanicTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("complete endpoints must not run discovery")
+        }
+
+        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("endpoint resolution must not POST")
+        }
     }
 
     impl HttpTransport for DiscoveryTransport {
@@ -1961,6 +2320,7 @@ mod tests {
             client_secret: None,
             client_auth: ClientAuth::Basic,
             issuer: Some("https://issuer-no-authz.example".to_owned()),
+            discovery_url: None,
             authorization_endpoint: None,
             token_endpoint: None,
             device_authorization_endpoint: None,

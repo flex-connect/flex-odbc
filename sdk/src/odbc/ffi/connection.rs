@@ -266,14 +266,14 @@ pub unsafe extern "system" fn SQLDriverConnect(
         if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
             return return_code;
         }
-        let echo = completed.as_deref().unwrap_or(&connection_string);
+        let echo = auth::echo_connection_string(completed.as_deref().unwrap_or(&connection_string));
 
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {
             write_output_string(
                 out_connection_string,
                 string_length_2,
-                echo,
+                &echo,
                 string_length_2_ptr,
             )
         };
@@ -366,14 +366,14 @@ pub unsafe extern "system" fn SQLDriverConnectW(
         if return_code != SQL_SUCCESS && return_code != SQL_SUCCESS_WITH_INFO {
             return return_code;
         }
-        let echo = completed.as_deref().unwrap_or(&connection_string);
+        let echo = auth::echo_connection_string(completed.as_deref().unwrap_or(&connection_string));
 
         // SAFETY: the caller owns the output buffer; null is tolerated.
         let write_return = unsafe {
             write_wide_output_string(
                 out_connection_string,
                 string_length_2,
-                echo,
+                &echo,
                 string_length_2_ptr,
             )
         };
