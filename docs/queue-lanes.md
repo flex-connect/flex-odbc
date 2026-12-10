@@ -48,21 +48,21 @@ instead of exiting. A task is eligible only when:
 A move records a `rebalanced` progress event, sets the task's `queue` to the
 target lane, and claims it in the same locked write. Tasks without `touches`,
 or whose siblings do not declare them, are never moved: the runner cannot prove
-they are conflict-free. The planner emits `touches` for every task, and `-Plan`
-warns when one is missing.
+they are conflict-free. The planner emits `touches` for every task, and
+`scripts/queue-planner.ps1` warns when one is missing.
 
 ## Idle watching
 
-A lane runner with no runnable task does not exit. It sleeps
-`-IdlePollSeconds` (default 30), re-reads the queue, and claims the next task
-that becomes runnable — a dependency reaching `done`, a `-SetLane` move into
-the lane, an `-Unblock`, or a task the planner adds. It logs the lane's own
-counts (not the whole queue) whenever done, blocked, pending, or running
-changes, so the idle line stays short and a change is never missed. When the
-lane has nothing running, the line ends with `checking every <n> seconds` so
-the poll interval is visible. `-Once` and `-MaxTasks` keep their one-shot exit
-behavior; use `-StopAfterCurrent`, the lane sentinel, or Ctrl+C to stop a lane
-without abandoning work (see [Graceful stop and draining](#graceful-stop-and-draining)).
+A lane runner with no runnable task does not exit. It sleeps 30 seconds,
+re-reads the queue, and claims the next task that becomes runnable — a
+dependency reaching `done`, a `-SetLane` move into the lane, an `-Unblock`, or
+a task the planner adds. It logs the lane's own counts (not the whole queue)
+whenever done, blocked, pending, or running changes, so the idle line stays
+short and a change is never missed. When the lane has nothing running, the line
+ends with `checking every 30 seconds`. `-Once` runs at most one task and exits;
+use `-StopAfterCurrent` or `-GracefullyStop`, the lane sentinel, or Ctrl+C to
+stop a lane without abandoning work (see
+[Graceful stop and draining](#graceful-stop-and-draining)).
 
 ### Phase 8 auth policy
 
@@ -105,13 +105,20 @@ finishes the in-flight architect and its delivery (push, PR, checks, merge, or
 the recorded failure or block) before it exits; only then does the loop exit.
 There are three ways to ask for that:
 
-- **`-StopAfterCurrent`** on a run: the run claims at most one task; after that
-  task's delivery finishes, the loop exits without claiming or stealing
-  another task. If nothing is runnable in the lane when the run starts, it
-  exits at the first loop check instead of idle-watching, and it does not
-  steal from the other lane.
-- **A lane sentinel** for a run that is already up: create
-  `lane<N>.stop` beside the queue file, where `<N>` is the lane number:
+- **`-StopAfterCurrent` or `-GracefullyStop`** against a lane that is already
+  running: a second invocation with `-QueueNumber N` writes the lane sentinel
+  and exits immediately; it does not start a run. The lane process sees the
+  file on its next loop check:
+
+  ```powershell
+  .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
+  # requested lane 1 to stop after its current task: ...\target\queue\lane1.stop
+  ```
+
+  The two switches are the same request. Use `-Once` for a bounded run you
+  start yourself.
+- **A lane sentinel** written directly: create `lane<N>.stop` beside the queue
+  file, where `<N>` is the lane number:
 
   ```powershell
   New-Item -ItemType File -Path 'C:\src\flex-odbc\target\queue\lane1.stop'
@@ -161,26 +168,26 @@ live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
 
 ## Commands
 
-`-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Plan`,
-`-Status`, `-Progress`, `-Unblock`, `-Remove`, `-AddTask`, `-CompleteTask`, and
-`-Checkpoint` work without it. `-Progress -QueueNumber N` filters the report to
-one lane.
-`-StopAfterCurrent` is a run-mode switch and needs `-QueueNumber`.
+`-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Status`,
+`-Progress`, `-Unblock`, `-Remove`, `-AddTask`, and `-Checkpoint` work without
+it. `-Progress -QueueNumber N` filters the report to one lane.
+`-StopAfterCurrent` and `-GracefullyStop` need `-QueueNumber` and only write
+that lane's sentinel; they do not start a run.
 
 ```powershell
 # Run one lane (all runnable tasks) or a single task.
 .\scripts\queue-runner.ps1 -QueueNumber 1
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
 
-# Drain after the task that is currently in flight.
+# Ask a running lane to drain after the task that is currently in flight.
 .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
+.\scripts\queue-runner.ps1 -QueueNumber 2 -GracefullyStop
 
-# Bound CI reruns for one run, or opt into read-only triage on a block.
-.\scripts\queue-runner.ps1 -QueueNumber 1 -CheckRerunAttempts 2
-.\scripts\queue-runner.ps1 -QueueNumber 1 -TriageOnBlock
+# Run without read-only triage; triage is on by default.
+.\scripts\queue-runner.ps1 -QueueNumber 1 -NoTriageOnBlock
 
 # Plan: the planner assigns queue per the policy above.
-.\scripts\queue-runner.ps1 -Plan
+.\scripts\queue-planner.ps1
 
 # Show unfinished tasks with their lane; -All includes finished tasks.
 .\scripts\queue-runner.ps1 -Status
@@ -197,13 +204,6 @@ one lane.
 # Drop a task record under the queue lock. A claimed task is refused.
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
 # removed 5-sqlgetcursornamew (was pending/fixture)
-
-# Close a claimed or blocked task whose PR was merged outside the runner.
-.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew
-# 5-sqlgetcursornamew - done/merged - PR #282 was merged outside the runner
-
-# Supply the PR URL when the record has none, for example after a manual merge.
-.\scripts\queue-runner.ps1 -CompleteTask 5-sqlgetcursornamew -Pr 'https://github.com/flex-connect/flex-odbc/pull/282'
 
 # Move one task to the other lane; prints the old and new value.
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
@@ -223,18 +223,6 @@ temp-file-plus-move path as every other write. It is the locked alternative to
 hand-editing `tasks.json`; it does not check dependents, so re-plan or re-add a
 needed task rather than removing one an open task waits on.
 
-`-CompleteTask <task-id> [-Pr <url>]` takes the queue lock and closes a
-`claimed` or `blocked` task whose pull request was merged outside the runner.
-It sets `status` to `done` and `stage` to `merged`, records the PR, clears the
-claim and `last_error`, stamps `finished_at`, and appends a `merged` progress
-event through `Save-Queue`. It refuses an unknown id and any other status. The
-PR URL comes from `-Pr` when given and otherwise from the task's `pr` field;
-`gh pr view <n> --json state` must report `MERGED`. An `OPEN` or `CLOSED` PR is
-refused, so only a merged PR closes a task. When `gh` cannot be read, the
-command proceeds only if the caller supplied `-Pr` as an explicitly verified
-URL; without `-Pr` it refuses. The lock is released before the `gh` call and
-re-taken before the write.
-
 `-Status -Diagram` draws each lane as a vertical chain in `depends_on` order,
 with a `[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage
 and attempt count. A `|`/`v` connector appears only between consecutive entries
@@ -246,9 +234,10 @@ of the chains. By default the diagram shows unfinished tasks plus the
 dependencies they transitively wait on; `-All` includes finished tasks, and
 `-QueueNumber N` draws only lane N's chains.
 
-`-Plan` is a single planner pass: it instructs the planner to assign lanes and
-validates them afterwards, but it does not select or run a lane. Do not run it
-while a lane is running.
+`scripts/queue-planner.ps1` is a single planner pass: it instructs the planner
+to assign lanes and validates the result afterwards, but it does not select or
+run a lane. It writes the shared queue directly, so do not run it while a lane
+is running.
 
 ## CI check wait
 
@@ -273,21 +262,6 @@ the hard cap, the task records `checks-failed` naming the pending checks and
 the attempts policy chooses pending or blocked. This is what prevents a
 green-in-progress build from losing an attempt.
 
-### CI rerun
-
-A failed rollup is rerun once before it costs an attempt. Each delivery reruns
-the failing workflow runs with `gh run rerun <run-id> --failed`, one call per
-unique run id extracted from a failed CheckRun's `detailsUrl` or `link`
-(`/runs/(\d+)`; a StatusContext has no run id), bounded by the queue setting
-`check_rerun_attempts` (integer, `1` when absent, `0` disables) or the
-`-CheckRerunAttempts N` override (used when `N` is greater than `0`). The
-runner records a `checks-rerun` event naming the run ids and the attempt count,
-logs it, and waits a bounded `check_wait_minutes` budget for the stale
-pre-rerun failure to clear before judging the rollup again; a genuinely new
-failure ends the wait early. Reruns are per delivery attempt, and a run id is
-rerun at most once. When the rerun budget is exhausted, or no run id can be
-extracted, the task records `checks-failed` as before.
-
 While both waits run, the runner also polls PR mergeability with
 `gh pr view --json mergeable,mergeStateStatus`. GitHub reports
 `mergeable: UNKNOWN` while it recomputes after a push, so the runner polls that
@@ -306,11 +280,14 @@ sample that stays UNKNOWN can add up to the fixed poll window of latency; the
 configured `check_wait_minutes` budgets are unchanged.
 
 Conflicting paths are computed locally with
-`git merge-tree --write-tree --name-only origin/main <branch>`, which writes
-tree objects but changes no worktree. Repair is bounded by the queue setting
-`conflict_repair_attempts` (integer, `1` when absent, `0` disables) or the
-`-ConflictRepairAttempts N` override (used when `N` is greater than `0`),
-counted per delivery attempt:
+`git merge-tree --write-tree --name-only --no-messages origin/main
+origin/<branch>` after a `git fetch`, falling back to the local `<branch>` when
+the remote ref does not exist; it writes tree objects but changes no worktree.
+`--no-messages` keeps `Auto-merging` and `CONFLICT` diagnostics out of the path
+list. Repair is bounded by the queue setting `conflict_repair_attempts`
+(integer, `1` when absent, `0` disables), counted per delivery attempt. A failed
+or exhausted repair blocks the task immediately instead of retrying, and the
+default triage pass then decides whether the branch can be replayed:
 
 - before spawning the agent, the runner records the reviewed commit subjects
   and the current remote tip of the branch (`git rev-parse origin/<branch>`,
@@ -342,13 +319,11 @@ counted per delivery attempt:
   drops reviewed code;
 - a successful repair appends a `pr-repair` event and the attempt log, and the
   runner re-polls checks. An exhausted or failed repair records the reason and
-  lets the attempts policy choose pending or blocked.
+  blocks the task.
 
-`-CheckWaitMinutes N` overrides `check_wait_minutes` for one run, and
-`-CheckRerunAttempts N` overrides `check_rerun_attempts` for one run. The
-`-Plan` skeleton writes `check_wait_minutes = 15`,
-`check_rerun_attempts = 1`, and `conflict_repair_attempts = 1`; an absent
-`check_rerun_attempts` or `conflict_repair_attempts` means `1`. The
+The `queue-planner.ps1` skeleton writes `check_wait_minutes = 15` and
+`conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
+There is no per-run CLI override; change the queue settings instead. The
 deterministic helper self-tests need no queue file or network:
 
 ```powershell
@@ -362,37 +337,15 @@ deterministic helper self-tests need no queue file or network:
 # one PASS line per case, then: all triage self-tests passed
 ```
 
-## Automatic transient recovery
-
-After `Block-Exhausted`, the runner looks at each blocked task in its own lane
-and classifies `last_error` into one known-transient class:
-
-- `ci-flake` — checks failed, checks still pending, no checks in rollup;
-- `gh-network` — gh, network, TLS, 502/503, a connection
-  reset/refused/timed-out/closed/aborted, a could-not-connect failure, or a
-  rollup that could not be read;
-- `killed-stage-timeout` — timed out, stage timeout, no queue checkpoint, killed;
-- `dirty-worktree` — dirty, worktree, local changes, uncommitted, or would be
-  overwritten.
-
-`Get-ErrorFingerprint` normalizes the message first — ISO timestamps, temp
-paths (`%TEMP%`, `AppData\Local\Temp`, `tmp`), long hex hashes, PR/run numbers,
-and whitespace — then hashes the normalized text. A classified task is reset
-to `pending` with `attempts = 0` and an `auto-unblock` progress event carrying
-`class=<cls> fingerprint=<fp>: <reason>`, so the runner retries it once. A
-second block with the same normalized fingerprint is left blocked: the
-fingerprint de-duplicates recovery and hands the task to triage. Non-transient
-or unknown errors are never auto-unblocked, and a task whose latest progress
-entry is already a triage verdict is left to that verdict.
-
 ## Read-only triage on block
 
-`-TriageOnBlock` (off by default, so a normal run stays deterministic) spawns
-one read-only `claude -p` per blocked task, in the lane worktree, one child at
-a time, before the runner claims the next task. It uses
-`--permission-mode plan`, so the child can read but cannot Write or Edit. The
-brief states that the agent must not edit code, specs, or baselines, must not
-run git mutations or kill processes, and must return only strict JSON:
+Triage is on by default; `-NoTriageOnBlock` opts out for a deterministic run.
+The runner spawns one read-only `claude -p` per blocked task, in the lane
+worktree, one child at a time, before the runner claims the next task, and
+again right after a delivery or architect outcome leaves a task blocked. It
+uses `--permission-mode plan`, so the child can read but cannot Write or Edit.
+The brief states that the agent must not edit code, specs, or baselines, must
+not run git mutations or kill processes, and must return only strict JSON:
 
 ```json
 {"action":"retry|skip|defer|escalate","reason":"...","evidence":"..."}
@@ -400,9 +353,14 @@ run git mutations or kill processes, and must return only strict JSON:
 
 The brief carries the compact task record, the progress timeline, the tail of
 the task's attempt log, `git status --short` and `git log --oneline -8` from
-the lane worktree, and the last CI conclusion. The runner is the sole mutator
-and applies each verdict in a fresh queue lock after re-checking that the task
-is still blocked and still needs triage:
+the lane worktree, and the last CI conclusion. When the block came from a merge
+conflict, it also carries the PR number and branch, the latest `pr-conflict`
+paths and `pr-repair` detail, and the locally detected conflicting paths, with
+instructions to `retry` only when the branch can be replayed onto
+`origin/main` and to `defer` or `escalate` for a substantive spec, baseline, or
+protocol conflict. The runner is the sole mutator and applies each verdict in a
+fresh queue lock after re-checking that the task is still blocked and still
+needs triage:
 
 - `retry` — reset to `pending` with `attempts = 0` and record
   `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
@@ -420,7 +378,9 @@ is still blocked and still needs triage:
 An invalid or missing verdict is recorded as a `triage-invalid` progress event
 with detail `triage invalid: ...` and changes no status, so a bad response
 cannot move a task. It is not a settled verdict, so a later poll may triage the
-task again. The guard that skips a blocked task whose latest progress entry is
+task again; after two consecutive `triage-invalid` events the runner records a
+settling `triage` event so a persistently bad child is not respawned on every
+poll. The guard that skips a blocked task whose latest progress entry is
 `triage` keeps `skip`, `defer`, and `escalate` from spawning a child on every
 poll; a `retry` re-claims the task, so its next block is triaged again. Every
 verdict and triage stdout is appended to the task's attempt log, or to
@@ -429,7 +389,8 @@ verdict and triage stdout is appended to the task's attempt log, or to
 ## Locking contract
 
 `target/queue/tasks.json` is one file shared by both lane runners, the
-architect's checkpoints, and `-Plan`. Every read-modify-write takes
+architect's checkpoints, and `scripts/queue-planner.ps1`. Every
+read-modify-write takes
 `Enter-QueueLock`, an exclusive lock file (`tasks.json.lock`) beside the
 queue, and re-reads the file after acquiring it:
 
@@ -438,14 +399,15 @@ queue, and re-reads the file after acquiring it:
 - the delivery writes (`pr-submitted`, `stage: pr_open`, merged, delivery
   failure);
 - `Set-TaskFailure` and the delivery progress events;
-- the initial skeleton create and the post-plan read in `-Plan`.
+- the initial skeleton create and the post-plan read in
+  `scripts/queue-planner.ps1`.
 
 The lock is never held across `git`, `gh`, or a `claude -p` call. Functions
 called with the lock already held do not take it again. Every `Save-Queue`
 write is temp-file-plus-move, so a reader sees either the previous or the next
 complete file; with the lock, a lost update between the lanes is not possible.
-(The one direct write is the initial empty-queue skeleton in `-Plan`, which
-runs under the lock.)
+(The one direct write is the initial empty-queue skeleton in
+`scripts/queue-planner.ps1`, which runs under the lock.)
 
 Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, `-Unblock`, and
 `-Remove`.

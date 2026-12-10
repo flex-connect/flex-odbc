@@ -892,8 +892,8 @@ process on every machine:
 - `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
   authoring skill.
 - `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:
-  `-QueueNumber 1|2`, `-Plan`, `-Status`, `-Unblock`, `-SetLane`, and the
-  locked `-Checkpoint`.
+  `-QueueNumber 1|2`, `-Status`, `-Unblock`, `-SetLane`, and the locked
+  `-Checkpoint`. `scripts/queue-planner.ps1` is the separate planning pass.
 - `docs/queue-progress.md` — the progress-event contract between the task
   architect and `scripts/queue-runner.ps1`.
 - `docs/queue-lanes.md` — the lane model, the shared absolute `-QueuePath` and
