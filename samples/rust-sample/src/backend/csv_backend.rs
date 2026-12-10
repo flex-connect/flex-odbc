@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use flex_odbc_proto::{
-    ApiKeyLocation, AuthMaterial, DescribeParamResponse, GetInfoResponse, OperationResponse,
-    Parameter, auth_material,
+    AuthMaterial, DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter,
+    auth_material,
 };
 
 use crate::data::CsvDataSource;
@@ -120,14 +120,9 @@ fn validate_material(material: &AuthMaterial) -> Result<(), String> {
             Ok(())
         }
         auth_material::Kind::ApiKey(api_key) => {
-            if api_key.name.is_empty() {
-                return Err("ApiKey.name is empty".to_owned());
-            }
             if api_key.value.is_empty() {
                 return Err("ApiKey.value is empty".to_owned());
             }
-            ApiKeyLocation::try_from(api_key.location)
-                .map_err(|_| "ApiKey.location is unknown".to_owned())?;
             Ok(())
         }
         auth_material::Kind::Oauth2(oauth2) => {

@@ -687,11 +687,8 @@ mod tests {
     }
 
     fn parse(text: &str) -> OAuth2Config {
-        OAuth2Config::parse(
-            &ConnectionString::parse(text).expect("connection string"),
-            None,
-        )
-        .expect("config")
+        OAuth2Config::parse(&ConnectionString::parse(text).expect("connection string"))
+            .expect("config")
     }
 
     fn scripted(mode: DeviceAuthorizationMode, token: TokenMode) -> ScriptedTransport {

@@ -42,14 +42,11 @@ message BearerAuth {
 }
 
 message ApiKeyAuth {
+    // Optional parameter/header name; empty means the sidecar default. The
+    // sidecar owns header/query placement.
     string name = 1;
+    // Required secret value.
     string value = 2;
-    ApiKeyLocation location = 3;
-}
-
-enum ApiKeyLocation {
-    API_KEY_LOCATION_HEADER = 0;
-    API_KEY_LOCATION_QUERY = 1;
 }
 
 message OAuth2Auth {

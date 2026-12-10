@@ -82,11 +82,11 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 use flex_odbc_proto::{
-    ApiKeyLocation, AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column,
-    ConnectRequest, DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse,
-    HelloResponse, OAuth2Provider, OperationResponse, OperationStatus, Page, Parameter,
-    ParameterMetadata, Request, Response, Result as ResultMeta, Row, TimestampValue, Value,
-    auth_material, get_info_response, request, response, value,
+    AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column, ConnectRequest,
+    DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse, HelloResponse,
+    OAuth2Provider, OperationResponse, OperationStatus, Page, Parameter, ParameterMetadata,
+    Request, Response, Result as ResultMeta, Row, TimestampValue, Value, auth_material,
+    get_info_response, request, response, value,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -3190,14 +3190,9 @@ fn validate_auth(material: &AuthMaterial) -> Result<&'static str, String> {
         auth_material::Kind::Bearer(bearer) if !bearer.token.is_empty() => Ok("bearer"),
         auth_material::Kind::Bearer(_) => Err("Bearer.token is empty".to_owned()),
         auth_material::Kind::ApiKey(api_key) => {
-            if api_key.name.is_empty() {
-                return Err("ApiKey.name is empty".to_owned());
-            }
             if api_key.value.is_empty() {
                 return Err("ApiKey.value is empty".to_owned());
             }
-            ApiKeyLocation::try_from(api_key.location)
-                .map_err(|_| "ApiKey.location is unknown".to_owned())?;
             Ok("api_key")
         }
         auth_material::Kind::Oauth2(oauth2) => {
@@ -3215,13 +3210,8 @@ fn validate_auth(material: &AuthMaterial) -> Result<&'static str, String> {
     }
 }
 
-fn location_name(location: i32) -> &'static str {
-    if location == ApiKeyLocation::Query as i32 {
-        "query"
-    } else {
-        "header"
-    }
-}
+/// The mock's configured default API-key name when the material supplies none.
+const DEFAULT_API_KEY_NAME: &str = "X-Api-Key";
 
 /// Record the non-secret material fields the report exposes.
 fn record_auth(material: &AuthMaterial) {
@@ -3235,11 +3225,12 @@ fn record_auth(material: &AuthMaterial) {
         Some(auth_material::Kind::Bearer(_)) => "auth bearer".to_owned(),
         Some(auth_material::Kind::Oauth2(_)) => "auth oauth2".to_owned(),
         Some(auth_material::Kind::ApiKey(api_key)) => {
-            format!(
-                "auth api_key {} {}",
-                api_key.name,
-                location_name(api_key.location)
-            )
+            let name = if api_key.name.is_empty() {
+                DEFAULT_API_KEY_NAME
+            } else {
+                api_key.name.as_str()
+            };
+            format!("auth api_key {name}")
         }
         None => return,
     };
@@ -3351,7 +3342,7 @@ fn redact_segment(segment: &str) -> String {
         "OAuth2ClientSecret",
         "OAuth2AccessToken",
         "OAuth2RefreshToken",
-        "BearerToken",
+        "AccessToken",
         "ApiKey",
     ];
     if SECRET_KEYS

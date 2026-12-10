@@ -65,7 +65,6 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
             return Ok(());
         }
     };
-    env.set_config_base(Some(loaded.base.clone()));
 
     let plan = match loaded.config.grpc_client_plan(&loaded.base) {
         Ok(plan) => plan,

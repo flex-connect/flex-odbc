@@ -1,17 +1,16 @@
-//! Data-source authentication: inference, secret sources, wire material, and
-//! the pre-connect auth-config exchange (ADR 0009 decisions 1-4 and 9).
+//! Data-source authentication: inference, bare credential values, wire
+//! material, and the pre-connect auth-config exchange (ADR 0009 decisions 1-4
+//! and 9).
 //!
 //! The family is inferred from the completed connection string; the host then
-//! resolves the family's secret source, builds one [`AuthMaterial`], and sends
-//! it on `connect` only when the sidecar advertised `supports_auth_material`.
+//! reads the family's literal value, builds one [`AuthMaterial`], and sends it
+//! on `connect` only when the sidecar advertised `supports_auth_material`.
 //! Secret values live behind [`Secret`] until the proto message is built, and
-//! diagnostics name the key or source, never the value.
-
-use std::path::{Path, PathBuf};
+//! diagnostics name the key, never the value.
 
 use flex_odbc_proto::{
-    AnonymousAuth, ApiKeyAuth, ApiKeyLocation, AuthConfigRequest, AuthConfigResponse, AuthMaterial,
-    AuthMethod, BasicAuth, BearerAuth, OAuth2Auth, OAuth2Provider, UidOnlyAuth, auth_material,
+    AnonymousAuth, ApiKeyAuth, AuthConfigRequest, AuthConfigResponse, AuthMaterial, AuthMethod,
+    BasicAuth, BearerAuth, OAuth2Auth, OAuth2Provider, UidOnlyAuth, auth_material,
 };
 
 use crate::oauth::browser::BrowserLauncher;
@@ -210,7 +209,6 @@ pub enum ResolvedAuth {
     ApiKey {
         name: String,
         value: Secret<String>,
-        location: ApiKeyLocation,
     },
     OAuth2 {
         access_token: Secret<String>,
@@ -235,14 +233,9 @@ impl ResolvedAuth {
             Self::Bearer { token } => auth_material::Kind::Bearer(BearerAuth {
                 token: token.expose().clone(),
             }),
-            Self::ApiKey {
-                name,
-                value,
-                location,
-            } => auth_material::Kind::ApiKey(ApiKeyAuth {
+            Self::ApiKey { name, value } => auth_material::Kind::ApiKey(ApiKeyAuth {
                 name,
                 value: value.expose().clone(),
-                location: location as i32,
             }),
             Self::OAuth2 {
                 access_token,
@@ -262,30 +255,68 @@ impl ResolvedAuth {
     }
 }
 
+/// The credential-string keys removed in favor of bare values and
+/// sidecar-owned API-key placement (ADR 0009 decision 2). The second element is
+/// the replacement key; `None` means the sidecar owns placement.
+const REMOVED_KEYS: [(&str, Option<&str>); 10] = [
+    ("ApiKeyFile", Some("ApiKey")),
+    ("ApiKeyEnv", Some("ApiKey")),
+    ("ApiKeyLocation", None),
+    ("BearerToken", Some("AccessToken")),
+    ("BearerTokenFile", Some("AccessToken")),
+    ("BearerTokenEnv", Some("AccessToken")),
+    ("OAuth2AccessTokenFile", Some("OAuth2AccessToken")),
+    ("OAuth2AccessTokenEnv", Some("OAuth2AccessToken")),
+    ("OAuth2RefreshTokenFile", Some("OAuth2RefreshToken")),
+    ("OAuth2RefreshTokenEnv", Some("OAuth2RefreshToken")),
+];
+
+fn removed_key_error(key: &str) -> AuthError {
+    let replacement = REMOVED_KEYS
+        .iter()
+        .find(|(removed, _)| removed.eq_ignore_ascii_case(key))
+        .and_then(|(_, replacement)| *replacement);
+    match replacement {
+        Some(replacement) => AuthError::config(format!(
+            "the '{key}' key was removed; use '{replacement}' with a literal value"
+        )),
+        None => AuthError::config(
+            "the 'ApiKeyLocation' key was removed; the sidecar owns API-key header/query placement",
+        ),
+    }
+}
+
+/// Reject any removed credential key before inference. Presence is the signal:
+/// an empty value is still removed, and a valid replacement does not excuse it.
+fn reject_removed_keys(connection_string: &ConnectionString) -> Result<(), AuthError> {
+    for (key, _) in connection_string.iter() {
+        if REMOVED_KEYS
+            .iter()
+            .any(|(removed, _)| key.eq_ignore_ascii_case(removed))
+        {
+            return Err(removed_key_error(key));
+        }
+    }
+    Ok(())
+}
+
 /// Infer the credential family from a completed connection string.
 ///
-/// Keys are ASCII case-insensitive and the parser keeps the first occurrence.
-/// Empty values count as absent for the token-source keys but not for
-/// `UID`/`PWD`.
+/// Removed credential keys are rejected before inference. Keys are ASCII
+/// case-insensitive and the parser keeps the first occurrence. Empty values
+/// count as absent for the bare credential keys but not for `UID`/`PWD`.
 pub fn infer_family(connection_string: &ConnectionString) -> Result<Family, AuthError> {
+    reject_removed_keys(connection_string)?;
     if has_non_empty_oauth2_key(connection_string) {
         return Ok(Family::OAuth2);
     }
-    // The API-key family's value sources are token sources (an empty value is
-    // absent), while its name and location are ordinary configuration keys
-    // (presence selects the family).
-    if ["ApiKey", "ApiKeyFile", "ApiKeyEnv"]
-        .iter()
-        .any(|key| has_non_empty(connection_string, key))
-        || connection_string.get("ApiKeyName").is_some()
-        || connection_string.get("ApiKeyLocation").is_some()
+    // The API-key family is selected by a non-empty value or name; an empty
+    // value counts as absent.
+    if has_non_empty(connection_string, "ApiKey") || has_non_empty(connection_string, "ApiKeyName")
     {
         return Ok(Family::ApiKey);
     }
-    if ["BearerToken", "BearerTokenFile", "BearerTokenEnv"]
-        .iter()
-        .any(|key| has_non_empty(connection_string, key))
-    {
+    if has_non_empty(connection_string, "AccessToken") {
         return Ok(Family::Bearer);
     }
 
@@ -323,23 +354,15 @@ fn has_non_empty_oauth2_key(connection_string: &ConnectionString) -> bool {
 }
 
 fn is_oauth2_token_source(key: &str) -> bool {
-    [
-        "OAuth2AccessToken",
-        "OAuth2AccessTokenFile",
-        "OAuth2AccessTokenEnv",
-        "OAuth2RefreshToken",
-        "OAuth2RefreshTokenFile",
-        "OAuth2RefreshTokenEnv",
-    ]
-    .iter()
-    .any(|source| key.eq_ignore_ascii_case(source))
+    ["OAuth2AccessToken", "OAuth2RefreshToken"]
+        .iter()
+        .any(|source| key.eq_ignore_ascii_case(source))
 }
 
-/// Build and validate the material for `family`.
+/// Build the material for `family` from its literal credential values.
 pub fn build_material(
     family: Family,
     connection_string: &ConnectionString,
-    config_base: Option<&Path>,
 ) -> Result<ResolvedAuth, AuthError> {
     let resolved = match family {
         Family::Anonymous => ResolvedAuth::Anonymous,
@@ -351,65 +374,23 @@ pub fn build_material(
             user: connection_string.get("UID").unwrap_or_default().to_owned(),
         },
         Family::Bearer => {
-            let token = resolve_token_source(
-                connection_string,
-                config_base,
-                "BearerToken",
-                "BearerTokenFile",
-                "BearerTokenEnv",
-            )?
-            .ok_or_else(|| {
-                AuthError::config(
-                    "the bearer family requires BearerToken, BearerTokenFile, or BearerTokenEnv",
-                )
-            })?;
+            let token = resolve_token_source(connection_string, "AccessToken")
+                .ok_or_else(|| AuthError::config("the bearer family requires AccessToken"))?;
             ResolvedAuth::Bearer { token }
         }
         Family::ApiKey => {
-            let value = resolve_token_source(
-                connection_string,
-                config_base,
-                "ApiKey",
-                "ApiKeyFile",
-                "ApiKeyEnv",
-            )?
-            .ok_or_else(|| {
-                AuthError::config("the API-key family requires ApiKey, ApiKeyFile, or ApiKeyEnv")
-            })?;
+            let value = resolve_token_source(connection_string, "ApiKey")
+                .ok_or_else(|| AuthError::config("the API-key family requires ApiKey"))?;
+            // The name is optional; an empty name means the sidecar default.
             let name = connection_string
                 .get("ApiKeyName")
-                .filter(|value| !value.is_empty())
-                .ok_or_else(|| AuthError::config("the API-key family requires the ApiKeyName key"))?
+                .unwrap_or_default()
                 .to_owned();
-            let location = match connection_string.get("ApiKeyLocation") {
-                None => ApiKeyLocation::Header,
-                Some(value) if value.eq_ignore_ascii_case("header") => ApiKeyLocation::Header,
-                Some(value) if value.eq_ignore_ascii_case("query") => ApiKeyLocation::Query,
-                Some(value) => {
-                    return Err(AuthError::config(format!(
-                        "ApiKeyLocation '{value}' is invalid; expected 'header' or 'query'"
-                    )));
-                }
-            };
-            ResolvedAuth::ApiKey {
-                name,
-                value,
-                location,
-            }
+            ResolvedAuth::ApiKey { name, value }
         }
         Family::OAuth2 => {
-            let access_token = resolve_token_source(
-                connection_string,
-                config_base,
-                "OAuth2AccessToken",
-                "OAuth2AccessTokenFile",
-                "OAuth2AccessTokenEnv",
-            )?
-            .ok_or_else(|| {
-                AuthError::config(
-                    "the OAuth2 family requires OAuth2AccessToken, OAuth2AccessTokenFile, or OAuth2AccessTokenEnv",
-                )
-            })?;
+            let access_token = resolve_token_source(connection_string, "OAuth2AccessToken")
+                .ok_or_else(|| AuthError::config("the OAuth2 family requires OAuth2AccessToken"))?;
             ResolvedAuth::OAuth2 {
                 access_token,
                 token_type: "Bearer".to_owned(),
@@ -433,79 +414,23 @@ pub fn build_material(
 pub fn build_validated_material(
     family: Family,
     connection_string: &ConnectionString,
-    config_base: Option<&Path>,
 ) -> Result<AuthMaterial, AuthError> {
-    let material = build_material(family, connection_string, config_base)?.into_material();
+    let material = build_material(family, connection_string)?.into_material();
     validate_material(&material)?;
     Ok(material)
 }
 
-/// Resolve the highest-precedence non-empty source for one token prefix.
-///
-/// The file source reads the first line and trims ASCII whitespace; a relative
-/// path resolves against `config_base`, never the process CWD. A selected
-/// source that cannot yield a value is `IM001`; lower sources are not tried.
+/// Read one literal, non-empty credential value. An empty value counts as
+/// absent (ADR 0009 decision 1); the host never reads a file or environment
+/// variable (decision 2).
 pub(crate) fn resolve_token_source(
     connection_string: &ConnectionString,
-    config_base: Option<&Path>,
     literal_key: &str,
-    file_key: &str,
-    env_key: &str,
-) -> Result<Option<Secret<String>>, AuthError> {
-    if let Some(value) = connection_string
-        .get(file_key)
-        .filter(|value| !value.is_empty())
-    {
-        let path = resolve_secret_path(config_base, value).ok_or_else(|| {
-            AuthError::config(format!(
-                "{file_key} names the relative path '{value}' but no configuration directory is available"
-            ))
-        })?;
-        let text = std::fs::read_to_string(&path).map_err(|source| {
-            AuthError::config(format!(
-                "{file_key} could not read {}: {source}",
-                path.display()
-            ))
-        })?;
-        let secret = text
-            .lines()
-            .next()
-            .unwrap_or_default()
-            .trim_matches(|character: char| character.is_ascii_whitespace())
-            .to_owned();
-        if secret.is_empty() {
-            return Err(AuthError::config(format!(
-                "{file_key} names an empty file: {}",
-                path.display()
-            )));
-        }
-        return Ok(Some(Secret::new(secret)));
-    }
-
-    if let Some(name) = connection_string
-        .get(env_key)
-        .filter(|value| !value.is_empty())
-    {
-        return match std::env::var(name) {
-            Ok(value) if !value.is_empty() => Ok(Some(Secret::new(value))),
-            _ => Err(AuthError::config(format!(
-                "{env_key} names an unset or empty environment variable '{name}'"
-            ))),
-        };
-    }
-
-    Ok(connection_string
+) -> Option<Secret<String>> {
+    connection_string
         .get(literal_key)
         .filter(|value| !value.is_empty())
-        .map(|value| Secret::new(value.to_owned())))
-}
-
-fn resolve_secret_path(config_base: Option<&Path>, value: &str) -> Option<PathBuf> {
-    let path = Path::new(value);
-    if path.is_absolute() {
-        return Some(path.to_owned());
-    }
-    config_base.map(|base| base.join(path))
+        .map(|value| Secret::new(value.to_owned()))
 }
 
 /// Validate the wire shape: exactly one kind, non-empty required fields, and a
@@ -519,14 +444,7 @@ pub fn validate_material(material: &AuthMaterial) -> Result<(), AuthError> {
         auth_material::Kind::Basic(basic) => require(&basic.user, "Basic.user"),
         auth_material::Kind::UidOnly(uid_only) => require(&uid_only.user, "UidOnly.user"),
         auth_material::Kind::Bearer(bearer) => require(&bearer.token, "Bearer.token"),
-        auth_material::Kind::ApiKey(api_key) => {
-            require(&api_key.name, "ApiKey.name")?;
-            require(&api_key.value, "ApiKey.value")?;
-            ApiKeyLocation::try_from(api_key.location).map_err(|_| {
-                AuthError::protocol("auth material carried an unknown ApiKeyLocation")
-            })?;
-            Ok(())
-        }
+        auth_material::Kind::ApiKey(api_key) => require(&api_key.value, "ApiKey.value"),
         auth_material::Kind::Oauth2(oauth2) => {
             require(&oauth2.access_token, "OAuth2.access_token")?;
             require(&oauth2.token_type, "OAuth2.token_type")?;
@@ -899,7 +817,6 @@ pub(crate) fn acquire_oauth2(
 pub(crate) fn oauth2_material(
     explicit: &ConnectionString,
     provider: Option<&OAuth2Provider>,
-    config_base: Option<&Path>,
     allow_interactive: bool,
     cancel: Option<&ConnectCancel>,
 ) -> Result<(AuthMaterial, Option<CacheKey>), AuthError> {
@@ -907,7 +824,7 @@ pub(crate) fn oauth2_material(
         Some(provider) => merge_provider_defaults(explicit, provider),
         None => explicit.clone(),
     };
-    let config = OAuth2Config::parse(&merged, config_base)?;
+    let config = OAuth2Config::parse(&merged)?;
     let uid = merged.get("UID").filter(|uid| !uid.is_empty());
 
     let transport = crate::oauth::http::transport();
@@ -962,39 +879,6 @@ mod tests {
     use crate::oauth::http::{FormRequest, HttpError, HttpResponse};
     use crate::oauth::pkce::CodeVerifier;
 
-    struct EnvGuard {
-        name: &'static str,
-        previous: Option<std::ffi::OsString>,
-    }
-
-    impl EnvGuard {
-        fn set(name: &'static str, value: &str) -> Self {
-            let previous = std::env::var_os(name);
-            // SAFETY: the SDK tests run with --test-threads=1.
-            unsafe { std::env::set_var(name, value) };
-            Self { name, previous }
-        }
-
-        fn clear(name: &'static str) -> Self {
-            let previous = std::env::var_os(name);
-            // SAFETY: as above.
-            unsafe { std::env::remove_var(name) };
-            Self { name, previous }
-        }
-    }
-
-    impl Drop for EnvGuard {
-        fn drop(&mut self) {
-            // SAFETY: as above.
-            unsafe {
-                match self.previous.take() {
-                    Some(value) => std::env::set_var(self.name, value),
-                    None => std::env::remove_var(self.name),
-                }
-            }
-        }
-    }
-
     fn cs(text: &str) -> ConnectionString {
         ConnectionString::parse(text).expect("connection string")
     }
@@ -1014,10 +898,10 @@ mod tests {
 
     #[test]
     fn inference_selects_the_highest_family() {
-        let all = cs("OAuth2AccessToken=t;ApiKey=k;ApiKeyName=x;BearerToken=b;UID=u;PWD=p");
+        let all = cs("OAuth2AccessToken=t;ApiKey=k;ApiKeyName=x;AccessToken=b;UID=u;PWD=p");
         assert_eq!(infer_family(&all), Ok(Family::OAuth2));
 
-        let api = cs("ApiKey=k;ApiKeyName=x;BearerToken=b;UID=u;PWD=p");
+        let api = cs("ApiKey=k;ApiKeyName=x;AccessToken=b;UID=u;PWD=p");
         assert_eq!(infer_family(&api), Ok(Family::ApiKey));
     }
 
@@ -1025,7 +909,7 @@ mod tests {
     fn inference_does_not_fall_through_on_a_defect() {
         let defect = cs("OAuth2Preset=oidc;UID=u;PWD=p");
         assert_eq!(infer_family(&defect), Ok(Family::OAuth2));
-        let error = build_validated_material(Family::OAuth2, &defect, None)
+        let error = build_validated_material(Family::OAuth2, &defect)
             .expect_err("a missing access token is IM001");
         assert_eq!(error.sql_state, "IM001");
     }
@@ -1040,7 +924,7 @@ mod tests {
     fn uid_with_empty_pwd_is_basic() {
         let connection = cs("UID=u;PWD=");
         assert_eq!(infer_family(&connection), Ok(Family::Basic));
-        let material = build_validated_material(Family::Basic, &connection, None).expect("basic");
+        let material = build_validated_material(Family::Basic, &connection).expect("basic");
         match material.kind.expect("kind") {
             auth_material::Kind::Basic(basic) => {
                 assert_eq!(basic.user, "u");
@@ -1075,220 +959,143 @@ mod tests {
     fn keys_are_ascii_case_insensitive_and_first_occurrence_wins() {
         let mixed = cs("uid=first;UID=second;pwd=");
         assert_eq!(infer_family(&mixed), Ok(Family::Basic));
-        let material = build_validated_material(Family::Basic, &mixed, None).expect("basic");
+        let material = build_validated_material(Family::Basic, &mixed).expect("basic");
         match material.kind.expect("kind") {
             auth_material::Kind::Basic(basic) => assert_eq!(basic.user, "first"),
             other => panic!("expected Basic, got {other:?}"),
         }
 
-        let token = cs("bearertokenfile=missing;BearerToken=literal");
+        let token = cs("accesstoken=first;AccessToken=second");
         assert_eq!(infer_family(&token), Ok(Family::Bearer));
-    }
-
-    // --- Secret sources ---
-
-    #[test]
-    fn token_source_precedence_is_file_env_literal() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(dir.path().join("secret.txt"), "from-file\n").expect("write");
-
-        for (literal, file, env) in [
-            ("BearerToken", "BearerTokenFile", "BearerTokenEnv"),
-            ("ApiKey", "ApiKeyFile", "ApiKeyEnv"),
-            (
-                "OAuth2AccessToken",
-                "OAuth2AccessTokenFile",
-                "OAuth2AccessTokenEnv",
-            ),
-            (
-                "OAuth2RefreshToken",
-                "OAuth2RefreshTokenFile",
-                "OAuth2RefreshTokenEnv",
-            ),
-        ] {
-            let _env = EnvGuard::set(env, "from-env");
-            let connection = cs(&format!(
-                "{file}=secret.txt;{env}=FLEX_AUTH_SECRET;{literal}=from-literal"
-            ));
-            let resolved = resolve_token_source(&connection, Some(dir.path()), literal, file, env)
-                .expect("resolve")
-                .expect("selected");
-            assert_eq!(resolved.expose(), "from-file", "{literal}");
-        }
-    }
-
-    #[test]
-    fn selected_token_source_does_not_fall_through() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let _env = EnvGuard::set("FLEX_AUTH_SECRET", "from-env");
-
-        let unreadable =
-            cs("BearerTokenFile=missing.txt;BearerTokenEnv=FLEX_AUTH_SECRET;BearerToken=literal");
-        let error = resolve_token_source(
-            &unreadable,
-            Some(dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect_err("an unreadable selected file is IM001");
-        assert_eq!(error.sql_state, "IM001");
-
-        std::fs::write(dir.path().join("empty.txt"), "\n \t\n").expect("write");
-        let empty = cs("BearerTokenFile=empty.txt;BearerToken=literal");
-        let error = resolve_token_source(
-            &empty,
-            Some(dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect_err("an empty selected file is IM001");
-        assert_eq!(error.sql_state, "IM001");
-
-        let _unset = EnvGuard::clear("FLEX_AUTH_MISSING");
-        let variable = cs("BearerTokenEnv=FLEX_AUTH_MISSING;BearerToken=literal");
-        let error = resolve_token_source(
-            &variable,
-            Some(dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect_err("an unset selected variable is IM001");
-        assert_eq!(error.sql_state, "IM001");
-
-        let _empty = EnvGuard::set("FLEX_AUTH_EMPTY", "");
-        let variable = cs("BearerTokenEnv=FLEX_AUTH_EMPTY;BearerToken=literal");
-        let error = resolve_token_source(
-            &variable,
-            Some(dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect_err("an empty selected variable is IM001");
-        assert_eq!(error.sql_state, "IM001");
-    }
-
-    #[test]
-    fn secret_file_is_first_line_ascii_trimmed() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        std::fs::write(
-            dir.path().join("secret.txt"),
-            " \t token-value \r\nsecond\n",
-        )
-        .expect("write");
-        let connection = cs("BearerTokenFile=secret.txt");
-        let resolved = resolve_token_source(
-            &connection,
-            Some(dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect("resolve")
-        .expect("selected");
-        assert_eq!(resolved.expose(), "token-value");
-
-        std::fs::write(dir.path().join("blank.txt"), "   \nsecond\n").expect("write");
-        let blank = cs("BearerTokenFile=blank.txt");
-        let error = resolve_token_source(
-            &blank,
-            Some(dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect_err("an empty result is IM001");
-        assert_eq!(error.sql_state, "IM001");
-    }
-
-    #[test]
-    fn relative_secret_paths_resolve_against_the_config_directory() {
-        let config_dir = tempfile::tempdir().expect("config dir");
-        let cwd_dir = tempfile::tempdir().expect("cwd dir");
-        std::fs::write(config_dir.path().join("token.txt"), "config-value\n").expect("config");
-        std::fs::write(cwd_dir.path().join("token.txt"), "cwd-value\n").expect("cwd");
-
-        let connection = cs("BearerTokenFile=token.txt");
-        let resolved = resolve_token_source(
-            &connection,
-            Some(config_dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect("resolve")
-        .expect("selected");
-        assert_eq!(resolved.expose(), "config-value");
-
-        // No `~` or environment expansion: the literal name is used as a path.
-        let tilde = cs("BearerTokenFile=~/token.txt");
-        let error = resolve_token_source(
-            &tilde,
-            Some(config_dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect_err("no home expansion");
-        assert_eq!(error.sql_state, "IM001");
-    }
-
-    #[test]
-    fn api_key_location_defaults_to_header_and_rejects_unknown() {
-        let header = cs("ApiKey=k;ApiKeyName=X-Api-Key");
-        let material = build_validated_material(Family::ApiKey, &header, None).expect("header");
-        match material.kind.expect("kind") {
-            auth_material::Kind::ApiKey(api_key) => {
-                assert_eq!(api_key.location, ApiKeyLocation::Header as i32)
-            }
-            other => panic!("expected ApiKey, got {other:?}"),
-        }
-
-        let query = cs("ApiKey=k;ApiKeyName=key;ApiKeyLocation=query");
-        match build_validated_material(Family::ApiKey, &query, None)
-            .expect("query")
+        match build_validated_material(Family::Bearer, &token)
+            .expect("bearer")
             .kind
+            .expect("kind")
         {
-            Some(auth_material::Kind::ApiKey(api_key)) => {
-                assert_eq!(api_key.location, ApiKeyLocation::Query as i32)
+            auth_material::Kind::Bearer(bearer) => assert_eq!(bearer.token, "first"),
+            other => panic!("expected Bearer, got {other:?}"),
+        }
+    }
+
+    // --- Bare values and removed keys ---
+
+    #[test]
+    fn api_key_is_selected_by_a_value_or_a_name() {
+        assert_eq!(infer_family(&cs("ApiKey=k")), Ok(Family::ApiKey));
+        assert_eq!(infer_family(&cs("ApiKeyName=key")), Ok(Family::ApiKey));
+        assert_eq!(
+            infer_family(&cs("ApiKey=;ApiKeyName=key")),
+            Ok(Family::ApiKey)
+        );
+    }
+
+    #[test]
+    fn api_key_name_alone_is_im001() {
+        let connection = cs("ApiKeyName=key");
+        assert_eq!(infer_family(&connection), Ok(Family::ApiKey));
+        let error = build_validated_material(Family::ApiKey, &connection)
+            .expect_err("a name without a value is IM001");
+        assert_eq!(error.sql_state, "IM001");
+    }
+
+    #[test]
+    fn api_key_requires_a_value_not_a_name() {
+        for (text, expected_name) in [
+            ("ApiKey=k", ""),
+            ("ApiKey=k;ApiKeyName=", ""),
+            ("ApiKey=k;ApiKeyName=X-Api-Key", "X-Api-Key"),
+        ] {
+            let material = build_validated_material(Family::ApiKey, &cs(text)).expect(text);
+            match material.kind.expect("kind") {
+                auth_material::Kind::ApiKey(api_key) => {
+                    assert_eq!(api_key.name, expected_name, "{text}");
+                    assert_eq!(api_key.value, "k", "{text}");
+                }
+                other => panic!("expected ApiKey, got {other:?}"),
             }
-            other => panic!("expected ApiKey, got {other:?}"),
         }
 
-        let invalid = cs("ApiKey=k;ApiKeyName=key;ApiKeyLocation=cookie");
-        let error = build_validated_material(Family::ApiKey, &invalid, None)
-            .expect_err("invalid location is IM001");
-        assert_eq!(error.sql_state, "IM001");
-
-        // A present-but-empty value is not absent: only token sources treat
-        // empty as absent, and every value other than header/query is IM001.
-        let empty = cs("ApiKey=k;ApiKeyName=key;ApiKeyLocation=");
-        let error = build_validated_material(Family::ApiKey, &empty, None)
-            .expect_err("an empty location is IM001");
+        let error = build_validated_material(Family::ApiKey, &cs("ApiKeyName=key"))
+            .expect_err("only a missing value is IM001");
         assert_eq!(error.sql_state, "IM001");
     }
 
     #[test]
-    fn api_key_requires_a_name() {
-        let connection = cs("ApiKey=k");
-        let error = build_validated_material(Family::ApiKey, &connection, None)
-            .expect_err("a missing name is IM001");
+    fn bearer_is_selected_by_a_non_empty_access_token() {
+        assert_eq!(infer_family(&cs("AccessToken=t")), Ok(Family::Bearer));
+        assert_eq!(infer_family(&cs("AccessToken=")), Ok(Family::Anonymous));
+
+        let error = infer_family(&cs("BearerToken=t")).expect_err("BearerToken is removed");
         assert_eq!(error.sql_state, "IM001");
+        assert!(error.message.contains("BearerToken"), "{}", error.message);
+        assert!(error.message.contains("AccessToken"), "{}", error.message);
     }
 
     #[test]
-    fn empty_value_is_absent_for_token_sources_but_not_for_uid_pwd() {
-        let token = cs("BearerToken=");
-        assert_eq!(infer_family(&token), Ok(Family::Anonymous));
+    fn removed_keys_are_im001_naming_the_replacement() {
+        let cases: [(&str, Option<&str>); 10] = [
+            ("ApiKeyFile", Some("ApiKey")),
+            ("ApiKeyEnv", Some("ApiKey")),
+            ("ApiKeyLocation", None),
+            ("BearerToken", Some("AccessToken")),
+            ("BearerTokenFile", Some("AccessToken")),
+            ("BearerTokenEnv", Some("AccessToken")),
+            ("OAuth2AccessTokenFile", Some("OAuth2AccessToken")),
+            ("OAuth2AccessTokenEnv", Some("OAuth2AccessToken")),
+            ("OAuth2RefreshTokenFile", Some("OAuth2RefreshToken")),
+            ("OAuth2RefreshTokenEnv", Some("OAuth2RefreshToken")),
+        ];
+        for (key, replacement) in cases {
+            let text = format!("DSN=mock;{key}=value");
+            let error = infer_family(&cs(&text)).expect_err(key);
+            assert_eq!(error.sql_state, "IM001", "{key}");
+            assert!(error.message.contains(key), "{key}: {}", error.message);
+            match replacement {
+                Some(replacement) => {
+                    assert!(
+                        error.message.contains(replacement),
+                        "{key}: {}",
+                        error.message
+                    );
+                }
+                None => assert!(
+                    error.message.to_ascii_lowercase().contains("placement"),
+                    "{key}: {}",
+                    error.message
+                ),
+            }
+        }
+    }
+
+    #[test]
+    fn removed_key_wins_over_a_valid_replacement() {
+        for text in [
+            "BearerToken=b;AccessToken=t",
+            "ApiKeyLocation=query;ApiKey=k",
+        ] {
+            let error = infer_family(&cs(text)).expect_err(text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+        }
+    }
+
+    #[test]
+    fn removed_key_is_case_insensitive_and_presence_only() {
+        for text in ["bEaReRtOkEn=", "apikeylocation=", "OAuth2AccessTokenFile="] {
+            let error = infer_family(&cs(text)).expect_err(text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+        }
+    }
+
+    #[test]
+    fn empty_value_is_absent_for_values_but_not_for_uid_pwd() {
+        assert_eq!(infer_family(&cs("AccessToken=")), Ok(Family::Anonymous));
+        assert_eq!(infer_family(&cs("ApiKey=")), Ok(Family::Anonymous));
+        assert_eq!(infer_family(&cs("ApiKeyName=")), Ok(Family::Anonymous));
 
         let basic = cs("UID=u;PWD=");
         assert_eq!(infer_family(&basic), Ok(Family::Basic));
 
         // Non-token configuration keys select their family by presence.
-        assert_eq!(infer_family(&cs("ApiKeyName=")), Ok(Family::ApiKey));
         assert_eq!(infer_family(&cs("OAuth2Scope=")), Ok(Family::OAuth2));
     }
 
@@ -1300,13 +1107,12 @@ mod tests {
             (Family::Anonymous, "DSN=mock", "anonymous"),
             (Family::Basic, "UID=u;PWD=p", "basic"),
             (Family::UidOnly, "UID=u", "uid_only"),
-            (Family::Bearer, "BearerToken=t", "bearer"),
+            (Family::Bearer, "AccessToken=t", "bearer"),
             (Family::ApiKey, "ApiKey=k;ApiKeyName=key", "api_key"),
             (Family::OAuth2, "OAuth2AccessToken=t", "oauth2"),
         ];
         for (family, text, expected) in cases {
-            let material =
-                build_validated_material(family, &cs(text), None).expect("build material");
+            let material = build_validated_material(family, &cs(text)).expect("build material");
             assert_eq!(material_kind(&material), expected, "{family:?}");
         }
     }
@@ -1332,16 +1138,8 @@ mod tests {
             },
             AuthMaterial {
                 kind: Some(auth_material::Kind::ApiKey(ApiKeyAuth {
-                    name: String::new(),
-                    value: "v".to_owned(),
-                    location: 0,
-                })),
-            },
-            AuthMaterial {
-                kind: Some(auth_material::Kind::ApiKey(ApiKeyAuth {
                     name: "n".to_owned(),
                     value: String::new(),
-                    location: 0,
                 })),
             },
             AuthMaterial {
@@ -1364,7 +1162,7 @@ mod tests {
             assert_eq!(error.sql_state, "HY000");
         }
 
-        // Basic.password may be empty.
+        // Basic.password and ApiKey.name may be empty.
         let basic = AuthMaterial {
             kind: Some(auth_material::Kind::Basic(BasicAuth {
                 user: "u".to_owned(),
@@ -1372,6 +1170,32 @@ mod tests {
             })),
         };
         validate_material(&basic).expect("an empty password is valid");
+
+        let api_key = AuthMaterial {
+            kind: Some(auth_material::Kind::ApiKey(ApiKeyAuth {
+                name: String::new(),
+                value: "v".to_owned(),
+            })),
+        };
+        validate_material(&api_key).expect("an empty API-key name is valid");
+    }
+
+    #[test]
+    fn api_key_material_carries_an_optional_name_and_a_value() {
+        for (text, expected_name) in [
+            ("ApiKey=k", ""),
+            ("ApiKey=k;ApiKeyName=", ""),
+            ("ApiKey=k;ApiKeyName=X-Api-Key", "X-Api-Key"),
+        ] {
+            let material = build_validated_material(Family::ApiKey, &cs(text)).expect(text);
+            match material.kind.expect("kind") {
+                auth_material::Kind::ApiKey(api_key) => {
+                    assert_eq!(api_key.name, expected_name, "{text}");
+                    assert_eq!(api_key.value, "k", "{text}");
+                }
+                other => panic!("expected ApiKey, got {other:?}"),
+            }
+        }
     }
 
     #[test]
@@ -1403,7 +1227,7 @@ mod tests {
         let connection = cs(
             "OAuth2AccessToken=token;OAuth2Scope=a b;OAuth2Issuer=https://issuer;OAuth2RefreshToken=refresh;OAuth2ClientSecret=secret",
         );
-        let material = build_validated_material(Family::OAuth2, &connection, None).expect("oauth2");
+        let material = build_validated_material(Family::OAuth2, &connection).expect("oauth2");
         match material.kind.expect("kind") {
             auth_material::Kind::Oauth2(oauth2) => {
                 assert_eq!(oauth2.access_token, "token");
@@ -1586,24 +1410,22 @@ mod tests {
     // --- Redaction ---
 
     #[test]
-    fn auth_material_debug_redacts_every_auth_secret() {
+    fn driver_config_debug_redacts_every_auth_secret() {
         let resolved = build_material(
             Family::Basic,
             &cs("UID=user-sentinel;PWD=password-sentinel"),
-            None,
         )
         .expect("basic");
         let rendered = format!("{resolved:?}");
         assert!(!rendered.contains("password-sentinel"), "{rendered}");
 
-        let resolved = build_material(Family::Bearer, &cs("BearerToken=bearer-sentinel"), None)
-            .expect("bearer");
+        let resolved =
+            build_material(Family::Bearer, &cs("AccessToken=bearer-sentinel")).expect("bearer");
         assert!(!format!("{resolved:?}").contains("bearer-sentinel"));
 
         let resolved = build_material(
             Family::ApiKey,
             &cs("ApiKey=api-key-sentinel;ApiKeyName=key"),
-            None,
         )
         .expect("api key");
         assert!(!format!("{resolved:?}").contains("api-key-sentinel"));
@@ -1611,7 +1433,6 @@ mod tests {
         let resolved = build_material(
             Family::OAuth2,
             &cs("OAuth2AccessToken=access-sentinel;OAuth2RefreshToken=refresh-sentinel;OAuth2ClientSecret=client-sentinel"),
-            None,
         )
         .expect("oauth2");
         let rendered = format!("{resolved:?}");
@@ -1621,50 +1442,27 @@ mod tests {
     }
 
     #[test]
-    fn auth_diagnostics_name_the_key_or_source_never_the_value() {
-        let dir = tempfile::tempdir().expect("tempdir");
-        let connection = cs("BearerTokenFile=missing.txt;BearerToken=literal-sentinel");
-        let error = resolve_token_source(
-            &connection,
-            Some(dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect_err("unreadable file");
+    fn auth_diagnostics_name_the_key_never_the_value() {
+        let error = infer_family(&cs("PWD=pwd-sentinel")).expect_err("PWD without UID");
+        assert!(error.message.contains("PWD"), "{}", error.message);
+        assert!(!error.message.contains("pwd-sentinel"), "{}", error.message);
+
+        let error = infer_family(&cs("BearerToken=bearer-sentinel")).expect_err("removed key");
+        assert!(error.message.contains("BearerToken"), "{}", error.message);
+        assert!(error.message.contains("AccessToken"), "{}", error.message);
         assert!(
-            error.message.contains("BearerTokenFile"),
-            "{}",
-            error.message
-        );
-        assert!(
-            !error.message.contains("literal-sentinel"),
+            !error.message.contains("bearer-sentinel"),
             "{}",
             error.message
         );
 
-        let _unset = EnvGuard::clear("FLEX_AUTH_MISSING_NAME");
-        let variable = cs("BearerTokenEnv=FLEX_AUTH_MISSING_NAME;BearerToken=literal-sentinel");
-        let error = resolve_token_source(
-            &variable,
-            Some(dir.path()),
-            "BearerToken",
-            "BearerTokenFile",
-            "BearerTokenEnv",
-        )
-        .expect_err("unset variable");
+        let connection = cs("ApiKeyName=name-sentinel");
+        assert_eq!(infer_family(&connection), Ok(Family::ApiKey));
+        let error = build_validated_material(Family::ApiKey, &connection)
+            .expect_err("a missing value is IM001");
+        assert!(error.message.contains("ApiKey"), "{}", error.message);
         assert!(
-            error.message.contains("BearerTokenEnv"),
-            "{}",
-            error.message
-        );
-        assert!(
-            error.message.contains("FLEX_AUTH_MISSING_NAME"),
-            "{}",
-            error.message
-        );
-        assert!(
-            !error.message.contains("literal-sentinel"),
+            !error.message.contains("name-sentinel"),
             "{}",
             error.message
         );
@@ -1672,14 +1470,14 @@ mod tests {
 
     #[test]
     fn out_connection_string_echo_adds_no_secret_the_application_did_not_supply() {
-        let _env = EnvGuard::set("FLEX_AUTH_ECHO_SECRET", "acquired-sentinel");
-        let connection = cs("DSN=mock;UID=u;PWD=app-password;BearerTokenEnv=FLEX_AUTH_ECHO_SECRET");
-        let material = build_validated_material(Family::Bearer, &connection, None).expect("bearer");
+        let connection = cs("DSN=mock;UID=u;PWD=app-password;AccessToken=app-token");
+        let material = build_validated_material(Family::Bearer, &connection).expect("bearer");
 
-        let completed = "DSN=mock;UID=u;PWD=app-password;BearerTokenEnv=FLEX_AUTH_ECHO_SECRET;";
+        let completed = "DSN=mock;UID=u;PWD=app-password;AccessToken=app-token;";
         let echo = echo_connection_string(completed);
         assert!(echo.contains("PWD=app-password"));
-        assert!(!echo.contains("acquired-sentinel"));
+        assert!(echo.contains("AccessToken=app-token"));
+        assert_eq!(echo, completed);
         assert_eq!(material_kind(&material), "bearer");
     }
 

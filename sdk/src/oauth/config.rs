@@ -5,7 +5,6 @@
 //! win. A pre-acquired access token makes the family satisfiable without an
 //! issuer, an endpoint, or a client id.
 
-use std::path::Path;
 use std::time::Duration;
 
 use crate::odbc::auth::{AuthError, resolve_token_source};
@@ -74,12 +73,9 @@ pub(crate) struct OAuth2Config {
 }
 
 impl OAuth2Config {
-    /// Parse and validate the OAuth2 keys. `config_base` resolves relative
-    /// token-source file paths, never the process CWD.
-    pub(crate) fn parse(
-        connection_string: &ConnectionString,
-        config_base: Option<&Path>,
-    ) -> Result<Self, AuthError> {
+    /// Parse and validate the OAuth2 keys. Pre-acquired tokens are literal
+    /// connection-string values only (ADR 0009 decision 2).
+    pub(crate) fn parse(connection_string: &ConnectionString) -> Result<Self, AuthError> {
         let preset = match value(connection_string, "OAuth2Preset") {
             None => None,
             Some(value) if value.eq_ignore_ascii_case("oidc") => Some(Preset::Oidc),
@@ -138,20 +134,8 @@ impl OAuth2Config {
             DEFAULT_INTERACTIVE_TIMEOUT_MS,
         )?;
 
-        let access_token = resolve_token_source(
-            connection_string,
-            config_base,
-            "OAuth2AccessToken",
-            "OAuth2AccessTokenFile",
-            "OAuth2AccessTokenEnv",
-        )?;
-        let refresh_token = resolve_token_source(
-            connection_string,
-            config_base,
-            "OAuth2RefreshToken",
-            "OAuth2RefreshTokenFile",
-            "OAuth2RefreshTokenEnv",
-        )?;
+        let access_token = resolve_token_source(connection_string, "OAuth2AccessToken");
+        let refresh_token = resolve_token_source(connection_string, "OAuth2RefreshToken");
 
         let issuer = value(connection_string, "OAuth2Issuer").map(str::to_owned);
         let authorization_endpoint =
@@ -427,7 +411,7 @@ mod tests {
     }
 
     fn parse(text: &str) -> Result<OAuth2Config, AuthError> {
-        OAuth2Config::parse(&cs(text), None)
+        OAuth2Config::parse(&cs(text))
     }
 
     /// A transport that fails the test if the engine makes any request.
@@ -722,6 +706,36 @@ mod tests {
             } => assert_eq!(expires_at_unix_seconds, 0),
             other => panic!("expected OAuth2, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn pre_acquired_tokens_are_literal_only() {
+        // A leftover file/env key is not a token source and is never read: the
+        // path below does not exist, so a file branch would be IM001.
+        let config = parse(
+            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2AccessTokenFile=missing.txt;OAuth2RefreshTokenEnv=FLEX_ODBC_UNSET_TOKEN",
+        )
+        .expect("no literal token");
+        assert!(config.access_token.is_none());
+        assert!(config.refresh_token.is_none());
+
+        // An empty literal counts as absent.
+        let config = parse(
+            "OAuth2Preset=client_credentials;OAuth2TokenEndpoint=https://t;OAuth2ClientId=c;OAuth2ClientSecret=s;OAuth2AccessToken=;OAuth2RefreshToken=",
+        )
+        .expect("empty literals");
+        assert!(config.access_token.is_none());
+        assert!(config.refresh_token.is_none());
+
+        // The literal wins even when a stale file/env key is also present.
+        let config = parse(
+            "OAuth2AccessToken=literal;OAuth2AccessTokenFile=missing.txt;OAuth2AccessTokenEnv=FLEX_ODBC_UNSET_TOKEN",
+        )
+        .expect("literal token");
+        assert_eq!(
+            config.access_token.as_ref().expect("access token").expose(),
+            "literal"
+        );
     }
 
     #[test]
