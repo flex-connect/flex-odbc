@@ -458,8 +458,8 @@ Prerequisites: the Phase 4 catalog/info functions (`SQLGetInfo`,
 `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and
 `SQLPrimaryKeys`) have
 landed, and the ANSI statement/connection attributes have landed; the wide
-entrypoints and array binding have since landed as well. The DM tier runs in
-`build-test`, with `dm-tier` as the required check name.
+entrypoints and array binding have since landed as well. The DM tier runs at the
+end of the `abi` job, with `dm-tier` as the required check name.
 
 **Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host

@@ -310,6 +310,11 @@ driver behavior to resolve an item silently.
   should resolve relative to the process CWD).
 - Needed: fix the command in a separate documentation change; it predates this
   slice and is unrelated to the wire behavior.
+- Resolved (2026-12-10, task `7-docs-stale-deferred-entries`): the
+  2026-12-09 closeout changed the command to
+  `--sidecar "$PWD\target\debug\flex-odbc-mock-sidecar.exe"`. PowerShell
+  expands `$PWD` before the harness parses the command line, so the mock path
+  is absolute and resolves from the repository root.
 
 ### 2026-12-08 — Stale `dm-tier` references after the DM tier moved into `build-test` — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing `5-ci-optimize-workflow` (Phase 5)
@@ -323,6 +328,16 @@ driver behavior to resolve an item silently.
   runner and the `dm-tier` gate as the check-name holder.
 - Needed: a follow-up documentation pass; outside this task's `touches`
   (`.github/workflows/ci.yml`, `DEVELOPMENT.md`).
+- Resolved (2026-12-10, task `7-docs-stale-deferred-entries`): the
+  `d0e803d` docs pass fixed all four current-facing references. All four name
+  `build-test` as the DM runner; `BUILD.md`, `docs/odbc-support.md`, and
+  `scripts/test-dm.ps1` also name the `dm-tier` check name as a gate that
+  depends on it. `docs/test-specs/phase-6/dm-ci.md` stays as the historical
+  record of the original DM job.
+- Correction (2026-12-10): the #334 test-job split replaced `build-test` with
+  `build`, `test`, and `abi`, and moved the Driver Manager steps to the end of
+  `abi`. The current-facing references now name `abi` as the DM runner and
+  `changes`, `build`, `test`, and `abi` as the gate's needs.
 
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` still describes the pipe-only wire — resolved (2026-12-09 closeout)
 - Found by: architect, while writing `7-grpc-deployment-docs`
@@ -744,7 +759,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Setup engine
 
-### 2026-12-07 — `ES_NUMBER` still permits pasted non-digits and blocks a leading minus — open
+### 2026-12-07 — `ES_NUMBER` still permits pasted non-digits and blocks a leading minus — resolved (2026-12-10, task `6-setup-numeric-input`)
 - Found by: coder, while implementing `6-setup-dialog-property-controls`
 - Observed: a numeric property renders as an `EDIT` with `ES_NUMBER`. Win32
   still permits pasting non-digits into that control, and `ES_NUMBER` blocks a
@@ -753,9 +768,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: `engine::validate_values` remains the authority for numeric input;
   a pasted or otherwise out-of-range value is rejected on submit with the
   matching `ProblemKind`, so the dialog never persists an invalid number.
-- Needed: none for this task; constraining input further needs an edit
-  subclass or `EN_CHANGE` validation, and negative bounds need a different
-  control style.
+- Resolved: the `Int` control drops `ES_NUMBER` and renders as a plain `EDIT`
+  (`WS_BORDER | ES_AUTOHSCROLL`), so a leading minus can be typed. No
+  `EN_CHANGE` handler or edit subclass is added; submit-time
+  `engine::validate_values` stays the sole authority (`InvalidType` for a
+  pasted non-integer, `OutOfBounds` outside a negative `min`/`max`), and
+  `DialogModel::try_submit` returns `None` before the write path. Unit tests
+  pin the style and the accept/reject cases.
 
 ### 2026-12-07 — A schema-valid secret enum renders as an unmasked dropdown — open
 - Found by: coder, while implementing `6-setup-dialog-property-controls`
@@ -987,7 +1006,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Task queue (tooling)
 
-### 2026-12-09 — Repair replay can force-push over a remote-only branch commit — open
+### 2026-12-09 — Repair replay can force-push over a remote-only branch commit — resolved (2026-12-10, task `7-queue-runner-repair-safe-push`)
 - Found by: reviewer, while splitting the repair push out of the agent
   (`7-queue-runner-repair-push`)
 - Observed: the agent replays from the local branch tip, while the runner's
@@ -1002,6 +1021,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a follow-up change to `scripts/queue-runner.ps1` with a self-test.
   Pre-existing — the former plain `--force-with-lease` had the same window — not
   a regression of `7-queue-runner-repair-push`. No driver or wire change.
+- Resolved: `Get-RepairReplayPlan` resolves the remote tip after a fetch, records
+  the reviewed subjects from it, and the brief replays `origin/main..<remote
+  tip>` rather than the local tip; the leased push uses the same remote tip.
+  `-SelfTestRepair` builds a throwaway repo where `origin/<branch>` is one
+  commit ahead of the local branch and fails unless that remote-only subject
+  survives the replay.
 
 ### 2026-12-09 — The background-shell memory reaper kills harness-managed lane runners — open
 - Found by: scheduler, while lane 2 delivered `7-grpc-only-slice3-fixtures` and

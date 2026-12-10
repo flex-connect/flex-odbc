@@ -1,19 +1,23 @@
-# Setup dialog: property input controls (Phase 6, task `6-setup-dialog-property-controls`)
+# Setup dialog: property input controls (Phase 6, tasks `6-setup-dialog-property-controls` and `6-setup-numeric-input`)
 
 Scope: the schema-to-control path of the generic Win32 setup dialog. The task
 goal is that every property the setup schema declares renders as the correct
 input control (text, masked secret, numeric, boolean; plus enum), wired to the
-existing model edit, validation, and DSN write. This is host-only setup-UI
-code: there is no ODBC entrypoint and no SQL Server oracle. This spec adds no
-`ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and touches no baseline or
-capture. `tools/sqlserver-baseline` stays untouched.
+existing model edit, validation, and DSN write. This revision fixes numeric
+input: an `int` field no longer uses `ES_NUMBER`, so a leading minus can be
+typed, and submit-time `engine::validate_values` remains the sole numeric
+authority. This is host-only setup-UI code: there is no ODBC entrypoint and no
+SQL Server oracle. This spec adds no `ScenarioDefinition`, no
+`REQUIRED_SCENARIOS` entry, and touches no baseline or capture.
+`tools/sqlserver-baseline` stays untouched.
 
 Normative sources, in order: ADR 0005 §3–§5 and §8, the phase-2 deliverables in
 `docs/setup-dialog-plan.md`, the frozen dialog fixture
-`docs/test-specs/phase-6/setup-configdsn-dialog.md` §A/§B (which already pins
-the mapping), and the Win32 control-style references for the concrete control
-styles. This spec freezes the mapping and the shipped-schema requirement; it
-does not restate the dialog's mode, confirmation, or provider contract.
+`docs/test-specs/phase-6/setup-configdsn-dialog.md` §A/§B (which pins the
+mapping except for the Int style superseded below), and the Win32
+control-style references for the concrete control styles. This spec freezes the
+mapping and the shipped-schema requirement; it does not restate the dialog's
+mode, confirmation, or provider contract.
 
 ## Reference
 
@@ -86,11 +90,15 @@ Verbatim from the frozen `setup-configdsn-dialog.md` §B (the Win32 adapter):
 >   `set_choice`, `set_dsn`); the window procedure holds no state of its own
 >   beyond the model pointer.
 
+The parenthetical "(integer fields use `ES_NUMBER`)" in that frozen quote is
+superseded by the numeric-input decision below; the rest of §B remains
+normative.
+
 Verbatim from the edit-control styles page:
 
 > | **ES\_AUTOHSCROLL** | Automatically scrolls text to the right by 10 characters when the user types a character at the end of the line. When the user presses the ENTER key, the control scrolls all text back to position zero. |
-> | **ES\_NUMBER** | Allows only digits to be entered into the edit control. Note that, even with this set, it is still possible to paste non-digits into the edit control. ... |
-> | **ES\_PASSWORD** | Displays an asterisk (\*) for each character typed into the edit control. This style is valid only for single-line edit controls. ... |
+> | **ES\_NUMBER** | Allows only digits to be entered into the edit control. Note that, even with this set, it is still possible to paste non-digits into the edit control. To change this style after the control has been created, use SetWindowLong. To translate text that was entered into the edit control to an integer value, use the GetDlgItemInt function. To set the text of the edit control to the string representation of a specified integer, use the SetDlgItemInt function. ... |
+> | **ES\_PASSWORD** | Displays an asterisk (\*) for each character typed into the edit control. This style is valid only for single-line edit controls. To change the characters that is displayed, or set or clear this style, use the EM\_SETPASSWORDCHAR message. |
 
 Verbatim from the button-styles page:
 
@@ -152,7 +160,7 @@ field. The control kind is selected from the field, in this precedence:
 |---|---|---|
 | `kind == Bool` | `BUTTON` | `BS_AUTOCHECKBOX`; `BM_SETCHECK(BST_CHECKED)` when `checked`, else cleared |
 | `kind == Enum` | `COMBOBOX` | `CBS_DROPDOWNLIST \| CBS_HASSTRINGS`; one `CB_ADDSTRING` per choice; `CB_SETCURSEL` to the choice equal to `text`, else no selection |
-| `kind == Int` | `EDIT` | `WS_BORDER \| ES_AUTOHSCROLL \| ES_NUMBER` |
+| `kind == Int` | `EDIT` | `WS_BORDER \| ES_AUTOHSCROLL` (no `ES_NUMBER`; see "Numeric input") |
 | `secret` (password type, `secret: true`, or key `PWD`) | `EDIT` | `WS_BORDER \| ES_AUTOHSCROLL \| ES_PASSWORD` |
 | `kind` String or Path | `EDIT` | `WS_BORDER \| ES_AUTOHSCROLL` |
 
@@ -161,13 +169,16 @@ help line. `secret` takes precedence over the plain-text style and never over
 the Bool/Enum branches; schema validation already rejects `secret` on Int and
 Bool. A password type is always secret (`Property::is_secret()`).
 
-The mapping must be a pure, window-free function in `sdk/src/setup/dialog.rs`
-(outside the `win32` submodule) so unit tests pin it without creating a window:
-a `ControlKind` value (`Text`, `Password`, `Number`, `Checkbox`, `Dropdown`)
-plus `fn control_kind(field: &DialogField) -> ControlKind`, and the Win32
-adapter must call it to choose the class and styles. The coder freezes the exact
-names; this spec freezes the behavior and the requirement that the adapter
-consume the tested function.
+The mapping must be pure and window-free in `sdk/src/setup/dialog.rs` (outside
+the `win32` submodule) so unit tests pin it without creating a window: a
+`ControlKind` value (`Text`, `Password`, `Number`, `Checkbox`, `Dropdown`),
+`fn control_kind(field: &DialogField) -> ControlKind`, and a pure style selector
+(for example `fn control_style(kind: ControlKind) -> u32`) that returns the
+Win32 style bits for the edit kinds. The Win32 adapter must call both to choose
+the class and styles. The coder freezes the exact names; this spec freezes the
+behavior and the requirement that the adapter consume the tested functions.
+`Number` is the semantic kind for an integer field; it is not a digit-only
+style.
 
 ### Tabs, order, prefill
 
@@ -188,6 +199,27 @@ returns `DialogOutcome::Submit { dsn, values }` or stores the problems and
 returns `None`. The engine persists `persistable_values(&values)` through
 `OdbcIni::write_dsn`; `persistable_values` drops blank values, unknown keys,
 `PWD`, and every `secret` property. Rendering the dialog spawns no sidecar.
+
+### Numeric input
+
+An `int` field renders as an unrestricted single-line `EDIT` with the
+`WS_BORDER` and `ES_AUTOHSCROLL` styles, deliberately without `ES_NUMBER`.
+Win32 `ES_NUMBER` allows only digits to be typed, so it blocks a leading minus
+and cannot represent a schema with a negative `min`/`max`; it still permits
+pasted non-digits. The control therefore accepts any text, and
+`engine::validate_values` remains the sole numeric authority on submit: a value
+that does not parse as an integer (for example a pasted `12x`) is `InvalidType`,
+and a parsed value below `min` or above `max` (including a negative below a
+negative `min`) is `OutOfBounds`. `DialogModel::try_submit` returns `None` with
+the stored problems in either case, so `persistable_values` and `write_dsn`
+never see the value.
+
+No `EN_CHANGE` handler and no edit-control subclass is added. The reference
+already makes the control's keystroke policy unfixable through styles
+(`ES_NUMBER` still admits pasted non-digits), and a subclass would duplicate
+the parse/bounds rules that `validate_values` owns, risking a UI that accepts a
+value the engine persists differently. Submit-time validation is simpler, is
+shared with the headless engine path, and is unit-testable without a window.
 
 ### Shipped schema requirement
 
@@ -224,7 +256,11 @@ of that name would persist a second, conflicting description under the DSN key.
 - `text_and_path_map_to_edit` - string and path fields select the plain `EDIT` kind.
 - `password_and_secret_true_map_to_masked_edit` - password type and `secret: true` select the `ES_PASSWORD` kind.
 - `pwd_is_secret_but_renders_only_when_declared` - an undeclared `PWD` is in `secret_keys` yet produces no control; a declared `PWD` is masked.
-- `int_maps_to_number_edit` - int fields select the `ES_NUMBER` kind.
+- `int_maps_to_number_edit` - int fields select the `Number` kind, which denotes an integer edit rather than a digit-only style; submit-time validation still rejects non-numeric and out-of-range values.
+- `int_edit_style_allows_a_leading_minus` - the window-free style for `Number` is a plain `EDIT` (`WS_BORDER | ES_AUTOHSCROLL`) with no `ES_NUMBER`, so a leading minus can be typed; `Text` still has no `ES_PASSWORD`/`ES_NUMBER` and `Password` keeps `ES_PASSWORD`.
+- `validate_accepts_in_range_negative_int` - `validate_values` accepts a negative integer inside a declared range and `try_submit` returns it.
+- `validate_rejects_pasted_non_digit_int_as_invalid_type` - a pasted non-numeric value is `InvalidType`; `try_submit` returns `None` and nothing is persisted.
+- `validate_rejects_negative_below_min_as_out_of_bounds` - a negative integer below a negative `min` is `OutOfBounds`; `try_submit` returns `None` and nothing is persisted.
 - `bool_maps_to_autocheckbox_with_checked_state` - bool fields select the checkbox kind and reflect `checked`.
 - `enum_maps_to_dropdownlist_with_selection` - enum fields select the dropdown kind and preselect the matching choice.
 - `prefill_shows_plan_values` - text/checked/choice display the plan's values and defaults.
@@ -245,7 +281,11 @@ of that name would persist a second, conflicting description under the DSN key.
 | `text_and_path_map_to_edit` | `control_kind` unit test | `String` and `Path` -> `Text`; adapter creates `EDIT` with `WS_BORDER \| ES_AUTOHSCROLL` and no `ES_PASSWORD`/`ES_NUMBER`. |
 | `password_and_secret_true_map_to_masked_edit` | `control_kind` unit test | `Password` type and a `string`/`path` with `secret: true` -> `Password`; adapter adds `ES_PASSWORD`; no plaintext control. |
 | `pwd_is_secret_but_renders_only_when_declared` | `DialogModel::tabs` + `secret_keys` unit tests | undeclared `PWD` is absent from `tabs()` but present in `secret_keys`; declared `PWD` has `secret == true` and maps to `Password`. |
-| `int_maps_to_number_edit` | `control_kind` unit test | `Int` -> `Number`; adapter adds `ES_NUMBER`; non-numeric and out-of-range values still fail `validate_values`. |
+| `int_maps_to_number_edit` | `control_kind` + `validate_values` unit tests | `Int` -> `Number`; `Number` is the integer-edit kind, not an `ES_NUMBER` restriction; non-numeric and out-of-range values still fail `validate_values`. |
+| `int_edit_style_allows_a_leading_minus` | pure `control_kind` + `control_style` unit test | an `Int` field maps to `Number`; its style is `WS_BORDER \| ES_AUTOHSCROLL` and excludes `ES_NUMBER`, the reference-backed condition for a typed leading minus; `Text` excludes both `ES_PASSWORD` and `ES_NUMBER`; `Password` includes `ES_PASSWORD` and excludes `ES_NUMBER`. |
+| `validate_accepts_in_range_negative_int` | `validate_values` + `DialogModel::try_submit` unit test | for an int with `min: -100`, `max: 100`, `-5` yields no problem and `Submit` carries `-5`. |
+| `validate_rejects_pasted_non_digit_int_as_invalid_type` | `validate_values` + `try_submit` unit test | `12x` yields `InvalidType` for the field; `try_submit` returns `None`; no `write_dsn` is called. |
+| `validate_rejects_negative_below_min_as_out_of_bounds` | `validate_values` + `try_submit` unit test | for an int with `min: -10`, `max: 10`, `-11` yields `OutOfBounds`; `try_submit` returns `None`; no `write_dsn` is called. |
 | `bool_maps_to_autocheckbox_with_checked_state` | `control_kind` unit test + prefill test | `Bool` -> `Checkbox`; a `"True"` value sets `checked`, `"false"`/unparseable clears it; adapter uses `BS_AUTOCHECKBOX` and `BM_SETCHECK`. |
 | `enum_maps_to_dropdownlist_with_selection` | `control_kind` unit test + prefill test | `Enum` -> `Dropdown`; `choices` are added in order; the value equal to a choice is preselected, an absent value selects nothing and still fails `NotAChoice` on submit. |
 | `prefill_shows_plan_values` | model + mapping tests | `text`, `checked`, and the enum selection mirror the plan; defaults are present after `complete`. |
@@ -263,9 +303,16 @@ of that name would persist a second, conflicting description under the DSN key.
   `sdk/src/setup/dialog.rs` (`#[cfg(test)]`, Windows), `sdk/src/setup/engine.rs`
   unit tests, and the shipped-schema unit test. Run
   `cargo test -q -p flex-odbc --lib -- --test-threads=1`.
+- Classification: every scenario in this spec is a host-internal unit test. It
+  has no `replay`/`portability` value, no `ScenarioDefinition`, no golden entry,
+  and no `PENDING_REPLAY` entry. Every scenario listed under Scenarios,
+  including the new `int_edit_style_allows_a_leading_minus` and `validate_*`
+  scenarios, has a green expected outcome once the coder adds its unit test; it
+  is not replayed against the mock or SQL Server.
 - `PENDING_REPLAY`: none. Every scenario is host-internal and is neither
   `replay == "flex"` nor `portability == "portable"`.
-- Assertions: direct Rust assertions on `control_kind`, `DialogModel`, and
+- Assertions: direct Rust assertions on `control_kind`, the pure style
+  selector, `validate_values`, `DialogModel::try_submit`, and
   `persistable_values`; no UI automation (ADR 0005 §11). The manual
   `odbcad32.exe` smoke stays manual and is not CI.
 
@@ -279,22 +326,38 @@ of that name would persist a second, conflicting description under the DSN key.
   connection-property inputs. There
   is no rendering-path bug in the model or the Win32 adapter; the fix is schema
   content plus a testable control-kind seam.
-- No reference/capture conflict: there is no SQL Server capture for setup UI.
-- Deferred (record in `docs/deferred.md` only if the coder chooses not to
-  address): `ES_NUMBER` blocks typed non-digits but Win32 still permits pasting
-  non-digits, so `validate_values` remains the authority for numeric input;
-  `ES_NUMBER` also blocks a leading minus, so a schema with a negative `min`
-  cannot be entered as a negative value; a `secret` enum (schema-valid) renders
-  as an unmasked dropdown because the Enum branch precedes `secret`.
+- No reference/capture conflict: the Win32 edit-control reference supports the
+  change, and there is no SQL Server capture for setup UI.
+- **Resolved decision: numeric input.** The `int` control drops `ES_NUMBER` and
+  renders as an unrestricted `EDIT` (`WS_BORDER | ES_AUTOHSCROLL`). This
+  supersedes only the parenthetical "(integer fields use `ES_NUMBER`)" in the
+  frozen `setup-configdsn-dialog.md` §B; the rest of that fixture is unchanged.
+  Rationale: the Win32 reference says `ES_NUMBER` allows only digits to be
+  typed, which blocks a leading minus, yet still permits pasting non-digits.
+  Dropping it lets a schema with a negative `min`/`max` be entered as a negative
+  value, while `engine::validate_values` remains the sole authority: a pasted
+  non-numeric value is `InvalidType`, and a value below `min` or above `max`
+  (including a negative below a negative `min`) is `OutOfBounds`. No `EN_CHANGE`
+  handler or edit subclass is added; submit-time validation is shared with the
+  headless engine and is unit-testable without a window. The matching
+  `docs/deferred.md` entry (2026-12-07, `ES_NUMBER` ... — open) is resolved by
+  this decision and should be closed when the change lands.
+- Deferred: a `secret` enum (schema-valid) renders as an unmasked dropdown
+  because the Enum branch precedes `secret`.
 
 ## What the coder must add
 
-- A pure `ControlKind` enum and `control_kind(&DialogField)` in
-  `sdk/src/setup/dialog.rs` outside the `win32` submodule, with the adapter
-  selecting the class/styles through it. The mapping is currently inline in
-  `create`/`rebuild_fields` and cannot be unit-tested without a window.
+- A pure `ControlKind` enum, `control_kind(&DialogField)`, and a pure style
+  selector (for example `control_style(kind)`) in `sdk/src/setup/dialog.rs`
+  outside the `win32` submodule, with the adapter selecting the class/styles
+  through them. The mapping is currently inline in `create`/`rebuild_fields`
+  and cannot be unit-tested without a window.
 - Unit tests for every row of the control-mapping table, including precedence
-  and `PWD`.
+  and `PWD`, and that the `Number` style has no `ES_NUMBER`.
+- Numeric validation tests: an in-range negative is accepted; a pasted non-digit
+  is `InvalidType`; a negative below a negative `min` is `OutOfBounds`;
+  `try_submit` returns `None` for both invalid cases and the engine writes
+  nothing.
 - Representative text, masked-secret, int, and bool properties in
   `config/setup-schema.json`, all optional and defaulted so headless behavior is
   unchanged.

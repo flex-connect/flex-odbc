@@ -1,6 +1,6 @@
 ---
 name: architecture-audit
-description: Run the three-stage architecture audit (code-cartographer, then architecture-evaluator, then one reconciliation round) and save docs/architecture/agreed-findings.md. Use when asked to refresh the code map, run the architecture evaluation, audit the codebase for anti-patterns, or re-run the two-agent review.
+description: Run the three-stage architecture audit (code-cartographer, then architecture-evaluator, then a bounded reconciliation of at most two counter-rounds) and save docs/architecture/agreed-findings.md. Use when asked to refresh the code map, run the architecture evaluation, audit the codebase for anti-patterns, or re-run the two-agent review.
 ---
 
 # Architecture audit
@@ -38,24 +38,46 @@ is architect work, not an agent output).
 
 1. Send the evaluator's findings back to the cartographer for a counter-round:
    accept, reject, or dispute each finding with evidence, citing file:line.
-2. Allow one counter-round for disputed items; the evaluator may withdraw a
-   finding it cannot support. Do not loop past one round.
-3. Write `docs/architecture/agreed-findings.md` with:
+2. Allow at most two counter-rounds, and the second only for findings still
+   disputed after the first. The second round introduces no new findings and
+   is a hard stop. The evaluator gets one reply per dispute to defend the
+   finding or propose a withdrawal.
+3. A high or medium finding is never withdrawn or rejected by an agent. If
+   the evaluator proposes withdrawing one, or it is still disputed after the
+   final counter-round, keep it as **Disputed — human decision required** with
+   both sides' evidence and the exact question for the human. Record it in the
+   deliverable and call it out in the architect's report as a decision the
+   user must make. Never block the task or its queue lane over a dispute: the
+   task finishes normally with that section committed, and the user decides
+   afterward.
+4. A low finding may be withdrawn only with new evidence, and the withdrawal
+   is listed so a human can see it. Never move a disputed high or medium
+   finding into the rejected section.
+5. Write `docs/architecture/agreed-findings.md` with:
    - header: date, `main` commit, inputs, and counts (`N accepted, N rejected,
-     N disputed`);
+     N disputed, N withdrawn`);
    - **Accepted** table: `ID | Sev | Category | one line | owning area`;
    - one section per accepted finding: evidence (file:line), problem, smallest
      proposed fix, scope (one reviewable PR); mark already-resolved findings
      with the branch/PR that fixed them;
+   - **Disputed — human decision required**: one entry per high/medium finding
+     the agents could not settle, with both sides' evidence and the exact
+     question for the human;
+   - **Withdrawn (low, with evidence)**: the finding, the evidence that
+     retired it, and who proposed the withdrawal;
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by structural impact.
-4. Change no source code. Each accepted finding maps to one reviewable PR
+6. Change no source code. Each accepted finding maps to one reviewable PR
    through the normal roles, not to a rewrite in this task.
 
 ## Guardrails
 
 - The agents never edit implementation, tests, specs, baselines, or config.
+- No agent may withdraw or reject a high or medium finding; only the user
+  decides. The dispute is recorded in the deliverable and reminded to the user
+  in the report. It never blocks the task or its queue lane: the deliverable
+  ships with the **Disputed** section and the user resolves it afterward.
 - Do not commit or push the two snapshots; only `agreed-findings.md` is tracked.
 - `.claude/` writes are guarded in queue tasks. If the audit needs an agent
   definition updated, record it in `docs/deferred.md` and leave the edit to an
