@@ -18,6 +18,9 @@ Evidence commands used throughout:
   `SQLExecDirectW direct`, `SQLColAttributeW direct`, `SQLGetInfoW direct`).
   The correct count is **30** wide symbols (`^SQL\S*W(\s|$)`), so D2 is a false
   positive and README's "30 wide" is right.
+- `scripts/check-docs-export-surface.ps1` (the current docs/export-surface
+  gate) counts the export list's symbol names ending in `W`: **88** exports and
+  **30** wide, re-verified 2026-12-10.
 - `git grep -n "connect_grpc" sdk/src/sidecar.rs` → `:42,51` (no `spawn`)
 - `git grep -n "tonic" scripts/test.ps1` → `:119-121` (tonic required in the
   default tree)
@@ -203,12 +206,13 @@ The Status line ("No implementation yet") and the "Queued, in order" bullets
 rule the brief protected; the finding was recorded for a follow-up docs pass.
 **That pass landed on 2026-12-09, and D1–D21 are now closed.** The disposition
 column records where each item was fixed; D2's stale claim was the audit's own
-undercount, not a document defect.
+undercount, not a document defect. D2 and D17 were re-verified against the
+export-surface gate on 2026-12-10.
 
 | ID | File:line | Stale claim | Code evidence | Disposition |
 |---|---|---|---|---|
 | D1 | `README.md:32-41,50-51` | 4-byte framing over stdin/stdout, pipe default, `grpc` feature build | `sdk/src/ipc/mod.rs:1-4`, `sdk/src/config.rs:333-334`, `scripts/test.ps1:119-121` | fixed in the 2026-12-09 docs closeout |
-| D2 | `README.md:17` | "30 wide `SQL...W` forms" | **false positive:** the export table has 30 wide symbols; the audit's `^SQL.*W$` regex missed four annotated lines. README is correct | closed, no change |
+| D2 | `README.md:17` | "30 wide `SQL...W` forms" | **false positive:** the export table has 30 wide symbols; the audit's `^SQL.*W$` regex missed four annotated lines. README is correct | resolved 2026-12-10: re-verified 88 exports / 30 wide with the export-surface gate; README's count is correct, no numeric change (the counting rule was added) |
 | D3 | `BUILD.md:3-16,63-94,204-245,366-374` | spawns a sidecar process; `SidecarCommand`, `TransportType`, `IpcTimeoutMs`; `--features grpc` | gRPC-only code; tonic always built; no feature | fixed in the 2026-12-09 docs closeout |
 | D4 | `BUILD.md:58-60` | required `dm-tier` check name | already recorded open in `docs/deferred.md` (2026-12-08 "Stale `dm-tier` references") | fixed in the 2026-12-09 docs closeout |
 | D5 | `DEVELOPMENT.md:19-22` | pipe framing, `src/supervisor.rs`, feature-gated gRPC client | `supervisor.rs` absent; `sdk/src/ipc/mod.rs:56` (`pub mod grpc;`, ungated) | fixed in the 2026-12-09 docs closeout |
@@ -223,7 +227,7 @@ undercount, not a document defect.
 | D14 | `docs/architecture/grpc-runtime-spike.md:3-12` | "no implementation is committed" | implementation is committed; the document is a dated spike | historical; no change |
 | D15 | `.claude/rules/wire-protocol.md:18,64-66,76-77,88-91` | 4-byte framing, process spawn/reap, `ipc.timeout.ms`, pipe writer | gRPC-only code | fixed in this PR (`.claude/rules/wire-protocol.md`) |
 | D16 | `.claude/rules/odbc-behavior.md:34,59-61,163,268-269,403-404,453,492` | sixteen wide entrypoints; cancel kills the sidecar; descriptor access not implemented; row-wise/array binding deferred; 55 exports; "Only `SQLForeignKeys` remains"; `SQLPrimaryKeysW` is Phase 5 | 30 wide, 88 exports; descriptor and row-wise/array exports/code landed; `SQLForeignKeys` and `SQLPrimaryKeysW` are exported; a missed deadline keeps the session | fixed in this PR (`.claude/rules/odbc-behavior.md`) |
-| D17 | `docs/roadmap.md:11` | 86 exported entrypoints | export table has 88 | fixed in the 2026-12-09 docs closeout |
+| D17 | `docs/roadmap.md:11` | 86 exported entrypoints | export table has 88 | resolved 2026-12-10: the roadmap states 88, re-verified against the export table; fixed in the 2026-12-09 docs closeout |
 | D18 | `docs/roadmap.md:47` | descriptor field access and row-wise/array binding remain pending | exports and `attributes.rs` | fixed in the 2026-12-09 docs closeout |
 | D19 | `docs/roadmap.md:409-411` | scrollable cursors and `SQLExtendedFetch` are queued | `statement.rs:1623,1649` | fixed in the audit PR (Phase 9 narrative updated) |
 | D20 | `docs/roadmap.md:486-496` | remote/gRPC transport queued; read timeouts/cancel "landed" with sample hooks deferred to gRPC | gRPC is the only transport; cancellation exported | fixed in the 2026-12-09 docs closeout |

@@ -132,7 +132,11 @@ forms because no accepted statement attribute is character-valued.
 
 ## Wide (`SQL...W`) entrypoints
 
-All 30 wide entrypoints are exported. The character-bearing wide forms count
+All 30 wide entrypoints are exported. The count is the host DLL export table
+(`sdk/abi-tests/exported-symbols.txt`) restricted to symbol names ending in
+`W`; a `direct` annotation on a line does not change the count, and the setup
+DLL's `ConfigDSNW` is separate. `SQLSetDescRec` has no wide form because the
+reference defines only the ANSI function. The character-bearing wide forms count
 `SQLWCHAR` (16-bit) units except where the reference counts bytes:
 `SQLColAttributeW`, `SQLGetInfoW`, `SQLGetDiagFieldW`,
 `SQLGetConnectAttrW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, and
