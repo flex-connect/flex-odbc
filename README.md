@@ -7,6 +7,8 @@ The host layer is written in Rust: safe handle management, bounded message decod
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Rust](https://img.shields.io/badge/Rust-stable-orange.svg)](https://www.rust-lang.org/)
 [![Status](https://img.shields.io/badge/Status-Development-orange.svg)]()
+[![CI](https://github.com/flex-connect/flex-odbc/actions/workflows/ci.yml/badge.svg)](https://github.com/flex-connect/flex-odbc/actions/workflows/ci.yml)
+[![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/flex-connect/flex-odbc/badge)](https://securityscorecards.dev/viewer/?uri=github.com/flex-connect/flex-odbc)
 
 ---
 
@@ -112,3 +114,4 @@ Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
 - [docs/sidecar-guide.md](./docs/sidecar-guide.md) — how to write a sidecar: lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
 - [docs/adr/](./docs/adr/) — architecture decisions, including ADR 0010 (scrollable static cursors, `SQLFetchScroll`, and `SQLExtendedFetch`).
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.
+- [SECURITY.md](./SECURITY.md) — supported versions and how to report a vulnerability privately.

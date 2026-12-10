@@ -830,6 +830,10 @@ Rust `CodeQL` workflow is likewise manual-only and unverified, so it cannot
 leave a red required check or a red scheduled run; `docs/deferred.md` tracks it.
 The reviewer checklist is `docs/security-review.md`.
 
+The `Scorecard` workflow runs the OpenSSF Scorecard weekly and on
+branch-protection changes, uploads the SARIF result to code scanning, and
+publishes the score to the public OpenSSF API that backs the README badge.
+
 `scripts/cleanup-local.ps1` acts on the primary worktree resolved from
 `git worktree list`, never on the worktree it is run from. It refuses unless the
 primary is on `main` and clean and no queue runner or live claimed task is
