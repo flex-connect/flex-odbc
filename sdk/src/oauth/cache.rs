@@ -7,6 +7,11 @@
 //! one acquisition. An expired entry with a refresh token is refreshed; a
 //! rotated refresh token replaces the cached one. An `invalid_grant` evicts the
 //! entry and falls back to a fresh flow only when the caller permits it.
+//!
+//! The persistent tier is consulted only after an in-memory miss, under the
+//! same per-key single flight. A loaded entry enters the in-memory tier and
+//! follows the ordinary rules unchanged; only a successful acquisition or
+//! refresh of a persistable entry rewrites it (ADR 0009 decision 6).
 
 use std::collections::HashMap;
 #[cfg(test)]
@@ -16,6 +21,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 use sha2::{Digest, Sha256};
 
 use crate::oauth::config::Flow;
+use crate::oauth::protected_store::{self, ProtectedTokenStore};
 use crate::oauth::token::AccessToken;
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
@@ -23,9 +29,13 @@ use crate::secret::Secret;
 /// The 60-second reuse margin.
 const REUSE_MARGIN_SECONDS: u64 = 60;
 
-/// A partition key: a SHA-256 digest over the client identity and grant.
+/// A partition key: a SHA-256 digest over the client identity and grant, with
+/// the non-secret flow kept beside it for payload validation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub(crate) struct CacheKey([u8; 32]);
+pub(crate) struct CacheKey {
+    digest: [u8; 32],
+    flow: Flow,
+}
 
 impl CacheKey {
     pub(crate) fn new(
@@ -67,7 +77,19 @@ impl CacheKey {
         let digest = hasher.finalize();
         let mut key = [0_u8; 32];
         key.copy_from_slice(&digest);
-        Self(key)
+        Self { digest: key, flow }
+    }
+
+    /// The grant this partition belongs to. The flow is not secret and is part
+    /// of the digest input; the store validates a payload's flow against it.
+    pub(crate) fn flow(&self) -> Flow {
+        self.flow
+    }
+
+    /// The 32-byte partition digest, used for the file name and the embedded
+    /// payload key.
+    pub(crate) fn digest(&self) -> &[u8; 32] {
+        &self.digest
     }
 }
 
@@ -131,10 +153,12 @@ impl Drop for CacheEntry {
     }
 }
 
-/// The in-memory, process-global token cache.
+/// The two-tier token cache: process-global in memory, optionally backed by
+/// the protected store.
 pub(crate) struct TokenCache {
     entries: Mutex<HashMap<CacheKey, CacheEntry>>,
     flights: Mutex<HashMap<CacheKey, Arc<Mutex<()>>>>,
+    store: Option<Arc<dyn ProtectedTokenStore>>,
 }
 
 impl Default for TokenCache {
@@ -142,26 +166,48 @@ impl Default for TokenCache {
         Self {
             entries: Mutex::new(HashMap::new()),
             flights: Mutex::new(HashMap::new()),
+            store: None,
         }
     }
 }
 
 impl TokenCache {
+    /// A memory-only cache. Existing unit tests stay hermetic.
     pub(crate) fn new() -> Self {
         Self::default()
     }
 
-    /// The process-lifetime cache.
+    /// A cache whose second tier is `store`.
+    pub(crate) fn with_store(store: Arc<dyn ProtectedTokenStore>) -> Self {
+        Self {
+            store: Some(store),
+            ..Self::default()
+        }
+    }
+
+    /// The process-lifetime cache, backed by the production protected store.
     pub(crate) fn global() -> &'static TokenCache {
         static CACHE: OnceLock<TokenCache> = OnceLock::new();
-        CACHE.get_or_init(TokenCache::new)
+        CACHE.get_or_init(|| {
+            #[cfg(windows)]
+            {
+                TokenCache::with_store(Arc::new(
+                    crate::platform::token_store::DpapiTokenStore::new(),
+                ))
+            }
+            #[cfg(not(windows))]
+            {
+                TokenCache::new()
+            }
+        })
     }
 
     /// Acquire a token for `key`, reusing, refreshing, or acquiring fresh.
     ///
-    /// `now` is Unix seconds. `fresh` runs only when the cache cannot serve or
-    /// refresh the entry; `refresh` receives the cached refresh token. Two
-    /// concurrent callers with one key share one acquisition.
+    /// `now` is Unix seconds. The protected store is read only after an
+    /// in-memory miss, under the same flight. `fresh` runs only when the cache
+    /// cannot serve or refresh the entry; `refresh` receives the cached refresh
+    /// token. Two concurrent callers with one key share one acquisition.
     pub(crate) fn acquire<F, R>(
         &self,
         key: &CacheKey,
@@ -186,7 +232,8 @@ impl TokenCache {
             return Ok(entry);
         }
 
-        if let Some(entry) = self.peek(key) {
+        let entry = self.peek(key).or_else(|| self.load_persisted(key, now));
+        if let Some(entry) = entry {
             let expired = entry.expires_at != 0
                 && entry.expires_at.saturating_sub(now) <= REUSE_MARGIN_SECONDS;
             if expired {
@@ -195,9 +242,11 @@ impl TokenCache {
                         Ok(token) => {
                             let entry = CacheEntry::from_token(token, now, Some(refresh_token));
                             self.insert(*key, entry.clone());
+                            self.persist(key, &entry, now);
                             return Ok(entry);
                         }
                         Err(error) if error.is_invalid_grant() => {
+                            self.delete_persisted(key);
                             self.evict(key);
                         }
                         Err(error) => return Err(error),
@@ -210,15 +259,20 @@ impl TokenCache {
                 } else {
                     self.evict(key);
                 }
-            } else {
+            } else if entry.expires_at == 0 {
                 // Unknown expiry is not reused; discard it and acquire fresh.
                 self.evict(key);
+            } else {
+                // More than the margin remains: the first `reusable` check
+                // missed only because the entry came from the store.
+                return Ok(entry);
             }
         }
 
         let token = fresh()?;
         let entry = CacheEntry::from_token(token, now, None);
         self.insert(*key, entry.clone());
+        self.persist(key, &entry, now);
         Ok(entry)
     }
 
@@ -253,6 +307,15 @@ impl TokenCache {
             return Ok(entry);
         }
 
+        if self.peek(key).is_none() {
+            self.load_persisted(key, now);
+        }
+        if let Some(entry) = self.reusable(key, now)
+            && entry.access_token.expose() != rejected
+        {
+            return Ok(entry);
+        }
+
         let entry = self.peek(key);
         let refresh_token = entry
             .as_ref()
@@ -268,13 +331,51 @@ impl TokenCache {
             Ok(token) => {
                 let entry = CacheEntry::from_token(token, now, Some(refresh_token));
                 self.insert(*key, entry.clone());
+                self.persist(key, &entry, now);
                 Ok(entry)
             }
             Err(error) if error.is_invalid_grant() => {
+                self.delete_persisted(key);
                 self.evict(key);
                 Err(error)
             }
             Err(error) => Err(error),
+        }
+    }
+
+    /// Clear the in-memory tier (a conformance-test seam).
+    pub(crate) fn clear(&self) {
+        self.entries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clear();
+    }
+
+    /// Load a persisted entry on an in-memory miss and enter it into the
+    /// in-memory tier. The store validates the payload and deletes an invalid
+    /// or stale file itself.
+    fn load_persisted(&self, key: &CacheKey, now: u64) -> Option<CacheEntry> {
+        let store = self.store.as_ref()?;
+        let entry = store.load(key, now)?;
+        self.insert(*key, entry.clone());
+        Some(entry)
+    }
+
+    /// Write a successful acquisition or refresh when the entry is
+    /// persistable. A plain memory or store reuse never calls this.
+    fn persist(&self, key: &CacheKey, entry: &CacheEntry, now: u64) {
+        let Some(store) = self.store.as_ref() else {
+            return;
+        };
+        if protected_store::persistable(key, entry) {
+            store.save(key, entry, now);
+        }
+    }
+
+    /// Delete the persisted entry (`invalid_grant` only).
+    fn delete_persisted(&self, key: &CacheKey) {
+        if let Some(store) = self.store.as_ref() {
+            store.delete(key);
         }
     }
 
@@ -721,5 +822,772 @@ mod tests {
             cache.peek(&key).is_none(),
             "an invalid_grant evicts the cache entry"
         );
+    }
+
+    // --- Second tier (ADR 0009 decision 6) ---
+
+    use crate::oauth::protected_store::{
+        PAYLOAD_TAG, ScriptedStore, StoreOperation, parse, payload_times, test_payload,
+    };
+
+    fn scripted() -> Arc<ScriptedStore> {
+        Arc::new(ScriptedStore::new())
+    }
+
+    fn partition(flow: Flow) -> CacheKey {
+        CacheKey::new(
+            "https://issuer.example",
+            "client",
+            "scope",
+            flow,
+            None,
+            None,
+        )
+    }
+
+    #[test]
+    fn load_is_consulted_only_on_an_in_memory_miss() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = key();
+        cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("first", Some(3600), Some("refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+        assert_eq!(store.calls(StoreOperation::Load), 1);
+
+        let warm = cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || panic!("a warm hit must not acquire"),
+                |_| panic!("a warm hit must not refresh"),
+            )
+            .expect("warm hit");
+        assert_eq!(warm.access_token.expose(), "first");
+        assert_eq!(
+            store.calls(StoreOperation::Load),
+            1,
+            "a warm in-memory hit performs zero store loads"
+        );
+
+        let restarted = TokenCache::with_store(store.clone());
+        let loaded = restarted
+            .acquire(
+                &key,
+                100,
+                false,
+                || panic!("a loaded entry must not acquire"),
+                |_| panic!("a loaded entry must not refresh"),
+            )
+            .expect("loaded entry");
+        assert_eq!(loaded.access_token.expose(), "first");
+        assert_eq!(
+            store.calls(StoreOperation::Load),
+            2,
+            "a fresh cache over the same store performs one load"
+        );
+    }
+
+    #[test]
+    fn client_credentials_is_never_persisted() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = partition(Flow::ClientCredentials);
+        let entry = cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("cc-access", Some(3600), Some("cc-refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("client credentials");
+        assert_eq!(entry.access_token.expose(), "cc-access");
+        assert_eq!(
+            store.calls(StoreOperation::Save),
+            0,
+            "client credentials call no save"
+        );
+        assert_eq!(store.len(), 0, "client credentials write no file");
+
+        // It is still reused in memory for the ordinary margin.
+        let reused = cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || panic!("the in-memory entry must be reused"),
+                |_| panic!("the in-memory entry must be reused"),
+            )
+            .expect("memory reuse");
+        assert_eq!(reused.access_token.expose(), "cc-access");
+    }
+
+    #[test]
+    fn entry_without_a_refresh_token_is_never_persisted() {
+        for refresh in [None, Some("")] {
+            let store = scripted();
+            let cache = TokenCache::with_store(store.clone());
+            let key = partition(Flow::AuthorizationCode);
+            cache
+                .acquire(
+                    &key,
+                    100,
+                    false,
+                    || Ok(access("no-refresh", Some(3600), refresh)),
+                    |_| panic!("a fresh acquisition must not refresh"),
+                )
+                .expect("acquisition");
+            assert_eq!(
+                store.calls(StoreOperation::Save),
+                0,
+                "an entry without a refresh token calls no save"
+            );
+            assert_eq!(
+                store.len(),
+                0,
+                "an entry without a refresh token is not written"
+            );
+        }
+    }
+
+    #[test]
+    fn unknown_expiry_is_never_persisted() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = partition(Flow::AuthorizationCode);
+        cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("unknown-expiry", None, Some("refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+        assert_eq!(store.calls(StoreOperation::Save), 0);
+        assert_eq!(store.len(), 0, "an unknown expiry writes no file");
+    }
+
+    #[test]
+    fn static_credential_families_are_never_persisted() {
+        use crate::odbc::auth::Family;
+
+        for (text, family) in [
+            ("AccessToken=literal", Family::Bearer),
+            ("ApiKey=literal", Family::ApiKey),
+            ("UID=user;PWD=password", Family::Basic),
+            ("UID=user", Family::UidOnly),
+        ] {
+            let parsed = ConnectionString::parse(text).expect("connection string");
+            assert_eq!(
+                crate::odbc::auth::infer_family(&parsed).expect("family"),
+                family,
+                "{text}"
+            );
+        }
+
+        // The explicit `OAuth2AccessToken` path returns before the cache.
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let config = OAuth2Config::parse(
+            &ConnectionString::parse("OAuth2AccessToken=literal-sentinel")
+                .expect("connection string"),
+        )
+        .expect("config");
+        let transport = crate::oauth::http::ScriptedTransport::new();
+        crate::odbc::auth::acquire_oauth2(
+            &config,
+            &transport,
+            &cache,
+            100,
+            None,
+            false,
+            crate::odbc::auth::AcquisitionSeams {
+                interactive: None,
+                device: None,
+                cancel: None,
+            },
+        )
+        .expect("explicit token");
+        assert_eq!(store.calls(StoreOperation::Load), 0);
+        assert_eq!(store.calls(StoreOperation::Save), 0);
+        assert_eq!(store.len(), 0);
+    }
+
+    #[test]
+    fn in_flight_device_code_is_never_persisted() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = partition(Flow::DeviceCode);
+
+        let entry = cache
+            .acquire(
+                &key,
+                100,
+                true,
+                || {
+                    // The device authorization is in flight here: no token
+                    // exists yet, so nothing is written before the poll.
+                    assert_eq!(
+                        store.calls(StoreOperation::Save),
+                        0,
+                        "an in-flight device authorization writes no file"
+                    );
+                    assert!(store.raw(&key).is_none());
+                    Ok(access("device-access", Some(3600), Some("device-refresh")))
+                },
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("device token");
+        assert_eq!(entry.access_token.expose(), "device-access");
+        assert_eq!(
+            store.calls(StoreOperation::Save),
+            1,
+            "only the acquired token is written"
+        );
+        assert_eq!(store.len(), 1);
+    }
+
+    #[test]
+    fn persisted_entry_is_not_loaded_under_a_different_partition_key() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let base = CacheKey::new(
+            "https://issuer.example",
+            "client",
+            "scope",
+            Flow::AuthorizationCode,
+            Some(&Secret::new("secret".to_owned())),
+            Some("uid"),
+        );
+        cache
+            .acquire(
+                &base,
+                100,
+                false,
+                || Ok(access("persisted", Some(3600), Some("refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+        assert_eq!(store.len(), 1);
+
+        let variants = [
+            CacheKey::new(
+                "https://other.example",
+                "client",
+                "scope",
+                Flow::AuthorizationCode,
+                Some(&Secret::new("secret".to_owned())),
+                Some("uid"),
+            ),
+            CacheKey::new(
+                "https://issuer.example",
+                "other-client",
+                "scope",
+                Flow::AuthorizationCode,
+                Some(&Secret::new("secret".to_owned())),
+                Some("uid"),
+            ),
+            CacheKey::new(
+                "https://issuer.example",
+                "client",
+                "other-scope",
+                Flow::AuthorizationCode,
+                Some(&Secret::new("secret".to_owned())),
+                Some("uid"),
+            ),
+            CacheKey::new(
+                "https://issuer.example",
+                "client",
+                "scope",
+                Flow::AuthorizationCode,
+                Some(&Secret::new("other-secret".to_owned())),
+                Some("uid"),
+            ),
+            CacheKey::new(
+                "https://issuer.example",
+                "client",
+                "scope",
+                Flow::AuthorizationCode,
+                Some(&Secret::new("secret".to_owned())),
+                Some("other-uid"),
+            ),
+            CacheKey::new(
+                "https://issuer.example",
+                "client",
+                "scope",
+                Flow::DeviceCode,
+                Some(&Secret::new("secret".to_owned())),
+                Some("uid"),
+            ),
+        ];
+        for variant in variants {
+            let restarted = TokenCache::with_store(store.clone());
+            let entry = restarted
+                .acquire(
+                    &variant,
+                    100,
+                    false,
+                    || Ok(access("fresh", Some(3600), Some("refresh"))),
+                    |_| panic!("a different identity must not refresh"),
+                )
+                .expect("fresh acquisition");
+            assert_eq!(
+                entry.access_token.expose(),
+                "fresh",
+                "a different identity never reads the persisted entry"
+            );
+        }
+    }
+
+    #[test]
+    fn loaded_entry_with_more_than_60_seconds_remaining_is_reused_across_a_restart() {
+        let store = scripted();
+        let first = TokenCache::with_store(store.clone());
+        let key = key();
+        first
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("persisted", Some(61), Some("refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+
+        let restarted = TokenCache::with_store(store.clone());
+        let reused = restarted
+            .acquire(
+                &key,
+                100,
+                false,
+                || panic!("61 seconds remain: no acquisition"),
+                |_| panic!("61 seconds remain: no refresh"),
+            )
+            .expect("reuse");
+        assert_eq!(reused.access_token.expose(), "persisted");
+
+        // Exactly 60 seconds is not reused; the stored refresh token drives the
+        // refresh path.
+        let boundary = TokenCache::with_store(store.clone());
+        let refreshed = boundary
+            .acquire(
+                &key,
+                101,
+                false,
+                || panic!("the stored refresh token must be used"),
+                |refresh_token| {
+                    assert_eq!(refresh_token, "refresh");
+                    Ok(access("refreshed", Some(3600), None))
+                },
+            )
+            .expect("refresh at the boundary");
+        assert_eq!(refreshed.access_token.expose(), "refreshed");
+    }
+
+    #[test]
+    fn loaded_expired_entry_with_a_refresh_token_refreshes_and_rewrites_the_file() {
+        let store = scripted();
+        let first = TokenCache::with_store(store.clone());
+        let key = key();
+        first
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("expired", Some(0), Some("refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+
+        let restarted = TokenCache::with_store(store.clone());
+        let refreshed = restarted
+            .acquire(
+                &key,
+                1000,
+                false,
+                || panic!("the persisted refresh token must be used"),
+                |refresh_token| {
+                    assert_eq!(refresh_token, "refresh");
+                    Ok(access("refreshed", Some(3600), Some("rotated")))
+                },
+            )
+            .expect("refresh after a restart");
+        assert_eq!(refreshed.access_token.expose(), "refreshed");
+
+        let payload = store.raw(&key).expect("the file is rewritten");
+        let parsed = parse(&key, &payload, 1000).expect("the new payload is valid");
+        assert_eq!(parsed.access_token.expose(), "refreshed");
+        assert_eq!(parsed.expires_at, 4600);
+        assert_eq!(
+            parsed.refresh_token.as_ref().expect("refresh").expose(),
+            "rotated"
+        );
+
+        let third = TokenCache::with_store(store.clone());
+        let reused = third
+            .acquire(
+                &key,
+                1000,
+                false,
+                || panic!("the rewritten entry must be reused"),
+                |_| panic!("the rewritten entry must be reused"),
+            )
+            .expect("reuse");
+        assert_eq!(reused.access_token.expose(), "refreshed");
+    }
+
+    #[test]
+    fn expired_entry_without_a_refresh_token_is_discarded() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = key();
+        cache.insert(key, CacheEntry::test(10, None));
+        let entry = cache
+            .acquire(
+                &key,
+                100,
+                true,
+                || Ok(access("fresh", Some(3600), None)),
+                |_| panic!("no refresh token exists"),
+            )
+            .expect("fresh acquisition");
+        assert_eq!(entry.access_token.expose(), "fresh");
+
+        // A scripted-store entry with an empty refresh field is discarded too.
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let expired = key;
+        store.put_raw(
+            expired,
+            test_payload(
+                &expired,
+                1,
+                PAYLOAD_TAG,
+                "stored",
+                "Bearer",
+                "",
+                "scope",
+                10,
+                50,
+            ),
+        );
+        let entry = cache
+            .acquire(
+                &expired,
+                100,
+                true,
+                || Ok(access("fresh", Some(3600), None)),
+                |_| panic!("no refresh token exists"),
+            )
+            .expect("fresh acquisition");
+        assert_eq!(entry.access_token.expose(), "fresh");
+        assert!(
+            !protected_store::persistable(&expired, &entry),
+            "the fresh entry carries no refresh token and is not rewritten"
+        );
+    }
+
+    #[test]
+    fn invalid_grant_deletes_the_persisted_and_in_memory_entries() {
+        // With a permitted fresh flow the new entry is written.
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = key();
+        cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("persisted", Some(0), Some("stale-refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+        assert!(store.contains(&key));
+
+        let entry = cache
+            .acquire(
+                &key,
+                1000,
+                true,
+                || Ok(access("reacquired", Some(3600), Some("new-refresh"))),
+                |_| Err(AuthError::invalid_grant("invalid_grant")),
+            )
+            .expect("fresh fallback");
+        assert_eq!(entry.access_token.expose(), "reacquired");
+        assert_eq!(
+            store.calls(StoreOperation::Delete),
+            1,
+            "invalid_grant deletes before the fallback"
+        );
+        let payload = store.raw(&key).expect("the fallback writes a new entry");
+        let parsed = parse(&key, &payload, 1000).expect("valid payload");
+        assert_eq!(parsed.access_token.expose(), "reacquired");
+
+        // Without a permitted flow the connect is 28000 and the file is gone.
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = partition(Flow::AuthorizationCode);
+        cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("persisted", Some(0), Some("stale-refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+        let error = cache
+            .acquire(
+                &key,
+                1000,
+                false,
+                || {
+                    Err(AuthError::authorization(
+                        "interactive consent is required for the OAuth2 authorization-code flow",
+                    ))
+                },
+                |_| Err(AuthError::invalid_grant("invalid_grant")),
+            )
+            .expect_err("interactive consent required");
+        assert_eq!(error.sql_state, "28000");
+        assert!(!store.contains(&key), "the persisted entry is deleted");
+        assert!(cache.peek(&key).is_none(), "the memory entry is evicted");
+    }
+
+    #[test]
+    fn post_acquisition_28000_leaves_both_tiers_unchanged() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = key();
+        cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("persisted", Some(3600), Some("refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+        assert!(store.contains(&key));
+
+        let error = cache
+            .refresh_rejected(&key, 1000, "persisted", None, |_| {
+                Err(AuthError::authorization(
+                    "the data source rejected the token",
+                ))
+            })
+            .expect_err("28000");
+        assert_eq!(error.sql_state, "28000");
+        assert!(store.contains(&key), "the file is unchanged");
+        assert_eq!(store.calls(StoreOperation::Delete), 0);
+        assert!(
+            cache.peek(&key).is_some(),
+            "the in-memory entry is unchanged"
+        );
+    }
+
+    #[test]
+    fn refresh_token_rotation_rewrites_the_file() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = key();
+        cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("first", Some(0), Some("old-refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+
+        cache
+            .acquire(
+                &key,
+                1000,
+                false,
+                || panic!("the stored refresh token must be used"),
+                |refresh_token| {
+                    assert_eq!(refresh_token, "old-refresh");
+                    Ok(access("second", Some(3600), Some("new-refresh")))
+                },
+            )
+            .expect("refresh");
+        let payload = store.raw(&key).expect("payload");
+        let parsed = parse(&key, &payload, 1000).expect("valid payload");
+        assert_eq!(parsed.access_token.expose(), "second");
+        assert_eq!(
+            parsed.refresh_token.as_ref().expect("refresh").expose(),
+            "new-refresh"
+        );
+
+        // A later load refreshes with the rotated token.
+        let restarted = TokenCache::with_store(store.clone());
+        restarted
+            .acquire(
+                &key,
+                5000,
+                false,
+                || panic!("the rotated refresh token must be used"),
+                |refresh_token| {
+                    assert_eq!(refresh_token, "new-refresh");
+                    Ok(access("third", Some(3600), None))
+                },
+            )
+            .expect("refresh with the rotated token");
+    }
+
+    #[test]
+    fn cross_process_rotation_loser_gets_invalid_grant_and_deletes() {
+        let store = scripted();
+        let key = key();
+
+        // Process A acquires and persists a refresh token.
+        let a = TokenCache::with_store(store.clone());
+        a.acquire(
+            &key,
+            100,
+            false,
+            || Ok(access("first", Some(100), Some("refresh-0"))),
+            |_| panic!("a fresh acquisition must not refresh"),
+        )
+        .expect("acquisition");
+
+        // Process B loads the same entry while it is fresh.
+        let b = TokenCache::with_store(store.clone());
+        b.acquire(
+            &key,
+            100,
+            false,
+            || panic!("the persisted entry must load"),
+            |_| panic!("the persisted entry is fresh"),
+        )
+        .expect("loaded entry");
+
+        // A rotates the refresh token.
+        a.acquire(
+            &key,
+            200,
+            false,
+            || panic!("the stored refresh token must be used"),
+            |refresh_token| {
+                assert_eq!(refresh_token, "refresh-0");
+                Ok(access("rotated", Some(3600), Some("refresh-1")))
+            },
+        )
+        .expect("rotation");
+
+        // B's stale token is rejected; the loser deletes and follows the
+        // decision-6 fallback.
+        let error = b
+            .acquire(
+                &key,
+                200,
+                false,
+                || {
+                    Err(AuthError::authorization(
+                        "interactive consent is required for the OAuth2 authorization-code flow",
+                    ))
+                },
+                |refresh_token| {
+                    assert_eq!(refresh_token, "refresh-0");
+                    Err(AuthError::invalid_grant("invalid_grant"))
+                },
+            )
+            .expect_err("the loser receives invalid_grant");
+        assert_eq!(error.sql_state, "28000");
+        assert_eq!(store.calls(StoreOperation::Delete), 1);
+        assert!(!store.contains(&key), "the loser deletes the entry");
+    }
+
+    #[test]
+    fn store_load_failure_is_an_in_memory_miss() {
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = key();
+        cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("persisted", Some(3600), Some("refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+
+        store.fail(StoreOperation::Load);
+        let restarted = TokenCache::with_store(store.clone());
+        let entry = restarted
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("fresh", Some(3600), Some("refresh"))),
+                |_| panic!("a failed load is a miss"),
+            )
+            .expect("normal fresh acquisition");
+        assert_eq!(entry.access_token.expose(), "fresh");
+    }
+
+    #[test]
+    fn store_save_and_delete_failures_are_ignored() {
+        let store = scripted();
+        store.fail(StoreOperation::Save);
+        let cache = TokenCache::with_store(store.clone());
+        let key = key();
+        let entry = cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("acquired", Some(3600), Some("refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("a failed save is a no-op");
+        assert_eq!(entry.access_token.expose(), "acquired");
+        assert_eq!(store.len(), 0);
+
+        // A failed delete on invalid_grant is likewise ignored.
+        let store = scripted();
+        let cache = TokenCache::with_store(store.clone());
+        let key = partition(Flow::AuthorizationCode);
+        cache
+            .acquire(
+                &key,
+                100,
+                false,
+                || Ok(access("persisted", Some(0), Some("stale-refresh"))),
+                |_| panic!("a fresh acquisition must not refresh"),
+            )
+            .expect("acquisition");
+        store.fail(StoreOperation::Delete);
+        let error = cache
+            .acquire(
+                &key,
+                1000,
+                false,
+                || {
+                    Err(AuthError::authorization(
+                        "interactive consent is required for the OAuth2 authorization-code flow",
+                    ))
+                },
+                |_| Err(AuthError::invalid_grant("invalid_grant")),
+            )
+            .expect_err("interactive consent required");
+        assert_eq!(error.sql_state, "28000");
+        assert!(
+            cache.peek(&key).is_none(),
+            "the memory entry is still evicted"
+        );
+        let _ = payload_times(&store.raw(&key).expect("the file remains"));
     }
 }

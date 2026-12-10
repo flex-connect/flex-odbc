@@ -13,8 +13,9 @@ use std::time::{Duration, Instant};
 
 use flex_odbc::odbc::auth::{
     DiscoveryMode, ScriptedBrowser, ScriptedDiscoveryClock, ScriptedTransport, TokenMode,
-    install_scripted_browser, install_scripted_discovery_clock, install_scripted_transport,
-    take_scripted_browser, take_scripted_discovery_clock, take_scripted_transport,
+    clear_token_cache, install_scripted_browser, install_scripted_discovery_clock,
+    install_scripted_token_clock, install_scripted_transport, take_scripted_browser,
+    take_scripted_discovery_clock, take_scripted_token_clock, take_scripted_transport,
 };
 use flex_odbc::setup::engine::take_scripted_dialog;
 use flex_odbc::setup::engine::{DialogOutcome, ScriptedDialog, install_scripted_dialog};
@@ -38,8 +39,14 @@ fn fixture(mode: &str) -> SidecarConfig {
     sidecar
 }
 
-/// Clears the process-global seams before and after a test.
-struct Seams;
+/// The test/deployment override for the protected OAuth2 cache directory.
+const OAUTH_CACHE_ROOT: &str = "FLEX_ODBC_OAUTH_CACHE_ROOT";
+
+/// Clears the process-global seams and points the protected store at a
+/// throwaway directory before and after a test.
+struct Seams {
+    cache_root: Option<tempfile::TempDir>,
+}
 
 impl Drop for Seams {
     fn drop(&mut self) {
@@ -47,6 +54,11 @@ impl Drop for Seams {
         let _ = take_scripted_browser();
         let _ = take_scripted_dialog();
         let _ = take_scripted_discovery_clock();
+        let _ = take_scripted_token_clock();
+        clear_token_cache();
+        let _dir = self.cache_root.take();
+        // SAFETY: the suite runs with `--test-threads=1`.
+        unsafe { std::env::remove_var(OAUTH_CACHE_ROOT) };
     }
 }
 
@@ -55,7 +67,55 @@ fn begin() -> Seams {
     let _ = take_scripted_browser();
     let _ = take_scripted_dialog();
     let _ = take_scripted_discovery_clock();
-    Seams
+    let _ = take_scripted_token_clock();
+    clear_token_cache();
+    let cache_root = tempfile::tempdir().expect("a throwaway cache root");
+    // SAFETY: the suite runs with `--test-threads=1`.
+    unsafe { std::env::set_var(OAUTH_CACHE_ROOT, cache_root.path()) };
+    Seams {
+        cache_root: Some(cache_root),
+    }
+}
+
+/// A throwaway cache root whose files a persistence test inspects.
+struct CacheRoot {
+    dir: tempfile::TempDir,
+}
+
+impl CacheRoot {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().expect("cache root");
+        // SAFETY: the suite runs with `--test-threads=1`.
+        unsafe { std::env::set_var(OAUTH_CACHE_ROOT, dir.path()) };
+        Self { dir }
+    }
+
+    /// The protected `.bin` files, in name order.
+    fn files(&self) -> Vec<std::path::PathBuf> {
+        let mut files: Vec<std::path::PathBuf> = std::fs::read_dir(self.dir.path())
+            .expect("the cache directory")
+            .flatten()
+            .map(|entry| entry.path())
+            .filter(|path| path.extension().and_then(std::ffi::OsStr::to_str) == Some("bin"))
+            .collect();
+        files.sort();
+        files
+    }
+
+    fn bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::new();
+        for file in self.files() {
+            bytes.extend(std::fs::read(file).expect("a protected file"));
+        }
+        bytes
+    }
+}
+
+impl Drop for CacheRoot {
+    fn drop(&mut self) {
+        // SAFETY: the suite runs with `--test-threads=1`.
+        unsafe { std::env::remove_var(OAUTH_CACHE_ROOT) };
+    }
 }
 
 fn browser() -> Arc<ScriptedBrowser> {
@@ -117,6 +177,15 @@ fn free_pair(env: SQLHENV, dbc: SQLHDBC) {
 
 fn count(report: &str, needle: &str) -> usize {
     report.lines().filter(|line| *line == needle).count()
+}
+
+/// The real Unix-seconds clock. The protected store's write-time prune uses
+/// file mtimes, so the injected clock starts at the real time and advances.
+fn real_unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("system time")
+        .as_secs()
 }
 
 /// An explicit client-credentials configuration with a unique cache partition.
@@ -1277,6 +1346,268 @@ fn refresh_closed_connection_is_08003() {
     assert_eq!(count(&report, "request refresh_auth"), 1, "{report}");
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+// --- The protected second-tier token store (ADR 0009 decision 6) ---
+
+#[test]
+fn persisted_authorization_code_token_is_reused_after_an_in_memory_miss() {
+    let _seams = begin();
+    let browser = browser();
+    let transport =
+        install_scripted_transport(ScriptedTransport::new().token(TokenMode::RotatedRefresh));
+    let sidecar = fixture("auth-record");
+    let root = CacheRoot::new();
+    let text = authorization_code("persisted-reuse");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(transport.token_requests().len(), 1);
+    assert_eq!(browser.launched().len(), 1);
+    assert_eq!(root.files().len(), 1, "the acquisition persists one file");
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    // Clear the process-global in-memory tier: the next connect must load the
+    // persisted entry through the store.
+    clear_token_cache();
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(
+        transport.token_requests().len(),
+        1,
+        "the persisted token is reused with no new token request"
+    );
+    assert_eq!(
+        browser.launched().len(),
+        1,
+        "the persisted token needs no second consent"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn persisted_token_refreshes_when_expired() {
+    let _seams = begin();
+    let _browser = browser();
+    let transport =
+        install_scripted_transport(ScriptedTransport::new().token(TokenMode::RotatedRefresh));
+    let clock = install_scripted_token_clock(real_unix_now());
+    let sidecar = fixture("auth-record");
+    let root = CacheRoot::new();
+    let text = authorization_code("persisted-expired");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(transport.token_requests().len(), 1);
+    assert_eq!(root.files().len(), 1);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    // Past the access token's expiry, a later connect refreshes.
+    clock.advance(3601);
+    clear_token_cache();
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let requests = transport.token_requests();
+    assert_eq!(requests.len(), 2, "the expired entry refreshes");
+    assert_eq!(requests[1].field("grant_type"), Some("refresh_token"));
+    assert!(requests[1].has_field("refresh_token"));
+    assert_eq!(root.files().len(), 1, "the refresh rewrites the file");
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn reactive_refresh_rewrites_the_persisted_entry() {
+    let _seams = begin();
+    let browser = browser();
+    let transport =
+        install_scripted_transport(ScriptedTransport::new().token(TokenMode::RotatedRefresh));
+    let clock = install_scripted_token_clock(real_unix_now());
+    let sidecar = fixture("auth-refresh");
+    let root = CacheRoot::new();
+    let text = authorization_code("persisted-reactive");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(transport.token_requests().len(), 1);
+    assert_eq!(root.files().len(), 1);
+
+    // The persisted entry expires; the reactive mid-session refresh runs at
+    // this clock and rewrites the file with the rotated refresh token.
+    clock.advance(3600);
+    let stmt = statement(dbc);
+    assert_eq!(
+        exec(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    let requests = transport.token_requests();
+    assert_eq!(requests.len(), 2, "one reactive refresh");
+    assert_eq!(requests[1].field("grant_type"), Some("refresh_token"));
+    assert_eq!(root.files().len(), 1, "the refresh rewrites the file");
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    // At the same clock the original entry is expired, but the rewritten one
+    // is fresh: a later connect loads it with no token request.
+    clear_token_cache();
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(
+        transport.token_requests().len(),
+        2,
+        "the rewritten entry is reused"
+    );
+    assert_eq!(browser.launched().len(), 1, "no second consent");
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn invalid_grant_deletes_the_persisted_entry_before_reacquiring() {
+    let _seams = begin();
+    let _browser = browser();
+    let _transport =
+        install_scripted_transport(ScriptedTransport::new().token(TokenMode::RotatedRefresh));
+    let clock = install_scripted_token_clock(real_unix_now());
+    let sidecar = fixture("auth-record");
+    let root = CacheRoot::new();
+    let text = authorization_code("persisted-invalid-grant");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(root.files().len(), 1);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+
+    // The stored refresh token is now invalid at the token endpoint.
+    clock.advance(3601);
+    clear_token_cache();
+    let _invalid =
+        install_scripted_transport(ScriptedTransport::new().token(TokenMode::InvalidGrant));
+    assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, &text), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "28000", "invalid_grant fallback");
+    assert!(
+        root.files().is_empty(),
+        "the persisted entry is deleted before the fallback"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn unusable_cache_root_does_not_fail_connect() {
+    let _seams = begin();
+    let _browser = browser();
+    let _transport =
+        install_scripted_transport(ScriptedTransport::new().token(TokenMode::RotatedRefresh));
+    let sidecar = fixture("auth-record");
+    let directory = tempfile::tempdir().expect("directory");
+    let blocked = directory.path().join("not-a-directory");
+    std::fs::write(&blocked, b"a regular file").expect("write the blocked root");
+    // SAFETY: the suite runs with `--test-threads=1`.
+    unsafe { std::env::set_var(OAUTH_CACHE_ROOT, &blocked) };
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(
+            dbc,
+            SQL_DRIVER_COMPLETE,
+            &authorization_code("persisted-unusable-root")
+        ),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        diagnostics(SQL_HANDLE_DBC, dbc).starts_with("no diagnostic record"),
+        "persistence failure posts no diagnostic: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn persisted_sentinel_token_is_absent_from_the_file_and_diagnostics() {
+    let _seams = begin();
+    let _browser = browser();
+    let _transport =
+        install_scripted_transport(ScriptedTransport::new().token(TokenMode::RotatedRefresh));
+    let sidecar = fixture("auth-record");
+    let root = CacheRoot::new();
+    let text = authorization_code("persisted-sentinel");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_COMPLETE, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(root.files().len(), 1);
+
+    // The scripted transport's first success reply carries these tokens.
+    let access = "scripted-access-1";
+    let refresh = "scripted-refresh-1";
+    let bytes = String::from_utf8_lossy(&root.bytes()).into_owned();
+    let diagnostics_text = diagnostics(SQL_HANDLE_DBC, dbc);
+    let report = sidecar.reported();
+    for sentinel in [access, refresh] {
+        assert!(
+            !bytes.contains(sentinel),
+            "the ciphertext carries {sentinel}"
+        );
+        assert!(
+            !diagnostics_text.contains(sentinel),
+            "a diagnostic carries {sentinel}: {diagnostics_text}"
+        );
+        assert!(
+            !report.contains(sentinel),
+            "the mock report carries {sentinel}"
+        );
+    }
     free_pair(env, dbc);
     drop(sidecar);
 }
