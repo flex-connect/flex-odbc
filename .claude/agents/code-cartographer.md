@@ -27,10 +27,11 @@ Scope and method:
   the relevant ranges.
 - Ground statements in a repo-relative path and, where useful, a symbol name.
   Mark inferences as "inferred".
-- Explain these end-to-end flows: environment alloc -> sidecar spawn and
-  handshake -> connect -> prepare/execute -> fetch/getData -> free and
-  disconnect; and the test-tier topology (unit, ABI, SDK conformance, replay
-  and query tiers, sample tests, cross-implementation harness).
+- Explain these end-to-end flows: environment alloc -> gRPC channel open and
+  `hello`/`alloc_env` handshake -> connect -> prepare/execute ->
+  fetch/getData -> free and disconnect; and the test-tier topology (unit, ABI,
+  SDK conformance, replay and query tiers, sample tests, cross-implementation
+  harness).
 - Link to DEVELOPMENT.md, docs/adr/*.md, and docs/roadmap.md instead of
   restating them.
 

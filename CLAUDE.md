@@ -9,10 +9,10 @@ matching file is read — do not Read that file separately).
 
 flex-odbc is an open-source ODBC driver framework (an alternative to SimbaEngine
 and Progress DataDirect). A Rust host library, `flex_odbc.dll`, exports the ODBC
-C ABI and delegates database work to a per-environment **sidecar** process — in
-Rust, C#, Java, or any language — over length-prefixed protobuf on
-stdin/stdout. The goals are language-agnostic driver development, memory-safe
-FFI, opaque handles, and bounded IPC.
+C ABI and delegates database work to a per-environment **sidecar** server — in
+Rust, C#, Java, or any language — over the version-1 protobuf envelope carried
+by the unary gRPC `Sidecar.Call` method over TLS. The goals are language-agnostic
+driver development, memory-safe FFI, opaque handles, and bounded IPC.
 
 The conformance target is **ODBC 3.5** (the Microsoft ODBC 3.5 Programmer's
 Reference). `SQL_ATTR_ODBC_VERSION` accepts only `SQL_OV_ODBC2` and
@@ -44,7 +44,7 @@ While iterating, run only the affected tests, quietly:
   already passes `-q` through to libtest; a second `-q` after `--` errors)
 - replay only, after `cargo build -q -p flex-odbc-test-harness` (that build
   produces the mock):
-  `cargo run -q -p flex-odbc-test-harness -- --library --replay --sidecar "target\debug\flex-odbc-mock-sidecar.exe"`
+  `cargo run -q -p flex-odbc-test-harness -- --library --replay --sidecar "$PWD\target\debug\flex-odbc-mock-sidecar.exe"`
 
 Once, right before handoff — and the reviewer runs this once, not per finding —
 run `.\scripts\gate.ps1`. It skips the Rust gate when the branch diff against
@@ -77,15 +77,16 @@ CSV samples need `FLEX_ODBC_SAMPLE_DATA`; the harness sets it on every spawn.
 ## Architecture and invariants
 
 Layers: `sdk/src/odbc/ffi/` (C ABI) → `sdk/src/odbc/handles/` (registry) →
-`sdk/src/sidecar.rs` (process) → `sdk/src/ipc/` (framing/transport) → child.
+`sdk/src/sidecar.rs` (transport supervision) → `sdk/src/ipc/` (gRPC transport) →
+sidecar server.
 
 - Every export is `extern "system"`, `#[unsafe(no_mangle)]`, and wrapped in
   `guard`/`guard_with_handle`: a panic becomes `SQL_ERROR`/`HY000` and must
   never unwind into the host.
 - Handles are opaque monotonic tokens cast to `SQLHANDLE` and never
   dereferenced. Stale or bogus handles return `SQL_INVALID_HANDLE`.
-- The environment owns the sidecar. A connection holds the sidecar-assigned
-  `connection_id` and a connected flag.
+- The environment owns the sidecar channel and its `hello`/`alloc_env` session.
+  A connection holds the sidecar-assigned `connection_id` and a connected flag.
 - Parents track children in `Environment.connections`,
   `Connection.statements`, and `Connection.descriptors`. Freeing a parent with
   live children is `SQL_ERROR`/`HY010`. The Driver Manager is expected to gate
@@ -95,10 +96,10 @@ Layers: `sdk/src/odbc/ffi/` (C ABI) → `sdk/src/odbc/handles/` (registry) →
   not import the ODBC Driver Manager (`odbc32`).
 - Keep `unsafe` at the FFI boundary with a `SAFETY` comment. Prefer borrowing,
   and validate lengths before allocating.
-- Do not implement a second transport (`transport.type` other than `pipe`),
-  export `SQLCancel`/`SQLCancelHandle`, or treat per-environment serialization
-  as a Driver Manager rule without ADR 0002 and #1. A sidecar that does not
-  advertise `supports_cancel` must not receive cancel frames.
+- Do not add a second transport; gRPC is the only one (ADR 0007 decision 6).
+  Do not treat per-environment serialization as a Driver Manager rule without
+  ADR 0002 and #1. A sidecar that does not advertise `supports_cancel` must not
+  receive cancel requests.
 
 ## Wire protocol
 
@@ -213,22 +214,19 @@ denies anything else.
   test/deployment override, `FLEX_ODBC_ODBCINST_ROOT`, names a registry path
   relative to `HKCU`; production never sets it. The process CWD is never
   searched.
-- `TransportType` selects the transport: `pipe` (the default when absent) or
-  `grpc`; only `pipe` is implemented. `SidecarCommand` is a full command line,
-  required for `pipe` and forbidden for `grpc`; relative programs resolve
-  against the DLL directory. `ProtocolType` must be `protobuf`
-  (case-insensitive) for both. Unknown values, including `IpcMode`, are
-  ignored. `TransportEndpoint` is required for `grpc` and forbidden for `pipe`.
-  TLS/token-file values are `TransportTls*`/`TransportTokenFile`; only the file
-  token source exists. A `grpc` configuration allocates a host-only
-  environment reporting `IM001` (ADR 0007; see also ADR 0002 §7).
-- Spawn at environment allocation with stderr off the protocol pipe.
-  `SQLDisconnect` leaves the process up. `SQLFreeHandle(DBC)` sends
-  `free_connect`. `SQLFreeHandle(ENV)` sends `free_env` and reaps the child.
-  Do not leave zombies.
-- Follow-ups: timeouts and cancellation (#1, ADR 0002), idle shutdown (#22),
-  `ODBCINST.INI` (#3), Linux/unixODBC (#4), a setup DLL, wide `SQL...W` and
-  `SQL_C_WCHAR` (required; Phase 5), async execution (out of scope).
+- Discovery yields a TLS gRPC client configuration: `ProtocolType=protobuf`
+  (case-insensitive) and `TransportEndpoint=https://host[:port]` are required,
+  with optional `TransportTls*` material and `TransportTokenFile` (the only
+  token source). Server trust comes from the Windows system store. Stale
+  pipe-era values, including `TransportType`, `SidecarCommand`, `IpcMode`, and
+  `IpcTimeoutMs`, are ignored. A missing or unusable configuration allocates a
+  host-only environment reporting `IM002`/`IM001` (ADR 0007; see also ADR 0002
+  §7).
+- `SQLAllocHandle(ENV)` opens the channel and runs `hello`/`alloc_env`.
+  `SQLDisconnect` leaves the channel up. `SQLFreeHandle(DBC)` sends
+  `free_connect`. `SQLFreeHandle(ENV)` sends `free_env` and closes the channel.
+- Follow-ups: idle channel reuse/shutdown (#22), Linux/unixODBC (#4), and
+  async execution (out of scope).
 
 ## Repository map
 

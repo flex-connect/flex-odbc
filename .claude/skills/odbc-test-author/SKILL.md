@@ -18,14 +18,16 @@ Fetch the target function's page once. Copy its Returns table, SQLSTATE table,
 and applicable argument rules verbatim into the spec's Reference digest. Do
 not fetch the page again in this session.
 
-The checked-in SQL Server captures are the concrete test oracle:
+The checked-in SQL Server captures are the concrete test oracle only where the
+reference is silent or explicitly leaves the behavior driver-defined:
 `test-data/expected/function-baselines.json` and
 `test-data/expected/query-baselines.json`. The `test-data/expected/*.csv`
 files are generated human-readable views of the query baselines; tests read the
 JSON, never the CSVs. A query case is authored in `expected/<case>.csv` with
-`# name:` and `# query:` metadata lines. If the reference and a capture
-conflict, record it in `docs/deferred.md` and escalate to the user; never
-resolve it silently.
+`# name:` and `# query:` metadata lines. The reference decides behavior and
+SQLSTATEs. If a capture contradicts the reference, record the deviation in
+`docs/deferred.md` and proceed — an explicit `PENDING_REPLAY` entry, never the
+host expectation — escalating only when the reference is genuinely ambiguous.
 
 ## Non-negotiables
 
