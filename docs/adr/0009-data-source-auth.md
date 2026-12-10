@@ -1,12 +1,14 @@
 # ADR 0009: Data-source authentication
 
 - **Status:** Accepted (design) and implemented in Phase 8, except the device
-  authorization grant (RFC 8628): its contract is frozen in decisions 5-10 and
-  is implemented by the follow-up lane-1 task `8-oauth-device-code`. The wire
-  shape, static credential families, auth-config exchange, OAuth2 engine,
-  interactive consent, and connect integration are landed; the remaining v1
-  limits are listed under [Implementation status](#implementation-status) and
-  in [docs/deferred.md](../deferred.md).
+  authorization grant (RFC 8628), whose contract is frozen in decisions 5-10
+  and is implemented by the follow-up lane-1 task `8-oauth-device-code`, and
+  cancel-during-connect, whose contract is decision 11 and is implemented by
+  `8-auth-cancel-connect`. The wire shape, static credential families,
+  auth-config exchange, OAuth2 engine, interactive consent, and connect
+  integration are landed; the remaining v1 limits are listed under
+  [Implementation status](#implementation-status) and in
+  [docs/deferred.md](../deferred.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-auth-adr`)
@@ -539,8 +541,9 @@ the client-credentials flow and a pre-acquired token do not.
 - The consent wait is bounded by `OAuth2InteractiveTimeoutMs` for both
   interactive flows. A timeout or a local cancellation is `SQL_ERROR`/`HY008`;
   a failure to launch the browser or the presenter is `SQL_ERROR`/`HY000`. The
-  device flow also stops at the device code's `expires_in`, which is `28000`
-  (decision 6). The application can retry.
+  local cancellation is `SQLCancelHandle(SQL_HANDLE_DBC, ...)` from another
+  thread (decision 11). The device flow also stops at the device code's
+  `expires_in`, which is `28000` (decision 6). The application can retry.
 - The browser launch is a `BrowserLauncher` seam so tests can drive the
   callback without a real browser; the device-code prompt is the
   `DeviceCodePresenter` seam for the same reason.
@@ -631,11 +634,61 @@ implementation, and each remains a v1 limitation:
   real HTTPS server is needed (see `docs/deferred.md`), and the default gate
   stays hermetic.
 - A discovery-metadata TTL; v1 caches per issuer for the process lifetime.
-- Cancel-during-connect for the interactive consent wait; v1 bounds it by
-  `OAuth2InteractiveTimeoutMs`.
+- Cancel-during-connect is no longer an open design question: decision 11
+  freezes the `SQLCancelHandle(SQL_HANDLE_DBC, ...)` contract and the
+  lane-1 task `8-auth-cancel-connect` implements it. Until that lands, the
+  consent wait is bounded only by `OAuth2InteractiveTimeoutMs`.
 - Authorization policy (which principal may use which DSN) and audit logging;
   these are sidecar-owned.
 - Custom-scheme redirect URIs and app-registered protocol handlers.
+
+### 11. Cancelling an in-progress connect
+
+The host supports `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` from a second thread
+while `SQLConnect` or `SQLDriverConnect` runs on the same DBC. This is the
+reference's "Canceling Functions Executing on Another Thread" path, which does
+not require asynchronous execution and whose `HY008` observable the
+`SQLDriverConnect` reference names. Asynchronous connect is not required and
+stays unsupported (`SQL_ATTR_ASYNC_ENABLE` on is `HYC00`; no
+`SQL_STILL_EXECUTING`).
+
+- **Observable.** When the cancel wins, the original connect returns
+  `SQL_ERROR`/`HY008` and the DBC stays allocated and disconnected; the cancel
+  returns `SQL_SUCCESS` and posts no diagnostic on the DBC (the reference
+  returns "either SQL_SUCCESS or SQL_ERROR (no diagnostic information is
+  returned)" on the another-thread path). The original call owns the `HY008`
+  record. With no connect in progress the call has no effect and returns
+  `SQL_SUCCESS`.
+- **Race.** Cancellation is advisory. A connect that completes before the
+  cancel is observed returns its normal result and the cancel is a
+  `SQL_SUCCESS` no-op. A connect reported as `SQL_SUCCESS` is never later
+  reported as cancelled.
+- **Windows.** The host-side consent and token-acquisition wait is host-local;
+  the cancel wakes it and abandons the acquisition with no sidecar frame and no
+  `supports_cancel` requirement. A sidecar round trip before the connection
+  opens (`auth_config`, `connect`) uses ADR 0002's out-of-band `CancelRequest`
+  and capability rule: without `supports_cancel` it is `SQL_ERROR`/`HYC00`
+  with no frame and the original call keeps its deadline.
+- **`NOPROMPT` and `SQLConnect`.** They never run an interactive wait (decision
+  7), so only the sidecar round-trip window applies. Cancellation never turns a
+  prohibited prompt into an allowed one, and their existing SQLSTATEs are
+  unchanged.
+- **Sidecar connection.** The `connection_id` comes from the DBC's
+  `alloc_connect`. A cancel during the host-side wait happens before
+  `ConnectRequest`, so no data-source connection exists: the sidecar connection
+  stays allocated and the DBC stays usable; a later connect reuses the id and
+  `SQLFreeHandle(SQL_HANDLE_DBC)` still sends `free_connect`. A cancelled
+  in-flight `ConnectRequest` is aborted by the sidecar's cancel hook (ADR 0002
+  decision 5); the host sends no `disconnect` or `free_connect` for a cancelled
+  connect and never marks the DBC connected.
+- **Thread safety.** One connect per DBC. The cancel never takes the data
+  round-trip slot. The host records the DBC's connect-in-progress state before
+  any configuration, consent, or wire work and clears it before the connect
+  returns; the cancel observes and signals that state, and does not clear or
+  append the DBC's diagnostics while a connect is in progress. At most one
+  connect cancel is outstanding, matching ADR 0002's single cancel slot.
+
+The frozen tests are in `docs/test-specs/phase-8/cancel-connect.md`.
 
 ## Alternatives considered
 
@@ -750,19 +803,27 @@ There is no SQL Server capture for this phase; the frozen host contract is
   the system/none/explicit proxy grammar, no proxy credentials, and the
   `IM001`/`08001` mapping. The follow-up lane-1 task `8-oauth-ca-proxy`
   implements it; no code is part of this contract task.
+- **`8-auth-cancel-connect-contract` — frozen.** Decision 11 and
+  `docs/test-specs/phase-8/cancel-connect.md` freeze
+  `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during a connect: the another-thread
+  path, the `HY008` observable, the advisory race, the host-side consent
+  window, `NOPROMPT`/`SQLConnect`, sidecar connection fate, and thread
+  safety. The follow-up lane-1 task `8-auth-cancel-connect` implements it; no
+  code is part of this contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs` and `sdk/src/oauth/**`;
 ABI tests in `sdk/abi-tests/tests/auth_abi.rs` and `oauth_abi.rs`; SDK
 conformance in `test-harness/tests/auth_wire.rs` and `oauth_flows.rs`; the
 completion-mode connect cases in
-`test-harness/tests/connection_driver_connect_prompt.rs`. The mock OIDC server
-is the in-process `ScriptedTransport` seam, not a real HTTPS listener (see
-`docs/deferred.md`).
+`test-harness/tests/connection_driver_connect_prompt.rs`. The connect-cancel
+tests are named in `docs/test-specs/phase-8/cancel-connect.md`. The mock OIDC
+server is the in-process `ScriptedTransport` seam, not a real HTTPS listener
+(see `docs/deferred.md`).
 
 Unchanged v1 limits (all recorded in `docs/deferred.md`): vendor OAuth2
 presets, a persistent protected token cache, mid-session token refresh,
 JWT-bearer/token-exchange/DPoP grants, Windows integrated and
 certificate data-source authentication, encrypted client secrets and the
 Windows Credential Manager, OAuth2 proxy authentication, non-PEM trust
-material and CA rotation, a discovery-metadata TTL, cancel-during-connect,
-custom-scheme redirect URIs, and sidecar-owned authorization policy and audit.
+material and CA rotation, a discovery-metadata TTL, custom-scheme redirect
+URIs, and sidecar-owned authorization policy and audit.

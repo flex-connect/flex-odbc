@@ -453,14 +453,37 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   additive.
 - Needed: choose a TTL and a refresh trigger if operation shows a need.
 
-### 2026-12-07 — Cancel-during-connect for interactive consent is not defined — open
+### 2026-12-07 — Cancel-during-connect for interactive consent — contract frozen, implementation pending
 - Found by: architect, while writing ADR 0009
 - Observed: the consent wait is bounded by `OAuth2InteractiveTimeoutMs`; there
   is no `SQLCancelHandle(SQL_HANDLE_DBC, ...)` path to abort it. `SQLCancel`
-  takes a statement handle, and connect has no statement.
-- Expected: ADR 0009 decision 7; a timeout is `HY008`.
-- Needed: decide whether a connection-handle cancel should interrupt the
-  consent wait, and whether the reference permits it.
+  takes a statement handle, and connect has no statement. The reference permits
+  the another-thread connection-handle cancel without asynchronous execution.
+- Expected: ADR 0009 decisions 7 and 11 and
+  `docs/test-specs/phase-8/cancel-connect.md` freeze the contract: a winning
+  cancel returns the original connect `SQL_ERROR`/`HY008`, the cancel is an
+  advisory `SQL_SUCCESS` with no diagnostic, the host-side consent wait needs
+  no sidecar frame, and a cancelled connect leaves the DBC allocated and
+  disconnected.
+- Needed: the lane-1 follow-up `8-auth-cancel-connect` implements it without
+  editing docs. Close this entry when that task lands.
+
+### 2026-12-09 — Cancel-during-connect contract frozen; implementation pending — open
+- Found by: architect, task `8-auth-cancel-connect-contract`
+- Observed: ADR 0009 decision 11 and
+  `docs/test-specs/phase-8/cancel-connect.md` freeze
+  `SQLCancelHandle(SQL_HANDLE_DBC, ...)` during `SQLConnect`/`SQLDriverConnect`:
+  the another-thread reference path, `HY008` on the original call, the advisory
+  race (a connect that finishes first keeps its result), the host-local
+  consent/token-acquisition window, the `HYC00` capability rule for an
+  in-flight sidecar round trip, `NOPROMPT`/`SQLConnect` behavior, sidecar
+  connection fate, and thread safety. The host exports `SQLCancelHandle` and
+  has the statement and connection-target paths (ADR 0002); the connect's
+  host-side consent wait is not yet wakeable.
+- Expected: the contract is normative; the lane-1 follow-up
+  `8-auth-cancel-connect` implements it without editing docs. No proto
+  message, export, or `PROTOCOL_VERSION` change.
+- Needed: close this entry when that task lands; no further design work.
 
 ### 2026-12-08 — Custom-scheme OAuth2 redirect URIs are deferred — open
 - Found by: architect, while completing the Phase 8 docs pass
