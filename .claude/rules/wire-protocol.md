@@ -85,8 +85,8 @@ paths:
   transport. This serialization is a host choice, not a Driver Manager
   requirement; the DM permits out-of-band `SQLCancel` (ADR 0002).
 - Data dispatch is ordered: one data request is outstanding per environment.
-  The host routes each response by the echoed `request_id`; a response whose
-  request already gave up is dropped, so calls may complete out of order. Each
+  The host routes each response by the echoed `request_id`, so completion order
+  does not matter and a response whose request already gave up is dropped. Each
   request carries its own deadline derived from the ODBC attribute that governs
   it (`None` waits without a deadline): `SQL_ATTR_LOGIN_TIMEOUT` for connect and
   authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations, and
