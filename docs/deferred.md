@@ -1942,19 +1942,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — open
 - Found by: architect, while implementing ADR 0004
-- Observed: the host converts character, fixed integer (including the full
+- Observed: the host converts character (including character-to-decimal and
+  character-to-timestamp, landed 2026-12-10), fixed integer (including the full
   unsigned 64-bit range), approximate, bit, and timestamp C values to character,
-  integer, approximate, bit, decimal (fixed and bit C values), and timestamp SQL
-  targets, with the reference's truncation states. Text-to-decimal,
-  text-to-timestamp, date/time SQL targets, and binary values are `HYC00`;
-  data-at-execution is `HYC00`.
+  integer, approximate, bit, decimal, and timestamp SQL targets, with the
+  reference's truncation states. Date/time SQL targets, approximate-to-decimal,
+  and binary values are `HYC00`; data-at-execution is `HYC00`.
 - Expected: the [SQLBindParameter
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
-  defines the full C-to-SQL conversion table, including character-to-decimal
-  and the date/time targets.
-- Needed: pin the remaining conversions (a SQL Server capture is preferable)
-  and implement text-to-decimal and text-to-timestamp; `SQLParamData`/
-  `SQLPutData` cover data-at-execution.
+  defines the full C-to-SQL conversion table, including the date/time targets.
+- Needed: pin the remaining date/time-target, approximate-to-decimal, and binary
+  conversions (a SQL Server capture is preferable); `SQLParamData`/`SQLPutData`
+  cover data-at-execution.
 
 ### 2026-12-02 — No SQL Server capture for the Phase 3 functions — open
 - Found by: tester, while writing `docs/test-specs/phase-3/sql-bind-parameter.md`

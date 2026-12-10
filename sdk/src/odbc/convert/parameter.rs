@@ -5,6 +5,12 @@
 //! converts it to the binding's SQL type family, and returns one proto
 //! `Parameter` per bound number. A NULL binding becomes a NULL `Cell`; an
 //! unbound number is omitted from the request.
+//!
+//! Character C data (`SQL_C_CHAR`/`SQL_C_WCHAR`) converts to the exact-numeric
+//! and timestamp SQL targets; date/time SQL targets, binary values,
+//! approximate-to-decimal, and data-at-execution remain deferred.
+
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use flex_odbc_proto::{Cell, DecimalValue, Parameter, TimestampValue, Value, value};
 
@@ -29,6 +35,13 @@ use crate::platform::decode_ansi;
 /// Upper bound for one parameter's character data, matching the other
 /// application-string reads.
 const MAX_PARAMETER_BYTES: usize = 1 << 20;
+
+/// Cap on a parsed numeric-literal exponent magnitude. It must exceed
+/// [`MAX_PARAMETER_BYTES`] so a mantissa of up to that many digits is never
+/// clamped into a plausible value: a larger positive exponent is outside the
+/// representable domain and a larger negative exponent loses fractional digits.
+/// The cap also keeps the following arithmetic far from overflow.
+const MAX_NUMERIC_EXPONENT: i128 = 1 << 21;
 
 /// Encoded overhead of one `repeated Parameter` entry: its field tag plus the
 /// length prefix, at the widest varint.
@@ -301,14 +314,10 @@ fn convert(input: Option<InputValue>, binding: &ParameterBinding) -> Result<Cell
         SQL_NUMERIC | SQL_DECIMAL => value::Kind::DecimalValue(decimal_target(input, binding)?),
         SQL_TIMESTAMP | SQL_TYPE_TIMESTAMP => match input {
             InputValue::Timestamp(timestamp) => value::Kind::Timestamp(timestamp),
-            InputValue::Text(_) => {
-                return Err(ConvertError::unsupported(
-                    "character-to-timestamp parameter conversion is not implemented",
-                ));
-            }
+            InputValue::Text(text) => value::Kind::Timestamp(timestamp_text(&text, binding)?),
             _ => {
                 return Err(ConvertError::restricted(
-                    "only a timestamp C value can bind to a timestamp parameter",
+                    "only a timestamp or character C value can bind to a timestamp parameter",
                 ));
             }
         },
@@ -565,11 +574,7 @@ fn decimal_target(
         InputValue::Unsigned(value) => i64::try_from(value)
             .map_err(|_| ConvertError::out_of_range("decimal parameter value is out of range"))?,
         InputValue::Bit(bit) => i64::from(bit),
-        InputValue::Text(_) => {
-            return Err(ConvertError::unsupported(
-                "character-to-decimal parameter conversion is not implemented",
-            ));
-        }
+        InputValue::Text(text) => return decimal_text(&text, binding, scale),
         InputValue::Double(_) => {
             return Err(ConvertError::unsupported(
                 "approximate-to-decimal parameter conversion is not implemented",
@@ -598,6 +603,371 @@ fn decimal_target(
 
 fn digit_count(value: i64) -> usize {
     value.unsigned_abs().to_string().len()
+}
+
+/// Convert character data to an exact numeric at the binding's scale and
+/// precision. The reference's C to SQL: Character table governs the states:
+/// fractional or whole-digit truncation is `22001`, a value outside the
+/// representable numeric domain is `22003`, and text that is not a
+/// numeric-literal is `22018`.
+fn decimal_text(
+    text: &str,
+    binding: &ParameterBinding,
+    scale: i32,
+) -> Result<DecimalValue, ConvertError> {
+    let (negative, digits, exponent) = parse_numeric_text(text)?;
+    // Leading zeroes do not change the value; a literal whose digits are all
+    // zero is exactly zero whatever its exponent.
+    let significant = match digits.iter().position(|&digit| digit != 0) {
+        Some(first) => &digits[first..],
+        None => {
+            return Ok(DecimalValue { unscaled: 0, scale });
+        }
+    };
+
+    // `unscaled = significant * 10^(exponent + scale)`. Apply the scale by
+    // appending zeros or dropping fractional digits, exactly, before any
+    // integer conversion so a large mantissa is not rounded.
+    let total_exponent = exponent + i128::from(scale);
+    let magnitude: i128 = if total_exponent >= 0 {
+        let total_digits = significant.len() as i128 + total_exponent;
+        // Anything longer than `i64::MAX`'s digits cannot be represented.
+        if total_digits > 19 {
+            return Err(ConvertError::out_of_range(format!(
+                "parameter text {text:?} is outside the representable numeric domain"
+            )));
+        }
+        let mut value = 0i128;
+        for &digit in significant {
+            value = value * 10 + i128::from(digit);
+        }
+        for _ in 0..total_exponent {
+            value *= 10;
+        }
+        value
+    } else {
+        let drop = (-total_exponent) as u128;
+        if drop >= significant.len() as u128 {
+            // Every significant digit lies beyond the bound scale.
+            return Err(ConvertError::right_truncation(format!(
+                "parameter text {text:?} truncates fractional digits at scale {scale}"
+            )));
+        }
+        let drop = drop as usize;
+        let kept = significant.len() - drop;
+        if significant[kept..].iter().any(|&digit| digit != 0) {
+            return Err(ConvertError::right_truncation(format!(
+                "parameter text {text:?} truncates fractional digits at scale {scale}"
+            )));
+        }
+        let kept = &significant[..kept];
+        if kept.len() > 19 {
+            return Err(ConvertError::out_of_range(format!(
+                "parameter text {text:?} is outside the representable numeric domain"
+            )));
+        }
+        let mut value = 0i128;
+        for &digit in kept {
+            value = value * 10 + i128::from(digit);
+        }
+        value
+    };
+
+    // Apply the sign in `i128` so `i64::MIN`'s magnitude is accepted; only the
+    // signed value has to fit `i64`.
+    let signed = if negative { -magnitude } else { magnitude };
+    if signed < i128::from(i64::MIN) || signed > i128::from(i64::MAX) {
+        return Err(ConvertError::out_of_range(format!(
+            "parameter text {text:?} is outside the representable numeric domain"
+        )));
+    }
+    let unscaled = signed as i64;
+
+    let precision = binding.column_size;
+    if precision > 0 && digit_count(unscaled) > precision as usize {
+        return Err(ConvertError::right_truncation(format!(
+            "parameter text {text:?} loses whole digits for precision {precision}"
+        )));
+    }
+    Ok(DecimalValue { unscaled, scale })
+}
+
+/// Parse character data as an ODBC numeric-literal and return its sign, its
+/// mantissa digits (integer part followed by fractional part), and the power of
+/// ten to apply (`explicit exponent - fractional digit count`). Leading and
+/// trailing blanks are ignored.
+fn parse_numeric_text(text: &str) -> Result<(bool, Vec<u8>, i128), ConvertError> {
+    let trimmed = text.trim();
+    let bytes = trimmed.as_bytes();
+    let invalid = || {
+        ConvertError::invalid_character(format!("parameter text {text:?} is not a numeric literal"))
+    };
+    if bytes.is_empty() {
+        return Err(invalid());
+    }
+
+    let mut index = 0;
+    let negative = match bytes[0] {
+        b'+' => {
+            index += 1;
+            false
+        }
+        b'-' => {
+            index += 1;
+            true
+        }
+        _ => false,
+    };
+
+    let mut digits = Vec::new();
+    let mut fraction_len = 0usize;
+    let mut seen_period = false;
+    let mut seen_digit = false;
+    while index < bytes.len() {
+        match bytes[index] {
+            digit @ b'0'..=b'9' => {
+                digits.push(digit - b'0');
+                seen_digit = true;
+                if seen_period {
+                    fraction_len += 1;
+                }
+                index += 1;
+            }
+            b'.' if !seen_period => {
+                seen_period = true;
+                index += 1;
+            }
+            // The reference grammar's approximate form uses `E`; accept `e`
+            // too, matching the other character-to-number paths.
+            b'E' | b'e' => break,
+            _ => return Err(invalid()),
+        }
+    }
+    // An exact-numeric-literal needs at least one digit; a lone sign or period
+    // is not a literal.
+    if !seen_digit {
+        return Err(invalid());
+    }
+
+    let mut exponent = 0i128;
+    if index < bytes.len() {
+        index += 1; // the `E`
+        let mut exponent_negative = false;
+        if index < bytes.len() {
+            match bytes[index] {
+                b'+' => index += 1,
+                b'-' => {
+                    exponent_negative = true;
+                    index += 1;
+                }
+                _ => {}
+            }
+        }
+        let exponent_start = index;
+        let mut magnitude = 0i128;
+        while index < bytes.len() {
+            let byte = bytes[index];
+            if !byte.is_ascii_digit() {
+                return Err(invalid());
+            }
+            // Clamp instead of saturating at `i128::MAX`: the cap is already
+            // far beyond any representable value's exponent and keeps the
+            // scale arithmetic below from overflowing.
+            magnitude = (magnitude * 10 + i128::from(byte - b'0')).min(MAX_NUMERIC_EXPONENT);
+            index += 1;
+        }
+        if index == exponent_start {
+            return Err(invalid());
+        }
+        exponent = if exponent_negative {
+            -magnitude
+        } else {
+            magnitude
+        };
+    }
+
+    Ok((negative, digits, exponent - fraction_len as i128))
+}
+
+/// Convert character data to a timestamp. An ODBC-timestamp-literal, an
+/// ODBC-date-literal (time zero), and an ODBC-time-literal (current date) are
+/// accepted; fractional seconds beyond the binding's `DecimalDigits` are
+/// `22008`, and a malformed literal or invalid calendar field is `22018`.
+fn timestamp_text(text: &str, binding: &ParameterBinding) -> Result<TimestampValue, ConvertError> {
+    let trimmed = text.trim();
+    let invalid = || {
+        ConvertError::invalid_character(format!(
+            "parameter text {text:?} is not a valid date, time, or timestamp literal"
+        ))
+    };
+
+    let (year, month, day, hour, minute, second, nanosecond) =
+        if let Some((date_part, time_part)) = trimmed.split_once(' ') {
+            if time_part.contains(' ') {
+                return Err(invalid());
+            }
+            let (year, month, day) = parse_date(date_part).ok_or_else(invalid)?;
+            let (hour, minute, second, fraction) = parse_time(time_part).ok_or_else(invalid)?;
+            (
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                fraction_nanoseconds(fraction, binding)?,
+            )
+        } else if trimmed.contains('-') {
+            let (year, month, day) = parse_date(trimmed).ok_or_else(invalid)?;
+            (year, month, day, 0, 0, 0, 0)
+        } else if trimmed.contains(':') {
+            let (hour, minute, second, fraction) = parse_time(trimmed).ok_or_else(invalid)?;
+            let (year, month, day) = current_date();
+            (
+                year,
+                month,
+                day,
+                hour,
+                minute,
+                second,
+                fraction_nanoseconds(fraction, binding)?,
+            )
+        } else {
+            return Err(invalid());
+        };
+
+    let timestamp = TimestampValue {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        nanosecond,
+    };
+    if !valid_timestamp(&timestamp) {
+        return Err(invalid());
+    }
+    Ok(timestamp)
+}
+
+/// Parse an ODBC-date-value (`yyyy-mm-dd`) with the grammar's fixed widths.
+fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year = i32::try_from(parse_digits(&bytes[0..4])?).ok()?;
+    Some((
+        year,
+        parse_digits(&bytes[5..7])?,
+        parse_digits(&bytes[8..10])?,
+    ))
+}
+
+/// Parse an ODBC-time-value (`hh:mm:ss[.f...]`) and return its optional
+/// fractional-seconds digits.
+fn parse_time(text: &str) -> Option<(u32, u32, u32, Option<&str>)> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 8 || bytes[2] != b':' || bytes[5] != b':' {
+        return None;
+    }
+    let hour = parse_digits(&bytes[0..2])?;
+    let minute = parse_digits(&bytes[3..5])?;
+    let second = parse_digits(&bytes[6..8])?;
+    let fraction = if bytes.len() == 8 {
+        None
+    } else if bytes[8] == b'.' && bytes.len() > 9 {
+        let digits = text.get(9..)?;
+        if !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+            return None;
+        }
+        Some(digits)
+    } else {
+        return None;
+    };
+    Some((hour, minute, second, fraction))
+}
+
+/// Parse a fixed-width run of ASCII decimal digits.
+fn parse_digits(bytes: &[u8]) -> Option<u32> {
+    let mut value = 0u32;
+    for &byte in bytes {
+        if !byte.is_ascii_digit() {
+            return None;
+        }
+        value = value * 10 + u32::from(byte - b'0');
+    }
+    Some(value)
+}
+
+/// Pad fractional-seconds digits to the wire's nanoseconds, rejecting a
+/// fraction longer than the binding's precision (or than nanoseconds can hold).
+fn fraction_nanoseconds(
+    fraction: Option<&str>,
+    binding: &ParameterBinding,
+) -> Result<u32, ConvertError> {
+    let Some(digits) = fraction else {
+        return Ok(0);
+    };
+    let precision = usize::try_from(binding.decimal_digits.max(0))
+        .unwrap_or(0)
+        .min(9);
+    if digits.len() > precision {
+        return Err(fractional_truncation(format!(
+            "timestamp text has {} fractional digits but the precision is {precision}",
+            digits.len()
+        )));
+    }
+    let mut nanosecond = 0u32;
+    for position in 0..9 {
+        let digit = digits
+            .as_bytes()
+            .get(position)
+            .map_or(0, |byte| u32::from(byte - b'0'));
+        nanosecond = nanosecond * 10 + digit;
+    }
+    Ok(nanosecond)
+}
+
+fn fractional_truncation(message: impl Into<String>) -> ConvertError {
+    ConvertError {
+        sql_state: "22008",
+        message: message.into(),
+    }
+}
+
+/// The current UTC date, used for an ODBC-time-literal's driver-defined date.
+fn current_date() -> (i32, u32, u32) {
+    let days = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
+        .unwrap_or(0);
+    civil_date_from_days(days)
+}
+
+/// Convert days since 1970-01-01 to a proleptic Gregorian date.
+fn civil_date_from_days(days_since_epoch: i64) -> (i32, u32, u32) {
+    let shifted = days_since_epoch + 719_468;
+    let era = if shifted >= 0 {
+        shifted
+    } else {
+        shifted - 146_096
+    } / 146_097;
+    let day_of_era = (shifted - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
+    let month_prime = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    } as u32;
+    let year = if month_prime <= 2 { year + 1 } else { year };
+    (year as i32, month_prime, day)
 }
 
 #[cfg(test)]
@@ -690,20 +1060,22 @@ mod tests {
         assert_eq!(integer_error(b"2\0", SQL_BIT), "22003");
         assert_eq!(integer_error(b"true\0", SQL_BIT), "22018");
 
-        // Defined-but-deferred conversions are HYC00, not 07006.
-        assert_eq!(
-            integer_error(b"2024-01-01 10:00:00\0", SQL_TIMESTAMP),
-            "HYC00"
-        );
-        let mut decimal = b"1.5\0".to_vec();
-        let mut decimal_indicator: SQLLEN = 3;
-        let mut apd = binding(SQL_C_CHAR, SQL_DECIMAL);
-        apd.value = decimal.as_mut_ptr() as usize;
-        apd.buffer_length = decimal.len() as SQLLEN;
-        apd.indicator = (&mut decimal_indicator as *mut SQLLEN) as usize;
+        // Character to timestamp converts a valid literal; text that is not a
+        // date, time, or timestamp literal is 22018.
+        let mut timestamp = b"2024-01-01 10:00:00\0".to_vec();
+        let mut timestamp_indicator: SQLLEN = 19;
+        let mut apd = binding(SQL_C_CHAR, SQL_TIMESTAMP);
+        apd.value = timestamp.as_mut_ptr() as usize;
+        apd.buffer_length = timestamp.len() as SQLLEN;
+        apd.indicator = (&mut timestamp_indicator as *mut SQLLEN) as usize;
         // SAFETY: the buffers above outlive the call.
-        let error = unsafe { parameter_values(&[(1, apd)]) }.expect_err("deferred decimal");
-        assert_eq!(error.sql_state, "HYC00");
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }.expect("timestamp literal");
+        assert!(matches!(kind_of(&parameters[0]), value::Kind::Timestamp(_)));
+        assert_eq!(integer_error(b"not-a-timestamp\0", SQL_TIMESTAMP), "22018");
+
+        // Character to decimal with fractional digits beyond a zero scale is
+        // the character table's fractional truncation state.
+        assert_eq!(integer_error(b"1.5\0", SQL_DECIMAL), "22001");
 
         // Character data longer than the bound column size is 22001.
         let mut wide_text = b"abcdef\0".to_vec();
@@ -870,5 +1242,305 @@ mod tests {
         // SAFETY: the shared buffers above outlive the call.
         let error = unsafe { parameter_values(&bindings) }.expect_err("over the aggregate cap");
         assert_eq!(error.sql_state, "HY090");
+    }
+
+    fn character_binding(
+        buffer: &mut Vec<u8>,
+        indicator: &mut SQLLEN,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLLEN,
+        decimal_digits: SQLLEN,
+    ) -> ParameterBinding {
+        let mut apd = binding(SQL_C_CHAR, parameter_type);
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = (indicator as *mut SQLLEN) as usize;
+        apd.column_size = column_size;
+        apd.decimal_digits = decimal_digits;
+        apd
+    }
+
+    fn decimal_text_result(
+        text: &str,
+        column_size: SQLLEN,
+        decimal_digits: SQLLEN,
+    ) -> Result<DecimalValue, ConvertError> {
+        let mut buffer = text.as_bytes().to_vec();
+        buffer.push(0);
+        let mut indicator: SQLLEN = text.len() as SQLLEN;
+        let apd = character_binding(
+            &mut buffer,
+            &mut indicator,
+            SQL_DECIMAL,
+            column_size,
+            decimal_digits,
+        );
+        // SAFETY: the buffers above outlive the call.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }?;
+        match kind_of(&parameters[0]) {
+            value::Kind::DecimalValue(decimal) => Ok(*decimal),
+            other => panic!("expected a decimal, got {other:?}"),
+        }
+    }
+
+    fn timestamp_text_result(
+        text: &str,
+        parameter_type: SQLSMALLINT,
+        decimal_digits: SQLLEN,
+    ) -> Result<TimestampValue, ConvertError> {
+        let mut buffer = text.as_bytes().to_vec();
+        buffer.push(0);
+        let mut indicator: SQLLEN = text.len() as SQLLEN;
+        let apd = character_binding(
+            &mut buffer,
+            &mut indicator,
+            parameter_type,
+            19,
+            decimal_digits,
+        );
+        // SAFETY: the buffers above outlive the call.
+        let parameters = unsafe { parameter_values(&[(1, apd)]) }?;
+        match kind_of(&parameters[0]) {
+            value::Kind::Timestamp(timestamp) => Ok(*timestamp),
+            other => panic!("expected a timestamp, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn character_decimal_text_converts_at_the_bound_precision_and_scale() {
+        assert_eq!(
+            decimal_text_result("1234.56", 6, 2).expect("decimal"),
+            DecimalValue {
+                unscaled: 123_456,
+                scale: 2,
+            }
+        );
+        assert_eq!(
+            decimal_text_result("-1234.56", 6, 2).expect("negative decimal"),
+            DecimalValue {
+                unscaled: -123_456,
+                scale: 2,
+            }
+        );
+        assert_eq!(
+            decimal_text_result("3", 3, 2).expect("scale padding"),
+            DecimalValue {
+                unscaled: 300,
+                scale: 2,
+            }
+        );
+        assert_eq!(
+            decimal_text_result("1.5E2", 4, 1).expect("approximate literal"),
+            DecimalValue {
+                unscaled: 1_500,
+                scale: 1,
+            }
+        );
+        for (text, column_size, decimal_digits, expected) in [
+            (
+                " 3 ",
+                2,
+                0,
+                DecimalValue {
+                    unscaled: 3,
+                    scale: 0,
+                },
+            ),
+            (
+                "+3",
+                2,
+                0,
+                DecimalValue {
+                    unscaled: 3,
+                    scale: 0,
+                },
+            ),
+            (
+                "-3",
+                2,
+                0,
+                DecimalValue {
+                    unscaled: -3,
+                    scale: 0,
+                },
+            ),
+            (
+                ".5",
+                1,
+                1,
+                DecimalValue {
+                    unscaled: 5,
+                    scale: 1,
+                },
+            ),
+            (
+                "5.",
+                2,
+                0,
+                DecimalValue {
+                    unscaled: 5,
+                    scale: 0,
+                },
+            ),
+            (
+                "+3.5",
+                2,
+                1,
+                DecimalValue {
+                    unscaled: 35,
+                    scale: 1,
+                },
+            ),
+        ] {
+            assert_eq!(
+                decimal_text_result(text, column_size, decimal_digits).expect(text),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn character_decimal_text_states_follow_the_character_table() {
+        assert_eq!(
+            decimal_text_result("1234.56", 6, 1)
+                .expect_err("fractional truncation")
+                .sql_state,
+            "22001"
+        );
+        assert_eq!(
+            decimal_text_result("3.56", 3, 1)
+                .expect_err("fractional truncation")
+                .sql_state,
+            "22001"
+        );
+        assert_eq!(
+            decimal_text_result("12345", 4, 0)
+                .expect_err("whole-digit loss")
+                .sql_state,
+            "22001"
+        );
+        assert_eq!(
+            decimal_text_result("123456789012345678901234567890123456789", 38, 0)
+                .expect_err("out of range")
+                .sql_state,
+            "22003"
+        );
+        for text in ["abc", "12x", "1.2.3", "1e", "", "   "] {
+            assert_eq!(
+                decimal_text_result(text, 5, 2).expect_err(text).sql_state,
+                "22018"
+            );
+        }
+
+        // A huge exponent must not overflow the scale arithmetic: a positive
+        // one is outside the representable domain and a negative one loses
+        // every fractional digit.
+        let huge_positive = format!("1E{}", "9".repeat(40));
+        assert_eq!(
+            decimal_text_result(&huge_positive, 38, 0)
+                .expect_err("huge positive exponent")
+                .sql_state,
+            "22003"
+        );
+        let huge_negative = format!("1E-{}", "9".repeat(40));
+        assert_eq!(
+            decimal_text_result(&huge_negative, 38, 0)
+                .expect_err("huge negative exponent")
+                .sql_state,
+            "22001"
+        );
+
+        // `i64::MIN` is representable; its positive magnitude is not.
+        assert_eq!(
+            decimal_text_result("-9223372036854775808", 19, 0).expect("i64::MIN decimal"),
+            DecimalValue {
+                unscaled: i64::MIN,
+                scale: 0,
+            }
+        );
+        assert_eq!(
+            decimal_text_result("9223372036854775808", 19, 0)
+                .expect_err("i64::MAX plus one")
+                .sql_state,
+            "22003"
+        );
+    }
+
+    #[test]
+    fn numeric_exponent_cap_covers_the_parameter_size_bound() {
+        assert!(MAX_NUMERIC_EXPONENT as usize > MAX_PARAMETER_BYTES);
+    }
+
+    #[test]
+    fn character_timestamp_text_accepts_the_reference_literals() {
+        let timestamp = timestamp_text_result("2024-02-29 10:30:00", SQL_TYPE_TIMESTAMP, 0)
+            .expect("timestamp literal");
+        assert_eq!(
+            (
+                timestamp.year,
+                timestamp.month,
+                timestamp.day,
+                timestamp.hour,
+                timestamp.minute,
+                timestamp.second,
+                timestamp.nanosecond,
+            ),
+            (2024, 2, 29, 10, 30, 0, 0)
+        );
+
+        let fractional = timestamp_text_result("2024-02-29 10:30:00.123456", SQL_TYPE_TIMESTAMP, 6)
+            .expect("fractional seconds");
+        assert_eq!(fractional.nanosecond, 123_456_000);
+
+        let date =
+            timestamp_text_result("2024-02-29", SQL_TYPE_TIMESTAMP, 0).expect("date literal");
+        assert_eq!(
+            (date.year, date.month, date.day, date.hour, date.nanosecond),
+            (2024, 2, 29, 0, 0)
+        );
+
+        let time = timestamp_text_result("10:30:00", SQL_TYPE_TIMESTAMP, 0).expect("time literal");
+        assert_eq!((time.hour, time.minute, time.second), (10, 30, 0));
+        assert!((1..=9999).contains(&time.year));
+
+        let blanked = timestamp_text_result("  2024-02-29 10:30:00  ", SQL_TYPE_TIMESTAMP, 0)
+            .expect("surrounding blanks");
+        assert_eq!(blanked.day, 29);
+
+        let concise =
+            timestamp_text_result("2024-02-29 10:30:00", SQL_TIMESTAMP, 0).expect("concise");
+        assert_eq!(concise.year, 2024);
+    }
+
+    #[test]
+    fn character_timestamp_text_error_states_follow_the_character_table() {
+        assert_eq!(
+            timestamp_text_result("2024-02-29 10:30:00.123456", SQL_TYPE_TIMESTAMP, 3)
+                .expect_err("six fractional digits")
+                .sql_state,
+            "22008"
+        );
+        assert_eq!(
+            timestamp_text_result("2024-02-29 10:30:00.1", SQL_TYPE_TIMESTAMP, 0)
+                .expect_err("one fractional digit")
+                .sql_state,
+            "22008"
+        );
+        for text in [
+            "not-a-timestamp",
+            "2024/02/29 10:30:00",
+            "2024-02-29T10:30:00",
+            "2024-02-30 10:30:00",
+            "2024-13-01 00:00:00",
+            "2024-02-29 24:00:00",
+            "2024-02-29 10:60:00",
+        ] {
+            assert_eq!(
+                timestamp_text_result(text, SQL_TYPE_TIMESTAMP, 0)
+                    .expect_err(text)
+                    .sql_state,
+                "22018"
+            );
+        }
     }
 }

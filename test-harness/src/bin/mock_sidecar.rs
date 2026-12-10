@@ -2068,7 +2068,7 @@ fn demo_result(query: &str) -> ResultMeta {
             ("pair_text", -9, 2, false)
         } else if query.contains("select name from customers where customer_id = ")
             || query.contains("select name from customers order by customer_id")
-            || query.contains("select name from customers where 1 = 0")
+            || normalize_sql(query).ends_with("select name from customers where 1 = 0")
         {
             ("name", -9, 64, false)
         } else {
@@ -2087,7 +2087,9 @@ fn demo_result(query: &str) -> ResultMeta {
 
 /// The first page the mock returns for a query.
 fn demo_page(query: &str) -> Page {
-    if query.contains("where 1 = 0") {
+    // The match is exact so a numeric prefix such as `where 1 = 0.5` is not
+    // treated as the empty-result query.
+    if normalize_sql(query).ends_with("where 1 = 0") {
         return Page::default();
     }
     if normalize_sql(query) == "select n from many_rows" {

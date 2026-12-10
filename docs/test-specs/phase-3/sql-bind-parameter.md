@@ -8,6 +8,20 @@
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17
 - SQLDescribeParam:
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17
+- Converting Data from C to SQL Data Types:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-c-to-sql-data-types?view=sql-server-ver17
+- C to SQL: Character:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-character?view=sql-server-ver17
+- Numeric Literal Syntax:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/numeric-literal-syntax?view=sql-server-ver17
+- Rules for Conversions:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/rules-for-conversions?view=sql-server-ver17
+- Date, Time, and Timestamp Escape Sequences:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/date-time-and-timestamp-escape-sequences?view=sql-server-ver17
+- C to SQL Data Conversion Examples:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-data-conversion-examples?view=sql-server-ver17
+- C Data Types:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17
 
 ## Reference digest
 
@@ -105,16 +119,225 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVAL
 - *ParameterSizePtr* returns "the size, in characters, of the column or expression of the corresponding parameter marker as defined by the data source."
 - *NullablePtr* "is read from the SQL_DESC_NULLABLE field of the IPD": `SQL_NO_NULLS` (default), `SQL_NULLABLE`, or `SQL_NULLABLE_UNKNOWN`.
 
+### SQLBindParameter — ColumnSize and DecimalDigits rules for the converted targets
+
+- "If *ParameterType* is SQL_DECIMAL, SQL_NUMERIC, SQL_FLOAT, SQL_REAL, or SQL_DOUBLE, the SQL_DESC_PRECISION field of the IPD is set to the value of *ColumnSize*."
+- "If *ParameterType* is SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_INTERVAL_SECOND, SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR_TO_SECOND, or SQL_INTERVAL_MINUTE_TO_SECOND, the SQL_DESC_PRECISION field of the IPD is set to *DecimalDigits*. If *ParameterType* is SQL_NUMERIC or SQL_DECIMAL, the SQL_DESC_SCALE field of the IPD is set to *DecimalDigits*. For all other data types, the *DecimalDigits* argument is ignored."
+
+### Converting Data from C to SQL Data Types — input-conversion contract
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-c-to-sql-data-types?view=sql-server-ver17.
+
+"The tables in the following sections describe how the driver or data source converts data sent to the data source; drivers are required to support conversions from all ODBC C data types to the ODBC SQL data types that they support. For a given ODBC C data type, the first column of the table lists the legal input values of the *ParameterType* argument in **SQLBindParameter**. The second column lists the outcomes of a test that the driver performs to determine if it can convert the data. The third column lists the SQLSTATE returned for each outcome by **SQLExecDirect**, **SQLExecute**, **SQLBulkOperations**, **SQLSetPos**, or **SQLPutData**. Data is sent to the data source only if SQL_SUCCESS is returned."
+
+"If the *ParameterType* argument in **SQLBindParameter** contains the identifier of an ODBC SQL data type that is not shown in the table for a given C data type, **SQLBindParameter** returns SQLSTATE 07006 (Restricted data type attribute violation). If the *ParameterType* argument contains a driver-specific identifier and the driver does not support the conversion from the specific ODBC C data type to that driver-specific SQL data type, **SQLBindParameter** returns SQLSTATE HYC00 (Optional feature not implemented)."
+
+"If the *ParameterValuePtr* and *StrLen_or_IndPtr* arguments specified in **SQLBindParameter** are both null pointers, that function returns SQLSTATE HY009 (Invalid use of null pointer). Although it is not shown in the tables, an application sets the value of the length/indicator buffer pointed to by the *StrLen_or_IndPtr* argument of **SQLBindParameter** or the value of the *StrLen_or_IndPtr* argument of **SQLPutData** to SQL_NULL_DATA to specify a NULL SQL data value. ... The application sets these values to SQL_NTS to specify that the value in \**ParameterValuePtr* in **SQLBindParameter** or \**DataPtr* in **SQLPutData** (pointed to by the SQL_DESC_DATA_PTR field of the APD) is a null-terminated string."
+
+"**Byte length of data** - Number of bytes of SQL data available to send to the data source, whether or not the data will be truncated before it is sent to the data source. For string data, this does not include space for the null-termination character."
+
+### C to SQL: Character — conversion table
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-character?view=sql-server-ver17.
+
+"The identifiers for the character ODBC C data type are:
+
+SQL_C_CHAR
+
+SQL_C_WCHAR
+
+The following table shows the ODBC SQL data types to which C character data may be converted. ..."
+
+| SQL type identifier | Test | SQLSTATE |
+| --- | --- | --- |
+| SQL_CHAR SQL_VARCHAR SQL_LONGVARCHAR | Byte length of data <= Column length. Byte length of data > Column length. | n/a 22001 |
+| SQL_WCHAR SQL_WVARCHAR SQL_WLONGVARCHAR | Character length of data <= Column length. Character length of data > Column length. | n/a 22001 |
+| SQL_DECIMAL SQL_NUMERIC SQL_TINYINT SQL_SMALLINT SQL_INTEGER SQL_BIGINT | Data converted without truncation Data converted with truncation of fractional digits[e] Conversion of data would result in loss of whole (as opposed to fractional) digits[e] Data value is not a *numeric-literal* | n/a 22001 22001 22018 |
+| SQL_REAL SQL_FLOAT SQL_DOUBLE | Data is within the range of the data type to which the number is being converted Data is outside the range of the data type to which the number is being converted Data value is not a *numeric-literal* | n/a 22003 22018 |
+| SQL_BIT | Data is 0 or 1 Data is greater than 0, less than 2, and not equal to 1 Data is less than 0 or greater than or equal to 2 Data is not a *numeric-literal* | n/a 22001 22003 22018 |
+| SQL_TYPE_DATE | Data value is a valid *ODBC-date-literal* Data value is a valid *ODBC-timestamp-literal*; time portion is zero Data value is a valid *ODBC-timestamp-literal*; time portion is nonzero[a] Data value is not a valid *ODBC-date-literal* or *ODBC-timestamp-literal* | n/a n/a 22008 22018 |
+| SQL_TYPE_TIME | Data value is a valid *ODBC-time-literal* Data value is a valid *ODBC-timestamp-literal*; fractional seconds portion is zero[b] Data value is a valid *ODBC-timestamp-literal*; fractional seconds portion is nonzero[b] Data value is not a valid *ODBC-time-literal* or *ODBC-timestamp-literal* | n/a n/a 22008 22018 |
+| SQL_TYPE_TIMESTAMP | Data value is a valid *ODBC-timestamp-literal*; fractional seconds portion not truncated Data value is a valid *ODBC-timestamp-literal*; fractional seconds portion truncated Data value is a valid *ODBC-date-literal*[c] Data value is a valid *ODBC-time-literal*[d] Data value is not a valid *ODBC-date-literal*, *ODBC-time-literal*, or *ODBC-timestamp-literal* | n/a 22008 n/a n/a 22018 |
+| All SQL interval types | Data value is a valid *interval value*; no truncation occurs Data value is a valid *interval value*; the value in one of the fields is truncated The data value is not a valid interval literal | n/a 22015 22018 |
+
+[a] The time portion of the timestamp is truncated.
+
+[b] The date portion of the timestamp is ignored.
+
+[c] The time portion of the timestamp is set to zero.
+
+[d] The date portion of the timestamp is set to the current date.
+
+[e] The driver/data source effectively waits until the entire string has been received (even if the character data is sent in pieces by calls to **SQLPutData**) before attempting to perform the conversion.
+
+"When character C data is converted to numeric, date, time, or timestamp SQL data, leading and trailing blanks are ignored."
+
+### Numeric Literal Syntax
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/numeric-literal-syntax?view=sql-server-ver17.
+
+"The following syntax is used for numeric literals in ODBC:
+
+*numeric-literal* ::= *signed-numeric-literal | unsigned-numeric-literal*
+
+*signed-numeric-literal* ::= [*sign*] *unsigned-numeric-literal*
+
+*unsigned-numeric-literal* ::= *exact-numeric-literal | approximate-numeric-literal*
+
+*exact-numeric-literal* ::= *unsigned-integer* [*period*[*unsigned-integer*]] *|period unsigned-integer*
+
+*sign* ::= *plus-sign | minus-sign*
+
+*approximate-numeric-literal* ::= *mantissa E exponent*
+
+*mantissa* ::= *exact-numeric-literal*
+
+*exponent* ::= *signed-integer*
+
+*signed-integer* ::= [*sign*] *unsigned-integer*
+
+*unsigned-integer* ::= *digit...*
+
+*plus-sign* ::= *+*
+
+*minus-sign* ::= -
+
+*digit* ::= 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 0
+
+*period* ::= ."
+
+### Rules for Conversions — Character Source to Numeric Target
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/rules-for-conversions?view=sql-server-ver17.
+
+"1. Replace CS with the value obtained by removing any leading or trailing spaces in CS. If CS is not a valid *numeric-literal*, SQLSTATE 22018 (Invalid character value for cast specification) is returned.
+2. Replace CS with the value obtained by removing leading zeroes before the decimal point, trailing zeroes after the decimal point, or both.
+3. Convert CS to NT. If the conversion results in a loss of significant digits, SQLSTATE 22003 (Numeric value out of range) is returned. If the conversion results in the loss of nonsignificant digits, SQLSTATE 01S07 (Fractional truncation) is returned."
+
+### Date, Time, and Timestamp Escape Sequences
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/date-time-and-timestamp-escape-sequences?view=sql-server-ver17.
+
+"ODBC defines escape sequences for date, time, and timestamp literals. The syntax of these escape sequences is as follows:
+
+```
+{d 'value'}
+{t 'value'}
+{ts 'value'}
+```
+
+In BNF notation, the syntax is as follows:
+
+```bnf
+ODBC-date-time-escape ::=
+     ODBC-date-escape
+     | ODBC-time-escape
+     | ODBC-timestamp-escape
+
+ODBC-date-escape ::=
+     ODBC-esc-initiator d 'date-value' ODBC-esc-terminator
+
+ODBC-time-escape ::=
+     ODBC-esc-initiator t 'time-value' ODBC-esc-terminator
+
+ODBC-timestamp-escape ::=
+     ODBC-esc-initiator ts 'timestamp-value' ODBC-esc-terminator
+
+ODBC-esc-initiator ::= {
+
+ODBC-esc-terminator ::= }
+
+date-value ::=
+     years-value date-separator months-value date-separator days-value
+
+time-value ::=
+     hours-value time-separator minutes-value time-separator seconds-value
+
+timestamp-value ::= date-value timestamp-separator time-value
+
+date-separator ::= -
+
+time-separator ::= :
+
+timestamp-separator ::=
+     (The blank character)
+
+years-value ::= digit digit digit digit
+
+months-value ::= digit digit
+
+days-value ::= digit digit
+
+hours-value ::= digit digit
+
+minutes-value ::= digit digit
+
+seconds-value ::= digit digit[.digit...]
+```"
+
+The C Data Types page adds, for the datetime structures: "The values of the year, month, day, hour, minute, and second fields in the datetime C data types must conform to the constraints of the Gregorian calendar." The character literal grammar above fixes the digit widths and separators; the calendar constraint is the reference's statement of what makes a date/time/timestamp value valid.
+
+### C to SQL Data Conversion Examples — SQL_C_CHAR to SQL_DECIMAL
+
+Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-to-sql-data-conversion-examples?view=sql-server-ver17.
+
+| C type identifier | C data value | SQL type identifier | Column length | SQL data value | SQLSTATE |
+| --- | --- | --- | --- | --- | --- |
+| SQL_C_CHAR | 1234.56\0[a] | SQL_DECIMAL | 8[b] | 1234.56 | n/a |
+| SQL_C_CHAR | 1234.56\0[a] | SQL_DECIMAL | 7[b] | 1234.5 | 22001 |
+| SQL_C_CHAR | 1234.56\0[a] | SQL_DECIMAL | 4 | ---- | 22003 |
+
+[a] "\0" represents a null-termination byte. The null-termination byte is required only if the length of the data is SQL_NTS.
+
+[b] In addition to bytes for numbers, one byte is required for a sign and another byte is required for the decimal point.
+
 ## Scope of this slice
 
 `SQLBindParameter` is host-local APD state and sends nothing to the sidecar at
 bind time. `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each
 C value to the bound SQL type, and send `repeated Parameter { number, sql_type,
 value }` with the request (ADR 0004); the mock and the three CSV samples
-substitute each `?` marker with the value's SQL literal. The conversion matrix
-is a subset of the reference
-(text-to-decimal, text-to-timestamp, date/time targets, and data-at-execution
-are deferred; see "Conflicts / pending").
+substitute each `?` marker with the value's SQL literal. This slice adds the
+character (`SQL_C_CHAR`/`SQL_C_WCHAR`) to exact-numeric (`SQL_DECIMAL`/
+`SQL_NUMERIC`) and character to timestamp (`SQL_TIMESTAMP`/`SQL_TYPE_TIMESTAMP`)
+input conversions. Date/time SQL targets, binary values, approximate-to-decimal,
+and data-at-execution remain `HYC00`; see "Conflicts / pending".
+
+### Resolved input-conversion rules
+
+These rules follow the digest above. The conversion is host-local and runs
+before the execute request is built, so a rejected parameter sends no frame.
+
+- The character buffer is decoded from `SQL_C_CHAR` (active code page) or
+  `SQL_C_WCHAR` (UTF-16LE); the length indicator is bytes for both.
+- Leading and trailing blanks are removed before parsing ("When character C
+  data is converted to numeric, date, time, or timestamp SQL data, leading and
+  trailing blanks are ignored").
+- Exact numeric (`SQL_DECIMAL`, `SQL_NUMERIC`): a *numeric-literal* from the
+  grammar above is accepted, including a sign, a decimal point, a leading
+  period (`.5`), a bare trailing period (`5.`), and an
+  *approximate-numeric-literal* (`mantissa E exponent`, for example `1.5E2`).
+  The value is scaled by the binding's `DecimalDigits` (`SQL_DESC_SCALE`) and
+  must fit the binding's `ColumnSize` (`SQL_DESC_PRECISION`). Truncation of
+  fractional digits is `22001`, and loss of whole digits is `22001` too: the
+  C to SQL: Character table is the function-specific `SQLBindParameter`
+  contract and puts `SQL_DECIMAL`/`SQL_NUMERIC` in the same row as
+  `SQL_TINYINT`..`SQL_BIGINT` (the conflicting Rules for Conversions and Data
+  Conversion Examples sources are recorded in "Conflicts / pending" and are not
+  followed). `22003` is reserved for a value outside the driver's representable
+  numeric domain (an unscaled overflow, for example a 39-digit value), not for
+  a value that merely exceeds the bound precision. Text that is not a numeric
+  literal is `22018`.
+- Timestamp (`SQL_TYPE_TIMESTAMP` and the ODBC 2.x concise `SQL_TIMESTAMP`):
+  an ODBC-timestamp-literal (`yyyy-mm-dd hh:mm:ss[.f...]`), an
+  ODBC-date-literal (`yyyy-mm-dd`, time set to zero), and an ODBC-time-literal
+  (`hh:mm:ss[.f...]`, date set to the current date) are accepted. Fractional
+  seconds beyond the binding's `DecimalDigits` (the timestamp precision) are
+  `22008`. Text that is not a valid literal, including an invalid calendar
+  field, is `22018`: the character table gives no separate calendar SQLSTATE
+  for a character source (the `22007` rows describe the
+  `SQL_C_TYPE_TIMESTAMP` structure path).
+
 `SQLNumParams` is host-local and counts the `?` parameter markers in the text a
 successful prepare stored, skipping string literals, quoted and bracketed
 identifiers, and `--`/`/* */` comments; bindings do not change the count.
@@ -154,6 +377,25 @@ literal selects the row):
 | `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution is `HYC00` with no frame sent; `SQL_C_DOUBLE` to `SQL_INTEGER` truncates to a whole number and succeeds; non-numeric text is `22018`; text losing whole digits is `22001`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. The SDK unit tests also pin the `ColumnSize` truncation `22001`, the fractional `22001`, and `SQL_DEFAULT_PARAM` `07S01`. |
 | `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07002`. |
 
+The character-to-exact-numeric and character-to-timestamp input conversions are
+in `test-harness/tests/statement_parameter_conversions.rs`. These are direct
+SDK conformance tests, not captured SQL Server scenarios. Each success case
+runs against the mock so a converted value (or a leaked pre-conversion failure)
+is observable; each error case checks that no frame reached the mock.
+
+| Scenario | Portability | What it proves |
+|---|---|---|
+| `bind_parameter_character_decimal_text_converts_at_the_bound_precision_and_scale` | mock sidecar / host-local | `SQL_DECIMAL(6,2)` `"1234.56"` and `SQL_NUMERIC(6,2)` `"-1234.56"` convert and reach the mock; `"3"` at scale 2 pads; the approximate-numeric-literal `"1.5E2"` converts to `150.0` at `DECIMAL(4,1)`; `SQL_DECIMAL(1,0)` `"3"` selects `Carol`. |
+| `bind_parameter_character_decimal_text_ignores_blanks_and_accepts_signs_and_the_decimal_point` | mock sidecar / host-local | `" 3 "` and `"+3"` select `Carol` (blanks and sign); `"-3"` converts to a negative literal; the grammar's `.5`, `5.`, and `+3.5` all convert. |
+| `bind_parameter_character_decimal_text_with_fractional_digits_beyond_the_scale_is_22001` | host-local | `"1234.56"` at scale 1 and `"3.56"` at scale 1 lose fractional digits: `22001`, no frame. |
+| `bind_parameter_character_decimal_text_losing_whole_digits_is_22001` | host-local | `"12345"` at precision 4 loses whole digits: `22001`, no frame (the function-specific character table's truncation state). |
+| `bind_parameter_character_decimal_text_outside_the_representable_range_is_22003` | host-local | A 39-digit value is outside the representable numeric domain: `22003`, no frame. |
+| `bind_parameter_character_decimal_text_that_is_not_a_numeric_literal_is_22018` | host-local | Letters, a trailing character, a second period, a missing exponent (`"1e"`), an empty string, and blanks are `22018`, no frame. |
+| `bind_parameter_character_timestamp_text_accepts_the_reference_literal_formats` | mock sidecar / host-local | Timestamp text (with and without fractional seconds), a date literal, a time literal, surrounding blanks, and the `SQL_TIMESTAMP` identifier convert through `SQLExecDirect` and `SQLExecute`. |
+| `bind_parameter_character_timestamp_fractional_seconds_beyond_the_precision_is_22008` | host-local | Six fractional digits at precision 3 and one digit at precision 0 are `22008`, no frame. |
+| `bind_parameter_character_timestamp_text_with_an_invalid_format_or_calendar_is_22018` | host-local | Wrong separators, `T`, an impossible day/month/hour/minute, and a malformed prepared value are `22018`, no frame. |
+| `bind_parameter_wide_character_decimal_and_timestamp_text_converts_like_sql_c_char` | mock sidecar / host-local | `SQL_C_WCHAR` decimal and timestamp values convert and reach the mock; the wide `22001` and `22018` states match `SQL_C_CHAR`. |
+
 ## Expected outcomes
 
 | Call | Return | SQLSTATE | State |
@@ -185,18 +427,49 @@ literal selects the row):
 | character data longer than the bound `ColumnSize` | `SQL_ERROR` | `22001` | before the round trip |
 | `*StrLen_or_IndPtr = SQL_DEFAULT_PARAM` at execute | `SQL_ERROR` | `07S01` | no procedure default |
 | data-at-execution at execute | `SQL_ERROR` | `HYC00` | before the round trip |
+| `SQL_C_CHAR` `"1234.56"` / `"-1234.56"` bound as `SQL_DECIMAL(6,2)` / `SQL_NUMERIC(6,2)` | `SQL_SUCCESS` | — | exact conversion at the bound precision and scale |
+| `SQL_C_CHAR` `"3"` bound as `SQL_DECIMAL(3,2)` | `SQL_SUCCESS` | — | scale padding to `3.00` |
+| `SQL_C_CHAR` `"1.5E2"` bound as `SQL_DECIMAL(4,1)` | `SQL_SUCCESS` | — | an approximate-numeric-literal converts to `150.0` |
+| `SQL_C_CHAR` `" 3 "` or `"+3"` bound as `SQL_DECIMAL(1,0)` | `SQL_SUCCESS` | — | leading/trailing blanks and an explicit sign are ignored |
+| `SQL_C_CHAR` `"-3"` bound as `SQL_DECIMAL(2,0)` | `SQL_SUCCESS` | — | a negative literal converts |
+| `SQL_C_CHAR` `".5"` bound as `SQL_DECIMAL(1,1)` | `SQL_SUCCESS` | — | the grammar's leading period |
+| `SQL_C_CHAR` `"5."` bound as `SQL_DECIMAL(1,0)` | `SQL_SUCCESS` | — | the grammar's bare trailing period |
+| `SQL_C_CHAR` `"+3.5"` bound as `SQL_DECIMAL(2,1)` | `SQL_SUCCESS` | — | sign and decimal point together |
+| `SQL_C_CHAR` `"1234.56"` bound as `SQL_DECIMAL(6,1)` | `SQL_ERROR` | `22001` | fractional-digit truncation, before the round trip |
+| `SQL_C_CHAR` `"12345"` bound as `SQL_DECIMAL(4,0)` | `SQL_ERROR` | `22001` | whole-digit truncation (character table), before the round trip |
+| `SQL_C_CHAR` 39 digits bound as `SQL_DECIMAL(38,0)` | `SQL_ERROR` | `22003` | outside the representable numeric domain, before the round trip |
+| `SQL_C_CHAR` `"abc"`, `"12x"`, `"1.2.3"`, `"1e"`, `""`, or `"   "` bound as `SQL_DECIMAL(5,2)` | `SQL_ERROR` | `22018` | not a numeric literal, before the round trip |
+| `SQL_C_CHAR` `"2024-02-29 10:30:00"` bound as `SQL_TYPE_TIMESTAMP` | `SQL_SUCCESS` | — | ODBC-timestamp-literal |
+| `SQL_C_CHAR` `"2024-02-29 10:30:00.123456"` at precision 6 | `SQL_SUCCESS` | — | fractional seconds at the bound precision |
+| `SQL_C_CHAR` `"2024-02-29 10:30:00.123"` at precision 3 | `SQL_SUCCESS` | — | shorter fraction fits the precision |
+| `SQL_C_CHAR` `"2024-02-29"` bound as `SQL_TYPE_TIMESTAMP` | `SQL_SUCCESS` | — | ODBC-date-literal, time set to zero |
+| `SQL_C_CHAR` `"10:30:00"` bound as `SQL_TYPE_TIMESTAMP` | `SQL_SUCCESS` | — | ODBC-time-literal, date set to the current date (driver-defined) |
+| `SQL_C_CHAR` `" 2024-02-29 10:30:00 "` | `SQL_SUCCESS` | — | leading/trailing blanks are ignored |
+| `SQL_C_CHAR` `"2024-02-29 10:30:00"` bound as `SQL_TIMESTAMP` | `SQL_SUCCESS` | — | the ODBC 2.x concise timestamp identifier |
+| `SQL_C_CHAR` `"2024-02-29 10:30:00.123456"` at precision 3, or `".1"` at precision 0 | `SQL_ERROR` | `22008` | fractional seconds truncated, before the round trip |
+| `SQL_C_CHAR` invalid timestamp text (`"not-a-timestamp"`, `"2024/02/29 10:30:00"`, `"2024-02-29T10:30:00"`) | `SQL_ERROR` | `22018` | not a valid timestamp/date/time literal, before the round trip |
+| `SQL_C_CHAR` invalid calendar text (`"2024-02-30 10:30:00"`, `"2024-13-01 00:00:00"`, `"2024-02-29 24:00:00"`, `"2024-02-29 10:60:00"`) | `SQL_ERROR` | `22018` | not a valid literal; the character table has no separate calendar SQLSTATE |
+| `SQL_C_WCHAR` `"3"` / `"3.56"` / `"2024-02-29 10:30:00"` / `"2024/02/29 10:30:00"` | as `SQL_C_CHAR` | as `SQL_C_CHAR` | wide parity: success, `22001`, and `22018` |
 
 ## Replay plan
 
 - No `function-baselines.json` scenarios are added: there is no SQL Server capture
   for these functions (see below), so the golden replay set and `PENDING_REPLAY`
-  are unchanged.
+  are unchanged. The character-to-exact-numeric and character-to-timestamp
+  slice also adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no
+  golden-list or `PENDING_REPLAY` change.
 - `DriverApi` surface: the harness gains free functions `bind_parameter`,
   `num_params`, and `describe_param`; the ABI tier resolves the three exports by
-  name in `bind_parameter_through_the_dll`.
-- Assertions: direct return codes and `SQLSTATE`s; the host-local no-frame check
-  compares the mock report file before and after the binds; the describe tests
-  read the mock's deterministic per-parameter records.
+  name in `bind_parameter_through_the_dll`. The conversion tests reuse the
+  existing `bind_parameter`, `prepare`, `exec_direct`, and `execute` wrappers.
+- Replay test location and scenario filter: the conversions are the direct
+  conformance file `test-harness/tests/statement_parameter_conversions.rs`; no
+  replay filter applies. The file is the red-first contract: on the current
+  tree every case fails `HYC00`, and it must pass once the conversion lands.
+- Assertions: direct return codes and `SQLSTATE`s; a successful conversion
+  reaches the mock (a non-empty page, or the looked-up row for a scale-zero
+  decimal), and a rejected conversion leaves the mock report file unchanged.
+  The describe tests read the mock's deterministic per-parameter records.
 
 ## Conflicts / pending
 
@@ -245,3 +518,36 @@ literal selects the row):
   "(DM)" in the reference. The Driver Manager screens them before the driver for
   DM callers; the host also enforces them directly so direct-FFI callers see the
   same answer, as with the existing `HY095` `SQLGetFunctions` path.
+- **Exact-numeric whole-digit loss: `22001` or `22003`?** The C to SQL: Character
+  table lists `22001` for "Conversion of data would result in loss of whole (as
+  opposed to fractional) digits"; Rules for Conversions lists `22003` for "a
+  loss of significant digits", and the C to SQL Data Conversion Examples show
+  `22003` for `SQL_C_CHAR "1234.56"` into a four-byte `SQL_DECIMAL` column.
+  Precedence: the per-C-type character table is the function-specific
+  `SQLBindParameter` input-conversion contract and governs; the generic Rules
+  page and its example are the conflicting source and are recorded here, not
+  followed. This slice therefore reports `22001` for both fractional truncation
+  and loss of whole digits on `SQL_DECIMAL`/`SQL_NUMERIC`, matching the
+  established character-to-integer path. `22003` remains only for a value
+  outside the driver's representable numeric domain (the 39-digit /
+  unscaled-overflow case), consistent with ADR 0004's out-of-range value.
+- **Character-to-timestamp invalid calendar has no separate SQLSTATE.** The
+  C to SQL: Character table's `SQL_TYPE_TIMESTAMP` row gives `22018` for "Data
+  value is not a valid *ODBC-date-literal*, *ODBC-time-literal*, or
+  *ODBC-timestamp-literal*" and `22008` for a truncated fractional-seconds
+  portion; it has no calendar-range row for a character source. The `22007` rows
+  belong to the C to SQL: Timestamp table, which describes the
+  `SQL_C_TYPE_TIMESTAMP` structure. This driver therefore reports `22018` for
+  both a malformed format and an invalid calendar field in character text. The
+  reference is silent on a character-source calendar SQLSTATE; no rule is
+  invented beyond the table's last row.
+- **A time-literal timestamp uses the current date.** C to SQL: Character
+  footnote [d] says "The date portion of the timestamp is set to the current
+  date"; that date is driver-defined, so the test asserts only the successful
+  conversion, not the date.
+- **Remaining deferred conversions.** Date/time SQL targets (`SQL_TYPE_DATE`,
+  `SQL_TYPE_TIME`, and the ODBC 2.x concise forms), binary values,
+  approximate-to-decimal, and data-at-execution stay `HYC00`; this slice changes
+  only character-to-exact-numeric and character-to-timestamp. The dated
+  `docs/deferred.md` entry for the conversion subset is addressed by this
+  slice; the architect closes it with the implementation.

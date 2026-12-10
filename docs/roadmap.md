@@ -92,9 +92,11 @@ same commit that completes a phase.
   `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each C value
   to the bound SQL type, and send them as `repeated Parameter` (ADR 0004); the
   mock and the three samples substitute each marker with the value's SQL
-  literal. The conversion matrix is a subset of the reference —
-  text-to-decimal, text-to-timestamp, date/time targets, and data-at-execution
-  are deferred. A null value pointer binds a NULL parameter (or a
+  literal. Character data converts to exact numeric and timestamp targets per
+  the reference's C to SQL: Character table. The conversion matrix is still a
+  subset of the reference — date/time targets, approximate-to-decimal, binary
+  values, and data-at-execution are deferred. A null value pointer binds a NULL
+  parameter (or a
   data-at-execution one, which execution rejects with `HYC00`; it does not
   unbind);
   `SQL_RESET_PARAMS` clears the bindings. `SQLNumParams` counts the prepared
