@@ -330,7 +330,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/dm_cli.rs` | 5 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
 | gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 15 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and CLI usage |
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
-| Client simulator | `tools/client-simulator/src/**` | 32 | Trace parsing, fixture building, dispatch, classification, report |
+| Client simulator | `tools/client-simulator/src/**` | 33 | Trace parsing, fixture building, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
 | C# sample | `samples/csharp-sample/test` | 104 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 99 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
@@ -417,6 +417,9 @@ default it checks the staged DLLs/config and the HKLM driver / HKCU DSN keys,
 skips cleanly (exit 0, with the provisioning command) when anything is missing,
 and otherwise runs the harness DM lifecycle, query coverage, and wide-entrypoint
 application case (`--dm --dsn <DsnName>`) and propagates its exit code.
+`-ClientSimulator` replaces that harness run with the client simulator's DM
+replay of the Power BI import fixture
+(`--dm --dsn <DsnName> --sample-sql --strict`), which the E2E job uses.
 `-RequireRun` turns every skip, a harness `SKIP:` or a run with no `PASS` line,
 and a run missing any of the three wide-entrypoint `PASS` lines into a
 failure. `-Provision`
@@ -430,12 +433,12 @@ created.
 present after that cleanup. `-SetupSmoke` keeps the interactive
 `SystemRoot\System32\odbcad32.exe` Test-button flow unchanged; it rejects the
 32-bit SysWOW64 administrator and verifies that no DSN was left behind.
-The `abi` job runs `.\scripts\build-sdk.ps1` and then
+The `abi-test` job runs `.\scripts\build-sdk.ps1` and then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` at the end on a
-GitHub-hosted `windows-latest` runner. The small required `dm-tier` gate job
-preserves the `CI / Driver Manager tier (provisioned)` status-check name, which
-branch protection requires; it fails unless `changes`, `build`, `test`, and
-`abi` all succeed or skip. The default hermetic gate
+GitHub-hosted `windows-latest` runner; the E2E job runs the same script with
+`-ClientSimulator`. The small required `dm-tier` gate job preserves the
+`CI / Driver Manager tier` status-check name, which branch protection requires;
+it fails unless `changes`, `build`, `test`, and `abi_test` all succeed or skip. The default hermetic gate
 stays DM-free: the CLI argument validation and the skip/fail SQLSTATE
 classification are ordinary `cargo test --workspace` cases, and a real connect
 is never attempted there.
@@ -493,8 +496,10 @@ captured sequence directly (linked library or `flex_odbc.dll`) or through
 `odbc32.dll`. Direct replay is hermetic and reuses `SidecarConfig`; missing
 functions and DM-screened calls are PENDING, not failures. The checked-in
 fixture is `test-data/power-bi/import/power-bi-import.json`;
-`tests/replay_direct.rs` replays it against the mock. DM mode is opt-in, needs
-a pre-registered DSN, and is not in CI. Run the crate tests with
+`tests/replay_direct.rs` replays it against the mock. DM mode needs a
+pre-registered DSN; the `E2E tests` job provisions one with
+`scripts/test-dm.ps1 -ClientSimulator` and replays the fixture with
+`--sample-sql --strict`. Run the crate tests with
 `cargo test -p client-simulator -- --test-threads=1`.
 
 - The SDK conformance test (`test-harness/tests`) runs that scenario against the
@@ -618,28 +623,27 @@ a pre-registered DSN, and is not in CI. Run the crate tests with
   in library and DLL modes against it; the sample crate has no dependency on
   the harness. CI's `build` job runs formatting and lint, builds the release
   DLL and setup DLL, the harness CLI, the mock sidecar, and `rust-sidecar.exe`,
-  and uploads all six as the `flex-odbc-binaries` artifact. `test` runs the
-  host unit, proto contract, and client simulator tiers without waiting for
-  `build`, because they compile from source and do not load the release DLL.
-  `abi` needs `build`, downloads the artifact, and runs the ABI tests, the DLL
-  query tier, and the Driver Manager tier. `conformance` does not depend on
-  `build`: it starts with it and runs the harness conformance suite from its
-  own cache, because the suite builds the binaries it needs and the harness
-  suite is the long pole. Each sample job needs `build`, downloads the
-  artifact, builds only its own sidecar, and runs the harness in DLL mode
-  against one `--sidecar` command: a base lifecycle invocation plus
-  `--replay --queries`. The sample jobs start as soon as `build` finishes
-  instead of waiting for the tests.
+  and uploads all six as the `flex-odbc-binaries` artifact. Every other Rust
+  job needs `build` and downloads that artifact. `test` (Unit tests) runs the
+  host unit and proto contract tiers after `build`; `client-simulator` (E2E
+  tests) runs the client simulator crate tests and then
+  `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator`
+  to replay the Power BI fixture through the ODBC Driver Manager; `abi-test`
+  runs the ABI tests, the DLL query tier, and the Driver Manager harness tier;
+  and each sample job builds only its own sidecar and runs the harness in DLL
+  mode against one `--sidecar` command. `conformance` does not depend on
+  `build`: it starts with the `changes` job and runs the harness conformance
+  suite, because the suite builds the binaries it needs and is the long pole.
 
-The DLL query tier over gRPC runs inside `abi` against the same default build;
-gRPC is the only transport, so it needs no separate job or feature-scoped
-cache. The Rust harness suite covers mutual TLS against the mock sidecar, and
-the C# and Java sample suites cover it in their own jobs, so there is no
-separate mTLS job. Each Rust job caches `target` under its own key
-(`cargo-build-`, `cargo-test-`, `cargo-abi-`, `cargo-conformance-`) so that the
-first job to finish cannot save a cache that lacks another job's test binaries;
-the sample jobs reuse the `cargo-build-` cache. The restore-keys fall back to
-`cargo-build-` and then to the bare `cargo-` prefix.
+The DLL query tier over gRPC runs inside `abi-test` against the same default
+build; gRPC is the only transport, so it needs no separate job or
+feature-scoped cache. The Rust harness suite covers mutual TLS against the mock
+sidecar, and the C# and Java sample suites cover it in their own jobs, so there
+is no separate mTLS job. All Rust jobs share one `Windows-cargo-<Cargo.lock>`
+cache; `build` saves it and the other jobs restore it, so a job that finishes
+first cannot spend minutes compressing a duplicate that the cache rejects. CI
+sets `CARGO_INCREMENTAL=0` so the shared `target` stays small and saves and
+restores faster.
 
 Documentation-only pull requests skip the heavy jobs. The always-running
 `changes` job diffs the base against `HEAD` on `pull_request` and `before`
@@ -648,10 +652,11 @@ path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 `scripts/`, and `.github/` always count as code even when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
 count as code. `build`, `test`, and `conformance` then skip through a
-job-level `if:` on that output, and the sample jobs and `dm-tier` skip with
-their needs. `test` and `abi` use `if: !cancelled()` so that a failed
-prerequisite still reports their required check instead of leaving it
-unreported; for `abi` the artifact download then fails and the check goes red.
+job-level `if:` on that output, and the client simulator, ABI, sample, and
+`dm-tier` jobs skip through their needs. `test`, `client-simulator`, and
+`abi-test` use `if: !cancelled()` so that a failed prerequisite still reports
+their required check instead of leaving it unreported; for the artifact
+consumers the download then fails and the check goes red.
 The
 workflow trigger is never filtered: a skipped job is reported as skipped and
 satisfies branch protection, while a `paths-ignore` trigger would leave the
@@ -763,17 +768,18 @@ errors after that fail. `--dm` conflicts with `--library`, `--dll`, `--replay`,
 `--queries`, and `--sidecar`, `--dsn` requires `--dm`, and the Driver Manager
 path requires
 no sidecar command because the driver discovers its own.
-`scripts/test-dm.ps1` provisions the registration and invokes it. The `abi`
+`scripts/test-dm.ps1` provisions the registration and invokes it. The `abi-test`
 job runs it at the end on every push to `main` and every pull request against a
 GitHub-hosted `windows-latest` runner: `.\scripts\build-sdk.ps1` stages the
 DLLs and config, then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` requires an
 elevated runner, registers the driver under HKLM and the test DSN as a user
-DSN under HKCU, requires the run to pass, and verifies the cleanup. The small
-required `dm-tier` gate job preserves the
-`CI / Driver Manager tier (provisioned)` status-check name, which branch
-protection requires, and fails unless `changes`, `build`, `test`, and `abi` all
-succeed or skip.
+DSN under HKCU, requires the run to pass, and verifies the cleanup. The E2E job
+runs the same script with `-ClientSimulator` to replay the Power BI fixture
+over the DM. The small required `dm-tier` gate job preserves the
+`CI / Driver Manager tier` status-check name, which branch protection requires,
+and fails unless `changes`, `build`, `test`, and `abi_test` all succeed or
+skip.
 
 ### Running
 

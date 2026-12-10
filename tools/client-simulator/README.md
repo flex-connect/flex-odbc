@@ -50,7 +50,7 @@ client-simulator replay --fixture <fixture.json> \
     [--summary] [--strict] [--check-data]
 
 client-simulator replay --fixture <fixture.json> --dm --dsn <name> \
-    [--summary] [--strict]
+    [--summary] [--strict] [--sample-sql]
 ```
 
 Direct mode is hermetic. `--sidecar` defaults to
@@ -61,6 +61,10 @@ runs once per command and fails if any run does.
 
 - `--summary` prints only the counts and grouped pending functions.
 - `--strict` makes a DIFF fail the process (PENDING never fails).
+- `--sample-sql` makes DM mode use the fixture's sample-catalog mapping where
+  one exists. The CSV sample catalog does not accept the captured SQL Server
+  text, so the CI e2e job passes this flag; without it DM mode sends the
+  captured SQL unchanged.
 - `--check-data` compares `SQLGetData` indicator/text with the capture. The
   first milestone does not require it; call/support status is the primary
   result.
@@ -138,7 +142,8 @@ removed) and adds `args.sampleSql` for direct replay:
 
 Direct mode executes `sampleSql` and prints the original SQL in the report. DM
 mode executes `args.sql` as-is, because the point of the DM tier is to exercise
-the real driver path.
+the real driver path; `--sample-sql` opts into the mapping when the target is
+the CSV sample catalog rather than SQL Server.
 
 ## Wide entrypoints
 
@@ -198,10 +203,10 @@ comparing `SQLGetData` values.
 
 ## DM prerequisites and limits
 
-DM mode loads `odbc32.dll` and calls the captured wide entrypoints as-is. It is
-opt-in, is not in CI, and needs a driver/DSN registered in advance, for example
-a 64-bit DSN named `flex-odbc-trace` pointing at the built `flex_odbc.dll` and
-the Rust sample. Run:
+DM mode loads `odbc32.dll` and calls the captured wide entrypoints as-is. It
+needs a driver/DSN registered in advance, for example a 64-bit DSN named
+`flex-odbc-trace` pointing at the built `flex_odbc.dll` and the Rust sample.
+Run:
 
 ```powershell
 cargo run -p client-simulator -- replay `
@@ -212,9 +217,10 @@ cargo run -p client-simulator -- replay `
 If `SQLDriverConnectW` reports `IM002`/`IM003`/`IM004`/`IM005` (data source or
 driver not found/loaded), the simulator prints a skip message and exits
 successfully; registration is not automated. A real connection failure such as
-`08001` is reported as a DIFF instead. Expect the current DM run to expose the
-remaining Phase 4/5 gaps (the attributes, catalog functions, and the wide
-entrypoints) rather than a green flow.
+`08001` is reported as a DIFF instead. CI's `e2e` job provisions the driver and
+DSN with `scripts/test-dm.ps1 -Provision` and runs the replay with
+`--sample-sql --strict`, so a DIFF fails the job and PENDING calls are the
+remaining unimplemented surface.
 
 Known limits:
 

@@ -21,6 +21,9 @@ use crate::report::{Report, Status, StepOutcome};
 pub struct Options {
     /// Compare `SQLGetData` indicator/text with the capture.
     pub check_data: bool,
+    /// Use the fixture's sample-catalog SQL mapping in DM mode too. DM mode
+    /// otherwise sends the captured SQL text unchanged.
+    pub sample_sql: bool,
 }
 
 /// Replay every session in fixture order.
@@ -119,7 +122,7 @@ fn run_step(
         return outcome;
     }
 
-    match dispatch(step, state, backend) {
+    match dispatch(step, state, backend, options) {
         Ok(mut actual) => {
             let needs_diagnostic = !success(actual.return_code)
                 || step
@@ -166,6 +169,20 @@ fn run_step(
 
 fn is_dm(backend: &dyn Backend) -> bool {
     backend.label() == "dm"
+}
+
+/// The SQL text to execute. Direct replay and DM mode with `--sample-sql`
+/// prefer the fixture's sample-catalog mapping; DM mode otherwise sends the
+/// captured SQL text unchanged.
+fn exec_sql(step: &Step, dm: bool, options: &Options) -> Option<String> {
+    if dm && !options.sample_sql {
+        step.args.sql.clone()
+    } else {
+        step.args
+            .sample_sql
+            .clone()
+            .or_else(|| step.args.sql.clone())
+    }
 }
 
 /// Whether direct replay executes a call the trace marked `dmOnly`.
@@ -235,6 +252,7 @@ fn dispatch(
     step: &Step,
     state: &mut SessionState,
     backend: &mut dyn Backend,
+    options: &Options,
 ) -> Result<Actual, String> {
     let call = step.call.as_str();
     let handle = |state: &SessionState, symbol: &Option<String>| -> Result<Handle, String> {
@@ -306,17 +324,8 @@ fn dispatch(
         }
         "SQLExecDirect" | "SQLExecDirectW" => {
             let stmt = handle(state, &step.args.handle)?;
-            // DM mode sends the original SQL; direct replay uses the
-            // sample-catalog mapping when the fixture provides one.
-            let sql = if is_dm(backend) {
-                step.args.sql.clone()
-            } else {
-                step.args
-                    .sample_sql
-                    .clone()
-                    .or_else(|| step.args.sql.clone())
-            };
-            let sql = sql.ok_or_else(|| format!("{call}: step has no sql"))?;
+            let sql = exec_sql(step, is_dm(backend), options)
+                .ok_or_else(|| format!("{call}: step has no sql"))?;
             Ok(Actual::code(backend.exec_direct(stmt, &sql)))
         }
         "SQLNumResultCols" => {
@@ -851,6 +860,39 @@ mod tests {
         assert!(codes_match(100, 100));
         assert!(!codes_match(100, 0));
         assert!(!codes_match(-1, 0));
+    }
+
+    #[test]
+    fn exec_sql_prefers_the_sample_mapping_unless_dm_keeps_the_capture() {
+        let step = Step {
+            id: "1".to_owned(),
+            call: "SQLExecDirectW".to_owned(),
+            dm_only: false,
+            synthesized: false,
+            args: fixture::Args {
+                sql: Some("select * from \"db\".\"dbo\".\"t\"".to_owned()),
+                sample_sql: Some("select * from t".to_owned()),
+                ..Default::default()
+            },
+            expect: Default::default(),
+        };
+        let options = Options::default();
+        assert_eq!(
+            exec_sql(&step, true, &options).as_deref(),
+            Some("select * from \"db\".\"dbo\".\"t\"")
+        );
+        assert_eq!(
+            exec_sql(&step, false, &options).as_deref(),
+            Some("select * from t")
+        );
+        let sampled = Options {
+            sample_sql: true,
+            ..Options::default()
+        };
+        assert_eq!(
+            exec_sql(&step, true, &sampled).as_deref(),
+            Some("select * from t")
+        );
     }
 
     #[test]
