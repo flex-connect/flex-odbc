@@ -31,7 +31,6 @@ pub const DRIVER_NAME: &str = "flex-odbc";
 
 pub const REGISTRY_PROTOCOL_TYPE: &str = "ProtocolType";
 pub const REGISTRY_TRANSPORT_ENDPOINT: &str = "TransportEndpoint";
-pub const REGISTRY_TRANSPORT_TLS_CA: &str = "TransportTlsCa";
 pub const REGISTRY_TRANSPORT_TLS_CERT: &str = "TransportTlsCert";
 pub const REGISTRY_TRANSPORT_TLS_KEY: &str = "TransportTlsKey";
 pub const REGISTRY_TRANSPORT_TLS_SERVER_NAME: &str = "TransportTlsServerName";
@@ -42,7 +41,6 @@ pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
 /// The diagnostic names used for the registry values.
 pub const PROPERTY_PROTOCOL_TYPE: &str = "protocol.type";
 pub const PROPERTY_TRANSPORT_ENDPOINT: &str = "transport.endpoint";
-pub const PROPERTY_TRANSPORT_TLS_CA: &str = "transport.tls.ca";
 pub const PROPERTY_TRANSPORT_TLS_CERT: &str = "transport.tls.cert";
 pub const PROPERTY_TRANSPORT_TLS_KEY: &str = "transport.tls.key";
 pub const PROPERTY_TRANSPORT_TLS_SERVER_NAME: &str = "transport.tls.server_name";
@@ -60,8 +58,6 @@ const ODBCINST_INI: &str = r"SOFTWARE\ODBC\ODBCINST.INI";
 /// decision 2). Empty values are absent and never stored.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct GrpcAuthKeys {
-    /// PEM trust-root file; the system store when absent.
-    pub ca: Option<PathBuf>,
     /// PEM client certificate chain file.
     pub cert: Option<PathBuf>,
     /// PEM unencrypted client private-key file.
@@ -318,7 +314,6 @@ fn resolve_driver_key(
 struct RegistryValues {
     protocol_type: Option<String>,
     transport_endpoint: Option<String>,
-    tls_ca: Option<String>,
     tls_cert: Option<String>,
     tls_key: Option<String>,
     tls_server_name: Option<String>,
@@ -336,7 +331,6 @@ impl RegistryValues {
         [
             &self.protocol_type,
             &self.transport_endpoint,
-            &self.tls_ca,
             &self.tls_cert,
             &self.tls_key,
             &self.tls_server_name,
@@ -400,7 +394,6 @@ impl DriverConfig {
         let transport_endpoint = TransportEndpoint::parse(&endpoint)?;
 
         let grpc_auth = GrpcAuthKeys {
-            ca: value(&values.tls_ca).map(PathBuf::from),
             cert: value(&values.tls_cert).map(PathBuf::from),
             key: value(&values.tls_key).map(PathBuf::from),
             server_name: value(&values.tls_server_name),
@@ -450,7 +443,6 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
     Ok(RegistryValues {
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
         transport_endpoint: read(REGISTRY_TRANSPORT_ENDPOINT)?,
-        tls_ca: read(REGISTRY_TRANSPORT_TLS_CA)?,
         tls_cert: read(REGISTRY_TRANSPORT_TLS_CERT)?,
         tls_key: read(REGISTRY_TRANSPORT_TLS_KEY)?,
         tls_server_name: read(REGISTRY_TRANSPORT_TLS_SERVER_NAME)?,
@@ -780,7 +772,6 @@ mod tests {
     #[test]
     fn registry_grpc_tls_and_token_file_accepted() {
         let key = grpc_key();
-        key.set(REGISTRY_TRANSPORT_TLS_CA, "ca.pem");
         key.set(REGISTRY_TRANSPORT_TLS_CERT, "cert.pem");
         key.set(REGISTRY_TRANSPORT_TLS_KEY, "key.pem");
         key.set(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "server.example");
@@ -788,13 +779,44 @@ mod tests {
         assert_eq!(
             loaded.config.grpc_auth,
             GrpcAuthKeys {
-                ca: Some(PathBuf::from("ca.pem")),
                 cert: Some(PathBuf::from("cert.pem")),
                 key: Some(PathBuf::from("key.pem")),
                 server_name: Some("server.example".to_owned()),
                 token_file: Some(PathBuf::from("token")),
             }
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_stale_transport_tls_ca_alone_is_not_found_im002() {
+        let key = TestDriverKey::new();
+        key.set("TransportTlsCa", "ca.pem");
+        let error = load(&key).expect_err("the removed CA value is not configuration");
+        assert!(matches!(error, ConfigError::NotFound { .. }), "{error}");
+        assert_eq!(error.sql_state(), "IM002");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_transport_tls_ca_selects_no_root_and_is_not_im001() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let token = temp.path().join("token");
+        std::fs::write(&token, b"stale-ca-token\n").expect("write the token");
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
+        key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
+        // A value that would be an unreadable file if it were still read.
+        key.set(
+            "TransportTlsCa",
+            &temp.path().join("missing.pem").display().to_string(),
+        );
+        let loaded = load(&key).expect("a stale CA value is ignored, never IM001");
+        loaded
+            .config
+            .grpc_client_plan(temp.path())
+            .expect("the stale CA path is never read");
     }
 
     #[cfg(windows)]

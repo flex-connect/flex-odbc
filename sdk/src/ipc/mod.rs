@@ -54,6 +54,8 @@
 //! message parses successfully as almost anything.
 
 pub mod grpc;
+#[cfg(any(test, feature = "test-trust-roots"))]
+pub mod trust_roots;
 
 use flex_odbc_proto::{Request, Response};
 

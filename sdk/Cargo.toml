@@ -10,6 +10,11 @@ description = "ODBC driver host that delegates query work to a sidecar process"
 name = "flex_odbc"
 crate-type = ["cdylib", "rlib"]
 
+[features]
+# The ADR 0008 decision 11 test-only trust-root seam. Off by default; the
+# release DLL and every shipped artifact are built without it.
+test-trust-roots = []
+
 [dependencies]
 base64.workspace = true
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }

@@ -24,7 +24,7 @@ name = "flex-odbc-stub-provider"
 path = "src/bin/stub_setup_provider.rs"
 
 [dependencies]
-flex-odbc = { path = "../sdk" }
+flex-odbc = { path = "../sdk", features = ["test-trust-roots"] }
 flex-odbc-proto = { path = "../crates/flex-odbc-proto" }
 flex-odbc-rust-sample = { path = "../samples/rust-sample" }
 flex-odbc-server = { path = "../crates/flex-odbc-server" }

@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use flex_odbc::ipc::trust_roots::TrustRootsGuard;
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::{DriverConfigFixture, EnvGuard, GrpcCommandServer};
 
@@ -26,7 +27,7 @@ struct MockGrpc {
     addr: SocketAddr,
     // Kept last so the material files outlive the child.
     _dir: tempfile::TempDir,
-    ca: PathBuf,
+    _roots: TrustRootsGuard,
     token: PathBuf,
     lines: Arc<Mutex<Vec<String>>>,
 }
@@ -39,12 +40,16 @@ impl MockGrpc {
             "127.0.0.1".to_owned(),
         ])
         .expect("mint the test certificate");
+        let pem = cert.pem();
         let ca = dir.path().join("server.pem");
         let key = dir.path().join("server-key.pem");
         let token = dir.path().join("token");
-        std::fs::write(&ca, cert.pem()).expect("write certificate");
+        std::fs::write(&ca, &pem).expect("write certificate");
         std::fs::write(&key, signing_key.serialize_pem()).expect("write key");
         std::fs::write(&token, "fixture-token\n").expect("write token");
+        // The linked driver reads this process-global seam instead of a
+        // `TransportTlsCa` key.
+        let roots = TrustRootsGuard::install(pem.as_bytes()).expect("install the test trust roots");
 
         let mut child = Command::new(mock())
             .args([
@@ -92,7 +97,7 @@ impl MockGrpc {
             child,
             addr,
             _dir: dir,
-            ca,
+            _roots: roots,
             token,
             lines,
         }
@@ -283,6 +288,8 @@ fn mock_honors_the_sqlstate_switches() {
     env.set("MOCK_SIDECAR_SQLSTATE", "28000");
     env.set("MOCK_SIDECAR_MESSAGE", "grpc mock rejection");
     let server = GrpcCommandServer::start(&mock_command()).expect("start the gRPC mock");
+    let pem = std::fs::read(server.ca_path()).expect("read the fixture certificate");
+    let _roots = TrustRootsGuard::install(&pem).expect("install the test trust roots");
 
     let config = DriverConfigFixture::new();
     config.set("ProtocolType", "protobuf");

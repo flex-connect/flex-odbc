@@ -717,16 +717,17 @@ mod tests {
         path
     }
 
-    /// A TLS gRPC driver key (CA, server-name override, loopback token file)
-    /// whose material lives in `dir`.
-    fn grpc_tls_config(dir: &Path, endpoint: &str, identity: &TlsIdentity) -> TestDriverKey {
-        let ca = write_material(dir, "ca.pem", identity.ca_cert.as_bytes());
+    /// A TLS gRPC driver key (server-name override, loopback token file) whose
+    /// material lives in `dir`, plus the injected process-wide trust roots the
+    /// test needs while it is alive.
+    struct GrpcTlsConfig {
+        _key: TestDriverKey,
+        _roots: crate::ipc::trust_roots::TrustRootsGuard,
+    }
+
+    fn grpc_tls_config(dir: &Path, endpoint: &str, identity: &TlsIdentity) -> GrpcTlsConfig {
         let token = write_material(dir, "token", b"env-token\n");
         let key = grpc_key(endpoint);
-        key.set(
-            crate::config::REGISTRY_TRANSPORT_TLS_CA,
-            &ca.display().to_string(),
-        );
         key.set(
             crate::config::REGISTRY_TRANSPORT_TLS_SERVER_NAME,
             "localhost",
@@ -735,7 +736,12 @@ mod tests {
             crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
             &token.display().to_string(),
         );
-        key
+        let roots = crate::ipc::trust_roots::TrustRootsGuard::install(identity.ca_cert.as_bytes())
+            .expect("install the test trust roots");
+        GrpcTlsConfig {
+            _key: key,
+            _roots: roots,
+        }
     }
 
     fn wait_for_live(server: &TestServer, expected: usize) {

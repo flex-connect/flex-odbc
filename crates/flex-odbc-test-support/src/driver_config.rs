@@ -21,6 +21,7 @@ use windows_sys::Win32::System::Registry::{
 
 use crate::EnvGuard;
 use crate::grpc_fixture::GrpcForwarder;
+use crate::test_trust::{DLL_ENV, DllTrustRootsGuard};
 
 /// The test/deployment registry-base override, relative to `HKCU`.
 pub const ODBCINST_ROOT_ENV: &str = "FLEX_ODBC_ODBCINST_ROOT";
@@ -146,7 +147,6 @@ pub fn registry_value_name(property: &str) -> Option<&'static str> {
         "protocol.type" => "ProtocolType",
         "transport.type" => "TransportType",
         "transport.endpoint" => "TransportEndpoint",
-        "transport.tls.ca" => "TransportTlsCa",
         "transport.tls.cert" => "TransportTlsCert",
         "transport.tls.key" => "TransportTlsKey",
         "transport.tls.server_name" => "TransportTlsServerName",
@@ -168,6 +168,9 @@ pub struct DriverConfigFixture {
     // Dropped before `dir`, so every spawned child is reaped before its
     // certificate and token files disappear.
     grpc: Option<GrpcForwarder>,
+    // Cleared when the fixture drops; the test DLL keeps the process-global
+    // roots only while the fixture is alive.
+    trust_roots: Option<DllTrustRootsGuard>,
     dir: tempfile::TempDir,
 }
 
@@ -217,18 +220,29 @@ impl DriverConfigFixture {
         let mut fixture = Self::new();
         let forwarder = GrpcForwarder::start(command, fixture.dir(), exit_on_free_env)
             .unwrap_or_else(|error| panic!("gRPC fixture for {command}: {error}"));
+        let trust_roots = match std::env::var_os(DLL_ENV) {
+            Some(_) => {
+                let pem = std::fs::read(forwarder.ca_path())
+                    .unwrap_or_else(|error| panic!("read the fixture certificate: {error}"));
+                Some(
+                    DllTrustRootsGuard::for_environment(&pem)
+                        .unwrap_or_else(|error| panic!("gRPC fixture for {command}: {error}")),
+                )
+            }
+            None => None,
+        };
         fixture.set("ProtocolType", "protobuf");
         fixture.set(
             "TransportEndpoint",
             &format!("https://127.0.0.1:{}", forwarder.port()),
         );
-        fixture.set("TransportTlsCa", &forwarder.ca_path().display().to_string());
         fixture.set("TransportTlsServerName", "localhost");
         fixture.set(
             "TransportTokenFile",
             &forwarder.token_path().display().to_string(),
         );
         fixture.grpc = Some(forwarder);
+        fixture.trust_roots = trust_roots;
         fixture
     }
 
@@ -268,6 +282,7 @@ impl DriverConfigFixture {
             ini_base,
             key,
             grpc: None,
+            trust_roots: None,
             dir,
         }
     }
@@ -349,6 +364,15 @@ impl DriverConfigFixture {
     /// A directory the test may use for setup schemas and material files.
     pub fn dir(&self) -> &Path {
         self.dir.path()
+    }
+
+    /// The minted server certificate (PEM) the running gRPC forwarder presents,
+    /// when this fixture started one.
+    ///
+    /// An in-process driver trusts it through the SDK's test seam; a separate
+    /// DLL gets it through [`DllTrustRootsGuard`].
+    pub fn server_certificate(&self) -> Option<&Path> {
+        self.grpc.as_ref().map(GrpcForwarder::ca_path)
     }
 
     /// The registry path relative to `HKCU`.

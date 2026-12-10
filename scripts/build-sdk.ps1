@@ -1,8 +1,9 @@
 # Build the flex-odbc driver DLL; -Register also writes the local ODBC
 # registry entries (prompting for elevation). Registration describes the TLS
-# gRPC sidecar endpoint and its trust material: -TransportEndpoint, -TlsCa,
-# -TlsServerName, and -TokenFile. Use -DriverName to change the registered
-# name.
+# gRPC sidecar endpoint and its credentials: -TransportEndpoint,
+# -TlsServerName, and -TokenFile. Server trust comes from the Windows system
+# store only (ADR 0008 decisions 1-2). Use -DriverName to change the
+# registered name.
 [CmdletBinding(PositionalBinding = $false)]
 param(
     # Register the built 64-bit driver and setup DLL locally (prompts for
@@ -16,7 +17,6 @@ param(
     [string]$SetupDll = '',
     [string]$SetupSchema = '',
     [string]$TransportEndpoint = '',
-    [string]$TlsCa = '',
     [string]$TlsServerName = 'localhost',
     [string]$TokenFile = '',
     [string]$SampleData = '',
@@ -30,7 +30,6 @@ function Register-Driver {
         [Parameter(Mandatory = $true)][string]$SetupDll,
         [Parameter(Mandatory = $true)][string]$SetupSchema,
         [Parameter(Mandatory = $true)][string]$TransportEndpoint,
-        [Parameter(Mandatory = $true)][string]$TlsCa,
         [Parameter(Mandatory = $true)][string]$TokenFile,
         [string]$TlsServerName = 'localhost',
         [string]$DriverName = 'flex-odbc',
@@ -41,16 +40,12 @@ function Register-Driver {
     if (-not $TransportEndpoint) {
         throw "-Register requires -TransportEndpoint <https://host[:port]> for the TLS gRPC sidecar."
     }
-    if (-not $TlsCa) {
-        throw "-Register requires -TlsCa <PEM>; TLS is mandatory."
-    }
     if (-not $TokenFile) {
         throw "-Register requires -TokenFile <PATH>; the sidecar needs a token or client certificate."
     }
     $DriverDll = (Resolve-Path -LiteralPath $DriverDll).Path
     $SetupDll = (Resolve-Path -LiteralPath $SetupDll).Path
     $SetupSchema = (Resolve-Path -LiteralPath $SetupSchema).Path
-    $TlsCa = (Resolve-Path -LiteralPath $TlsCa).Path
     $TokenFile = (Resolve-Path -LiteralPath $TokenFile).Path
     if (-not [IO.Path]::IsPathRooted($SetupSchema)) {
         throw "the setup schema path must be absolute: $SetupSchema"
@@ -67,7 +62,6 @@ function Register-Driver {
             '-SetupDll', $SetupDll,
             '-SetupSchema', $SetupSchema,
             '-TransportEndpoint', $TransportEndpoint,
-            '-TlsCa', $TlsCa,
             '-TlsServerName', $TlsServerName,
             '-TokenFile', $TokenFile
         )
@@ -96,7 +90,6 @@ function Register-Driver {
         SetupSchema      = $SetupSchema
         ProtocolType     = 'protobuf'
         TransportEndpoint = $TransportEndpoint
-        TransportTlsCa   = $TlsCa
         TransportTlsServerName = $TlsServerName
         TransportTokenFile = $TokenFile
     }
@@ -151,7 +144,7 @@ function Register-Driver {
 
 if ($RegisterOnly) {
     Register-Driver -DriverDll $DriverDll -SetupDll $SetupDll -SetupSchema $SetupSchema `
-        -TransportEndpoint $TransportEndpoint -TlsCa $TlsCa -TlsServerName $TlsServerName `
+        -TransportEndpoint $TransportEndpoint -TlsServerName $TlsServerName `
         -TokenFile $TokenFile -DriverName $DriverName -SampleData $SampleData -DsnName $DsnName
     exit 0
 }
@@ -243,7 +236,6 @@ if ($Register) {
         -SetupDll $StagedSetup `
         -SetupSchema $StagedSchema `
         -TransportEndpoint $TransportEndpoint `
-        -TlsCa $TlsCa `
         -TlsServerName $TlsServerName `
         -TokenFile $TokenFile `
         -DriverName $DriverName `

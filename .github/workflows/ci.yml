@@ -109,6 +109,11 @@ jobs:
       - name: Build driver
         run: cargo build --release -p flex-odbc
 
+      # The ADR 0008 decision 11 test DLL carries the test-only trust-root seam.
+      # It is a separate artifact; the release DLL stays system-store-only.
+      - name: Build test DLL
+        run: cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+
       - name: Build harness, mock sidecar, and callback helper
         run: cargo build -p flex-odbc-test-harness -p flex-odbc-oauth-callback
 
@@ -135,6 +140,10 @@ jobs:
               if (-not (Test-Path $file)) { throw "missing build artifact: $file" }
               Copy-Item $file $artifacts
           }
+          # A TLS conformance run must load this test DLL, never the release DLL.
+          $testDll = Join-Path "${{ github.workspace }}" "target\test-dll\debug\flex_odbc.dll"
+          if (-not (Test-Path $testDll)) { throw "missing build artifact: $testDll" }
+          Copy-Item $testDll (Join-Path $artifacts "flex_odbc_test.dll")
 
       - name: Upload binaries
         uses: actions/upload-artifact@v7
@@ -210,13 +219,15 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug" | Out-Null
+          New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug", "target\test-dll\debug" | Out-Null
           Copy-Item "artifacts\flex_odbc.dll" "target\release\"
           Copy-Item "artifacts\flex_odbc_setup.dll" "target\release\"
           Copy-Item "artifacts\setup-schema.json" "target\release\config\"
           Copy-Item "artifacts\flex-odbc-test-harness.exe" "target\debug\"
           Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
           Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
+          # The Driver Manager tier registers and injects the test DLL.
+          Copy-Item "artifacts\flex_odbc_test.dll" "target\test-dll\debug\flex_odbc.dll"
 
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
@@ -260,17 +271,26 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug" | Out-Null
+          New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug", "target\test-dll\debug" | Out-Null
           Copy-Item "artifacts\flex_odbc.dll" "target\release\"
           Copy-Item "artifacts\flex_odbc_setup.dll" "target\release\"
           Copy-Item "artifacts\setup-schema.json" "target\release\config\"
           Copy-Item "artifacts\flex-odbc-test-harness.exe" "target\debug\"
           Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
           Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
+          # The Driver Manager tier registers and injects the test DLL.
+          Copy-Item "artifacts\flex_odbc_test.dll" "target\test-dll\debug\flex_odbc.dll"
+
+      # The release DLL still owns the ODBC export-table check; it carries no
+      # test seam and is never used for a TLS conformance run.
+      - name: Release DLL export table
+        env:
+          FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc.dll
+        run: cargo test -p flex-odbc-abi-tests --test export_table -- --test-threads=1
 
       - name: ABI tests
         env:
-          FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc.dll
+          FLEX_ODBC_DLL: ${{ github.workspace }}\artifacts\flex_odbc_test.dll
         run: cargo test -p flex-odbc-abi-tests -- --test-threads=1
 
       - name: DLL query tier over gRPC
@@ -279,7 +299,7 @@ jobs:
           $ErrorActionPreference = "Stop"
           $PSNativeCommandUseErrorActionPreference = $true
           & "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" `
-              --dll "${{ github.workspace }}\target\release\flex_odbc.dll" --queries
+              --dll "${{ github.workspace }}\artifacts\flex_odbc_test.dll" --queries
           if ($LASTEXITCODE -ne 0) { throw "the DLL query tier failed" }
 
       - name: Check for pre-existing ODBC registrations
@@ -416,7 +436,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $workspace = "${{ github.workspace }}"
           $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
-          $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
+          $dll = Join-Path $workspace "artifacts\flex_odbc_test.dll"
           $sidecar = '"' + (Join-Path $workspace 'target\debug\rust-sidecar.exe') + '"'
 
           & $harness --dll $dll --sidecar $sidecar
@@ -460,7 +480,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $workspace = "${{ github.workspace }}"
           $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
-          $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
+          $dll = Join-Path $workspace "artifacts\flex_odbc_test.dll"
           $sidecar = "dotnet `"$(Join-Path $workspace 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll')`""
 
           & $harness --dll $dll --sidecar $sidecar
@@ -498,7 +518,7 @@ jobs:
           $PSNativeCommandUseErrorActionPreference = $true
           $workspace = "${{ github.workspace }}"
           $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
-          $dll = Join-Path $workspace "artifacts\flex_odbc.dll"
+          $dll = Join-Path $workspace "artifacts\flex_odbc_test.dll"
           $sidecar = "java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$(Join-Path $workspace 'samples\java-sample\target\java-sidecar.jar')`""
 
           & $harness --dll $dll --sidecar $sidecar

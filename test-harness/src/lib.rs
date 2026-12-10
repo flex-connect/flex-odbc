@@ -20,6 +20,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 
+pub use flex_odbc_test_support::DllTrustRootsGuard;
 use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 use libloading::Library;
 
@@ -86,6 +87,9 @@ pub struct SidecarConfig {
     env: EnvGuard,
     _temp: tempfile::TempDir,
     _config: DriverConfigFixture,
+    // The linked SDK reads the in-process seam; the fixture only injects into a
+    // separate DLL. Both guards are held for the fixture's lifetime.
+    _roots: Option<flex_odbc::ipc::trust_roots::TrustRootsGuard>,
     pub report: PathBuf,
     pub pidfile: PathBuf,
 }
@@ -109,6 +113,13 @@ impl SidecarConfig {
 
     fn with_config(config: DriverConfigFixture) -> Self {
         let temp = tempfile::tempdir().expect("tempdir");
+
+        let roots = config.server_certificate().map(|path| {
+            let pem = std::fs::read(path)
+                .unwrap_or_else(|error| panic!("read the fixture certificate: {error}"));
+            flex_odbc::ipc::trust_roots::TrustRootsGuard::install(&pem)
+                .unwrap_or_else(|error| panic!("install the test trust roots: {error}"))
+        });
 
         let report = temp.path().join("report.txt");
         let pidfile = temp.path().join("pid.txt");
@@ -140,6 +151,7 @@ impl SidecarConfig {
             env,
             _temp: temp,
             _config: config,
+            _roots: roots,
             report,
             pidfile,
         }
@@ -2442,6 +2454,7 @@ type GetDiagRecFn = unsafe extern "system" fn(
 
 /// Uses the built `flex_odbc.dll`, loaded at runtime.
 pub struct DllDriver {
+    path: PathBuf,
     _library: Library,
     alloc: AllocHandleFn,
     free: FreeHandleFn,
@@ -2628,6 +2641,7 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLGetDiagField: {error}"))?;
 
         Ok(Self {
+            path: path.to_path_buf(),
             _library: library,
             alloc,
             free,
@@ -2689,6 +2703,19 @@ impl DllDriver {
             get_diag_rec,
             get_diag_field,
         })
+    }
+
+    /// The path this driver loaded.
+    pub fn path(&self) -> &Path {
+        &self.path
+    }
+
+    /// Inject the test-only trust roots into the DLL this driver loaded.
+    ///
+    /// The path is passed explicitly, so the guard targets the same module this
+    /// driver drives rather than a discovery through `FLEX_ODBC_DLL`.
+    pub fn install_trust_roots(&self, pem: &[u8]) -> Result<DllTrustRootsGuard, String> {
+        DllTrustRootsGuard::install_for(&self.path, pem)
     }
 
     /// The ARD row array size read through the loaded DLL.

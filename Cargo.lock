@@ -419,6 +419,7 @@ dependencies = [
 name = "flex-odbc-test-support"
 version = "0.1.0"
 dependencies = [
+ "libloading",
  "rcgen",
  "tempfile",
  "windows-sys 0.59.0",

@@ -7,7 +7,10 @@
 #
 # Default: run the harness DM lifecycle and query coverage through odbc32.dll
 # (cargo builds the harness when it is stale) against the DLLs staged by
-# .\scripts\build-sdk.ps1 and an already-registered driver and test DSN, then
+# .\scripts\build-sdk.ps1 and an already-registered driver and test DSN: the
+# feature-enabled test DLL (target\test-dll\debug\flex_odbc.dll) when it is
+# present, otherwise the release DLL, which trusts the Windows system store
+# only. It then
 # observe the config-failure diagnostic for the `missing` and `unusable`
 # scratch shapes. It skips (exit 0) with a provisioning hint when the staged
 # files or the system-scope driver registration / user-scope DSN are absent,
@@ -26,9 +29,15 @@
 # -Provision requires mandatory TLS. It mints a self-signed leaf for
 # `localhost`/`127.0.0.1`, a private key, and a random token; starts the Rust
 # sample's gRPC server once for the tier on an ephemeral port; writes
-# TransportEndpoint, ProtocolType, TransportTlsCa, TransportTlsServerName,
+# TransportEndpoint, ProtocolType, TransportTlsServerName,
 # TransportTokenFile, and SetupSchema into the system-scope driver key; and
-# stops and reaps the server in `finally`. The system-scope driver key and the
+# stops and reaps the server in `finally`. Server trust is the Windows system
+# store only (ADR 0008 decisions 1-2), so the minted certificate is trusted
+# through the test-only seam (decision 11): the tier registers the
+# feature-enabled test DLL and each harness and client-simulator process
+# preloads that DLL and injects the minted PEM before the Driver Manager
+# connects; the roots are cleared when the process exits. The system-scope
+# driver key and the
 # ODBC Drivers value under HKLM require an elevated shell; the user DSN lives
 # under HKCU. The Windows DM resolves driver names from HKLM ODBCINST.INI; HKCU
 # is not consulted for driver definitions. A pre-existing driver key is never
@@ -37,7 +46,9 @@
 # including the reaped server process and the minted files.
 # -SetupSmoke keeps the manual %SystemRoot%\System32\odbcad32.exe flow: a human
 # adds a user DSN, clicks the setup dialog's Test button, sees the inline
-# success, and removes the DSN.
+# success, and removes the DSN. odbcad32.exe loads the driver without the test
+# seam, so this smoke needs a server certificate the Windows system store
+# already trusts; -Provision's minted self-signed certificate cannot be used.
 param(
     [switch]$Provision,
     [switch]$RequireRun,
@@ -76,8 +87,9 @@ function Test-Elevated {
 }
 
 # Mint a self-signed TLS leaf for localhost/127.0.0.1, its PKCS#8 key, and a
-# random token. The leaf is its own CA, so TransportTlsCa points at the same
-# PEM. Files live in a unique temporary directory that Stop-TlsMaterial removes.
+# random token. The certificate PEM is the root injected through the test
+# seam. Files live in a unique temporary directory that Stop-TlsMaterial
+# removes.
 function New-TlsMaterial {
     $directory = Join-Path ([IO.Path]::GetTempPath()) ("flex-odbc-dm-" + [guid]::NewGuid().ToString("N"))
     New-Item -ItemType Directory -Force -Path $directory | Out-Null
@@ -186,8 +198,9 @@ function Stop-TlsMaterial {
 }
 
 # Write the registered driver values: the ODBCINST.INI keys plus the mandatory
-# TLS endpoint and its trust material. Stale transport-selection values are
-# never written.
+# TLS endpoint and its credentials. There is no trust-root value; server trust
+# comes from the Windows system store, and this tier injects the minted root
+# through the test seam. Stale transport-selection values are never written.
 function Set-DriverValues {
     param([string]$Endpoint, $Material)
     New-Item -Path $DriverKey -Force | Out-Null
@@ -195,7 +208,6 @@ function Set-DriverValues {
     New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $DriverKey -Name "TransportEndpoint" -Value $Endpoint -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $DriverKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $DriverKey -Name "TransportTlsCa" -Value $Material.CertPath -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $DriverKey -Name "TransportTlsServerName" -Value "localhost" -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $DriverKey -Name "TransportTokenFile" -Value $Material.TokenPath -PropertyType String -Force | Out-Null
     New-ItemProperty -Path $DriverKey -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
@@ -205,9 +217,15 @@ function Set-DriverValues {
 # PASS / exit-code policy.
 function Invoke-Harness {
     param([string[]]$HarnessArguments)
+    $arguments = @($HarnessArguments)
+    if ($script:TrustRoots) {
+        # The child preloads the registered test DLL and injects the minted
+        # certificate; the Driver Manager then loads the same module.
+        $arguments += @("--test-trust-dll", $Dll, "--test-trust-roots", $script:TrustRoots)
+    }
     Push-Location $RepoRoot
     try {
-        $output = @(& cargo run -q -p flex-odbc-test-harness -- @HarnessArguments 2>&1)
+        $output = @(& cargo run -q -p flex-odbc-test-harness -- @arguments 2>&1)
         $code = $LASTEXITCODE
     }
     finally {
@@ -270,11 +288,16 @@ function Test-HarnessOutput {
 # CSV sample catalog does not accept the captured SQL Server text, so the replay
 # uses the fixture's sample mapping.
 function Invoke-ClientSimulator {
+    $arguments = @("replay", "--fixture", "test-data\power-bi\import\power-bi-import.json",
+        "--dm", "--dsn", $DsnName, "--sample-sql", "--strict")
+    if ($script:TrustRoots) {
+        # As in Invoke-Harness: inject the minted root into the DLL the Driver
+        # Manager loads in this process.
+        $arguments += @("--test-trust-dll", $Dll, "--test-trust-roots", $script:TrustRoots)
+    }
     Push-Location $RepoRoot
     try {
-        $output = @(& cargo run -q -p client-simulator -- replay `
-            --fixture "test-data\power-bi\import\power-bi-import.json" `
-            --dm --dsn $DsnName --sample-sql --strict 2>&1)
+        $output = @(& cargo run -q -p client-simulator -- @arguments 2>&1)
         $code = $LASTEXITCODE
     }
     finally {
@@ -344,7 +367,11 @@ if (-not [Environment]::Is64BitProcess) {
 }
 
 # --- Staged artifacts ------------------------------------------------------
-$Dll = Join-Path $RepoRoot "target\release\flex_odbc.dll"
+# Prefer the feature-enabled test DLL: the minted self-signed certificate is
+# trusted only through the ADR 0008 decision 11 seam. A pre-provisioned setup
+# with a system-store-trusted certificate falls back to the release DLL.
+$TestDll = Join-Path $RepoRoot "target\test-dll\debug\flex_odbc.dll"
+$Dll = if (Test-Path $TestDll) { $TestDll } else { Join-Path $RepoRoot "target\release\flex_odbc.dll" }
 $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
 $StagedSchema = Join-Path $RepoRoot "target\release\config\setup-schema.json"
 $Sidecar = Join-Path $RepoRoot "target\debug\rust-sidecar.exe"
@@ -353,6 +380,8 @@ $SampleData = Join-Path $RepoRoot "test-data"
 # Resources -Provision creates and the enclosing function's `finally` releases.
 $script:SidecarProcess = $null
 $script:MintedDirectory = $null
+# The minted certificate PEM, injected into the registered DLL by each child.
+$script:TrustRoots = $null
 $script:SavedSampleData = [Environment]::GetEnvironmentVariable("FLEX_ODBC_SAMPLE_DATA")
 
 # --- Registry keys ---------------------------------------------------------
@@ -418,6 +447,7 @@ function Invoke-Lifecycle {
                 $material = New-TlsMaterial
                 $endpoint = Start-GrpcSidecar -Material $material
                 Set-DriverValues -Endpoint $endpoint -Material $material
+                $script:TrustRoots = $material.CertPath
                 $createdDriverKey = $true
             }
 
@@ -664,6 +694,7 @@ function Invoke-SetupSmoke {
                 $material = New-TlsMaterial
                 $endpoint = Start-GrpcSidecar -Material $material
                 Set-DriverValues -Endpoint $endpoint -Material $material
+                $script:TrustRoots = $material.CertPath
                 $createdDriverKey = $true
             }
 
@@ -695,6 +726,10 @@ function Invoke-SetupSmoke {
         }
         if (Test-Path $DsnKey) {
             Skip "the user DSN '$DsnName' already exists; remove it or choose another -DsnName."
+        }
+
+        if ($script:TrustRoots) {
+            Fail "the interactive smoke cannot trust the minted self-signed certificate: odbcad32.exe loads the driver without the test seam, and the Windows system store is the only production trust source. Register a driver whose server certificate the system store trusts, or run the automated tier."
         }
 
         Write-Host "Opening the 64-bit ODBC Data Source Administrator: $Odbcad32" -ForegroundColor Cyan
