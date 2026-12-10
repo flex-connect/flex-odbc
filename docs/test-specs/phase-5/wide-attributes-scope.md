@@ -72,7 +72,7 @@ or bytes?**
 - `sdk/abi-tests/exported-symbols.txt` (one line per symbol; the ABI test and
   `scripts/test.ps1` compare the actual export table against it), plus the four
   Fn aliases and four tests or one combined test in the ABI test files
-- `scripts/test.ps1`, `docs/conformance-matrix.md`, `docs/handoff.md`,
+- `docs/conformance-matrix.md`, `docs/handoff.md`,
   `DEVELOPMENT.md`, `docs/roadmap.md`, `test-harness/tests/connection_get_functions.rs`
   (ids 1007/1014/1016/1020 join the shared-id list; `set_bits` grows by the
   number of newly supported ids)
