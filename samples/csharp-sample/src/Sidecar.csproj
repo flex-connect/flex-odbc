@@ -15,7 +15,7 @@
     <PackageReference Include="Grpc.Core.Api" Version="2.85.0" />
     <PackageReference Include="Grpc.AspNetCore.Server" Version="2.85.0" />
     <PackageReference Include="Grpc.Tools" Version="2.86.0" PrivateAssets="All" />
-    <PackageReference Include="System.Data.Odbc" Version="10.0.15" />
+    <PackageReference Include="System.Data.Odbc" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
