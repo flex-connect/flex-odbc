@@ -138,6 +138,8 @@ and the triage pass decides what happens next.
 network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
+`-SelfTestRepair` runs the repair-replay self-tests against a throwaway repo
+under `%TEMP%`, including a remote-only commit ahead of the local branch,
 `-SelfTestTooling` covers the diagram, attempt-summary, conflict-path,
 conflict-state, task-branch-gate, and replay-subject-gate helpers.
 `-SelfTestTriage` runs the blocked-task-recovery self-tests (the triage budget
@@ -194,6 +196,7 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -AddTask .\new-task.json
 .\scripts\queue-runner.ps1 -QueueNumber 1 -NoTriageOnBlock
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
+.\scripts\queue-runner.ps1 -SelfTestRepair
 .\scripts\queue-runner.ps1 -SelfTestTooling
 .\scripts\queue-runner.ps1 -SelfTestTriage
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
@@ -206,6 +209,7 @@ param(
     [switch]$SelfTestCheckWait,
     [switch]$SelfTestRebalance,
     [switch]$SelfTestLaneWorktree,
+    [switch]$SelfTestRepair,
     [switch]$SelfTestTooling,
     [switch]$SelfTestTriage,
     [switch]$SelfTestGracefulStop,
@@ -2608,6 +2612,98 @@ function Invoke-LaneWorktreeSelfTests {
     }
 }
 
+# Deterministic repair-replay cases: a throwaway repo under %TEMP% whose
+# origin/<branch> carries a commit the local branch lacks. No queue file, gh,
+# or network beyond the local bare repository.
+function Invoke-RepairSelfTests {
+    function Assert-RpTrue {
+        param([bool]$Condition, [string]$Case, [string]$Detail)
+        if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+    }
+
+    function Assert-RpEqual {
+        param($Actual, $Expected, [string]$Case, [string]$Detail)
+        if ($Actual -ne $Expected) {
+            throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+        }
+    }
+
+    function New-RpCommit([string]$Repo, [string]$File, [string]$Content, [string]$Message) {
+        Set-Content -LiteralPath (Join-Path $Repo $File) -Value $Content -Encoding utf8
+        & git -C $Repo add $File
+        & git -C $Repo -c user.name=test -c user.email=test@example.com commit -qm $Message
+        if ($LASTEXITCODE -ne 0) { throw "FAIL repair-setup: git commit '$Message' failed" }
+    }
+
+    $savedRoot = $script:RepoRoot
+    $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-repair-' + [guid]::NewGuid().ToString('N'))
+    $repo = Join-Path $temp 'repo'
+    $remote = Join-Path $temp 'remote.git'
+    $other = Join-Path $temp 'other'
+    New-Item -ItemType Directory -Path $temp | Out-Null
+    try {
+        & git init --bare --quiet $remote
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git init --bare failed'
+        & git --git-dir $remote symbolic-ref HEAD refs/heads/main
+        & git init --quiet $repo
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git init failed'
+        New-RpCommit $repo 'README.md' 'test' 'init'
+        & git -C $repo remote add origin $remote
+        & git -C $repo push --quiet -u origin HEAD:main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git push main failed'
+
+        # The reviewed branch commit exists on both tips.
+        & git -C $repo checkout -q -b fix/x
+        New-RpCommit $repo 'reviewed.txt' 'reviewed' 'reviewed change'
+        & git -C $repo push --quiet origin fix/x
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git push fix/x failed'
+        $localTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+
+        # Another session pushes a replay commit, so origin/fix/x is ahead of the
+        # local branch; replaying from the local tip would omit that commit.
+        & git clone --quiet $remote $other
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git clone failed'
+        & git -C $other checkout -q fix/x
+        New-RpCommit $other 'remote-only.txt' 'remote' 'remote-only replay'
+        & git -C $other push --quiet origin fix/x
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git push remote-only failed'
+        $remoteTip = ((& git -C $other rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($localTip -ne $remoteTip) 'repair-setup' 'the remote tip must be ahead of the local tip'
+
+        $script:RepoRoot = $repo
+        & git -C $repo fetch --quiet origin
+        $plan = Get-RepairReplayPlan 'fix/x'
+        Assert-RpTrue ([bool]$plan.Ok) 'repair-plan' ("the plan resolves (reason: {0})" -f $plan.Reason)
+        Assert-RpEqual $plan.SourceTip $remoteTip 'repair-plan' 'the replay source is the remote tip'
+        $subjects = @($plan.Subjects)
+        Assert-RpTrue ($subjects -contains 'reviewed change') 'repair-plan' 'the shared commit is a reviewed subject'
+        Assert-RpTrue ($subjects -contains 'remote-only replay') 'repair-plan' 'the remote-only commit is a reviewed subject'
+        Write-Host 'PASS repair-plan'
+
+        # Replay the plan's source exactly as the repair brief instructs; the
+        # remote-only commit and the shared commit must survive.
+        & git -C $repo checkout -q -B fix/x origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-replay' 'git checkout -B origin/main failed'
+        $commits = @(& git -C $repo rev-list --reverse "origin/main..$($plan.SourceTip)")
+        foreach ($commit in $commits) {
+            $pick = @(& git -C $repo -c user.name=test -c user.email=test@example.com cherry-pick $commit 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                throw ("FAIL repair-replay: git cherry-pick {0} failed: {1}" -f $commit, (@($pick) -join ' '))
+            }
+        }
+        $replayed = @(Get-BranchCommitSubjects 'fix/x')
+        $missing = @(Get-MissingReplaySubjects -Reviewed $subjects -Replayed $replayed)
+        Assert-RpEqual $missing.Count 0 'repair-replay' 'the replay carries every reviewed subject'
+        Assert-RpTrue ($replayed -contains 'remote-only replay') 'repair-replay' 'the remote-only commit survives the replay'
+        Write-Host 'PASS repair-replay'
+    } finally {
+        $script:RepoRoot = $savedRoot
+        if (Test-Path -LiteralPath $temp) {
+            Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+}
+
 # Deterministic tooling cases: diagram lines, attempt summary, merge-conflict
 # classification, and setting precedence. No queue file, gh, git, or network.
 function Invoke-ToolingSelfTests {
@@ -3119,6 +3215,17 @@ if ($SelfTestLaneWorktree) {
     try {
         Invoke-LaneWorktreeSelfTests
         Write-Host 'all lane-worktree self-tests passed'
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
+if ($SelfTestRepair) {
+    try {
+        Invoke-RepairSelfTests
+        Write-Host 'all repair self-tests passed'
         exit 0
     } catch {
         Write-Host $_.Exception.Message
