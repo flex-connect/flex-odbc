@@ -30,12 +30,16 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 | `8-oauth-device-code` | `oauth-device-code.md` | Device authorization grant: key surface, device request/polling, presenter, cache, connect wiring |
 | `8-oauth-ca-proxy-contract` | `oauth-flows.md`, ADR 0009 decisions 5, 6, 8, 10 | Custom CA and proxy contract; docs only, no code |
 | `8-oauth-ca-proxy` | `oauth-flows.md` | CA/proxy parsing and validation, transport policy, hermetic policy tests |
+| `8-auth-cancel-connect-contract` | `cancel-connect.md`, ADR 0009 decision 11 | Cancel-during-connect contract: reference digest, `HY008` observable, advisory race, thread safety, `NOPROMPT`, sidecar fate; docs only, no code |
+| `8-auth-cancel-connect` | `cancel-connect.md` | Host connect-in-progress cancel window, consent wake, and the named unit, ABI, and SDK-conformance tests |
 
 ## Normative sources and Reference digest
 
 - ADR 0009: `docs/adr/0009-data-source-auth.md` (all ten decisions).
 - `SQLDriverConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
 - `SQLConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlconnect-function?view=sql-server-ver17
+- `SQLCancelHandle` (connection-handle cancel, another-thread path, `HY008`):
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcancelhandle-function?view=sql-server-ver17
 - Appendix A, ODBC error codes: https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
 - RFC 6749 §2.3.1 (client password), RFC 7636 (PKCE), RFC 8252 (native apps
   and loopback redirects), OpenID Connect Discovery 1.0
@@ -328,8 +332,9 @@ From ADR 0009 §9:
 - A real TLS OAuth2 test in the default gate; the hermetic gate uses
   `ScriptedTransport`, and a GH-runner-only tier provisions a test CA.
 - A discovery-metadata TTL; v1 caches per issuer for the process lifetime.
-- Cancel-during-connect for the interactive consent wait; v1 uses
-  `OAuth2InteractiveTimeoutMs`.
+- Cancel-during-connect is frozen by ADR 0009 decision 11 and
+  `cancel-connect.md`; `8-auth-cancel-connect` implements it. Until then the
+  consent wait uses only `OAuth2InteractiveTimeoutMs`.
 - Authorization policy (which principal may use which DSN) and audit logging;
   sidecar-owned.
 - Custom-scheme redirect URIs and app-registered protocol handlers.
