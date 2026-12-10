@@ -203,7 +203,7 @@ pub(crate) fn wait_for_callback(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(AuthError::protocol(
-                    "the OAuth2 loopback listener stopped before a callback arrived",
+                    "the OAuth2 callback listener stopped before a callback arrived",
                 ));
             }
         }

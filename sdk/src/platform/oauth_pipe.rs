@@ -56,8 +56,13 @@ fn unverified_clients_allowed() -> bool {
 }
 
 /// A created callback pipe and its serving thread.
+///
+/// The serving thread owns the pipe handle and its event: it closes both
+/// exactly once when it exits, including on a panic. [`shutdown`] only signals
+/// that thread and joins it, so it never touches a handle the worker closed.
+///
+/// [`shutdown`]: Server::shutdown
 pub(crate) struct Server {
-    handle: usize,
     stop: Arc<AtomicBool>,
     worker: Option<thread::JoinHandle<()>>,
     receiver: Receiver<Result<String, AuthError>>,
@@ -98,25 +103,40 @@ impl Server {
             )));
         }
 
+        // SAFETY: a manual-reset event with no name and default attributes.
+        let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
+        if event.is_null() {
+            // SAFETY: the pipe handle was created above, no worker holds it,
+            // and it is closed once here.
+            unsafe { CloseHandle(handle) };
+            return Err(AuthError::protocol(
+                "the OAuth2 custom-scheme callback event could not be created",
+            ));
+        }
+
         let expected_image = expected_image.map(Path::to_path_buf);
         let stop = Arc::new(AtomicBool::new(false));
         let (sender, receiver) = mpsc::channel();
         let raw = handle as usize;
+        let raw_event = event as usize;
         let worker = {
             let stop = Arc::clone(&stop);
             thread::Builder::new()
                 .name("flex-odbc-oauth-scheme".to_owned())
-                .spawn(move || serve(raw, expected_image, stop, sender, parse))
+                .spawn(move || serve(raw, raw_event, expected_image, stop, sender, parse))
                 .map_err(|error| {
-                    // SAFETY: the handle is owned here and the thread never ran.
-                    unsafe { CloseHandle(handle) };
+                    // SAFETY: the worker never ran, so neither handle is in
+                    // use; both were created above and are closed once here.
+                    unsafe {
+                        CloseHandle(event);
+                        CloseHandle(handle);
+                    }
                     AuthError::protocol(format!(
                         "the OAuth2 custom-scheme callback worker could not start: {error}"
                     ))
                 })?
         };
         Ok(Self {
-            handle: raw,
             stop,
             worker: Some(worker),
             receiver,
@@ -128,12 +148,14 @@ impl Server {
         &self.receiver
     }
 
-    /// Stop accepting clients and join the serving thread. Idempotent.
+    /// Signal the serving thread to stop and join it. Idempotent: a second
+    /// call is a no-op. The worker closes the pipe and its event as it exits;
+    /// it polls the stop flag at `SLICE_MS`, so the join returns promptly.
     pub(crate) fn shutdown(&mut self) {
+        if self.worker.is_none() {
+            return;
+        }
         self.stop.store(true, Ordering::SeqCst);
-        // SAFETY: the handle stays valid until the serving thread exits; the
-        // caller joins it immediately after this call.
-        unsafe { CancelIoEx(self.handle as HANDLE, std::ptr::null()) };
         if let Some(worker) = self.worker.take() {
             let _ = worker.join();
         }
@@ -208,8 +230,29 @@ fn wide(text: &str) -> Vec<u16> {
         .collect()
 }
 
+/// The serving thread's exclusive ownership of the callback pipe and its
+/// event. Dropping it closes both exactly once, on the worker's only exit.
+struct OwnedHandles {
+    pipe: HANDLE,
+    event: HANDLE,
+}
+
+impl Drop for OwnedHandles {
+    fn drop(&mut self) {
+        // SAFETY: both handles were created in `Server::create`, only this
+        // guard uses them from here on, and this is their only close. Closing
+        // the pipe also releases a client blocked in a read or write.
+        unsafe {
+            DisconnectNamedPipe(self.pipe);
+            CloseHandle(self.event);
+            CloseHandle(self.pipe);
+        }
+    }
+}
+
 fn serve<F>(
     raw: usize,
+    raw_event: usize,
     expected_image: Option<PathBuf>,
     stop: Arc<AtomicBool>,
     sender: Sender<Result<String, AuthError>>,
@@ -218,16 +261,11 @@ fn serve<F>(
     F: Fn(&str) -> Result<String, AuthError>,
 {
     let handle = raw as HANDLE;
-    // SAFETY: a manual-reset event with no name and default attributes.
-    let event = unsafe { CreateEventW(std::ptr::null(), 1, 0, std::ptr::null()) };
-    if event.is_null() {
-        let _ = sender.send(Err(AuthError::protocol(
-            "the OAuth2 custom-scheme callback event could not be created",
-        )));
-        // SAFETY: the pipe handle is owned here.
-        unsafe { CloseHandle(handle) };
-        return;
-    }
+    let event = raw_event as HANDLE;
+    let _handles = OwnedHandles {
+        pipe: handle,
+        event,
+    };
 
     let outcome = loop {
         if stop.load(Ordering::SeqCst) {
@@ -245,7 +283,8 @@ fn serve<F>(
         if !verify_client(handle, expected_image.as_deref()) {
             // Another application's process: refuse it and keep waiting for
             // the registered helper.
-            // SAFETY: the handle is connected and owned here.
+            // SAFETY: the handle is connected and owned by the worker's
+            // `OwnedHandles` guard, which closes it on exit.
             unsafe { DisconnectNamedPipe(handle) };
             continue;
         }
@@ -264,12 +303,6 @@ fn serve<F>(
     if let Some(outcome) = outcome {
         let _ = sender.send(outcome);
     }
-    // SAFETY: the handle and event are owned here and closed once.
-    unsafe {
-        DisconnectNamedPipe(handle);
-        CloseHandle(event);
-        CloseHandle(handle);
-    }
 }
 
 enum Wait {
@@ -279,8 +312,8 @@ enum Wait {
 }
 
 fn connect(handle: HANDLE, event: HANDLE, stop: &AtomicBool) -> Wait {
-    // SAFETY: a zeroed OVERLAPPED is valid; the event is owned by the serving
-    // thread.
+    // SAFETY: a zeroed OVERLAPPED is valid; the event is a live manual-reset
+    // event owned by the worker's `OwnedHandles` guard.
     let mut overlapped: OVERLAPPED = unsafe { std::mem::zeroed() };
     overlapped.hEvent = event;
     // SAFETY: the event is a live manual-reset event.
@@ -462,5 +495,57 @@ fn write_reply(handle: HANDLE, event: HANDLE, bytes: &[u8]) {
             // completion is bounded by the client.
             unsafe { GetOverlappedResult(handle, &overlapped, &mut transferred, 1) };
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    /// Accept direct pipe clients for the duration of one test.
+    struct Bypass;
+
+    impl Bypass {
+        fn new() -> Self {
+            allow_unverified_clients(true);
+            Self
+        }
+    }
+
+    impl Drop for Bypass {
+        fn drop(&mut self) {
+            allow_unverified_clients(false);
+        }
+    }
+
+    #[test]
+    fn a_client_blocked_writing_an_oversized_message_is_released_on_worker_exit() {
+        let _bypass = Bypass::new();
+        let name = format!(r"\\.\pipe\flex-odbc-oauth-pipe-test-{}", std::process::id());
+        let mut server = Server::create(&name, None, |_| Ok("unused".to_owned())).expect("server");
+
+        let (sender, receiver) = mpsc::channel();
+        let client_name = name.clone();
+        let client = thread::spawn(move || {
+            let message = "a".repeat(MAX_CALLBACK_BYTES * 4);
+            let _ = sender.send(forward(&client_name, &message));
+        });
+
+        // The worker reports the oversized message and exits on its own; its
+        // exit must close the pipe, which releases the client still blocked
+        // in `WriteFile` above.
+        let outcome = server
+            .receiver()
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker reports the oversized message");
+        assert!(outcome.is_err(), "an oversized message is rejected");
+        receiver
+            .recv_timeout(Duration::from_secs(10))
+            .expect("the worker's exit releases the blocked client");
+
+        server.shutdown();
+        let _ = client.join();
     }
 }
