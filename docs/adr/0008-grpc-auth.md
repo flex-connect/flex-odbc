@@ -2,10 +2,13 @@
 
 - **Status:** Accepted (design). The host client is landed and the Rust, C#,
   and Java gRPC server SDKs implement the server side; deployment automation
-  is queued and not implemented. Amended 2026-12-08 by
-  `5-config-registry-only`: the material is configured as `ODBCINST.INI`
-  driver-key values (ADR 0007 decision 1a), and only the token-file source
-  remains. The deployment and operator guide is
+  is not implemented and is operator-owned tooling (decision 10). Amended
+  2026-12-08 by `5-config-registry-only`: the material is configured as
+  `ODBCINST.INI` driver-key values (ADR 0007 decision 1a), and only the
+  token-file source remains. Amended 2026-12-09 by
+  `7-grpc-credential-lifecycle-adr`: decision 10 settles the credential
+  lifecycle and the host/tooling boundary; deployment automation remains
+  operator-owned tooling. The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
@@ -42,8 +45,8 @@ shape**: trust roots, client certificate and key, server-name override, bearer
 token sources, endpoint scheme rules, local-versus-remote defaults, the
 authentication-to-SQLSTATE mapping, and how a per-request abort unblocks the
 host receive. Server-side
-listener configuration, provisioning mechanics, authorization policy, and
-audit shipping stay deferred (decision 9).
+listener configuration, authorization policy, and audit shipping stay deferred
+(decision 9); credential provisioning and rotation are settled by decision 10.
 
 ## Decisions
 
@@ -69,8 +72,11 @@ configuration that names `TransportEndpoint`.
   decision 1a). The process CWD is never the base. No environment-variable or
   `~` expansion is performed. (`SetupSchema` is deliberately not the model
   here; the setup engine requires it to be absolute.)
-- Certificates, keys, and trust roots are **PEM only** in v1. DER, PKCS#12,
-  and the Windows certificate store are not read.
+- Certificates, keys, and trust roots are **PEM only** when configured as
+  files in v1. DER and PKCS#12 files are not read, and the Windows certificate
+  store is not used to select a client certificate or key (decision 10); the
+  system trust store is still consulted when `TransportTlsCa` is absent
+  (decision 2).
 - Every endpoint is `https`, so TLS material applies to loopback and remote
   alike; there is no plaintext mode in which TLS keys would be inapplicable.
 - There is no `transport.tls.insecure`, no skip-verify flag, no cipher or ALPN
@@ -99,7 +105,7 @@ configuration that names `TransportEndpoint`.
   an unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1). The pair is
   validated locally at allocation: the leaf certificate's public key must match
   the private key, and a mismatch is `IM001`. Encrypted keys and passphrases are
-  deferred (decision 9).
+  not accepted in v1 (decision 10).
 - **Remote (non-loopback) endpoints require mutual TLS.** The client
   certificate is the host's identity; a bearer token does not substitute for
   it. A token may be configured in addition, but the server still requires the
@@ -136,13 +142,13 @@ ambient override. A driver key that still carries a value named
 ignored.
 
 **Loopback restriction.** For a loopback endpoint a bearer token may come only
-from `TransportTokenFile` (a dedicated file with deployment ACLs) or the
-deferred private bootstrap. Mutual TLS remains the required credential for a
-remote endpoint; the token is optional there (decision 2).
+from `TransportTokenFile`, a dedicated file with deployment ACLs (decision 10).
+Mutual TLS remains the required credential for a remote endpoint; the token is
+optional there (decision 2).
 
 This decision governs how the **host** obtains the token it presents. How the
-sidecar obtains and stores its expected copy, including private delivery for a
-loopback deployment, is a server-side provisioning concern (decision 9).
+sidecar obtains its expected copy, and how both copies are delivered and
+rotated for a local deployment, is settled by decision 10.
 
 - The token is sent as gRPC metadata `authorization: Bearer <token>` on every
   `Call`, including the out-of-band cancel `Call`. It is never placed in a
@@ -285,17 +291,141 @@ connection.
 Recorded here and in `docs/deferred.md`-style terms; none is required to
 implement the host client:
 
-- Certificate provisioning, issuance, and rotation UI or automation.
-- Encrypted private keys and passphrase sourcing; Windows certificate-store
-  selection (PEM files only in v1).
-- Token provisioning mechanics: how a per-spawn token reaches a local sidecar
-  privately (an inherited handle or a restricted-ACL bootstrap) and token
-  refresh or rotation.
 - Authorization policy: which authenticated principal may submit SQL or use
   the sidecar's stored DSN, UID, and PWD.
 - Audit-log shipping.
 - Server-side listener and credential configuration keys; the Rust/C#/Java
   server SDK tasks own those.
+- Encrypted private keys, passphrase sources, and a Windows certificate-store
+  mode. Decision 10 fixes v1 as unencrypted PEM files; adding any of them
+  later needs a new decision, not a driver patch.
+- Credential issuance and rotation **automation**. Decision 10 fixes the
+  contract and the host/tooling boundary; the tooling itself is operator-owned
+  and outside this repository.
+
+### 10. Credential lifecycle and the host/tooling boundary
+
+The host reads every credential once at `SQLAllocHandle(ENV)` and never
+reloads, refreshes, renegotiates, or reconnects (decisions 2 and 3). This
+decision settles how that read-once material is produced, delivered, rotated,
+and recovered, and which steps belong to the host, the sidecar, and deployment
+tooling. It adds no configuration key, no wire field, and no SQLSTATE.
+
+#### 10.1 Bearer-token delivery to a local sidecar
+
+The host reads `TransportTokenFile`; the sidecar reads `--token-file`. Both
+read a file, once, at their own start. The v1 delivery mechanism is therefore a
+**restricted-ACL file**: deployment tooling mints a fresh token per sidecar
+start, writes it to a file that is not group- or world-readable, and grants
+read access only to the account that runs the host and the account that runs
+the sidecar. The same token goes into the host's file and the sidecar's file
+(or both name one file whose ACL covers both accounts), and the driver key's
+`TransportTokenFile` and the sidecar's `--token-file` name it. The ACL is the
+privacy boundary; the directory is not.
+
+An inherited-handle private bootstrap is **not adopted in v1**. In the
+gRPC-only deployment the host neither spawns nor supervises the sidecar (ADR
+0007), so no parent process can hand a handle to the child and there is no
+control channel for a second one. A handle-passing API would be a new
+OS-specific surface with no caller in this repository. An inherited-handle
+bootstrap can return only with a process supervisor and a new decision.
+
+The driver key is machine-scoped, so its `TransportTokenFile` must be readable
+by every account that loads the driver. When the token must be per-user, run
+the host and the sidecar under one service account, or scope the file's ACL to
+exactly the accounts that share the key. The host checks only that it can read
+the file; it cannot enforce who else can.
+
+#### 10.2 Refresh and rotation
+
+There is no token refresh and no in-process rotation. The host presents the
+token it read at allocation for the life of the environment. A deployment
+rotates by minting a new token and re-establishing:
+
+1. Mint the new token and write it to a new ACL-restricted file; do not
+   overwrite the live file in place.
+2. Restart the sidecar with `--token-file` pointing at the new token.
+3. Point the driver key's `TransportTokenFile` at the new file and allocate a
+   new environment.
+
+Environments allocated before the rotation hold the old token. Once the
+sidecar no longer accepts it, their next `Call` is rejected as
+`UNAUTHENTICATED` and reports `08S01` (decision 5); they are not retried or
+reconnected and must be replaced. An environment allocated after the sidecar
+rotated but still reading a stale token fails its first authenticated call
+with `08001`. Deployment tooling owns the ordering and the drain of old
+environments. A short-lived token is rotated the same way; the host does not
+parse, refresh, or extend it. This token is the host-to-sidecar credential and
+is separate from data-source OAuth2 refresh (ADR 0009), which never crosses
+this boundary.
+
+#### 10.3 Certificates: issuance, renewal, and the store
+
+The host and the sidecar read PEM files once. Certificate issuance, CA
+custody, distribution, renewal, and the restart ordering that publishes a new
+server or client certificate are **deployment tooling**, not driver behavior:
+
+- Issue and renew out of band; keep the CA key offline; distribute the leaf
+  chain and key as ACL-restricted PEM files.
+- Rotate a client certificate by replacing the host's `TransportTlsCert` and
+  `TransportTlsKey` files and allocating a new environment. Rotate a server
+  certificate by replacing the sidecar's `--tls-cert` and `--tls-key` files and
+  restarting it. A host that still holds the old trust root, or that sees a
+  certificate that does not validate, reports `08001` at establish; a live
+  environment never picks up a new file.
+- The Windows certificate store is not a client-identity source in v1. There
+  is no store or thumbprint key and the host does not enumerate the store to
+  select a client certificate or key; the system trust store is still read
+  when `TransportTlsCa` is absent (decision 2). Tooling may export a
+  certificate and key from the store to PEM and ACL the files; a store-backed
+  mode would need its own selection and private-key-access design.
+
+#### 10.4 Encrypted private keys and passphrases
+
+v1 accepts only an unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1), as
+decision 2 requires. An encrypted key has no accepted passphrase source: a
+passphrase in the driver key or an environment variable would be the weakest
+delivery channel, and a driver cannot prompt. Operators protect the key at
+rest with a file ACL and, optionally, transparent OS-level encryption such as
+EFS or BitLocker, and export an unencrypted PEM for the driver to read. An
+encrypted or malformed key fails local validation as `IM001`. Supporting
+encrypted keys later requires a passphrase-source decision; it is not a driver
+patch.
+
+#### 10.5 Who owns what
+
+| Step | Host (`flex_odbc.dll`) | Sidecar / server SDK | Deployment tooling |
+|---|---|---|---|
+| Mint bearer token | no | no | yes, per sidecar start |
+| Deliver and ACL the token file | reads once | reads once (`--token-file`) | writes, ACLs, names the path |
+| Issue, renew, and distribute certificates | no | reads once | yes |
+| Export from the Windows store | no | no | yes (to PEM) |
+| Validate material locally | yes (parse, cert/key match) | yes | no |
+| TLS handshake and auth before dispatch | client side | server side | no |
+| Map failures to SQLSTATEs | `IM001`/`08001`/`08S01` | rejects; never logs secrets | no |
+| Reload, refresh, reconnect | never | new listener config on restart | orchestrates restart and reallocation |
+| Authorization policy, audit shipping | out of scope | sidecar-owned | out of scope |
+
+The host never fetches, enrolls, renews, or stores a credential beyond the
+lifetime of the environment. Deployment tooling does not run inside the host
+process and is not shipped by this repository.
+
+#### 10.6 Lifecycle failures and SQLSTATEs
+
+Decision 5's mapping is unchanged; these lifecycle events reuse it:
+
+| Event | SQLSTATE |
+|---|---|
+| Rotated token file unreadable, empty, or ACL-denied at allocation | `IM001` |
+| Encrypted, malformed, mismatched, missing, or unreadable key material at allocation | `IM001` |
+| Token rotated or revoked while an environment is live | `08S01` on the next call |
+| New environment allocated with a stale token after the sidecar rotated | `08001` on the first authenticated call |
+| Server or client certificate expired, or rejected by the peer at establish | `08001` |
+| Server still serving an old certificate, or host holding an old trust root | `08001` |
+| Store-only deployment with no PEM material | `IM001` |
+
+No lifecycle event adds a SQLSTATE, a retry, or a reconnect. Recovery is a new
+environment after the material is corrected.
 
 ## Alternatives considered
 
@@ -317,8 +447,23 @@ implement the host client:
 - **Environment-variable and literal token sources.** Rejected: an environment
   value is readable by same-user processes, and a literal in a machine-readable
   driver key is no more private; the file (with deployment ACLs) is the one
-  source that satisfies the loopback rule. A private bootstrap is deferred.
-  Keeping only the file also removes the precedence question.
+  source that satisfies the loopback rule. An inherited-handle bootstrap is
+  rejected in v1 (decision 10). Keeping only the file also removes the
+  precedence question.
+- **An inherited-handle token bootstrap.** Rejected for v1: the gRPC-only host
+  does not spawn or supervise the sidecar, so no parent process can pass a
+  handle; the restricted-ACL file is the delivery mechanism (decision 10).
+- **In-process credential reload or rotation.** Rejected: it would add a
+  re-read or renegotiation path the read-once client does not have and would
+  hide which environment is using which credential. Rotation is a new
+  environment (decision 10).
+- **Encrypted private keys with a driver-key or environment passphrase.**
+  Rejected: the passphrase becomes the weakest secret-delivery channel, and a
+  driver cannot prompt. v1 reads unencrypted PEM and the file ACL is the
+  protection (decision 10).
+- **Windows certificate-store selection.** Rejected for v1: it needs a
+  selection rule and a private-key-access design, and PEM export covers the
+  deployment. It remains a future decision (decision 10).
 - **Auth keys in the registry.** Accepted by the registry-only configuration
   change (ADR 0007 decision 1a). Only paths and non-secret names go in the
   driver key; the certificate, key, trust-root, and token contents stay in
@@ -338,7 +483,12 @@ implement the host client:
 - File-based material relies on deployment ACLs; the host can check
   readability but cannot enforce who else may read the file.
 - No in-process rotation or reconnect means a revoked credential is recovered
-  by opening a new environment, not by a retry.
+  by opening a new environment after deployment tooling rotates the material,
+  not by a retry (decision 10).
+- Credential lifecycle is split: the host validates and reads once, the
+  sidecar enforces, and issuance, distribution, and rotation ordering are
+  deployment tooling (decision 10). No provisioning or rotation automation
+  ships in this repository.
 - The client-auth task implements the parsing and validation in
   `sdk/src/config.rs`, the TLS/token client in the gRPC transport, and the
   replacement of the host-only `IM001` branch in
@@ -376,8 +526,11 @@ implement the host client:
 - **Deployment guide, documented (`7-grpc-deployment-docs`).**
   [docs/grpc-deployment.md](../grpc-deployment.md) records the operator
   surface: the gRPC-only build, key reference, loopback and remote examples,
-  endpoint/trust-root rules, provisioning, failure SQLSTATEs, and the
-  timeout/idle policy. ADR 0007 remains the parent decision for selector,
-  framing, session fate, and the security model.
-- **Queued:** deployment automation (endpoint provisioning, certificate and
-  token distribution, rotation), authorization policy, and audit shipping.
+  endpoint/trust-root rules, provisioning, the credential lifecycle and
+  rotation runbook, failure SQLSTATEs, and the timeout/idle policy. ADR 0007
+  remains the parent decision for selector, framing, session fate, and the
+  security model.
+- **Queued:** authorization policy and audit shipping. Credential issuance,
+  token and certificate distribution, and rotation ordering are deployment
+  tooling outside this repository (decision 10); the host contract for them is
+  settled.
