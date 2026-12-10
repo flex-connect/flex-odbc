@@ -329,6 +329,7 @@ dependencies = [
 name = "flex-odbc-abi-tests"
 version = "0.1.0"
 dependencies = [
+ "flex-odbc",
  "flex-odbc-setup",
  "flex-odbc-test-support",
  "libloading",
