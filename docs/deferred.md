@@ -28,6 +28,42 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-10 — Architecture audit refresh accepted findings need fix PRs — open
+- Found by: architect, while running `7-architecture-audit-refresh` (Phase 7)
+- Observed: the refreshed audit against `origin/main` @ `d6904bb` accepted five
+  findings; each needs its own reviewable PR and none changes behavior in this
+  task. Full evidence, smallest fix, and scope are in
+  `docs/architecture/agreed-findings.md`.
+  - F7 (medium): the host-side OAuth2 token POST runs synchronously on the
+    application thread, a DBC cancel cannot reach the pre-frame window, and
+    `WinHttpSetTimeouts` applies four per-phase bounds rather than one deadline
+    (ADR 0009 decisions 6 and 11; phase-8 refresh spec).
+  - F8 (low): process-global `TokenCache` entries/flights and
+    `DiscoveryCache.entries` grow without eviction while the persistent tier
+    caps at 64.
+  - F9 (low): the module-wide `allow(dead_code)` in `sdk/src/oauth/mod.rs` hides
+    the uncalled `OAuth2Config::is_confidential`.
+  - F10 (low): `scripts/test-dm.ps1` `SetupSmoke` leaks
+    `HKCU:\SOFTWARE\ODBC\ODBC.INI` and duplicates the lifecycle
+    provision/cleanup path.
+  - F11 (low): `.github/workflows/ci.yml` copies the stage block into two jobs
+    and the cross-implementation step into three.
+- Expected: one PR per finding through the normal roles; no rewrite.
+- Needed: nothing blocking; the fix PRs go through the normal roles.
+
+### 2026-12-10 — `.claude/rules/wire-protocol.md` does not describe `refresh_auth` — open
+- Found by: architecture-evaluator, while auditing task
+  `7-architecture-audit-refresh`
+- Observed: the v1 envelope carries `RefreshAuthRequest refresh_auth = 37` and
+  `RefreshAuthResponse refresh_auth = 15`, and both hello sides advertise
+  `supports_auth_refresh` (`proto/driver.proto:54-55,71,83,93`;
+  `proto/auth.proto:100`), but the path-scoped wire-protocol rule has no
+  `refresh_auth` or `supports_auth_refresh` entry.
+- Expected: the rule matches `proto/` and the phase-8 refresh spec
+  (`docs/test-specs/phase-8/auth-refresh-wire.md`).
+- Needed: an interactive session outside the queue; the queue brief forbids
+  writes under `.claude/`.
+
 ### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — open
 - Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
   `8-oauth-protected-cache`

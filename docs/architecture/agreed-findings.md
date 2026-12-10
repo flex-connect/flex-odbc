@@ -1,268 +1,250 @@
 # Agreed architecture findings
 
-Current state (2026-12-10): all five accepted findings (F1, F2, F3, F5, F6) are
-fixed and merged, and F4 remains withdrawn. Each accepted finding below
-carries a **Resolution** line naming the landed task, branch, and PR; the
-Resolution
-section records the evidence. Two follow-ups found alongside the fixes are
-still open and tracked in `docs/deferred.md`.
+Current state (2026-12-10): the architecture audit was re-run against
+`origin/main` @ `d6904bb`. It accepted five findings — **F7 (medium)** and
+**F8, F9, F10, F11 (low)** — with **0 rejected, 0 disputed, 0 withdrawn**. The
+prior audit's five accepted findings (F1, F2, F3, F5, F6) remain fixed and
+merged; F4 remains withdrawn. Each prior fix was re-verified in code at
+`d6904bb` with no regression.
 
-Produced by the two-agent anti-pattern audit (2026-12-09) on `origin/main` @
-`5b13492`, in the `feat/code-map-evaluation` worktree. The tree is gRPC-only.
-
-- Inputs: `docs/architecture/code-map.md` (cartographer) and
-  `docs/architecture/design-review.md` (evaluator, findings F1–F6). Both are
+- Audit date: 2026-12-10. Base commit: `d6904bb` (origin/main), branch
+  `feat/architecture-audit-refresh`. Prior audit base: `5b13492` (2026-12-09).
+- Inputs: `docs/architecture/code-map.md` (cartographer refresh) and
+  `docs/architecture/design-review.md` (evaluator, findings F7–F11). Both are
   git-ignored snapshots; this file is the tracked deliverable.
 - Reconciliation: one cartographer counter-round re-verified every finding in
-  code (file:line). It accepted F1, F2, F3, F5, and F6, and disputed F4. In its
-  one allowed reply the evaluator withdrew F4, accepting the counter-round's
-  ADR evidence. **5 accepted, 0 rejected, 0 disputed** (F4 withdrawn).
-- The evaluator's earlier handoff said 10 `with_mock` call sites; the verified
-  count was 9 (at audit time, `sdk/abi-tests/tests/exports.rs:745` plus call
-  sites below; that file was split by the F6 fix).
-- No source code was changed by this audit. The two snapshots are not
-  committed.
-- The pre-existing documentation drift found alongside these findings is
-  tracked in `docs/architecture/doc-code-audit.md` (D1–D21) and is not re-filed
-  here.
-- `.claude/agents/architecture-evaluator.md:27` still quoted the pre-G9 OS-code
-  rule at audit time (`docs/deferred.md`, 2026-12-07). Queue briefs cannot write
-  under `.claude/`, so this round's evaluator brief carried the setup-surface
-  exception and did not raise a false placement finding. The agent definition
-  was corrected in the 2026-12-09 closeout.
-
-**Status (2026-12-10): all five accepted findings are fixed and merged, and the
-documentation drift found alongside the audit is closed.** See Resolution below
-for the evidence.
+  code (file:line). It accepted all five, corrected four pieces of evidence,
+  and found no dispute. Because nothing remained disputed, the optional second
+  counter-round was not used and no finding required a human decision.
+- Role note: the 2026-12-10 scheduler brief allowed only `odbc-tester`,
+  `odbc-coder`, and `odbc-reviewer` agents. The cartographer and evaluator
+  stages therefore ran as read-only `odbc-tester` instances against the same
+  briefs, and the architect wrote this deliverable; no implementation code
+  changed. The previous 2026-12-09 round used the dedicated
+  `code-cartographer` and `architecture-evaluator` agents.
+- The task record's note about a stale `.claude/agents/architecture-evaluator.md`
+  OS-code rule is obsolete: the definition now carries the ADR 0005 decision 13
+  setup-surface exception at `.claude/agents/architecture-evaluator.md:27-28`.
+  No `.claude/` edit is needed.
+- No source code, test, spec, baseline, or configuration changed in this task.
+  Each accepted finding maps to one reviewable follow-up PR through the normal
+  roles; the follow-up set is also recorded in `docs/deferred.md`.
+- Pre-existing documentation drift remains tracked separately in
+  `docs/architecture/doc-code-audit.md` (D1–D21) and is not re-filed here. One
+  new instance found this round — `.claude/rules/wire-protocol.md` does not yet
+  describe `refresh_auth` — is in `docs/deferred.md`, because queue briefs
+  cannot write under `.claude/`.
 
 These are findings, not a rewrite plan. Each is scoped to one reviewable PR.
-Fix them through the normal roles (`odbc-coder` for code, architect for docs
-and specs).
 
 ## Accepted
 
 | ID | Sev | Category | One line | Owning area |
 |---|---|---|---|---|
-| F1 | high | concurrency / bounded IPC | Best-effort teardown uses the connection timeout, whose default of 0 is no deadline, so a live-but-unresponsive sidecar can block a free forever | `sdk/src/odbc/ffi/statement.rs`, `connection.rs`, `sdk/src/session.rs` |
-| F2 | medium | error handling / diagnostics | Six truncation sites return `SQL_SUCCESS_WITH_INFO` but record `SQL_ERROR`, so `SQL_DIAG_RETURNCODE` lies | `sdk/src/odbc/diag.rs`, `ffi/connection.rs`, `ffi/statement.rs` |
-| F3 | medium | error handling / cross-tier | A contained server handler panic maps to fatal `IpcError::Protocol` and shuts down the whole environment | `sdk/src/ipc/grpc.rs`, `ffi/common.rs`, `crates/flex-odbc-server` |
-| F5 | low | dead code / naming | Pipe-era `CommandSpec::parse`/`resolve_program` have no production caller after the gRPC-only switch | `sdk/src/platform.rs` |
-| F6 | low | test design / duplication | The ABI tier is one 32,237-line file that reloads the same symbols in nearly every test | `sdk/abi-tests/tests/exports.rs` |
+| F7 | medium | concurrency / cancellation | Host-side OAuth2 token HTTP runs on the application thread, ignores a DBC cancel, and uses per-phase rather than whole-request timeouts | `sdk/src/odbc/auth.rs`, `sdk/src/oauth/{http,config}.rs`, `sdk/src/sidecar.rs`, `sdk/src/odbc/ffi/cancel.rs` |
+| F8 | low | ownership / memory | Process-global OAuth token and discovery caches grow without eviction, unlike the bounded persistent tier | `sdk/src/oauth/cache.rs`, `discovery.rs` |
+| F9 | low | lint hygiene / dead code | A module-wide `allow(dead_code)` on `oauth` already hides an uncalled method | `sdk/src/oauth/` |
+| F10 | low | test tooling / duplication | `test-dm.ps1` has two drifted provision/cleanup paths, and `SetupSmoke` leaks `HKCU:\SOFTWARE\ODBC\ODBC.INI` | `scripts/test-dm.ps1` |
+| F11 | low | CI duplication | CI stage and cross-implementation blocks are copied across jobs | `.github/workflows/ci.yml` |
 
-### F1 — high — best-effort teardown notifications can wait forever
+### F7 — medium — host-side OAuth2 token HTTP is not cancel-aware and is not one deadline
 
-- **Resolution:** fixed by `arch-f1-teardown-deadline`
-  (`feat/teardown-deadline`), PR #307 (`58f664d`). Evidence in the Resolution
-  section.
-- Evidence: `sdk/src/odbc/ffi/statement.rs:58-75` — `notify_free_stmt` sends
-  `FreeStmt` with `dbc.attributes.connection_timeout()` (`:73`) and ignores the
-  reply; `sdk/src/odbc/ffi/allocation.rs:208` (`SQLFreeHandle(STMT)`) and
-  `sdk/src/odbc/ffi/statement.rs:5625-5629` (`SQLFreeStmt(SQL_DROP)`) call it.
-  `sdk/src/odbc/ffi/connection.rs:1375-1397` — `release_connection` sends
-  `Disconnect` and `FreeConnect` with the same attribute (`:1382`).
-  `sdk/src/odbc/attributes.rs:573` — `connection_timeout` defaults to `0`;
-  `:553-555` — 0 maps to `None`. `sdk/src/session.rs:387-400` —
-  `wait_for(None)` blocks in `receiver.recv()`. `SQLDisconnect` at
-  `connection.rs:698` uses the same attribute. Contrast
-  `allocation.rs:201-204`, which already bounds the best-effort `FreeEnv` with
-  `env_handshake_deadline()`.
-- Problem: `SQL_ATTR_CONNECTION_TIMEOUT` of 0 correctly means "no deadline" for
-  user operations, but three best-effort paths whose replies are discarded
-  reuse it. Against a live-but-unresponsive sidecar, `SQLFreeStmt(SQL_DROP)`,
-  `SQLFreeHandle(SQL_HANDLE_STMT)`, `SQLFreeHandle(SQL_HANDLE_DBC)`, or
-  `SQLDisconnect` can block a Driver Manager thread forever, defeating the
-  project's bounded-IPC goal. A notification whose result is ignored has no
-  reason to inherit a user-settable infinite timeout.
-- Classification: spec conflict / judgment call. The code matches the phase-7
-  contract (`docs/test-specs/phase-7/grpc-only-slice2-deadlines.md:247-249`
-  assigns these teardown calls the connection timeout), but that contract
-  conflicts with `CLAUDE.md`'s bounded-IPC goal. The fix therefore needs a
-  small spec decision as well as code.
-- Smallest fix: give teardown its own fixed bound (reuse
-  `env_handshake_deadline()` or a short transport constant) in
-  `notify_free_stmt` and `release_connection`; for `SQLDisconnect`, adopt the
-  fixed teardown bound or state explicitly that a 0 connection timeout may
-  block. Amend `grpc-only-slice2-deadlines.md:247-249` to match. Add mock-mode
-  `hang-free-stmt`/`hang-free-connect` cases that set no timeout attributes and
-  assert the call returns within the bound.
-- Scope: one PR in `sdk/src/odbc/ffi/statement.rs` and `connection.rs`, plus
-  the phase-7 spec amendment and a conformance test.
+- Evidence: `sdk/src/sidecar.rs:248-257` — on a `28000` refresh trigger the host
+  calls `auth::refresh_oauth2(context)` synchronously on the operation thread,
+  before any refresh frame exists on the wire.
+  `sdk/src/odbc/auth.rs:893-900` — `RefreshContext` carries config, endpoint,
+  cache key, issuer, and tokens, but no cancellation handle.
+  `sdk/src/odbc/auth.rs:983-991` — the refresh closure calls
+  `token::exchange(..., context.config.http_timeout)`; the only bound is
+  `OAuth2HttpTimeoutMs` (`sdk/src/oauth/config.rs:15`, default 30 000 ms).
+  `sdk/src/platform/winhttp.rs:91-93` — `WinHttpSetTimeouts` applies that value
+  to resolve, connect, send, and receive as four independent phase timeouts, so
+  one request can consume roughly their sum. `sdk/src/odbc/ffi/cancel.rs:66-86`
+  — a DBC cancel signals only the host-side connect window; otherwise an
+  unmatched cancel is advisory `SQL_SUCCESS` (`:150`). The refresh frame and
+  retry are registered with `internal_in_flight` only after the HTTP exchange
+  returns (`sdk/src/sidecar.rs:270-275`, `:292-297`), so a cancel cannot target
+  the pre-frame window. Call sites that can reach the path include
+  `sdk/src/odbc/ffi/statement.rs:187,405,708,1472,1940`, the catalog block at
+  `:2987`–`:5085`, and `sdk/src/odbc/info.rs:257`. Connect-time acquisition
+  uses the same blocking exchange; the doc comment at `sdk/src/oauth/mod.rs:51-53`
+  says a consent or token wait wakes on the signal and abandons the acquisition,
+  but only the device-code poll actually waits on the condition variable.
+- Problem: ADR 0009 decision 6 (`docs/adr/0009-data-source-auth.md:839-849`)
+  and `docs/test-specs/phase-8/auth-refresh-wire.md:198-213` require a
+  connection-level `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` to win anywhere in the
+  rejection, acquisition, refresh, and retry span and to suppress the retry.
+  The refresh spec also states that cancellation is advisory when no request is
+  in flight (`:209-210`), so the mid-session acquisition window is a
+  documented-intent gap rather than an unambiguous contradiction. The
+  unambiguous rule is ADR 0009 decision 11
+  (`docs/adr/0009-data-source-auth.md:1052-1054`), which says the cancel wakes
+  the acquisition and abandons it; the connect-time token POST fails that,
+  because a WinHTTP call does not observe the signal until it returns. A broken
+  token endpoint can also hold the application thread for up to the sum of the
+  four WinHTTP phase timeouts instead of one configured deadline.
+- Smallest fix: give the acquisition an abortable, single-deadline exchange.
+  Pass the connection's cancellation window into `refresh_oauth2` (reuse
+  `ConnectCancel` or add a sibling host-side-work window that `cancel.rs`
+  signals), check it before the POST and before the refresh/retry, and make the
+  WinHTTP adapter abortable per request (a watchdog or cancel thread that
+  closes the request handle, since `WinHttpSetTimeouts` has no whole-request
+  timeout). On cancel, synthesize `HY008` on the original operation and send
+  neither the refresh frame nor the retry. Add a stalled-token-endpoint test
+  that cancels and asserts `HY008` within a bound.
+- Scope: one PR in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/{http,config}.rs`,
+  the refresh path in `sdk/src/sidecar.rs`, `sdk/src/odbc/ffi/cancel.rs`, and
+  tests. No wire-protocol change.
+- Classification: documented-intent gap (ADR 0009 decisions 6 and 11; phase-8
+  refresh spec), with a judgment call on how to abort a blocking WinHTTP call.
 
-### F2 — medium — `SQL_DIAG_RETURNCODE` reports `SQL_ERROR` after truncation warnings
+### F8 — low — process-global OAuth caches grow without eviction
 
-- **Resolution:** fixed by `arch-f2-diag-returncode` (`feat/diag-returncode`),
-  PR #310 (`260c269`). Evidence in the Resolution section.
-- Evidence: `sdk/src/odbc/diag.rs:69-78` — `DiagSink::set` stores
-  `last_return_code = SQL_ERROR`; `:81-91` — `push` stores
-  `SQL_SUCCESS_WITH_INFO`; `sdk/src/odbc/ffi/diagnostics.rs:138-143` and
-  `:237-241` answer `SQL_DIAG_RETURNCODE` from that field. The six sites that
-  return `SQL_SUCCESS_WITH_INFO` but call `set("01004", …)` are
-  `sdk/src/odbc/ffi/connection.rs:1953-1955` (`SQLNativeSql`) and `:2068-2070`
-  (`SQLNativeSqlW`), and `sdk/src/odbc/ffi/statement.rs:5466-5469`
-  (`SQLGetCursorName`), `:5532-5535` (`SQLGetCursorNameW`), `:6193-6196` and
-  `:6396-6398` (descriptor text/name, ANSI and wide). The correct pattern is
-  `sdk/src/odbc/ffi/common.rs:135-137` and `:154-156`
-  (`diags.push("01004", …)`).
-- Problem: after any of these truncating calls the function returns
-  `SQL_SUCCESS_WITH_INFO`, but a following
-  `SQLGetDiagField(handle, 1, SQL_DIAG_RETURNCODE, …)` reports `SQL_ERROR`.
-  ODBC requires the last call's return code. This is the same defect class as
-  resolved prior finding F14; six sites did not adopt its `push`/return-code
-  discipline.
-- Classification: documented-rule violation (`SQL_DIAG_RETURNCODE` in
-  `.claude/rules/odbc-behavior.md` and the reference; prior F14's fix).
-- Smallest fix: add `DiagSink::set_warning(state, native, message)` that
-  replaces the records but records `SQL_SUCCESS_WITH_INFO` (or follow `set`
-  with `record_return`), and use it at the six sites. Assert
-  `SQL_DIAG_RETURNCODE == SQL_SUCCESS_WITH_INFO` after each truncated call.
-- Scope: one PR in `sdk/src/odbc/diag.rs` plus the two FFI files and tests.
+- Evidence: `sdk/src/oauth/cache.rs:158-162` — `TokenCache` holds `entries` and
+  `flights` as unbounded `HashMap`s; `:420-429` — `flight()` inserts one
+  `Arc<Mutex<()>>` per distinct `CacheKey` and never removes it; `entries` is
+  pruned only by `evict(key)` on `invalid_grant` (`:413-418`), never by expiry.
+  `:101-112` — a `CacheEntry`'s secret fields zeroize on drop, but the map slot
+  and flight lock outlive the token. `sdk/src/oauth/discovery.rs:89-91` —
+  `DiscoveryCache.entries` is unbounded per issuer; its `flights` map is
+  cleaned by `LeaderGuard::drop` (`:78-82`). Contrast the persistent store's
+  `MAX_ENTRIES = 64` (`sdk/src/oauth/protected_store.rs:30`), so only the
+  in-memory tier is unbounded.
+- Problem: the cache is process-global and intended to live for the process
+  (ADR 0009 §6). A long-lived host that connects with many distinct
+  issuer/scope/client partitions accumulates one entry and one flight lock per
+  partition for the process lifetime, even after tokens expire or connections
+  close. Nothing in the design requires unbounded retention, and the persistent
+  tier already chose a bound.
+- Smallest fix: prune expired entries and idle flight locks on insert (or cap
+  each map at the persistent store's 64 entries, evicting the oldest) for
+  `TokenCache.entries`, `TokenCache.flights`, and `DiscoveryCache.entries`. Add
+  a unit test that inserts past the cap and asserts eviction.
+- Scope: one PR in `sdk/src/oauth/cache.rs` and `discovery.rs` plus tests.
+- Classification: judgment call; the concrete inconsistency is the asymmetry
+  with the bounded persistent tier.
 
-### F3 — medium — a contained server-side handler panic tears down the environment
+### F9 — low — module-wide `allow(dead_code)` on `oauth` hides dead code
 
-- **Resolution:** fixed by `arch-f3-server-panic`
-  (`feat/server-panic-mapping`), PR #308 (`8f06b58`). Evidence in the
-  Resolution section.
-- Evidence: `crates/flex-odbc-server/src/service.rs:94-96` answers a handler
-  panic with `Status::internal`; `:91-93` answers a closed session with
-  `failed_precondition`. `crates/flex-odbc-server/src/session.rs:110-138`
-  catches the panic and deliberately leaves the session usable.
-  `sdk/src/ipc/grpc.rs:431-438` maps every status other than
-  `Cancelled`/`Unavailable`/`Unauthenticated`/`PermissionDenied` to
-  `IpcError::Protocol`; `:440-447` treats `Protocol` as fatal;
-  `sdk/src/odbc/ffi/common.rs:202-210` calls `env.shutdown()` on a fatal
-  non-timeout/non-abort error. The mapping is pinned by
-  `docs/test-specs/phase-7/grpc-transport-client.md:80,102`.
-- Problem: the reference server deliberately contains a per-request panic so
-  the session survives, but the host classifies that same status as an
-  unrecoverable protocol failure: one buggy handler call marks the transport
-  dead and invalidates every connection and statement in the environment.
-  `Internal` (a handled per-request failure), `FailedPrecondition`, and a
-  genuinely malformed wire reply share one fatal bucket. Each half is
-  individually specified; the cross-tier asymmetry is not.
-- Classification: judgment call. Both halves are specified
-  (`docs/test-specs/phase-7/grpc-server-sdk-rust.md:146-148,283`;
-  `grpc-transport-client.md:80,102`), so this is a decision to reconcile, not
-  an implementation-vs-spec bug.
-- Smallest fix: decide the contract. Either add a non-fatal
-  `IpcError::Server` for `Internal`/`FailedPrecondition`, reported as `HY000`
-  without `env.shutdown()`, keeping fatal `Protocol` for version/id/shape
-  errors; or keep the current rule and document that any server `Internal` is
-  environment-fatal despite server-side containment. Add a cross-implementation
-  case so host and server agree.
-- Scope: one PR in `sdk/src/ipc/grpc.rs` and `ffi/common.rs`, plus the
-  transport spec decision and a harness case.
+- Evidence: `sdk/src/oauth/mod.rs:9` — `#![allow(dead_code)]` for the whole
+  module with no explanatory comment. `sdk/src/oauth/config.rs:197-199` —
+  `OAuth2Config::is_confidential` is `pub(crate)` with no caller tree-wide
+  (verified by search). Contrast the scoped, commented suppressions at
+  `sdk/src/platform/winhttp.rs:11` (non-Windows stub) and
+  `sdk/src/transport.rs:296` (single item).
+- Problem: a module-wide suppression removes the compiler's dead-code signal
+  for every `oauth` submodule at once, and it is already hiding an unused
+  method in the credential engine — exactly where future refactors need the
+  signal.
+- Smallest fix: remove the blanket attribute; delete `is_confidential`; add a
+  scoped, commented `#[allow(dead_code)]` only on items that must exist for the
+  non-Windows or test seams, following `platform/winhttp.rs`.
+- Scope: one small PR in `sdk/src/oauth/`.
+- Classification: judgment call; aligns with the clean-lint and
+  "comments describe current behavior" conventions.
 
-### F5 — low — dead pipe-era command-line API survives the gRPC-only switch
+### F10 — low — `test-dm.ps1` provisioning paths drifted; `SetupSmoke` leaks a registry key
 
-- **Resolution:** fixed by `arch-f5-dead-command-spec`
-  (`feat/platform-dead-command-spec`), PR #309 (`131787f`). Evidence in the
-  Resolution section.
-- Evidence: `sdk/src/platform.rs:398-426` — `CommandSpec::parse` resolves a
-  relative program against `base_dir` (the DLL directory); `:469` —
-  `resolve_program`. The only uses are the method's own tests
-  (`:1021-1042`). The surviving setup-provider path uses
-  `CommandSpec::parse_absolute` (`sdk/src/setup/provider.rs:204`, defined at
-  `platform.rs:431`), which has its own resolution rule and tests.
-- Problem: the host no longer spawns a sidecar command (ADR 0007), so relative
-  sidecar-command resolution has no production consumer. The method and its doc
-  comment describe a capability that no longer exists, and its tests imply a
-  relative command is supported.
-- Classification: dead/unreachable code and naming drift; judgment call on
-  whether to keep a public helper.
-- Smallest fix: delete `CommandSpec::parse`, `resolve_program`, and their
-  tests; keep `parse_absolute`. If a relative form is deliberately retained for
-  a future client, mark it test-only or document the surviving consumer.
-- Scope: one PR in `sdk/src/platform.rs`.
+- Evidence: `scripts/test-dm.ps1:396-398` — `Invoke-Lifecycle` records
+  `$existedBefore` for each `$IniRoot` child and `:578` removes only keys this
+  run created. `:678-680` — `Invoke-SetupSmoke` creates
+  `HKCU:\SOFTWARE\ODBC\ODBC.INI` when absent, but its `finally` block
+  (`:716-733`) removes only the created driver-list value, driver-list key, and
+  driver key — not `$IniRoot` (nor any `HKCU:\SOFTWARE\ODBC`/`SOFTWARE` parent
+  this run created). The two functions otherwise duplicate the same
+  provision/cleanup sequence: `Invoke-Lifecycle` at `:401-448`/`:546-585`
+  versus `Invoke-SetupSmoke` at `:649-681`/`:716-733`.
+- Problem: `-SetupSmoke -Provision` permanently creates a user-profile registry
+  key it did not track, unlike the lifecycle path — the drift the copy-paste
+  invited. It also leaves two implementations to keep aligned as driver
+  registration and TLS staging change.
+- Smallest fix: factor provision/cleanup into one helper with an explicit
+  tracked-key set (including `$IniRoot` and any parent created) and call it from
+  both functions; remove the duplicated blocks.
+- Scope: one PR in `scripts/test-dm.ps1`; the CI invocation is unchanged.
+- Classification: judgment call (test tooling); the leaked key is a real side
+  effect of a test-only script.
 
-### F6 — low — the ABI tier is one 32,237-line file with duplicated symbol loading
+### F11 — low — CI stage and conformance steps copied across jobs
 
-- **Resolution:** fixed by `arch-f6-abi-split` (`feat/abi-exports-split`),
-  PR #315 (`aaae092`). Evidence in the Resolution section.
-- Evidence: `sdk/abi-tests/tests/exports.rs` is 32,237 lines (30,554 non-blank) with 98 `#[test]`
-  functions and 94 separate `let alloc: Symbol<…>` bindings; its `with_mock`
-  helper (`:745`) is used by only 9 cases. `sdk/abi-tests/` also holds
-  `auth_abi.rs`, `oauth_abi.rs`, and `setup_exports.rs`, so the export-table
-  test is the outlier in size.
-- Problem: the ABI tier carries the bulk of direct-ABI behavior coverage in one
-  translation unit that reloads the same DLL symbols in nearly every test. That
-  magnifies compile time, merge conflicts, and duplicated setup, and blurs
-  which cases are boundary/ABI-specific versus behavior already covered in
-  `test-harness/tests`.
-- Classification: judgment call (test organization); not a functional defect.
-- Smallest fix: split by domain into sibling `tests/*.rs` files (export table,
-  connect/disconnect, statement execution, catalog, diagnostics, timeouts) and
-  move symbol loading plus `with_mock`/fixture setup into `tests/common/mod.rs`.
-  Do not reduce coverage or move cases between tiers in the same change.
-- Scope: one test-only PR.
+- Evidence: `.github/workflows/ci.yml:208-218` and `:258-268` — the "Stage
+  downloaded binaries" `pwsh` block is byte-identical in the `client-simulator`
+  and `abi_test` jobs. `:405-418`, `:449-462`, and `:487-500` — the
+  cross-implementation host-tier steps repeat in the Rust, C#, and Java sample
+  jobs; they differ only in the `$sidecar` assignment, so they are near-identical
+  rather than byte-identical.
+- Problem: the artifact layout is stated twice and the conformance invocation
+  three times. A change to the staged file set or harness arguments must be
+  made in every copy, and a missed copy fails only in the job that was not
+  updated — the expensive failure mode for a CI-only change.
+- Smallest fix: move the stage block into a composite action (or one job that
+  exports the workspace) and run the three conformance tiers from one matrix
+  job.
+- Scope: one PR in `.github/workflows/ci.yml` plus one small action file.
+- Classification: judgment call (duplication; no behavior bug today).
 
-## Rejected or withdrawn (non-actionable)
+## Disputed — human decision required
 
-- **F4 (withdrawn) — the bundled server advertises `supports_cancel` but does
-  not interrupt the work.** Withdrawn by the evaluator in the one counter-round.
-  `crates/flex-odbc-server/src/service.rs:84-88` advertises the bit and
-  `:67-81` returns the `HY008` cancel reply while the blocking handler
-  continues, which is exactly the documented contract: ADR 0002 §5
-  (`docs/adr/0002-ipc-concurrency-cancellation.md:210-215`) defines
-  cancellation as advisory, lets the original operation finish with `HY008`,
-  and says a backend that cannot interrupt returns what it produced; the
-  implementation-status note (`:318-320`) says the server SDK advertises
-  `supports_cancel=true` and discards the late result. The advertised bit means
-  "the sidecar processes a `CancelRequest`", not "the backend work stops", so
-  it is not a false capability. The handler-lock stall is a separate
-  one-data-request enforcement question, recorded in `docs/deferred.md` as a
-  follow-up in the shared server crate, not part of this finding.
+None this round. All five accepted findings were accepted by both agents; no
+high or medium finding was disputed, rejected, or proposed for withdrawal.
+
+## Withdrawn (low, with evidence)
+
+None this round. F4 (2026-12-09) remains withdrawn; the withdrawal and its ADR
+evidence are recorded in the history section below.
+
+## Rejected (non-actionable)
+
+None this round.
 
 ## Accepted by design (not findings)
 
 - **Advisory cancellation** — ADR 0002 §5 and the phase-7 implementation-status
   note; the host's statement-cancel no-op and the server's late-result discard
-  follow it (F4).
+  follow it (F4). F7 concerns the separate host-side acquisition window.
 - **Setup Win32 adapters beside the engine** — `sdk/src/setup/dialog.rs`,
   `setup/src/confirm.rs`, and `setup/src/installer.rs` are the accepted
   exception to the `platform.rs` rule (ADR 0005 decision 13).
 - **Cross-language sample duplication** — accepted by the prior audit; the
   shared `crates/flex-odbc-server` prevents a second server implementation.
 - **`sdk/src/odbc/ffi/statement.rs` as one domain module** — ADR 0003/D16 allow
-  a per-domain module; prior F12 was rejected. F6 concerns the ABI *test* file,
-  not this module.
-- **Registry/locking invariants** — the evaluator verified that the registry is
-  never held across an object lock or I/O, fetch releases the result lock
-  across the round trip, and teardown joins with a bounded runtime shutdown.
-- **Documentation drift** — stale `wire-protocol.md`, `odbc-behavior.md`,
-  `DEVELOPMENT.md`, `CLAUDE.md`, and the 86/87/88 export-count prose are
-  already tracked in `docs/architecture/doc-code-audit.md` (D5–D17) and belong
-  to the docs pass, not a new finding.
+  a per-domain module; prior F12 was rejected. F6 concerned the ABI *test*
+  file, not this module.
+- **Registry/locking invariants** — re-verified: the registry is never held
+  across an object lock or I/O, and fetch releases the result lock across the
+  round trip.
+- **Documentation drift** — stale prose and the 86/87/88 export-count text are
+  tracked in `docs/architecture/doc-code-audit.md` (D5–D17) and the deferred
+  log, not re-filed as findings.
 - **Protocol-error-is-fatal** — pinned by
-  `docs/test-specs/phase-7/grpc-transport-client.md:80,102`; only the
-  `Internal`-status consequence is questioned in F3.
+  `docs/test-specs/phase-7/grpc-transport-client.md:80,102`; the
+  `Internal`-status consequence was resolved by F3.
 
-## Resolution (2026-12-09)
+## Prior audit resolution (history)
 
-All five accepted findings are fixed and merged. F4 remains withdrawn, and the
-accepted-by-design items are unchanged.
+The 2026-12-09 audit (`5b13492`) accepted F1, F2, F3, F5, and F6; F4 was
+withdrawn by the evaluator in the one counter-round on ADR 0002 §5 evidence.
+All five accepted findings were fixed and merged, and all fixes were re-verified
+in code at `d6904bb` with no regression.
 
-| ID | Status | Evidence |
+| ID | Status | Resolution and current evidence |
 |---|---|---|
-| F1 | fixed — PR #307 (`58f664d`) | Notification-only frees (`free_stmt`, and the `disconnect`/`free_connect` pair from `release_connection`) take the fixed 1 s `TEARDOWN_TIMEOUT`; `SQLDisconnect` deliberately keeps the DBC `SQL_ATTR_CONNECTION_TIMEOUT` (0 may block). The phase-7 spec carries the resolution and `test-harness/tests/teardown_deadline.rs` covers the no-attribute hang. |
-| F2 | fixed — PR #310 (`260c269`) | `DiagSink::set_warning` records `SQL_SUCCESS_WITH_INFO`; the six truncation sites use it; ABI tests assert the return code. |
-| F3 | fixed — PR #308 (`8f06b58`) | A contained handler panic maps to `IpcError::Server` and stays a per-request `HY000`; the session survives (`handler_panic_is_a_per_request_hy000_and_keeps_the_session`). |
-| F5 | fixed — PR #309 (`131787f`) | Pipe-era `CommandSpec::parse`/`resolve_program` removed; `parse_absolute` remains. |
-| F6 | fixed — PR #315 (`aaae092`) | `exports.rs` split into domain files with the shared loader in `tests/common/mod.rs`; no coverage moved between tiers. |
-
-The two follow-ups noted alongside the audit remain tracked in
-`docs/deferred.md`, not here: the `SQLDisconnect` `HYT01` mapping decision and
-the flaky `dropped_channel_fails_fast` test.
+| F1 | fixed — PR #307 (`58f664d`) | Notification-only frees take the fixed 1 s `TEARDOWN_TIMEOUT`: `sdk/src/odbc/ffi/env.rs:32`, shared `notify_free_stmt` at `sdk/src/odbc/ffi/statement.rs:75`, and `release_connection` at `sdk/src/odbc/ffi/connection.rs:1438`. `SQLDisconnect` deliberately keeps the DBC `SQL_ATTR_CONNECTION_TIMEOUT` (0 may block), per the resolution. `test-harness/tests/teardown_deadline.rs` covers the hung cases. |
+| F2 | fixed — PR #310 (`260c269`) | `DiagSink::set_warning` stores `SQL_SUCCESS_WITH_INFO` (`sdk/src/odbc/diag.rs:82-91`); error `set` still stores `SQL_ERROR` (`:72-78`); record-return tests are present. |
+| F3 | fixed — PR #308 (`8f06b58`) | `IpcError::Server` (`sdk/src/error.rs:183-185`) is in `transport_applied_fate` (`:202-207`); the connection path maps it to `HY000` without shutdown; `crates/flex-odbc-server/src/service.rs:94-96` answers the contained panic, and `sdk/src/ipc/grpc.rs:446-448` maps only that exact `Internal` message to `Server`. |
+| F4 | withdrawn (2026-12-09) | The advertised `supports_cancel` means the sidecar processes a `CancelRequest`, not that backend work stops; ADR 0002 §5 (`docs/adr/0002-ipc-concurrency-cancellation.md:210-215`) defines cancellation as advisory and lets the original operation finish with `HY008`. Not re-opened. |
+| F5 | fixed — PR #309 (`131787f`) | Only `CommandSpec::parse_absolute` remains (`sdk/src/platform.rs:1111-1115`); `resolve_program` and relative parsing are gone; `setup/provider.rs` is the caller. |
+| F6 | fixed — PR #315 (`aaae092`) | `sdk/abi-tests/tests/` is split into `export_table.rs`, `connect.rs`, `timeouts.rs`, `catalog.rs`, `diagnostics.rs`, `statement.rs`, `auth_abi.rs`, `oauth_abi.rs`, and `setup_exports.rs`, with the shared loader in `tests/common/mod.rs`. Per-test symbol rebinding remains (about 999 `Symbol<` binds); the accepted resolution was the file split, so it is not re-filed. |
 
 ## Suggested order
 
 Ranked by structural impact, not effort:
 
-1. **F1** (high) — liveness of every free/disconnect path; needs the small
-   phase-7 spec decision plus a fixed teardown bound and hang tests.
-2. **F3** (medium) — blast radius of one contained server panic; decide the
-   host/server contract, then implement one side of it.
-3. **F2** (medium) — a clean, documented-rule violation and a recurrence after
-   F14; mechanical and independently reviewable.
-4. **F5** (low) — dead code removal, small and isolated.
-5. **F6** (low) — the largest churn with no behavior change; do it last so the
-   other PRs do not conflict with the split.
+1. **F7** (medium) — liveness and the documented cancel contract for the
+   credential exchange; the only finding that can strand an application thread.
+2. **F8** (low) — unbounded process-lifetime memory in the credential engine,
+   with a bound already chosen by the persistent tier.
+3. **F10** (low) — a real registry side effect plus two drifted cleanup paths
+   in the Driver Manager test script.
+4. **F11** (low) — CI duplication that fails in the one job a change missed.
+5. **F9** (low) — lint hygiene; small and isolated, do it last.
