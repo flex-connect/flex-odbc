@@ -8,11 +8,13 @@ a number on each task record; a lane runner claims only its own lane.
 
 Every task record carries an integer `queue` field. Its value is `1` or `2`;
 an absent field means lane 1, so older queue files keep working. Assign lanes
-when planning:
-
-- lane 1 — implementation work (Phases 5, 7, and 8 code);
-- lane 2 — Phase 6 setup-dialog and Driver Manager work, plus Phase 8
-  documentation and test-spec tasks.
+when planning by dependency and file overlap, not by phase: the two lanes run
+concurrently, so two unfinished tasks that may be in flight together must have
+disjoint `touches`, and overlapping tasks belong on the same lane, where they
+run in order. The phase split is only a tie-breaker when the file sets do not
+decide — implementation work (Phases 5, 7, and 8 code) on lane 1; Phase 6
+setup-dialog and Driver Manager work, plus Phase 8 documentation and test-spec
+tasks, on lane 2.
 
 `depends_on` is evaluated against the whole queue, not the lane. A lane-2 task
 whose dependency is an unfinished lane-1 task stays unrunnable until that task
