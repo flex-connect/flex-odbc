@@ -1609,7 +1609,7 @@ pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN 
                 SQL_FETCH_NEXT,
                 0,
                 FetchContract::Standard,
-                false,
+                true,
             )
         }
     })
@@ -1696,10 +1696,9 @@ unsafe fn fetch_rowset(
     }
     stmt.diags.clear();
 
-    // A statement that has not executed is HY010. `SQLFetchScroll` and
-    // `SQLExtendedFetch` report an executed statement without a result set as
-    // 24000; `SQLFetch` keeps its existing HY010 conflation (deferred, ADR 0010
-    // decision 4).
+    // A statement that has not executed is HY010. An executed statement
+    // without a result set (a successful non-query) is 24000, per the
+    // reference's invalid-cursor-state row.
     let (cursor_open, cursor_type, fetch_mode) = {
         let result_set = handles::lock(&stmt.result);
         match result_set.as_ref() {
@@ -2124,11 +2123,22 @@ pub unsafe extern "system" fn SQLGetData(
 
         let mut result_set = handles::lock(&stmt.result);
         let Some(result_set) = result_set.as_mut() else {
-            stmt.diags.set(
-                "HY010",
-                0,
-                "Function sequence error: the statement has no result set",
-            );
+            // A successful non-query execute leaves the statement in the
+            // executed state without a result set: 24000. A never-executed or
+            // prepared-not-executed statement is HY010.
+            if stmt.row_count().is_some() {
+                stmt.diags.set(
+                    "24000",
+                    0,
+                    "Invalid cursor state: the statement has no result set",
+                );
+            } else {
+                stmt.diags.set(
+                    "HY010",
+                    0,
+                    "Function sequence error: the statement has no result set",
+                );
+            }
             return SQL_ERROR;
         };
 

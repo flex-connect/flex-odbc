@@ -24,6 +24,7 @@ const ACTIVE_QUERY: &[u8] = b"select active from customers order by customer_id\
 const COUNTRY_QUERY: &[u8] = b"select country from customers order by customer_id\0";
 const CREATED_AT_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
 const NULL_QUERY: &[u8] = b"select cast(null as int) as nullable_value\0";
+const NO_RESULT_QUERY: &[u8] = b"set nocount on\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -477,6 +478,74 @@ fn statement_get_data_ansi_part_boundaries() {
             }
         );
     }
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+/// `SQLGetData` distinguishes a never-executed statement (HY010) from an
+/// executed statement without a result set (24000), and a re-execute or a
+/// cursor reset replaces the state.
+#[test]
+fn statement_get_data_cursor_state_without_a_result_set() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+
+    // Never executed.
+    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "get_data before execute");
+
+    // Prepared but not executed.
+    let mut prepared = CUSTOMER_QUERY.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(prepared.as_mut_slice()), NTS),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "get_data after prepare");
+
+    // A successful non-query leaves the statement executed with no result set.
+    execute(stmt, NO_RESULT_QUERY);
+    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "get_data after non-query");
+
+    // A later SELECT execute replaces the non-query state.
+    execute(stmt, CUSTOMER_QUERY);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(text.as_deref(), Some("1"));
+    assert_eq!(indicator, Some(1));
+
+    // SQLFreeStmt(SQL_CLOSE) with no cursor open has no effect: the executed
+    // non-query state survives, so the next read is still 24000.
+    execute(stmt, NO_RESULT_QUERY);
+    expect_success(free_stmt(stmt, SQL_CLOSE), "free_stmt SQL_CLOSE");
+    assert_eq!(get_data(stmt, 1, SQL_C_CHAR, 64).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "24000",
+        "get_data after closing a non-query",
+    );
+
+    // SQLCloseCursor with no cursor open stays 24000, even after a non-query.
+    execute(stmt, NO_RESULT_QUERY);
+    assert_eq!(close_cursor(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "24000",
+        "close cursor on a non-query",
+    );
 
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");

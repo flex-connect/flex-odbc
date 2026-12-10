@@ -146,10 +146,12 @@ same commit that completes a phase.
   connection's live statement handles (D1), so a subsequent statement call on
   one returns `SQL_INVALID_HANDLE`.
 - `SQLFetch` landed early in Phase 2 (D19). It advances a cursor over the
-  `Page` that `SQLExecDirect` or `SQLExecute` buffered on the statement: no
-  open cursor is `SQL_ERROR`/`HY010`, a buffered row advances and
-  returns `SQL_SUCCESS`, and the end of the result set returns `SQL_NO_DATA` and
-  stays there. A `FetchRequest` is sent only when the page reports `has_more`.
+  `Page` that `SQLExecDirect` or `SQLExecute` buffered on the statement: a
+  never-executed or prepared-not-executed statement is `SQL_ERROR`/`HY010`, an
+  executed statement with no result set is `SQL_ERROR`/`24000`, a buffered row
+  advances and returns `SQL_SUCCESS`, and the end of the result set returns
+  `SQL_NO_DATA` and stays there. A `FetchRequest` is sent only when the page
+  reports `has_more`.
 - `SQLGetData` reads an unbound column of the current fetched row from the
   buffered `Page`. The ANSI entrypoint converts the typed wire value to
   `SQL_C_CHAR`, `SQL_C_WCHAR`, the integer family, `SQL_C_FLOAT`/`SQL_C_DOUBLE`,
@@ -158,9 +160,9 @@ same commit that completes a phase.
   `BufferLength`; character targets part-read in bytes and return `01004` with
   the remaining length; conversion failures use `HY003`, `HYC00`, `07006`,
   `22003`, and `01S07`. NULL cells return `SQL_NULL_DATA`, and a consumed
-  column returns `SQL_NO_DATA`. A never-executed statement is `HY010`; an
-  executed statement without a fetched row is `24000`; column numbers outside
-  the result are `07009`. `SQL_C_DEFAULT`/`SQL_C_NUMERIC`/`SQL_C_BINARY`/GUID/
+  column returns `SQL_NO_DATA`. A never-executed or prepared-not-executed
+  statement is `HY010`; an executed statement with no result set, or with no
+  fetched row, is `24000`; column numbers outside the result are `07009`. `SQL_C_DEFAULT`/`SQL_C_NUMERIC`/`SQL_C_BINARY`/GUID/
   interval targets and character-to-numeric/temporal conversions remain pending
   for the fetch surface.
 - The real data path landed: the Rust, C#, and Java samples are CSV-backed,
