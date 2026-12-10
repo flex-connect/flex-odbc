@@ -289,7 +289,7 @@ The test tiers are:
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 601 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 19 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 119 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/exports.rs` | 90 | The built `flex_odbc.dll`, resolved via `libloading` |
+| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 98 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 7 | Static auth material and the auth-config exchange through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 3 | OAuth2 NOPROMPT and discovery-failure SQLSTATEs through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
