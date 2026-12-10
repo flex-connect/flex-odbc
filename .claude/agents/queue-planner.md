@@ -49,7 +49,8 @@ implement, commit, build, or run tests.
   can put two lanes on the same file.
 - Merge with an existing queue by `id`: keep the recorded `status`, `stage`,
   `branch`, `pr`, and `attempts` for tasks that still belong; recompute
-  `queue` and `touches` from the rules above; add new tasks; never resurrect
+  `queue` and `touches` from the rules above, except that a task whose status
+  is not `pending` keeps its recorded `queue`; add new tasks; never resurrect
   a `done` task and never delete a `blocked` one.
 - Order tasks so every `depends_on` is satisfied by an earlier entry.
   Sequential work is the default; do not invent parallel worktrees.

@@ -61,6 +61,7 @@ Produce exactly this file and no other: $QueuePath
 Do not write under .claude/ or target/queue-planner/; the queue path above is the only output.
 Write the tasks for the next unlanded work in docs/roadmap.md.
 Assign lanes by dependency and file overlap, not by phase. The two lanes run concurrently, so two unfinished tasks that may be in flight together must have disjoint touches; overlapping tasks belong on the same lane, where they run in order. Use the phase split only as a tie-breaker when the file sets do not decide: implementation on lane 1, docs/specs on lane 2. A task with no queue field means lane 1; always emit the field.
+When merging with an existing queue, never change queue for a task whose status is not pending: keep its recorded lane so an in-flight claim is not reassigned.
 Every task must carry accurate touches: a JSON array of repo-relative files or directory prefixes the slice will change (for example ["sdk/src/config.rs"]). The runner moves a pending task to the other lane only when its touches are disjoint from every other unfinished task in both lanes; a missing or inaccurate list prevents rebalancing and can put two lanes on the same file.
 Do not implement, commit, push, or run builds.
 "@

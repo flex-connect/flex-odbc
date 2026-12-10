@@ -14,7 +14,8 @@ disjoint `touches`, and overlapping tasks belong on the same lane, where they
 run in order. The phase split is only a tie-breaker when the file sets do not
 decide — implementation work (Phases 5, 7, and 8 code) on lane 1; Phase 6
 setup-dialog and Driver Manager work, plus Phase 8 documentation and test-spec
-tasks, on lane 2.
+tasks, on lane 2. A re-plan keeps the recorded lane of any task whose status is
+not `pending`, so a claimed task is never reassigned.
 
 `depends_on` is evaluated against the whole queue, not the lane. A lane-2 task
 whose dependency is an unfinished lane-1 task stays unrunnable until that task
