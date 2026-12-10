@@ -363,8 +363,8 @@ of that name would persist a second, conflicting description under the DSN key.
   (including a negative below a negative `min`) is `OutOfBounds`. No `EN_CHANGE`
   handler or edit subclass is added; submit-time validation is shared with the
   headless engine and is unit-testable without a window. The matching
-  `docs/deferred.md` entry (2026-12-07, `ES_NUMBER` ... — open) is resolved by
-  this decision and should be closed when the change lands.
+  `docs/deferred.md` entry (2026-12-07, `ES_NUMBER` ...) is closed by this
+  change, which landed in PR #345 (commit `124159e`).
 - **Resolved decision: secret enum.** `secret: true` on an `enum` property is
   now rejected at schema validation with `SchemaError::SecretNotAllowed`,
   extending the Int/Bool rule, so a secret enum can never reach `control_kind`

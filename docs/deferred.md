@@ -824,7 +824,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `engine::validate_values` stays the sole authority (`InvalidType` for a
   pasted non-integer, `OutOfBounds` outside a negative `min`/`max`), and
   `DialogModel::try_submit` returns `None` before the write path. Unit tests
-  pin the style and the accept/reject cases.
+  pin the style and the accept/reject cases. Landed in #345 (commit 124159e).
 
 ### 2026-12-07 — A schema-valid secret enum renders as an unmasked dropdown — resolved (2026-12-10, task `6-setup-secret-enum`)
 - Found by: coder, while implementing `6-setup-dialog-property-controls`
