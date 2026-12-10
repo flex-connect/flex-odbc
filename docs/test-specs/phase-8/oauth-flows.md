@@ -181,7 +181,9 @@ Presets supply only non-secret defaults:
 
 ### 4. Cache, refresh, and single-flight (ADR 0009 §6)
 
-- The cache is in-memory and process-global; nothing is persisted.
+- The cache's first tier is in-memory and process-global. The protected
+  persistent second tier is ADR 0009 decision 6 and `oauth-token-cache.md`;
+  this flow's cache rules are unchanged by it.
 - An entry is partitioned by a SHA-256 key over the client identity and grant:
   issuer (or token endpoint), client id, scope, flow, a hash of the client
   secret, and the application `UID` when supplied.

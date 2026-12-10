@@ -187,7 +187,10 @@ other flow.
 - A `refresh_token` from the device response refreshes silently with
   `grant_type=refresh_token` and no prompt; a rotated token replaces the
   cached one. `invalid_grant` with no permitted fallback is `28000`.
-- The cache stays in memory and process-global; nothing is persisted.
+- The cache's first tier stays in memory and process-global. The protected
+  persistent second tier is ADR 0009 decision 6 and `oauth-token-cache.md`; a
+  device-code entry with a refresh token and a known expiry is persistable, and
+  these polling and fallback rules are unchanged.
 
 ### 6. Presenter, NOPROMPT, and completion modes (ADR 0009 §7)
 

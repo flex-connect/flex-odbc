@@ -326,7 +326,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: add vendor presets only if a sidecar cannot supply the metadata;
   they are non-secret defaults and need no wire change.
 
-### 2026-12-07 — The OAuth2 token cache is in-memory only — open
+### 2026-12-07 — The OAuth2 token cache is in-memory only — resolved (2026-12-09, task `8-oauth-protected-cache-adr`)
 - Found by: architect, while writing ADR 0009
 - Observed: the landed v1 cache (`sdk/src/oauth/cache.rs`) is in-memory and
   process-global, partitioned by a SHA-256 key over the client identity and
@@ -335,8 +335,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (ADR 0005 already defers secret persistence).
 - Expected: a persistent, protected cache would need a storage design and a
   threat model; v1 accepts one interactive consent per process lifetime.
-- Needed: decide the store (DPAPI, Credential Manager, or none) in a later
-  ADR; no Phase 8 task depends on it.
+- Resolved (2026-12-09, task `8-oauth-protected-cache-adr`): ADR 0009
+  decision 6 (**Persistent cache (protected store)**) and
+  `docs/test-specs/phase-8/oauth-token-cache.md` freeze a DPAPI per-user file
+  store under `%LOCALAPPDATA%\flex-odbc\oauth2-token-cache\` as the
+  second tier behind the unchanged in-memory cache. It persists only
+  authorization-code and device-code entries that carry a refresh token and a
+  known expiry; it never stores the client secret, `code_verifier`, `state`,
+  `device_code`, or any static credential. The partition key is validated
+  after decryption, entries are deleted at a 30-day cap or on `invalid_grant`,
+  the directory is bounded at 64 entries, and any store failure degrades to
+  the in-memory tier without failing the connect. Windows Credential Manager
+  is rejected (blob size, user-visible entries, roaming) and "no persistence"
+  is rejected (it forces consent every process). The
+  `FLEX_ODBC_OAUTH_CACHE_ROOT` test/deployment override keeps the gate
+  hermetic. Save-password and DSN secret persistence stay out under ADR 0005.
+- Needed: the lane-1 task `8-oauth-protected-cache` implements the store and
+  its seam tests; no further design decision is required.
 
 ### 2026-12-07 — Mid-session OAuth2 token refresh is not defined — resolved (2026-12-09, task `8-oauth-refresh-contract`)
 - Found by: architect, while writing ADR 0009
@@ -399,11 +414,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Observed: `OAuth2ClientSecret` and the token values are held behind `Secret`
   and zeroized, but there is no encrypted-at-rest client-secret store, no
   Windows Credential Manager integration, and no certificate-store selection.
-  A DSN persists no secret (ADR 0005), and the token cache is in-memory only.
-- Expected: ADR 0009 decision 10; a protected store needs a storage design and
-  a threat model.
-- Needed: choose DPAPI, Credential Manager, or none in a later ADR; no Phase 8
-  behavior depends on it.
+  A DSN persists no secret (ADR 0005). The OAuth2 token cache now has a
+  DPAPI-protected persistent tier (ADR 0009 decision 6), but it stores no
+  client secret or DSN secret.
+- Expected: ADR 0009 decision 10; a client-secret store needs a storage design
+  and a threat model.
+- Needed: choose a client-secret store only if a target requires one; the
+  token-cache store is decided in decision 6.
 
 ### 2026-12-07 — OAuth2 HTTP proxy and custom CA configuration were deferred — open
 - Found by: architect, while writing ADR 0009
