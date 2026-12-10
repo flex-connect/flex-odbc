@@ -110,8 +110,8 @@ Rules:
   password is ignored, and `Trusted_Connection=yes;OAuth2ClientId=...` is
   integrated with the OAuth2 keys ignored. The host does not copy an ignored
   family's values into `AuthMaterial`; the connection string is still
-  forwarded unchanged (ADR 0009 decision 3), so a literal value such as `PWD`
-  remains in that string, is never logged, and is never used.
+  forwarded unchanged (ADR 0009 decisions 3 and 9), so a literal value such
+  as `PWD` remains in that string, is never logged, and is never used.
 - A selected family with a missing or invalid required key is `IM001`; the
   host does not fall through to a lower family.
 - A vendor `Authentication=...` key remains unknown and forwarded; it does not
