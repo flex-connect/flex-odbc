@@ -206,6 +206,37 @@ The removed `ApiKeyFile`/`ApiKeyEnv`/`ApiKeyLocation`,
 access/refresh File/Env keys never reach the wire: the host rejects them with
 `IM001` before `auth_config` or `connect`.
 
+**OAuth2 provider metadata.** `AuthConfigResponse.oauth2` (`OAuth2Provider`)
+carries the provider metadata the host uses when the application supplies no
+explicit OAuth2 key:
+
+| Field | Meaning |
+|---|---|
+| `issuer` | OIDC issuer; the host derives `<issuer>/.well-known/openid-configuration` |
+| `authorization_endpoint` | authorization-code endpoint |
+| `token_endpoint` | token endpoint |
+| `default_scope` | full space-delimited scope string; there is no repeated-scopes field |
+| `default_client_id` | public client id, never a secret |
+| `flows` | accepted OAuth2 flows |
+| `discovery_url` | exact OIDC discovery document URL; used instead of the issuer-derived URL |
+| `device_authorization_endpoint` | RFC 8628 device authorization endpoint |
+
+Fields 7 and 8 are optional additions; the host reads them only when the
+sidecar advertises `supports_auth_config`, so there is no version bump. The
+host merges as follows: explicit connection-string/DSN keys win; these fields
+fill only absent values; `discovery_url` fills an absent discovery point and
+wins over `issuer`; and no discovery runs when the merged endpoints already
+satisfy the selected flow. The host fetches a `discovery_url` exactly as
+supplied, and an issuer-derived URL otherwise.
+
+A sidecar never supplies a client secret, refresh token, or access token. A
+non-https `discovery_url` is `IM001`; a malformed document, a missing endpoint,
+or a non-https endpoint in the fetched document is `HY000`; a network or TLS
+failure is `08001`; an issuer mismatch is `IM001`. The host
+redacts `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` in
+diagnostics, trace, `Debug`, recorded HTTP bodies, and the `SQLDriverConnect`
+output string (`***`).
+
 # 6. The request and response contract for every operation
 
 The `oneof body` field selects the operation. An absent body is a protocol

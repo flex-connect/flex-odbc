@@ -3,10 +3,10 @@
 Tasks: `8-oauth-engine`, `8-oauth-interactive`, `8-oauth-host`, and
 `8-oauth-proxy` (fixture `8-oauth-proxy-fixture`). Contract:
 `8-oauth-system-trust-contract`, which supersedes the CA half of
-`8-oauth-ca-proxy-contract`.
+`8-oauth-ca-proxy-contract`, amended by `8-oauth-sidecar-discovery-contract`.
 Frozen contract for the coder; the architect owns this file.
 
-Normative sources: ADR 0009 decisions 4-8 (frozen design), the Reference digest
+Normative sources: ADR 0009 decisions 4-9 (frozen design), the Reference digest
 and shared contract in `README.md`, RFC 6749 §2.3.1, RFC 7636, RFC 8252, and
 OpenID Connect Discovery 1.0. There is no SQL Server capture. Static inference,
 bare credential values, and the auth-config wire shape are `auth-wire.md`. The WinHTTP
@@ -41,7 +41,8 @@ connection-string/DSN attributes.
 | `OAuth2ClientId` | conditional | public client identifier; required unless the sidecar auth-config supplies `default_client_id` |
 | `OAuth2ClientSecret` | conditional | secret for a confidential client; required for client credentials |
 | `OAuth2ClientAuth` | no | `basic` (default) or `post` |
-| `OAuth2Issuer` | conditional | issuer for OIDC discovery |
+| `OAuth2DiscoveryUrl` | conditional | exact OIDC discovery document URL (https); used instead of the issuer-derived URL |
+| `OAuth2Issuer` | conditional | issuer for OIDC discovery when `OAuth2DiscoveryUrl` is absent |
 | `OAuth2AuthorizationEndpoint` | conditional | authorization endpoint (https) |
 | `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
 | `OAuth2Scope` | no | space-delimited scope string |
@@ -61,20 +62,27 @@ Presets supply only non-secret defaults:
 
 | Preset | Flow | Requires |
 |---|---|---|
-| `oidc` | authorization code unless `OAuth2Flow` overrides | `OAuth2Issuer` (discovery supplies the endpoints) |
+| `oidc` | authorization code unless `OAuth2Flow` overrides | `OAuth2Issuer` or `OAuth2DiscoveryUrl` (discovery supplies the endpoints) |
 | `authorization_code` | authorization code | authorization and token endpoints |
 | `client_credentials` | client credentials | token endpoint, client id, client secret |
 
 - `OAuth2Flow` overrides the preset's flow. `client_credentials` requires a
   token endpoint and a client secret. `authorization_code` requires an
-  authorization endpoint, a token endpoint (or an issuer for discovery), and a
-  client id; the client secret is optional for a public client using PKCE.
+  authorization endpoint, a token endpoint (or an issuer or discovery URL for
+  discovery), and a client id; the client secret is optional for a public
+  client using PKCE.
 - `OAuth2ClientAuth` selects how a configured secret is presented at the token
   endpoint: HTTP Basic (default, RFC 6749 §2.3.1) or form
   `client_secret_post`. A public client sends only `client_id`.
-- An unknown preset or flow, a missing required key, a non-https endpoint, a
-  non-loopback redirect, or a timeout that is not a positive integer is
-  `IM001`.
+- An unknown preset or flow, a missing required key, a non-https endpoint
+  (including `OAuth2DiscoveryUrl`), a non-loopback redirect, or a timeout that
+  is not a positive integer is `IM001`.
+- `OAuth2DiscoveryUrl` is an explicit discovery point. When present it wins
+  over `OAuth2Issuer`, and the host fetches exactly that URL instead of
+  `<issuer>/.well-known/openid-configuration`. It is validated whenever
+  present, even when the selected flow makes no request (a pre-acquired access
+  token), so a non-https value is `IM001` rather than an ignored key. Any
+  `OAuth2*` key still selects the OAuth2 family.
 - A literal pre-acquired access token (`OAuth2AccessToken`) skips discovery
   and acquisition, so `OAuth2Issuer`, both endpoints, and `OAuth2ClientId` are
   not required; the OAuth2 family is satisfiable from the literal token alone.
@@ -184,23 +192,40 @@ there is no `OAuth2RedirectScheme` key.
 
 ### 2. Discovery (ADR 0009 §6)
 
-- When an endpoint is absent and `OAuth2Issuer` is known, fetch
-  `<issuer>/.well-known/openid-configuration` over HTTPS.
-- The document's `issuer` must match the configured issuer exactly (a trailing
-  slash is normalized); a mismatch is `IM001`.
-- `authorization_endpoint` and `token_endpoint` must be https and present;
-  malformed metadata is `HY000`; a network or TLS failure is `08001`.
-- Metadata is cached per normalized issuer (exactly one trailing `/` removed)
-  for a fixed five-minute TTL, measured from fetch completion on the
-  monotonic clock. A fresh entry (`now - fetched_at < 300 s`) is reused without
-  a request; a stale entry (`now - fetched_at >= 300 s`) is re-fetched, and a
-  successful fetch resets the TTL. There is no TTL configuration key.
+- When an endpoint is absent, the host discovers it. The discovery point is
+  chosen in this order: an explicit `OAuth2DiscoveryUrl`; else an explicit
+  `OAuth2Issuer`; else a sidecar `OAuth2Provider.discovery_url`; else a sidecar
+  `issuer`. An explicit key always beats the sidecar. Sidecar fields are read
+  only when the sidecar advertises `supports_auth_config`. The host fetches a
+  discovery URL exactly as supplied over HTTPS; for an issuer it fetches
+  `<issuer>/.well-known/openid-configuration`. No discovery runs when the
+  explicit and sidecar endpoints already satisfy the selected flow.
+- If an issuer is supplied (explicit or sidecar), the document's `issuer` must
+  match it exactly after exactly one trailing slash is normalized; a mismatch
+  is `IM001`. If no issuer is supplied, the document's `issuer` becomes the
+  effective issuer and no match is performed.
+- `authorization_endpoint`, `token_endpoint`, and
+  `device_authorization_endpoint` must be https when present, and the selected
+  flow's required endpoints must be present. Missing required metadata or a
+  non-https advertised endpoint is `HY000`; a non-https `OAuth2DiscoveryUrl` or
+  sidecar `discovery_url` is `IM001`; a network or TLS failure is `08001`.
+- Metadata is cached under a discovery cache key: the normalized supplied
+  issuer when one is configured (explicit or sidecar), else the exact discovery
+  URL. The document's issuer does not key the entry, so a fetch that adopts it
+  does not move the entry. The fixed five-minute TTL, expiry re-fetch,
+  token-transport-failure re-fetch, single-flight, and discard-on-expiry rules
+  below apply unchanged, keyed by this cache key. There is no TTL configuration
+  key.
+- An entry is fresh while `now - fetched_at < 300 seconds`, where `fetched_at`
+  is the monotonic time the fetch completed; a fresh entry is served without a
+  request. At `now - fetched_at >= 300 seconds` the entry is stale, and the
+  next acquisition re-fetches; a successful fetch resets `fetched_at`.
 - An expiry-triggered re-fetch that fails surfaces the ordinary discovery
   mapping — malformed JSON or a missing/non-https required endpoint `HY000`,
   issuer mismatch `IM001`, network or TLS failure `08001` — and discards the
   stale entry, so the next acquisition fetches again rather than serving
   metadata past its TTL.
-- Discovery is single-flight per normalized issuer: concurrent cold, expiry,
+- Discovery is single-flight per discovery cache key: concurrent cold, expiry,
   and token-failure re-fetches share one HTTP request.
 - A token request (code exchange, client-credentials, refresh, or device-code
   poll) against a discovered endpoint that fails with `08001` triggers one
@@ -312,17 +337,21 @@ run, in order:
    own state and sends no `connect`.
 
 Merge rules: explicit connection-string/DSN values win; the sidecar fills only
-absent client id, scope, and endpoints; a client secret, refresh token, or
-access token is never taken from the sidecar; if the application supplied no
-family key and the sidecar sets `required = OAUTH2`, the host selects OAuth2
-and uses the sidecar's `OAuth2Provider` metadata; an explicit family the
-sidecar does not list is rejected `28000` without switching families.
+absent client id, scope, endpoints, `discovery_url`, and
+`device_authorization_endpoint`; a sidecar `discovery_url` fills an absent
+discovery point and wins over a sidecar `issuer`; no discovery runs when the
+explicit or sidecar endpoints already satisfy the selected flow; a client
+secret, refresh token, or access token is never taken from the sidecar; if the
+application supplied no family key and the sidecar sets `required = OAUTH2`,
+the host selects OAuth2 and uses the sidecar's `OAuth2Provider` metadata; an
+explicit family the sidecar does not list is rejected `28000` without switching
+families.
 
 ### 7. SQLSTATE mapping (ADR 0009 §8)
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, or an `https://` proxy | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint (including a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`), non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, or an `https://` proxy | `IM001` |
 | Inferred OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the OAuth2 material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -330,7 +359,7 @@ sidecar does not list is rejected `28000` without switching families.
 | Auth-config exchange transport failure | `08001` |
 | OAuth2 `access_denied`, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
 | OAuth2 token/discovery endpoint network or TLS failure, including a certificate that does not chain to the system store, a proxy DNS/TCP failure, and a proxy 407 or refused CONNECT | `08001` |
-| Malformed OAuth2 HTTP or JSON response, or a missing/non-Bearer token type | `HY000` |
+| Malformed OAuth2 HTTP or JSON response, a missing/non-https required endpoint in the fetched discovery document, or a missing/non-Bearer token type | `HY000` |
 | Malformed authorization-code callback request (neither `code` nor `error`, an empty message, or an oversized message), or a custom-scheme callback channel that cannot be created | `HY000` |
 | Interactive consent timeout or local cancellation, including a custom-scheme callback consumed by another application or a helper that cannot forward | `HY008` |
 | Browser launch failure | `HY000` |
@@ -344,8 +373,9 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 - It binds no port, opens no socket, and installs no trust root; it returns
   fixed discovery and token responses and records only non-secret request
   fields. No external network.
-- It answers `/.well-known/openid-configuration` and the token endpoint, and
-  records the `grant_type`, `client_id`, `scope`, `state`, the presence of
+- It answers a supplied discovery URL (fetched verbatim) or
+  `/.well-known/openid-configuration` and the token endpoint, and records the
+  request URL, the `grant_type`, `client_id`, `scope`, `state`, the presence of
   `code_verifier`, and the request's `HttpPolicy`. It never records token
   values or trust material.
 - Deterministic: fixed JSON fixtures, no clock or socket, bounded waits, no
@@ -461,6 +491,15 @@ Discovery (`sdk/src/oauth/discovery.rs`):
 | `token_transport_failure_with_a_failed_refetch_keeps_the_previous_metadata` | A failed re-fetch leaves the cached endpoints and `fetched_at` unchanged and still reports the original `08001`. |
 | `non_transport_token_failure_does_not_refetch_discovery` | An OAuth `error` or a malformed token response issues no discovery GET. |
 | `explicit_token_endpoint_does_not_refetch_discovery` | With a configured token endpoint, a transport failure issues no discovery GET. |
+| `discovery_url_fetches_the_exact_supplied_url` | An explicit `OAuth2DiscoveryUrl` is fetched verbatim, not `<issuer>/.well-known/openid-configuration`. |
+| `explicit_discovery_point_wins_over_sidecar_provider` | An explicit `OAuth2DiscoveryUrl`/`OAuth2Issuer` beats a sidecar `discovery_url`/`issuer`. |
+| `sidecar_discovery_url_fills_an_absent_discovery_point_and_wins_over_sidecar_issuer` | With no explicit point, the sidecar `discovery_url` is fetched and the sidecar `issuer` is ignored. |
+| `no_discovery_when_explicit_or_sidecar_endpoints_are_complete` | Complete explicit or sidecar endpoints satisfy the flow and issue no discovery request. |
+| `non_https_discovery_url_is_im001` | A non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url` is `IM001` before any request. |
+| `discovery_url_issuer_must_match_when_supplied` | With an explicit or sidecar issuer, a document `issuer` mismatch is `IM001`; one trailing slash is normalized. |
+| `discovery_url_without_an_issuer_adopts_the_document_issuer` | With no supplied issuer, the document's `issuer` becomes the effective issuer and no match is performed. |
+| `discovery_cache_key_is_the_normalized_issuer_or_the_discovery_url` | A configured issuer keys by its normalized form; otherwise the exact discovery URL keys the entry; the document issuer does not key it. |
+| `sidecar_default_scope_is_the_full_space_delimited_string` | `OAuth2Provider.default_scope` is used as one space-delimited scope string; no repeated-scopes field exists. |
 
 Token requests and PKCE (`sdk/src/oauth/token.rs`, `sdk/src/oauth/pkce.rs`):
 
@@ -532,6 +571,7 @@ Transport policy (`sdk/src/oauth/http.rs`):
 | `pre_acquired_access_token_connects_without_network` | `OAuth2AccessToken` connects with the mock sidecar and no OIDC request. |
 | `supplied_ca_key_reports_im001_via_diag_rec` | A connection string that sets `OAuth2CaFile` or `OAuth2CaCert` is `SQL_ERROR`/`IM001` on the DBC before any network request, naming the system store. |
 | `invalid_proxy_value_reports_im001_via_diag_rec` | A malformed `OAuth2Proxy` is `SQL_ERROR`/`IM001` on the DBC before any network request. |
+| `non_https_sidecar_discovery_url_reports_im001_via_diag_rec` | Mock `auth-both` advertising an `http` `discovery_url`: `SQL_ERROR`/`IM001` on the DBC. |
 
 ### SDK conformance (`test-harness/tests/oauth_flows.rs`; completion modes also in `connection_driver_connect_prompt.rs`)
 
@@ -565,6 +605,10 @@ Transport policy (`sdk/src/oauth/http.rs`):
 | `discovery_ttl_is_enforced_end_to_end` | Two `SQLDriverConnect` calls to the same issuer within the injected clock's TTL issue one discovery GET; advancing past 300 s issues one more. |
 | `expired_discovery_refetch_failure_is_08001_end_to_end` | A scripted transport answers the first GET, then fails the expiry re-fetch; the connect is `SQL_ERROR`/`08001` on the DBC. |
 | `token_transport_failure_refetches_discovery_but_surfaces_08001` | A token `08001` triggers one discovery re-fetch; the connect still reports `08001`, the token request is not retried, and a later connect reuses the refreshed metadata. |
+| `sidecar_discovery_url_drives_discovery_end_to_end` | Mock `auth-both` with a discovery URL and no explicit endpoints: the host fetches that URL and connects. |
+| `explicit_discovery_url_wins_over_sidecar_provider` | An explicit `OAuth2DiscoveryUrl` is fetched; the sidecar's `discovery_url` is not. |
+| `non_https_sidecar_discovery_url_is_im001_end_to_end` | A non-https sidecar `discovery_url` is `SQL_ERROR`/`IM001` on the DBC. |
+| `discovery_url_issuer_mismatch_is_im001_end_to_end` | A fetched document whose `issuer` differs from the supplied issuer is `SQL_ERROR`/`IM001` on the DBC. |
 | `custom_scheme_connect_completes_through_the_registered_handler` | A registered scheme plus a test launcher that invokes the callback helper with a valid URI completes the connect; the authorization request carries the exact custom-scheme `redirect_uri`. |
 | `custom_scheme_unregistered_or_foreign_is_im001_without_browser_launch` | A missing registration or another application's `shell\open\command` is `SQL_ERROR`/`IM001` on the DBC and the launcher is never called. |
 | `custom_scheme_state_mismatch_is_28000_end_to_end` | A forwarded callback with a wrong `state` is `SQL_ERROR`/`28000`. |

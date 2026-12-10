@@ -45,6 +45,8 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 | `8-oauth-refresh-samples` | `auth-refresh-wire.md` | Rust/C#/Java sidecars accept, replace, reject, and zeroize the refreshed token; cross-implementation tests |
 | `8-oauth-protected-cache-adr` | `oauth-token-cache.md`, ADR 0009 decision 6 | Protected persistent token-cache contract: DPAPI per-user file store, persisted fields, partition-key validation, eviction, `invalid_grant` deletion, in-memory fallback, threat model, test override; docs only, no code |
 | `8-oauth-protected-cache` | `oauth-token-cache.md` | `ProtectedTokenStore` seam, DPAPI adapter, second-tier load/save/delete, and the hermetic seam tests |
+| `8-oauth-sidecar-discovery-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6, 9 | Sidecar `discovery_url`/`device_authorization_endpoint`, explicit `OAuth2DiscoveryUrl`, precedence, issuer, SQLSTATEs, cache key, echo redaction; docs only, no code |
+| `8-oauth-sidecar-discovery` | `oauth-flows.md` | Proto fields, key parsing, precedence, cache key, and redaction implementation |
 
 ## Normative sources and Reference digest
 
@@ -177,7 +179,7 @@ occurrence wins.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer or discovery URL, or with a configured client secret, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -228,9 +230,10 @@ then `auth`).
 - `MOCK_SIDECAR_AUTH_METHODS` is a comma list of `anonymous`, `basic`,
   `uid_only`, `bearer`, `api_key`, `oauth2`.
 - `MOCK_SIDECAR_AUTH_REQUIRED` is one family name or empty.
-- `MOCK_SIDECAR_AUTH_OAUTH2_ISSUER`, `_AUTHORIZATION_ENDPOINT`,
-  `_TOKEN_ENDPOINT`, `_SCOPE`, `_CLIENT_ID` populate `OAuth2Provider`; empty
-  means unset.
+- `MOCK_SIDECAR_AUTH_OAUTH2_ISSUER`, `_DISCOVERY_URL`,
+  `_AUTHORIZATION_ENDPOINT`, `_TOKEN_ENDPOINT`,
+  `_DEVICE_AUTHORIZATION_ENDPOINT`, `_SCOPE`, `_CLIENT_ID` populate
+  `OAuth2Provider`; empty means unset.
 - `MOCK_SIDECAR_AUTH_REJECT_FAMILY` names one family or `*` to reject at
   `connect` with `28000`.
 - `MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE` (with `MOCK_SIDECAR_MESSAGE`):
@@ -354,11 +357,17 @@ From ADR 0009 §9:
   is reported by category ("authentication failed"), with the OAuth `error`
   code when the authorization server supplied one, never the raw body.
 - The connection string is forwarded unchanged; neither the host nor the
-  sidecar logs it, and no wire trace may print it. A future trace facility must
-  redact `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
-  `OAuth2RefreshToken`, `AccessToken`, and `ApiKey`.
-- `OutConnectionString` echoes a secret only when the application supplied it
-  and never adds one the application did not supply. The echo is never logged.
+  sidecar logs it, and no wire trace may print it. Any trace facility redacts
+  `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`, `OAuth2RefreshToken`,
+  `AccessToken`, and `ApiKey`.
+- `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` never
+  appear in diagnostics, trace output, `Debug`, any recorded or logged HTTP
+  body, or the `SQLDriverConnect` output string.
+- `OutConnectionString` redacts each supplied `OAuth2AccessToken`,
+  `OAuth2RefreshToken`, and `OAuth2ClientSecret` value to `***`, even when the
+  application supplied it. For every other secret it echoes a value only when
+  the application supplied it and never adds one the application did not
+  supply. `PWD` echo behavior is unchanged, and the echo is never logged.
 - Token cache entries and the `code_verifier` are zeroized when dropped.
 
 ## Deferred items (ADR 0009 §10, one line each)
@@ -389,6 +398,9 @@ From ADR 0009 §9:
   `ScriptedTransport`, and a GH-runner-only tier provisions a test CA.
 - A discovery-metadata TTL is frozen by ADR 0009 decision 6 (**Discovery
   cache**) and `oauth-flows.md`; `8-oauth-discovery-ttl` implements it.
+- Sidecar-driven OAuth2 discovery is contract-frozen by
+  `8-oauth-sidecar-discovery-contract` and implemented by
+  `8-oauth-sidecar-discovery`.
 - Cancel-during-connect is frozen by ADR 0009 decision 11 and
   `cancel-connect.md`; `8-auth-cancel-connect` implements it. Until then the
   consent wait uses only `OAuth2InteractiveTimeoutMs`.

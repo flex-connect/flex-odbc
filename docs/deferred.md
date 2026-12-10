@@ -383,6 +383,28 @@ The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,
 `sdk/src/oauth/`, and the connect wiring). The entries below are the remaining
 v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
+### 2026-12-09 — Sidecar-driven OAuth2 discovery — contract frozen; implementation pending — open
+- Found by: architect, task `8-oauth-sidecar-discovery-contract`
+- Observed: the landed auth-config exchange carries `issuer`, full endpoints,
+  `default_scope`, and `default_client_id`, but has no `discovery_url` or
+  `device_authorization_endpoint`, and the host has no explicit
+  `OAuth2DiscoveryUrl` key. The `SQLDriverConnect` echo returns an
+  application-supplied OAuth2 access token, refresh token, or client secret
+  unchanged.
+- Expected: ADR 0009 decisions 4, 6, and 9 and
+  `docs/test-specs/phase-8/auth-wire.md` and `oauth-flows.md` freeze
+  `OAuth2Provider.discovery_url` (field 7) and
+  `device_authorization_endpoint` (field 8), the explicit
+  `OAuth2DiscoveryUrl` key, the explicit-then-sidecar precedence, exact-URL
+  fetching, issuer matching, the `IM001`/`HY000`/`08001` mapping, the discovery
+  cache key (normalized supplied issuer when known, else the discovery URL),
+  and echo redaction of `OAuth2AccessToken`, `OAuth2RefreshToken`, and
+  `OAuth2ClientSecret` to `***`. `PWD` is unchanged. There is no wire version
+  bump; the new fields are optional and gated by `supports_auth_config`.
+- Needed: the lane-1 task `8-oauth-sidecar-discovery` implements the proto
+  fields, key parsing, precedence, cache key, and redaction; no further design
+  work.
+
 ### 2026-12-07 — Vendor OAuth2 presets are not built into the host — open
 - Found by: architect, while writing ADR 0009
 - Observed: v1 presets are flow bundles (`oidc`, `authorization_code`,
