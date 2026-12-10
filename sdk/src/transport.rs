@@ -295,7 +295,6 @@ mod plan {
         /// the resolved classification and its material stay together.
         #[allow(dead_code)]
         pub(crate) loopback: bool,
-        pub(crate) ca_pem: Option<Secret<Vec<u8>>>,
         pub(crate) cert_pem: Option<Secret<Vec<u8>>>,
         pub(crate) key_pem: Option<Secret<Vec<u8>>>,
         pub(crate) token: Option<Secret<String>>,
@@ -346,10 +345,6 @@ mod plan {
             });
         }
 
-        let ca_pem = match &auth.ca {
-            Some(path) => Some(read_pem_certs(&resolve_path(base, path))?),
-            None => None,
-        };
         let cert_path = auth.cert.as_ref().map(|path| resolve_path(base, path));
         let key_path = auth.key.as_ref().map(|path| resolve_path(base, path));
         let cert_pem = match &cert_path {
@@ -379,7 +374,6 @@ mod plan {
             port: endpoint.port,
             server_name,
             loopback: classification.loopback,
-            ca_pem,
             cert_pem,
             key_pem,
             token,
@@ -727,7 +721,6 @@ mod tests {
         }
 
         fn write_identity(dir: &Path, identity: &TlsIdentity) {
-            write(dir, "ca.pem", identity.ca_cert.as_bytes());
             write(dir, "client.pem", identity.client_cert.as_bytes());
             write(dir, "client.key", identity.client_key.as_bytes());
         }

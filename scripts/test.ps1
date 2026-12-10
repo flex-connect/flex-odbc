@@ -302,6 +302,19 @@ try {
             throw "cargo build --release -p flex-odbc failed with exit code $LASTEXITCODE"
         }
 
+        # The ADR 0008 decision 11 test DLL carries the trust-root seam. It is a
+        # distinct artifact: the release DLL and its ODBC export table stay
+        # system-store-only.
+        Write-Host "Building the test DLL..." -ForegroundColor Cyan
+        cargo build -q -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+        if ($LASTEXITCODE -ne 0) {
+            throw "cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll failed with exit code $LASTEXITCODE"
+        }
+        $TestDll = Join-Path $RepoRoot "target\test-dll\debug\flex_odbc.dll"
+        if (-not (Test-Path $TestDll)) {
+            throw "flex_odbc.dll was not produced in target\test-dll."
+        }
+
         Write-Host "Building the setup DLL..." -ForegroundColor Cyan
         cargo build -q --release -p flex-odbc-setup
         if ($LASTEXITCODE -ne 0) {
@@ -357,8 +370,9 @@ try {
         }
 
         Write-Host "Running tests..." -ForegroundColor Cyan
-        # Pin the ABI suite to the release DLL this gate just built.
-        $env:FLEX_ODBC_DLL = $Dll
+        # Pin the ABI suite to the feature-enabled test DLL. A TLS conformance
+        # run must never load the system-store-only release DLL.
+        $env:FLEX_ODBC_DLL = $TestDll
         if ($Parallel) {
             Invoke-TestTiers -RepoRoot $RepoRoot -Throttle $Throttle
         } else {
@@ -381,7 +395,8 @@ try {
             Write-Warning "dumpbin.exe not found; skipping the export-table check."
         } else {
             $expected = @(Read-ExportList (Join-Path $RepoRoot "sdk\abi-tests\exported-symbols.txt"))
-            $actual = @(Get-DumpbinExports $Dumpbin $Dll | Where-Object { $_ -like 'SQL*' })
+            $allActual = @(Get-DumpbinExports $Dumpbin $Dll)
+            $actual = @($allActual | Where-Object { $_ -like 'SQL*' })
             $missing = @($expected | Where-Object { $actual -notcontains $_ })
             $unexpected = @($actual | Where-Object { $expected -notcontains $_ })
             if ($missing.Count -gt 0) {
@@ -391,6 +406,19 @@ try {
                 throw "Unexpected exports: $($unexpected -join ', ')"
             }
             Write-Host "All $($expected.Count) ODBC exports match $Dll." -ForegroundColor Green
+
+            # The test seam is compiled out of the release DLL.
+            $testOnly = @($allActual | Where-Object { $_ -like 'FlexOdbcTest*' })
+            if ($testOnly.Count -gt 0) {
+                throw "Release DLL exports test-only symbols: $($testOnly -join ', ')"
+            }
+            $testActual = @(Get-DumpbinExports $Dumpbin $TestDll)
+            foreach ($Name in @('FlexOdbcTestSetTrustRoots', 'FlexOdbcTestClearTrustRoots')) {
+                if ($testActual -notcontains $Name) {
+                    throw "Test DLL is missing the $Name export."
+                }
+            }
+            Write-Host "The release DLL exports no test seam; the test DLL exports both." -ForegroundColor Green
 
             $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
             if (-not (Test-Path $SetupDll)) {
@@ -461,11 +489,11 @@ try {
 
         if ($Parallel) {
             Write-Host "Running the harness matrix..." -ForegroundColor Cyan
-            Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $Dll -SampleCommands $SampleCommands -Throttle $Throttle
+            Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $TestDll -SampleCommands $SampleCommands -Throttle $Throttle
         } else {
             Write-Host "Running the cross-language host lifecycle through the DLL against all samples..." -ForegroundColor Cyan
             foreach ($Sample in $SampleCommands) {
-                cargo run -q -p flex-odbc-test-harness -- --dll $Dll --sidecar $Sample
+                cargo run -q -p flex-odbc-test-harness -- --dll $TestDll --sidecar $Sample
                 if ($LASTEXITCODE -ne 0) {
                     throw "Harness DLL lifecycle failed for $Sample"
                 }
@@ -480,7 +508,7 @@ try {
             }
 
             Write-Host "Running the replay and query tier through the DLL against the Rust sample..." -ForegroundColor Cyan
-            cargo run -q -p flex-odbc-test-harness -- --dll $Dll --replay --queries --sidecar "`"$Sidecar`""
+            cargo run -q -p flex-odbc-test-harness -- --dll $TestDll --replay --queries --sidecar "`"$Sidecar`""
             if ($LASTEXITCODE -ne 0) {
                 throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
             }

@@ -15,6 +15,11 @@ mod grpc_fixture;
 #[cfg(windows)]
 pub use grpc_fixture::{GrpcCommandServer, GrpcForwarder, split_command_line};
 
+#[cfg(windows)]
+mod test_trust;
+#[cfg(windows)]
+pub use test_trust::DllTrustRootsGuard;
+
 /// Saves the prior value of each environment variable on its first mutation
 /// and restores every saved variable in reverse order when dropped.
 ///

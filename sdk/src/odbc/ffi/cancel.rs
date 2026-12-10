@@ -195,11 +195,12 @@ mod tests {
     use super::*;
     use crate::config::test_support::TestDriverKey;
     use crate::config::{
-        REGISTRY_PROTOCOL_TYPE, REGISTRY_TRANSPORT_ENDPOINT, REGISTRY_TRANSPORT_TLS_CA,
-        REGISTRY_TRANSPORT_TLS_SERVER_NAME, REGISTRY_TRANSPORT_TOKEN_FILE,
+        REGISTRY_PROTOCOL_TYPE, REGISTRY_TRANSPORT_ENDPOINT, REGISTRY_TRANSPORT_TLS_SERVER_NAME,
+        REGISTRY_TRANSPORT_TOKEN_FILE,
     };
     use crate::ipc::PROTOCOL_VERSION;
     use crate::ipc::grpc::test_support::{TestServer, WAIT};
+    use crate::ipc::trust_roots::TrustRootsGuard;
     use crate::odbc::auth::{
         DeviceAuthorizationMode, ScriptedBrowser, ScriptedDeviceCodePresenter, ScriptedTransport,
         install_scripted_browser, install_scripted_device_code_presenter,
@@ -488,6 +489,7 @@ mod tests {
     struct TestSidecar {
         _dir: tempfile::TempDir,
         _identity: TlsIdentity,
+        _roots: TrustRootsGuard,
         _key: TestDriverKey,
         _server: TestServer,
     }
@@ -496,19 +498,19 @@ mod tests {
         let identity = TlsIdentity::generate();
         let server = TestServer::start_tls(service, &identity, false);
         let dir = tempfile::tempdir().expect("tempdir");
-        let ca = dir.path().join("ca.pem");
-        std::fs::write(&ca, identity.ca_cert.as_bytes()).expect("write the test CA");
+        let roots = TrustRootsGuard::install(identity.ca_cert.as_bytes())
+            .expect("install the test trust roots");
         let token = dir.path().join("token");
         std::fs::write(&token, b"test-token\n").expect("write the test token");
         let key = TestDriverKey::new();
         key.set(REGISTRY_TRANSPORT_ENDPOINT, server.endpoint());
         key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
-        key.set(REGISTRY_TRANSPORT_TLS_CA, &ca.display().to_string());
         key.set(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
         key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
         TestSidecar {
             _dir: dir,
             _identity: identity,
+            _roots: roots,
             _key: key,
             _server: server,
         }

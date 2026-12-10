@@ -145,15 +145,29 @@ fn tls_endpoint(plan: &GrpcClientPlan) -> Result<Endpoint, SidecarError> {
     })
 }
 
+/// The injected test roots, when the seam is compiled in.
+#[cfg(any(test, feature = "test-trust-roots"))]
+fn injected_roots() -> Option<Vec<u8>> {
+    crate::ipc::trust_roots::current()
+}
+
+/// The injected test roots; the seam is absent from a production build.
+#[cfg(not(any(test, feature = "test-trust-roots")))]
+fn injected_roots() -> Option<Vec<u8>> {
+    None
+}
+
 /// Build the client TLS configuration. TLS is mandatory; there is no plaintext
 /// production path.
+///
+/// The Windows system store is the only production trust source (ADR 0008
+/// decision 2). The test-only seam, when a bundle is injected, replaces just
+/// that root set.
 fn tls_config(plan: &GrpcClientPlan) -> Result<ClientTlsConfig, SidecarError> {
-    let tls = match &plan.ca_pem {
-        Some(ca) => ClientTlsConfig::new().ca_certificate(Certificate::from_pem(ca.expose())),
-        // The platform trust store is the root set when no CA file is
-        // configured; the two are never combined. Load it once here so an
-        // unusable store is a local configuration error rather than a later
-        // connect failure.
+    let tls = match injected_roots() {
+        Some(roots) => ClientTlsConfig::new().ca_certificate(Certificate::from_pem(roots)),
+        // Load the store once here so an unusable store is a local
+        // configuration error rather than a later connect failure.
         None => {
             let roots = rustls_native_certs::load_native_certs();
             if roots.certs.is_empty() {
@@ -1108,10 +1122,10 @@ mod tests {
         );
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let ca = write(dir.path(), "ca.pem", identity.ca_cert.as_bytes());
+        let _roots = crate::ipc::trust_roots::TrustRootsGuard::install(identity.ca_cert.as_bytes())
+            .expect("install the test trust roots");
         let token = write(dir.path(), "token", b"test-token\n");
         let auth = GrpcAuthKeys {
-            ca: Some(ca),
             server_name: Some("localhost".to_owned()),
             token_file: Some(token),
             ..GrpcAuthKeys::default()
@@ -1149,15 +1163,15 @@ mod tests {
     }
 
     #[test]
-    fn tls_with_configured_ca_and_server_name_opens_a_channel() {
+    fn tls_with_injected_roots_and_server_name_opens_a_channel() {
         let identity = TlsIdentity::generate();
         let server = TestServer::start_tls(Echo, &identity, false);
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let ca = write(dir.path(), "ca.pem", identity.ca_cert.as_bytes());
+        let _roots = crate::ipc::trust_roots::TrustRootsGuard::install(identity.ca_cert.as_bytes())
+            .expect("install the test trust roots");
         let token = write(dir.path(), "token", b"tls-token\n");
         let auth = GrpcAuthKeys {
-            ca: Some(ca),
             server_name: Some("localhost".to_owned()),
             token_file: Some(token),
             ..GrpcAuthKeys::default()
@@ -1199,10 +1213,11 @@ mod tests {
         let mismatched = TlsIdentity::generate_with(&["localhost"]);
         let mismatched_server = TestServer::start_tls(Echo, &mismatched, false);
         let dir = tempfile::tempdir().expect("tempdir");
-        let ca = write(dir.path(), "ca.pem", mismatched.ca_cert.as_bytes());
+        let _roots =
+            crate::ipc::trust_roots::TrustRootsGuard::install(mismatched.ca_cert.as_bytes())
+                .expect("install the test trust roots");
         let token = write(dir.path(), "token", b"tls-token\n");
         let mismatched_extra = GrpcAuthKeys {
-            ca: Some(ca),
             token_file: Some(token),
             ..GrpcAuthKeys::default()
         };
@@ -1219,13 +1234,13 @@ mod tests {
         let server = TestServer::start_tls(Echo, &identity, true);
 
         let dir = tempfile::tempdir().expect("tempdir");
-        let ca = write(dir.path(), "ca.pem", identity.ca_cert.as_bytes());
+        let _roots = crate::ipc::trust_roots::TrustRootsGuard::install(identity.ca_cert.as_bytes())
+            .expect("install the test trust roots");
         let client_cert = write(dir.path(), "client.pem", identity.client_cert.as_bytes());
         let client_key = write(dir.path(), "client.key", identity.client_key.as_bytes());
         let token = write(dir.path(), "token", b"tls-token\n");
 
         let with_cert = GrpcAuthKeys {
-            ca: Some(ca.clone()),
             server_name: Some("localhost".to_owned()),
             cert: Some(client_cert),
             key: Some(client_key),
@@ -1237,7 +1252,6 @@ mod tests {
         // A loopback token satisfies the credential rule, but the server still
         // requires the client certificate, so the handshake fails.
         let without_cert = GrpcAuthKeys {
-            ca: Some(ca),
             server_name: Some("localhost".to_owned()),
             token_file: Some(token),
             ..GrpcAuthKeys::default()

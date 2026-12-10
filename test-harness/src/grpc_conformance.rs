@@ -18,13 +18,16 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
+use flex_odbc::ipc::trust_roots::TrustRootsGuard;
 use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
 use flex_odbc_rust_sample::{Backend, CsvBackend, RequestRouter};
 use flex_odbc_server::{
     AuthToken, BoundServer, MAX_MESSAGE_SIZE, ServerConfig, ServerError, SessionFactory,
     SessionHandler, SessionReply, TlsIdentity, bind,
 };
-use flex_odbc_test_support::{DriverConfigFixture, EnvGuard, GrpcCommandServer};
+use flex_odbc_test_support::{
+    DllTrustRootsGuard, DriverConfigFixture, EnvGuard, GrpcCommandServer,
+};
 
 use crate::query_baselines::data_dir;
 use crate::{
@@ -90,22 +93,56 @@ pub struct GrpcConfigOptions<'a> {
 }
 
 /// A temporary driver key, PEM files, and token file, plus the process-global
-/// `FLEX_ODBC_SAMPLE_DATA` guard.
+/// `FLEX_ODBC_SAMPLE_DATA` guard and the test trust roots.
 pub struct GrpcConfig {
     _env: EnvGuard,
     _config: DriverConfigFixture,
+    // The linked SDK reads the in-process seam.
+    _roots: TrustRootsGuard,
+    // A separate DLL needs its own exported seam; absent for the linked SDK.
+    _dll_roots: Option<DllTrustRootsGuard>,
 }
 
 impl GrpcConfig {
     pub fn new(endpoint: SocketAddr, options: GrpcConfigOptions<'_>) -> Self {
+        let roots = TrustRootsGuard::install(options.ca_pem.as_bytes())
+            .expect("install the in-process test trust roots");
+        Self::build(endpoint, options, roots, None)
+    }
+
+    /// Like [`new`](Self::new), but inject into `mode`'s driver as well.
+    ///
+    /// A linked SDK reads the in-process seam; a DLL must export the
+    /// `test-trust-roots` seam, and a DLL without it is an explicit error.
+    pub fn for_mode(
+        mode: &DriverMode,
+        endpoint: SocketAddr,
+        options: GrpcConfigOptions<'_>,
+    ) -> Result<Self, String> {
+        let roots = TrustRootsGuard::install(options.ca_pem.as_bytes())
+            .map_err(|error| format!("install the in-process test trust roots: {error}"))?;
+        let dll_roots = match mode {
+            DriverMode::Library => None,
+            DriverMode::Dll(path) => Some(DllTrustRootsGuard::install_for(
+                path,
+                options.ca_pem.as_bytes(),
+            )?),
+        };
+        Ok(Self::build(endpoint, options, roots, dll_roots))
+    }
+
+    fn build(
+        endpoint: SocketAddr,
+        options: GrpcConfigOptions<'_>,
+        roots: TrustRootsGuard,
+        dll_roots: Option<DllTrustRootsGuard>,
+    ) -> Self {
         let config = DriverConfigFixture::new();
         config.set("ProtocolType", "protobuf");
         config.set(
             "TransportEndpoint",
             &format!("https://127.0.0.1:{}", endpoint.port()),
         );
-        let ca = write(config.dir(), "ca.pem", options.ca_pem.as_bytes());
-        config.set("TransportTlsCa", &ca.display().to_string());
         config.set("TransportTlsServerName", "localhost");
         if let Some(token) = options.token {
             let path = write(config.dir(), "token", format!("{token}\n").as_bytes());
@@ -124,6 +161,8 @@ impl GrpcConfig {
         Self {
             _env: env,
             _config: config,
+            _roots: roots,
+            _dll_roots: dll_roots,
         }
     }
 }
@@ -640,14 +679,15 @@ pub fn run_lifecycle(driver: &dyn DriverApi, config: &GrpcConfig) {
 pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<bool, String> {
     let pki = Pki::generate();
     let server = start_csv_server(&pki, Some(LOOPBACK_TOKEN), None);
-    let config = GrpcConfig::new(
+    let config = GrpcConfig::for_mode(
+        mode,
         server.local_addr(),
         GrpcConfigOptions {
             ca_pem: &pki.server_cert,
             token: Some(LOOPBACK_TOKEN),
             client: None,
         },
-    );
+    )?;
     let driver = mode.driver()?;
 
     if do_replay || do_queries {
@@ -721,18 +761,39 @@ impl LifecycleConfig for NoLifecycle {
     }
 }
 
-/// The registry key that points the driver at a started gRPC server.
-fn grpc_registry(server: &GrpcCommandServer) -> DriverConfigFixture {
+/// Trust injection for one CLI sidecar wave: the linked SDK reads the
+/// in-process seam, a separate DLL gets the same roots through its exports.
+/// Both variants are held only for their `Drop`.
+#[allow(dead_code)]
+enum InstalledRoots {
+    InProcess(TrustRootsGuard),
+    Dll(DllTrustRootsGuard),
+}
+
+/// The registry key that points the driver at a started gRPC server, plus the
+/// trust roots for the mode driving it.
+fn grpc_registry(
+    mode: &DriverMode,
+    server: &GrpcCommandServer,
+) -> Result<(DriverConfigFixture, InstalledRoots), String> {
+    let pem = std::fs::read(server.ca_path())
+        .map_err(|error| format!("read {}: {error}", server.ca_path().display()))?;
+    let roots = match mode {
+        DriverMode::Library => InstalledRoots::InProcess(
+            TrustRootsGuard::install(&pem)
+                .map_err(|error| format!("install the in-process test trust roots: {error}"))?,
+        ),
+        DriverMode::Dll(path) => InstalledRoots::Dll(DllTrustRootsGuard::install_for(path, &pem)?),
+    };
     let config = DriverConfigFixture::new();
     config.set("ProtocolType", "protobuf");
     config.set("TransportEndpoint", &server.endpoint());
-    config.set("TransportTlsCa", &server.ca_path().display().to_string());
     config.set("TransportTlsServerName", "localhost");
     config.set(
         "TransportTokenFile",
         &server.token_path().display().to_string(),
     );
-    config
+    Ok((config, roots))
 }
 
 /// The CLI `--sidecar` path: start each command once as a gRPC server,
@@ -767,7 +828,7 @@ pub fn run_cli_sidecars(
         env.set(crate::SAMPLE_DATA_ENV, data_dir());
         let server = GrpcCommandServer::start(command)
             .map_err(|error| format!("could not start {command}: {error}"))?;
-        let _config = grpc_registry(&server);
+        let (_config, _roots) = grpc_registry(mode, &server)?;
 
         let mut command_passed = true;
         let outcome = catch_unwind(AssertUnwindSafe(|| {

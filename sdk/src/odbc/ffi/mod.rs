@@ -22,6 +22,11 @@ mod diagnostics;
 mod env;
 mod statement;
 mod strings;
+#[cfg(feature = "test-trust-roots")]
+mod test_trust;
+
+#[cfg(feature = "test-trust-roots")]
+pub use test_trust::{FlexOdbcTestClearTrustRoots, FlexOdbcTestSetTrustRoots};
 
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 pub use cancel::{SQLCancel, SQLCancelHandle};

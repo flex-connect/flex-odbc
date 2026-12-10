@@ -7,6 +7,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
+use flex_odbc::ipc::trust_roots::TrustRootsGuard;
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::{DriverConfigFixture, EnvGuard, GrpcCommandServer};
 
@@ -26,7 +27,7 @@ struct MockGrpc {
     addr: SocketAddr,
     // Kept last so the material files outlive the child.
     _dir: tempfile::TempDir,
-    ca: PathBuf,
+    _roots: TrustRootsGuard,
     token: PathBuf,
     lines: Arc<Mutex<Vec<String>>>,
 }
@@ -39,12 +40,16 @@ impl MockGrpc {
             "127.0.0.1".to_owned(),
         ])
         .expect("mint the test certificate");
+        let pem = cert.pem();
         let ca = dir.path().join("server.pem");
         let key = dir.path().join("server-key.pem");
         let token = dir.path().join("token");
-        std::fs::write(&ca, cert.pem()).expect("write certificate");
+        std::fs::write(&ca, &pem).expect("write certificate");
         std::fs::write(&key, signing_key.serialize_pem()).expect("write key");
         std::fs::write(&token, "fixture-token\n").expect("write token");
+        // The linked driver reads this process-global seam instead of a
+        // `TransportTlsCa` key.
+        let roots = TrustRootsGuard::install(pem.as_bytes()).expect("install the test trust roots");
 
         let mut child = Command::new(mock())
             .args([
@@ -92,7 +97,7 @@ impl MockGrpc {
             child,
             addr,
             _dir: dir,
-            ca,
+            _roots: roots,
             token,
             lines,
         }
@@ -105,7 +110,6 @@ impl MockGrpc {
             "TransportEndpoint",
             &format!("https://127.0.0.1:{}", self.addr.port()),
         );
-        config.set("TransportTlsCa", &self.ca.display().to_string());
         config.set("TransportTlsServerName", "localhost");
         config.set("TransportTokenFile", &self.token.display().to_string());
         config
@@ -284,11 +288,12 @@ fn mock_honors_the_sqlstate_switches() {
     env.set("MOCK_SIDECAR_SQLSTATE", "28000");
     env.set("MOCK_SIDECAR_MESSAGE", "grpc mock rejection");
     let server = GrpcCommandServer::start(&mock_command()).expect("start the gRPC mock");
+    let pem = std::fs::read(server.ca_path()).expect("read the fixture certificate");
+    let _roots = TrustRootsGuard::install(&pem).expect("install the test trust roots");
 
     let config = DriverConfigFixture::new();
     config.set("ProtocolType", "protobuf");
     config.set("TransportEndpoint", &server.endpoint());
-    config.set("TransportTlsCa", &server.ca_path().display().to_string());
     config.set("TransportTlsServerName", "localhost");
     config.set(
         "TransportTokenFile",
@@ -341,8 +346,11 @@ fn fixture_writes_the_grpc_registry_key() {
         endpoint.starts_with("https://127.0.0.1:"),
         "endpoint: {endpoint}"
     );
-    let ca = config.get("TransportTlsCa").expect("TransportTlsCa");
-    assert!(Path::new(&ca).exists(), "CA file {ca} should exist");
+    assert_eq!(
+        config.get("TransportTlsCa"),
+        None,
+        "the fixture selects trust roots through the test seam, not a key"
+    );
     assert_eq!(
         config.get("TransportTlsServerName").as_deref(),
         Some("localhost")
@@ -357,6 +365,37 @@ fn fixture_writes_the_grpc_registry_key() {
     assert_eq!(config.get("TransportType"), None);
     assert_eq!(config.get("SidecarCommand"), None);
     assert_eq!(config.get("IpcTimeoutMs"), None);
+}
+
+#[test]
+fn a_stale_transport_tls_ca_is_ignored() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.txt");
+    let pidfile = temp.path().join("pid.txt");
+    let env = EnvGuard::new();
+    env.set("MOCK_SIDECAR_REPORT", &report);
+    env.set("MOCK_SIDECAR_PIDFILE", &pidfile);
+    env.remove("MOCK_SIDECAR_MODE");
+
+    let mock = MockGrpc::start();
+    let config = mock.config();
+    // ADR 0008 decision 1: a stale value is unknown, ignored, and selects no
+    // roots. The seam's injected root is the only trust source.
+    let stale = temp.path().join("stale-ca.pem");
+    config.set("TransportTlsCa", &stale.display().to_string());
+
+    let files = Files {
+        report: report.clone(),
+        pidfile: pidfile.clone(),
+    };
+    run_ok_path(
+        &LibraryDriver::default(),
+        &files,
+        Expectations {
+            report: true,
+            pidfile: true,
+        },
+    );
 }
 
 #[test]

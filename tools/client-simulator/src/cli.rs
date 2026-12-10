@@ -1,8 +1,8 @@
 //! Command-line parsing and mode dispatch.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use flex_odbc_test_harness::SidecarConfig;
+use flex_odbc_test_harness::{DllTrustRootsGuard, SidecarConfig};
 
 use crate::direct::DirectBackend;
 use crate::dm::DmBackend;
@@ -24,7 +24,12 @@ Replay directly against flex-odbc (no Driver Manager):
 
 Replay through the Windows Driver Manager (opt-in, needs a registered DSN):
   client-simulator replay --fixture <fixture.json> --dm --dsn <name> \
-[--summary] [--strict] [--sample-sql]
+[--test-trust-dll <dll> --test-trust-roots <pem>] [--summary] [--strict] [--sample-sql]
+
+With --dm, --test-trust-dll preloads the feature-enabled test DLL and
+--test-trust-roots injects the minted server certificate PEM through the
+ADR 0008 decision 11 seam; both are required together. Without them the driver
+trusts the Windows system store.
 
 Direct mode is hermetic. `--sidecar` defaults to the Rust sample sidecar in
 `target\\debug`. DM mode skips with a clear message when the DSN is not
@@ -57,6 +62,8 @@ pub struct ReplayArgs {
     pub dm: bool,
     pub dsn: Option<String>,
     pub sample_sql: bool,
+    pub test_trust_dll: Option<PathBuf>,
+    pub test_trust_roots: Option<PathBuf>,
 }
 
 /// Parse and run the command line.
@@ -135,6 +142,8 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
     let mut dm = false;
     let mut dsn = None;
     let mut sample_sql = false;
+    let mut test_trust_dll = None;
+    let mut test_trust_roots = None;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -149,12 +158,24 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
             "--dm" => dm = true,
             "--dsn" => dsn = Some(value(&mut args, "--dsn")?),
             "--sample-sql" => sample_sql = true,
+            "--test-trust-dll" => {
+                test_trust_dll = Some(PathBuf::from(value(&mut args, "--test-trust-dll")?));
+            }
+            "--test-trust-roots" => {
+                test_trust_roots = Some(PathBuf::from(value(&mut args, "--test-trust-roots")?));
+            }
             "-h" | "--help" => return Ok(Command::Help),
             other => return Err(format!("unknown replay argument '{other}'\n\n{USAGE}")),
         }
     }
 
     let fixture = fixture.ok_or_else(|| format!("replay requires --fixture\n\n{USAGE}"))?;
+    if test_trust_dll.is_some() != test_trust_roots.is_some() {
+        return Err("--test-trust-dll and --test-trust-roots must be used together".to_owned());
+    }
+    if !dm && (test_trust_dll.is_some() || test_trust_roots.is_some()) {
+        return Err("--test-trust-dll and --test-trust-roots require --dm".to_owned());
+    }
     if dm {
         if direct || library || dll.is_some() || !sidecars.is_empty() {
             return Err(
@@ -191,7 +212,16 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
         dm,
         dsn,
         sample_sql,
+        test_trust_dll,
+        test_trust_roots,
     }))
+}
+
+/// Inject the minted server certificate into the DLL the Driver Manager loads.
+fn install_test_trust(dll: &Path, roots: &Path) -> Result<DllTrustRootsGuard, String> {
+    let pem = std::fs::read(roots)
+        .map_err(|error| format!("could not read {}: {error}", roots.display()))?;
+    DllTrustRootsGuard::install_for(dll, &pem)
 }
 
 fn value(args: &mut impl Iterator<Item = String>, flag: &str) -> Result<String, String> {
@@ -257,6 +287,13 @@ fn replay(args: ReplayArgs) -> Result<(), String> {
     };
 
     if args.dm {
+        // The Driver Manager loads the registered DLL in this process, so
+        // preloading the same path and injecting roots reaches the module the
+        // DM calls. The guard clears the roots after the replay.
+        let _roots = match (&args.test_trust_dll, &args.test_trust_roots) {
+            (Some(dll), Some(roots)) => Some(install_test_trust(dll, roots)?),
+            _ => None,
+        };
         let dsn = args.dsn.clone().unwrap_or_default();
         let mut backend = DmBackend::new(&dsn)?;
         let report = replay::run(&fixture, &mut backend, &options);

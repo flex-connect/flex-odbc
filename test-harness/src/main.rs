@@ -2,7 +2,9 @@ use std::path::PathBuf;
 use std::process::ExitCode;
 
 use flex_odbc_test_harness::grpc_conformance;
-use flex_odbc_test_harness::{DriverMode, configured_sidecar_commands, dm, target_dir};
+use flex_odbc_test_harness::{
+    DllTrustRootsGuard, DriverMode, configured_sidecar_commands, dm, target_dir,
+};
 
 fn main() -> ExitCode {
     match run() {
@@ -22,6 +24,8 @@ fn run() -> Result<bool, String> {
     let mut dsn: Option<String> = None;
     let mut do_dm = false;
     let mut dm_config_failure: Option<dm::ConfigFailureShape> = None;
+    let mut test_trust_dll: Option<PathBuf> = None;
+    let mut test_trust_roots: Option<PathBuf> = None;
     let mut do_replay = false;
     let mut do_queries = false;
     let mut args = std::env::args().skip(1);
@@ -52,6 +56,16 @@ fn run() -> Result<bool, String> {
                     })?);
             }
             "--dsn" => dsn = Some(args.next().ok_or("--dsn needs a name")?),
+            "--test-trust-dll" => {
+                test_trust_dll = Some(PathBuf::from(
+                    args.next().ok_or("--test-trust-dll needs a path")?,
+                ));
+            }
+            "--test-trust-roots" => {
+                test_trust_roots = Some(PathBuf::from(
+                    args.next().ok_or("--test-trust-roots needs a PEM path")?,
+                ));
+            }
             "--replay" => do_replay = true,
             "--queries" => do_queries = true,
             "-h" | "--help" => {
@@ -64,6 +78,19 @@ fn run() -> Result<bool, String> {
 
     if dm_config_failure.is_some() && !do_dm {
         return Err(format!("--dm-config-failure requires --dm\n\n{}", usage()));
+    }
+
+    if (test_trust_dll.is_some() || test_trust_roots.is_some()) && !do_dm {
+        return Err(format!(
+            "--test-trust-dll and --test-trust-roots require --dm\n\n{}",
+            usage()
+        ));
+    }
+    if test_trust_dll.is_some() != test_trust_roots.is_some() {
+        return Err(format!(
+            "--test-trust-dll and --test-trust-roots must be used together\n\n{}",
+            usage()
+        ));
     }
 
     if do_dm {
@@ -94,6 +121,13 @@ fn run() -> Result<bool, String> {
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
+        // The Driver Manager loads the registered DLL in this process, so
+        // preloading the same path and injecting roots reaches the module the
+        // DM calls. The guard clears the roots after the run.
+        let _roots = match (test_trust_dll, test_trust_roots) {
+            (Some(dll), Some(roots)) => Some(install_test_trust(&dll, &roots)?),
+            _ => None,
+        };
         return Ok(match dm_config_failure {
             Some(shape) => dm::run_config_failure(shape, &dsn).succeeded(),
             None => dm::run(&dsn).succeeded(),
@@ -116,6 +150,16 @@ fn run() -> Result<bool, String> {
         return grpc_conformance::run_cli(&mode, do_replay, do_queries);
     }
     grpc_conformance::run_cli_sidecars(&mode, &commands, do_replay, do_queries)
+}
+
+/// Inject the minted server certificate into the DLL the Driver Manager loads.
+fn install_test_trust(
+    dll: &std::path::Path,
+    roots: &std::path::Path,
+) -> Result<DllTrustRootsGuard, String> {
+    let pem = std::fs::read(roots)
+        .map_err(|error| format!("could not read {}: {error}", roots.display()))?;
+    DllTrustRootsGuard::install_for(dll, &pem)
 }
 
 fn default_mode() -> DriverMode {
@@ -159,6 +203,7 @@ fn newest_driver_dll() -> Option<PathBuf> {
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
+                              [--test-trust-dll <path> --test-trust-roots <pem>]
 
 Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
 non-ASCII, free) against each sidecar implementation. With --replay, runs the
@@ -210,6 +255,14 @@ with one it starts each command once as a gRPC server.
                        record and a SUMMARY line per case, and classifies the
                        chain pass-through or dm-substituted.
   --dsn <name>         Registered data source name for --dm; required with it.
+  --test-trust-dll <path>
+  --test-trust-roots <pem>
+                       With --dm, preload the feature-enabled test DLL and
+                       inject the server certificate PEM through the ADR 0008
+                       decision 11 seam. The Driver Manager loads that same
+                       module in this process. Both flags are required
+                       together; without them the driver trusts the Windows
+                       system store.
 
 Example:
   flex-odbc-test-harness --dll target/release/flex_odbc.dll --sidecar \"my-sidecar\"

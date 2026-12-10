@@ -20,6 +20,21 @@ pub(super) fn guard(body: impl FnOnce() -> SQLRETURN) -> SQLRETURN {
     }
 }
 
+/// Panic firewall for a non-ODBC export that returns its own value.
+#[cfg(feature = "test-trust-roots")]
+pub(super) fn guard_value<T>(fallback: T, body: impl FnOnce() -> T) -> T {
+    match catch_unwind(AssertUnwindSafe(body)) {
+        Ok(value) => value,
+        Err(_) => fallback,
+    }
+}
+
+/// Panic firewall for a non-ODBC export that returns nothing.
+#[cfg(feature = "test-trust-roots")]
+pub(super) fn guard_unit(body: impl FnOnce()) {
+    let _ = catch_unwind(AssertUnwindSafe(body));
+}
+
 /// Panic firewall that also records a diagnostic on the handle the caller used.
 ///
 /// Without this, a panic would return `SQL_ERROR` while a following
