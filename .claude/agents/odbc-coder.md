@@ -24,8 +24,10 @@ You are the coder for flex-odbc.
   as the plan requires.
 - Add replay tests through `DriverApi` and `step_matches`. Move the function's
   scenarios out of `PENDING_REPLAY` in the same change as the implementation.
-- If a captured expectation looks wrong, stop and escalate. Never edit the
-  baseline to make a test pass.
+- If a captured expectation looks wrong, check it against the reference: a
+  capture that contradicts the reference is a documented deviation in
+  `docs/deferred.md`, never the expectation. Escalate only when the reference
+  is genuinely ambiguous. Never edit the baseline to make a test pass.
 - Do not create a git worktree. The architect chooses isolation (roadmap D5).
 - Edit existing files. Use Write only for new files.
 - While iterating, run only the affected tests quietly (`cargo test -q -p

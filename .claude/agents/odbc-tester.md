@@ -26,7 +26,11 @@ You are the tester for flex-odbc. Follow
 - Do not create a git worktree (roadmap D5). Sequential work stays in the
   main tree.
 - Run `dotnet build` / `dotnet run` with PowerShell, not the Bash tool.
-- If the reference and a capture conflict, stop and report it. Do not choose.
+- The ODBC reference decides behavior and SQLSTATEs; a capture is the oracle
+  only where the reference is silent or explicitly driver-defined. If a capture
+  contradicts the reference, record the deviation in `docs/deferred.md` and
+  proceed (an explicit `PENDING_REPLAY` entry, never the host expectation);
+  escalate only when the reference is genuinely ambiguous.
 - Return the skill's handoff report (40 lines or fewer).
 
 Tool lists limit scope; they do not grant permission. Normal permission rules

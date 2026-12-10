@@ -13,7 +13,11 @@ Evidence commands used throughout:
 - `git grep -n "fn SQLFetchScroll\|fn SQLExtendedFetch" sdk/src` →
   `sdk/src/odbc/ffi/statement.rs:1623,1649`
 - `git grep -c '^SQL' sdk/abi-tests/exported-symbols.txt` → **88**
-- `git grep -c '^SQL.*W$' sdk/abi-tests/exported-symbols.txt` → **26**
+- `git grep -c '^SQL.*W$' sdk/abi-tests/exported-symbols.txt` → **26** — an
+  undercount: four lines carry a trailing note (`SQLDriverConnectW direct`,
+  `SQLExecDirectW direct`, `SQLColAttributeW direct`, `SQLGetInfoW direct`).
+  The correct count is **30** wide symbols (`^SQL\S*W(\s|$)`), so D2 is a false
+  positive and README's "30 wide" is right.
 - `git grep -n "connect_grpc" sdk/src/sidecar.rs` → `:42,51` (no `spawn`)
 - `git grep -n "tonic" scripts/test.ps1` → `:119-121` (tonic required in the
   default tree)
@@ -195,34 +199,35 @@ The Status line ("No implementation yet") and the "Queued, in order" bullets
 
 ## Documentation drift
 
-"Deferred" means the file is outside this task's `touches` or is a `.claude/`
-rule the brief protects; the finding is recorded here for a follow-up docs
-pass. Existing `docs/deferred.md` entries are cited where one already covers
-the item.
+"Deferred" meant the file was outside the task's `touches` or was a `.claude/`
+rule the brief protected; the finding was recorded for a follow-up docs pass.
+**That pass landed on 2026-12-09, and D1–D21 are now closed.** The disposition
+column records where each item was fixed; D2's stale claim was the audit's own
+undercount, not a document defect.
 
 | ID | File:line | Stale claim | Code evidence | Disposition |
 |---|---|---|---|---|
-| D1 | `README.md:32-41,50-51` | 4-byte framing over stdin/stdout, pipe default, `grpc` feature build | `sdk/src/ipc/mod.rs:1-4`, `sdk/src/config.rs:333-334`, `scripts/test.ps1:119-121` | deferred |
-| D2 | `README.md:17` | "30 wide `SQL...W` forms" | export table has 26 wide symbols | deferred |
-| D3 | `BUILD.md:3-16,63-94,204-245,366-374` | spawns a sidecar process; `SidecarCommand`, `TransportType`, `IpcTimeoutMs`; `--features grpc` | gRPC-only code; tonic always built; no feature | deferred |
-| D4 | `BUILD.md:58-60` | required `dm-tier` check name | already recorded open in `docs/deferred.md` (2026-12-08 "Stale `dm-tier` references") | deferred |
-| D5 | `DEVELOPMENT.md:19-22` | pipe framing, `src/supervisor.rs`, feature-gated gRPC client | `supervisor.rs` absent; `sdk/src/ipc/mod.rs:56` (`pub mod grpc;`, ungated) | deferred |
-| D6 | `DEVELOPMENT.md:67-72,106` | config keys include `SidecarCommand`, `TransportType`, `IpcTimeoutMs` | `sdk/src/config.rs:333-334` treats them as unknown | deferred |
-| D7 | `DEVELOPMENT.md:325,346-355` | gRPC tier is feature-gated; `--grpc` names a missing feature | `test-harness/tests/cli_usage.rs:8-14` asserts `--grpc` is rejected | deferred |
-| D8 | `DEVELOPMENT.md:850` | "`SQLCancel`/`SQLCancelHandle` (not exported yet)" | `sdk/src/odbc/ffi/cancel.rs:21,40`; export table lines 38-39 | deferred |
-| D9 | `DEVELOPMENT.md:853-855` | Windows Job Object / idle sidecar reuse | process path removed by ADR 0007 §6 | deferred |
-| D10 | `DEVELOPMENT.md:937-944` | 4-byte framing, spawn at `SQLAllocEnv`, `ipc.timeout.ms` cancel frame | gRPC-only code; `sdk/src/session.rs:26-29` | deferred |
-| D11 | `CLAUDE.md:13-15,94,210-221` | "length-prefixed protobuf on stdin/stdout"; only `pipe` implemented; spawn/kill/reap at ENV alloc/free | `sdk/src/ipc/mod.rs:1-4`; `sdk/src/config.rs:400-414`; `sdk/src/sidecar.rs:42,51` | deferred (guarded file) |
-| D12 | `docs/grpc-deployment.md:4,14,19-31,50-54,262,275-278` | default build is pipe-only; enable with `--features grpc`; `SidecarCommand`/`IpcTimeoutMs`/`TransportType=pipe` | gRPC-only code; no feature | deferred |
-| D13 | `docs/architecture/agreed-findings.md:3,35-58,146` | pipe-era evidence (`frame.rs`, `supervisor.rs`), "remote transport … not an `ipc.mode`" | those files are gone; the document is explicitly a 2026-12-05 snapshot at `390d45d` | historical; F8 ("docs describe replaced behavior") remains open |
+| D1 | `README.md:32-41,50-51` | 4-byte framing over stdin/stdout, pipe default, `grpc` feature build | `sdk/src/ipc/mod.rs:1-4`, `sdk/src/config.rs:333-334`, `scripts/test.ps1:119-121` | fixed in the 2026-12-09 docs closeout |
+| D2 | `README.md:17` | "30 wide `SQL...W` forms" | **false positive:** the export table has 30 wide symbols; the audit's `^SQL.*W$` regex missed four annotated lines. README is correct | closed, no change |
+| D3 | `BUILD.md:3-16,63-94,204-245,366-374` | spawns a sidecar process; `SidecarCommand`, `TransportType`, `IpcTimeoutMs`; `--features grpc` | gRPC-only code; tonic always built; no feature | fixed in the 2026-12-09 docs closeout |
+| D4 | `BUILD.md:58-60` | required `dm-tier` check name | already recorded open in `docs/deferred.md` (2026-12-08 "Stale `dm-tier` references") | fixed in the 2026-12-09 docs closeout |
+| D5 | `DEVELOPMENT.md:19-22` | pipe framing, `src/supervisor.rs`, feature-gated gRPC client | `supervisor.rs` absent; `sdk/src/ipc/mod.rs:56` (`pub mod grpc;`, ungated) | fixed in the 2026-12-09 docs closeout |
+| D6 | `DEVELOPMENT.md:67-72,106` | config keys include `SidecarCommand`, `TransportType`, `IpcTimeoutMs` | `sdk/src/config.rs:333-334` treats them as unknown | fixed in the 2026-12-09 docs closeout |
+| D7 | `DEVELOPMENT.md:325,346-355` | gRPC tier is feature-gated; `--grpc` names a missing feature | `test-harness/tests/cli_usage.rs:8-14` asserts `--grpc` is rejected | fixed in the 2026-12-09 docs closeout |
+| D8 | `DEVELOPMENT.md:850` | "`SQLCancel`/`SQLCancelHandle` (not exported yet)" | `sdk/src/odbc/ffi/cancel.rs:21,40`; export table lines 38-39 | fixed in the 2026-12-09 docs closeout |
+| D9 | `DEVELOPMENT.md:853-855` | Windows Job Object / idle sidecar reuse | process path removed by ADR 0007 §6 | fixed in the 2026-12-09 docs closeout |
+| D10 | `DEVELOPMENT.md:937-944` | 4-byte framing, spawn at `SQLAllocEnv`, `ipc.timeout.ms` cancel frame | gRPC-only code; `sdk/src/session.rs:26-29` | fixed in the 2026-12-09 docs closeout |
+| D11 | `CLAUDE.md:13-15,94,210-221` | "length-prefixed protobuf on stdin/stdout"; only `pipe` implemented; spawn/kill/reap at ENV alloc/free | `sdk/src/ipc/mod.rs:1-4`; `sdk/src/config.rs:400-414`; `sdk/src/sidecar.rs:42,51` | fixed in this PR (`CLAUDE.md`) |
+| D12 | `docs/grpc-deployment.md:4,14,19-31,50-54,262,275-278` | default build is pipe-only; enable with `--features grpc`; `SidecarCommand`/`IpcTimeoutMs`/`TransportType=pipe` | gRPC-only code; no feature | fixed in the 2026-12-09 docs closeout |
+| D13 | `docs/architecture/agreed-findings.md:3,35-58,146` | pipe-era evidence (`frame.rs`, `supervisor.rs`), "remote transport … not an `ipc.mode`" | those files are gone; the document is explicitly a 2026-12-05 snapshot at `390d45d` | historical; superseded by the 2026-12-09 re-run in the same file |
 | D14 | `docs/architecture/grpc-runtime-spike.md:3-12` | "no implementation is committed" | implementation is committed; the document is a dated spike | historical; no change |
-| D15 | `.claude/rules/wire-protocol.md:18,64-66,76-77,88-91` | 4-byte framing, process spawn/reap, `ipc.timeout.ms`, pipe writer | gRPC-only code | deferred (also open in `docs/deferred.md`, 2026-12-07) |
-| D16 | `.claude/rules/odbc-behavior.md:34,59-61,163,268-269,403-404,453,492` | sixteen wide entrypoints; cancel kills the sidecar; descriptor access not implemented; row-wise/array binding deferred; 55 exports; "Only `SQLForeignKeys` remains"; `SQLPrimaryKeysW` is Phase 5 | 26 wide, 88 exports; descriptor and row-wise/array exports/code landed; `SQLForeignKeys` and `SQLPrimaryKeysW` are exported; a missed deadline keeps the session | deferred (rule file) |
-| D17 | `docs/roadmap.md:11` | 86 exported entrypoints | export table has 88 | deferred (not a ledger row) |
-| D18 | `docs/roadmap.md:47` | descriptor field access and row-wise/array binding remain pending | exports and `attributes.rs` | deferred (not a ledger row) |
-| D19 | `docs/roadmap.md:409-411` | scrollable cursors and `SQLExtendedFetch` are queued | `statement.rs:1623,1649` | fixed in this PR (Phase 9 narrative updated) |
-| D20 | `docs/roadmap.md:486-496` | remote/gRPC transport queued; read timeouts/cancel "landed" with sample hooks deferred to gRPC | gRPC is the only transport; cancellation exported | deferred (not a ledger row) |
-| D21 | `docs/deferred.md:3038-3044,3114-3118,3140-3143` | says every spawned sidecar is in a Job Object and #22's follow-up is open; says a default build has no gRPC transport and needs the `grpc` feature; says `SQLFreeHandle(ENV)` kills/reaps the child; says fetch is "when implemented" | the sidecar process is gone (`sdk/src/sidecar.rs:42,51`); tonic is always built (`scripts/test.ps1:119-121`); fetch is implemented (`sdk/src/odbc/ffi/statement.rs:1600`) | deferred (the log is a living record; the Phase 7 docs pass should resolve these) |
+| D15 | `.claude/rules/wire-protocol.md:18,64-66,76-77,88-91` | 4-byte framing, process spawn/reap, `ipc.timeout.ms`, pipe writer | gRPC-only code | fixed in this PR (`.claude/rules/wire-protocol.md`) |
+| D16 | `.claude/rules/odbc-behavior.md:34,59-61,163,268-269,403-404,453,492` | sixteen wide entrypoints; cancel kills the sidecar; descriptor access not implemented; row-wise/array binding deferred; 55 exports; "Only `SQLForeignKeys` remains"; `SQLPrimaryKeysW` is Phase 5 | 30 wide, 88 exports; descriptor and row-wise/array exports/code landed; `SQLForeignKeys` and `SQLPrimaryKeysW` are exported; a missed deadline keeps the session | fixed in this PR (`.claude/rules/odbc-behavior.md`) |
+| D17 | `docs/roadmap.md:11` | 86 exported entrypoints | export table has 88 | fixed in the 2026-12-09 docs closeout |
+| D18 | `docs/roadmap.md:47` | descriptor field access and row-wise/array binding remain pending | exports and `attributes.rs` | fixed in the 2026-12-09 docs closeout |
+| D19 | `docs/roadmap.md:409-411` | scrollable cursors and `SQLExtendedFetch` are queued | `statement.rs:1623,1649` | fixed in the audit PR (Phase 9 narrative updated) |
+| D20 | `docs/roadmap.md:486-496` | remote/gRPC transport queued; read timeouts/cancel "landed" with sample hooks deferred to gRPC | gRPC is the only transport; cancellation exported | fixed in the 2026-12-09 docs closeout |
+| D21 | `docs/deferred.md:3038-3044,3114-3118,3140-3143` | says every spawned sidecar is in a Job Object and #22's follow-up is open; says a default build has no gRPC transport and needs the `grpc` feature; says `SQLFreeHandle(ENV)` kills/reaps the child; says fetch is "when implemented" | the sidecar process is gone (`sdk/src/sidecar.rs:42,51`); tonic is always built (`scripts/test.ps1:119-121`); fetch is implemented (`sdk/src/odbc/ffi/statement.rs:1600`) | fixed in the 2026-12-09 docs closeout (the affected bullets were rewritten) |
 | D22 | `docs/queue-lanes.md`, `docs/queue-progress.md` | scheduler mechanics only | no transport or driver-behavior claim contradicts the code | current |
 | D23 | `docs/architecture/code-map.md`, `docs/architecture/design-review.md` | listed as audit inputs | both are untracked and absent from this checkout (`git ls-files` gives no output) | not audited |
 

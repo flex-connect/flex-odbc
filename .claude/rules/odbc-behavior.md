@@ -31,13 +31,17 @@ through `CP_ACP` (lossy), differs by DM version, does not exist for direct-FFI
 callers (the ABI tests and the harness call the DLL directly), and never
 converts `SQL_C_CHAR`/`SQL_C_WCHAR` result buffers. `SQLWCHAR` is 16-bit on
 Windows and 32-bit on unixODBC. The ANSI `SQLGetData` and `SQLBindCol` accept
-`SQL_C_WCHAR` as a C target; sixteen wide entrypoints are implemented
+`SQL_C_WCHAR` as a C target; thirty wide entrypoints are implemented
 (`SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`,
-`SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`,
-`SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`,
+`SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDiagRecW`,
+`SQLGetDiagFieldW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetInfoW`,
+`SQLGetTypeInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLColumnPrivilegesW`,
+`SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLStatisticsW`,
+`SQLProceduresW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`,
+`SQLGetDescFieldW`, `SQLGetDescRecW`, `SQLSetDescFieldW`,
 `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, and
-`SQLGetStmtAttrW`), and the
-remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
+`SQLGetStmtAttrW`). The reference's wide list is complete except where it
+defines no wide form (`SQLSetDescRec`).
 
 - **Synchronization is a host choice, not a Driver Manager rule.** The DM
   enforces per-handle function-sequence rules (`HY010`) but explicitly permits
@@ -52,22 +56,26 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   freed or unknown token, a null handle, or a handle that does not match
   `HandleType` is `SQL_INVALID_HANDLE`. With no matching operation in
   flight (idle, or a different connection/statement) the call is `SQL_SUCCESS`
-  and writes no frame. A matching operation in flight when the sidecar did not
+  and sends no request. A matching operation in flight when the sidecar did not
   advertise `HelloResponse.supports_cancel` is `SQL_ERROR`/`HYC00`, also with no
-  frame. With support, a connection cancel writes `CancelRequest` out of band
-  (not behind the data round-trip slot), waits for `CancelResponse` under
-  `ipc.timeout.ms`, and reports `SQL_SUCCESS` when the reply's `success` is
-  true; a transport failure or missed acknowledgement is `SQL_ERROR`/`08001`
-  and kills the sidecar. At most one cancel is outstanding: a concurrent cancel
-  that cannot take the control slot is an advisory `SQL_SUCCESS` with no frame.
-  A statement cancel is an advisory no-op `SQL_SUCCESS` until sidecar workers
-  can interrupt, but still returns `HYC00` when the sidecar lacks support and a
-  statement operation is in flight.
+  request. With support, a matching cancel sends `CancelRequest` out of band
+  (not behind the data round-trip slot), waits for `CancelResponse` under the
+  target operation's deadline, and reports `SQL_SUCCESS` when the reply's
+  `success` is true; a transport failure or missed acknowledgement is
+  `SQL_ERROR`/`08001`, and the transport abandons the in-flight calls while the
+  session stays usable. At most one cancel is outstanding: a concurrent cancel
+  that cannot take the control slot is an advisory `SQL_SUCCESS` with no
+  request. A statement cancel sends the request when support is advertised; the
+  server answers the in-flight call with `HY008`, and a backend that cannot
+  interrupt keeps running and its late result is discarded (ADR 0002 §5). It
+  still returns `HYC00` when the sidecar lacks support and a statement
+  operation is in flight.
 - Connection: `SQLAllocHandle(ENV)` (`SQLAllocEnv` through the Driver Manager)
-  spawns the sidecar. A configuration discovery failure does not fail
-  allocation: the environment is host-only, and the four connect entrypoints
-  report `IM002` (missing configuration) or `IM001` (present but unusable) on
-  the DBC before DSN resolution or any request. Only a spawn or handshake
+  opens the TLS gRPC channel and runs the `hello`/`alloc_env` handshake. A
+  configuration discovery failure does not fail allocation: the environment is
+  host-only, and the four connect entrypoints report `IM002` (missing
+  configuration) or `IM001` (present but unusable) on the DBC before DSN
+  resolution or any request. Only a channel, TLS/authentication, or handshake
   failure fails the allocation (details on stderr, since there is no handle).
   Host-owned `SQLGetInfo` values are available on an allocated-but-never-
   connected DBC so the Driver Manager can classify the driver as 3.x; after a
@@ -160,8 +168,9 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   the ARD holds column-wise `SQLBindCol` bindings, and the APD holds the
   `SQLBindParameter` bindings (C type, SQL type, kind, value/indicator
   pointers, buffer length, `ColumnSize`, and `DecimalDigits`). Descriptor field
-  access is not implemented; statement and connection attributes are host-local
-  (see below).
+  and record access is implemented host-local (ANSI and wide get/set, record
+  get/set, `SQLCopyDesc`, and `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC`
+  association); statement and connection attributes are host-local (see below).
 - `SQLFetch` advances the cursor over the `Page` buffered by the last
   successful execute, keeping the statement's `Result` metadata. No open cursor
   (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
@@ -175,6 +184,23 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   `22002`; character truncation is `SQL_SUCCESS_WITH_INFO`/`01004` with the
   converted length). `SQLFetch` landed early in Phase 2 (roadmap D19), before
   `SQLExecute`.
+- `SQLFetchScroll` positions and fetches a rowset over the static snapshot or
+  the forward-only buffer. `SQL_FETCH_NEXT` is always available; `FIRST`,
+  `LAST`, `PRIOR`, `ABSOLUTE`, and `RELATIVE` require the sidecar's static
+  cursor. An invalid orientation, a non-NEXT orientation on a forward-only or
+  non-scrollable cursor, `SQL_FETCH_BOOKMARK` with bookmarks off, and
+  `SQL_FETCH_RESUME` are `HY106`; an executed statement with no result set is
+  `24000`; an overlap with the start of the result is `01S06`; `SQL_NO_DATA`
+  writes rows-fetched 0 and leaves the row statuses untouched. Bound-row and
+  transport SQLSTATEs are `SQLFetch`'s.
+- `SQLExtendedFetch` is the ODBC 2.x rowset entrypoint over the same
+  positioning engine (ADR 0010 decision 7). `SQL_ROWSET_SIZE` and
+  `SQL_ATTR_ROW_ARRAY_SIZE` both set the rowset size; the call's `RowCountPtr`
+  and per-row status array replace the 3.x attribute outputs, which are left
+  untouched. `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored. A per-row warning is
+  `SQL_ROW_SUCCESS` and an all-error rowset is `SQL_SUCCESS_WITH_INFO`, each
+  opening its diagnostic group with `01S01`. Mixing with `SQLFetch` or
+  `SQLFetchScroll` on one cursor is `HY010`.
 - `SQLNumResultCols` is host-local and reads the statement's IRD record count; it
   sends nothing to the sidecar. A successful prepare or execute reports the IRD
   count (0 for a prepared or successfully executed non-query); a statement that
@@ -265,8 +291,11 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   bound fetch writes fixed targets at the C type's size (ignoring
   `BufferLength`) and character targets at `BufferLength` bytes with the
   converted length in the indicator; a NULL cell leaves the data buffer
-  untouched and sets `SQL_NULL_DATA`. Row-wise/array binding and
-  `SQL_ATTR_ROW_BIND_*` are deferred.
+  untouched and sets `SQL_NULL_DATA`. Row-wise and array binding are
+  implemented: `SQL_ATTR_ROW_BIND_TYPE` stores a positive row size in the ARD
+  header, and `SQL_ATTR_ROW_ARRAY_SIZE`, `SQL_ATTR_ROW_STATUS_PTR`,
+  `SQL_ATTR_ROWS_FETCHED_PTR`, and `SQL_ATTR_ROW_BIND_OFFSET_PTR` are honored
+  by the block-rowset fetch path.
 - `SQLBindParameter` is host-local APD state and sends nothing to the sidecar
   at bind time. A `ParameterNumber` below
   1 is `07009`. `SQL_PARAM_INPUT` is the only implemented kind:
@@ -293,17 +322,25 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   honored: 0 is unlimited and a positive value caps the rows a result set
   returns, trimmed across `Page` boundaries and reported as `SQL_NO_DATA` once
   reached. `SQL_ATTR_NOSCAN` and `SQL_ATTR_RETRIEVE_DATA` accept their defined
-  values and read back; a row array size above 1, a scrollable cursor type, and
-  a non-read-only concurrency are substituted with
-  `SQL_SUCCESS_WITH_INFO`/`01S02` and read back as 1, forward-only, and
+  values and read back; a scrollable cursor type the sidecar does not support,
+  and a non-read-only concurrency, are substituted with
+  `SQL_SUCCESS_WITH_INFO`/`01S02` and read back as forward-only and
   read-only. The remaining implemented attributes hold the driver's fixed
   values and reject any other value with `HYC00` (query timeout other than 0,
-  row bind type other than
-  `SQL_BIND_BY_COLUMN`, bookmarks on, async on, scrollable/sensitive settings,
-  automatic IPD population, `SQL_ATTR_METADATA_ID`). The parameter-array,
-  bookmark-pointer, and explicit-descriptor attributes are `HYC00`.
-  `SQL_ATTR_ROW_NUMBER` is read-only (`HY092` on set) and reports the current
-  row or 0 before a row is positioned. Setting `SQL_ATTR_CONCURRENCY`,
+  bookmarks on, async on, `SQL_ATTR_SIMULATE_CURSOR`, automatic IPD
+  population, `SQL_ATTR_METADATA_ID`). `SQL_ATTR_ROW_BIND_TYPE` accepts
+  `SQL_BIND_BY_COLUMN` or a non-negative row size, and `SQL_ATTR_ROW_ARRAY_SIZE`
+  accepts any value at or above 1; the row status, rows-fetched, and bind-offset
+  pointers are stored in the descriptor headers. The parameter-array and
+  bookmark-pointer attributes are `HYC00`.
+  `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` accept an explicitly
+  allocated descriptor on the statement's connection (a null handle or the
+  statement's own implicit handle reverts to the implicit descriptor; another
+  implicit descriptor is `HY017`; a descriptor from another connection is
+  `HY024`); `SQL_ATTR_IMP_ROW_DESC`/`SQL_ATTR_IMP_PARAM_DESC` are `HY017` on set.
+  `SQL_ATTR_ROW_NUMBER` is read-only (`HY092` on set) and reports the
+  positioned row with `SQL_SUCCESS`; with no cursor open, or before the first
+  row or past the end, it is `SQL_ERROR`/`24000`. Setting `SQL_ATTR_CONCURRENCY`,
   `SQL_ATTR_CURSOR_TYPE`, `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS`
   while a cursor is open is `24000`, and on a prepared statement is `HY011`,
   both before the value check. Setting `SQL_ATTR_MAX_ROWS` while a cursor is
@@ -373,10 +410,17 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   ODBC 2.0 alias `SQL_ACTIVE_STATEMENTS` (both InfoType 1, `SQLUSMALLINT` 1),
   and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`,
   `SQLUINTEGER` 3) are host-local; `SQL_DBMS_NAME` and `SQL_DBMS_VER` are
-  forwarded to the sidecar through the `get_info` request. Every other InfoType
-  is `SQL_ERROR`/`HYC00`. An open connection is required for sidecar-forwarded
-  values (`08003` before connect or after disconnect; a stale token is
-  `SQL_INVALID_HANDLE`); host-owned values are available on an
+  forwarded to the sidecar through the `get_info` request. The ADR 0010 §8
+  cursor values are host-local but connection-scoped because they depend on
+  the sidecar's `supports_static_cursor` bit: `SQL_SCROLL_OPTIONS`,
+  `SQL_SCROLL_CONCURRENCY`, `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`,
+  `SQL_ROW_UPDATES`, the forward-only and static cursor attribute pairs, the
+  keyset/dynamic attribute pairs, and
+  `SQL_CURSOR_COMMIT_BEHAVIOR`/`SQL_CURSOR_ROLLBACK_BEHAVIOR`
+  (`SQL_CB_PRESERVE`). Every other InfoType is `SQL_ERROR`/`HYC00`. An open
+  connection is required for sidecar-forwarded and cursor values (`08003`
+  before connect or after disconnect; a stale token is `SQL_INVALID_HANDLE`);
+  host-owned values are available on an
   allocated-but-never-connected DBC because the Windows DM probes
   `SQL_DRIVER_ODBC_VER` before connect to classify the driver as ODBC 3.x, and
   are `08003` after a later disconnect.
@@ -400,10 +444,10 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is the DLL's 39 supported ids (55 exported symbols,
-  since the sixteen wide symbols share ids 6, 7, 8, 11, 19, 40, 41, 45, 47, 54,
-  1007, 1010, 1011, 1014, 1016, and 1020) plus the Driver Manager's
-  always-supported `SQLDataSources` and `SQLDrivers`. An individual `FunctionId` returns `SQL_SUCCESS` with
+  ids; the supported column is 60 supported ids (88 exported symbols, since the
+  thirty wide symbols share ids with their ANSI forms), including the Driver
+  Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual
+  `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);
   an undefined id is `SQL_ERROR`/`HY095`. `SQL_API_ODBC3_ALL_FUNCTIONS` (999)
   fills the 250-word, 4,000-bit bitmap (`SQL_FUNC_EXISTS` reads word `id >> 4`,
@@ -449,8 +493,7 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   boundary: the four name pointers are UTF-16LE and `NameLength1..4` count
   `SQLWCHAR` units, a null pointer is unconstrained (its length is ignored),
   `""` matches only the empty name, and a negative length other than `SQL_NTS`
-  is `HY090`; the open-cursor `24000` gate precedes the filter reads. Only
-  `SQLForeignKeys` remains.
+  is `HY090`; the open-cursor `24000` gate precedes the filter reads.
 - `SQLColumns` is sidecar-backed like `SQLTables`: the host forwards the four
   filters (a literal `CatalogName` and pattern `SchemaName`/`TableName`/
   `ColumnName`) verbatim in a `get_columns` request and the backend owns the
@@ -489,7 +532,24 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   pages use the existing `fetch` keyed by `(connection_id, statement_id)`. A
   sidecar rejection is mapped from the operation reply, an unexpected response
   is `HY000`, and a transport failure is `08S01` with the sidecar shut down.
-  `SQLPrimaryKeysW` is Phase 5.
+  `SQLPrimaryKeysW` mirrors the ANSI form at the boundary and installs the same
+  six-column result set.
+- `SQLForeignKeys`, `SQLStatistics`, `SQLSpecialColumns`, `SQLProcedures`,
+  `SQLProcedureColumns`, `SQLTablePrivileges`, and `SQLColumnPrivileges` are
+  sidecar-backed like `SQLTables`: the host forwards their filters verbatim in
+  their request messages (literal-value versus search-pattern semantics, the
+  special-column scope and nullability arguments, and the statistics unique
+  flag are owned by the backend as the reference defines), plus `max_rows` for
+  the first page. An open cursor is `SQL_ERROR`/`24000` before any state
+  change, and a stale or disconnected handle is `SQL_INVALID_HANDLE`. A
+  successful call installs the reply's reference columns and first `Page` with
+  the execute row-count rule, clears any prepared state (a following
+  `SQLExecute` is `HY010`), and later pages use the existing `fetch` keyed by
+  `(connection_id, statement_id)`. A sidecar rejection is mapped from the
+  operation reply, an unexpected response is `HY000`, and a transport failure
+  is `08S01` with the sidecar shut down. Each function's ANSI and wide forms
+  install the same result set; see `docs/conformance-matrix.md` for the
+  per-function column lists.
 - `SQLGetData` reads the buffered `Page` without IPC. A never-executed/no-result
   statement, including a prepared but not executed statement, is `HY010`; an
   executed statement without a fetched row (nothing
@@ -504,8 +564,10 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   converted byte length available before this call's truncation (the remaining
   length on a continuation). `SQL_C_WCHAR` is UTF-16LE and both its
   `BufferLength` and indicator are bytes. A NULL cell sets `SQL_NULL_DATA` and
-  returns `SQL_SUCCESS`; the read consumes the column, so any later read of
-  that column is `SQL_NO_DATA`, whatever the C target. Character text is
+  returns `SQL_SUCCESS`; a null `StrLen_or_IndPtr` on NULL data is
+  `SQL_ERROR`/`22002` before the column is consumed. A successful read consumes
+  the column, so any later read of that column is `SQL_NO_DATA`, whatever the C
+  target. Character text is
   canonical ODBC: bit `0`/`1`, decimals at their exact scale, doubles in
   shortest round-trip form, and timestamps `YYYY-MM-DD HH:MM:SS[.f...]` using
   the column's fractional digits. Error precedence: an unknown C identifier is
@@ -521,6 +583,13 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   cell for a column that is also bound (the captured bound-column `07009` is
   Driver-Manager-only). There is no `SQLGetDataW`; `SQL_C_WCHAR` is the wide
   result target.
+- `SQLEndTran` is the autocommit-only no-op: a connected DBC returns
+  `SQL_SUCCESS` for `SQL_COMMIT` or `SQL_ROLLBACK`, and an ENV always returns
+  `SQL_SUCCESS` for a valid completion type. An unconnected or disconnected DBC
+  is `SQL_ERROR`/`08003`; a bad `CompletionType` is `SQL_ERROR`/`HY012`; a valid
+  handle of any other type is `SQL_ERROR`/`HY092`; a null, freed, or
+  `HandleType`-mismatched token is `SQL_INVALID_HANDLE`. Cursor and prepared
+  state are preserved, and the call sends nothing to the sidecar.
 - `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
   connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
   too late → `HY010`.
@@ -538,5 +607,5 @@ remaining `SQL...W` entrypoints are Phase 5 in `docs/roadmap.md`.
   posts no diagnostic for itself.
 - To add an entrypoint: implement it in `ffi/` under `guard_with_handle`,
   validate the handle, add proto messages and dispatch if it crosses the
-  process boundary, then update `sdk/abi-tests`'s `EXPORTED`, `scripts/test.ps1`,
-  and the docs.
+  process boundary, then add one line to `sdk/abi-tests/exported-symbols.txt`,
+  update `scripts/test.ps1` when the tier list changes, and update the docs.

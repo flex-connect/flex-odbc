@@ -44,7 +44,7 @@ same commit that completes a phase.
   implicit descriptors with the IRD materialized from result columns, and
   explicit connection-scoped `SQL_HANDLE_DESC` handles can be allocated and
   freed, block a parent free (`HY010`), and are invalidated by `SQLDisconnect`.
-  Descriptor field access and row-wise/array binding remain pending.
+  Descriptor field/record access and row-wise/array binding have since landed.
 - `SQLNumResultCols` is host-local: it reports the statement's IRD record count,
   including 0 after a successful non-query and before execute for a prepared
   statement. It is `HY010` before a successful prepare/execute and after closing
@@ -57,14 +57,14 @@ same commit that completes a phase.
   closed), `07005` (successful non-query, checked before the index), `07009`
   (column 0 or out of range), and `HY090` (negative buffer). The prepared IRD is
   available before execute and restored after closing an executed prepared
-  statement's cursor. The wide entrypoint is Phase 5.
+  statement's cursor. The wide entrypoint has since landed.
 - `SQLColAttribute` (ANSI) is host-local and derives the descriptor fields the
   wire does not carry (`TYPE_NAME`, `DISPLAY_SIZE`, `OCTET_LENGTH`, the
   `SQL_COLUMN_*` compatibility values, `UNSIGNED`, `UPDATABLE`, `SEARCHABLE`,
   …). `SQL_DESC_COUNT` ignores the column and is 0 after a successful non-query;
   other fields on a non-query are `07005`. Errors are `HY010`, `07009`, `HY091`,
   `HY090`, and `SQL_INVALID_HANDLE`; character output uses the reference ANSI
-  `StringLength` with `01004` truncation. The wide entrypoint is Phase 5.
+  `StringLength` with `01004` truncation. The wide entrypoint has since landed.
 - `SQLRowCount` is host-local and returns the count cached at execute. A
   searched DML reports its count in `OperationResponse.affected_rows` (field 9,
   added for this task): `SQLExecDirect` and `SQLExecute` cache that value, and
@@ -161,8 +161,8 @@ same commit that completes a phase.
   column returns `SQL_NO_DATA`. A never-executed statement is `HY010`; an
   executed statement without a fetched row is `24000`; column numbers outside
   the result are `07009`. `SQL_C_DEFAULT`/`SQL_C_NUMERIC`/`SQL_C_BINARY`/GUID/
-  interval targets, character-to-numeric/temporal conversions, row-wise/array
-  binding, and wide entrypoints remain pending for the fetch surface.
+  interval targets and character-to-numeric/temporal conversions remain pending
+  for the fetch surface.
 - The real data path landed: the Rust, C#, and Java samples are CSV-backed,
   load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, page results
   in two-row pages, and answer the fixture queries. The harness `--queries`
@@ -457,9 +457,9 @@ Add a hybrid, required DM tier:
 Prerequisites: the Phase 4 catalog/info functions (`SQLGetInfo`,
 `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and
 `SQLPrimaryKeys`) have
-landed, and the ANSI statement/connection attributes have landed, but the wide
-entrypoints and array binding (Phase 5) remain; until then the tier is
-diagnostic, not a gate.
+landed, and the ANSI statement/connection attributes have landed; the wide
+entrypoints and array binding have since landed as well. The DM tier runs in
+`build-test`, with `dm-tier` as the required check name.
 
 **Deferred (2026-12-02): the DM 3.x classification path.** The Windows DM probes
 `SQLGetInfo(SQL_DRIVER_ODBC_VER)` on the allocated-but-unconnected DBC; the host
@@ -775,12 +775,12 @@ not change the ledger.
 | 0a | done | `main` | replay in 0; deviations in `docs/deferred.md` |
 | 0 | done | `main` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
-| 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints are Phase 5) | `docs/deferred.md` |
+| 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints have since landed) | `docs/deferred.md` |
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
-| 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints are Phase 5) | `docs/deferred.md` |
+| 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints have since landed) | `docs/deferred.md` |
 | 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed (`SQLNativeSql` as a passthrough) and the wide `SQLNativeSqlW` passthrough landed; the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLSetStmtAttr` explicit `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` descriptor association landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLSpecialColumns` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, including sidecar interruption (slice 2b); the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`; row-wise binding, bind offsets, and array binding landed (`SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR` store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers, and `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` store the ARD array size and the IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and the row-wise offset, and `SQLGetData` is `HY109` while a block rowset is positioned) | `docs/deferred.md` |
 | 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier pending) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, overwrite/remove confirmations, and the reference-aligned ConfigDSN Add-name read-only rule; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred.md` (explicit DRIVER with DSN, database/schema enumeration, DM observation of the config-failure record, remaining ConfigDSN Configure/blank-name rules) |
-| 7 | in progress (ADR 0007, ADR 0008; gRPC is the only transport — the pipe, its configuration, the process supervisor, and the `grpc` feature are removed; session fate, TLS/token client authentication, the Rust, C#, and Java server SDKs, end-to-end gRPC conformance, and the deployment guide landed; the current-facing documentation pass remains queued, and credential provisioning and rotation automation is operator-owned tooling outside this repository) | `main` | `docs/deferred.md` (server-side authorization policy) |
+| 7 | in progress (ADR 0007, ADR 0008; gRPC is the only transport — the pipe, its configuration, the process supervisor, and the `grpc` feature are removed; session fate, TLS/token client authentication, the Rust, C#, and Java server SDKs, end-to-end gRPC conformance, and the deployment guide landed; the current-facing documentation pass landed (2026-12-09), and credential provisioning and rotation automation is operator-owned tooling outside this repository) | `main` | `docs/deferred.md` (server-side authorization policy) |
 | 8 | done for the ADR 0009 families (ADR 0009 accepted and implemented: the wire shape and static families (#226), the OAuth2 engine (#240), the interactive flow (#242), the connect integration and SQLSTATE mapping (#243), and the docs pass); the Windows integrated and certificate families are designed in the proposed ADR 0011 | `main` (ADR 0009 #218; test specs #220) | `docs/deferred.md` (vendor OAuth2 presets, persistent token cache (contract frozen in ADR 0009 decision 6; implemented by `8-oauth-protected-cache`), mid-session refresh, JWT/token-exchange/DPoP grants (the device authorization grant contract is frozen in ADR 0009 decisions 5-10 and is implemented by the follow-up `8-oauth-device-code`), Windows integrated and certificate auth (contract proposed in ADR 0011; implementation queued after acceptance), encrypted secrets/Credential Manager, custom CA/proxy, discovery TTL (contract frozen in ADR 0009 decision 6; implemented by `8-oauth-discovery-ttl`), cancel-during-connect, custom-scheme redirects (contract frozen in ADR 0009 decision 12; implemented by `8-oauth-custom-scheme`), sidecar-owned authorization/audit) |
 | 9 | done (ADR 0010 accepted and implemented: the cursor wire, cursor attributes and `SQLGetInfo` values, `SQLFetchScroll`, and `SQLExtendedFetch` landed) | `main` | `docs/deferred.md` (keyset/dynamic/mixed and sensitive/updatable cursors, bookmarks, positioned updates, `SQL_ATTR_SIMULATE_CURSOR`, `SQL_RD_OFF`, static self-update detection, eager snapshot release, cursor row-count diagnostics, per-row diagnostic ordering) |
 

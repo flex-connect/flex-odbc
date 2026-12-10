@@ -28,8 +28,8 @@ Stage machine:
   phase, reference URL, and plan constraints. Wait for its handoff, review the
   tester's diff, and make the fixture commit (scenarios, captured JSON,
   `REQUIRED_SCENARIOS`, spec). Set `stage` to `fixture_committed`. If the
-  tester reports a reference/capture conflict, set `status: blocked` and stop;
-  do not choose.
+  tester records a reference/capture deviation, keep it in `docs/deferred.md`;
+  block only when the reference is genuinely ambiguous.
 - `fixture_committed` — spawn `odbc-coder` with the roadmap's coder brief and
   the spec path. Wait. Review the report, confirm the fixture commit still
   precedes the implementation commit, and commit the implementation. Set

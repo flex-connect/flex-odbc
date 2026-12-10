@@ -109,7 +109,7 @@ driver behavior to resolve an item silently.
 - Needed: none. `docs/test-specs/phase-7/grpc-abort-grace.md` records the
   decision and the existing tests that pin it.
 
-### 2026-12-09 — `.claude/rules/odbc-behavior.md` still calls statement cancel an advisory no-op — open
+### 2026-12-09 — `.claude/rules/odbc-behavior.md` still calls statement cancel an advisory no-op — resolved (2026-12-09 closeout)
 - Found by: odbc-coder, while implementing `7-sqlcancel-statement` (Phase 7)
 - Observed: the path-scoped rule ends its cancellation bullet with "A statement
   cancel is an advisory no-op `SQL_SUCCESS` until sidecar workers can
@@ -121,7 +121,7 @@ driver behavior to resolve an item silently.
 - Needed: an interactive session outside the queue; the queue brief forbids
   writes under `.claude/`.
 
-### 2026-12-09 — Architecture audit accepted findings need fix PRs — open
+### 2026-12-09 — Architecture audit accepted findings need fix PRs — resolved
 - Found by: architect, while running `7-code-map-evaluation` (Phase 7)
 - Observed: the refreshed two-agent audit accepted five findings against
   `origin/main` @ `5b13492`; each needs its own reviewable PR and none changes
@@ -141,15 +141,58 @@ driver behavior to resolve an item silently.
     (`feat/diag-returncode`): `DiagSink::set_warning` records the warning return
     code at all six sites.
   - F3 (medium): a contained server handler panic maps to fatal
-    `IpcError::Protocol` and shuts down the environment; decide the host/server
-    contract first.
+    `IpcError::Protocol` and shuts down the environment. Resolved by
+    `arch-f3-server-panic` (`feat/server-panic`): `IpcError::Server` covers
+    `Internal`/`FailedPrecondition`, reports `HY000`, and does not call
+    `env.shutdown()`; fatal `Protocol` stays for version/id/shape errors.
   - F5 (low): dead pipe-era `CommandSpec::parse`/`resolve_program`. Resolved by
     `arch-f5-dead-command-spec` (`feat/platform-dead-command-spec`): both and
     their tests are deleted; `CommandSpec::parse_absolute` remains for the
     setup-provider path.
   - F6 (low): split the 32,237-line ABI test file and share its symbol loading.
+    Resolved by `arch-f6-abi-split` (`feat/abi-test-split`): domain files under
+    `sdk/abi-tests/tests/` share the loader in `tests/common/mod.rs`.
 - Expected: one PR per accepted finding through the normal roles; no rewrite.
-- Needed: coder/architect follow-ups; the audit itself changes no source.
+- Needed: nothing; all five fix PRs and the 2026-12-09 closeout docs pass
+  landed.
+
+### 2026-12-09 — Current-facing docs, `.claude/rules`, and agent-file drift cleared — resolved
+- Found by: architect, in `fix/architecture-audit-closeout`
+- Observed: the 2026-12-09 documentation audit (D1–D21) and a backlog of
+  `.claude/rules` and agent-file entries still described the pipe-era
+  transport, stale export/wide counts, and superseded behavior. `README.md`,
+  `BUILD.md`, `DEVELOPMENT.md`, and `docs/grpc-deployment.md` had already been
+  refreshed; the remaining drift was in `CLAUDE.md`, `docs/roadmap.md`, the two
+  path-scoped rule files, and the agent/skill files. The queue's sensitive-file
+  guard had deferred every `.claude/` write to an interactive session.
+- Resolved: this PR brings `CLAUDE.md` (gRPC-only transport, configuration,
+  lifecycle, follow-ups), `docs/roadmap.md` (landed Phase 5/9 surface, docs
+  pass), `.claude/rules/wire-protocol.md` (gRPC envelope, catalog/auth/scroll
+  entries, attribute deadlines, cancellation), and
+  `.claude/rules/odbc-behavior.md` (30 wide entrypoints, 60 ids/88 symbols,
+  descriptor/row-wise/array binding, statement cancel, `SQLEndTran`, cursor
+  fetch, `SQL_ATTR_ROW_NUMBER`, current catalog surface) current. It also
+  applies the pending spec-precedence and OS-code rule updates to the
+  architecture-evaluator, code-cartographer, odbc-tester, odbc-coder,
+  odbc-reviewer, and task-architect agent files and the test-author skill,
+  records the resolution status in `docs/architecture/agreed-findings.md` and
+  `docs/architecture/doc-code-audit.md`, and corrects the replay `--sidecar`
+  path in `CLAUDE.md`. The older rule-file entries below are superseded by this
+  pass.
+- Needed: nothing.
+
+### 2026-12-09 — Documentation audit rows D1–D21 closed — resolved
+- Found by: architect, while closing the 2026-12-09 audit backlog
+- Observed: `docs/architecture/doc-code-audit.md` recorded D1–D21 as deferred.
+  D1 and D3–D12, D15–D18, and D20 had already been refreshed on `main`; D13
+  and D19 were current; D14 is a dated spike with no change. The remaining
+  rows were D2 (a false positive: the export table has 30 wide symbols, so the
+  README's "30 wide" is correct), D11 (`CLAUDE.md`), D16 (the behavior rule),
+  and D21 (stale `docs/deferred.md` transport bullets).
+- Resolved: this PR updates `CLAUDE.md`, the two rule files, `docs/roadmap.md`,
+  and the remaining `docs/deferred.md` transport bullets, and refreshes the
+  audit's disposition table.
+- Needed: nothing.
 
 ### 2026-12-09 — Frame conformance vector retired with the pipe — resolved
 - Found by: architect, while landing `7-grpc-only-slice4-flip` (Phase 7)
@@ -245,7 +288,7 @@ driver behavior to resolve an item silently.
 - Needed: none. Slice 5 rewrites the current-facing wording; the frozen spec and
   ADR stay historical.
 
-### 2026-12-08 — `wire-protocol.md` rule omits the scroll fields — open
+### 2026-12-08 — `wire-protocol.md` rule omits the scroll fields — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `9-scroll-cursor-wire` (Phase 9)
 - Observed: `.claude/rules/wire-protocol.md` lists the version-1 envelope and
   request fields but not the additive `static_cursor`/`row_limit`,
@@ -255,7 +298,7 @@ driver behavior to resolve an item silently.
 - Needed: update the path-scoped rule; the queue process is not permitted to
   write under `.claude/`, so a harness-permitted session must do it.
 
-### 2026-12-08 — CLAUDE.md replay `--sidecar` path is relative — open
+### 2026-12-08 — CLAUDE.md replay `--sidecar` path is relative — resolved (2026-12-09 closeout)
 - Found by: reviewer, while running the D3 gate for `9-scroll-cursor-wire`
   (Phase 9)
 - Observed: the replay command in `CLAUDE.md` passes
@@ -268,7 +311,7 @@ driver behavior to resolve an item silently.
 - Needed: fix the command in a separate documentation change; it predates this
   slice and is unrelated to the wire behavior.
 
-### 2026-12-08 — Stale `dm-tier` references after the DM tier moved into `build-test` — open
+### 2026-12-08 — Stale `dm-tier` references after the DM tier moved into `build-test` — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing `5-ci-optimize-workflow` (Phase 5)
 - Observed: `build-test` now runs the Driver Manager steps and `dm-tier` is a
   required-check gate, but `BUILD.md:57`, `docs/odbc-support.md:38`,
@@ -281,7 +324,7 @@ driver behavior to resolve an item silently.
 - Needed: a follow-up documentation pass; outside this task's `touches`
   (`.github/workflows/ci.yml`, `DEVELOPMENT.md`).
 
-### 2026-12-07 — `.claude/rules/wire-protocol.md` still describes the pipe-only wire — open
+### 2026-12-07 — `.claude/rules/wire-protocol.md` still describes the pipe-only wire — resolved (2026-12-09 closeout)
 - Found by: architect, while writing `7-grpc-deployment-docs`
 - Observed: after the slice-4 flip, the path-scoped rule still describes the
   4-byte frame codec, stdin/stdout, one process per environment, the pipe
@@ -312,7 +355,7 @@ driver behavior to resolve an item silently.
   `docs/architecture/agreed-findings.md`. The snapshots stay git-ignored.
 - Needed: nothing; the findings that need code fixes are tracked separately.
 
-### 2026-12-07 — `.claude/rules/odbc-behavior.md` lacks the `SQLEndTran` bullet — open
+### 2026-12-07 — `.claude/rules/odbc-behavior.md` lacks the `SQLEndTran` bullet — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing `5-sql-end-tran` (Phase 5)
 - Observed: the spec's export/surface expectations ask for an `SQLEndTran`
   bullet in the path-scoped behavior rule; the queue brief forbids writes under
@@ -325,7 +368,7 @@ driver behavior to resolve an item silently.
   or mismatched token `SQL_INVALID_HANDLE`, cursor and prepared state preserved).
 - Needed: an interactive session outside the queue.
 
-### 2026-12-07 — `.claude/agents/architecture-evaluator.md` quotes the pre-G9 OS-code rule — open
+### 2026-12-07 — `.claude/agents/architecture-evaluator.md` quotes the pre-G9 OS-code rule — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing `6-setup-dialog-placement` (G9)
 - Observed: `.claude/agents/architecture-evaluator.md:27` still says
   "CLAUDE.md's \"OS-specific code stays in sdk/src/platform.rs\"". ADR 0005
@@ -340,7 +383,7 @@ driver behavior to resolve an item silently.
   an interactive session.
 - Needed: an interactive session outside the queue.
 
-### 2026-12-06 — Spec-precedence rule in `.claude/` agent files not updated — open
+### 2026-12-06 — Spec-precedence rule in `.claude/` agent files not updated — resolved (2026-12-09 closeout)
 - Found by: architect, while queue task `7-spec-precedence`
 - Observed: the queue brief forbids writes under `.claude/` (the harness guards
   it), so the spec-precedence change landed in `CLAUDE.md`,
@@ -675,7 +718,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: ADR 0009 decision 10.
 - Needed: a server-side authorization and audit design, not a host change.
 
-### 2026-12-07 — `.claude/rules/wire-protocol.md` does not name the auth entries — open
+### 2026-12-07 — `.claude/rules/wire-protocol.md` does not name the auth entries — resolved (2026-12-09 closeout)
 - Found by: architect, while writing ADR 0009
 - Observed: the path-scoped wire rule lists the envelope entries and says the
   host sends every entry today; it does not mention `auth_config`,
@@ -979,7 +1022,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   WSL VM, or idle agent sessions; serialise the two lanes' heavy gates. Deferred
   until it recurs; no driver or wire change.
 
-### 2026-12-07 — `.claude/rules/wire-protocol.md` treats deadline kill/reap as transport-neutral — open
+### 2026-12-07 — `.claude/rules/wire-protocol.md` treats deadline kill/reap as transport-neutral — resolved (2026-12-09 closeout)
 - Found by: architect, while refreshing the gRPC status surface
   (`7-grpc-status-refresh`)
 - Observed: the deadline bullet and the process bullet still describe the pipe:
@@ -1140,7 +1183,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   run the DM script (script/registry execution requires approval), so the
   first `dm-tier` CI run is the observation.
 
-### 2026-12-06 — `.claude/rules/odbc-behavior.md` is stale after the config-failure change — open
+### 2026-12-06 — `.claude/rules/odbc-behavior.md` is stale after the config-failure change — resolved (2026-12-09 closeout)
 - Found by: architect, while implementing `6-config-bad-driver-diagnostic`
 - Observed: the connection bullet still says `SQLAllocEnv` fails when the
   configuration fails, with details on stderr because there is no handle yet. A
@@ -2380,7 +2423,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the two (DM) captures stay reference-only. See
   `docs/test-specs/phase-2/sql-get-data.md`.
 
-### 2026-12-08 — `.claude/rules/odbc-behavior.md` SQLGetData bullet omits 22002 — open
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` SQLGetData bullet omits 22002 — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing the SQLGetData argument-validation slice
 - Observed: the `SQLGetData` bullet says "A NULL cell sets `SQL_NULL_DATA` and
   returns `SQL_SUCCESS`" and does not mention the null-indicator exception.
@@ -2495,7 +2538,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLSetCursorName (Phase 5)
 
-### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorNameW — open
+### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorNameW — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLSetCursorNameW` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
   exported symbols, omits `SQLSetCursorName`/`SQLSetCursorNameW` from its
@@ -2537,7 +2580,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   names stay `3C000`. Resolved by the implementation on
   `feat/sql-set-cursor-name-quoted-case`.
 
-### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorName — open
+### 2026-12-05 — `.claude/rules` are stale after SQLSetCursorName — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLSetCursorName` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
   exported symbols, and its `SQLGetFunctions` bullet does not list
@@ -2551,7 +2594,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLGetCursorName (Phase 5)
 
-### 2026-12-05 — `.claude/rules` are stale after SQLGetCursorNameW — open
+### 2026-12-05 — `.claude/rules` are stale after SQLGetCursorNameW — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLGetCursorNameW` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
   exported symbols and sixteen wide entrypoints, and its `SQLGetFunctions`
@@ -2580,7 +2623,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: capture a non-ASCII (DBCS) cursor name on a matching SQL Server code
   page before treating the byte-capacity convention as oracle-backed.
 
-### 2026-12-05 — `.claude/rules` are stale after SQLGetCursorName — open
+### 2026-12-05 — `.claude/rules` are stale after SQLGetCursorName — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLGetCursorName` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
   exported symbols, and its `SQLGetFunctions` bullet does not list
@@ -2594,7 +2637,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLNativeSql (Phase 5)
 
-### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLNativeSqlW — open
+### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLNativeSqlW — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLNativeSqlW` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
   exported symbols and sixteen wide entrypoints, and has no `SQLNativeSql` or
@@ -2768,7 +2811,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_INVALID_HANDLE` for a stale or bogus token.
 - Needed: none.
 
-### 2026-12-05 — `.claude/rules` are stale after SQLGetDescField — open
+### 2026-12-05 — `.claude/rules` are stale after SQLGetDescField — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLGetDescField` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still says 39 supported ids / 55
   exported symbols and sixteen wide entrypoints, and its descriptor bullet says
@@ -3149,7 +3192,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Statement and connection attributes (Phase 5)
 
-### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — open
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — resolved (2026-12-09 closeout)
 - Found by: odbc-tester, while capturing the explicit application-descriptor
   assignment (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr` bullet says the
@@ -3163,7 +3206,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply the update when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change.
 
-### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — open
+### 2026-12-05 — `.claude/rules` are stale after SQLForeignKeys and SQLForeignKeysW — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing `SQLForeignKeys` (Phase 5); extended by
   the architect while landing `SQLForeignKeysW`
 - Observed: `.claude/rules/odbc-behavior.md` still shows 39 supported ids / 55
@@ -3181,7 +3224,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   this run. No code change. This supersedes the counts in the SQLPrimaryKeysW
   item below; both remain open.
 
-### 2026-12-06 — `.claude/rules` are stale after SQLProcedureColumnsW — open
+### 2026-12-06 — `.claude/rules` are stale after SQLProcedureColumnsW — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLProcedureColumnsW` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still shows the pre-Phase-5
   counts (39 supported ids / 55 exported symbols, sixteen wide entrypoints) and
@@ -3202,7 +3245,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   harness's sensitive-file guard denies architect writes to `.claude/`. No code
   change.
 
-### 2026-12-06 — `.claude/rules` are stale after SQLProceduresW — open
+### 2026-12-06 — `.claude/rules` are stale after SQLProceduresW — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLProceduresW` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still shows the pre-Phase-5
   counts (39 supported ids / 55 exported symbols, sixteen wide entrypoints) and
@@ -3221,7 +3264,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   harness's sensitive-file guard denies architect writes to `.claude/`. No code
   change.
 
-### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLPrimaryKeysW — open
+### 2026-12-05 — `.claude/rules/odbc-behavior.md` is stale after SQLPrimaryKeysW — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLPrimaryKeysW` (Phase 5)
 - Observed: the rule file still says "sixteen wide entrypoints" and "55 exported
   symbols", and its `SQLPrimaryKeys` bullet ends "`SQLPrimaryKeysW` is Phase 5".
@@ -3261,7 +3304,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   positioned"; the sensitive-file guard denies that documentation write (see
   the entry below). No code change.
 
-### 2026-12-07 — `.claude/rules/odbc-behavior.md` still describes 0 for SQL_ATTR_ROW_NUMBER — open
+### 2026-12-07 — `.claude/rules/odbc-behavior.md` still describes 0 for SQL_ATTR_ROW_NUMBER — resolved (2026-12-09 closeout)
 - Found by: reviewer, while landing `5-row-number-24000`
 - Observed: the rule file says `SQL_ATTR_ROW_NUMBER` "reports the current row
   or 0 before a row is positioned"; the host now returns `SQL_ERROR`/`24000`
@@ -3380,22 +3423,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   v1, certificate-store selection is not a host source, and provisioning,
   issuance, and rotation automation are operator tooling (ADR 0008 decision
   10).
-- **#22 is closed as option C: the Job Object landed; reuse and idle shutdown
-  are deferred.** Every spawned sidecar is assigned to a process-wide Windows Job
-  Object with `JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`
-  (`platform.rs::keep_child_on_host_exit`), so a crashed host reaps its children.
-  Assignment is best-effort: if the host is already inside a job that refuses
-  nesting it logs and continues. Cross-environment reuse and `ipc.idle.timeout.ms`
+- **#22 is closed as option C: reuse and idle shutdown are deferred.** The
+  sidecar process path is gone (ADR 0007 §6): the host opens a gRPC channel per
+  environment, and there is no child to place in a Job Object. The
+  setup-provider Job Object remains for the process the setup engine starts
+  (`platform.rs::keep_child_on_host_exit`, used by `setup/provider.rs`).
+  Cross-environment reuse and `ipc.idle.timeout.ms`
   are **not** implemented (user decision, 2026-12-05): reuse requires `free_env`
   to be a guaranteed full reset of connection/statement/session state in every
   sample, and the issue's own "prefer a fresh process" caveat. Revisit only with
   that reset contract written into ADR 0002.
-- **Sample-level cancellation is deferred until a gRPC/out-of-band transport
-  (user decision, 2026-12-05).** The host's same-pipe cancel path is proven end
-  to end against the mock (slice 2b); the Rust, C#, and Java samples advertise
-  `supports_cancel=false` and never receive a cancel frame. A sample worker means
-  sharing the borrow of `Backend` or a request queue, which is not worth doing
-  before gRPC provides genuinely out-of-band requests.
+- **Sample-level cancellation is capability-gated (user decision, 2026-12-05).**
+  The transport is out-of-band gRPC: the shared server SDK advertises
+  `supports_cancel=true`, answers the in-flight call with `HY008`, and the CSV
+  backends keep running while the late result is discarded. The Rust, C#, and
+  Java CSV samples expose no backend interrupt hook; a backend that can stop
+  work uses the same SDK surface.
 - **The Phase 4 `sql-get-functions` spec called id 1550 unsupported — resolved
   (2026-12-08).** `docs/test-specs/phase-4/sql-get-functions.md` and its
   `get_functions_unsupported` scenario (1550 = `SQL_API_SQLCANCELHANDLE`) predated
@@ -3462,11 +3505,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   against child allocation. Direct-FFI callers must not race a parent free. A
   future transport-level close marker (gRPC or equivalent) will restore the
   local reservation before the RPC.
-- **Idle sidecar reuse/shutdown is tracked in #22.** Today `SQLFreeHandle(ENV)`
-  sends `free_env` and kills/reaps the child; there is no idle pool. The Windows
-  Job Object follow-up from ADR 0001 remains open.
-- **Fetch is pull/unary.** When implemented, the host asks for rows only from
-  `SQLFetch`; there is no server-initiated streaming.
+- **Idle channel reuse/shutdown is tracked in #22.** Today `SQLFreeHandle(ENV)`
+  sends `free_env` and closes the channel; there is no idle pool. The Job Object
+  item in #22 is closed with the sidecar process path (ADR 0007 §6).
+- **Fetch is pull/unary.** The host asks for rows only from `SQLFetch` and
+  `SQLFetchScroll`; there is no server-initiated streaming.
 
 ## Statement surface (Phase 0+)
 
@@ -3499,9 +3542,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 - Typed and NULL cells: the fixture CSV format has no quoting and no NULL
   representation; comparison is textual with numeric/boolean normalization.
-- Fetch is pull/unary: the host sends a fetch request only from `SQLFetch`
-  when the buffered `Page` reports `has_more`, with no server streaming or
-  prefetch.
+- Fetch is pull/unary: the host sends a fetch request only from `SQLFetch` or
+  `SQLFetchScroll` when the buffered `Page` reports `has_more`, with no server
+  streaming or prefetch.
 
 ## ODBC object model and host query pipeline (future)
 
@@ -3600,7 +3643,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLProcedureColumns (Phase 5)
 
-### 2026-12-06 — `.claude/rules` are stale after SQLProcedureColumns — open
+### 2026-12-06 — `.claude/rules` are stale after SQLProcedureColumns — resolved (2026-12-09 closeout)
 - Found by: coder, while implementing `SQLProcedureColumns` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still shows 39 supported ids / 55
   exported symbols and has no `SQLProcedureColumns` bullet;
@@ -3633,7 +3676,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLTablePrivileges (Phase 5)
 
-### 2026-12-06 — `.claude/rules` are stale after SQLTablePrivileges — open
+### 2026-12-06 — `.claude/rules` are stale after SQLTablePrivileges — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing `SQLTablePrivileges` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still shows 39 supported ids / 55
   exported symbols and has no `SQLTablePrivileges` bullet; its `SQLTables`
@@ -3653,7 +3696,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLColumnPrivileges (Phase 5)
 
-### 2026-12-06 — `.claude/rules` are stale after SQLColumnPrivileges — open
+### 2026-12-06 — `.claude/rules` are stale after SQLColumnPrivileges — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLColumnPrivileges` (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md` still shows 39 supported ids / 55
   exported symbols and has no `SQLColumnPrivileges` bullet; its `SQLTables`
@@ -3677,7 +3720,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Export gate (Phase 5)
 
-### 2026-12-07 — `.claude/rules` still says to update the removed `EXPORTED` — open
+### 2026-12-07 — `.claude/rules` still says to update the removed `EXPORTED` — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `5-export-check-bidirectional` (F7)
 - Observed: `.claude/rules/odbc-behavior.md` ends its add-an-entrypoint
   instruction with "update `sdk/abi-tests`'s `EXPORTED`, `scripts/test.ps1`,
@@ -3998,7 +4041,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   effective forward-only `HY106` on a non-NEXT orientation. No capture was
   invented.
 
-### 2026-12-08 — `.claude/rules/odbc-behavior.md` stays stale after `SQLExtendedFetch` — open
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` stays stale after `SQLExtendedFetch` — resolved (2026-12-09 closeout)
 - Found by: coder, while implementing `9-sql-extended-fetch` (Phase 9)
 - Observed: the rules file still reports 39 supported ids / 55 exported symbols.
   After this change `SQLExtendedFetch` is exported, `SQL_API_SQLEXTENDEDFETCH`
@@ -4009,7 +4052,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a rules-file update. `.claude/` is guarded from agent writes
   (`CLAUDE.md`), so this is recorded here for a human edit.
 
-### 2026-12-08 — `.claude/rules/odbc-behavior.md` is stale after `SQLFetchScroll` — open
+### 2026-12-08 — `.claude/rules/odbc-behavior.md` is stale after `SQLFetchScroll` — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing `9-sql-fetch-scroll` (Phase 9)
 - Observed: the rule file still says the statement attributes substitute a
   scrollable/sensitive cursor and reject the remaining cursor settings with

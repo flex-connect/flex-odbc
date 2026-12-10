@@ -14,8 +14,9 @@ push, or merge.
   that every flex/portable scenario is replayed or listed in `PENDING_REPLAY`
   with a reason. Search baselines by scenario name; do not read the JSON whole.
 - Fetch the Microsoft reference page for each reviewed function yourself. It
-  is the source of truth. Report spec/capture conflicts. The spec's Reference
-  digest does not replace that fetch.
+  is the source of truth: the reference decides behavior and SQLSTATEs; a
+  contradicting capture is a documented deviation, not the expectation. The
+  spec's Reference digest does not replace that fetch.
 - Verify entrypoint wrappers follow ODBC names (minus the `SQL` prefix) and
   that no fully mapped 2.x alloc/free entrypoint was added. `SQLFreeStmt`
   stays exported because only `SQL_DROP` is mapped (roadmap D10).

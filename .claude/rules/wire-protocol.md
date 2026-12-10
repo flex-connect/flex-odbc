@@ -15,21 +15,27 @@ paths:
 
 ## Wire protocol
 
-- The wire format is protocol version 1: a 4-byte **little-endian** length,
-  then a `Request`/`Response` envelope (`protocol_version`, `request_id`, and a
-  `oneof` body). 64 MiB maximum, checked before allocation.
+- The wire format is protocol version 1 over TLS gRPC: the
+  `Request`/`Response` envelope (`protocol_version`, `request_id`, and a
+  `oneof` body) is the message of the unary `Sidecar.Call` RPC. There is no
+  frame prefix and no separate protocol stream. Every call carries
+  `authorization: Bearer` metadata, including `cancel`. The client and server
+  bound each message at 64 MiB (`MAX_MESSAGE_SIZE`), checked before allocation
+  and again on the encoded request.
 - The envelope carries `hello`, `alloc_env`, `free_env`, `set_env_attr`,
   `alloc_connect`, `connect`, `disconnect`, `free_connect`, `get_info = 23`,
   `get_tables = 24`, `get_columns = 25`, `describe_param = 26`,
-  `get_primary_keys = 27`, the statement
+  `get_primary_keys = 27`, `get_foreign_keys = 28`, `get_statistics = 29`,
+  `get_procedures = 31`, `get_procedure_columns = 32`,
+  `get_table_privileges = 33`, `get_column_privileges = 34`,
+  `auth_config = 35`, `get_special_columns = 36`, the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`, and the out-of-band `cancel = 30` control entry. The host
   sends every envelope entry today: the lifecycle
   entries, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `connect`,
-  `disconnect`, `get_info`, `get_tables`, `get_columns`, `describe_param`, and
-  `get_primary_keys`.
-  `GetTablesRequest`, `GetColumnsRequest`, and `GetPrimaryKeysRequest` carry
-  their filter strings as
+  `disconnect`, `get_info`, the catalog requests, and `describe_param`.
+  The catalog requests (`GetTablesRequest` through
+  `GetSpecialColumnsRequest`) carry their filter strings as
   proto3 `optional` fields, so presence distinguishes the application's null
   pointer from a valid zero-length filter, plus `max_rows` for the first page;
   the reply is the existing `OperationResponse` `Result`/`Page` and later pages
@@ -47,7 +53,7 @@ paths:
   numbers; a sidecar that counts markers may reject a count mismatch with
   `07002`. The response
   carries `hello = 10`, `operation = 11`, `get_info = 12`,
-  `describe_param = 13`, and `cancel = 30`.
+  `describe_param = 13`, `auth_config = 14`, and `cancel = 30`.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:
@@ -61,41 +67,53 @@ paths:
   and `FetchRequest.max_rows` carry the host's page size (`PAGE_SIZE`, 100 rows
   in `sdk/src/odbc/mod.rs`), and a page is requested only when the buffered one
   reports `has_more`.
-- One sidecar process per ODBC environment. It is spawned during
-  `SQLAllocHandle(ENV)`, the host runs a `hello` handshake and `alloc_env`, and
-  `SQLFreeHandle(ENV)` runs `free_env` and reaps it. Connections under the
-  environment share the process, so data requests serialize through one
+- Authentication material crosses the wire only by capability: the hello
+  exchange negotiates `supports_auth_material` and `supports_auth_config`
+  (alongside `supports_cancel` and `supports_static_cursor`), the host sends
+  `ConnectRequest.auth = 3` only when the sidecar advertised material support,
+  and it sends `auth_config = 35` only when the sidecar advertised config
+  support. A sidecar that advertises neither never receives the exchange or the
+  material.
+- Scrollable cursors are additive: `PrepareRequest`/`ExecDirectRequest` carry
+  `static_cursor` and `row_limit`, `FetchRequest` carries `start_row`, and
+  `Page` carries `first_row`/`row_count`. The host asks for a static snapshot
+  only when the sidecar advertised `supports_static_cursor`.
+- One sidecar server per ODBC environment. `SQLAllocHandle(ENV)` opens one TLS
+  gRPC channel and runs the `hello` handshake and `alloc_env`;
+  `SQLFreeHandle(ENV)` runs `free_env` and closes the channel. Connections under
+  the environment share the channel, so data requests serialize through one
   transport. This serialization is a host choice, not a Driver Manager
   requirement; the DM permits out-of-band `SQLCancel` (ADR 0002).
-- Data dispatch is ordered: one data request is outstanding per environment and
-  the sidecar answers in order. `request_id` is echoed and validated. A reader
-  thread owns stdout and dispatches each response by `request_id`; a writer
-  thread owns stdin and is the only writer, so frames stay atomic and FIFO (a
-  short mutex there only orders the in-flight publish with the enqueue). Every
-  cross-process request has a response deadline
-  from `ipc.timeout.ms` (default 30000, `0` disables); on expiry the host kills
-  and reaps the sidecar, records the transport-failure SQLSTATE (`08001` while
-  establishing, `08S01` mid-operation), and later calls fail without blocking
-  (ADR 0002). Cancellation is negotiated by capability, not a protocol version
-  bump: `HelloRequest.supports_cancel` says the host can send a cancel frame and
+- Data dispatch is ordered: one data request is outstanding per environment.
+  The host routes each response by the echoed `request_id`; a response whose
+  request already gave up is dropped, so calls may complete out of order. Each
+  request carries its own deadline derived from the ODBC attribute that governs
+  it (`None` waits without a deadline): `SQL_ATTR_LOGIN_TIMEOUT` for connect and
+  authentication, `SQL_ATTR_QUERY_TIMEOUT` for query operations, and
+  `SQL_ATTR_CONNECTION_TIMEOUT` for catalog and information calls; the
+  environment handshake is bounded by a fixed 30-second host constant. A missed
+  deadline cancels only that RPC and keeps the session usable; `08001`/`08S01`
+  are reserved for channel, authentication, protocol, or malformed-reply
+  failures (ADR 0007 §3).
+- Cancellation is negotiated by capability, not a protocol version bump:
+  `HelloRequest.supports_cancel` says the host can send a cancel and
   `HelloResponse.supports_cancel` says the sidecar can process one. A
-  `cancel = 30` frame carries `CancelRequest { target_request_id }` and its reply
+  `cancel = 30` call carries `CancelRequest { target_request_id }` and its reply
   carries `CancelResponse { target_request_id, accepted, success, sql_state,
   error_message }`. The host sends it only when the sidecar advertised support,
   out of band without taking the data round-trip slot, and waits for the reply
-  under the same `ipc.timeout.ms` deadline. At most one cancel control request is
-  outstanding; a concurrent cancel is an advisory success and writes no frame.
-  A dedicated writer thread owns the pipe write half and receives encoded
-  frames from an unbounded channel, so a frame write is bounded by the same
-  deadline: on expiry the child is killed, which closes the pipe and unblocks
-  the writer. The writer thread is the only writer, so frames stay atomic and
-  FIFO.
-- There is no empty-frame disconnect: every operation is carried in the
-  envelope, and a zero-length frame is a protocol error.
+  under the deadline of the operation it targets. At most one cancel control
+  request is outstanding; a concurrent cancel is an advisory success and sends
+  no request. A cancel transport failure or missed acknowledgement is `08001`;
+  the transport abandons the in-flight calls but keeps the session usable, and a
+  cancelled original call reports `HY008`.
+- There is no separate disconnect frame: every operation is carried in the
+  envelope, and an empty message is a protocol error.
 - Protobuf `string` fields are UTF-8. ANSI ODBC entrypoints receive characters
   in the active code page; use `platform::decode_ansi`/`encode_ansi` (`CP_ACP`)
   instead of assuming UTF-8.
-- stdout is the protocol stream; sidecars must log to stderr only.
+- The gRPC channel is the only protocol path; sidecars must log to stderr, not
+  stdout.
 - The schema is the flat `proto/*.proto` set: `driver.proto` holds the
   versioned envelope and the other files hold domain messages (env, connection,
   statement, result, page, row), all in package `dev.flexconnect.odbc`. Every

@@ -11,17 +11,21 @@ Produced by the two-agent anti-pattern audit (2026-12-09) on `origin/main` @
   one allowed reply the evaluator withdrew F4, accepting the counter-round's
   ADR evidence. **5 accepted, 0 rejected, 0 disputed** (F4 withdrawn).
 - The evaluator's earlier handoff said 10 `with_mock` call sites; the verified
-  count is 9 (`sdk/abi-tests/tests/exports.rs:745` plus call sites below).
+  count was 9 (at audit time, `sdk/abi-tests/tests/exports.rs:745` plus call
+  sites below; that file was split by the F6 fix).
 - No source code was changed by this audit. The two snapshots are not
   committed.
 - The pre-existing documentation drift found alongside these findings is
-  tracked in `docs/architecture/doc-code-audit.md` (D5–D17) and is not re-filed
+  tracked in `docs/architecture/doc-code-audit.md` (D1–D21) and is not re-filed
   here.
-- `.claude/agents/architecture-evaluator.md:27` still quotes the pre-G9
-  OS-code rule (`docs/deferred.md`, 2026-12-07). Queue briefs cannot write
-  under `.claude/`; this round's evaluator brief carried the setup-surface
-  exception so it did not raise a false placement finding. The agent-definition
-  edit remains an interactive follow-up.
+- `.claude/agents/architecture-evaluator.md:27` still quoted the pre-G9 OS-code
+  rule at audit time (`docs/deferred.md`, 2026-12-07). Queue briefs cannot write
+  under `.claude/`, so this round's evaluator brief carried the setup-surface
+  exception and did not raise a false placement finding. The agent definition
+  was corrected in the 2026-12-09 closeout.
+
+**Status (2026-12-09): all five accepted findings are fixed and merged, and the
+documentation drift is closed.** See Resolution below.
 
 These are findings, not a rewrite plan. Each is scoped to one reviewable PR.
 Fix them through the normal roles (`odbc-coder` for code, architect for docs
@@ -210,6 +214,23 @@ and specs).
 - **Protocol-error-is-fatal** — pinned by
   `docs/test-specs/phase-7/grpc-transport-client.md:80,102`; only the
   `Internal`-status consequence is questioned in F3.
+
+## Resolution (2026-12-09)
+
+All five accepted findings are fixed and merged. F4 remains withdrawn, and the
+accepted-by-design items are unchanged.
+
+| ID | Status | Evidence |
+|---|---|---|
+| F1 | fixed — PR #307 (`58f664d`) | Notification-only frees (`free_stmt`, and the `disconnect`/`free_connect` pair from `release_connection`) take the fixed 1 s `TEARDOWN_TIMEOUT`; `SQLDisconnect` deliberately keeps the DBC `SQL_ATTR_CONNECTION_TIMEOUT` (0 may block). The phase-7 spec carries the resolution and `test-harness/tests/teardown_deadline.rs` covers the no-attribute hang. |
+| F2 | fixed — PR #310 (`260c269`) | `DiagSink::set_warning` records `SQL_SUCCESS_WITH_INFO`; the six truncation sites use it; ABI tests assert the return code. |
+| F3 | fixed — PR #308 (`8f06b58`) | A contained handler panic maps to `IpcError::Server` and stays a per-request `HY000`; the session survives (`handler_panic_is_a_per_request_hy000_and_keeps_the_session`). |
+| F5 | fixed — PR #309 (`131787f`) | Pipe-era `CommandSpec::parse`/`resolve_program` removed; `parse_absolute` remains. |
+| F6 | fixed — PR #315 (`aaae092`) | `exports.rs` split into domain files with the shared loader in `tests/common/mod.rs`; no coverage moved between tiers. |
+
+The two follow-ups noted alongside the audit remain tracked in
+`docs/deferred.md`, not here: the `SQLDisconnect` `HYT01` mapping decision and
+the flaky `dropped_channel_fails_fast` test.
 
 ## Suggested order
 
