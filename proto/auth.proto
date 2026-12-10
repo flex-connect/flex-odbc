@@ -98,6 +98,27 @@ message OAuth2Provider {
     string discovery_url = 7;
     // The RFC 8628 device authorization endpoint. Optional and wire-compatible.
     string device_authorization_endpoint = 8;
+    // The JSON key names and expiry interpretation of every token response the
+    // host parses. Optional and wire-compatible; absent means the RFC 6749
+    // §5.1 names with a relative-seconds expiry.
+    OAuth2TokenResponseFields token_response_fields = 9;
+}
+
+// The effective token-response field names (auth-wire.md §4, ADR 0009
+// decision 4). An absent or empty name defaults to the RFC 6749 §5.1 name.
+message OAuth2TokenResponseFields {
+    string access_token = 1;  // default "access_token"
+    string token_type = 2;    // default "token_type"
+    string expires_in = 3;    // default "expires_in"
+    string refresh_token = 4; // default "refresh_token"
+    string scope = 5;         // default "scope"
+    OAuth2ExpiryMode expiry_mode = 6; // default RELATIVE_SECONDS
+}
+
+enum OAuth2ExpiryMode {
+    OAUTH2_EXPIRY_MODE_UNSPECIFIED = 0;           // relative seconds
+    OAUTH2_EXPIRY_MODE_RELATIVE_SECONDS = 1;      // expires_in is a duration
+    OAUTH2_EXPIRY_MODE_ABSOLUTE_UNIX_SECONDS = 2; // expires_in is a Unix time
 }
 
 // Mid-session access-token replacement (ADR 0009 decision 6). Sent only when

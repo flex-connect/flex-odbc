@@ -20,7 +20,7 @@ use std::sync::{Arc, Mutex, OnceLock};
 
 use sha2::{Digest, Sha256};
 
-use crate::oauth::config::Flow;
+use crate::oauth::config::{ExpiryMode, Flow};
 use crate::oauth::protected_store::{self, ProtectedTokenStore};
 use crate::oauth::token::AccessToken;
 use crate::odbc::auth::AuthError;
@@ -113,13 +113,17 @@ pub(crate) struct CacheEntry {
 
 impl CacheEntry {
     fn from_token(token: AccessToken, now: u64, previous_refresh: Option<Secret<String>>) -> Self {
+        let expires_at = token
+            .expires_in
+            .map(|value| match token.expiry_mode {
+                ExpiryMode::RelativeSeconds => now.saturating_add(value),
+                ExpiryMode::AbsoluteUnixSeconds => value,
+            })
+            .unwrap_or(0);
         Self {
             access_token: token.access_token,
             token_type: token.token_type,
-            expires_at: token
-                .expires_in
-                .map(|seconds| now.saturating_add(seconds))
-                .unwrap_or(0),
+            expires_at,
             refresh_token: token.refresh_token.or(previous_refresh),
             scope: token.scope.unwrap_or_default(),
             #[cfg(test)]
@@ -445,6 +449,7 @@ mod tests {
             access_token: Secret::new(access_token.to_owned()),
             token_type: "Bearer".to_owned(),
             expires_in,
+            expiry_mode: ExpiryMode::RelativeSeconds,
             refresh_token: refresh.map(|token| Secret::new(token.to_owned())),
             scope: None,
         }
@@ -571,6 +576,43 @@ mod tests {
         // The boundary is strict: exactly 60 seconds is not reused.
         cache.insert(key, CacheEntry::test(60, None));
         assert!(cache.reusable(&key, 0).is_none());
+    }
+
+    #[test]
+    fn absolute_expiry_mode_uses_the_value_as_expires_at() {
+        let future = 2_000_000_000;
+        let token = AccessToken {
+            access_token: Secret::new("absolute".to_owned()),
+            token_type: "Bearer".to_owned(),
+            expires_in: Some(future),
+            expiry_mode: ExpiryMode::AbsoluteUnixSeconds,
+            refresh_token: None,
+            scope: None,
+        };
+        let entry = CacheEntry::from_token(token, 1_000_000_000, None);
+        assert_eq!(entry.expires_at, future, "the value is used directly");
+
+        let cache = TokenCache::new();
+        let key = key();
+        cache.insert(key, entry);
+        assert!(
+            cache.reusable(&key, 1_000_000_000).is_some(),
+            "a future absolute expiry is reused"
+        );
+
+        // A past absolute value is already expired and is not reused.
+        let token = AccessToken {
+            access_token: Secret::new("past".to_owned()),
+            token_type: "Bearer".to_owned(),
+            expires_in: Some(3600),
+            expiry_mode: ExpiryMode::AbsoluteUnixSeconds,
+            refresh_token: None,
+            scope: None,
+        };
+        let entry = CacheEntry::from_token(token, 2_000_000_000, None);
+        assert_eq!(entry.expires_at, 3600);
+        cache.insert(key, entry);
+        assert!(cache.reusable(&key, 2_000_000_000).is_none());
     }
 
     #[test]

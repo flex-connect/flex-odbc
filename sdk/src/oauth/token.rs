@@ -13,7 +13,7 @@ use base64::engine::general_purpose::STANDARD;
 use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
-use crate::oauth::config::{ClientAuth, OAuth2Config};
+use crate::oauth::config::{ClientAuth, ExpiryMode, OAuth2Config, TokenResponseFields};
 use crate::oauth::http::{FormRequest, HttpResponse, HttpTransport};
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
@@ -24,6 +24,8 @@ pub(crate) struct AccessToken {
     pub access_token: Secret<String>,
     pub token_type: String,
     pub expires_in: Option<u64>,
+    /// How `expires_in` is interpreted. `None` expiry is unknown.
+    pub expiry_mode: ExpiryMode,
     pub refresh_token: Option<Secret<String>>,
     pub scope: Option<String>,
 }
@@ -140,11 +142,13 @@ fn apply_client_auth(
     }
 }
 
-/// Send a token request and parse the response.
+/// Send a token request and parse the response through the effective field
+/// map.
 pub(crate) fn exchange(
     transport: &dyn HttpTransport,
     request: &FormRequest,
     timeout: Duration,
+    fields: &TokenResponseFields,
 ) -> Result<AccessToken, AuthError> {
     let response = transport.post_form(request, timeout).map_err(|error| {
         AuthError::transport(format!(
@@ -152,11 +156,15 @@ pub(crate) fn exchange(
             error.message
         ))
     })?;
-    parse_token_response(&response)
+    parse_token_response(&response, fields)
 }
 
-/// Parse one token response, classifying an OAuth error by its code.
-pub(crate) fn parse_token_response(response: &HttpResponse) -> Result<AccessToken, AuthError> {
+/// Parse one token response through the effective field map, classifying an
+/// OAuth error by its code.
+pub(crate) fn parse_token_response(
+    response: &HttpResponse,
+    fields: &TokenResponseFields,
+) -> Result<AccessToken, AuthError> {
     if !(200..300).contains(&response.status) {
         if let Some(code) = oauth_error(&response.body) {
             return Err(classify(&code));
@@ -177,15 +185,15 @@ pub(crate) fn parse_token_response(response: &HttpResponse) -> Result<AccessToke
         return Err(classify(code));
     }
 
-    let access_token = required_string(object, "access_token")?;
-    let token_type = required_string(object, "token_type")?;
+    let access_token = required_string(object, &fields.access_token, "access token")?;
+    let token_type = required_string(object, &fields.token_type, "token type")?;
     if !token_type.eq_ignore_ascii_case("Bearer") {
         return Err(AuthError::protocol(
             "the OAuth2 token_type must be Bearer (case-insensitive)",
         ));
     }
 
-    let expires_in = match object.get("expires_in") {
+    let expires_in = match object.get(&fields.expires_in) {
         None | Some(Value::Null) => None,
         Some(Value::Number(number)) => Some(number.as_u64().ok_or_else(|| {
             AuthError::protocol("the OAuth2 expires_in is not a non-negative integer")
@@ -200,12 +208,12 @@ pub(crate) fn parse_token_response(response: &HttpResponse) -> Result<AccessToke
         }
     };
     let refresh_token = object
-        .get("refresh_token")
+        .get(&fields.refresh_token)
         .and_then(Value::as_str)
         .filter(|token| !token.is_empty())
         .map(|token| Secret::new(token.to_owned()));
     let scope = object
-        .get("scope")
+        .get(&fields.scope)
         .and_then(Value::as_str)
         .map(str::to_owned);
 
@@ -213,20 +221,25 @@ pub(crate) fn parse_token_response(response: &HttpResponse) -> Result<AccessToke
         access_token: Secret::new(access_token),
         token_type,
         expires_in,
+        expiry_mode: fields.expiry_mode,
         refresh_token,
         scope,
     })
 }
 
-fn required_string(object: &Map<String, Value>, field: &str) -> Result<String, AuthError> {
+fn required_string(
+    object: &Map<String, Value>,
+    key: &str,
+    category: &str,
+) -> Result<String, AuthError> {
     object
-        .get(field)
+        .get(key)
         .and_then(Value::as_str)
         .filter(|value| !value.is_empty())
         .map(str::to_owned)
         .ok_or_else(|| {
             AuthError::protocol(format!(
-                "the OAuth2 token response is missing the required '{field}' field"
+                "the OAuth2 token response is missing the required {category}"
             ))
         })
 }
@@ -360,7 +373,13 @@ mod tests {
             200,
             r#"{"access_token":"access","token_type":"Bearer","expires_in":3600}"#,
         );
-        let token = exchange(&transport, &request, Duration::from_secs(5)).expect("exchange");
+        let token = exchange(
+            &transport,
+            &request,
+            Duration::from_secs(5),
+            &TokenResponseFields::default(),
+        )
+        .expect("exchange");
         assert_eq!(token.access_token.expose(), "access");
         let sent = (*transport.request.lock().expect("request")).clone();
         assert_eq!(sent.url, "https://issuer/token");
@@ -387,7 +406,8 @@ mod tests {
                 headers: Vec::new(),
                 body: body.as_bytes().to_vec(),
             };
-            let error = parse_token_response(&response).expect_err(body);
+            let error =
+                parse_token_response(&response, &TokenResponseFields::default()).expect_err(body);
             assert_eq!(error.sql_state, "HY000", "{body}");
         }
 
@@ -396,10 +416,119 @@ mod tests {
             headers: Vec::new(),
             body: br#"{"access_token":"a","token_type":"bearer","expires_in":60}"#.to_vec(),
         };
-        let token = parse_token_response(&response).expect("valid");
+        let token =
+            parse_token_response(&response, &TokenResponseFields::default()).expect("valid");
         assert_eq!(token.token_type, "bearer");
         assert_eq!(token.expires_in, Some(60));
         assert!(token.refresh_token.is_none());
+    }
+
+    #[test]
+    fn token_response_uses_the_standard_field_names_by_default() {
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"access_token":"a","token_type":"Bearer","expires_in":60,"refresh_token":"r","scope":"read"}"#.to_vec(),
+        };
+        let token = parse_token_response(&response, &TokenResponseFields::default())
+            .expect("standard names");
+        assert_eq!(token.access_token.expose(), "a");
+        assert_eq!(token.token_type, "Bearer");
+        assert_eq!(token.expires_in, Some(60));
+        assert_eq!(token.expiry_mode, ExpiryMode::RelativeSeconds);
+        assert_eq!(
+            token
+                .refresh_token
+                .as_ref()
+                .map(|token| token.expose().as_str()),
+            Some("r")
+        );
+        assert_eq!(token.scope.as_deref(), Some("read"));
+    }
+
+    fn renamed_fields() -> TokenResponseFields {
+        TokenResponseFields {
+            access_token: "renamed_access_token".to_owned(),
+            token_type: "renamed_token_type".to_owned(),
+            expires_in: "renamed_expires_in".to_owned(),
+            refresh_token: "renamed_refresh_token".to_owned(),
+            scope: "renamed_scope".to_owned(),
+            expiry_mode: ExpiryMode::RelativeSeconds,
+        }
+    }
+
+    #[test]
+    fn token_response_renamed_fields_are_parsed_for_every_grant() {
+        let config = config(
+            "OAuth2Preset=client_credentials;OAuth2AuthorizationEndpoint=https://issuer/authorize;OAuth2TokenEndpoint=https://issuer/token;OAuth2ClientId=client;OAuth2ClientSecret=secret",
+        );
+        let body = r#"{"renamed_access_token":"access","renamed_token_type":"Bearer","renamed_expires_in":3600,"renamed_refresh_token":"refresh","renamed_scope":"read"}"#;
+        let fields = renamed_fields();
+        let requests = [
+            client_credentials_request(&config, "https://issuer/token").expect("client request"),
+            authorization_code_request(&config, "https://issuer/token", "code", "verifier")
+                .expect("authorization request"),
+            refresh_request(&config, "https://issuer/token", "seed").expect("refresh request"),
+        ];
+        for request in requests {
+            let transport = FakeTransport::responding(200, body);
+            let token = exchange(&transport, &request, Duration::from_secs(5), &fields)
+                .expect("renamed response");
+            assert_eq!(token.access_token.expose(), "access");
+            assert_eq!(token.token_type, "Bearer");
+            assert_eq!(token.expires_in, Some(3600));
+            assert_eq!(
+                token
+                    .refresh_token
+                    .as_ref()
+                    .map(|token| token.expose().as_str()),
+                Some("refresh")
+            );
+            assert_eq!(token.scope.as_deref(), Some("read"));
+        }
+
+        // With a renamed map the standard names are ignored.
+        let transport = FakeTransport::responding(
+            200,
+            r#"{"access_token":"a","token_type":"Bearer","expires_in":60}"#,
+        );
+        let request =
+            client_credentials_request(&config, "https://issuer/token").expect("client request");
+        let error = exchange(&transport, &request, Duration::from_secs(5), &fields)
+            .expect_err("standard names are ignored");
+        assert_eq!(error.sql_state, "HY000");
+    }
+
+    #[test]
+    fn missing_expires_in_keeps_unknown_expiry() {
+        let fields = renamed_fields();
+        for body in [
+            r#"{"renamed_access_token":"a","renamed_token_type":"Bearer"}"#,
+            r#"{"renamed_access_token":"a","renamed_token_type":"Bearer","renamed_expires_in":null}"#,
+        ] {
+            let response = HttpResponse {
+                status: 200,
+                headers: Vec::new(),
+                body: body.as_bytes().to_vec(),
+            };
+            let token = parse_token_response(&response, &fields).expect(body);
+            assert_eq!(token.expires_in, None, "{body}");
+        }
+    }
+
+    #[test]
+    fn missing_refresh_token_keeps_the_fresh_or_interactive_fallback() {
+        let fields = renamed_fields();
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"renamed_access_token":"a","renamed_token_type":"Bearer","refresh_token":"ignored"}"#.to_vec(),
+        };
+        let token = parse_token_response(&response, &fields).expect("token");
+        assert!(
+            token.refresh_token.is_none(),
+            "the standard refresh_token name is ignored under a renamed map"
+        );
     }
 
     #[test]
@@ -409,7 +538,8 @@ mod tests {
             headers: Vec::new(),
             body: br#"{"error":"invalid_grant","error_description":"body-sentinel"}"#.to_vec(),
         };
-        let error = parse_token_response(&invalid_grant).expect_err("invalid grant");
+        let error = parse_token_response(&invalid_grant, &TokenResponseFields::default())
+            .expect_err("invalid grant");
         assert_eq!(error.sql_state, "28000");
         assert!(error.is_invalid_grant());
         assert!(error.message.contains("invalid_grant"), "{}", error.message);
@@ -424,7 +554,8 @@ mod tests {
             headers: Vec::new(),
             body: br#"{"error":"access_denied"}"#.to_vec(),
         };
-        let error = parse_token_response(&access_denied).expect_err("access denied");
+        let error = parse_token_response(&access_denied, &TokenResponseFields::default())
+            .expect_err("access denied");
         assert_eq!(error.sql_state, "28000");
         assert!(!error.is_invalid_grant());
 
@@ -435,7 +566,8 @@ mod tests {
             headers: Vec::new(),
             body: b"body-sentinel".to_vec(),
         };
-        let error = parse_token_response(&body_sentinel).expect_err("http error");
+        let error = parse_token_response(&body_sentinel, &TokenResponseFields::default())
+            .expect_err("http error");
         assert_eq!(error.sql_state, "08001");
         assert!(
             !error.message.contains("body-sentinel"),

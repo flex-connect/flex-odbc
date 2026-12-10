@@ -15,7 +15,7 @@ use serde_json::{Map, Value};
 
 use crate::oauth::ConnectCancel;
 use crate::oauth::browser::BrowserLauncher;
-use crate::oauth::config::OAuth2Config;
+use crate::oauth::config::{OAuth2Config, TokenResponseFields};
 use crate::oauth::http::{DEVICE_GRANT_TYPE, FormRequest, HttpResponse, HttpTransport};
 use crate::oauth::token::{self, AccessToken};
 use crate::odbc::auth::AuthError;
@@ -316,7 +316,7 @@ fn poll_until_token(
             return Err(cancelled_wait());
         }
 
-        match parse_poll_response(&response)? {
+        match parse_poll_response(&response, &config.token_response_fields)? {
             PollOutcome::Pending => {}
             PollOutcome::SlowDown => interval = interval.saturating_add(SLOW_DOWN_INCREMENT),
             PollOutcome::Token(token) => return Ok(token),
@@ -335,7 +335,10 @@ enum PollOutcome {
     Token(AccessToken),
 }
 
-fn parse_poll_response(response: &HttpResponse) -> Result<PollOutcome, AuthError> {
+fn parse_poll_response(
+    response: &HttpResponse,
+    fields: &TokenResponseFields,
+) -> Result<PollOutcome, AuthError> {
     let error_code = serde_json::from_slice::<Value>(&response.body)
         .ok()
         .and_then(|value| {
@@ -365,7 +368,7 @@ fn parse_poll_response(response: &HttpResponse) -> Result<PollOutcome, AuthError
         };
     }
 
-    token::parse_token_response(response).map(PollOutcome::Token)
+    token::parse_token_response(response, fields).map(PollOutcome::Token)
 }
 
 /// Any terminal OAuth error is `28000`, classified by the code only.
@@ -1095,8 +1098,41 @@ mod tests {
             headers: Vec::new(),
             body: br#"{"token_type":"Bearer"}"#.to_vec(),
         };
-        let error = parse_poll_response(&response).expect_err("missing access token");
+        let error = parse_poll_response(&response, &TokenResponseFields::default())
+            .expect_err("missing access token");
         assert_eq!(error.sql_state, "HY000");
+    }
+
+    #[test]
+    fn token_response_renamed_fields_are_parsed_for_the_device_poll() {
+        let fields = TokenResponseFields {
+            access_token: "renamed_access_token".to_owned(),
+            token_type: "renamed_token_type".to_owned(),
+            expires_in: "renamed_expires_in".to_owned(),
+            refresh_token: "renamed_refresh_token".to_owned(),
+            scope: "renamed_scope".to_owned(),
+            expiry_mode: crate::oauth::config::ExpiryMode::RelativeSeconds,
+        };
+        let response = HttpResponse {
+            status: 200,
+            headers: Vec::new(),
+            body: br#"{"renamed_access_token":"access","renamed_token_type":"Bearer","renamed_expires_in":"3600","renamed_refresh_token":"refresh","renamed_scope":"read"}"#.to_vec(),
+        };
+        match parse_poll_response(&response, &fields).expect("renamed poll") {
+            PollOutcome::Token(token) => {
+                assert_eq!(token.access_token.expose(), "access");
+                assert_eq!(token.expires_in, Some(3600));
+                assert_eq!(
+                    token
+                        .refresh_token
+                        .as_ref()
+                        .map(|token| token.expose().as_str()),
+                    Some("refresh")
+                );
+                assert_eq!(token.scope.as_deref(), Some("read"));
+            }
+            outcome => panic!("expected a token outcome: {outcome:?}"),
+        }
     }
 
     #[test]

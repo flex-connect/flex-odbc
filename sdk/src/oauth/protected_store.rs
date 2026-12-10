@@ -698,6 +698,7 @@ mod tests {
                 access_token: Secret::new(access.to_owned()),
                 token_type: "Bearer".to_owned(),
                 expires_in: Some(10),
+                expiry_mode: crate::oauth::config::ExpiryMode::RelativeSeconds,
                 refresh_token: Some(Secret::new(refresh.to_owned())),
                 scope: None,
             };

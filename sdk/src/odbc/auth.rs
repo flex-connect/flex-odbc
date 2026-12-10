@@ -12,12 +12,13 @@ use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
     AnonymousAuth, ApiKeyAuth, AuthConfigRequest, AuthConfigResponse, AuthMaterial, AuthMethod,
-    BasicAuth, BearerAuth, OAuth2Auth, OAuth2Provider, UidOnlyAuth, auth_material,
+    BasicAuth, BearerAuth, OAuth2Auth, OAuth2Provider, OAuth2TokenResponseFields, UidOnlyAuth,
+    auth_material,
 };
 
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::cache::{CacheKey, TokenCache};
-use crate::oauth::config::{Flow, OAuth2Config};
+use crate::oauth::config::{ExpiryMode, Flow, OAuth2Config, TokenResponseFields};
 use crate::oauth::device::{DeviceCodeClock, DeviceCodePresenter};
 use crate::oauth::http::HttpTransport;
 use crate::oauth::pkce::{self, CodeVerifier};
@@ -214,6 +215,9 @@ impl AuthCapabilities {
 }
 
 /// The selected family after the auth-config exchange.
+// The provider is a wire message carried once per connect, so its inline size
+// is not a hot-path concern.
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq)]
 pub enum Selection {
     /// Use this family. For the anonymous candidate this is the host's own
@@ -899,7 +903,12 @@ pub(crate) fn acquire_oauth2(
                     token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
                 return refetch.guard(
                     token_discovered,
-                    token::exchange(transport, &request, config.http_timeout),
+                    token::exchange(
+                        transport,
+                        &request,
+                        config.http_timeout,
+                        &config.token_response_fields,
+                    ),
                 );
             }
             match config.flow {
@@ -907,7 +916,12 @@ pub(crate) fn acquire_oauth2(
                     let request = token::client_credentials_request(config, &token_endpoint)?;
                     refetch.guard(
                         token_discovered,
-                        token::exchange(transport, &request, config.http_timeout),
+                        token::exchange(
+                        transport,
+                        &request,
+                        config.http_timeout,
+                        &config.token_response_fields,
+                    ),
                     )
                 }
                 Flow::AuthorizationCode => {
@@ -937,7 +951,12 @@ pub(crate) fn acquire_oauth2(
                     )?;
                     refetch.guard(
                         token_discovered,
-                        token::exchange(transport, &request, config.http_timeout),
+                        token::exchange(
+                        transport,
+                        &request,
+                        config.http_timeout,
+                        &config.token_response_fields,
+                    ),
                     )
                 }
                 Flow::DeviceCode => {
@@ -977,8 +996,16 @@ pub(crate) fn acquire_oauth2(
             }
         },
         |refresh_token| {
-            let token = token::refresh_request(config, &token_endpoint, refresh_token)
-                .and_then(|request| token::exchange(transport, &request, config.http_timeout));
+            let token = token::refresh_request(config, &token_endpoint, refresh_token).and_then(
+                |request| {
+                    token::exchange(
+                        transport,
+                        &request,
+                        config.http_timeout,
+                        &config.token_response_fields,
+                    )
+                },
+            );
             refetch.guard(token_discovered, token)
         },
     )?;
@@ -1106,7 +1133,12 @@ pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken,
             ));
         };
         let request = token::refresh_request(&context.config, endpoint, refresh_token)?;
-        token::exchange(&*transport, &request, context.config.http_timeout)
+        token::exchange(
+            &*transport,
+            &request,
+            context.config.http_timeout,
+            &context.config.token_response_fields,
+        )
     };
 
     let entry = match context.cache_key {
@@ -1152,7 +1184,10 @@ fn finish_refresh(
 ) -> RefreshedToken {
     let expires_at = token
         .expires_in
-        .map(|seconds| now.saturating_add(seconds))
+        .map(|value| match token.expiry_mode {
+            ExpiryMode::RelativeSeconds => now.saturating_add(value),
+            ExpiryMode::AbsoluteUnixSeconds => value,
+        })
         .unwrap_or(0);
     let scope = token
         .scope
@@ -1189,7 +1224,14 @@ pub(crate) fn oauth2_material(
         Some(provider) => merge_provider_defaults(explicit, provider),
         None => explicit.clone(),
     };
-    let config = OAuth2Config::parse(&merged)?;
+    let mut config = OAuth2Config::parse(&merged)?;
+    if let Some(provider) = provider {
+        // The map is validated whenever the sidecar provider is consumed,
+        // even when a literal access token means no response is parsed.
+        let absent = OAuth2TokenResponseFields::default();
+        let fields = provider.token_response_fields.as_ref().unwrap_or(&absent);
+        config.token_response_fields = TokenResponseFields::from_provider(fields)?;
+    }
     let uid = merged.get("UID").filter(|uid| !uid.is_empty());
 
     let transport = crate::oauth::http::transport(&config.http_policy);
@@ -1807,6 +1849,7 @@ mod tests {
             flows: Vec::new(),
             discovery_url: String::new(),
             device_authorization_endpoint: String::new(),
+            token_response_fields: None,
         };
         let merged = merge_provider_defaults(&explicit, &provider);
         assert_eq!(merged.get("OAuth2ClientId"), Some("app-client"));
@@ -1892,6 +1935,31 @@ mod tests {
             Some("https://app.example/device"),
             "an explicit endpoint wins"
         );
+    }
+
+    #[test]
+    fn token_response_field_map_is_validated_without_a_token_request() {
+        let explicit = cs(
+            "OAuth2AccessToken=literal;OAuth2Preset=client_credentials;OAuth2ClientId=c;OAuth2ClientSecret=s",
+        );
+        for fields in [
+            OAuth2TokenResponseFields {
+                access_token: "error".to_owned(),
+                ..Default::default()
+            },
+            OAuth2TokenResponseFields {
+                expiry_mode: 99,
+                ..Default::default()
+            },
+        ] {
+            let provider = OAuth2Provider {
+                token_response_fields: Some(fields),
+                ..Default::default()
+            };
+            let error = oauth2_material(&explicit, Some(&provider), false, None)
+                .expect_err("an invalid map fails closed even with a literal token");
+            assert_eq!(error.sql_state, "IM001");
+        }
     }
 
     #[test]
@@ -2278,6 +2346,7 @@ mod tests {
             http_timeout: Duration::from_secs(5),
             interactive_timeout: Duration::from_secs(5),
             http_policy: HttpPolicy::default(),
+            token_response_fields: TokenResponseFields::default(),
         }
     }
 
@@ -2332,6 +2401,7 @@ mod tests {
             http_timeout: Duration::from_secs(5),
             interactive_timeout: Duration::from_secs(5),
             http_policy: HttpPolicy::default(),
+            token_response_fields: TokenResponseFields::default(),
         };
         let transport = DiscoveryTransport {
             body: br#"{"issuer":"https://issuer-no-authz.example","token_endpoint":"https://issuer-no-authz.example/token"}"#,
