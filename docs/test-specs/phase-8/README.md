@@ -322,8 +322,8 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 - Bounded waits: hang and timeout cases use short settings
   (`ipc.timeout.ms`, `OAuth2HttpTimeoutMs`, `OAuth2InteractiveTimeoutMs`) so
   the 2 s test bound is achievable; no wall-clock sleeps for token expiry.
-- Tests that mutate `FLEX_ODBC_CONFIG`, `MOCK_SIDECAR_*`, or process-global
-  caches run with `--test-threads=1`.
+- Tests that mutate `FLEX_ODBC_CONFIG`, `FLEX_ODBC_OAUTH_CACHE_ROOT`,
+  `MOCK_SIDECAR_*`, or process-global caches run with `--test-threads=1`.
 
 ## Secret and redaction rules
 

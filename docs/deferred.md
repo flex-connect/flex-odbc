@@ -326,7 +326,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: add vendor presets only if a sidecar cannot supply the metadata;
   they are non-secret defaults and need no wire change.
 
-### 2026-12-07 — The OAuth2 token cache is in-memory only — resolved (2026-12-10, task `8-oauth-protected-cache-adr`)
+### 2026-12-07 — The OAuth2 token cache is in-memory only — resolved (2026-12-09, task `8-oauth-protected-cache-adr`)
 - Found by: architect, while writing ADR 0009
 - Observed: the landed v1 cache (`sdk/src/oauth/cache.rs`) is in-memory and
   process-global, partitioned by a SHA-256 key over the client identity and
@@ -335,7 +335,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (ADR 0005 already defers secret persistence).
 - Expected: a persistent, protected cache would need a storage design and a
   threat model; v1 accepts one interactive consent per process lifetime.
-- Resolved (2026-12-10, task `8-oauth-protected-cache-adr`): ADR 0009
+- Resolved (2026-12-09, task `8-oauth-protected-cache-adr`): ADR 0009
   decision 6 (**Persistent cache (protected store)**) and
   `docs/test-specs/phase-8/oauth-token-cache.md` freeze a DPAPI per-user file
   store under `%LOCALAPPDATA%\flex-odbc\oauth2-token-cache\` as the

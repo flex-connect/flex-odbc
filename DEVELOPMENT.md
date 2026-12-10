@@ -155,7 +155,9 @@ or form `client_secret_post`. The process-global token cache partitions entries
 by a SHA-256 key over the client identity and grant, reuses a token while
 `expires_at - now > 60`, shares one concurrent acquisition, refreshes with a
 rotated refresh token, and falls back to a fresh flow only when the caller
-permits it. The production HTTP client is WinHTTP over HTTPS with the Windows
+permits it. A DPAPI-protected per-user second tier is frozen in ADR 0009
+decision 6 and implemented by the follow-up `8-oauth-protected-cache`. The
+production HTTP client is WinHTTP over HTTPS with the Windows
 system trust store and system proxy; tests install `ScriptedTransport` and
 `ScriptedBrowser` seams so no real network or browser is used.
 

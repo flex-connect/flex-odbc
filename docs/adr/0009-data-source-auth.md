@@ -553,7 +553,10 @@ without opening a browser again. It is host-local and adds no wire field.
   its 2,560-byte credential blob can be smaller than a JWT access token plus a
   refresh token, its entries are user-visible and user-deletable in the
   Credential Manager UI, it roams with a roaming profile, and it offers no
-  atomic per-entry replacement with metadata.
+  atomic per-entry replacement with metadata. No persistence is rejected too:
+  it forces a new interactive consent in every process and defeats the
+  cross-process purpose of the cache; the DPAPI file keeps the same per-user
+  protection as Credential Manager without its limits.
 - **What is persisted.** Only an entry the host acquired through the
   authorization-code or device-code flow that carries a non-empty
   `refresh_token` and a known `expires_at` (`expires_in` present). The
@@ -600,14 +603,16 @@ without opening a browser again. It is host-local and adds no wire field.
   A rotated refresh token replaces the file in the same write, including one
   rotated by the reactive mid-session refresh (**Mid-session refresh
   (reactive)**). The plaintext serialization buffer is zeroized after
-  protection. A failed write leaves the previous file intact and is ignored.
+  protection, and the `CryptUnprotectData` output buffer is zeroized before
+  `LocalFree`. A failed write leaves the previous file intact and is ignored.
 - **Expiry and eviction.** `last_written_at` is reset on every successful
-  write. An entry is deleted when `now - last_written_at >= 30 days`, when
-  validation or decryption fails, or on `invalid_grant` as below. A directory scan on write
-  also deletes entries past the 30-day cap and, when more than 64 entries
-  remain, the oldest by file last-write time until 64 remain. The 30-day cap,
-  the 64-entry bound, and the directory are fixed in v1 and have no
-  configuration key.
+  write and is the authoritative age check on load: an entry is deleted when
+  `now - last_written_at >= 30 days`, when validation or decryption fails, or
+  on `invalid_grant` as below. A directory scan on write uses the file
+  last-write time (set by the atomic replace) to delete files at or past the
+  30-day cap and, when more than 64 remain, the oldest files until 64 remain;
+  it never decrypts every file. The 30-day cap, the 64-entry bound, and the
+  directory are fixed in v1 and have no configuration key.
 - **`invalid_grant` invalidation.** An `invalid_grant` on a refresh deletes the
   persisted entry as well as evicting the in-memory one, before the decision-6
   fallback. No other rejection invalidates it: a `28000` from the sidecar or
@@ -619,10 +624,12 @@ without opening a browser again. It is host-local and adds no wire field.
   locked file, disk full, a read-only profile, or a container without DPAPI —
   degrades the cache to its in-memory tier. A missing file is a miss; a file
   that fails decryption or validation is deleted best-effort and is a miss.
-  A failed save after a successful acquisition changes nothing. Persistence
-  failure never fails the connect and posts no diagnostic. Denying write
-  access to the directory is the operational opt-out; v1 adds no
-  configuration key to disable persistence.
+  A failed save after a successful acquisition changes nothing. The seam must
+  not panic: every adapter failure, including an unexpected OS error, becomes
+  a miss or a no-op, because a panic would surface through the FFI guard as a
+  failed connect. Persistence failure never fails the connect and posts no
+  diagnostic. Denying write access to the directory is the operational
+  opt-out; v1 adds no configuration key to disable persistence.
 - **Test override.** `FLEX_ODBC_OAUTH_CACHE_ROOT`, when set to a non-empty
   value, replaces the `%LOCALAPPDATA%` cache directory; empty means unset. It
   is a test/deployment override in the
@@ -641,8 +648,12 @@ without opening a browser again. It is host-local and adds no wire field.
   `LocalAppData`, but a redirected `LocalAppData` or roaming DPAPI master keys
   can make the ciphertext decryptable on another machine for the same user —
   treat such a profile as secret-bearing. A backup that contains the DPAPI
-  master key can recover the tokens; a ciphertext-only backup cannot.
-  Timestamps are absolute UTC; a manipulated system clock can extend the
+  master key can recover the tokens; a ciphertext-only backup cannot. The
+  file name is a SHA-256 partition digest that includes the client-secret
+  hash; it is not treated as secret, and a low-entropy client secret could be
+  brute-forced offline from the name, which v1 accepts because client secrets
+  are expected to be high-entropy. Timestamps are absolute UTC; a manipulated
+  system clock can extend the
   apparent lifetime but not an access token's validity at the data source.
 
 **Refresh.** An expired entry with a refresh token is refreshed with
@@ -1062,7 +1073,8 @@ There is no SQL Server capture for this phase; the frozen host contract is
   override. The follow-up lane-1 task `8-oauth-protected-cache` implements it;
   no code is part of this contract task.
 
-Tests of record: unit tests in `sdk/src/odbc/auth.rs` and `sdk/src/oauth/**`;
+Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
+the DPAPI adapter in `sdk/src/platform.rs`;
 ABI tests in `sdk/abi-tests/tests/auth_abi.rs` and `oauth_abi.rs`; SDK
 conformance in `test-harness/tests/auth_wire.rs` and `oauth_flows.rs`; the
 completion-mode connect cases in

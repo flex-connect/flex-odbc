@@ -73,9 +73,11 @@ pub(crate) trait ProtectedTokenStore {
 }
 ```
 
-- Every method is best-effort and returns no error. A load failure is a miss; a
-  save or delete failure is an ignored no-op. Persistence never fails a
-  connect and posts no diagnostic.
+- Every method is best-effort and returns no error, and must not panic: every
+  adapter failure, including an unexpected OS error, becomes a miss or a
+  no-op, because a panic would surface through the FFI guard as a failed
+  connect. A load failure is a miss; a save or delete failure is an ignored
+  no-op. Persistence never fails a connect and posts no diagnostic.
 - `now` is Unix seconds and is the same injected clock the cache uses for the
   60-second margin and the 30-day cap. `save` receives that same `now` and
   writes `last_written_at = now`; the store holds no clock of its own. Tests
@@ -97,8 +99,9 @@ pub(crate) trait ProtectedTokenStore {
   store reuse does not rewrite. A successful refresh in the reactive
   mid-session path (`auth-refresh-wire.md`) is a successful refresh of a
   persistable entry and rewrites the file, including a rotated refresh token.
-  `invalid_grant` calls `delete` before the decision-6 fallback. No other path
-  calls `delete`.
+  `invalid_grant` calls `delete` before the decision-6 fallback. These are the
+  only cache-initiated calls to the seam; store-internal deletion during load
+  validation and the write-time prune stays inside the adapter.
 
 ### Partitions and payload
 
@@ -106,9 +109,9 @@ pub(crate) trait ProtectedTokenStore {
   with name `<lowercase hex of the 32-byte key>.bin`. The `CacheKey` digest is
   unchanged: a SHA-256 over issuer (or token endpoint), client id, scope, flow,
   the client SHA-256 secret hash when configured, and the application `UID`
-  when supplied. The key also keeps its non-secret flow beside the digest
-  (a `flow()` accessor or a `Flow` field); the store validates the payload's
-  flow against `key.flow()`.
+  when supplied. The key exposes its non-secret flow through a
+  `CacheKey::flow()` accessor; the store validates the payload's flow against
+  `key.flow()`.
 - The plaintext payload is exactly, in order, with no trailing bytes:
   an 8-byte tag `FXOTOK01`; the 32-byte partition key; a one-byte flow tag
   (`1` authorization_code, `2` device_code); u32-little-endian-length-prefixed
@@ -126,8 +129,10 @@ pub(crate) trait ProtectedTokenStore {
   miss, never a particular DPAPI error code (see the `CryptUnprotectData`
   remark above).
 - `last_written_at` is set to the `now` passed to `save` on every successful
-  write and is the basis of the 30-day cap. The directory is also pruned on write: entries past 30 days are
-  deleted, then the oldest by file last-write time until at most 64 remain.
+  write. `load` uses the decrypted payload's `last_written_at` as the
+  authoritative 30-day check. The write-time directory scan uses the file
+  last-write time (mtime, set by the atomic replace) for both its 30-day prune
+  and its 64-entry oldest-first ordering; `load` never prunes the directory.
 
 ### Persist vs never persist
 
@@ -210,12 +215,12 @@ no test sleeps. Tests that mutate `FLEX_ODBC_OAUTH_CACHE_ROOT` run with
 | `renamed_file_or_embedded_key_mismatch_is_deleted_and_is_a_miss` | A valid file copied under another key's `<hex>.bin`, and a payload whose embedded key differs, both miss and delete. |
 | `embedded_flow_mismatch_and_wrong_version_are_misses_and_deleted` | A payload with the other flow or a tag other than `FXOTOK01` misses and deletes. |
 | `non_bearer_token_type_is_a_miss_and_is_deleted` | A decrypted payload with a non-`Bearer` type misses and deletes. |
-| `corrupt_foreign_and_truncated_payloads_are_deleted_and_are_misses` | Random ciphertext, another user's ciphertext, and a truncated file each miss and delete; no specific DPAPI error code is asserted. |
-| `loaded_entry_with_more_than_60_seconds_remaining_is_reused_across_a_restart` | A fresh cache over the store reuses at `expires_at - now = 61` and misses at exactly `60`. |
+| `corrupt_foreign_and_truncated_payloads_are_deleted_and_are_misses` | Random bytes, foreign ciphertext protected under a different entropy/key, and a truncated file each miss and delete; no specific DPAPI error code is asserted. |
+| `loaded_entry_with_more_than_60_seconds_remaining_is_reused_across_a_restart` | A fresh cache over the store reuses at `expires_at - now = 61`; at exactly `60` it is not reused and takes the refresh path with the stored refresh token (every persistable entry has one). |
 | `loaded_expired_entry_with_a_refresh_token_refreshes_and_rewrites_the_file` | Loading an entry past its expiry refreshes with the stored refresh token and writes the new token back. |
 | `expired_entry_without_a_refresh_token_is_discarded` | An expired in-memory or scripted-store entry with no refresh token is discarded; persisted entries always carry one, so this is the in-memory rule. |
 | `entry_at_30_days_is_deleted_on_load` | `now - last_written_at == 30 * 86400` deletes on load; one second less loads; assert the boundary. |
-| `write_prunes_entries_past_30_days_and_the_oldest_beyond_64` | With 65 existing files and controlled last-write times, a write deletes past-30-day files and reduces to the 64 newest; the oldest extra is gone. |
+| `write_prunes_entries_past_30_days_and_the_oldest_beyond_64` | The test sets file mtimes explicitly; with 65 existing files, a write prunes past-30-day mtimes and reduces to the 64 newest by mtime; the oldest extra is gone. |
 | `last_written_at_resets_on_every_successful_write` | An acquisition and a rotation each advance `last_written_at`, so an entry rewritten before 30 days survives. |
 | `invalid_grant_deletes_the_persisted_and_in_memory_entries` | A refresh returning `invalid_grant` deletes the file and the memory entry before the fallback; with a permitted fresh flow the new entry is written, without one the connect is `28000` and the file is gone. |
 | `post_acquisition_28000_leaves_both_tiers_unchanged` | A `28000` from the sidecar or data source after a successful acquisition leaves the file and the memory entry intact. |
@@ -223,9 +228,9 @@ no test sleeps. Tests that mutate `FLEX_ODBC_OAUTH_CACHE_ROOT` run with
 | `cross_process_rotation_loser_gets_invalid_grant_and_deletes` | Two cache instances over one scripted store share a key; A rotates, B's stale refresh receives `invalid_grant` and deletes, then follows the fallback. Simulates two processes; no real cross-process lock. |
 | `store_load_failure_is_an_in_memory_miss` | A `load` fault or a missing/corrupt root yields a miss and a normal fresh acquisition. |
 | `store_save_and_delete_failures_are_ignored` | Faulted `save` and `delete` return the acquired token, leave the connect successful, and post no diagnostic. |
-| `connect_succeeds_when_the_cache_root_is_unusable` | `FLEX_ODBC_OAUTH_CACHE_ROOT` pointing at a regular file or a read-only directory still connects, with no diagnostic. |
-| `cache_root_override_takes_precedence_and_empty_is_unset` | A non-empty override is used; an empty value resolves the `%LOCALAPPDATA%` default; the test never writes to the real profile. |
-| `loaded_and_rejected_plaintext_is_zeroized` | A zeroize probe proves the loaded payload, a validation-rejected payload, and the serialized plaintext buffer are cleared on drop/after protect. |
+| `connect_succeeds_when_the_cache_root_is_unusable` | `FLEX_ODBC_OAUTH_CACHE_ROOT` pointing at a regular file, or at a directory whose ACL denies writes to the current user, still connects, with no diagnostic. |
+| `cache_root_override_takes_precedence_and_empty_is_unset` | A `cache_root()` path-resolution helper returns the non-empty override when set and the `%LOCALAPPDATA%` default when empty; the test asserts only the resolved path and never writes to the real profile. |
+| `loaded_and_rejected_plaintext_is_zeroized` | A zeroize probe proves the loaded payload, a validation-rejected payload, the serialized plaintext buffer, and the `CryptUnprotectData` output buffer (before `LocalFree`) are cleared. |
 | `sentinel_token_is_absent_from_debug_diagnostics_and_file_bytes` | A unique sentinel access and refresh token never appears in `CacheEntry`/`CacheKey`/`DriverConfig` `Debug`, any diagnostic text, or the protected file bytes. |
 | `dpapi_adapter_round_trips_under_a_throwaway_root` | The real `platform.rs` adapter under a temp `FLEX_ODBC_OAUTH_CACHE_ROOT` saves, loads, and deletes; the ciphertext bytes do not contain the sentinel; the directory is removed on cleanup. |
 
