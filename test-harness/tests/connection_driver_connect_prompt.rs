@@ -101,9 +101,9 @@ enum SchemaSpec<'a> {
 
 /// A mock sidecar plus an optional setup schema and provider.
 struct Fixture {
+    _root_guard: EnvGuard,
     sidecar: SidecarConfig,
     _root: TestRoot,
-    _root_guard: EnvGuard,
     _timeout: TimeoutGuard,
 }
 
@@ -152,6 +152,17 @@ impl Fixture {
     fn sent_connect(&self) -> bool {
         self.report().lines().any(|line| line == "request connect")
     }
+}
+
+#[test]
+fn dropping_the_fixture_restores_the_odbc_ini_root() {
+    let prior = std::env::var_os(ODBCINI_ROOT_ENV);
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    let injected = std::env::var(ODBCINI_ROOT_ENV).expect("the fixture sets the ODBC.INI root");
+    assert!(injected.starts_with(r"SOFTWARE\FlexOdbcTests\"));
+    assert_ne!(Some(injected.clone().into()), prior);
+    drop(fixture);
+    assert_eq!(std::env::var_os(ODBCINI_ROOT_ENV), prior);
 }
 
 fn seed(ini: &OdbcIni, name: &str, pairs: &[(&str, &str)]) {

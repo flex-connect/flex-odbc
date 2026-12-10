@@ -79,9 +79,9 @@ impl Drop for TestRoot {
 
 struct Fixture {
     _root: TestRoot,
+    _root_guard: EnvGuard,
     _config: DriverConfigFixture,
     _mode: EnvGuard,
-    _root_guard: EnvGuard,
     ini: OdbcIni,
 }
 
@@ -125,6 +125,17 @@ fn build_fixture(mode: &str, schema: Option<&str>, provider_args: Option<&str>) 
         _root_guard: root_guard,
         ini,
     }
+}
+
+#[test]
+fn dropping_the_fixture_restores_the_odbc_ini_root() {
+    let prior = std::env::var_os(ODBCINI_ROOT_ENV);
+    let fixture = build_fixture("user", None, None);
+    let injected = std::env::var(ODBCINI_ROOT_ENV).expect("the fixture sets the ODBC.INI root");
+    assert!(injected.starts_with(r"SOFTWARE\FlexOdbcTests\"));
+    assert_ne!(Some(injected.clone().into()), prior);
+    drop(fixture);
+    assert_eq!(std::env::var_os(ODBCINI_ROOT_ENV), prior);
 }
 
 fn attrs(pairs: &[(&str, &str)]) -> Attributes {
