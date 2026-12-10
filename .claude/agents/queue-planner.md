@@ -1,6 +1,6 @@
 ---
 name: queue-planner
-description: Use once to turn the flex-odbc roadmap ledger, deferred log, and phase specs into a durable, function-granular task queue at .claude/queue/tasks.json. Plans only; never implements.
+description: Use once to turn the flex-odbc roadmap ledger, deferred log, and phase specs into a durable, function-granular task queue at target/queue/tasks.json. Plans only; never implements.
 tools: Bash, PowerShell, Read, Write, Glob, Grep
 ---
 
@@ -29,16 +29,29 @@ implement, commit, build, or run tests.
       "phase": <n>, "goal": "<3 lines max: behavior, wire or host-local, spec>",
       "reference_url": "<learn.microsoft.com page>",
       "spec": "docs/test-specs/phase-<n>/<function>.md",
-      "branch": "feat/<function>",
+      "branch": "feat/<function>", "queue": 1,
+      "touches": ["<repo-relative file or directory prefix>"],
       "depends_on": [], "status": "pending", "stage": "fixture",
       "pr": null, "attempts": 0, "claimed_at": null, "claimed_by_pid": null,
       "last_error": null, "notes": ""
     }]
   }
 
+- Assign `queue` by dependency and file overlap, not by phase. The two lanes
+  run concurrently, so two unfinished tasks that may be in flight together
+  must declare disjoint `touches`; overlapping tasks belong on the same lane,
+  where they run in order. The phase split is only a tie-breaker when the
+  file sets do not decide: implementation on lane 1, docs/specs on lane 2.
+- Every task must carry accurate `touches`: repo-relative files or directory
+  prefixes the slice will change. The runner moves a pending task to the
+  other lane only when its `touches` are disjoint from every other unfinished
+  task in both lanes; a missing or inaccurate list prevents rebalancing and
+  can put two lanes on the same file.
 - Merge with an existing queue by `id`: keep the recorded `status`, `stage`,
-  `branch`, `pr`, and `attempts` for tasks that still belong; add new tasks;
-  never resurrect a `done` task and never delete a `blocked` one.
+  `branch`, `pr`, and `attempts` for tasks that still belong; recompute
+  `queue` and `touches` from the rules above, except that a task whose status
+  is not `pending` keeps its recorded `queue`; add new tasks; never resurrect
+  a `done` task and never delete a `blocked` one.
 - Order tasks so every `depends_on` is satisfied by an earlier entry.
   Sequential work is the default; do not invent parallel worktrees.
 - Do not invent expectations, SQLSTATEs, or scope. If the roadmap leaves a

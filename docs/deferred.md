@@ -1032,10 +1032,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `scripts/queue-planner.ps1` carry the lane number, the
   branch-from-`origin/main` rule, and the `-Checkpoint` command until the agent
   files can be edited; `docs/queue-lanes.md` is the contract.
-- Expected: the planner assigns `queue: 1` to Phase 5 work and `queue: 2` to
-  Phase 6 setup/Driver Manager work (absent means 1); the architect fetches
-  `origin`, creates the branch with `git checkout -b <branch> origin/main`,
-  never checks out local `main`, and writes every checkpoint with
+- Resolved (2026-12-10, `fix/queue-planner-lane-assignment`): the planner file
+  now carries the queue path, the `queue` and `touches` fields, and the lane
+  rule (dependency and disjoint `touches`, with the phase split only as a
+  tie-breaker).
+- Expected: the architect fetches `origin`, creates the branch with
+  `git checkout -b <branch> origin/main`, never checks out local `main`, and
+  writes every checkpoint with
   `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath <absolute path>`.
 - Needed: apply these edits when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies them. No code change.
@@ -3186,15 +3189,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   permitted. The harness's sensitive-file guard denied every architect write to
   `.claude/` on this run, including `.claude/queue/tasks.json`. No code change.
 
-### 2026-12-06 — `.claude/agents/queue-planner.md` names the wrong queue path — open
+### 2026-12-06 — `.claude/agents/queue-planner.md` names the wrong queue path — resolved
 - Found by: architect, while landing `5-runner-check-conclusions` (Phase 5 tooling)
 - Observed: `.claude/agents/queue-planner.md:3` says the durable queue is at
   `.claude/queue/tasks.json`; the queue runner, `CLAUDE.md`, and the roadmap
   use `target/queue/tasks.json`, and the body of the same agent file already
   uses `target/queue/`.
-- Needed: change that one description line to `target/queue/tasks.json` when
-  writes under `.claude/` are permitted. The harness's sensitive-file guard
-  denies architect writes to `.claude/`. No code change.
+- Resolved (2026-12-10, `fix/queue-planner-lane-assignment`): the description
+  names `target/queue/tasks.json`.
+- Needed: nothing.
 
 ### 2026-12-03 — SQLGetStmtAttr SQL_ATTR_ROW_NUMBER returns 0 where the reference returns 24000 — resolved (reference-derived)
 - Found by: reviewer, while reviewing the docs refresh (#86)
