@@ -146,19 +146,21 @@ current `sidecar`-before-`_root_guard` order.
 Every test below reaches `OdbcIni::from_env()` through a `DriverConfigFixture`
 and must pass unchanged after the fixture sets the empty root.
 
-ABI tier, `sdk/abi-tests/tests/exports.rs`:
+ABI tier, `sdk/abi-tests/tests/connect.rs`:
 
-- `connect_w_through_the_dll` (`fn` line 2254) — the four raw-echo report-line
+- `connect_w_through_the_dll` (`fn` line 855) — the raw-echo report-line
   assertions:
-  - line 2326 `assert_eq!(last_report_line(), "DSN=mock;");`
-  - line 2377 `assert_eq!(last_report_line(), "DSN=café;");`
-  - line 2394 `assert_eq!(last_report_line(), "DSN=😀;");`
-  - line 2411 `assert_eq!(last_report_line(), "DSN={a;b}}};");`
-  (and the second `"DSN=mock;"` at line 2522).
-- `driver_connect_w_through_the_dll` (`fn` line 1958) — raw echo of
-  `DSN=mock;` (lines 2017-2019) and `DSN=café;` (lines 2037-2038); same
-  exposure, also covered.
-- Every other ABI test that calls `with_mock` (line 745) or constructs
+  - line 927 `assert_eq!(last_report_line(), "DSN=mock;");`
+  - line 943 `assert_eq!(last_report_line(), "DSN=mock;");`
+  - line 978 `assert_eq!(last_report_line(), "DSN=café;");`
+  - line 995 `assert_eq!(last_report_line(), "DSN=😀;");`
+  - line 1012 `assert_eq!(last_report_line(), "DSN={a;b}}};");`
+  (and the third `"DSN=mock;"` at line 1123).
+- `driver_connect_w_through_the_dll` (`fn` line 559) — the UTF-16 output echo
+  of `DSN=mock;` (input line 602, asserts 618-620) and `DSN=café;` (input
+  line 624, asserts 638-639); same exposure, also covered.
+- Every other ABI test that calls `with_mock`
+  (`sdk/abi-tests/tests/common/mod.rs` line 623) or constructs
   `DriverConfigFixture::with_sidecar` directly.
 
 Harness tier:
@@ -219,8 +221,9 @@ poisoned registry.
   `PENDING_REPLAY` change. This is not a function-replay slice.
 - Assertions: the regression tests above are ordinary `cargo test` units of the
   harness tier, not `step_matches`.
-- Acceptance: the ABI `exports` binary and the harness `function_baseline_replay`
-  binary stay green, plus `test_isolation.rs::driver_config_fixture_isolates_odbc_ini`
+- Acceptance: the ABI `connect` and `export_table` binaries and the harness
+  `function_baseline_replay` binary stay green, plus
+  `test_isolation.rs::driver_config_fixture_isolates_odbc_ini`
   and the two drop-order tests
   (`setup_config_dsn.rs::dropping_the_fixture_restores_the_odbc_ini_root`,
   `connection_driver_connect_prompt.rs::dropping_the_fixture_restores_the_odbc_ini_root`).
