@@ -23,8 +23,8 @@ use flex_odbc::odbc::auth::{
     take_scripted_transport,
 };
 use flex_odbc::platform::registry;
-use flex_odbc::setup::engine::take_scripted_dialog;
-use flex_odbc::setup::engine::{DialogOutcome, ScriptedDialog, install_scripted_dialog};
+use flex_odbc::setup_engine::engine::take_scripted_dialog;
+use flex_odbc::setup_engine::engine::{DialogOutcome, ScriptedDialog, install_scripted_dialog};
 use flex_odbc_test_harness::*;
 
 const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
@@ -2014,7 +2014,7 @@ fn stage_callback_helper() {
 /// under the test scheme root.
 fn register_scheme(scheme: &str) {
     stage_callback_helper();
-    flex_odbc::setup::scheme::register(scheme).expect("register the test scheme");
+    flex_odbc::setup_engine::scheme::register(scheme).expect("register the test scheme");
 }
 
 #[test]

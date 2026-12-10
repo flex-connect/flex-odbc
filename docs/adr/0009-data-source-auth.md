@@ -1098,7 +1098,7 @@ opt-in.
   `OAuth2RedirectUri`. A second key could disagree with the URI and would make
   exact matching ambiguous, so the setup UI derives the scheme from the URI.
 - **Registration is per-user, at setup, and never at connect.** When the DSN's
-  `OAuth2RedirectUri` is a custom scheme, the setup UI (`sdk/src/setup/`; the
+  `OAuth2RedirectUri` is a custom scheme, the setup UI (`sdk/src/setup_engine/`; the
   Win32 adapter stays in `setup/src/`) offers to register that scheme for the
   current Windows user. It writes only `HKCU\Software\Classes\<scheme>`; it
   never writes `HKLM`, `HKCR`, or another user's hive, and never elevates. The

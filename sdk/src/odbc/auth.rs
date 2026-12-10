@@ -24,7 +24,7 @@ use crate::oauth::http::HttpTransport;
 use crate::oauth::pkce::{self, CodeVerifier};
 use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
-use crate::setup::dsn::{ConnectionString, quote_value};
+use crate::setup_engine::dsn::{ConnectionString, quote_value};
 
 // The OAuth2 engine stays crate-private; the scripted browser, OIDC transport,
 // and device-code seams are re-exported so the SDK conformance tier can drive

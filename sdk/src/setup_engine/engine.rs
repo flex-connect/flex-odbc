@@ -17,7 +17,7 @@ use std::sync::Mutex;
 use thiserror::Error;
 
 use crate::config;
-use crate::setup::{dsn, provider, registry, schema, scheme};
+use crate::setup_engine::{dsn, provider, registry, schema, scheme};
 
 /// The password key; always secret and never persisted, declared or not.
 pub const PWD_KEY: &str = "PWD";
@@ -987,7 +987,7 @@ mod tests {
     use super::*;
     use crate::error::PlatformError;
     use crate::platform::registry as platform_registry;
-    use crate::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+    use crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 
     const SCHEMA: &str = r#"{
       "version": 1,

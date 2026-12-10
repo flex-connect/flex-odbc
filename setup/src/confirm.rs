@@ -4,7 +4,7 @@
 //! No, so an accidental Enter declines the operation. The setup engine asks
 //! only when a window handle is present.
 
-use flex_odbc::setup::engine::{Confirmation, SetupConfirm};
+use flex_odbc::setup_engine::engine::{Confirmation, SetupConfirm};
 use windows_sys::Win32::Foundation::HWND;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     IDYES, MB_DEFBUTTON2, MB_ICONQUESTION, MB_YESNO, MessageBoxW,

@@ -668,7 +668,7 @@ mod tests {
     use crate::oauth::config::Flow;
     use crate::oauth::http::{DeviceAuthorizationMode, ScriptedTransport, TokenMode};
     use crate::odbc::auth::{DeviceFlowSeams, acquire_oauth2};
-    use crate::setup::dsn::ConnectionString;
+    use crate::setup_engine::dsn::ConnectionString;
 
     fn device_config(interactive_ms: u64) -> OAuth2Config {
         let text = format!(

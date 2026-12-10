@@ -30,7 +30,7 @@ pub mod odbc;
 pub mod platform;
 pub mod secret;
 pub(crate) mod session;
-pub mod setup;
+pub mod setup_engine;
 pub mod sidecar;
 #[cfg(test)]
 pub(crate) mod test_certs;

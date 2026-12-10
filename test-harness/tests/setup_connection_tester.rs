@@ -12,13 +12,13 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use flex_odbc::odbc::ffi::HostConnectionTester;
 use flex_odbc::platform::registry as platform_registry;
-use flex_odbc::setup::dialog::{
+use flex_odbc::setup_engine::dialog::{
     ConnectionTester, DialogModel, TestOutcome, TestRequest, TestStatus,
 };
-use flex_odbc::setup::engine::{DialogPlan, Mode};
-use flex_odbc::setup::provider::SetupScope;
-use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
-use flex_odbc::setup::schema;
+use flex_odbc::setup_engine::engine::{DialogPlan, Mode};
+use flex_odbc::setup_engine::provider::SetupScope;
+use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+use flex_odbc::setup_engine::schema;
 use flex_odbc_test_harness::*;
 use flex_odbc_test_support::{DriverConfigFixture, EnvGuard};
 

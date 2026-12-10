@@ -204,7 +204,7 @@ None this round.
 - **Advisory cancellation** — ADR 0002 §5 and the phase-7 implementation-status
   note; the host's statement-cancel no-op and the server's late-result discard
   follow it (F4). F7 concerns the separate host-side acquisition window.
-- **Setup Win32 adapters beside the engine** — `sdk/src/setup/dialog.rs`,
+- **Setup Win32 adapters beside the engine** — `sdk/src/setup_engine/dialog.rs`,
   `setup/src/confirm.rs`, and `setup/src/installer.rs` are the accepted
   exception to the `platform.rs` rule (ADR 0005 decision 13).
 - **Cross-language sample duplication** — accepted by the prior audit; the

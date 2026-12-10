@@ -35,10 +35,10 @@ use flex_odbc::odbc::auth::{
     install_scripted_device_code_presenter, install_scripted_transport, take_scripted_browser,
     take_scripted_device_code_clock, take_scripted_device_code_presenter, take_scripted_transport,
 };
-use flex_odbc::setup::engine::{
+use flex_odbc::setup_engine::engine::{
     DialogOutcome, ScriptedDialog, install_scripted_dialog, take_scripted_dialog,
 };
-use flex_odbc::setup::registry::{OdbcIni, Scope};
+use flex_odbc::setup_engine::registry::{OdbcIni, Scope};
 use flex_odbc_test_harness::*;
 
 const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");

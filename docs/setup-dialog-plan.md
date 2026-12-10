@@ -28,7 +28,7 @@ ConfigDSN/ConfigDSNW (setup DLL)          SQLDriverConnect (driver DLL)
              schema | dsn | registry | provider | mode matrix
 ```
 
-- Setup engine lives in the SDK rlib (`sdk/src/setup/`) so both surfaces run
+- Setup engine lives in the SDK rlib (`sdk/src/setup_engine/`) so both surfaces run
   identical code.
 - The setup DLL is a thin `cdylib` workspace member that re-exports
   `ConfigDSN` and `ConfigDSNW`.
@@ -39,20 +39,20 @@ ConfigDSN/ConfigDSNW (setup DLL)          SQLDriverConnect (driver DLL)
 
 Deliverables:
 
-- `sdk/src/setup/schema.rs`: parse and validate the versioned JSON schema
+- `sdk/src/setup_engine/schema.rs`: parse and validate the versioned JSON schema
   (types, required, defaults, choices, groups, secret, bounds); reject unknown
   versions, duplicate keys, and `secret` on `int`, `bool`, and `enum`
   properties.
-- `sdk/src/setup/dsn.rs`: DSN name validation; read/merge/normalize; the
+- `sdk/src/setup_engine/dsn.rs`: DSN name validation; read/merge/normalize; the
   connection-string parser (case-insensitive keys, braces/`}}`, semicolons,
   `SQL_NTS`, first occurrence wins).
-- `sdk/src/setup/registry.rs`: user/system `ODBC.INI` read/write against an
+- `sdk/src/setup_engine/registry.rs`: user/system `ODBC.INI` read/write against an
   injectable root; `[ODBC Data Sources]` and `Driver=` bookkeeping; remove.
   Reuse `platform::registry` where possible.
-- `sdk/src/setup/provider.rs`: `SetupProvider` discovery (HKLM driver key),
+- `sdk/src/setup_engine/provider.rs`: `SetupProvider` discovery (HKLM driver key),
   one-shot process spawn (no shell, absolute path), stdin/stdout JSON, bounded
   response, malformed/crash/timeout handling, job-object kill on host exit.
-- `sdk/src/setup/engine.rs`: mode matrix, completion logic, host validation,
+- `sdk/src/setup_engine/engine.rs`: mode matrix, completion logic, host validation,
   one retry on an invalid provider `ok`.
 - `sdk/src/config.rs`: per-driver ODBCINST.INI key resolution (`lpszDriver`,
   `DRIVER`, DSN `Driver=`), `SetupSchema`/`SetupProvider` values, `flex-odbc`
@@ -191,7 +191,7 @@ the DSN from HKCU then HKLM, merge (explicit values win), forward.
 
 ## Testing
 
-- Unit: `sdk/src/setup/**`; counts land with implementation.
+- Unit: `sdk/src/setup_engine/**`; counts land with implementation.
 - Setup conformance: `test-harness/tests/setup_config_dsn.rs`.
 - Prompt conformance:
   `test-harness/tests/connection_driver_connect_prompt.rs`.
@@ -211,7 +211,7 @@ the DSN from HKCU then HKLM, merge (explicit values win), forward.
 
 ## Files (anticipated)
 
-- `sdk/src/setup/` (new module: schema, dsn, registry, provider, engine).
+- `sdk/src/setup_engine/` (new module: schema, dsn, registry, provider, engine).
 - `sdk/src/config.rs` (driver-key resolution, `SetupSchema`/`SetupProvider`).
 - `sdk/src/platform.rs` (registry root, provider process, job object).
 - `sdk/src/odbc/ffi/connection.rs` (`SQLDriverConnect`/`SQLConnect` prompt and

@@ -12,7 +12,7 @@ use crate::odbc::auth;
 use crate::odbc::handles::{self, Connection};
 use crate::odbc::info::{self, InfoError, InfoValue};
 use crate::odbc::*;
-use crate::setup::dsn::ConnectionString;
+use crate::setup_engine::dsn::ConnectionString;
 
 use super::common::{
     guard, guard_with_handle, handle_operation, handle_operation_ref, handle_request_failure,
@@ -30,16 +30,16 @@ use std::collections::BTreeMap;
 #[cfg(windows)]
 use crate::config::{DriverConfig, select_driver_identifier};
 #[cfg(windows)]
-use crate::setup::dialog::{ConnectionTester, TestOutcome, TestRequest, Win32Dialog};
+use crate::setup_engine::dialog::{ConnectionTester, TestOutcome, TestRequest, Win32Dialog};
 #[cfg(windows)]
-use crate::setup::dsn;
+use crate::setup_engine::dsn;
 #[cfg(windows)]
-use crate::setup::engine::{
+use crate::setup_engine::engine::{
     EngineError, Mode, Outcome, RunOptions, SetupEngine, install_scripted_dialog,
     take_scripted_dialog,
 };
 #[cfg(windows)]
-use crate::setup::registry::{OdbcIni, Scope};
+use crate::setup_engine::registry::{OdbcIni, Scope};
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLConnect(
@@ -836,7 +836,7 @@ pub unsafe extern "system" fn SQLFreeConnect(connection_handle: SQLHDBC) -> SQLR
 /// reads the setup schema.
 #[cfg(windows)]
 fn resolved_connection_string(connection_string: &str) -> Option<String> {
-    crate::setup::registry::OdbcIni::from_env().resolve(connection_string)
+    crate::setup_engine::registry::OdbcIni::from_env().resolve(connection_string)
 }
 
 #[cfg(not(windows))]
@@ -2144,7 +2144,7 @@ mod tests {
     use crate::config::test_support::TestDriverKey;
     use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
     use crate::odbc::ffi::diagnostics::SQLGetDiagRec;
-    use crate::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+    use crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 
     /// Sets, clears, or restores one process-global environment variable.
     struct EnvGuard {

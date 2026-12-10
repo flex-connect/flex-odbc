@@ -1,8 +1,8 @@
 #![no_main]
 
 use flex_odbc::odbc::SQL_NTS;
-use flex_odbc::setup::dsn::ConnectionString;
-use flex_odbc::setup::schema::Schema;
+use flex_odbc::setup_engine::dsn::ConnectionString;
+use flex_odbc::setup_engine::schema::Schema;
 use flex_odbc::transport::TransportEndpoint;
 use libfuzzer_sys::fuzz_target;
 

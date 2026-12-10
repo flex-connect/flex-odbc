@@ -712,7 +712,7 @@ mod tests {
     use crate::oauth::config::OAuth2Config;
     use crate::oauth::http::{self, ScriptedTransport, TokenMode};
     use crate::secret::Secret;
-    use crate::setup::dsn::ConnectionString;
+    use crate::setup_engine::dsn::ConnectionString;
 
     /// Records how often the seam's abort action ran.
     struct RecordingAbort(Arc<AtomicUsize>);

@@ -442,7 +442,7 @@ mod tests {
     use crate::oauth::config::OAuth2Config;
     use crate::oauth::pkce::CodeVerifier;
     use crate::oauth::token::refresh_request;
-    use crate::setup::dsn::ConnectionString;
+    use crate::setup_engine::dsn::ConnectionString;
 
     fn access(access_token: &str, expires_in: Option<u64>, refresh: Option<&str>) -> AccessToken {
         AccessToken {

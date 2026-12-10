@@ -9,14 +9,14 @@
 #![cfg(windows)]
 
 use flex_odbc::platform::registry::{self, Root};
-use flex_odbc::setup::registry::{OdbcIni, Scope};
+use flex_odbc::setup_engine::registry::{OdbcIni, Scope};
 use flex_odbc_test_support::{DriverConfigFixture, ODBCINI_ROOT_ENV};
 
 #[test]
 fn driver_config_fixture_isolates_odbc_ini() {
     assert_eq!(
         flex_odbc_test_support::ODBCINI_ROOT_ENV,
-        flex_odbc::setup::registry::ODBCINI_ROOT_ENV
+        flex_odbc::setup_engine::registry::ODBCINI_ROOT_ENV
     );
 
     let prior = std::env::var_os(ODBCINI_ROOT_ENV);

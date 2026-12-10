@@ -71,7 +71,7 @@ mod dsn_fixture {
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     use flex_odbc::platform::registry::{self, Root};
-    use flex_odbc::setup::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
+    use flex_odbc::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 
     pub const NAME: &str = "replay";
     const DRIVER: &str = "flex-odbc";
