@@ -336,6 +336,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "flex-odbc-oauth-callback"
+version = "0.1.0"
+dependencies = [
+ "sha2",
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "flex-odbc-proto"
 version = "0.1.0"
 dependencies = [

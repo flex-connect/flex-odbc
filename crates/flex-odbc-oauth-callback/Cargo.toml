@@ -1,0 +1,23 @@
+[package]
+name = "flex-odbc-oauth-callback"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+description = "Custom-scheme OAuth2 callback forwarder for flex-odbc"
+
+[[bin]]
+name = "flex-odbc-oauth-callback"
+path = "src/main.rs"
+
+[dependencies]
+sha2.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_Storage_FileSystem",
+    "Win32_System_IO",
+] }

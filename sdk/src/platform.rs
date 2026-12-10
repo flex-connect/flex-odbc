@@ -11,6 +11,10 @@ use crate::error::PlatformError;
 #[cfg(windows)]
 pub(crate) mod winhttp;
 
+/// The Windows named-pipe transport for the OAuth2 custom-scheme callback.
+#[cfg(windows)]
+pub(crate) mod oauth_pipe;
+
 /// The protected OAuth2 token cache: a per-user DPAPI file store under
 /// `%LOCALAPPDATA%\flex-odbc\oauth2-token-cache\` (ADR 0009 decision 6).
 ///

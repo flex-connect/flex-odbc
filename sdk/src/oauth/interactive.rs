@@ -122,11 +122,65 @@ impl InteractiveConsent for LoopbackConsent<'_> {
     }
 }
 
+/// The custom-scheme authorization-code consent (ADR 0009 decision 12).
+///
+/// It prechecks the per-user registration, creates the one-shot named pipe,
+/// launches the browser at the authorization URL unchanged (the configured
+/// custom-scheme `redirect_uri` is sent verbatim), and waits for exactly one
+/// forwarded callback.
+pub(crate) struct CustomSchemeConsent<'a> {
+    scheme: String,
+    redirect_uri: String,
+    timeout: Duration,
+    launcher: &'a dyn BrowserLauncher,
+    cancel: Option<&'a ConnectCancel>,
+}
+
+impl<'a> CustomSchemeConsent<'a> {
+    pub(crate) fn new(
+        scheme: impl Into<String>,
+        redirect_uri: impl Into<String>,
+        timeout: Duration,
+        launcher: &'a dyn BrowserLauncher,
+        cancel: Option<&'a ConnectCancel>,
+    ) -> Self {
+        Self {
+            scheme: scheme.into(),
+            redirect_uri: redirect_uri.into(),
+            timeout,
+            launcher,
+            cancel,
+        }
+    }
+}
+
+impl InteractiveConsent for CustomSchemeConsent<'_> {
+    fn authorize(
+        &self,
+        authorization_url: &str,
+        state: &str,
+        _verifier: &pkce::CodeVerifier,
+    ) -> Result<ConsentGrant, AuthError> {
+        // The precheck runs before any browser launch; a missing or foreign
+        // registration is `IM001`.
+        crate::oauth::scheme::check_registration(&self.scheme)?;
+
+        let mut pipe =
+            crate::oauth::scheme::CallbackPipe::create(&self.scheme, &self.redirect_uri, state)?;
+        self.launcher.launch(authorization_url)?;
+        let code = pipe.wait(self.timeout, self.cancel)?;
+        Ok(ConsentGrant {
+            code,
+            redirect_uri: self.redirect_uri.clone(),
+        })
+    }
+}
+
 /// Wait for the loopback callback, the consent timeout, or a DBC cancel.
 ///
 /// The wait is sliced at [`POLL_INTERVAL`] so a cancel wakes it promptly and
 /// the follow-up join observes the worker's `stop` flag without blocking.
-fn wait_for_callback(
+pub(crate) fn wait_for_callback(
     receiver: &mpsc::Receiver<Result<String, AuthError>>,
     timeout: Duration,
     cancel: Option<&ConnectCancel>,
@@ -149,7 +203,7 @@ fn wait_for_callback(
             Err(RecvTimeoutError::Timeout) => {}
             Err(RecvTimeoutError::Disconnected) => {
                 return Err(AuthError::protocol(
-                    "the OAuth2 loopback listener stopped before a callback arrived",
+                    "the OAuth2 callback listener stopped before a callback arrived",
                 ));
             }
         }
@@ -504,14 +558,18 @@ fn hex_value(byte: u8) -> Option<u8> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::mpsc;
     use std::time::Instant;
 
     use super::*;
     use crate::oauth::browser::ScriptedBrowser;
     use crate::oauth::config::{ClientAuth, Flow, OAuth2Config};
+    use crate::oauth::scheme::{self, ScriptedCustomSchemeLauncher};
     use crate::odbc::{
         SQL_DRIVER_COMPLETE, SQL_DRIVER_COMPLETE_REQUIRED, SQL_DRIVER_NOPROMPT, SQL_DRIVER_PROMPT,
     };
+    use crate::setup::scheme as registration;
 
     fn config(redirect_uri: &str, timeout_ms: u64) -> OAuth2Config {
         OAuth2Config {
@@ -525,6 +583,7 @@ mod tests {
             device_authorization_endpoint: None,
             scope: None,
             redirect_uri: redirect_uri.to_owned(),
+            custom_scheme: None,
             access_token: None,
             refresh_token: None,
             http_timeout: Duration::from_secs(30),
@@ -673,5 +732,231 @@ mod tests {
         let browser = ScriptedBrowser::with_error("access_denied");
         let error = run_consent(&config, &browser).expect_err("access denied");
         assert_eq!(error.sql_state, "28000");
+    }
+
+    /// A throwaway HKCU-relative root with `myapp` registered to the driver.
+    struct SchemeRoot(String);
+
+    impl SchemeRoot {
+        fn new(unique: &str) -> Self {
+            static NEXT: AtomicUsize = AtomicUsize::new(0);
+            let root = format!(
+                r"Software\flex-odbc-tests\interactive-{}-{unique}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            );
+            // SAFETY: the crate's tests run with `--test-threads=1`.
+            unsafe { std::env::set_var(registration::SCHEME_ROOT_ENV, &root) };
+            registration::register("myapp").expect("register the test scheme");
+            Self(root)
+        }
+    }
+
+    impl Drop for SchemeRoot {
+        fn drop(&mut self) {
+            let _ = crate::platform::registry::delete(
+                crate::platform::registry::Root::CurrentUser,
+                &self.0,
+            );
+            // SAFETY: as in `SchemeRoot::new`.
+            unsafe { std::env::remove_var(registration::SCHEME_ROOT_ENV) };
+        }
+    }
+
+    /// Accept direct pipe clients in unit tests; the conformance tier drives
+    /// the real helper image instead.
+    struct Bypass;
+
+    impl Bypass {
+        fn new() -> Self {
+            scheme::allow_unverified_clients(true);
+            Self
+        }
+    }
+
+    impl Drop for Bypass {
+        fn drop(&mut self) {
+            scheme::allow_unverified_clients(false);
+        }
+    }
+
+    fn custom_config(timeout_ms: u64) -> OAuth2Config {
+        let mut config = config("myapp:/callback", timeout_ms);
+        config.custom_scheme = Some("myapp".to_owned());
+        config
+    }
+
+    fn run_custom_consent(
+        config: &OAuth2Config,
+        browser: &dyn BrowserLauncher,
+    ) -> Result<ConsentGrant, AuthError> {
+        let verifier = pkce::CodeVerifier::generate().expect("verifier");
+        let state = pkce::generate_state().expect("state");
+        let url = pkce::authorization_url(config, &verifier, &state).expect("authorization URL");
+        CustomSchemeConsent::new(
+            config.custom_scheme.clone().expect("custom scheme"),
+            config.redirect_uri.clone(),
+            config.interactive_timeout,
+            browser,
+            None,
+        )
+        .authorize(&url, &state, &verifier)
+    }
+
+    #[test]
+    fn custom_scheme_callback_serves_one_pipe_request_and_validates_state() {
+        let _root = SchemeRoot::new("serve");
+        let _bypass = Bypass::new();
+        let config = custom_config(1000);
+        let browser = ScriptedCustomSchemeLauncher::new();
+
+        let grant = run_custom_consent(&config, &browser).expect("consent");
+        assert_eq!(grant.code, "test-code");
+        assert_eq!(grant.redirect_uri, "myapp:/callback");
+
+        let records = browser.launched();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].forwarded);
+        assert_eq!(records[0].redirect_uri, "myapp:/callback");
+
+        // The pipe was closed and deleted: a new one can be created.
+        let pipe = scheme::CallbackPipe::create("myapp", "myapp:/callback", "state")
+            .expect("the pipe was deleted after the reply");
+        drop(pipe);
+    }
+
+    #[test]
+    fn custom_scheme_callback_state_mismatch_is_28000() {
+        let _root = SchemeRoot::new("state");
+        let _bypass = Bypass::new();
+        let config = custom_config(1000);
+        let browser = ScriptedCustomSchemeLauncher::new().with_state("not-the-state");
+        let error = run_custom_consent(&config, &browser).expect_err("state mismatch");
+        assert_eq!(error.sql_state, "28000");
+    }
+
+    enum RawKind {
+        NoCode,
+        Empty,
+        Oversized,
+    }
+
+    struct RawLauncher(RawKind);
+
+    impl BrowserLauncher for RawLauncher {
+        fn launch(&self, url: &str) -> Result<(), AuthError> {
+            let parameters = authorization_parameters(url)?;
+            let message = match self.0 {
+                RawKind::NoCode => format!(
+                    "{}?state={}",
+                    parameters.redirect_uri,
+                    crate::oauth::http::percent_encode(&parameters.state)
+                ),
+                RawKind::Empty => String::new(),
+                RawKind::Oversized => format!(
+                    "{}?code={}&state={}",
+                    parameters.redirect_uri,
+                    "a".repeat(20_000),
+                    crate::oauth::http::percent_encode(&parameters.state)
+                ),
+            };
+            let _ = scheme::forward_raw_for_test(&parameters.redirect_uri, &message);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn custom_scheme_callback_malformed_request_is_hy000() {
+        let _root = SchemeRoot::new("malformed");
+        let _bypass = Bypass::new();
+        for kind in [RawKind::NoCode, RawKind::Empty, RawKind::Oversized] {
+            let config = custom_config(1000);
+            let error =
+                run_custom_consent(&config, &RawLauncher(kind)).expect_err("malformed callback");
+            assert_eq!(error.sql_state, "HY000", "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn custom_scheme_callback_access_denied_is_28000() {
+        let _root = SchemeRoot::new("denied");
+        let _bypass = Bypass::new();
+        let config = custom_config(1000);
+        let browser = ScriptedCustomSchemeLauncher::new().with_error("access_denied");
+        let error = run_custom_consent(&config, &browser).expect_err("access denied");
+        assert_eq!(error.sql_state, "28000");
+    }
+
+    #[test]
+    fn custom_scheme_callback_timeout_is_hy008() {
+        let _root = SchemeRoot::new("timeout");
+        let config = custom_config(50);
+        let browser = ScriptedCustomSchemeLauncher::silent();
+        let started = Instant::now();
+        let error = run_custom_consent(&config, &browser).expect_err("timeout");
+        assert_eq!(error.sql_state, "HY008");
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn custom_scheme_foreign_callback_is_ignored_and_times_out() {
+        let _root = SchemeRoot::new("foreign-client");
+        // No image-check bypass: the callback comes from this test process,
+        // which is not the registered helper, so the host refuses it and keeps
+        // waiting until the consent bound expires.
+        let config = custom_config(200);
+        let browser = ScriptedCustomSchemeLauncher::new();
+        let started = Instant::now();
+        let error = run_custom_consent(&config, &browser).expect_err("stolen callback");
+        assert_eq!(error.sql_state, "HY008", "{}", error.message);
+        assert!(
+            browser.launched()[0].forwarded,
+            "the client reached the pipe"
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[test]
+    fn custom_scheme_second_callback_is_refused() {
+        let _root = SchemeRoot::new("second");
+        let _bypass = Bypass::new();
+        let config = custom_config(1000);
+        let browser = ScriptedCustomSchemeLauncher::new().second_callback();
+        run_custom_consent(&config, &browser).expect("the first callback completes the consent");
+        let records = browser.launched();
+        assert_eq!(records.len(), 1);
+        assert!(records[0].forwarded);
+        assert!(
+            records[0].second_refused,
+            "the second callback must be refused"
+        );
+    }
+
+    #[test]
+    fn custom_scheme_callback_channel_busy_is_hy000() {
+        let _root = SchemeRoot::new("busy");
+        let config = custom_config(300);
+        let (sender, receiver) = mpsc::channel();
+        let first_config = config.clone();
+        let first = std::thread::spawn(move || {
+            struct Signal(mpsc::Sender<()>);
+            impl BrowserLauncher for Signal {
+                fn launch(&self, _: &str) -> Result<(), AuthError> {
+                    let _ = self.0.send(());
+                    Ok(())
+                }
+            }
+            run_custom_consent(&first_config, &Signal(sender))
+        });
+
+        receiver
+            .recv_timeout(Duration::from_secs(2))
+            .expect("the first pipe was created");
+        let error = run_custom_consent(&config, &ScriptedCustomSchemeLauncher::new())
+            .expect_err("the channel is busy");
+        assert_eq!(error.sql_state, "HY000");
+
+        let first = first.join().expect("the first consent thread");
+        assert_eq!(first.expect_err("timeout").sql_state, "HY008");
     }
 }

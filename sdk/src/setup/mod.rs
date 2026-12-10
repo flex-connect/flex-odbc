@@ -17,3 +17,4 @@ pub mod provider;
 #[cfg(windows)]
 pub mod registry;
 pub mod schema;
+pub mod scheme;

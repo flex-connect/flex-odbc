@@ -294,9 +294,13 @@ pub fn take_scripted_browser() -> Option<Arc<ScriptedBrowser>> {
         .take()
 }
 
-/// The launcher the consent path uses: the installed scripted browser in
-/// tests, otherwise the system browser.
+/// The launcher the consent path uses: the installed scripted custom-scheme
+/// launcher, then the installed scripted browser, otherwise the system
+/// browser.
 pub(crate) fn browser_launcher() -> Box<dyn BrowserLauncher> {
+    if let Some(custom) = crate::oauth::scheme::installed_custom_scheme_launcher() {
+        return Box::new(custom);
+    }
     let scripted = SCRIPTED_BROWSER
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner())

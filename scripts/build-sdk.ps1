@@ -188,6 +188,18 @@ try {
         throw "cargo build --release -p flex-odbc-setup failed with exit code $LASTEXITCODE"
     }
 
+    # The custom-scheme OAuth2 callback helper is staged beside the driver DLL;
+    # setup registers its path as the scheme's shell\open\command.
+    Write-Host "Building the OAuth2 callback helper..." -ForegroundColor Cyan
+    cargo build --release -p flex-odbc-oauth-callback
+    if ($LASTEXITCODE -ne 0) {
+        throw "cargo build --release -p flex-odbc-oauth-callback failed with exit code $LASTEXITCODE"
+    }
+    $Helper = Join-Path $RepoRoot "target\release\flex-odbc-oauth-callback.exe"
+    if (-not (Test-Path $Helper)) {
+        throw "flex-odbc-oauth-callback.exe was not produced by the build."
+    }
+
     $SetupDll = Join-Path $RepoRoot "target\release\flex_odbc_setup.dll"
     if (-not (Test-Path $SetupDll)) {
         $SetupDll = Get-ChildItem (Join-Path $RepoRoot "target\release\build\flex-odbc-setup") `
@@ -200,6 +212,10 @@ try {
     if ((Split-Path -Parent $SetupDll) -ne (Split-Path -Parent $Dll)) {
         Copy-Item -Path $SetupDll `
             -Destination (Join-Path (Split-Path -Parent $Dll) "flex_odbc_setup.dll") -Force
+    }
+    $HelperDestination = Join-Path (Split-Path -Parent $Dll) "flex-odbc-oauth-callback.exe"
+    if ((Resolve-Path -LiteralPath $Helper).Path -ne $HelperDestination) {
+        Copy-Item -Path $Helper -Destination $HelperDestination -Force
     }
     Write-Host "Built $SetupDll"
 
