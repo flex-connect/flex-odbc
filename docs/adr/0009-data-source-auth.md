@@ -364,7 +364,7 @@ Presets supply only non-secret defaults:
 | `oidc` | authorization code unless `OAuth2Flow` overrides | `OAuth2Issuer` or `OAuth2DiscoveryUrl` (discovery supplies the endpoints) |
 | `authorization_code` | authorization code | authorization and token endpoints |
 | `client_credentials` | client credentials | token endpoint, client id, client secret |
-| `device_code` | device code | device authorization and token endpoints (or `OAuth2Issuer` for discovery), client id |
+| `device_code` | device code | device authorization and token endpoints (or `OAuth2Issuer`/`OAuth2DiscoveryUrl` for discovery), client id |
 
 - `OAuth2Flow` overrides the preset's flow. `client_credentials` requires a
   token endpoint and a client secret. `authorization_code` requires an
@@ -834,7 +834,7 @@ the client-credentials flow and a pre-acquired token do not.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer or discovery URL, or with a configured client secret, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -1309,7 +1309,7 @@ Windows Credential Manager, OAuth2 proxy authentication, external PEM trust
 roots (the Windows system store is the only source), an `https://` proxy, a
 discovery-metadata TTL (contract frozen in decision
 6, implementation pending), sidecar-driven OAuth2 discovery (contract frozen in
-decision 4, implementation pending in the lane-1 task
+decisions 4, 6, and 9, implementation pending in the lane-1 task
 `8-oauth-sidecar-discovery`), and sidecar-owned authorization policy and audit.
 Custom-scheme redirects are frozen by decision 12; implementation is pending
 in the lane-1 task `8-oauth-custom-scheme`.

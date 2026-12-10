@@ -94,7 +94,8 @@ connection-string/DSN attributes.
 | `OAuth2ClientId` | conditional | public client identifier; required unless the sidecar auth-config supplies `default_client_id` |
 | `OAuth2ClientSecret` | conditional | secret for a confidential client; required for client credentials, forbidden for `device_code` |
 | `OAuth2ClientAuth` | no | `basic` (default) or `post`; no effect for `device_code` (no secret is sent) |
-| `OAuth2Issuer` | conditional | issuer for OIDC discovery |
+| `OAuth2DiscoveryUrl` | conditional | exact OIDC discovery document URL (https); used instead of the issuer-derived URL |
+| `OAuth2Issuer` | conditional | issuer for OIDC discovery when `OAuth2DiscoveryUrl` is absent |
 | `OAuth2AuthorizationEndpoint` | conditional | authorization endpoint (https); authorization-code flow |
 | `OAuth2TokenEndpoint` | conditional | token endpoint (https) |
 | `OAuth2DeviceAuthorizationEndpoint` | conditional | device authorization endpoint (https); required for `device_code` unless discovery supplies it |
@@ -109,9 +110,12 @@ The `device_code` preset supplies the flow only. The `device_code` flow
 requires:
 
 - `OAuth2ClientId`, or a sidecar-supplied `default_client_id`;
-- `OAuth2TokenEndpoint`, or `OAuth2Issuer` discovery that supplies it;
-- `OAuth2DeviceAuthorizationEndpoint`, or `OAuth2Issuer` discovery that
-  supplies it.
+- `OAuth2TokenEndpoint`, or discovery that supplies it;
+- `OAuth2DeviceAuthorizationEndpoint`, or discovery that supplies it.
+
+Discovery here is the ADR 0009 decision 6 ladder shared with `oauth-flows.md`
+§2: an explicit `OAuth2DiscoveryUrl`, else an explicit `OAuth2Issuer`, else a
+sidecar `OAuth2Provider.discovery_url`, else a sidecar `issuer`.
 
 `OAuth2ClientSecret` with `device_code` is `IM001`: v1 supports the public
 client only, sends `client_id` and no client authentication, and does not
@@ -125,18 +129,26 @@ literal key (`auth-wire.md` §2); they are not ignored.
 
 ### 2. Discovery (ADR 0009 §6)
 
-- When the device authorization or token endpoint is absent and
-  `OAuth2Issuer` is known, fetch `<issuer>/.well-known/openid-configuration`
-  over HTTPS.
-- The document's `issuer` must match the configured issuer exactly (one
-  trailing slash normalized); a mismatch is `IM001`.
+- When the device authorization or token endpoint is absent, the host uses the
+  ADR 0009 decision 6 ladder: an explicit `OAuth2DiscoveryUrl`, else an
+  explicit `OAuth2Issuer`, else a sidecar `OAuth2Provider.discovery_url`, else
+  a sidecar `issuer`. An explicit key wins over the sidecar; no discovery runs
+  when the explicit or sidecar endpoints already satisfy the flow.
+- The host fetches a discovery URL exactly as supplied over HTTPS; for an
+  issuer it fetches `<issuer>/.well-known/openid-configuration`.
+- If an issuer is supplied (explicit or sidecar), the document's `issuer` must
+  match it exactly (one trailing slash normalized); a mismatch is `IM001`. If
+  no issuer is supplied, the document's `issuer` becomes the effective issuer
+  and no match is performed.
 - `token_endpoint` and `device_authorization_endpoint` must be present for the
   device flow and https when present; missing required metadata or a non-https
-  advertised endpoint is `HY000`, a network or TLS failure is `08001`.
-- An explicit key wins over the metadata value. Metadata is cached per
-  normalized issuer for the fixed five-minute TTL from ADR 0009 decision 6
-  (**Discovery cache**), with single-flight per issuer and the same expiry and
-  token-failure re-fetch rules.
+  advertised endpoint is `HY000`, a non-https `OAuth2DiscoveryUrl` or sidecar
+  `discovery_url` is `IM001`, and a network or TLS failure is `08001`.
+- An explicit key wins over the metadata value. Metadata is cached under the
+  discovery cache key from `oauth-flows.md` §2 (the normalized supplied issuer
+  when known, else the discovery URL) for the fixed five-minute TTL from ADR
+  0009 decision 6 (**Discovery cache**), with single-flight per cache key and
+  the same expiry and token-failure re-fetch rules.
 
 ### 3. Device authorization request and response
 
@@ -241,7 +253,7 @@ trait DeviceCodePresenter: Send + Sync {
 
 | Condition | SQLSTATE |
 |---|---|
-| Missing explicit device authorization endpoint with no issuer, non-https explicit endpoint, configured client secret with `device_code`, unknown flow, a removed credential key naming the replacement | `IM001` |
+| Missing explicit device authorization endpoint with no issuer or discovery URL, non-https explicit endpoint or discovery URL, configured client secret with `device_code`, unknown flow, a removed credential key naming the replacement | `IM001` |
 | Device authorization, discovery, or token endpoint network/TLS failure or per-request timeout | `08001` |
 | Malformed device authorization response (missing required field, non-positive `expires_in`/`interval`), discovery metadata missing `device_authorization_endpoint` or advertising a non-https endpoint, malformed token response, non-Bearer token type | `HY000` |
 | Presenter failure | `HY000` |
@@ -348,6 +360,8 @@ Discovery (`sdk/src/oauth/discovery.rs`):
 | `discovery_supplies_the_device_authorization_endpoint` | The metadata field is read into the config. |
 | `discovery_without_a_device_authorization_endpoint_is_hy000` | Missing metadata for the device flow is `HY000`. |
 | `discovery_non_https_device_authorization_endpoint_is_hy000` | A non-https advertised endpoint is `HY000`. |
+| `device_code_discovery_url_fetches_the_exact_supplied_url` | An explicit `OAuth2DiscoveryUrl` or sidecar `discovery_url` is fetched verbatim and supplies `device_authorization_endpoint`; an explicit point beats the sidecar, and complete endpoints mean no discovery. |
+| `device_code_non_https_discovery_url_is_im001` | A non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url` is `IM001` before any request. |
 
 Device flow (`sdk/src/oauth/device.rs`):
 

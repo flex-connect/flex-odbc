@@ -348,7 +348,7 @@ Capability and merge (new `sdk/src/odbc/auth.rs`):
 | `empty_methods_list_means_no_auth_configuration` | The host uses its own inference and explicit keys. |
 | `explicit_values_win_over_sidecar_defaults` | Explicit client id, scope, and endpoints are not overwritten. |
 | `sidecar_discovery_url_fills_an_absent_discovery_point` | With no explicit discovery point, the sidecar's `discovery_url` supplies it and wins over a sidecar `issuer`. |
-| `explicit_discovery_point_wins_over_sidecar_provider` | An explicit `OAuth2DiscoveryUrl`/`OAuth2Issuer` is kept; the sidecar's `discovery_url` is not used. |
+| `sidecar_provider_is_ignored_when_an_explicit_discovery_point_exists` | An explicit `OAuth2DiscoveryUrl`/`OAuth2Issuer` is kept; the sidecar's `discovery_url` is not used. |
 | `sidecar_full_endpoints_mean_no_discovery` | Sidecar authorization/token (and device) endpoints satisfy the selected flow, so no discovery request is made. |
 | `sidecar_provider_never_carries_a_secret` | The provider reply has no client secret, refresh token, or access token; the host takes none from it. |
 | `sidecar_required_anonymous_is_selected_when_no_family_key_is_present` | No application family + `required = ANONYMOUS` selects anonymous. |
@@ -378,7 +378,6 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `auth_config_transport_failure_reports_08001_via_diag_rec` | Mock `auth-config-hang`: `SQL_ERROR`/`08001`. |
 | `malformed_auth_config_reply_reports_hy000_via_diag_rec` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
 | `legacy_sidecar_still_connects_with_uid_pwd` | Mock `auth-none`; UID/PWD connects through the legacy path. |
-| `non_https_sidecar_discovery_url_reports_im001_via_diag_rec` | Mock `auth-both` advertising an `http` `discovery_url`: `SQL_ERROR`/`IM001` on the DBC. |
 | `out_connection_string_redacts_oauth2_secrets_via_dll` | `SQLDriverConnect` with the three OAuth2 secrets returns an output string with each replaced by `***`. |
 
 ### SDK conformance (`test-harness/tests/auth_wire.rs`)
@@ -401,10 +400,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `auth_config_transport_failure_is_08001` | Mock `auth-config-hang`: `SQL_ERROR`/`08001`. |
 | `malformed_auth_config_reply_is_hy000` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
 | `secrets_never_appear_in_the_mock_report_or_diagnostics` | A sentinel token is absent from the report, sidecar stderr, and every diagnostic. |
-| `out_connection_string_echoes_only_application_supplied_secrets` | An application `PWD` is echoed; an acquired secret is not added. |
-| `sidecar_discovery_url_drives_discovery_end_to_end` | Mock `auth-both` with a discovery URL and no explicit endpoints: the host fetches that URL and connects. |
-| `explicit_discovery_url_wins_over_sidecar_provider` | An explicit `OAuth2DiscoveryUrl` is fetched; the sidecar's `discovery_url` is not. |
-| `non_https_sidecar_discovery_url_is_im001_end_to_end` | A non-https sidecar `discovery_url` is `SQL_ERROR`/`IM001` on the DBC. |
+| `out_connection_string_echoes_application_pwd_and_adds_no_secret` | An application `PWD` is echoed; an acquired secret is not added. |
 | `out_connection_string_redacts_application_supplied_oauth2_secrets` | The `SQLDriverConnect` output string replaces each application-supplied OAuth2 secret with `***`. |
 
 ## SQLSTATE matrix for this slice

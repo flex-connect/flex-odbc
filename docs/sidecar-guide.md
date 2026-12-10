@@ -230,9 +230,9 @@ satisfy the selected flow. The host fetches a `discovery_url` exactly as
 supplied, and an issuer-derived URL otherwise.
 
 A sidecar never supplies a client secret, refresh token, or access token. A
-non-https `discovery_url` or `issuer` is `IM001`; a malformed document, a
-missing endpoint, or a non-https endpoint in the fetched document is `HY000`;
-a network or TLS failure is `08001`; an issuer mismatch is `IM001`. The host
+non-https `discovery_url` is `IM001`; a malformed document, a missing endpoint,
+or a non-https endpoint in the fetched document is `HY000`; a network or TLS
+failure is `08001`; an issuer mismatch is `IM001`. The host
 redacts `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` in
 diagnostics, trace, `Debug`, recorded HTTP bodies, and the `SQLDriverConnect`
 output string (`***`).
