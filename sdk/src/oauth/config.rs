@@ -170,16 +170,18 @@ impl OAuth2Config {
         let token_endpoint = value(connection_string, "OAuth2TokenEndpoint").map(str::to_owned);
         let device_authorization_endpoint =
             value(connection_string, "OAuth2DeviceAuthorizationEndpoint").map(str::to_owned);
-        for endpoint in [
-            &discovery_url,
-            &authorization_endpoint,
-            &token_endpoint,
-            &device_authorization_endpoint,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            require_https(endpoint)?;
+        for (key, endpoint) in [
+            ("OAuth2DiscoveryUrl", &discovery_url),
+            ("OAuth2AuthorizationEndpoint", &authorization_endpoint),
+            ("OAuth2TokenEndpoint", &token_endpoint),
+            (
+                "OAuth2DeviceAuthorizationEndpoint",
+                &device_authorization_endpoint,
+            ),
+        ] {
+            if let Some(endpoint) = endpoint {
+                require_https(key, endpoint)?;
+            }
         }
 
         // Only the authorization-code flow reads `OAuth2RedirectUri`. The
@@ -348,9 +350,9 @@ fn positive_timeout(
     Ok(Duration::from_millis(millis))
 }
 
-fn require_https(endpoint: &str) -> Result<(), AuthError> {
+fn require_https(key: &str, endpoint: &str) -> Result<(), AuthError> {
     if !endpoint.to_ascii_lowercase().starts_with("https://") {
-        return Err(AuthError::config("an OAuth2 endpoint must use https"));
+        return Err(AuthError::config(format!("{key} must use https")));
     }
     Ok(())
 }
@@ -818,6 +820,32 @@ mod tests {
             config.discovery_url.as_deref(),
             Some("https://issuer/oidc-config")
         );
+    }
+
+    #[test]
+    fn non_https_endpoint_diagnostic_names_the_connection_string_key() {
+        for (text, key) in [
+            (
+                "OAuth2AccessToken=t;OAuth2DiscoveryUrl=http://issuer/config",
+                "OAuth2DiscoveryUrl",
+            ),
+            (
+                "OAuth2AccessToken=t;OAuth2AuthorizationEndpoint=http://issuer/authorize",
+                "OAuth2AuthorizationEndpoint",
+            ),
+            (
+                "OAuth2AccessToken=t;OAuth2TokenEndpoint=http://issuer/token",
+                "OAuth2TokenEndpoint",
+            ),
+            (
+                "OAuth2AccessToken=t;OAuth2DeviceAuthorizationEndpoint=http://issuer/device",
+                "OAuth2DeviceAuthorizationEndpoint",
+            ),
+        ] {
+            let error = parse(text).expect_err(text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+            assert!(error.message.contains(key), "{}", error.message);
+        }
     }
 
     #[test]
