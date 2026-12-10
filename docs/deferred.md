@@ -3614,7 +3614,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   column's value, indicator, and part-read continuation. `SQLBindCol`, other C
   target types, and wide entrypoints remain future work.
 
-### 2026-12-01 — SQLFetch/SQLGetData conflate never-executed and executed-without-result — open
+### 2026-12-01 — SQLFetch/SQLGetData conflate never-executed and executed-without-result — resolved
 - Found by: reviewer, while reviewing `SQLFetch` and `SQLGetData` (Phase 2)
 - Observed: `sdk/src/odbc/ffi/statement.rs` returns `SQL_ERROR`/`HY010` for
   both `SQLFetch` and `SQLGetData` whenever the statement has no cursor. The
@@ -3624,9 +3624,21 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the ODBC references return `24000` (invalid cursor state) when the
   statement is in an executed state but has no result set, and `HY010` when the
   statement was never executed.
-- Needed: add a SQL Server scenario that executes a statement with no result
-  set and then fetches/gets data, confirm the SQLSTATE, and track the executed
-  state on the statement for both functions; defer until the capture exists.
+- Resolved (2026-12-10, task `2-sql-fetch-executed-no-result`): the SQL Server
+  capture of `SQLExecDirect("set nocount on")` followed by `SQLFetch` or
+  `SQLGetData` is `SQL_ERROR`/`24000`, matching the reference. Both functions
+  now read the statement's executed state (tracked independently of the result
+  set) and return `24000` for executed-without-result while keeping `HY010`
+  for never-executed and prepared-not-executed statements. Scenarios
+  `fetch_executed_no_result` and `get_data_executed_no_result` replay green;
+  specs `docs/test-specs/phase-2/sql-fetch.md` and
+  `docs/test-specs/phase-2/sql-get-data.md`.
+- Residual: `.claude/rules/odbc-behavior.md` still describes the `SQLFetch`
+  and `SQLGetData` no-result cases as `HY010`, and its `SQLFreeStmt` bullet
+  does not say that `SQL_CLOSE` with no cursor open has no effect (so an
+  executed non-query stays `24000`). The sensitive-file guard denies writes
+  under `.claude/`; update those three bullets when such writes are permitted.
+  No code change.
 
 - Typed and NULL cells: the fixture CSV format has no quoting and no NULL
   representation; comparison is textual with numeric/boolean normalization.

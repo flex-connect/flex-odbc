@@ -603,4 +603,9 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
     `docs/odbc-support.md`, and adds ABI/conformance tests.
   - `9-sql-extended-fetch` exports `SQLExtendedFetch` with the 2.x output
     buffers and error quirks, updates the export table, and adds tests.
+- **Later fix (supersedes the deferred note in decisions 4 and 5):**
+  `2-sql-fetch-executed-no-result` resolves the `SQLFetch` `HY010`/`24000`
+  conflation. `SQLFetch` now reports `SQL_ERROR`/`24000` for an executed
+  statement with no result set and keeps `HY010` for a never-executed or
+  prepared-not-executed statement, matching the reference's rows.
 - **Deferred:** see decision 10 and `docs/deferred.md`.

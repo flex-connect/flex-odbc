@@ -851,6 +851,8 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "sql_special_columns_null_handle",
     "sql_special_columns_stale_handle",
     "sql_special_columns_after_disconnect",
+    "fetch_executed_no_result",
+    "get_data_executed_no_result",
 ];
 
 #[derive(Debug, Deserialize)]

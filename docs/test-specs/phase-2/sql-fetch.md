@@ -36,6 +36,73 @@ Key reference points used here:
   `01S07` (fractional truncation) only for bound columns; without bindings
   those paths are unreachable.
 
+## Reference digest
+
+Verbatim from the page above. Do not paraphrase.
+
+### Syntax
+
+```cpp
+SQLRETURN SQLFetch(
+     SQLHSTMT     StatementHandle);
+```
+
+### Arguments
+
+*StatementHandle* [Input] Statement handle.
+
+### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLSTATE
+
+When **SQLFetch** returns either SQL_ERROR or SQL_SUCCESS_WITH_INFO, an associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The following table lists the SQLSTATE values typically returned by **SQLFetch** and explains each one in the context of this function; the notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise. If an error occurs on a single column, **SQLGetDiagField** can be called with a *DiagIdentifier* of SQL_DIAG_COLUMN_NUMBER to determine the column the error occurred on; and **SQLGetDiagField** can be called with a *DiagIdentifier* of SQL_DIAG_ROW_NUMBER to determine the row that contains that column.
+
+For all those SQLSTATEs that can return SQL_SUCCESS_WITH_INFO or SQL_ERROR (except 01xxx SQLSTATEs), SQL_SUCCESS_WITH_INFO is returned if an error occurs on one or more, but not all, rows of a multirow operation, and SQL_ERROR is returned if an error occurs on a single-row operation.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01004 | String data, right truncated | String or binary data returned for a column resulted in the truncation of nonblank character or non-NULL binary data. If it was a string value, it was right-truncated. |
+| 01S01 | Error in row | An error occurred while fetching one or more rows. (If this SQLSTATE is returned when an ODBC 3.*x* application is working with an ODBC 2.*x* driver, it can be ignored.) |
+| 01S07 | Fractional truncation | The data returned for a column was truncated. For numeric data types, the fractional part of the number was truncated. For time, timestamp, and interval data types that contain a time component, the fractional part of the time was truncated. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | The data value of a column in the result set could not be converted to the data type specified by *TargetType* in **SQLBindCol**. Column 0 was bound with a data type of SQL_C_BOOKMARK, and the SQL_ATTR_USE_BOOKMARKS statement attribute was set to SQL_UB_VARIABLE. Column 0 was bound with a data type of SQL_C_VARBOOKMARK, and the SQL_ATTR_USE_BOOKMARKS statement attribute was not set to SQL_UB_VARIABLE. |
+| 07009 | Invalid descriptor index | The driver was an ODBC 2.*x* driver that does not support **SQLExtendedFetch**, and a column number specified in the binding for a column was 0. Column 0 was bound, and the SQL_ATTR_USE_BOOKMARKS statement attribute was set to SQL_UB_OFF. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 22001 | String data, right truncated | A variable-length bookmark returned for a column was truncated. |
+| 22002 | Indicator variable required but not supplied | NULL data was fetched into a column whose *StrLen_or_IndPtr* set by **SQLBindCol** (or SQL_DESC_INDICATOR_PTR set by **SQLSetDescField** or **SQLSetDescRec**) was a null pointer. |
+| 22003 | Numeric value out of range | Returning the numeric value as numeric or string for one or more bound columns would have caused the whole (as opposed to fractional) part of the number to be truncated. For more information, see [Converting Data from SQL to C Data Types](../appendixes/converting-data-from-sql-to-c-data-types) in Appendix D: Data Types. |
+| 22007 | Invalid datetime format | A character column in the result set was bound to a date, time, or timestamp C structure, and a value in the column was, respectively, an invalid date, time, or timestamp. |
+| 22012 | Division by zero | A value from an arithmetic expression was returned, which resulted in division by zero. |
+| 22015 | Interval field overflow | Assigning from an exact numeric or interval SQL type to an interval C type caused a loss of significant digits in the leading field. When fetching data to an interval C type, there was no representation of the value of the SQL type in the interval C type. |
+| 22018 | Invalid character value for cast specification | A character column in the result set was bound to a character C buffer, and the column contained a character for which there was no representation in the character set of the buffer. The C type was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. |
+| 24000 | Invalid cursor state | The *StatementHandle* was in an executed state but no result set was associated with the *StatementHandle*. |
+| 40001 | Serialization failure | The transaction in which the fetch was executed was terminated to prevent deadlock. |
+| 40003 | Statement completion unknown | The associated connection failed during the execution of this function, and the state of the transaction cannot be determined. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The **SQLFetch** function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*. Then the **SQLFetch** function was called again on the *StatementHandle*. Or, the **SQLFetch** function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLFetch** function was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL_PARAM_DATA_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) The specified *StatementHandle* was not in an executed state. The function was called without first calling **SQLExecDirect**, **SQLExecute** or a catalog function. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) **SQLFetch** was called for the *StatementHandle* after **SQLExtendedFetch** was called and before **SQLFreeStmt** with the SQL_CLOSE option was called. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | The SQL_ATTR_USE_BOOKMARK statement attribute was set to SQL_UB_VARIABLE, and column 0 was bound to a buffer whose length was not equal to the maximum length for the bookmark for this result set. (This length is available in the SQL_DESC_OCTET_LENGTH field of the IRD and can be obtained by calling **SQLDescribeCol**, **SQLColAttribute**, or **SQLGetDescField**.) |
+| HY107 | Row value out of range | The value specified with the SQL_ATTR_CURSOR_TYPE statement attribute was SQL_CURSOR_KEYSET_DRIVEN, but the value specified with the SQL_ATTR_KEYSET_SIZE statement attribute was greater than 0 and less than the value specified with the SQL_ATTR_ROW_ARRAY_SIZE statement attribute. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYC00 | Optional feature not implemented | The driver or data source does not support the conversion specified by the combination of the *TargetType* in **SQLBindCol** and the SQL data type of the corresponding column. |
+| HYT00 | Timeout expired | The query timeout period expired before the data source returned the requested result set. The timeout period is set through SQLSetStmtAttr, SQL_ATTR_QUERY_TIMEOUT. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL_STILL_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+### Argument rules
+
+- **SQLFetch** can be called only while a result set exists: that is, after a call that creates a result set and before the cursor over that result set is closed.
+- If no columns are bound, **SQLFetch** returns no data but does move the block cursor forward.
+- When the result set is created, the cursor is positioned before the start of the result set. **SQLFetch** fetches the next rowset. It is equivalent to calling **SQLFetchScroll** with *FetchOrientation* set to SQL_FETCH_NEXT.
+- `24000` (invalid cursor state): the *StatementHandle* was in an executed state but no result set was associated with the *StatementHandle*.
+- `HY010` (function sequence error, (DM)): the specified *StatementHandle* was not in an executed state; the function was called without first calling **SQLExecDirect**, **SQLExecute**, or a catalog function.
+
 ## Scenarios
 
 Added by this fixture commit, appended to the end of the `Fetch` domain list
@@ -49,6 +116,16 @@ capture order is insertion-only):
   select that matches no rows, then `SQLFetch`. Captures `SQL_NO_DATA` for the
   first fetch past the end of an empty result set. The exact SQL is
   `select customer_id from customers where 1 = 0` (asserted step `exec_direct`).
+
+Added by the Phase 2 executed-no-result fixture commit, appended to the very
+end of the `Fetch` domain list after the Phase 9 block (the catalog order stays
+insertion-only):
+
+- `fetch_executed_no_result` (flex / portable) — `SetupWithStatement`, then
+  `SQLExecDirect(stmt, "set nocount on")` (a successful non-query with no result
+  set), then `SQLFetch(stmt)`. Captures `SQL_ERROR` / `24000`. This mirrors the
+  Phase 9 `fetch_scroll_executed_no_result` scenario. (`get_data_executed_no_result`
+  is the SQLGetData counterpart; see `sql-get-data.md`.)
 
 Already in the catalog and covered by this function:
 
@@ -78,7 +155,8 @@ scenarios in this slice.
 
 ## Expected outcomes
 
-From `test-data/expected/function-baselines.json` (59 scenarios).
+From `test-data/expected/function-baselines.json` (828 scenarios; this table
+lists only this function's scenarios).
 Only assert steps are asserted; `role: "setup"` steps are skipped by the
 matcher. Steps belonging to other functions are listed once to show the
 sequence; their behavior is specified by those functions' specs.
@@ -107,6 +185,8 @@ sequence; their behavior is specified by those functions' specs.
 | `close_cursor_then_fetch` | `fetch` | `SQLFetch(stmt)` | `SQL_SUCCESS` | — | return |
 | `close_cursor_then_fetch` | `close_cursor` | `SQLCloseCursor(stmt)` | `SQL_SUCCESS` | — | return |
 | `close_cursor_then_fetch` | `fetch_2` | `SQLFetch(stmt)` | `SQL_ERROR` | `HY010` | return |
+| `fetch_executed_no_result` | `exec_direct` | `SQLExecDirect(stmt, "set nocount on")` | `SQL_SUCCESS` | — | return |
+| `fetch_executed_no_result` | `fetch` | `SQLFetch(stmt)` | `SQL_ERROR` | `24000` | return, sql_state |
 
 Captured detail the coder needs:
 
@@ -137,6 +217,13 @@ Captured detail the coder needs:
   `select customer_id from customers order by customer_id` and zero rows for
   `select customer_id from customers where 1 = 0`. The mock's `FAIL` substring
   hook is not triggered by either query.
+- `fetch_executed_no_result` step `fetch` has args
+  `{handle: "stmt", diagnostic: "first"}` and captures
+  `SQL_ERROR` / `24000` (native error 0, SQL Server driver message
+  "Invalid cursor state"); it matches `["return", "sql_state"]`. The
+  `exec_direct` step for `set nocount on` is `SQL_SUCCESS` (non-query, no
+  result set). The mock already answers `set nocount on` with a successful
+  non-query and no result/page, so only the host cursor-state rule changes.
 
 ## Replay plan
 
@@ -194,6 +281,26 @@ does not return `HY010` for the never-executed statement, those scenarios must
 not be added to the golden list; they go to `PENDING_REPLAY` with the deviation
 reason and a `docs/deferred.md` entry instead.
 
+### Phase 2 executed-no-result fixture commit (this commit)
+
+- `DriverApi` methods needed: none new. `exec_direct` and `fetch` are already
+  mapped, so the replay runner replays `fetch_executed_no_result` immediately
+  (and it is red against today's host).
+- Fixture commit: `fetch_executed_no_result` is added to the explicit
+  `PENDING_REPLAY` table with the reason "host conflates never-executed and
+  executed-without-result (await implementation)". The golden list
+  (`replayable_scenarios_are_the_expected_set`) is unchanged. Today's host
+  returns `HY010` where the capture and the reference require `24000`.
+- Implementation commit: remove that `PENDING_REPLAY` entry together with
+  `get_data_executed_no_result` (the SQLGetData counterpart) and add both
+  scenarios to the golden list. Expected run: 2 fewer pending, 2 more passed;
+  the staleness test names either entry if it is left behind.
+- Per-scenario outcome:
+
+| Scenario | Classification | Fixture commit | After the 24000 fix |
+|---|---|---|---|
+| `fetch_executed_no_result` | flex / portable | explicit `PENDING_REPLAY` (host returns `HY010`) | **green**; enters the golden set |
+
 ## Conflicts / pending
 
 - **No reference-vs-capture conflict.** The reference's `HY010` for a
@@ -201,6 +308,12 @@ reason and a `docs/deferred.md` entry instead.
   the captures. The `HY010` capture is DM-origin text, adopted deliberately by
   the host for direct-FFI callers (the reason the scenario is portable, not
   dm); this follows the precedent recorded for `exec_direct_null_sql`.
+- **Executed without a result set is `24000`, not `HY010`.** The reference's
+  `24000` row ("in an executed state but no result set") and the
+  `fetch_executed_no_result` capture agree; the `HY010` row is the
+  never-executed case (`fetch_before_exec_direct`) and the
+  prepared-not-executed case (`fetch_before_execute`). The host must
+  distinguish them once implemented; no deferred entry is needed.
 - **Data retrieval is not part of this slice.** `SQLFetch` advances the cursor
   but no data can be read until `SQLBindCol` and `SQLGetData` land; no binding
   or column-read step is added. `get_data_by_column` and `get_data_truncation`

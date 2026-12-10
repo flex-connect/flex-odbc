@@ -1603,15 +1603,7 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
 pub unsafe extern "system" fn SQLFetch(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
         // SAFETY: forwarded from the caller.
-        unsafe {
-            fetch_rowset(
-                statement_handle,
-                SQL_FETCH_NEXT,
-                0,
-                FetchContract::Standard,
-                false,
-            )
-        }
+        unsafe { fetch_rowset(statement_handle, SQL_FETCH_NEXT, 0, FetchContract::Standard) }
     })
 }
 
@@ -1636,7 +1628,6 @@ pub unsafe extern "system" fn SQLFetchScroll(
                 fetch_orientation,
                 fetch_offset,
                 FetchContract::Standard,
-                true,
             )
         }
     })
@@ -1667,7 +1658,6 @@ pub unsafe extern "system" fn SQLExtendedFetch(
                     row_count: row_count as usize,
                     row_status: row_status_array as usize,
                 },
-                true,
             )
         }
     })
@@ -1680,7 +1670,6 @@ unsafe fn fetch_rowset(
     orientation_code: SQLSMALLINT,
     offset: SQLLEN,
     contract: FetchContract,
-    cursor_state_24000: bool,
 ) -> SQLRETURN {
     let Some(stmt_id) = handles::from_handle(statement_handle) else {
         return SQL_INVALID_HANDLE;
@@ -1696,10 +1685,9 @@ unsafe fn fetch_rowset(
     }
     stmt.diags.clear();
 
-    // A statement that has not executed is HY010. `SQLFetchScroll` and
-    // `SQLExtendedFetch` report an executed statement without a result set as
-    // 24000; `SQLFetch` keeps its existing HY010 conflation (deferred, ADR 0010
-    // decision 4).
+    // A statement that has not executed is HY010. An executed statement
+    // without a result set (a successful non-query) is 24000, per the
+    // reference's invalid-cursor-state row.
     let (cursor_open, cursor_type, fetch_mode) = {
         let result_set = handles::lock(&stmt.result);
         match result_set.as_ref() {
@@ -1708,7 +1696,7 @@ unsafe fn fetch_rowset(
         }
     };
     if !cursor_open {
-        if cursor_state_24000 && stmt.row_count().is_some() {
+        if stmt.row_count().is_some() {
             stmt.diags.set(
                 "24000",
                 0,
@@ -2124,11 +2112,22 @@ pub unsafe extern "system" fn SQLGetData(
 
         let mut result_set = handles::lock(&stmt.result);
         let Some(result_set) = result_set.as_mut() else {
-            stmt.diags.set(
-                "HY010",
-                0,
-                "Function sequence error: the statement has no result set",
-            );
+            // A successful non-query execute leaves the statement in the
+            // executed state without a result set: 24000. A never-executed or
+            // prepared-not-executed statement is HY010.
+            if stmt.row_count().is_some() {
+                stmt.diags.set(
+                    "24000",
+                    0,
+                    "Invalid cursor state: the statement has no result set",
+                );
+            } else {
+                stmt.diags.set(
+                    "HY010",
+                    0,
+                    "Function sequence error: the statement has no result set",
+                );
+            }
             return SQL_ERROR;
         };
 
