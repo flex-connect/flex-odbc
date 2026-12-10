@@ -194,6 +194,140 @@ are sorted by `at`; an absent event or interval prints `-`. Records without a
 (`fixture-committed`, `coder-implemented`, `reviewed`) still contribute to the
 printed intervals.
 
+A task with a `checks-failed` event also prints one `checks:` line, and the
+report ends with a `checks summary:` line; see
+[Delivery failure classification](#delivery-failure-classification).
+
+## Delivery failure classification
+
+The `7-dev-flow-timing` analysis (2026-12-10, PR #367) counted 20
+`checks-failed` progress events across its 107-delivery window (18.7%). The
+queue now holds 109 task records, 101 of them merged; the same 20 events are
+18.3% of the 109 records (19.8% of the merged deliveries). The analysis below
+classifies every one of them and states whether its category can still occur on
+the current workflow. The counts are from the local queue
+(`target/queue/tasks.json`); the attempt logs name the delivery, and the fixing
+commit is verified in local git history.
+
+| Task | PR | UTC time | Detail | Classification | Cause and fix |
+|---|---|---|---|---|---|
+| `9-sql-fetch-scroll` | #246 | 12-08 12:55:19 | `rust-sample`, `csharp-sample`, `java-sample` FAILURE | real defect | `DllDriver` pointer setters called the statically linked `SQLSetStmtAttr`; fixed by `debdad7`, and the gate now runs `--dll --replay` |
+| `9-sql-fetch-scroll` | #246 | 12-08 12:55:22 | same | real defect | same |
+| `9-sql-fetch-scroll` | #246 | 12-08 12:55:26 | same | real defect | same |
+| `9-sql-fetch-scroll` | #246 | 12-08 14:09:21 | no checks in rollup | CI-layout/check-wait | an empty rollup was an immediate failure; `db488db` (#285) makes pending not-failed |
+| `6-dm-config-failure-diagnostic` | #249 | 12-08 14:19:28 | `build-test` FAILURE | real defect | the DM tier expected a non-empty DBC diagnostic chain; `32792eb` records an empty/ENV-held chain as observed |
+| `6-dm-config-failure-diagnostic` | #249 | 12-08 14:19:32 | same | real defect | same |
+| `6-dm-config-failure-diagnostic` | #249 | 12-08 14:19:35 | same | real defect | same |
+| `6-dm-config-failure-diagnostic` | #249 | 12-08 15:22:12 | no checks in rollup | CI-layout/check-wait | `db488db` (#285) |
+| `6-dm-wide-entrypoint-case` | #252 | 12-08 16:24:06 | `build-test` FAILURE | real defect | the new DM wide-entrypoint test had three successive expectation defects (recordless echo truncation, DM-completed connection string, free the closed DBC); fixed inside `eb8251f` |
+| `6-dm-wide-entrypoint-case` | #252 | 12-08 16:24:09 | same | real defect | same |
+| `6-dm-wide-entrypoint-case` | #252 | 12-08 16:24:12 | same | real defect | same |
+| `6-dm-wide-entrypoint-case` | #252 | 12-08 17:00:36 | same | real defect | same |
+| `6-dm-wide-entrypoint-case` | #252 | 12-08 17:00:40 | same | real defect | same |
+| `6-dm-wide-entrypoint-case` | #252 | 12-08 17:00:44 | same | real defect | same |
+| `5-sql-copy-desc-hy021` | #271 | 12-08 22:57:02 | `java-sample` FAILURE | flaky test | the same commit passed on the user-requested rerun and merged as `1d4199c`; no fixing commit |
+| `5-sql-copy-desc-hy021` | #271 | 12-08 22:57:06 | same | flaky test | same |
+| `5-sql-copy-desc-hy021` | #271 | 12-08 22:57:10 | same | flaky test | same |
+| `7-grpc-only-slice3-fixtures` | #284 | 12-09 04:33:14 | `csharp-sample` IN_PROGRESS, `java-sample` IN_PROGRESS | CI-layout/check-wait | the old runner failed at the completion cap; `db488db` (#285) keeps waiting under the hard cap and the retry passed at 04:55 |
+| `8-oauth-custom-scheme` | #357 | 12-10 15:25:36 | Test harness and conformance FAILURE | real defect | the conformance job never built `flex-odbc-oauth-callback`; fixed by `c09e1d5`, squashed in `2860f22` |
+| `8-oauth-custom-scheme` | #357 | 12-10 15:25:42 | same | real defect | same |
+
+Totals: **14 real defects, 3 CI-layout/check-wait bugs, 3 flaky tests, 0
+superseded events**.
+
+The pre-#304 job ids (`build-test`, `rust-sample`, `csharp-sample`,
+`java-sample`) are retired: `#304` split `build-test` into Build, Unit tests,
+Client simulator, ABI tests, conformance, and Driver Manager tier, and `#346`
+renamed the sample contexts to `Rust sample`, `C# sample`, and `Java sample`.
+Sixteen of the twenty events were reported under one of those retired names, so
+they cannot recur as written; each also had a real cause above, which is why no
+event is classified as superseded here. A future event is `superseded` only
+when it is unresolved and every failing context is retired (the runner's rule
+below).
+
+### Reproduction verdicts on current `HEAD`
+
+- **Sample job failures (#246, #271).** Not reproducible. `#246`'s
+  `SQL_INVALID_HANDLE` root cause was fixed by `debdad7`, and the current gate
+  and CI exercise the same path: `scripts/test.ps1` runs `dll-replay-rust`, and
+  each sample CI job runs `flex-odbc-test-harness.exe --dll <test dll> --replay
+  --queries`. `#271`'s Java failure has no recorded cause (the attempt log
+  only names the context) and the same commit passed on rerun; the Java sample
+  job is unchanged and no `checks-failed` event occurred after `#357`; the 13
+  merged first-run passes are #361-#370, #388, #389, and #393. No defect is
+  evidenced, so nothing was changed; the three sample jobs stay parallel
+  (`rust-sample`, `csharp-sample`, and `java-sample` each `needs: build` only).
+- **Conformance helper/artifact gap (#357).** Fixed and not reproducible.
+  `.github/workflows/ci.yml`'s conformance job builds
+  `flex-odbc-oauth-callback` with the comment that a separate-binary fixture is
+  not built by `cargo test`, before the harness tests; the Build job stages
+  `flex-odbc-oauth-callback.exe` in the `flex-odbc-binaries` artifact.
+  `scripts/test.ps1` also builds the crate before the workspace suite. The
+  fixing commit is `c09e1d5` (in `2860f22`).
+- **IN_PROGRESS/no-rollup timing (#246, #249, #284).** Fixed and not
+  reproducible. `Get-CheckVerdict` classifies a null or empty rollup and any
+  non-`COMPLETED` / `PENDING` / `EXPECTED` check as pending, not failed;
+  `Wait-ForChecks` keeps polling to a hard cap of one more
+  `check_wait_minutes` instead of failing at the completion budget. The
+  `-SelfTestCheckWait` cases `pending-is-not-failed`, `missing-rollup-is-pending`,
+  and `registration-budget-expires` pin the behavior. The fix is `db488db`
+  (#285); the later `#291`/`#326` work added triage on top.
+- **`build-test` failures (#249, #252).** The context is superseded by `#304`,
+  but the underlying defects were real and are fixed by `32792eb` and the
+  commits squashed into `eb8251f`. They cannot reproduce on the current
+  workflow because no job reports the `build-test` context.
+
+### `-Progress` summary
+
+`-Progress` stays offline (local queue and local git only). For each task with
+a `checks-failed` event it now prints:
+
+```text
+  checks: first-run=real | real 1, retried 0, check-wait 0, superseded 0, open 0 | recovered
+```
+
+and after the tasks one aggregate line:
+
+```text
+checks summary: 1 delivery(s) with a failure | first-run real 1, retried 0, check-wait 0, superseded 0, open 0 | events real 1, retried 0, check-wait 0, superseded 0, open 0 | recovered 1/1
+```
+
+The classification is one category per `checks-failed` event, in this
+precedence:
+
+1. `check-wait` — the detail is a pending outcome: `no checks in rollup`,
+   `could not read the check rollup`, `checks still pending`, or an
+   `IN_PROGRESS`/`QUEUED`/`PENDING`/`EXPECTED` status. The old runner recorded
+   the completion-cap pending state as a failure; it is not one.
+2. `real` — a recorded remediation event follows the failure and a later
+   `checks-passed` or `merged` recovers the PR. Remediation events are the
+   coder, architect, review, gate, fixture, `ci-fix`, `resume`, `implemented`,
+   and `operator-handback` slugs.
+3. `retried` — a later `checks-passed` or `merged` recovers the PR with no
+   recorded remediation between: a flake or a plain rerun of the same tree.
+4. `superseded` — no recovery, and every failing context is one the CI layout
+   retired (`build-test`, `rust-sample`, `csharp-sample`, `java-sample`).
+5. `open` — no recovery and a current context: a real failure still open.
+
+`first-run` is the category of the first `checks-failed` event for the task;
+later events keep their own category. The aggregate separates first-run real
+failures from retries, and counts the event categories, so the next analysis
+does not hand-parse progress entries. A remediation that the progress log does
+not record (a fix committed without a checkpoint event) is indistinguishable
+from a retry and reports `retried`; the classification table above is
+authoritative for the historical case (`#252` reports `retried` for this
+reason). On the 20-event history the classifier prints 6 deliveries with a
+failure, first-run real 3 / retried 2 / check-wait 1, and events real 8 /
+retried 9 / check-wait 3, all recovered.
+
+The classification is observational: it reruns nothing. A `real` failure is
+still fixed and re-gated, never rerun to green; a required check context is
+never renamed or relaxed, and the three sample jobs stay parallel.
+
+`-SelfTestTooling` includes the deterministic
+`delivery-checks-classification` cases (fake progress arrays, no queue file,
+network, or clock).
+
 ## Gate timing against c33206e
 
 `c33206e` (#334) added `scripts/gate.ps1`, the docs-only skip, and

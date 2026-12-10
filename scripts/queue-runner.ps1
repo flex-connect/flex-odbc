@@ -42,7 +42,13 @@ docs/queue-progress.md.
 `-Progress` prints an offline timing report: every interval between consecutive
 progress events, the fixture/coder/review/delivery totals, and whether the
 task's merged commit touched `samples/`. It reads the local queue and local git
-history only; no network or `gh`.
+history only; no network or `gh`. A task with a `checks-failed` event also gets
+one `checks:` line that classifies each delivery failure as `real` (a recorded
+fix recovered it), `retried` (a rerun or flake recovered it), `check-wait` (a
+pending or no-rollup event the old runner treated as failed), `superseded` (an
+unresolved failure on a retired check context), or `open` (an unresolved
+current-context failure), plus a `checks summary:` line that separates
+first-run real failures from retries and flakes.
 
 .NOTES
 `-QueueNumber 1|2` is required for a run, `-SetLane`, `-StopAfterCurrent`, and
@@ -143,8 +149,9 @@ lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 `-SelfTestRepair` runs the repair-replay self-tests against a throwaway repo
 under `%TEMP%`, including a remote-only commit ahead of the local branch,
-`-SelfTestTooling` covers the diagram, attempt-summary, conflict-path,
-conflict-state, task-branch-gate, and replay-subject-gate helpers.
+`-SelfTestTooling` covers the diagram, attempt-summary, delivery-checks
+classification, conflict-path, conflict-state, task-branch-gate, and
+replay-subject-gate helpers.
 `-SelfTestTriage` runs the blocked-task-recovery self-tests (the triage budget
 guard, verdict parsing, and the triage log path) the same way, and
 `-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
@@ -2229,6 +2236,162 @@ function Get-AttemptSummary($Attempt) {
     [pscustomobject]@{ Text = ($parts -join ' | ') }
 }
 
+# Delivery-check classification for `-Progress`. It reads only the task's
+# progress events (no network, no gh). Each checks-failed event falls into one
+# category, in this precedence:
+#   check-wait  - the detail is a pending outcome (no rollup, or IN_PROGRESS/
+#                 QUEUED/PENDING/EXPECTED); the old runner treated the
+#                 completion-cap pending state as a failure.
+#   real        - a recorded remediation event (coder/architect/review/gate/
+#                 fixture/ci-fix/resume/operator-handback) follows the failure
+#                 and a later checks-passed or merged recovers the PR.
+#   retried     - a later checks-passed or merged recovers the PR with no
+#                 recorded remediation between: a flake or a plain rerun.
+#   superseded  - no recovery, and every failing context is retired by a CI
+#                 layout change (build-test split by #304; the rust/csharp/java
+#                 sample job ids renamed by #346).
+#   open        - no recovery and a current context: a real failure still open.
+# A remediation that is not recorded in the progress log cannot be seen, so a
+# fixed defect without a progress event reports `retried`; the analysis table
+# in docs/queue-progress.md is authoritative for the historical delivery.
+$script:RetiredCheckContexts = @('build-test', 'rust-sample', 'csharp-sample', 'java-sample')
+
+function Test-ProgressCheckWaitDetail([string]$Detail) {
+    if (-not $Detail) { return $false }
+    ($Detail -match 'no checks in rollup') -or
+    ($Detail -match 'could not read the check rollup') -or
+    ($Detail -match 'checks still pending') -or
+    ($Detail -match '\b(IN_PROGRESS|QUEUED|PENDING|EXPECTED)\b')
+}
+
+function Test-ProgressRemediationEvent([string]$Event) {
+    if (-not $Event) { return $false }
+    $Event -match '^(ci[-_]fix|coder|architect|review|gate|fixture|implemented|resume|operator-handback)'
+}
+
+# The failing context names in a `PR #N checks failed: a FAILURE, b FAILURE`
+# detail, so a retired-context check does not parse timestamps or the PR text.
+function Get-ProgressFailingContexts([string]$Detail) {
+    if (-not $Detail) { return @() }
+    $marker = 'checks failed:'
+    $index = $Detail.IndexOf($marker)
+    if ($index -lt 0) { return @() }
+    $tail = $Detail.Substring($index + $marker.Length)
+    @($tail -split ',' | ForEach-Object {
+        $token = (@($_.Trim() -split '\s+') | Select-Object -First 1)
+        if ($token) { [string]$token }
+    } | Where-Object { $_ })
+}
+
+function Test-ProgressAllContextsRetired([string[]]$Contexts) {
+    $items = @($Contexts | Where-Object { $_ })
+    if ($items.Count -eq 0) { return $false }
+    foreach ($context in $items) {
+        if ($script:RetiredCheckContexts -notcontains $context) { return $false }
+    }
+    $true
+}
+
+# The PR number in a progress detail (`PR #246 checks failed: ...`). Older
+# records may omit it; two unknown numbers stay permissive.
+function Get-ProgressDetailPrNumber([string]$Detail) {
+    if ($Detail -match 'PR #(\d+)') { return $Matches[1] }
+    ''
+}
+
+# The first checks-passed/merged after one failure that belongs to the same PR
+# when both numbers are known. Returns -1 when the failure never recovered.
+function Find-ProgressRecovery($Entries, [int]$FromIndex, [string]$PrNumber) {
+    for ($j = $FromIndex + 1; $j -lt $Entries.Count; $j++) {
+        $event = [string]$Entries[$j].event
+        if ($event -ne 'checks-passed' -and $event -ne 'merged') { continue }
+        $candidate = Get-ProgressDetailPrNumber ([string]$Entries[$j].detail)
+        if ($PrNumber -and $candidate -and $PrNumber -ne $candidate) { continue }
+        return $j
+    }
+    -1
+}
+
+function Get-ProgressDeliveryClassification($Task) {
+    $entries = @(Get-TaskProgress $Task)
+    $failures = @()
+    for ($i = 0; $i -lt $entries.Count; $i++) {
+        if ([string]$entries[$i].event -eq 'checks-failed') { $failures += $i }
+    }
+    if ($failures.Count -eq 0) { return $null }
+
+    $events = @()
+    $recovered = $true
+    foreach ($index in $failures) {
+        $detail = [string]$entries[$index].detail
+        $recovery = Find-ProgressRecovery $entries $index (Get-ProgressDetailPrNumber $detail)
+        if ($recovery -lt 0) { $recovered = $false }
+        if (Test-ProgressCheckWaitDetail $detail) {
+            $category = 'check-wait'
+        } else {
+            $remediation = $false
+            if ($recovery -ge 0) {
+                for ($j = $index + 1; $j -lt $recovery; $j++) {
+                    if (Test-ProgressRemediationEvent ([string]$entries[$j].event)) { $remediation = $true; break }
+                }
+            }
+            if ($recovery -ge 0 -and $remediation) {
+                $category = 'real'
+            } elseif ($recovery -ge 0) {
+                $category = 'retried'
+            } elseif (Test-ProgressAllContextsRetired (@(Get-ProgressFailingContexts $detail))) {
+                $category = 'superseded'
+            } else {
+                $category = 'open'
+            }
+        }
+        $events += [pscustomobject]@{ Index = $index; Category = $category; Detail = $detail }
+    }
+
+    [pscustomobject]@{
+        FirstRun  = [string]$events[0].Category
+        Events    = @($events)
+        Recovered = $recovered
+    }
+}
+
+function Format-ChecksClassification($Classification) {
+    $counts = @{ real = 0; retried = 0; 'check-wait' = 0; superseded = 0; open = 0 }
+    foreach ($event in @($Classification.Events)) {
+        $counts[[string]$event.Category] = $counts[[string]$event.Category] + 1
+    }
+    $state = if ($Classification.Recovered) { 'recovered' } else { 'unrecovered' }
+    'checks: first-run={0} | real {1}, retried {2}, check-wait {3}, superseded {4}, open {5} | {6}' -f `
+        $Classification.FirstRun, $counts['real'], $counts['retried'], $counts['check-wait'], `
+        $counts['superseded'], $counts['open'], $state
+}
+
+function Get-ChecksSummaryText($Classifications) {
+    $items = @($Classifications | Where-Object { $null -ne $_ })
+    if ($items.Count -eq 0) { return '' }
+    $first = @{ real = 0; retried = 0; 'check-wait' = 0; superseded = 0; open = 0 }
+    $events = @{ real = 0; retried = 0; 'check-wait' = 0; superseded = 0; open = 0 }
+    $recovered = 0
+    foreach ($item in $items) {
+        $first[[string]$item.FirstRun] = $first[[string]$item.FirstRun] + 1
+        if ($item.Recovered) { $recovered = $recovered + 1 }
+        foreach ($event in @($item.Events)) {
+            $events[[string]$event.Category] = $events[[string]$event.Category] + 1
+        }
+    }
+    'checks summary: {0} delivery(s) with a failure | first-run real {1}, retried {2}, check-wait {3}, superseded {4}, open {5} | events real {6}, retried {7}, check-wait {8}, superseded {9}, open {10} | recovered {11}/{12}' -f `
+        $items.Count, $first['real'], $first['retried'], $first['check-wait'], $first['superseded'], $first['open'], `
+        $events['real'], $events['retried'], $events['check-wait'], $events['superseded'], $events['open'], `
+        $recovered, $items.Count
+}
+
+function Write-ChecksSummary($Classifications) {
+    $text = Get-ChecksSummaryText $Classifications
+    if (-not $text) { return }
+    Write-Host ''
+    Write-Host $text
+}
+
 function Write-CompletionSummary([string]$TaskId, $StartedAt) {
     try {
         $task = Find-Task (Read-Queue) $TaskId
@@ -2260,6 +2423,7 @@ function Write-CompletionSummary([string]$TaskId, $StartedAt) {
 function Write-ProgressReport($Tasks, [int]$LaneFilter) {
     if ($Tasks.Count -eq 0) { Write-Host '(queue is empty)'; return }
     $printed = $false
+    $classifications = @()
     foreach ($task in $Tasks) {
         $lane = Get-TaskLane $task
         if ($LaneFilter -and $lane -ne $LaneFilter) { continue }
@@ -2289,7 +2453,13 @@ function Write-ProgressReport($Tasks, [int]$LaneFilter) {
         $attempt = @($entries[$start..($entries.Count - 1)])
         $summary = Get-AttemptSummary $attempt
         Write-Host ('  summary: {0}' -f $summary.Text)
+        $classification = Get-ProgressDeliveryClassification $task
+        if ($null -ne $classification) {
+            $classifications += $classification
+            Write-Host ('  ' + (Format-ChecksClassification $classification))
+        }
     }
+    Write-ChecksSummary $classifications
     if (-not $printed) { Write-Host '(no tasks in the selected lane)' }
 }
 
@@ -3043,6 +3213,129 @@ function Invoke-ToolingSelfTests {
     $empty = Get-AttemptSummary @()
     Assert-TlEqual $empty.Text 'setup - | fixture - | coder - | review - | delivery - | coder-events 0/7' 'attempt-summary' 'an empty attempt prints dashes'
     Write-Host 'PASS attempt-summary'
+
+    # --- delivery-checks-classification -----------------------------------
+    $ck0 = [DateTime]::new(2026, 1, 1, 0, 0, 0, [DateTimeKind]::Utc)
+    function New-CkTask($events) { [pscustomobject]@{ progress = @($events) } }
+    function New-CkEntry([string]$event, [string]$detail, [int]$seconds) {
+        [pscustomobject]@{ event = $event; detail = $detail; at = $ck0.AddSeconds($seconds) }
+    }
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #1 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #1 checks failed: Build FAILURE' 60),
+        (New-CkEntry 'coder-start' 'spawning odbc-coder' 120),
+        (New-CkEntry 'checks-passed' 'PR #1 checks passed' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'real' 'delivery-checks-classification' 'a recorded fix recovers as real'
+    Assert-TlEqual @($result.Events).Count 1 'delivery-checks-classification' 'one checks-failed event'
+    Assert-TlEqual $result.Events[0].Category 'real' 'delivery-checks-classification' 'the fixed failure is real'
+    Assert-TlTrue $result.Recovered 'delivery-checks-classification' 'checks-passed recovers the delivery'
+    Assert-TlTrue ((Format-ChecksClassification $result).StartsWith('checks: first-run=real')) 'delivery-checks-classification' 'the per-task line names the first-run category'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #2 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #2 checks failed: no checks in rollup' 60),
+        (New-CkEntry 'claimed' 'attempt 2' 61),
+        (New-CkEntry 'pr-submitted' 'PR #2 submitted' 62),
+        (New-CkEntry 'checks-passed' 'PR #2 checks passed' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'check-wait' 'delivery-checks-classification' 'an empty rollup is check-wait, not a failure'
+    Assert-TlEqual $result.Events[0].Category 'check-wait' 'delivery-checks-classification' 'no-rollup stays check-wait'
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #3 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #3 checks failed: Java sample IN_PROGRESS' 60),
+        (New-CkEntry 'checks-passed' 'PR #3 checks passed' 300)
+    )
+    Assert-TlEqual (Get-ProgressDeliveryClassification $task).Events[0].Category 'check-wait' 'delivery-checks-classification' 'IN_PROGRESS is check-wait even without no-rollup'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #4 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #4 checks failed: Rust sample FAILURE' 60),
+        (New-CkEntry 'claimed' 'attempt 2' 61),
+        (New-CkEntry 'pr-submitted' 'PR #4 submitted' 62),
+        (New-CkEntry 'merged' 'PR #4 merged' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'retried' 'delivery-checks-classification' 'a rerun with no recorded fix is retried-to-green'
+    Assert-TlTrue $result.Recovered 'delivery-checks-classification' 'merged recovers the delivery'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #5 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #5 checks failed: build-test FAILURE' 60)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'superseded' 'delivery-checks-classification' 'an unresolved retired context is superseded'
+    Assert-TlTrue (-not $result.Recovered) 'delivery-checks-classification' 'an unresolved delivery is not recovered'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #6 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #6 checks failed: Build FAILURE' 60)
+    )
+    Assert-TlEqual (Get-ProgressDeliveryClassification $task).FirstRun 'open' 'delivery-checks-classification' 'an unresolved current context is open'
+
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #7 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #7 checks failed: no checks in rollup' 60),
+        (New-CkEntry 'claimed' 'attempt 2' 61),
+        (New-CkEntry 'pr-submitted' 'PR #7 submitted' 62),
+        (New-CkEntry 'checks-failed' 'PR #7 checks failed: Build FAILURE' 120),
+        (New-CkEntry 'coder-start' 'spawning odbc-coder' 180),
+        (New-CkEntry 'checks-passed' 'PR #7 checks passed' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.FirstRun 'check-wait' 'delivery-checks-classification' 'first-run keeps the first failure category'
+    Assert-TlEqual (@($result.Events | ForEach-Object { $_.Category }) -join ',') 'check-wait,real' 'delivery-checks-classification' 'later events keep their own category'
+    $text = Get-ChecksSummaryText @($result)
+    Assert-TlTrue ($text.Contains('1 delivery(s) with a failure')) 'delivery-checks-classification' ('aggregate delivery count; got: ' + $text)
+    Assert-TlTrue ($text.Contains('first-run real 0, retried 0, check-wait 1')) 'delivery-checks-classification' ('aggregate first-run counts; got: ' + $text)
+    Assert-TlTrue ($text.Contains('events real 1, retried 0, check-wait 1')) 'delivery-checks-classification' ('aggregate event counts; got: ' + $text)
+    Assert-TlTrue ($text.Contains('recovered 1/1')) 'delivery-checks-classification' ('aggregate recovery count; got: ' + $text)
+    Assert-TlEqual (Get-ChecksSummaryText @()) '' 'delivery-checks-classification' 'no failures means no summary line'
+
+    $contexts = @(Get-ProgressFailingContexts 'PR #8 checks failed: rust-sample FAILURE, csharp-sample FAILURE, java-sample FAILURE')
+    Assert-TlEqual ($contexts -join ',') 'rust-sample,csharp-sample,java-sample' 'delivery-checks-classification' 'every failing context is parsed'
+    Assert-TlTrue (Test-ProgressAllContextsRetired $contexts) 'delivery-checks-classification' 'all legacy sample contexts are retired'
+    $contexts = @(Get-ProgressFailingContexts 'PR #9 checks failed: Build FAILURE')
+    Assert-TlTrue (-not (Test-ProgressAllContextsRetired $contexts)) 'delivery-checks-classification' 'a current context is not retired'
+    Assert-TlEqual (@(Get-ProgressFailingContexts 'PR #10 checks still pending after 15 extra minute(s): Build IN_PROGRESS').Count) 0 'delivery-checks-classification' 'a pending detail has no failing-context list'
+    Write-Host 'PASS delivery-checks-classification'
+
+    # --- delivery-checks-recovered-state ----------------------------------
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #11 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #11 checks failed: Build FAILURE' 60),
+        (New-CkEntry 'checks-passed' 'PR #11 checks passed' 120),
+        (New-CkEntry 'checks-failed' 'PR #11 checks failed: Unit tests FAILURE' 180)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.Events[0].Category 'retried' 'delivery-checks-recovered-state' 'the early failure recovered'
+    Assert-TlEqual $result.Events[1].Category 'open' 'delivery-checks-recovered-state' 'the last failure is still open'
+    Assert-TlTrue (-not $result.Recovered) 'delivery-checks-recovered-state' 'a latest open failure is not recovered'
+    Assert-TlTrue ((Format-ChecksClassification $result).EndsWith('| unrecovered')) 'delivery-checks-recovered-state' 'the per-task line prints unrecovered'
+    Write-Host 'PASS delivery-checks-recovered-state'
+
+    # --- delivery-checks-pr-match -----------------------------------------
+    $task = New-CkTask @(
+        (New-CkEntry 'pr-submitted' 'PR #12 submitted' 0),
+        (New-CkEntry 'checks-failed' 'PR #12 checks failed: Build FAILURE' 60),
+        (New-CkEntry 'pr-submitted' 'PR #99 submitted' 120),
+        (New-CkEntry 'checks-passed' 'PR #99 checks passed' 180),
+        (New-CkEntry 'merged' 'PR #99 merged' 240),
+        (New-CkEntry 'checks-failed' 'PR #12 checks failed: Build FAILURE' 300)
+    )
+    $result = Get-ProgressDeliveryClassification $task
+    Assert-TlEqual $result.Events[0].Category 'open' 'delivery-checks-pr-match' 'PR #99 does not recover PR #12'
+    Assert-TlEqual $result.Events[1].Category 'open' 'delivery-checks-pr-match' 'the later PR #12 failure is open'
+    Assert-TlTrue (-not $result.Recovered) 'delivery-checks-pr-match' 'another PR never recovers this one'
+    $task = New-CkTask @(
+        (New-CkEntry 'checks-failed' 'checks failed: Build FAILURE' 0),
+        (New-CkEntry 'merged' 'merged' 60)
+    )
+    Assert-TlTrue (Get-ProgressDeliveryClassification $task).Recovered 'delivery-checks-pr-match' 'unknown PR numbers stay permissive'
+    Write-Host 'PASS delivery-checks-pr-match'
 
     # --- normalizer-lane-order ---------------------------------------------
     $q = New-NormQueue @(
