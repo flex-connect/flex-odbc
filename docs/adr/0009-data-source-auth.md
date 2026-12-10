@@ -4,9 +4,11 @@
   authorization grant (RFC 8628), whose contract is frozen in decisions 5-10
   and is implemented by the follow-up lane-1 task `8-oauth-device-code`,
   cancel-during-connect, whose contract is decision 11 and is implemented by
-  `8-auth-cancel-connect`, and mid-session token refresh, whose reactive
-  contract is decision 6 and is implemented by `8-oauth-refresh-wire` and
-  `8-oauth-refresh-samples`. The wire shape, static credential families,
+  `8-auth-cancel-connect`, mid-session token refresh, whose reactive contract
+  is decision 6 and is implemented by `8-oauth-refresh-wire` and
+  `8-oauth-refresh-samples`, and the persistent protected token cache, whose
+  contract is decision 6 and is implemented by `8-oauth-protected-cache`. The
+  wire shape, static credential families,
   auth-config exchange, OAuth2 engine, interactive consent, and connect
   integration are landed; the remaining v1 limits are listed under
   [Implementation status](#implementation-status) and in
@@ -517,17 +519,131 @@ each request.
   the configured roots, and as `System`, `None`, or the explicit scheme, host,
   and port; it never records the PEM bytes.
 
-**Cache.** The token cache is in-memory and process-global; nothing is
-persisted. An entry is partitioned by a SHA-256 key over the client identity
-and grant: issuer (or token endpoint), client id, scope, flow, a hash of the
-client secret, and the application `UID` when supplied. A device-code entry
-uses `flow=device_code` with no secret hash, so it cannot collide with an
+**Cache.** The token cache has two tiers. The first tier is in-memory and
+process-global and applies the rules in this paragraph. The second tier is the
+protected persistent store in **Persistent cache (protected store)**; it is
+consulted only after an in-memory miss and never changes the in-memory rules.
+An entry is partitioned by a SHA-256 key over the client identity and grant:
+issuer (or token endpoint), client id, scope, flow, a hash of the client
+secret, and the application `UID` when supplied. A device-code entry uses
+`flow=device_code` with no secret hash, so it cannot collide with an
 authorization-code entry for the same client and scope. Entries hold the
 access token, expiry, refresh token, and scope; they are zeroized on
 eviction, expiry, or process exit. A token with a known expiry is reused
 while `expires_at - now > 60 seconds`; a token with an unknown expiry (a
 response without `expires_in`) is not reused from the cache. Concurrent
-connects with the same partition key share one acquisition (single-flight).
+connects with the same partition key share one acquisition (single-flight)
+within a process; the persistent tier adds no cross-process lock.
+
+**Persistent cache (protected store).** v1 adds a second-tier store that
+survives process exit, so a later process can reuse an interactive grant
+without opening a browser again. It is host-local and adds no wire field.
+
+- **Store.** A per-user DPAPI-protected file store under
+  `%LOCALAPPDATA%\flex-odbc\oauth2-token-cache\`, one file per partition key
+  named `<lowercase hex of the 32-byte key>.bin`. `CryptProtectData` protects
+  each file with user scope and a fixed application entropy value, with no UI
+  (`CRYPTPROTECT_UI_FORBIDDEN`); `CryptUnprotectData` is the only reader. The
+  production adapter lives in `sdk/src/platform.rs` behind the
+  `ProtectedTokenStore` seam (`load(key, now)`, `save(key, entry, now)`, and
+  `delete(key)`) in `sdk/src/oauth/protected_store.rs`. `CacheKey` keeps the
+  non-secret flow beside its digest so the store can validate the payload, and
+  `now` is the same injected Unix-seconds clock the in-memory tier uses.
+  Windows Credential Manager is rejected:
+  its 2,560-byte credential blob can be smaller than a JWT access token plus a
+  refresh token, its entries are user-visible and user-deletable in the
+  Credential Manager UI, it roams with a roaming profile, and it offers no
+  atomic per-entry replacement with metadata.
+- **What is persisted.** Only an entry the host acquired through the
+  authorization-code or device-code flow that carries a non-empty
+  `refresh_token` and a known `expires_at` (`expires_in` present). The
+  plaintext payload is a fixed binary layout: the 8-byte version tag
+  `FXOTOK01`, the 32-byte partition key, a one-byte flow tag (`1` for
+  authorization_code, `2` for device_code), u32-little-endian-length-prefixed
+  UTF-8 `access_token`, `token_type`, `refresh_token`, and `scope`, then
+  little-endian u64 `expires_at` and `last_written_at` Unix seconds, with no
+  trailing bytes. A different tag is a version mismatch. Nothing else is
+  stored: no client secret,
+  no `code_verifier`, no `state`, no in-flight `device_code`, no `UID` text,
+  and no issuer text. Client-credentials entries (re-acquirable without
+  interaction), entries without a refresh token, entries with unknown expiry,
+  and every static credential family (`BearerToken*`, `ApiKey*`, `PWD`, an
+  explicit `OAuth2AccessToken`) stay in-memory only and are never written.
+  A literal, file, or environment token is never cached.
+- **Adjacent secret storage stays out.** Save-password, DSN secret
+  persistence, encrypted client-secret storage, and Windows Credential
+  Manager remain out of scope: ADR 0005 still stores no secret in a DSN, and
+  this store holds only host-acquired OAuth2 tokens.
+- **Key validation.** The file name is the current connection's partition key,
+  recomputed from issuer (or token endpoint), client id, scope, flow, the
+  client-secret hash, and the application `UID`. After decryption the embedded
+  key and flow must equal the recomputed key; a mismatch, wrong version tag,
+  malformed payload, non-`Bearer` token type, or any trailing byte is treated
+  as a miss and the file is deleted. A different client, scope, secret, `UID`,
+  or flow therefore never reads the entry, and a file copied to another name
+  is rejected. A file that also fails to decrypt (another user's ciphertext,
+  random bytes, or tampering) is likewise a miss and is deleted best-effort;
+  the observable contract is the miss, never a particular DPAPI error code.
+- **Load and reuse.** The store is read only on an in-memory miss, under the
+  existing key single-flight. A loaded entry enters the in-memory tier and
+  then follows the ordinary rules: a known-expiry token is reused while
+  `expires_at - now > 60 seconds`; an expired entry with a refresh token is
+  refreshed; an entry whose access token is expired and has no refresh token
+  is discarded. A persisted entry never bypasses the 60-second margin and
+  never suppresses a required interactive flow. Concurrent processes do not
+  share a lock: each may load and refresh, and with refresh-token rotation the
+  loser gets `invalid_grant` and follows the decision-6 fallback (a fresh flow
+  only when the connect permits interaction).
+- **Write.** A successful acquisition or refresh of a persistable entry writes
+  the file atomically: a unique temporary file in the same directory, flushed,
+  then `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH`.
+  A rotated refresh token replaces the file in the same write, including one
+  rotated by the reactive mid-session refresh (**Mid-session refresh
+  (reactive)**). The plaintext serialization buffer is zeroized after
+  protection. A failed write leaves the previous file intact and is ignored.
+- **Expiry and eviction.** `last_written_at` is reset on every successful
+  write. An entry is deleted when `now - last_written_at >= 30 days`, when
+  validation or decryption fails, or on `invalid_grant` as below. A directory scan on write
+  also deletes entries past the 30-day cap and, when more than 64 entries
+  remain, the oldest by file last-write time until 64 remain. The 30-day cap,
+  the 64-entry bound, and the directory are fixed in v1 and have no
+  configuration key.
+- **`invalid_grant` invalidation.** An `invalid_grant` on a refresh deletes the
+  persisted entry as well as evicting the in-memory one, before the decision-6
+  fallback. No other rejection invalidates it: a `28000` from the sidecar or
+  data source after acquisition leaves both tiers unchanged. There is no
+  logout surface; a user removes the directory, and a later acquisition
+  simply stores a new entry.
+- **Store unavailable.** Any failure — `LocalAppData` unresolved, directory
+  creation or ACL denied, `CryptProtectData`/`CryptUnprotectData` failure, a
+  locked file, disk full, a read-only profile, or a container without DPAPI —
+  degrades the cache to its in-memory tier. A missing file is a miss; a file
+  that fails decryption or validation is deleted best-effort and is a miss.
+  A failed save after a successful acquisition changes nothing. Persistence
+  failure never fails the connect and posts no diagnostic. Denying write
+  access to the directory is the operational opt-out; v1 adds no
+  configuration key to disable persistence.
+- **Test override.** `FLEX_ODBC_OAUTH_CACHE_ROOT`, when set to a non-empty
+  value, replaces the `%LOCALAPPDATA%` cache directory; empty means unset. It
+  is a test/deployment override in the
+  same sense as `FLEX_ODBC_ODBCINST_ROOT`; production never sets it. The
+  default gate points it at a throwaway directory, and hermetic tests use the
+  seam instead of the real store.
+- **Threat model.** Protected: another local user, who lacks the user's DPAPI
+  master key; an offline disk or backup copy of the ciphertext on another
+  account or machine, unless the master key is included or roamed; casual
+  file inspection; logs and diagnostics, which never contain a token. Not
+  protected: any process in the same user's security context, including
+  malware, a debugger, and the application itself, which can call
+  `CryptUnprotectData` and can already read the live token and the connection
+  string from memory; an administrator who extracts the master key; and a
+  compromised authorization server. A standard roaming profile does not roam
+  `LocalAppData`, but a redirected `LocalAppData` or roaming DPAPI master keys
+  can make the ciphertext decryptable on another machine for the same user —
+  treat such a profile as secret-bearing. A backup that contains the DPAPI
+  master key can recover the tokens; a ciphertext-only backup cannot.
+  Timestamps are absolute UTC; a manipulated system clock can extend the
+  apparent lifetime but not an access token's validity at the data source.
 
 **Refresh.** An expired entry with a refresh token is refreshed with
 `grant_type=refresh_token`; a rotated refresh token replaces the cached one.
@@ -710,8 +826,13 @@ implementation, and each remains a v1 limitation:
 
 - Vendor OAuth2 presets in the host. v1 provider metadata comes from the
   sidecar's auth-config or explicit keys.
-- Persistent token cache and save-password / protected storage; v1 is
-  in-memory only.
+- Save-password, DSN secret persistence, and encrypted client-secret or
+  Credential Manager storage. The persistent protected token cache is no
+  longer deferred as a design: decision 6 (**Persistent cache (protected
+  store)**) freezes the DPAPI per-user file, its payload, partition-key
+  validation, the 30-day and 64-entry eviction, `invalid_grant` deletion, and
+  the in-memory fallback, and the lane-1 task `8-oauth-protected-cache`
+  implements it. The host still never persists a client secret.
 - A proactive mid-session token refresh near expiry. Mid-session refresh is no
   longer deferred as a design: decision 6 (**Mid-session refresh (reactive)**)
   freezes the reactive rejected-token path, the `refresh_auth` request/reply,
@@ -843,10 +964,12 @@ The frozen tests are in `docs/test-specs/phase-8/cancel-connect.md`.
 - The host now performs network I/O during `SQLDriverConnect` (discovery,
   token requests) and may block on user consent. Both are bounded by the new
   timeouts, and NOPROMPT never prompts.
-- The process-global token cache keeps secrets in memory for the process
-  lifetime. Partitioning by client identity and scope prevents cross-client
-  reuse; a multi-user process must use distinct client ids or scopes, which
-  is recorded as a limitation.
+- The token cache keeps secrets in memory for the process lifetime, and the
+  protected store keeps interactive grants at rest under the user's DPAPI key
+  (decision 6). Partitioning by client identity and scope prevents
+  cross-client reuse; a multi-user process must use distinct client ids or
+  scopes, which is recorded as a limitation. Same-user processes can decrypt
+  the store; the threat model is in decision 6.
 - Inference precedence is a compatibility contract: adding a new family later
   needs an explicit precedence slot, and a key that overlaps an existing
   family must not be introduced silently.
@@ -863,6 +986,10 @@ The frozen tests are in `docs/test-specs/phase-8/cancel-connect.md`.
   https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/appendix-a-odbc-error-codes?view=sql-server-ver17
 - RFC 6749 (OAuth 2.0), RFC 7636 (PKCE), RFC 8252 (native apps and loopback
   redirects), and OpenID Connect Discovery 1.0.
+- DPAPI `CryptProtectData`/`CryptUnprotectData` and known-folder resolution:
+  https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptprotectdata,
+  https://learn.microsoft.com/en-us/windows/win32/api/dpapi/nf-dpapi-cryptunprotectdata,
+  and https://learn.microsoft.com/en-us/windows/win32/api/shlobj_core/nf-shlobj_core-shgetknownfolderpath.
 - WinHTTP proxy and TLS behavior used by the OAuth2 client:
   https://learn.microsoft.com/en-us/windows/win32/winhttp/winhttp-sessions-overview,
   https://learn.microsoft.com/en-us/windows/win32/api/winhttp/ns-winhttp-winhttp_proxy_info,
@@ -927,6 +1054,13 @@ There is no SQL Server capture for this phase; the frozen host contract is
   bound, the SQLSTATEs, and the cancel/deadline interaction. The follow-up
   lane-1 tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` implement
   it; no code is part of this contract task.
+- **`8-oauth-protected-cache-adr` — frozen.** Decision 6 (**Persistent cache
+  (protected store)**) and `docs/test-specs/phase-8/oauth-token-cache.md`
+  freeze the DPAPI per-user file store, the persisted fields, the partition-key
+  validation, the 30-day and 64-entry eviction, `invalid_grant` deletion, the
+  store-unavailable fallback, and the `FLEX_ODBC_OAUTH_CACHE_ROOT` test
+  override. The follow-up lane-1 task `8-oauth-protected-cache` implements it;
+  no code is part of this contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs` and `sdk/src/oauth/**`;
 ABI tests in `sdk/abi-tests/tests/auth_abi.rs` and `oauth_abi.rs`; SDK
@@ -938,7 +1072,7 @@ server is the in-process `ScriptedTransport` seam, not a real HTTPS listener
 (see `docs/deferred.md`).
 
 Unchanged v1 limits (all recorded in `docs/deferred.md`): vendor OAuth2
-presets, a persistent protected token cache, proactive mid-session token
+presets, save-password and DSN secret persistence, proactive mid-session token
 refresh near expiry, JWT-bearer/token-exchange/DPoP grants, Windows integrated
 and certificate data-source authentication, encrypted client secrets and the
 Windows Credential Manager, OAuth2 proxy authentication, non-PEM trust

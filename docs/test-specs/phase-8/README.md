@@ -35,6 +35,8 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 | `8-oauth-refresh-contract` | `auth-refresh-wire.md`, ADR 0009 decision 6 | Reactive mid-session refresh contract: rejection signal, `refresh_auth` request/reply, capability bit, acquisition and one-retry rules, SQLSTATEs, cancel/deadline interaction; docs only, no code |
 | `8-oauth-refresh-wire` | `auth-refresh-wire.md` | Proto entries, the host refresh-and-retry state machine, the mock modes, and the unit/SDK-conformance tests |
 | `8-oauth-refresh-samples` | `auth-refresh-wire.md` | Rust/C#/Java sidecars accept, replace, reject, and zeroize the refreshed token; cross-implementation tests |
+| `8-oauth-protected-cache-adr` | `oauth-token-cache.md`, ADR 0009 decision 6 | Protected persistent token-cache contract: DPAPI per-user file store, persisted fields, partition-key validation, eviction, `invalid_grant` deletion, in-memory fallback, threat model, test override; docs only, no code |
+| `8-oauth-protected-cache` | `oauth-token-cache.md` | `ProtectedTokenStore` seam, DPAPI adapter, second-tier load/save/delete, and the hermetic seam tests |
 
 ## Normative sources and Reference digest
 
@@ -279,6 +281,23 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 - Time is a parameter to the cache/refresh API (a `now` argument or test
   clock), so expiry and refresh tests never sleep.
 
+### `ProtectedTokenStore` seam
+
+- `ProtectedTokenStore` exposes `load(key, now)`, `save(key, entry, now)`, and
+  `delete(key)`. Every method is best-effort: a read failure is a cache miss,
+  and a write or delete failure is a no-op the caller ignores. Persistence
+  never fails a connect. `CacheKey` keeps the non-secret flow beside its
+  digest so the store can validate the payload, and `now` is the same injected
+  Unix-seconds clock the in-memory tier uses.
+- Production uses the DPAPI per-user file adapter (ADR 0009 decision 6) under
+  `FLEX_ODBC_OAUTH_CACHE_ROOT` when set and `%LOCALAPPDATA%` otherwise. Tests
+  inject an in-memory scripted store with per-operation fault injection; the
+  default gate points the override at a throwaway directory.
+- The seam receives the `CacheKey` and the entry fields named in decision 6;
+  it never receives the client secret, `code_verifier`, `state`, or an
+  in-flight `device_code`. `now` is Unix seconds, so the 30-day cap and token
+  expiry are tested without sleeping.
+
 ### Redaction assertions
 
 - `Secret<T>` `Debug` is `Secret(***)`; there is no `Display`.
@@ -328,7 +347,10 @@ From ADR 0009 §9:
 
 - Vendor OAuth2 presets in the host; v1 metadata comes from auth-config or
   explicit keys.
-- Persistent token cache and save-password / protected storage.
+- Save-password, DSN secret persistence, and encrypted client-secret storage.
+  The persistent protected token cache is frozen by ADR 0009 decision 6
+  (**Persistent cache (protected store)**) and `oauth-token-cache.md`;
+  `8-oauth-protected-cache` implements it.
 - Proactive mid-session token refresh near expiry. The reactive rejected-token
   path is frozen in ADR 0009 decision 6 and `auth-refresh-wire.md`; the lane-1
   tasks `8-oauth-refresh-wire` and `8-oauth-refresh-samples` implement it.
