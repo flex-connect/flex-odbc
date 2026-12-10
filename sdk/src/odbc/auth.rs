@@ -60,6 +60,7 @@ pub struct AuthError {
     pub sql_state: &'static str,
     pub message: String,
     invalid_grant: bool,
+    transport: bool,
 }
 
 impl AuthError {
@@ -68,6 +69,7 @@ impl AuthError {
             sql_state: STATE_CONFIG,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
         }
     }
 
@@ -76,6 +78,7 @@ impl AuthError {
             sql_state: STATE_PROTOCOL,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
         }
     }
 
@@ -85,6 +88,19 @@ impl AuthError {
             sql_state: STATE_CONNECTION,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
+        }
+    }
+
+    /// A genuine transport failure (network, TLS, or timeout), which permits
+    /// the one best-effort discovery re-fetch. A bare non-2xx endpoint reply
+    /// is [`AuthError::connection`], not this.
+    pub fn transport(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: STATE_CONNECTION,
+            message: message.into(),
+            invalid_grant: false,
+            transport: true,
         }
     }
 
@@ -94,6 +110,7 @@ impl AuthError {
             sql_state: STATE_AUTHORIZATION,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
         }
     }
 
@@ -103,6 +120,7 @@ impl AuthError {
             sql_state: STATE_AUTHORIZATION,
             message: message.into(),
             invalid_grant: true,
+            transport: false,
         }
     }
 
@@ -112,12 +130,19 @@ impl AuthError {
             sql_state: STATE_TIMEOUT,
             message: message.into(),
             invalid_grant: false,
+            transport: false,
         }
     }
 
     /// Whether the authorization server answered `invalid_grant`.
     pub fn is_invalid_grant(&self) -> bool {
         self.invalid_grant
+    }
+
+    /// Whether the failure was a genuine transport error (network, TLS, or
+    /// timeout) rather than an endpoint reply.
+    pub fn is_transport(&self) -> bool {
+        self.transport
     }
 }
 
@@ -740,76 +765,87 @@ pub(crate) fn acquire_oauth2(
         now,
         allow_interactive,
         || {
-            let token = (|| {
-                if let Some(refresh_token) = &config.refresh_token {
-                    let request =
-                        token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
-                    return token::exchange(transport, &request, config.http_timeout);
+            if let Some(refresh_token) = &config.refresh_token {
+                let request =
+                    token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
+                return refetch.guard(
+                    token_discovered,
+                    token::exchange(transport, &request, config.http_timeout),
+                );
+            }
+            match config.flow {
+                Flow::ClientCredentials => {
+                    let request = token::client_credentials_request(config, &token_endpoint)?;
+                    refetch.guard(
+                        token_discovered,
+                        token::exchange(transport, &request, config.http_timeout),
+                    )
                 }
-                match config.flow {
-                    Flow::ClientCredentials => {
-                        let request = token::client_credentials_request(config, &token_endpoint)?;
-                        token::exchange(transport, &request, config.http_timeout)
+                Flow::AuthorizationCode => {
+                    let Some(interactive) = seams.interactive else {
+                        return Err(AuthError::authorization(
+                            "interactive consent is required for the OAuth2 authorization-code flow",
+                        ));
+                    };
+                    if !allow_interactive {
+                        return Err(AuthError::authorization(
+                            "interactive consent is required for the OAuth2 authorization-code flow",
+                        ));
                     }
-                    Flow::AuthorizationCode => {
-                        let Some(interactive) = seams.interactive else {
-                            return Err(AuthError::authorization(
-                                "interactive consent is required for the OAuth2 authorization-code flow",
-                            ));
-                        };
-                        if !allow_interactive {
-                            return Err(AuthError::authorization(
-                                "interactive consent is required for the OAuth2 authorization-code flow",
-                            ));
-                        }
-                        let verifier = CodeVerifier::generate()?;
-                        let state = pkce::generate_state()?;
-                        let mut endpoint_config = config.clone();
-                        endpoint_config.authorization_endpoint = endpoints.authorization.clone();
-                        let url = pkce::authorization_url(&endpoint_config, &verifier, &state)?;
-                        let grant = interactive.authorize(&url, &state, &verifier)?;
-                        let mut exchange_config = config.clone();
-                        exchange_config.redirect_uri = grant.redirect_uri;
-                        let request = token::authorization_code_request(
-                            &exchange_config,
-                            &token_endpoint,
-                            &grant.code,
-                            verifier.expose(),
-                        )?;
-                        token::exchange(transport, &request, config.http_timeout)
-                    }
-                    Flow::DeviceCode => {
-                        // The consent check runs before the device authorization
-                        // request, so a NOPROMPT connect issues no code.
-                        if !allow_interactive {
-                            return Err(AuthError::authorization(
-                                "interactive consent is required for the OAuth2 device authorization grant",
-                            ));
-                        }
-                        let Some(device_seams) = seams.device.as_ref() else {
-                            return Err(AuthError::protocol(
-                                "the OAuth2 device-flow seams are unavailable",
-                            ));
-                        };
-                        let device_endpoint = discovery::device_authorization_endpoint(
-                            endpoints.device_authorization.as_deref(),
-                        )?;
-                        device::acquire(
-                            config,
-                            transport,
-                            device_endpoint,
-                            &token_endpoint,
-                            device::DeviceRunner {
-                                presenter: device_seams.presenter,
-                                clock: device_seams.clock,
-                                browser: device_seams.browser,
-                                cancel: seams.cancel,
-                            },
-                        )
-                    }
+                    let verifier = CodeVerifier::generate()?;
+                    let state = pkce::generate_state()?;
+                    let mut endpoint_config = config.clone();
+                    endpoint_config.authorization_endpoint = endpoints.authorization.clone();
+                    let url = pkce::authorization_url(&endpoint_config, &verifier, &state)?;
+                    let grant = interactive.authorize(&url, &state, &verifier)?;
+                    let mut exchange_config = config.clone();
+                    exchange_config.redirect_uri = grant.redirect_uri;
+                    let request = token::authorization_code_request(
+                        &exchange_config,
+                        &token_endpoint,
+                        &grant.code,
+                        verifier.expose(),
+                    )?;
+                    refetch.guard(
+                        token_discovered,
+                        token::exchange(transport, &request, config.http_timeout),
+                    )
                 }
-            })();
-            refetch.guard(token_discovered, token)
+                Flow::DeviceCode => {
+                    // The consent check runs before the device authorization
+                    // request, so a NOPROMPT connect issues no code.
+                    if !allow_interactive {
+                        return Err(AuthError::authorization(
+                            "interactive consent is required for the OAuth2 device authorization grant",
+                        ));
+                    }
+                    let Some(device_seams) = seams.device.as_ref() else {
+                        return Err(AuthError::protocol(
+                            "the OAuth2 device-flow seams are unavailable",
+                        ));
+                    };
+                    let device_endpoint = discovery::device_authorization_endpoint(
+                        endpoints.device_authorization.as_deref(),
+                    )?;
+                    // Only the token poll triggers the re-fetch; a failed
+                    // device-authorization request is not a token request.
+                    let authorization =
+                        device::request_authorization(config, transport, device_endpoint)?;
+                    let token = device::poll(
+                        config,
+                        transport,
+                        &token_endpoint,
+                        &authorization,
+                        device::DeviceRunner {
+                            presenter: device_seams.presenter,
+                            clock: device_seams.clock,
+                            browser: device_seams.browser,
+                            cancel: seams.cancel,
+                        },
+                    );
+                    refetch.guard(token_discovered, token)
+                }
+            }
         },
         |refresh_token| {
             let token = token::refresh_request(config, &token_endpoint, refresh_token)

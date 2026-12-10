@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 use serde_json::{Map, Value};
 
 use crate::oauth::http::HttpTransport;
-use crate::odbc::auth::{AuthError, STATE_CONNECTION};
+use crate::odbc::auth::AuthError;
 
 /// The fixed metadata lifetime, measured from fetch completion (ADR 0009
 /// decision 6). It has no configuration key.
@@ -50,6 +50,36 @@ impl Flight {
             #[cfg(test)]
             waiters: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+}
+
+/// Releases a leader's flight when its scope ends. On an unwind before the
+/// result was published, waiters receive a protocol error instead of blocking
+/// forever, and the flight is always removed.
+struct LeaderGuard<'a> {
+    cache: &'a DiscoveryCache,
+    key: String,
+    flight: Arc<Flight>,
+    published: bool,
+}
+
+impl Drop for LeaderGuard<'_> {
+    fn drop(&mut self) {
+        if !self.published {
+            let error = AuthError::protocol("the OIDC discovery fetch panicked");
+            let mut published = self
+                .flight
+                .result
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            *published = Some(Err(error));
+            self.flight.done.notify_all();
+        }
+        self.cache
+            .flights
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&self.key);
     }
 }
 
@@ -113,6 +143,12 @@ impl DiscoveryCache {
         };
 
         if leader {
+            let mut guard = LeaderGuard {
+                cache: self,
+                key: key.to_owned(),
+                flight: Arc::clone(&flight),
+                published: false,
+            };
             let result = if reuse_fresh {
                 match self.fresh(key, clock()) {
                     Some(metadata) => Ok(metadata),
@@ -125,17 +161,15 @@ impl DiscoveryCache {
                 let fetched = fetch();
                 self.store(key, fetched, clock())
             };
-            let mut published = flight
-                .result
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner());
-            *published = Some(result.clone());
-            flight.done.notify_all();
-            drop(published);
-            self.flights
-                .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .remove(key);
+            {
+                let mut published = flight
+                    .result
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner());
+                *published = Some(result.clone());
+                flight.done.notify_all();
+            }
+            guard.published = true;
             result
         } else {
             #[cfg(test)]
@@ -193,7 +227,7 @@ impl DiscoveryCache {
     }
 }
 
-/// The process-lifetime metadata cache.
+/// The process-global metadata cache.
 pub(crate) fn global_cache() -> &'static DiscoveryCache {
     static CACHE: OnceLock<DiscoveryCache> = OnceLock::new();
     CACHE.get_or_init(DiscoveryCache::new)
@@ -261,7 +295,7 @@ fn fetch(
 ) -> Result<DiscoveryMetadata, AuthError> {
     let url = format!("{key}/.well-known/openid-configuration");
     let response = transport.get_json(&url, timeout).map_err(|error| {
-        AuthError::connection(format!(
+        AuthError::transport(format!(
             "the OIDC discovery request failed: {}",
             error.message
         ))
@@ -317,7 +351,7 @@ impl<'a> TokenFailureRefetch<'a> {
         if token_discovered
             && let Some(issuer) = self.issuer
             && let Err(error) = &token
-            && error.sql_state == STATE_CONNECTION
+            && error.is_transport()
         {
             let _ =
                 refetch_with_cache(self.cache, issuer, self.transport, self.timeout, self.clock);
@@ -583,7 +617,7 @@ mod tests {
         transport
             .post_form(&request, TIMEOUT)
             .map(|_| ())
-            .map_err(|error| AuthError::connection(error.message))
+            .map_err(|error| AuthError::transport(error.message))
     }
 
     #[test]
@@ -930,6 +964,104 @@ mod tests {
         }
     }
 
+    /// A transport whose first GET blocks until a waiter joins, then panics.
+    struct PanickingTransport {
+        cache: Arc<DiscoveryCache>,
+        key: String,
+        gets: AtomicUsize,
+    }
+
+    impl HttpTransport for PanickingTransport {
+        fn get_json(&self, _: &str, _: Duration) -> Result<HttpResponse, HttpError> {
+            if self.gets.fetch_add(1, Ordering::SeqCst) == 0 {
+                while self.cache.waiters(&self.key) == 0 {
+                    std::thread::yield_now();
+                }
+                panic!("the scripted discovery fetch panicked");
+            }
+            network_failure()
+        }
+
+        fn post_form(&self, _: &FormRequest, _: Duration) -> Result<HttpResponse, HttpError> {
+            panic!("discovery must not POST")
+        }
+    }
+
+    #[test]
+    fn discovery_leader_panic_releases_the_flight() {
+        let cache = Arc::new(DiscoveryCache::new());
+        let transport = Arc::new(PanickingTransport {
+            cache: Arc::clone(&cache),
+            key: ISSUER.to_owned(),
+            gets: AtomicUsize::new(0),
+        });
+
+        let leader = {
+            let cache = Arc::clone(&cache);
+            let transport = Arc::clone(&transport);
+            std::thread::spawn(move || {
+                let _ = discover_with_cache(
+                    &cache,
+                    ISSUER,
+                    &*transport,
+                    TIMEOUT,
+                    &constant(Duration::ZERO),
+                );
+            })
+        };
+        // The leader inserts its flight before its first GET; wait for that GET
+        // to start so the second acquisition becomes a waiter.
+        while transport.gets.load(Ordering::SeqCst) == 0 {
+            std::thread::yield_now();
+        }
+
+        let (sender, receiver) = std::sync::mpsc::channel();
+        let waiter = {
+            let cache = Arc::clone(&cache);
+            let transport = Arc::clone(&transport);
+            std::thread::spawn(move || {
+                let result = discover_with_cache(
+                    &cache,
+                    ISSUER,
+                    &*transport,
+                    TIMEOUT,
+                    &constant(Duration::ZERO),
+                );
+                sender.send(result).expect("send the shared result");
+            })
+        };
+
+        let result = receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a panicking leader must not leave waiters blocked");
+        assert_eq!(
+            result
+                .expect_err("the panic becomes a protocol error")
+                .sql_state,
+            "HY000"
+        );
+        assert!(leader.join().is_err(), "the leader thread panicked");
+        waiter.join().expect("waiter");
+
+        // The flight was removed, so a later acquisition fetches again.
+        let transport = FakeTransport::responding(&issuer_document(ISSUER));
+        let (sender, receiver) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let result = discover_with_cache(
+                &cache,
+                ISSUER,
+                &transport,
+                TIMEOUT,
+                &constant(Duration::ZERO),
+            );
+            sender.send(result).expect("send the fetch result");
+        });
+        receiver
+            .recv_timeout(Duration::from_secs(5))
+            .expect("a leaked flight would block this acquisition")
+            .expect("the later acquisition fetches");
+    }
+
     #[test]
     fn token_transport_failure_refetches_discovery_once_without_retrying_the_token_request() {
         let transport = FakeTransport::responding(&issuer_document(ISSUER));
@@ -1035,6 +1167,20 @@ mod tests {
             let guarded: Result<(), AuthError> = refetch.guard(true, Err(error));
             assert!(guarded.is_err());
         }
+
+        // A bare non-2xx token reply with no OAuth `error` is `08001` but not a
+        // transport failure, so it must not trigger a re-fetch.
+        let http_error = crate::oauth::token::parse_token_response(&HttpResponse {
+            status: 500,
+            headers: Vec::new(),
+            body: b"body-sentinel".to_vec(),
+        })
+        .expect_err("a bare non-2xx is an endpoint failure");
+        assert_eq!(http_error.sql_state, "08001");
+        assert!(!http_error.is_transport());
+        let guarded: Result<(), AuthError> = refetch.guard(true, Err(http_error));
+        assert!(guarded.is_err());
+
         assert_eq!(transport.gets(), 1, "only the seed fetch");
     }
 
@@ -1052,7 +1198,7 @@ mod tests {
         .expect("seed");
         let clock = constant(Duration::from_secs(10));
         let refetch = TokenFailureRefetch::new(&cache, Some(ISSUER), &transport, TIMEOUT, &clock);
-        let guarded: Result<(), AuthError> = refetch.guard(false, Err(AuthError::connection("x")));
+        let guarded: Result<(), AuthError> = refetch.guard(false, Err(AuthError::transport("x")));
         assert_eq!(guarded.expect_err("the original error").sql_state, "08001");
         assert_eq!(transport.gets(), 1, "an explicit endpoint never refetches");
     }

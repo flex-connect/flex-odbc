@@ -243,18 +243,6 @@ pub(crate) fn poll(
     result
 }
 
-/// Request a code and poll in one step.
-pub(crate) fn acquire(
-    config: &OAuth2Config,
-    transport: &dyn HttpTransport,
-    device_endpoint: &str,
-    token_endpoint: &str,
-    runner: DeviceRunner<'_>,
-) -> Result<AccessToken, AuthError> {
-    let authorization = request_authorization(config, transport, device_endpoint)?;
-    poll(config, transport, token_endpoint, &authorization, runner)
-}
-
 fn poll_until_token(
     config: &OAuth2Config,
     transport: &dyn HttpTransport,
@@ -319,7 +307,7 @@ fn poll_until_token(
         let response = transport
             .post_form(&request, config.http_timeout)
             .map_err(|error| {
-                AuthError::connection(format!(
+                AuthError::transport(format!(
                     "the OAuth2 device token request failed: {}",
                     error.message
                 ))
