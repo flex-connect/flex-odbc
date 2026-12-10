@@ -51,6 +51,15 @@ const OAUTH_CACHE_ROOT: &str = "FLEX_ODBC_OAUTH_CACHE_ROOT";
 /// The test-only HKCU-relative root for custom-scheme registration.
 const SCHEME_ROOT: &str = "FLEX_ODBC_SCHEME_ROOT";
 
+/// The mock sidecar's exact OAuth2 discovery-document URL
+/// (`OAuth2Provider.discovery_url`).
+const SIDECAR_DISCOVERY_URL: &str = "MOCK_SIDECAR_AUTH_OAUTH2_DISCOVERY_URL";
+
+/// The mock sidecar's device authorization endpoint
+/// (`OAuth2Provider.device_authorization_endpoint`).
+const SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT: &str =
+    "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT";
+
 /// Clears the process-global seams and points the protected store at a
 /// throwaway directory before and after a test.
 struct Seams {
@@ -279,6 +288,23 @@ fn install_provider(sidecar: &SidecarConfig, suffix: &str) {
         "MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID",
         &format!("sidecar-client-{suffix}"),
     );
+    // The exact discovery URL and device endpoint are optional provider fields.
+    // The issuer's well-known URL keeps the document issuer matched should a
+    // caller ever fetch it.
+    sidecar.set_env(
+        SIDECAR_DISCOVERY_URL,
+        &format!("https://issuer-{suffix}.invalid/.well-known/openid-configuration"),
+    );
+    sidecar.set_env(
+        SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT,
+        &format!("https://device-{suffix}.invalid/device"),
+    );
+}
+
+/// A sidecar provider whose only OAuth2 metadata is an exact discovery URL: no
+/// endpoints and no issuer, so discovery is the only way the flow can resolve.
+fn discovery_provider(sidecar: &SidecarConfig, url: &str) {
+    sidecar.set_env(SIDECAR_DISCOVERY_URL, url);
 }
 
 #[test]
@@ -2317,6 +2343,165 @@ fn proxy_connect_failure_is_08001() {
     let dbc = alloc_connect(env);
     assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, &text), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "08001", "proxy CONNECT refused");
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn sidecar_discovery_url_drives_discovery_end_to_end() {
+    let _seams = begin();
+    // The document's issuer differs from the discovery URL, so success proves
+    // the host adopts the document issuer when no issuer was supplied rather
+    // than matching it against the URL.
+    let transport = install_scripted_transport(
+        ScriptedTransport::new().discovery(DiscoveryMode::IssuerMismatch),
+    );
+    let sidecar = fixture("auth-both");
+    let discovery_url = "https://discovery-sidecar.invalid/oidc-config";
+    discovery_provider(&sidecar, discovery_url);
+
+    // No explicit endpoint or issuer: only the sidecar's discovery URL can
+    // resolve the token endpoint.
+    let text = "OAuth2Preset=client_credentials;\
+         OAuth2ClientId=sidecar-discovery-client;\
+         OAuth2ClientSecret=sidecar-discovery-secret;\
+         OAuth2HttpTimeoutMs=2000";
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let requests = transport.discovery_requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "one discovery GET expected: {requests:?}"
+    );
+    assert_eq!(
+        requests[0].url, discovery_url,
+        "the host must fetch the exact sidecar discovery URL"
+    );
+    assert_ne!(
+        requests[0].url,
+        format!("{discovery_url}/.well-known/openid-configuration"),
+        "the discovery URL must not be treated as an issuer"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn explicit_discovery_url_wins_over_sidecar_provider() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-both");
+    let sidecar_url = "https://discovery-sidecar.invalid/oidc-config";
+    discovery_provider(&sidecar, sidecar_url);
+
+    let explicit_url = "https://discovery-explicit.invalid/oidc-config";
+    let text = format!(
+        "OAuth2Preset=client_credentials;\
+         OAuth2ClientId=explicit-discovery-client;\
+         OAuth2ClientSecret=explicit-discovery-secret;\
+         OAuth2DiscoveryUrl={explicit_url};\
+         OAuth2HttpTimeoutMs=2000"
+    );
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let requests = transport.discovery_requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "one discovery GET expected: {requests:?}"
+    );
+    assert_eq!(
+        requests[0].url, explicit_url,
+        "the explicit discovery URL must win over the sidecar provider"
+    );
+    assert_ne!(
+        requests[0].url, sidecar_url,
+        "the sidecar discovery URL must not be fetched"
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn non_https_sidecar_discovery_url_is_im001_end_to_end() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-both");
+    discovery_provider(&sidecar, "http://discovery-sidecar.invalid/oidc-config");
+
+    // Every explicit key is valid and satisfies the flow; the provider's
+    // non-https discovery URL alone is the defect, validated fail-closed.
+    let text = "OAuth2Preset=client_credentials;\
+         OAuth2ClientId=non-https-client;\
+         OAuth2ClientSecret=non-https-secret;\
+         OAuth2TokenEndpoint=https://token-non-https.invalid/token;\
+         OAuth2HttpTimeoutMs=2000";
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, text), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "IM001",
+        "non-https sidecar discovery URL",
+    );
+    assert!(
+        transport.requests().is_empty(),
+        "a host configuration defect must fail before any request: {:?}",
+        transport.requests()
+    );
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn discovery_url_issuer_mismatch_is_im001_end_to_end() {
+    let _seams = begin();
+    let transport = transport();
+    let sidecar = fixture("auth-both");
+    let issuer = "https://issuer-mismatch-test.invalid";
+    let discovery_url = "https://discovery-mismatch.invalid/oidc-config";
+    // The explicit discovery URL is fetched instead of the issuer's well-known
+    // URL; the document derived for that URL names a different issuer.
+    let text = format!(
+        "OAuth2Preset=client_credentials;\
+         OAuth2ClientId=mismatch-client;\
+         OAuth2ClientSecret=mismatch-secret;\
+         OAuth2Issuer={issuer};\
+         OAuth2DiscoveryUrl={discovery_url};\
+         OAuth2HttpTimeoutMs=2000"
+    );
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(connect(dbc, SQL_DRIVER_NOPROMPT, &text), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "IM001", "discovery issuer mismatch");
+    let requests = transport.discovery_requests();
+    assert_eq!(
+        requests.len(),
+        1,
+        "one discovery GET expected: {requests:?}"
+    );
+    assert_eq!(
+        requests[0].url, discovery_url,
+        "the explicit discovery URL must be fetched"
+    );
     free_pair(env, dbc);
     drop(sidecar);
 }

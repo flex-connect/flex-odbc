@@ -12,7 +12,19 @@ use flex_odbc_test_harness::*;
 const MOCK: &str = env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar");
 
 fn config() -> SidecarConfig {
-    SidecarConfig::new(Path::new(MOCK))
+    let sidecar = SidecarConfig::new(Path::new(MOCK));
+    // The optional provider fields the sidecar may advertise alongside the
+    // endpoint set. The mock reads them only in the auth modes that return an
+    // OAuth2 provider.
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_DISCOVERY_URL",
+        "https://discovery.flex-odbc.test/oidc-config",
+    );
+    sidecar.set_env(
+        "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT",
+        "https://device.flex-odbc.test/device",
+    );
+    sidecar
 }
 
 fn connect_ansi(dbc: SQLHDBC, text: &str) -> (SQLRETURN, Vec<u8>) {
@@ -451,5 +463,42 @@ fn out_connection_string_echoes_only_application_supplied_secrets() {
     assert!(echoed.contains("PWD=app-password"), "{echoed}");
     assert!(echoed.contains("AccessToken=app-token"), "{echoed}");
     assert_eq!(echoed, input);
+    free(env, dbc);
+}
+
+#[test]
+fn out_connection_string_redacts_application_supplied_oauth2_secrets() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    // A pre-acquired access token short-circuits acquisition, so the echo is
+    // exactly the application string with the three OAuth2 secrets redacted:
+    // no acquired or sidecar-supplied secret can be added.
+    let input = "DSN=mock;PWD=app-password;\
+         OAuth2AccessToken=app-access-token;\
+         OAuth2RefreshToken=app-refresh-token;\
+         OAuth2ClientSecret=app-client-secret";
+    let (return_code, echoed) = connect_ansi(dbc, input);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let echoed = text(&echoed);
+    assert_eq!(
+        echoed,
+        "DSN=mock;PWD=app-password;\
+         OAuth2AccessToken=***;\
+         OAuth2RefreshToken=***;\
+         OAuth2ClientSecret=***",
+        "each supplied OAuth2 secret must be redacted, PWD kept, nothing added"
+    );
+    assert!(echoed.contains("PWD=app-password"), "{echoed}");
+    for secret in ["app-access-token", "app-refresh-token", "app-client-secret"] {
+        assert!(!echoed.contains(secret), "leaked {secret}: {echoed}");
+    }
     free(env, dbc);
 }
