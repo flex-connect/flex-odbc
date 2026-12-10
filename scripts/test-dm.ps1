@@ -274,7 +274,7 @@ function Invoke-ClientSimulator {
     try {
         $output = @(& cargo run -q -p client-simulator -- replay `
             --fixture "test-data\power-bi\import\power-bi-import.json" `
-            --dm --dsn $DsnName --sample-sql --strict --summary 2>&1)
+            --dm --dsn $DsnName --sample-sql --strict 2>&1)
         $code = $LASTEXITCODE
     }
     finally {
