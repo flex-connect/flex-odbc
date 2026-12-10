@@ -307,7 +307,7 @@ version = "0.1.0"
 dependencies = [
  "base64",
  "flex-odbc-proto",
- "getrandom 0.2.17",
+ "getrandom 0.4.3",
  "prost",
  "rcgen",
  "rustls",
