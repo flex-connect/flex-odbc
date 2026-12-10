@@ -310,6 +310,11 @@ driver behavior to resolve an item silently.
   should resolve relative to the process CWD).
 - Needed: fix the command in a separate documentation change; it predates this
   slice and is unrelated to the wire behavior.
+- Resolved (2026-12-10, task `7-docs-stale-deferred-entries`): the
+  2026-12-09 closeout changed the command to
+  `--sidecar "$PWD\target\debug\flex-odbc-mock-sidecar.exe"`. PowerShell
+  expands `$PWD` before the harness parses the command line, so the mock path
+  is absolute and resolves from the repository root.
 
 ### 2026-12-08 — Stale `dm-tier` references after the DM tier moved into `build-test` — resolved (2026-12-09 closeout)
 - Found by: reviewer, while reviewing `5-ci-optimize-workflow` (Phase 5)
@@ -323,6 +328,12 @@ driver behavior to resolve an item silently.
   runner and the `dm-tier` gate as the check-name holder.
 - Needed: a follow-up documentation pass; outside this task's `touches`
   (`.github/workflows/ci.yml`, `DEVELOPMENT.md`).
+- Resolved (2026-12-10, task `7-docs-stale-deferred-entries`): the
+  `d0e803d` docs pass fixed all four current-facing references. All four name
+  `build-test` as the DM runner; `BUILD.md`, `docs/odbc-support.md`, and
+  `scripts/test-dm.ps1` also name the `dm-tier` check name as a gate that
+  depends on it. `docs/test-specs/phase-6/dm-ci.md` stays as the historical
+  record of the original DM job.
 
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` still describes the pipe-only wire — resolved (2026-12-09 closeout)
 - Found by: architect, while writing `7-grpc-deployment-docs`
