@@ -13,11 +13,11 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{self, RecvTimeoutError};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::pkce;
-use crate::oauth::{ConsentGrant, InteractiveConsent};
+use crate::oauth::{ConnectCancel, ConsentGrant, InteractiveConsent};
 use crate::odbc::SQLUSMALLINT;
 use crate::odbc::auth::AuthError;
 
@@ -44,6 +44,8 @@ pub(crate) struct LoopbackConsent<'a> {
     redirect_uri: String,
     timeout: Duration,
     launcher: &'a dyn BrowserLauncher,
+    /// A DBC cancel signals this while the callback is awaited (ADR 0009 §11).
+    cancel: Option<&'a ConnectCancel>,
 }
 
 impl<'a> LoopbackConsent<'a> {
@@ -51,11 +53,13 @@ impl<'a> LoopbackConsent<'a> {
         redirect_uri: impl Into<String>,
         timeout: Duration,
         launcher: &'a dyn BrowserLauncher,
+        cancel: Option<&'a ConnectCancel>,
     ) -> Self {
         Self {
             redirect_uri: redirect_uri.into(),
             timeout,
             launcher,
+            cancel,
         }
     }
 }
@@ -108,21 +112,47 @@ impl InteractiveConsent for LoopbackConsent<'_> {
             return Err(error);
         }
 
-        let result = match receiver.recv_timeout(self.timeout) {
-            Ok(result) => result,
-            Err(RecvTimeoutError::Timeout) => Err(AuthError::timeout(
-                "the interactive OAuth2 consent timed out",
-            )),
-            Err(RecvTimeoutError::Disconnected) => Err(AuthError::protocol(
-                "the OAuth2 loopback listener stopped before a callback arrived",
-            )),
-        };
+        let result = wait_for_callback(&receiver, self.timeout, self.cancel);
         stop.store(true, Ordering::SeqCst);
         let _ = worker.join();
         result.map(|code| ConsentGrant {
             code,
             redirect_uri: effective_redirect_uri,
         })
+    }
+}
+
+/// Wait for the loopback callback, the consent timeout, or a DBC cancel.
+///
+/// The wait is sliced at [`POLL_INTERVAL`] so a cancel wakes it promptly and
+/// the follow-up join observes the worker's `stop` flag without blocking.
+fn wait_for_callback(
+    receiver: &mpsc::Receiver<Result<String, AuthError>>,
+    timeout: Duration,
+    cancel: Option<&ConnectCancel>,
+) -> Result<String, AuthError> {
+    let deadline = Instant::now() + timeout;
+    loop {
+        if cancel.is_some_and(ConnectCancel::is_cancelled) {
+            return Err(AuthError::timeout(
+                "the interactive OAuth2 consent was cancelled",
+            ));
+        }
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            return Err(AuthError::timeout(
+                "the interactive OAuth2 consent timed out",
+            ));
+        }
+        match receiver.recv_timeout(remaining.min(POLL_INTERVAL)) {
+            Ok(result) => return result,
+            Err(RecvTimeoutError::Timeout) => {}
+            Err(RecvTimeoutError::Disconnected) => {
+                return Err(AuthError::protocol(
+                    "the OAuth2 loopback listener stopped before a callback arrived",
+                ));
+            }
+        }
     }
 }
 
@@ -513,6 +543,7 @@ mod tests {
             config.redirect_uri.clone(),
             config.interactive_timeout,
             browser,
+            None,
         )
         .authorize(&url, &state, &verifier)
     }

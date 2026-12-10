@@ -39,6 +39,14 @@ pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN
 /// usable. A cancelled original call reports `SQL_ERROR`/`HY008`.
 /// `SQLCancelHandle(SQL_HANDLE_STMT, ...)` and `SQLCancel` share the statement
 /// path.
+///
+/// The DBC form also cancels a connect in progress on that DBC. A host-side
+/// consent or token wait has no sidecar round trip, so the cancel signals the
+/// connection's connect window and writes no frame; the connect returns
+/// `SQL_ERROR`/`HY008` without sending `connect`. An in-flight `auth_config` or
+/// `connect` uses the out-of-band path above. While a connect is in progress
+/// the cancel neither clears nor appends the DBC's diagnostic records (ADR 0009
+/// decision 11).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCancelHandle(
     handle_type: SQLSMALLINT,
@@ -52,17 +60,37 @@ pub unsafe extern "system" fn SQLCancelHandle(
             let Some(dbc) = handles::get_dbc(id) else {
                 return SQL_INVALID_HANDLE;
             };
-            dbc.diags.clear();
+            // A connect in progress owns the DBC's diagnostic records: on the
+            // another-thread path SQLCancelHandle returns no records and must
+            // neither clear nor append them (ADR 0009 decision 11).
+            let in_connect = dbc.connect_cancel().in_progress();
             let Some(env) = handles::get_env(dbc.env) else {
-                dbc.diags
-                    .set("08001", 0, "The environment is not available");
+                if !in_connect {
+                    dbc.diags.clear();
+                    dbc.diags
+                        .set("08001", 0, "The environment is not available");
+                }
                 return SQL_ERROR;
             };
-            finish(
-                &env,
-                CancelTarget::Connection(dbc.connection_id),
-                &dbc.diags,
-            )
+            let outcome = env.cancel(CancelTarget::Connection(dbc.connection_id));
+            if in_connect {
+                // A connect with a matching sidecar round trip in flight goes
+                // through the ADR 0002 out-of-band path. With nothing in
+                // flight, the wait is host-side (consent or token acquisition)
+                // and only the connect's own signal can wake it.
+                if matches!(outcome, CancelOutcome::NoOperation) {
+                    let _ = dbc.connect_cancel().signal();
+                }
+                match outcome {
+                    CancelOutcome::NoOperation | CancelOutcome::Accepted => SQL_SUCCESS,
+                    CancelOutcome::Unsupported
+                    | CancelOutcome::Rejected { .. }
+                    | CancelOutcome::Transport => SQL_ERROR,
+                }
+            } else {
+                dbc.diags.clear();
+                finish(outcome, &dbc.diags)
+            }
         }
         SQL_HANDLE_STMT => {
             let Some(id) = handles::from_handle(handle) else {
@@ -80,14 +108,11 @@ pub unsafe extern "system" fn SQLCancelHandle(
                     .set("08001", 0, "The environment is not available");
                 return SQL_ERROR;
             };
-            finish(
-                &env,
-                CancelTarget::Statement {
-                    connection_id: dbc.connection_id,
-                    statement_id: id as u64,
-                },
-                &stmt.diags,
-            )
+            let outcome = env.cancel(CancelTarget::Statement {
+                connection_id: dbc.connection_id,
+                statement_id: id as u64,
+            });
+            finish(outcome, &stmt.diags)
         }
         // The reference reports `HY092` for a valid handle whose type
         // cancellation does not accept; a freed or unknown token is invalid.
@@ -120,8 +145,8 @@ pub unsafe extern "system" fn SQLCancelHandle(
 }
 
 /// Map a cancel outcome onto the caller's return code and diagnostics.
-fn finish(env: &handles::Environment, target: CancelTarget, diags: &DiagSink) -> SQLRETURN {
-    match env.cancel(target) {
+fn finish(outcome: CancelOutcome, diags: &DiagSink) -> SQLRETURN {
+    match outcome {
         CancelOutcome::NoOperation | CancelOutcome::Accepted => SQL_SUCCESS,
         CancelOutcome::Unsupported => {
             diags.set("HYC00", 0, "The sidecar does not support cancellation");
@@ -140,8 +165,8 @@ fn finish(env: &handles::Environment, target: CancelTarget, diags: &DiagSink) ->
             SQL_ERROR
         }
         CancelOutcome::Transport => {
-            // The gRPC transport abandons the in-flight calls, so the requests
-            // are lost but the session stays usable; a truly closed channel is
+            // The transport abandons the in-flight calls, so the requests are
+            // lost but the session stays usable; a truly closed channel is
             // already marked dead.
             diags.set(
                 "08001",
@@ -150,5 +175,713 @@ fn finish(env: &handles::Environment, target: CancelTarget, diags: &DiagSink) ->
             );
             SQL_ERROR
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, Mutex, mpsc};
+    use std::time::{Duration, Instant};
+
+    use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+    use flex_odbc_proto::tonic::codegen::async_trait;
+    use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
+    use flex_odbc_proto::{
+        AuthConfigResponse, AuthMethod, CancelResponse, HelloResponse, OAuth2Provider,
+        OperationResponse, Request, Response, request, response,
+    };
+
+    use super::*;
+    use crate::config::test_support::TestDriverKey;
+    use crate::config::{
+        REGISTRY_PROTOCOL_TYPE, REGISTRY_TRANSPORT_ENDPOINT, REGISTRY_TRANSPORT_TLS_CA,
+        REGISTRY_TRANSPORT_TLS_SERVER_NAME, REGISTRY_TRANSPORT_TOKEN_FILE,
+    };
+    use crate::ipc::PROTOCOL_VERSION;
+    use crate::ipc::grpc::test_support::{TestServer, WAIT};
+    use crate::odbc::auth::{
+        DeviceAuthorizationMode, ScriptedBrowser, ScriptedDeviceCodePresenter, ScriptedTransport,
+        install_scripted_browser, install_scripted_device_code_presenter,
+        install_scripted_transport, take_scripted_browser, take_scripted_device_code_clock,
+        take_scripted_device_code_presenter, take_scripted_transport,
+    };
+    use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
+    use crate::odbc::ffi::connection::{SQLConnect, SQLDriverConnect, SQLSetConnectAttr};
+    use crate::test_certs::TlsIdentity;
+
+    const CONNECTION_ID: u64 = 7;
+    const LOGIN_TIMEOUT_SECONDS: isize = 1;
+
+    fn ansi(text: &str) -> Vec<u8> {
+        let mut bytes = text.as_bytes().to_vec();
+        bytes.push(0);
+        bytes
+    }
+
+    fn dbc_object(handle: SQLHANDLE) -> Arc<handles::Connection> {
+        let id = handles::from_handle(handle).expect("handle");
+        handles::get_dbc(id).expect("dbc")
+    }
+
+    fn allocate() -> (SQLHANDLE, SQLHANDLE) {
+        let mut env: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `env` is writable and the input handle is null.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_ENV, SQL_NULL_HANDLE, &mut env) },
+            SQL_SUCCESS
+        );
+        let mut dbc: SQLHANDLE = std::ptr::null_mut();
+        // SAFETY: `dbc` is writable and `env` is live.
+        assert_eq!(
+            unsafe { SQLAllocHandle(SQL_HANDLE_DBC, env, &mut dbc) },
+            SQL_SUCCESS
+        );
+        (env, dbc)
+    }
+
+    fn free_pair(env: SQLHANDLE, dbc: SQLHANDLE) {
+        // SAFETY: both handles are live.
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_ENV, env) }, SQL_SUCCESS);
+    }
+
+    fn connect_text(dbc: SQLHDBC, text: &str, completion: SQLUSMALLINT) -> SQLRETURN {
+        let mut input = ansi(text);
+        let mut output = [0u8; 4096];
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: the input is NUL-terminated, the output is writable for its
+        // length, and the window handle is an opaque non-null value.
+        unsafe {
+            SQLDriverConnect(
+                dbc,
+                1234 as SQLHWND,
+                input.as_mut_ptr(),
+                SQL_NTS,
+                output.as_mut_ptr(),
+                output.len() as SQLSMALLINT,
+                &mut length,
+                completion,
+            )
+        }
+    }
+
+    fn spawn_connect(
+        dbc: SQLHDBC,
+        text: &str,
+        completion: SQLUSMALLINT,
+    ) -> std::thread::JoinHandle<SQLRETURN> {
+        let token = dbc as usize;
+        let text = text.to_owned();
+        std::thread::spawn(move || connect_text(token as SQLHDBC, &text, completion))
+    }
+
+    fn wait_until(what: &str, mut condition: impl FnMut() -> bool) {
+        let deadline = Instant::now() + WAIT;
+        while Instant::now() < deadline {
+            if condition() {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("timed out waiting for {what}");
+    }
+
+    fn first_state(dbc: SQLHANDLE) -> Option<String> {
+        dbc_object(dbc)
+            .diags
+            .records()
+            .first()
+            .map(|record| record.state_str().to_owned())
+    }
+
+    /// A recorded pre-connect request kind and its connection id.
+    #[derive(Clone, Debug)]
+    struct Record {
+        kind: &'static str,
+        connection_id: Option<u64>,
+    }
+
+    /// A configurable test sidecar.
+    struct MockSidecar {
+        supports_cancel: bool,
+        supports_auth_material: bool,
+        supports_auth_config: bool,
+        hold_auth_config: bool,
+        auth_config_reply: AuthConfigResponse,
+        records: Arc<Mutex<Vec<Record>>>,
+        auth_config_started: Mutex<Option<mpsc::Sender<()>>>,
+        cancelled: AtomicBool,
+        cancel_notify: tokio::sync::Notify,
+    }
+
+    impl MockSidecar {
+        fn new() -> Self {
+            Self {
+                supports_cancel: true,
+                supports_auth_material: true,
+                supports_auth_config: false,
+                hold_auth_config: false,
+                auth_config_reply: AuthConfigResponse {
+                    success: true,
+                    ..Default::default()
+                },
+                records: Arc::new(Mutex::new(Vec::new())),
+                auth_config_started: Mutex::new(None),
+                cancelled: AtomicBool::new(false),
+                cancel_notify: tokio::sync::Notify::new(),
+            }
+        }
+
+        fn records(&self) -> Arc<Mutex<Vec<Record>>> {
+            Arc::clone(&self.records)
+        }
+
+        fn auth_config_started(&self) -> mpsc::Receiver<()> {
+            let (sender, receiver) = mpsc::channel();
+            *self
+                .auth_config_started
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(sender);
+            receiver
+        }
+
+        fn record(&self, kind: &'static str, connection_id: Option<u64>) {
+            self.records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .push(Record {
+                    kind,
+                    connection_id,
+                });
+        }
+
+        async fn wait_for_cancel(&self) {
+            loop {
+                if self.cancelled.load(Ordering::SeqCst) {
+                    return;
+                }
+                let notified = self.cancel_notify.notified();
+                if self.cancelled.load(Ordering::SeqCst) {
+                    return;
+                }
+                tokio::select! {
+                    _ = notified => return,
+                    _ = tokio::time::sleep(Duration::from_millis(5)) => {}
+                }
+            }
+        }
+    }
+
+    fn operation(connection_id: u64) -> response::Body {
+        response::Body::Operation(OperationResponse {
+            success: true,
+            connection_id,
+            ..Default::default()
+        })
+    }
+
+    #[async_trait]
+    impl SidecarService for MockSidecar {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, flex_odbc_proto::tonic::Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = match request.body {
+                Some(request::Body::Hello(_)) => response::Body::Hello(HelloResponse {
+                    version: PROTOCOL_VERSION,
+                    implementation: "test".to_owned(),
+                    supports_cancel: self.supports_cancel,
+                    supports_auth_material: self.supports_auth_material,
+                    supports_auth_config: self.supports_auth_config,
+                    supports_static_cursor: false,
+                }),
+                Some(request::Body::AllocConnect(_)) => {
+                    self.record("alloc_connect", None);
+                    operation(CONNECTION_ID)
+                }
+                Some(request::Body::AuthConfig(_)) => {
+                    self.record("auth_config", None);
+                    if let Some(sender) = self
+                        .auth_config_started
+                        .lock()
+                        .unwrap_or_else(|poisoned| poisoned.into_inner())
+                        .take()
+                    {
+                        let _ = sender.send(());
+                    }
+                    if self.hold_auth_config {
+                        self.wait_for_cancel().await;
+                    }
+                    let reply = if self.cancelled.load(Ordering::SeqCst) {
+                        AuthConfigResponse {
+                            success: false,
+                            sql_state: "HY008".to_owned(),
+                            error_message: "Operation canceled".to_owned(),
+                            ..Default::default()
+                        }
+                    } else {
+                        self.auth_config_reply.clone()
+                    };
+                    response::Body::AuthConfig(reply)
+                }
+                Some(request::Body::Connect(connect)) => {
+                    self.record("connect", Some(connect.connection_id));
+                    operation(connect.connection_id)
+                }
+                Some(request::Body::Disconnect(disconnect)) => {
+                    self.record("disconnect", Some(disconnect.connection_id));
+                    operation(disconnect.connection_id)
+                }
+                Some(request::Body::FreeConnect(free)) => {
+                    self.record("free_connect", Some(free.connection_id));
+                    operation(free.connection_id)
+                }
+                Some(request::Body::Cancel(cancel)) => {
+                    self.record("cancel", None);
+                    self.cancelled.store(true, Ordering::SeqCst);
+                    self.cancel_notify.notify_waiters();
+                    response::Body::Cancel(CancelResponse {
+                        target_request_id: cancel.target_request_id,
+                        accepted: true,
+                        success: true,
+                        sql_state: String::new(),
+                        error_message: String::new(),
+                    })
+                }
+                _ => operation(CONNECTION_ID),
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    /// Clears the process-global request seams after a test.
+    struct Seams;
+
+    impl Drop for Seams {
+        fn drop(&mut self) {
+            let _ = take_scripted_browser();
+            let _ = take_scripted_transport();
+            let _ = take_scripted_device_code_presenter();
+            let _ = take_scripted_device_code_clock();
+        }
+    }
+
+    fn begin_seams() -> Seams {
+        let _ = take_scripted_browser();
+        let _ = take_scripted_transport();
+        let _ = take_scripted_device_code_presenter();
+        let _ = take_scripted_device_code_clock();
+        Seams
+    }
+
+    /// A TLS test server together with the driver key that reaches it, and the
+    /// certificate material the key names. The fields stay alive for the
+    /// test's duration.
+    struct TestSidecar {
+        _dir: tempfile::TempDir,
+        _identity: TlsIdentity,
+        _key: TestDriverKey,
+        _server: TestServer,
+    }
+
+    fn start_sidecar(service: MockSidecar) -> TestSidecar {
+        let identity = TlsIdentity::generate();
+        let server = TestServer::start_tls(service, &identity, false);
+        let dir = tempfile::tempdir().expect("tempdir");
+        let ca = dir.path().join("ca.pem");
+        std::fs::write(&ca, identity.ca_cert.as_bytes()).expect("write the test CA");
+        let token = dir.path().join("token");
+        std::fs::write(&token, b"test-token\n").expect("write the test token");
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, server.endpoint());
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_TRANSPORT_TLS_CA, &ca.display().to_string());
+        key.set(REGISTRY_TRANSPORT_TLS_SERVER_NAME, "localhost");
+        key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
+        TestSidecar {
+            _dir: dir,
+            _identity: identity,
+            _key: key,
+            _server: server,
+        }
+    }
+
+    /// An explicit authorization-code configuration with a long interactive
+    /// bound, so only a cancel ends the consent wait within the test.
+    fn authorization_code() -> String {
+        "OAuth2ClientId=client;\
+         OAuth2AuthorizationEndpoint=https://authorize.example/authorize;\
+         OAuth2TokenEndpoint=https://token.example/token;\
+         OAuth2Scope=read;\
+         OAuth2HttpTimeoutMs=2000;\
+         OAuth2InteractiveTimeoutMs=30000"
+            .to_owned()
+    }
+
+    fn device_code() -> String {
+        "OAuth2Flow=device_code;\
+         OAuth2ClientId=client;\
+         OAuth2DeviceAuthorizationEndpoint=https://device.example/device;\
+         OAuth2TokenEndpoint=https://token.example/token;\
+         OAuth2Scope=read;\
+         OAuth2HttpTimeoutMs=2000;\
+         OAuth2InteractiveTimeoutMs=30000"
+            .to_owned()
+    }
+
+    #[test]
+    fn a_db_cancel_interrupts_the_authorization_code_consent_wait() {
+        let _seams = begin_seams();
+        let server = MockSidecar::new();
+        let _server = start_sidecar(server);
+        let browser = install_scripted_browser(ScriptedBrowser::silent());
+        let _transport = install_scripted_transport(ScriptedTransport::new());
+
+        let (env, dbc) = allocate();
+        let thread = spawn_connect(dbc as SQLHDBC, &authorization_code(), SQL_DRIVER_COMPLETE);
+        wait_until("the consent browser launch", || {
+            !browser.launched().is_empty()
+        });
+
+        let started = Instant::now();
+        // SAFETY: the DBC is live and used as an opaque token.
+        assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the cancel must wake the consent wait promptly"
+        );
+        assert_eq!(first_state(dbc).as_deref(), Some("HY008"));
+        assert!(!dbc_object(dbc).connected.load(Ordering::Acquire));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn a_db_cancel_interrupts_device_code_polling() {
+        let _seams = begin_seams();
+        let server = MockSidecar::new();
+        let _server = start_sidecar(server);
+        let presenter = install_scripted_device_code_presenter(ScriptedDeviceCodePresenter::new());
+        let _ = install_scripted_browser(ScriptedBrowser::silent());
+        let _transport = install_scripted_transport(
+            ScriptedTransport::new().device_authorization(DeviceAuthorizationMode::Success),
+        );
+
+        let (env, dbc) = allocate();
+        let thread = spawn_connect(dbc as SQLHDBC, &device_code(), SQL_DRIVER_COMPLETE);
+        wait_until("the device-code prompt", || {
+            !presenter.presented().is_empty()
+        });
+
+        let started = Instant::now();
+        // SAFETY: the DBC is live and used as an opaque token.
+        assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the cancel must wake the device-code wait promptly"
+        );
+        assert_eq!(first_state(dbc).as_deref(), Some("HY008"));
+        assert!(!dbc_object(dbc).connected.load(Ordering::Acquire));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn a_db_cancel_before_connect_request_sends_no_connect() {
+        let _seams = begin_seams();
+        let server = MockSidecar::new();
+        let records = server.records();
+        let _server = start_sidecar(server);
+        let browser = install_scripted_browser(ScriptedBrowser::silent());
+        let _transport = install_scripted_transport(ScriptedTransport::new());
+
+        let (env, dbc) = allocate();
+        let thread = spawn_connect(dbc as SQLHDBC, &authorization_code(), SQL_DRIVER_COMPLETE);
+        wait_until("the consent browser launch", || {
+            !browser.launched().is_empty()
+        });
+        // SAFETY: the DBC is live and used as an opaque token.
+        assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
+        assert_eq!(first_state(dbc).as_deref(), Some("HY008"));
+
+        let before_retry = records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        assert!(
+            !before_retry.iter().any(|record| record.kind == "connect"),
+            "a cancelled connect sends no connect request: {before_retry:?}"
+        );
+        assert!(
+            !before_retry
+                .iter()
+                .any(|record| record.kind == "disconnect" || record.kind == "free_connect"),
+            "a cancelled connect sends no disconnect or free_connect: {before_retry:?}"
+        );
+
+        // A later connect on the same DBC succeeds and reuses the
+        // alloc_connect id.
+        assert_eq!(
+            connect_text(dbc as SQLHDBC, "DSN=mock;", SQL_DRIVER_NOPROMPT),
+            SQL_SUCCESS
+        );
+        assert!(dbc_object(dbc).connected.load(Ordering::Acquire));
+        let after_retry = records
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone();
+        let connect = after_retry
+            .iter()
+            .find(|record| record.kind == "connect")
+            .expect("the retry sends a connect request");
+        assert_eq!(connect.connection_id, Some(CONNECTION_ID));
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn a_db_cancel_that_loses_the_race_leaves_the_connect_successful() {
+        let _seams = begin_seams();
+        let server = MockSidecar::new();
+        let _server = start_sidecar(server);
+
+        let (env, dbc) = allocate();
+        assert_eq!(
+            connect_text(dbc as SQLHDBC, "DSN=mock;", SQL_DRIVER_NOPROMPT),
+            SQL_SUCCESS
+        );
+        // The connect already completed, so the cancel is advisory.
+        // SAFETY: the DBC is live and used as an opaque token.
+        assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        assert!(dbc_object(dbc).connected.load(Ordering::Acquire));
+        assert!(dbc_object(dbc).diags.records().is_empty());
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn a_db_cancel_with_no_connect_in_progress_is_advisory_success() {
+        let _seams = begin_seams();
+        let server = MockSidecar::new();
+        let records = server.records();
+        let _server = start_sidecar(server);
+
+        let (env, dbc) = allocate();
+        // SAFETY: the DBC is live and used as an opaque token.
+        assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        assert!(dbc_object(dbc).diags.records().is_empty());
+        assert!(
+            !records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .any(|record| record.kind == "cancel"),
+            "an idle cancel writes no frame"
+        );
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn a_db_cancel_during_an_auth_config_round_trip_maps_support() {
+        // The SQLSTATE classification of the unsupported outcome is HYC00.
+        assert_eq!(
+            crate::sidecar::CancelOutcome::Unsupported.sql_state(),
+            Some("HYC00")
+        );
+
+        // Supported: the cancel frame wins and the original call reports HY008.
+        {
+            let _seams = begin_seams();
+            let mut server = MockSidecar::new();
+            server.supports_auth_config = true;
+            server.hold_auth_config = true;
+            let started = server.auth_config_started();
+            let records = server.records();
+            let _server = start_sidecar(server);
+
+            let (env, dbc) = allocate();
+            // SAFETY: `value_pointer` is the integer login timeout and the DBC
+            // is live; the string length is unused.
+            assert_eq!(
+                unsafe {
+                    SQLSetConnectAttr(
+                        dbc as SQLHDBC,
+                        SQL_ATTR_LOGIN_TIMEOUT,
+                        LOGIN_TIMEOUT_SECONDS as SQLPOINTER,
+                        0,
+                    )
+                },
+                SQL_SUCCESS
+            );
+            let thread = spawn_connect(dbc as SQLHDBC, &authorization_code(), SQL_DRIVER_COMPLETE);
+            started.recv_timeout(WAIT).expect("auth_config in flight");
+            // SAFETY: the DBC is live and used as an opaque token.
+            assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+            assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
+            assert_eq!(first_state(dbc).as_deref(), Some("HY008"));
+            let records = records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .clone();
+            assert!(records.iter().any(|record| record.kind == "cancel"));
+            assert!(!records.iter().any(|record| record.kind == "connect"));
+            free_pair(env, dbc);
+        }
+
+        // Unsupported: no frame is written and the original call keeps its own
+        // login deadline.
+        {
+            let _seams = begin_seams();
+            let mut server = MockSidecar::new();
+            server.supports_cancel = false;
+            server.supports_auth_config = true;
+            server.hold_auth_config = true;
+            let started = server.auth_config_started();
+            let records = server.records();
+            let _server = start_sidecar(server);
+
+            let (env, dbc) = allocate();
+            // SAFETY: as above.
+            assert_eq!(
+                unsafe {
+                    SQLSetConnectAttr(
+                        dbc as SQLHDBC,
+                        SQL_ATTR_LOGIN_TIMEOUT,
+                        LOGIN_TIMEOUT_SECONDS as SQLPOINTER,
+                        0,
+                    )
+                },
+                SQL_SUCCESS
+            );
+            let thread = spawn_connect(dbc as SQLHDBC, &authorization_code(), SQL_DRIVER_COMPLETE);
+            started.recv_timeout(WAIT).expect("auth_config in flight");
+            // SAFETY: the DBC is live and used as an opaque token.
+            assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_ERROR);
+            assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
+            assert_eq!(
+                first_state(dbc).as_deref(),
+                Some("HYT00"),
+                "the original connect keeps its deadline"
+            );
+            assert!(
+                !records
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .iter()
+                    .any(|record| record.kind == "cancel"),
+                "an unsupported cancel writes no frame"
+            );
+            free_pair(env, dbc);
+        }
+    }
+
+    #[test]
+    fn a_db_cancel_does_not_write_connect_diagnostics() {
+        let _seams = begin_seams();
+        let server = MockSidecar::new();
+        let _server = start_sidecar(server);
+        let browser = install_scripted_browser(ScriptedBrowser::silent());
+        let _transport = install_scripted_transport(ScriptedTransport::new());
+
+        let (env, dbc) = allocate();
+        let thread = spawn_connect(dbc as SQLHDBC, &authorization_code(), SQL_DRIVER_COMPLETE);
+        wait_until("the consent browser launch", || {
+            !browser.launched().is_empty()
+        });
+        assert!(dbc_object(dbc).diags.records().is_empty());
+
+        // SAFETY: the DBC is live and used as an opaque token.
+        assert_eq!(unsafe { SQLCancelHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
+        // The cancel thread adds no record: any record present is the
+        // connect's own HY008.
+        let states: Vec<String> = dbc_object(dbc)
+            .diags
+            .records()
+            .into_iter()
+            .map(|record| record.state_str().to_owned())
+            .collect();
+        assert!(
+            states.is_empty() || states == ["HY008".to_owned()],
+            "{states:?}"
+        );
+
+        assert_eq!(thread.join().expect("connect thread"), SQL_ERROR);
+        let records = dbc_object(dbc).diags.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].state_str(), "HY008");
+        free_pair(env, dbc);
+    }
+
+    #[test]
+    fn sqlconnect_and_noprompt_do_not_open_a_consent_wait() {
+        let _seams = begin_seams();
+        let mut server = MockSidecar::new();
+        server.supports_auth_config = true;
+        server.auth_config_reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Oauth2 as i32],
+            required: AuthMethod::Oauth2 as i32,
+            oauth2: Some(OAuth2Provider {
+                authorization_endpoint: "https://authorize.example/authorize".to_owned(),
+                token_endpoint: "https://token.example/token".to_owned(),
+                default_client_id: "client".to_owned(),
+                ..Default::default()
+            }),
+            ..Default::default()
+        };
+        let records = server.records();
+        let _server = start_sidecar(server);
+        let browser = install_scripted_browser(ScriptedBrowser::silent());
+        let _transport = install_scripted_transport(ScriptedTransport::new());
+
+        // `SQLConnect` selects OAuth2 from the sidecar provider; NOPROMPT
+        // carries an explicit OAuth2 family. Neither may open a consent wait.
+        let (env, dbc) = allocate();
+        let mut server_name = ansi("mock");
+        // SAFETY: the argument is a NUL-terminated buffer and the handle is
+        // live; the user and authentication pointers are null with zero length.
+        assert_eq!(
+            unsafe {
+                SQLConnect(
+                    dbc as SQLHDBC,
+                    server_name.as_mut_ptr(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                    0,
+                )
+            },
+            SQL_ERROR
+        );
+        assert_eq!(first_state(dbc).as_deref(), Some("28000"));
+
+        let (env2, dbc2) = allocate();
+        assert_eq!(
+            connect_text(dbc2 as SQLHDBC, &authorization_code(), SQL_DRIVER_NOPROMPT),
+            SQL_ERROR
+        );
+        assert_eq!(first_state(dbc2).as_deref(), Some("28000"));
+
+        assert!(
+            browser.launched().is_empty(),
+            "neither entrypoint may open a consent wait"
+        );
+        assert!(
+            !records
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner())
+                .iter()
+                .any(|record| record.kind == "connect"),
+            "no connect request is sent before interactive consent"
+        );
+        free_pair(env, dbc);
+        free_pair(env2, dbc2);
     }
 }
