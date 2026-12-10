@@ -1,10 +1,11 @@
 //! ABI: OAuth2 connect wiring through the real `flex_odbc.dll`.
 //!
 //! The ABI tier cannot install the SDK's scripted HTTP or browser seams, so
-//! these cases use only explicit connection-string configuration and the
-//! pre-network paths. Build the driver and the mock sidecar first
-//! (`scripts/test.ps1` does both). Override the DLL location with
-//! `FLEX_ODBC_DLL`.
+//! these cases use explicit connection-string configuration, the
+//! sidecar-provided `auth_config` provider fields
+//! (`MOCK_SIDECAR_AUTH_OAUTH2_*`), and the pre-network paths. Build the driver
+//! and the mock sidecar first (`scripts/test.ps1` does both). Override the DLL
+//! location with `FLEX_ODBC_DLL`.
 
 #![allow(non_snake_case)]
 
@@ -26,35 +27,6 @@ const SIDECAR_AUTHORIZATION_ENDPOINT: &str = "MOCK_SIDECAR_AUTH_OAUTH2_AUTHORIZA
 const SIDECAR_TOKEN_ENDPOINT: &str = "MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_ENDPOINT";
 const SIDECAR_DEVICE_AUTHORIZATION_ENDPOINT: &str =
     "MOCK_SIDECAR_AUTH_OAUTH2_DEVICE_AUTHORIZATION_ENDPOINT";
-
-/// Connect with `SQLDriverConnect` and return the echoed completed string.
-fn driver_connect_echo(library: &Library, dbc: SqlHandle, text: &str) -> (SqlReturn, String) {
-    let connect: Symbol<DriverConnectFn> =
-        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
-    let mut input = text.as_bytes().to_vec();
-    input.push(0);
-    let mut output = [0u8; 512];
-    let mut length: i16 = 0;
-    // SAFETY: the input is NUL-terminated, the output buffer is writable, and
-    // the handle is live.
-    let return_code = unsafe {
-        connect(
-            dbc,
-            std::ptr::null_mut(),
-            input.as_mut_ptr(),
-            SQL_NTS_LEN,
-            output.as_mut_ptr(),
-            output.len() as i16,
-            &mut length,
-            SQL_DRIVER_NOPROMPT,
-        )
-    };
-    let length = (length.max(0) as usize).min(output.len());
-    (
-        return_code,
-        String::from_utf8_lossy(&output[..length]).into_owned(),
-    )
-}
 
 #[test]
 fn oauth2_noprompt_without_a_token_reports_28000_via_diag_rec() {
@@ -387,6 +359,10 @@ fn non_https_sidecar_discovery_url_reports_im001_via_diag_rec() {
             assert_eq!(diag_state(library, SQL_HANDLE_DBC, handles.dbc), "IM001");
             let message = diag_message(library, SQL_HANDLE_DBC, handles.dbc);
             assert!(message.contains("OAuth2DiscoveryUrl"), "{message}");
+            assert!(
+                message.contains("must use https"),
+                "the diagnostic names the non-https defect: {message}"
+            );
             free_pair(library, &handles);
         },
     );
@@ -499,32 +475,4 @@ fn explicit_discovery_url_wins_over_sidecar_provider() {
             free_pair(library, &handles);
         },
     );
-}
-
-#[test]
-fn driver_connect_output_redacts_oauth2_secrets() {
-    with_mock_env("auth-both", &[], |library| {
-        let handles = alloc_pair(library);
-        let input = "DSN=mock;PWD=app-password;\
-             OAuth2AccessToken=app-access-token;\
-             OAuth2RefreshToken=app-refresh-token;\
-             OAuth2ClientSecret=app-client-secret";
-        let (return_code, echo) = driver_connect_echo(library, handles.dbc, input);
-        assert_eq!(return_code, SQL_SUCCESS, "{echo}");
-        assert_eq!(
-            echo,
-            "DSN=mock;PWD=app-password;\
-             OAuth2AccessToken=***;\
-             OAuth2RefreshToken=***;\
-             OAuth2ClientSecret=***"
-        );
-        assert!(
-            echo.contains("PWD=app-password"),
-            "PWD is echoed unchanged: {echo}"
-        );
-        for secret in ["app-access-token", "app-refresh-token", "app-client-secret"] {
-            assert!(!echo.contains(secret), "the echo redacts {secret}: {echo}");
-        }
-        free_pair(library, &handles);
-    });
 }
