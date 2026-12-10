@@ -453,7 +453,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   additive.
 - Needed: choose a TTL and a refresh trigger if operation shows a need.
 
-### 2026-12-07 — Cancel-during-connect for interactive consent is not defined — contract frozen, implementation pending
+### 2026-12-07 — Cancel-during-connect for interactive consent — contract frozen, implementation pending
 - Found by: architect, while writing ADR 0009
 - Observed: the consent wait is bounded by `OAuth2InteractiveTimeoutMs`; there
   is no `SQLCancelHandle(SQL_HANDLE_DBC, ...)` path to abort it. `SQLCancel`

@@ -35,7 +35,7 @@ coder's `8-auth-wire-static` slice; this task only freezes their tests.
 
 ## Normative sources and Reference digest
 
-- ADR 0009: `docs/adr/0009-data-source-auth.md` (all ten decisions).
+- ADR 0009: `docs/adr/0009-data-source-auth.md` (all eleven decisions).
 - `SQLDriverConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldriverconnect-function?view=sql-server-ver17
 - `SQLConnect`: https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlconnect-function?view=sql-server-ver17
 - `SQLCancelHandle` (connection-handle cancel, another-thread path, `HY008`):

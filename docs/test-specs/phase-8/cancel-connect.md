@@ -258,7 +258,7 @@ unsupported.
    observes and signals that state. The cancel must not clear or append the
    DBC's diagnostic records while a connect is in progress; the connect's
    diagnostics are its own. Concurrent cancels on different DBCs are
-   independent. At most one connect cancel is outstanding per host, matching
+   independent. At most one connect cancel is outstanding per session, matching
    ADR 0002's single cancel control slot.
 8. **Unchanged.** `SQL_ATTR_ASYNC_ENABLE` on remains `HYC00`,
    `SQL_STILL_EXECUTING` is never returned, `SQLCancelHandle` on an
