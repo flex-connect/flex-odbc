@@ -546,16 +546,21 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   message, export, or `PROTOCOL_VERSION` change.
 - Needed: close this entry when that task lands; no further design work.
 
-### 2026-12-08 — Custom-scheme OAuth2 redirect URIs are deferred — open
+### 2026-12-08 — Custom-scheme OAuth2 redirect URIs are deferred — resolved (2026-12-09, task `8-oauth-custom-scheme-contract`)
 - Found by: architect, while completing the Phase 8 docs pass
-- Observed: the interactive authorization-code flow accepts only `http`
+- Observed: the interactive authorization-code flow accepted only `http`
   loopback redirect URIs (`127.0.0.1`, `[::1]`, or `localhost`, no query or
   fragment, path defaulting to `/callback`). A custom application scheme and
-  its app-registered protocol handler are not implemented.
-- Expected: ADR 0009 decision 10; a native-app custom scheme needs a
-  registration and callback design beyond the loopback listener.
-- Needed: design the custom-scheme registration and callback before accepting
-  one.
+  its app-registered protocol handler were not implemented.
+- Expected: ADR 0009 decision 12 and
+  `docs/test-specs/phase-8/oauth-flows.md` freeze the private-use URI scheme
+  grammar (`scheme:/path`; the `scheme://` authority form is `IM001`), the
+  per-user `HKCU\Software\Classes` registration at DSN setup with no elevation,
+  the one-shot named-pipe callback, the fail-closed behavior when another
+  application owns or steals the scheme, and the `IM001`/`HY000`/`HY008`/`28000`
+  mapping. The loopback default is unchanged.
+- Needed: the lane-1 task `8-oauth-custom-scheme` implements it; no further
+  design work.
 
 ### 2026-12-07 — Data-source authorization policy and audit are sidecar-owned — open
 - Found by: architect, while writing ADR 0009

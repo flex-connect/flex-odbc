@@ -7,9 +7,11 @@
   `8-auth-cancel-connect`, mid-session token refresh, whose reactive contract
   is decision 6 and is implemented by `8-oauth-refresh-wire` and
   `8-oauth-refresh-samples`, the persistent protected token cache, whose
-  contract is decision 6 and is implemented by `8-oauth-protected-cache`, and
-  the bare-value credential surface, whose contract is decisions 1-3, 5, 8, and
-  9 and is implemented by `8-auth-bare-value-impl`. The wire shape, static
+  contract is decision 6 and is implemented by `8-oauth-protected-cache`, the
+  bare-value credential surface, whose contract is decisions 1-3, 5, 8, and 9
+  and is implemented by `8-auth-bare-value-impl`, and custom-scheme redirects,
+  whose contract is decision 12 and is implemented by `8-oauth-custom-scheme`.
+  The wire shape, static
   credential families,
   auth-config exchange, OAuth2 engine, interactive consent, and connect
   integration are landed; the remaining v1 limits are listed under
@@ -780,7 +782,9 @@ the client-credentials flow and a pre-acquired token do not.
   redirect URI must be
   `http` on a loopback host (`127.0.0.1`, `[::1]`, or `localhost`), have no
   query or fragment, and default its path to `/callback`; a non-loopback or
-  `https` redirect is `IM001`. A custom application scheme is deferred.
+  `https` redirect is `IM001`. An `OAuth2RedirectUri` may instead name a
+  private-use custom scheme (decision 12); the loopback form is the default and
+  is unchanged.
 - The consent wait is bounded by `OAuth2InteractiveTimeoutMs` for both
   interactive flows. A timeout or a local cancellation is `SQL_ERROR`/`HY008`;
   a failure to launch the browser or the presenter is `SQL_ERROR`/`HY000`. The
@@ -795,7 +799,7 @@ the client-credentials flow and a pre-acquired token do not.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback redirect, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, `PWD` without `UID`, a removed credential key (naming the replacement), a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint, non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, a `device_code` flow with no explicit device authorization endpoint and no issuer, or with a configured client secret, an invalid `OAuth2Proxy` value or grammar, or an `https://` proxy | `IM001` |
 | Sidecar lacks `supports_auth_material` for an inferred bearer, API-key, or OAuth2 family | `IM001` |
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -805,7 +809,8 @@ the client-credentials flow and a pre-acquired token do not.
 | OAuth2 `access_denied`, `expired_token`, another device-flow OAuth error, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
 | OAuth2 token, discovery, or device authorization endpoint network or TLS failure, including a failure or 407 at the configured proxy and a certificate that does not chain to the system store | `08001` |
 | Malformed OAuth2 HTTP or JSON response (including a device authorization response missing a required field), or a missing/non-Bearer token type | `HY000` |
-| Interactive consent timeout or local cancellation | `HY008` |
+| Malformed authorization-code callback request (neither `code` nor `error`, an empty message, or an oversized message), or a custom-scheme callback channel that cannot be created | `HY000` |
+| Interactive consent timeout or local cancellation, including a custom-scheme callback consumed by another application or a helper that cannot forward | `HY008` |
 | Browser launch or device-code presenter failure | `HY000` |
 | Token rejected by the data source after connect | `28000` on that call |
 
@@ -900,7 +905,11 @@ implementation, and each remains a v1 limitation:
   consent wait is bounded only by `OAuth2InteractiveTimeoutMs`.
 - Authorization policy (which principal may use which DSN) and audit logging;
   these are sidecar-owned.
-- Custom-scheme redirect URIs and app-registered protocol handlers.
+- Custom-scheme redirect URIs are no longer deferred as a design: decision 12
+  freezes the private-use URI scheme grammar, the per-user HKCU registration at
+  DSN setup, the one-shot named-pipe callback, the fail-closed behavior when
+  another application owns the scheme, and the SQLSTATEs. The lane-1 task
+  `8-oauth-custom-scheme` implements it.
 
 ### 11. Cancelling an in-progress connect
 
@@ -950,6 +959,103 @@ stays unsupported (`SQL_ATTR_ASYNC_ENABLE` on is `HYC00`; no
 
 The frozen tests are in `docs/test-specs/phase-8/cancel-connect.md`.
 
+### 12. Custom-scheme redirects (native apps)
+
+The interactive authorization-code flow accepts a private-use URI scheme
+redirect (RFC 8252 §7.1) in `OAuth2RedirectUri` in addition to the loopback
+form (decision 7). The loopback default is unchanged: an absent
+`OAuth2RedirectUri` still means `http://127.0.0.1:<ephemeral>/callback`, and
+the loopback grammar and its `IM001` cases are unchanged. A custom scheme is
+opt-in.
+
+- **Grammar.** A custom-scheme redirect is `scheme ":" path-absolute`, for
+  example `myapp:/callback`; the path includes its leading `/`. The scheme is
+  `ALPHA *( ALPHA / DIGIT / "+" / "-" / "." )`, at least two ASCII characters,
+  compared case-insensitively and normalized to lowercase; it must not be
+  `http`, `https`, or `file`, which are reserved for the loopback form and for
+  local files. The path begins with `/`, has one or more non-empty
+  `/`-separated segments, and is preserved exactly (case-sensitive) for the
+  authorization server's exact redirect match. The URI must not contain an
+  authority, userinfo, port, query, fragment, or non-ASCII character. The
+  authority form
+  `myapp://callback` is rejected with `IM001`: RFC 8252 §7.1 recommends the
+  path-absolute form, and the authority form is interpreted differently across
+  platforms, which would make exact redirect matching fragile. The configured
+  URI is sent verbatim as `redirect_uri`; the scheme is lowercased only for
+  registration and callback-channel identity, so the authorization server's
+  exact match sees the configured spelling. The whole URI is bounded to 2048
+  bytes and the scheme to 64 characters.
+- **No `OAuth2RedirectScheme` key.** The scheme is taken from
+  `OAuth2RedirectUri`. A second key could disagree with the URI and would make
+  exact matching ambiguous, so the setup UI derives the scheme from the URI.
+- **Registration is per-user, at setup, and never at connect.** When the DSN's
+  `OAuth2RedirectUri` is a custom scheme, the setup UI (`sdk/src/setup/`; the
+  Win32 adapter stays in `setup/src/`) offers to register that scheme for the
+  current Windows user. It writes only `HKCU\Software\Classes\<scheme>`; it
+  never writes `HKLM`, `HKCR`, or another user's hive, and never elevates. The
+  key holds the default value `URL:<scheme>`, the value `URL Protocol` = `""`,
+  and `shell\open\command` =
+  `"<driver dir>\flex-odbc-oauth-callback.exe" --scheme <scheme> "%1"`. The
+  registration is idempotent when it already matches. If the key exists with a
+  different command (another application owns the scheme), setup does not
+  overwrite it and reports a conflict, so the DSN
+  cannot use that scheme. On DSN removal, setup offers to delete only a key
+  whose command matches the driver's helper. The helper is a small workspace
+  binary (`flex-odbc-oauth-callback.exe`) staged beside `flex_odbc.dll`; it is
+  not a sidecar and speaks no host protocol. Because the registration is per
+  user, a system DSN can be used only by users who have registered the scheme
+  for their own account; a user without it fails closed at connect with
+  `IM001` and a diagnostic naming the setup action.
+- **Connect precheck.** Before opening the browser, the host reads
+  `HKCU\Software\Classes\<scheme>\shell\open\command` and requires it to match
+  the driver's helper command (case-insensitive path comparison). A missing
+  key, a foreign command, or an unreadable key is `IM001`, and no browser is
+  launched. The host never writes the registry during a connect.
+- **One-shot callback without a loopback listener.** The host creates a
+  one-shot named pipe `\\.\pipe\flex-odbc-oauth-<id>`, where `<id>` is a stable
+  digest of the normalized scheme, with a DACL that admits only the current
+  user. The helper receives the browser's
+  `myapp:/callback?code=...&state=...` invocation, extracts the request,
+  connects to that pipe, and forwards it. The helper keeps the URI in memory
+  only for the forward and never writes, logs, or prints it, so the `code` and
+  `state` are not persisted. The host checks that the pipe client is the
+  registered helper image (`GetNamedPipeClientProcessId` plus the image path)
+  and refuses any other connection. It accepts exactly one connection, reads
+  one bounded message, validates the path and `state`, reports success or
+  failure to the helper, closes and deletes the pipe, and then proceeds or
+  fails the connect. A second connection or a replayed callback cannot be
+  served. Because the pipe id is deterministic per scheme, a second concurrent
+  connect on the same scheme cannot create the channel and fails `HY000`;
+  connects on different schemes are independent. A same-user process is
+  already inside the trust boundary (it can read the token cache), so the DACL
+  and the helper-image check, not a per-connect nonce, provide isolation; PKCE
+  S256 and the one-shot `state` check remain the interception defenses. The
+  browser receives no HTML page on this path because the handler is a process,
+  not an HTTP listener; the loopback page behavior is unchanged.
+- **Another application owns the scheme.** Setup never overwrites a foreign
+  key. At connect, the precheck rejects a foreign registration with `IM001`.
+  If the registration is stolen after the precheck, the browser delivers the
+  callback to the other application and the consent wait expires as `HY008`.
+  If a callback does reach the pipe, the `state` check and the one-shot rule
+  still apply: a wrong or missing `state` is `28000`, `error=access_denied` is
+  `28000`, a callback with neither `code` nor `error` is `HY000`, and the first
+  callback closes the pipe. The host does not weaken either check because the
+  scheme may be shared.
+- **Scope.** A custom-scheme redirect applies only to the authorization-code
+  flow. `client_credentials` and `device_code` make no redirect request and
+  ignore `OAuth2RedirectUri` as today. The URI is validated whenever the
+  authorization-code flow is selected. `NOPROMPT` and `SQLConnect` still never
+  open a browser, so they validate the URI but never run the callback path and
+  never prompt.
+- **SQLSTATEs.** Decision 8 carries the mapping. In summary: an invalid scheme
+  grammar, a reserved scheme, the authority form, or a missing or foreign
+  registration is `IM001` (a setup registration conflict is reported by setup
+  and surfaces as `IM001` at connect); a browser launch failure or a
+  callback-channel creation failure is `HY000`; no callback before
+  `OAuth2InteractiveTimeoutMs`, including another application consuming it or a
+  helper that cannot forward, is `HY008`; a `state` mismatch or `access_denied`
+  is `28000`; a callback with neither `code` nor `error` is `HY000`.
+
 ## Alternatives considered
 
 - **A generic `Authentication=` selector.** Rejected by the task's premise and
@@ -982,6 +1088,22 @@ The frozen tests are in `docs/test-specs/phase-8/cancel-connect.md`.
 - **Silently falling through to Basic when an OAuth2 key is malformed.**
   Rejected: it hides a configuration error and can authenticate with a weaker
   credential than the application intended.
+- **Registering the custom scheme at connect, or auto-writing HKCU.** Rejected:
+  a connect must not mutate the user's registry, and a system DSN would
+  register in the wrong hive or require an elevated write. Registration is a
+  deliberate per-user setup action.
+- **An explicit `OAuth2RedirectScheme` key.** Rejected: the URI already names
+  the scheme, and a second key could disagree with it, making exact matching
+  ambiguous.
+- **Accepting the `scheme://callback` authority form.** Rejected: RFC 8252
+  §7.1 recommends the path-absolute form, and the authority form is interpreted
+  inconsistently across platforms, which breaks exact redirect matching.
+- **Forwarding the callback to a loopback listener.** Rejected: the
+  custom-scheme path must not depend on a loopback socket; a one-shot named
+  pipe keeps the callback local and single-use.
+- **Overwriting a foreign scheme registration.** Rejected: it would deliver the
+  authorization code to this driver when the user expected another
+  application, and it is hostile to the other application.
 
 ## Consequences and risks
 
@@ -1109,6 +1231,14 @@ There is no SQL Server capture for this phase; the frozen host contract is
   sets one is `IM001` naming the replacement. The follow-up lane-1 task
   `8-auth-bare-value-impl` implements it; no code is part of this contract
   task.
+- **`8-oauth-custom-scheme-contract` — frozen.** Decision 12 and
+  `docs/test-specs/phase-8/oauth-flows.md` freeze private-use URI scheme
+  redirects: the `scheme:/path` grammar, the authority-form rejection, the
+  per-user `HKCU\Software\Classes` registration at setup, the one-shot
+  named-pipe callback, the fail-closed behavior when another application owns
+  the scheme, and the `IM001`/`HY000`/`HY008`/`28000` mapping. The loopback
+  default is unchanged. The follow-up lane-1 task `8-oauth-custom-scheme`
+  implements it; no code is part of this contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
 the DPAPI adapter in `sdk/src/platform.rs`;
@@ -1127,5 +1257,6 @@ and certificate data-source authentication, encrypted client secrets and the
 Windows Credential Manager, OAuth2 proxy authentication, external PEM trust
 roots (the Windows system store is the only source), an `https://` proxy, a
 discovery-metadata TTL (contract frozen in decision
-6, implementation pending), custom-scheme redirect URIs, and sidecar-owned
-authorization policy and audit.
+6, implementation pending), and sidecar-owned authorization policy and audit.
+Custom-scheme redirects are frozen by decision 12; implementation is pending
+in the lane-1 task `8-oauth-custom-scheme`.
