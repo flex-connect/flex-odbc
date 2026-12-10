@@ -97,7 +97,7 @@ normative.
 Verbatim from the edit-control styles page:
 
 > | **ES\_AUTOHSCROLL** | Automatically scrolls text to the right by 10 characters when the user types a character at the end of the line. When the user presses the ENTER key, the control scrolls all text back to position zero. |
-> | **ES\_NUMBER** | Allows only digits to be entered into the edit control. Note that, even with this set, it is still possible to paste non-digits into the edit control. To change this style after the control has been created, use SetWindowLong. To translate text that was entered into the edit control to an integer value, use the GetDlgItemInt function. To set the text of the edit control to the string representation of a specified integer, use the SetDlgItemInt function. |
+> | **ES\_NUMBER** | Allows only digits to be entered into the edit control. Note that, even with this set, it is still possible to paste non-digits into the edit control. To change this style after the control has been created, use SetWindowLong. To translate text that was entered into the edit control to an integer value, use the GetDlgItemInt function. To set the text of the edit control to the string representation of a specified integer, use the SetDlgItemInt function. ... |
 > | **ES\_PASSWORD** | Displays an asterisk (\*) for each character typed into the edit control. This style is valid only for single-line edit controls. To change the characters that is displayed, or set or clear this style, use the EM\_SETPASSWORDCHAR message. |
 
 Verbatim from the button-styles page:
