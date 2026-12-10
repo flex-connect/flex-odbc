@@ -961,5 +961,19 @@ internal static partial class Scenarios
             context.Fetch(stmt, "fetch_after_extended", ["return", "sql_state"]);
             context.CloseCursor(stmt);
         }),
+        new("fetch_executed_no_result", 2, "flex", "portable", context =>
+        {
+            // An executed statement with no result set is 24000.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, "set nocount on");
+            context.Fetch(stmt, match: ["return", "sql_state"]);
+        }),
+        new("get_data_executed_no_result", 2, "flex", "portable", context =>
+        {
+            // An executed statement with no result set is 24000.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, "set nocount on");
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "sql_state"]);
+        }),
     ];
 }

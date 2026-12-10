@@ -479,6 +479,14 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "set_cursor_name_w_quoted_case_variant",
         "known capture/host deviation: SQLSRV32 compares quoted cursor names case-insensitively (3C000); the host follows the reference's case-sensitive quoted-identifier rule (docs/deferred.md)",
     ),
+    (
+        "fetch_executed_no_result",
+        "host conflates never-executed and executed-without-result (await implementation)",
+    ),
+    (
+        "get_data_executed_no_result",
+        "host conflates never-executed and executed-without-result (await implementation)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.

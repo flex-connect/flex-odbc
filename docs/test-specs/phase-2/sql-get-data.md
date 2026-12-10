@@ -747,3 +747,69 @@ no DBCS expectation was guessed.
 - **Out of scope.** `SQL_C_WCHAR` pair safety (already specified),
   bound-column one-shot truncation (`SQLFetch`/`SQLBindCol`), and any `proto`,
   mock-sidecar, sample, or wire change.
+
+## Executed statement with no result set (this fixture commit)
+
+`SQLGetData` on a statement that executed successfully with no result set is
+`24000`, not `HY010`. This mirrors the Phase 9 `fetch_scroll_executed_no_result`
+scenario and the SQLFetch `fetch_executed_no_result`. The reference lists the
+condition under both `24000` ("(DM) The *StatementHandle* was in an executed
+state, but no result set was associated with the *StatementHandle*.") and
+`HY010` (the same sentence, attached to the SQL_PARAM_DATA_AVAILABLE case). The
+task decision and the capture resolve it to `24000`; `HY010` remains the
+never-executed (and prepared-not-executed) case.
+
+### Scenario
+
+Appended to the very end of the `Fetch` domain list after the Phase 9 block
+(the catalog order is insertion-only):
+
+- `get_data_executed_no_result` (flex / portable) — `SetupWithStatement`, then
+  `SQLExecDirect(stmt, "set nocount on")` (a successful non-query with no
+  result set), then `SQLGetData(stmt, 1, SQL_C_CHAR, 64)`. Captures
+  `SQL_ERROR` / `24000`.
+
+### Expected outcomes
+
+| Scenario | Step id | Call | Return | SQLSTATE | Match |
+|---|---|---|---|---|---|
+| `get_data_executed_no_result` | `exec_direct` | `SQLExecDirect(stmt, "set nocount on")` | `SQL_SUCCESS` | — | return |
+| `get_data_executed_no_result` | `get_data` | `SQLGetData(stmt, 1, SQL_C_CHAR, 64)` | `SQL_ERROR` | `24000` | return, sql_state |
+
+Captured detail the coder needs:
+
+- The `get_data` step records `{handle: "stmt", column: 1, targetType:
+  "SQL_C_CHAR", bufferLength: 64, diagnostic: "first"}`, `SQL_ERROR` / `24000`
+  (native error 0, Driver Manager message "Invalid cursor state"), and a
+  `result` of `{indicator: 0, text: ""}`. The match list is
+  `["return", "sql_state"]`, so `result` is not asserted. The `exec_direct`
+  step is `SQL_SUCCESS`; the mock already answers `set nocount on` with a
+  successful non-query and no result/page.
+
+### Replay plan
+
+- `DriverApi` methods needed: none new. `exec_direct` and `get_data` are
+  already mapped, so the replay runner replays the scenario immediately (red
+  against today's host, which returns `HY010`).
+- Fixture commit: `get_data_executed_no_result` is added to the explicit
+  `PENDING_REPLAY` table with the reason "host conflates never-executed and
+  executed-without-result (await implementation)". The golden list is unchanged.
+- Implementation commit: remove that entry together with
+  `fetch_executed_no_result` (the SQLFetch counterpart) and add both scenarios
+  to `replayable_scenarios_are_the_expected_set`. Expected run: 2 fewer
+  pending, 2 more passed; the staleness test names either entry if left behind.
+- Per-scenario outcome:
+
+| Scenario | Classification | Fixture commit | After the 24000 fix |
+|---|---|---|---|
+| `get_data_executed_no_result` | flex / portable | explicit `PENDING_REPLAY` (host returns `HY010`) | **green**; enters the golden set |
+
+### Conflicts / pending
+
+- **No capture/reference conflict on the outcome (`24000`).** The reference's
+  `24000` row matches the capture. Its `HY010` row repeats the
+  executed-no-result sentence only for the SQL_PARAM_DATA_AVAILABLE case; the
+  general executed-with-no-result state is `24000`. `HY010` remains the
+  never-executed and prepared-not-executed case (`get_data_after_prepare`),
+  which the reference and the captures agree on. No `docs/deferred.md` entry.
+
