@@ -13,8 +13,8 @@ merged; F4 remains withdrawn. Each prior fix was re-verified in code at
   `docs/architecture/design-review.md` (evaluator, findings F7–F11). Both are
   git-ignored snapshots; this file is the tracked deliverable.
 - Reconciliation: one cartographer counter-round re-verified every finding in
-  code (file:line). It accepted all five, corrected four pieces of evidence,
-  and found no dispute. Because nothing remained disputed, the optional second
+  code (file:line). It accepted all five, corrected several citations, and
+  found no dispute. Because nothing remained disputed, the optional second
   counter-round was not used and no finding required a human decision.
 - Role note: the 2026-12-10 scheduler brief allowed only `odbc-tester`,
   `odbc-coder`, and `odbc-reviewer` agents. The cartographer and evaluator
@@ -102,8 +102,10 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable PR.
 
 - Evidence: `sdk/src/oauth/cache.rs:158-162` — `TokenCache` holds `entries` and
   `flights` as unbounded `HashMap`s; `:420-429` — `flight()` inserts one
-  `Arc<Mutex<()>>` per distinct `CacheKey` and never removes it; `entries` is
-  pruned only by `evict(key)` on `invalid_grant` (`:413-418`), never by expiry.
+  `Arc<Mutex<()>>` per distinct `CacheKey` and never removes it. There is no
+  expiry sweep: a key is evicted on its next use when it is expired with no
+  usable refresh token, has unknown expiry (`:237-264`), or its refresh returns
+  `invalid_grant` (`:413-418`).
   `:101-112` — a `CacheEntry`'s secret fields zeroize on drop, but the map slot
   and flight lock outlive the token. `sdk/src/oauth/discovery.rs:89-91` —
   `DiscoveryCache.entries` is unbounded per issuer; its `flights` map is
@@ -129,9 +131,9 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable PR.
 - Evidence: `sdk/src/oauth/mod.rs:9` — `#![allow(dead_code)]` for the whole
   module with no explanatory comment. `sdk/src/oauth/config.rs:197-199` —
   `OAuth2Config::is_confidential` is `pub(crate)` with no caller tree-wide
-  (verified by search). Contrast the scoped, commented suppressions at
-  `sdk/src/platform/winhttp.rs:11` (non-Windows stub) and
-  `sdk/src/transport.rs:296` (single item).
+  (verified by search). Contrast the commented module-wide suppression at
+  `sdk/src/platform/winhttp.rs:8-11` (test builds may not reach every item)
+  and the item-scoped one at `sdk/src/transport.rs:296`.
 - Problem: a module-wide suppression removes the compiler's dead-code signal
   for every `oauth` submodule at once, and it is already hiding an unused
   method in the credential engine — exactly where future refactors need the
@@ -213,9 +215,10 @@ None this round.
 - **Registry/locking invariants** — re-verified: the registry is never held
   across an object lock or I/O, and fetch releases the result lock across the
   round trip.
-- **Documentation drift** — stale prose and the 86/87/88 export-count text are
-  tracked in `docs/architecture/doc-code-audit.md` (D5–D17) and the deferred
-  log, not re-filed as findings.
+- **Documentation drift** — stale prose and the export-count text (88 exports /
+  30 wide; D2, D16–D17) are tracked in
+  `docs/architecture/doc-code-audit.md`, where D1–D21 are closed and D22–D23
+  are current; they are not re-filed as findings.
 - **Protocol-error-is-fatal** — pinned by
   `docs/test-specs/phase-7/grpc-transport-client.md:80,102`; the
   `Internal`-status consequence was resolved by F3.
@@ -231,8 +234,8 @@ in code at `d6904bb` with no regression.
 |---|---|---|
 | F1 | fixed — PR #307 (`58f664d`) | Notification-only frees take the fixed 1 s `TEARDOWN_TIMEOUT`: `sdk/src/odbc/ffi/env.rs:32`, shared `notify_free_stmt` at `sdk/src/odbc/ffi/statement.rs:75`, and `release_connection` at `sdk/src/odbc/ffi/connection.rs:1438`. `SQLDisconnect` deliberately keeps the DBC `SQL_ATTR_CONNECTION_TIMEOUT` (0 may block), per the resolution. `test-harness/tests/teardown_deadline.rs` covers the hung cases. |
 | F2 | fixed — PR #310 (`260c269`) | `DiagSink::set_warning` stores `SQL_SUCCESS_WITH_INFO` (`sdk/src/odbc/diag.rs:82-91`); error `set` still stores `SQL_ERROR` (`:72-78`); record-return tests are present. |
-| F3 | fixed — PR #308 (`8f06b58`) | `IpcError::Server` (`sdk/src/error.rs:183-185`) is in `transport_applied_fate` (`:202-207`); the connection path maps it to `HY000` without shutdown; `crates/flex-odbc-server/src/service.rs:94-96` answers the contained panic, and `sdk/src/ipc/grpc.rs:446-448` maps only that exact `Internal` message to `Server`. |
-| F4 | withdrawn (2026-12-09) | The advertised `supports_cancel` means the sidecar processes a `CancelRequest`, not that backend work stops; ADR 0002 §5 (`docs/adr/0002-ipc-concurrency-cancellation.md:210-215`) defines cancellation as advisory and lets the original operation finish with `HY008`. Not re-opened. |
+| F3 | fixed — PR #308 (`8f06b58`) | `IpcError::Server` (`sdk/src/error.rs:161-167`) is in `transport_applied_fate` (`:202-206`); the connection path maps it to `HY000` without shutdown; `crates/flex-odbc-server/src/service.rs:94-96` answers the contained panic, and `sdk/src/ipc/grpc.rs:446-448` maps only that exact `Internal` message to `Server`. |
+| F4 | withdrawn (2026-12-09) | The advertised `supports_cancel` means the sidecar processes a `CancelRequest`, not that backend work stops; ADR 0002 §5 (`docs/adr/0002-ipc-concurrency-cancellation.md:219-224`) defines cancellation as advisory and lets the original operation finish with `HY008`. Not re-opened. |
 | F5 | fixed — PR #309 (`131787f`) | Only `CommandSpec::parse_absolute` remains (`sdk/src/platform.rs:1111-1115`); `resolve_program` and relative parsing are gone; `setup/provider.rs` is the caller. |
 | F6 | fixed — PR #315 (`aaae092`) | `sdk/abi-tests/tests/` is split into `export_table.rs`, `connect.rs`, `timeouts.rs`, `catalog.rs`, `diagnostics.rs`, `statement.rs`, `auth_abi.rs`, `oauth_abi.rs`, and `setup_exports.rs`, with the shared loader in `tests/common/mod.rs`. Per-test symbol rebinding remains (about 999 `Symbol<` binds); the accepted resolution was the file split, so it is not re-filed. |
 
