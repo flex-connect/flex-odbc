@@ -28,6 +28,26 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-10 — gRPC system trust only; follow-ups for the removed CA key — open
+- Found by: architect, task `7-grpc-system-trust-adr`
+- Observed: ADR 0008 decisions 1-2 remove `TransportTlsCa` and make the
+  Windows system store the only server-trust source; decision 11 settles a
+  feature-gated test trust seam. This task updated ADR 0008,
+  `docs/grpc-deployment.md`, `BUILD.md`, `docs/sidecar-guide.md`, and this log.
+  `DEVELOPMENT.md`, the three sample READMEs, ADR 0007's historical mapping,
+  and the phase-5/phase-7 test specs still name the key.
+- Expected: `8-auth-docs-reconcile` is the single writer for `DEVELOPMENT.md`
+  and the sample READMEs and reconciles them. ADR 0007 remains the historical
+  decision record; ADR 0008 supersedes its `TransportTlsCa` row. Historical
+  test specs stay as written.
+- Needed: the queued `7-grpc-system-trust` implementation removes the key from
+  `sdk/src/config.rs` and the PEM-root branch from `sdk/src/transport.rs`,
+  moves the fixture to the test seam, and updates `scripts/build-sdk.ps1` and
+  `scripts/test-dm.ps1`. The gate builds a feature-enabled test DLL for the
+  ABI and `--dll` tiers; the release DLL and its ODBC export table stay
+  unchanged. Close this entry when the implementation and
+  `8-auth-docs-reconcile` land.
+
 ### 2026-12-09 — gRPC credential lifecycle contract settled; automation is deployment tooling — resolved
 - Found by: architect, task `7-grpc-credential-lifecycle-adr`
 - Observed: ADR 0008 decision 9 deferred token provisioning, token refresh and

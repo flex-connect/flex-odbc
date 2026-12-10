@@ -55,9 +55,11 @@ sidecar:
 driver and setup DLL in `HKLM\SOFTWARE\ODBC\ODBCINST.INI`, stages
 `config\setup-schema.json` beside the driver, and sets the user
 `FLEX_ODBC_SAMPLE_DATA` to `test-data`. Registration also requires the
-sidecar's `-TransportEndpoint` plus its trust material (`-TlsCa` and, for
-mutual TLS, the client certificate) or `-TokenFile`, because the driver key
-must carry a usable TLS gRPC configuration. Registration requires elevation; run the
+sidecar's `-TransportEndpoint` plus, for mutual TLS, the client certificate, or
+`-TokenFile`, because the driver key must carry a usable TLS gRPC
+configuration. Server trust comes from the Windows system store, so there is
+no `-TlsCa` option and no `TransportTlsCa` value (ADR 0008 decisions 1-2).
+Registration requires elevation; run the
 script from an elevated shell to avoid the prompt. The default build does not
 register; the Driver Manager steps at the end of CI's `build-test` job run
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup`, which provisions
@@ -83,9 +85,14 @@ Every value is `REG_SZ` and an empty string counts as absent:
 |---|---|
 | `ProtocolType` | Required; `protobuf`, case-insensitive. |
 | `TransportEndpoint` | Required; `https://host[:port]`. |
-| `TransportTlsCa`, `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS material; paths are absolute or relative to the DLL directory. |
+| `TransportTlsCert`, `TransportTlsKey`, `TransportTlsServerName` | TLS client identity and verification name; paths are absolute or relative to the DLL directory. |
 | `TransportTokenFile` | Bearer token file; the only token source. |
 | `SetupSchema`, `SetupProvider` | Setup-only; never satisfy the connection configuration. |
+
+Server trust roots come from the Windows system trust store only; there is no
+`TransportTlsCa` or other trust-root value. A stale `TransportTlsCa` is an
+unknown value and is ignored; a server certificate that does not chain to the
+system store fails establish with `08001` (ADR 0008 decisions 1-2).
 
 `ProtocolType` and `TransportEndpoint` are both required. A loopback endpoint
 needs a client certificate and key pair or a `TransportTokenFile`; a remote
@@ -118,7 +125,7 @@ New-ItemProperty -Path $key -Name Setup -Value 'C:\path\to\flex_odbc_setup.dll' 
 New-ItemProperty -Path $key -Name SetupSchema -Value 'C:\path\to\setup-schema.json' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name ProtocolType -Value 'protobuf' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name TransportEndpoint -Value 'https://sidecar.example.internal:443' -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $key -Name TransportTlsCa -Value 'C:\path\to\ca.pem' -PropertyType String -Force | Out-Null
+# Server trust comes from the Windows system store; there is no TransportTlsCa value.
 New-ItemProperty -Path $key -Name TransportTlsCert -Value 'C:\path\to\client.pem' -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $key -Name TransportTlsKey -Value 'C:\path\to\client-key.pem' -PropertyType String -Force | Out-Null
 ```
@@ -200,6 +207,22 @@ That script builds the release driver, the mock sidecar, and the samples, runs
 golden tiers: the lifecycle against the Rust sample, and `--replay` and
 `--queries` against all three samples.
 
+The gRPC TLS tiers need the fixture's minted CA to be trusted. The release
+driver is system-store-only (ADR 0008 decision 2), so the gate also builds a
+**feature-enabled test DLL** and passes it explicitly to the ABI and `--dll`
+tiers, for example:
+
+```powershell
+cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+```
+
+The `test-trust-roots` feature adds a process-global root injection and two
+non-ODBC test exports (`FlexOdbcTestSetTrustRoots` / `FlexOdbcTestClearTrustRoots`).
+It is off in the release build, so `target\release\flex_odbc.dll` and its
+export table are unchanged. A release DLL is never used for a TLS conformance
+run: a DLL without the seam fails the TLS cases with an explicit "test trust
+seam absent" error instead of silently using the system store.
+
 By hand:
 
 ```powershell
@@ -238,8 +261,8 @@ Without a `--sidecar` command, the `--library` and `--dll` runs use that server:
 ```powershell
 cargo test -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
 cargo build -p flex-odbc-test-harness
-cargo build --release -p flex-odbc
-target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --queries
+cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+target\debug\flex-odbc-test-harness.exe --dll target\test-dll\debug\flex_odbc.dll --queries
 ```
 
 ## Testing a sidecar implementation
@@ -247,12 +270,12 @@ target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll --que
 `test-harness` is a reusable conformance harness for any sidecar implementation,
 not just the samples. The implementer-facing walkthrough of the protocol,
 server lifecycle, paging, SQLSTATE ownership, and testing is
-[docs/sidecar-guide.md](docs/sidecar-guide.md). Build the driver and run the
-CLI against your sidecar:
+[docs/sidecar-guide.md](docs/sidecar-guide.md). Build the feature-enabled test
+driver and run the CLI against your sidecar:
 
 ```powershell
-cargo build --release -p flex-odbc
-cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
+cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+cargo run -p flex-odbc-test-harness -- --dll target\test-dll\debug\flex_odbc.dll `
   --sidecar "path\to\your-sidecar.exe --your-flag"
 ```
 
@@ -293,7 +316,7 @@ $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
   "java -jar samples\java-sample\target\java-sidecar.jar"
 ) -join "`n"
 cargo run -p flex-odbc-test-harness -- --library
-cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll
+cargo run -p flex-odbc-test-harness -- --dll target\test-dll\debug\flex_odbc.dll
 ```
 
 ## Capturing SQL Server baselines

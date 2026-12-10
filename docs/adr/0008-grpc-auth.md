@@ -8,7 +8,10 @@
   token-file source remains. Amended 2026-12-09 by
   `7-grpc-credential-lifecycle-adr`: decision 10 settles the credential
   lifecycle and the host/tooling boundary; deployment automation remains
-  operator-owned tooling. The deployment and operator guide is
+  operator-owned tooling. Amended 2026-12-10 by `7-grpc-system-trust-adr`:
+  decision 1 removes `TransportTlsCa`, decision 2 narrows server trust to the
+  Windows system store only, and decision 11 settles the test-only trust seam.
+  The deployment and operator guide is
   [docs/grpc-deployment.md](../grpc-deployment.md).
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
@@ -18,8 +21,10 @@
   failure), §7 (remote transport needs its own security model), ADR 0001
   (sidecar per environment)
 - **Amends:** ADR 0007 decision 4 by fixing the client-side authentication
-  material, its property keys, and the endpoint rules. It supplies the
-  contract that implements decision 4; it changes no pipe behavior.
+  material, its property keys, and the endpoint rules. Decision 1 also
+  supersedes the `TransportTlsCa` row of ADR 0007 decision 1a's mapping. It
+  supplies the contract that implements decision 4; it changes no pipe
+  behavior.
 - **Wire impact:** none to `proto/*.proto` or `PROTOCOL_VERSION = 1`. A token
   travels as gRPC metadata, not as a `Request` field; TLS and HTTP/2 framing
   are below the envelope.
@@ -41,10 +46,10 @@ The queued `7-grpc-client-auth` task must implement the client, and its brief
 forbids inventing key names before this ADR lands.
 
 Scope of this ADR is the **host-side client material and its configuration
-shape**: trust roots, client certificate and key, server-name override, bearer
-token sources, endpoint scheme rules, local-versus-remote defaults, the
-authentication-to-SQLSTATE mapping, and how a per-request abort unblocks the
-host receive. Server-side
+shape**: server trust (the Windows system store), client certificate and key,
+server-name override, bearer token sources, endpoint scheme rules,
+local-versus-remote defaults, the authentication-to-SQLSTATE mapping, and how
+a per-request abort unblocks the host receive. Server-side
 listener configuration, authorization policy, and audit shipping stay deferred
 (decision 9); credential provisioning and rotation are settled by decision 10.
 
@@ -54,29 +59,34 @@ listener configuration, authorization policy, and audit shipping stay deferred
 
 All authentication values live under the resolved `ODBCINST.INI` driver key
 (ADR 0007 decision 1a), alongside the transport values. They are `REG_SZ`
-strings and are accepted only when `TransportType=grpc`; any of them present
-under `TransportType=pipe` is `InapplicableTransportProperty` and fails
-environment allocation as `IM001`, the rule already applied to a `pipe`
-configuration that names `TransportEndpoint`.
+strings and apply to the gRPC transport, which is the only transport; a stale
+`TransportType` value is not configuration (ADR 0007 decision 6).
 
 | Registry value | Former property key | Required | Shape |
 |---|---|---|---|
-| `TransportTlsCa` | `transport.tls.ca` | no (system roots when absent) | PEM file of trust roots |
 | `TransportTlsCert` | `transport.tls.cert` | conditional | PEM file, client certificate chain |
 | `TransportTlsKey` | `transport.tls.key` | conditional | PEM file, client private key |
 | `TransportTlsServerName` | `transport.tls.server_name` | no | DNS name (verification target; no SNI for an IP literal) |
 | `TransportTokenFile` | `transport.token.file` | no | file path; first line, ASCII-trimmed, is the token |
 
+- `TransportTlsCa` is removed from the accepted host configuration. Server
+  authentication trusts the Windows system store only (decision 2); there is no
+  external PEM root bundle and no replace semantics. A stale
+  `TransportTlsCa` value is an unknown value and is ignored, consistent with
+  the registry-only rule; it selects no roots and is not a configuration
+  error. The outcome is fail-closed: if the sidecar certificate does not chain
+  to the system store, establish fails with `08001`, never with a weaker
+  connection.
 - As with the other driver-key values, an empty value counts as absent.
 - A file path is absolute, or relative to the DLL directory (ADR 0007
   decision 1a). The process CWD is never the base. No environment-variable or
   `~` expansion is performed. (`SetupSchema` is deliberately not the model
   here; the setup engine requires it to be absolute.)
-- Certificates, keys, and trust roots are **PEM only** when configured as
-  files in v1. DER and PKCS#12 files are not read, and the Windows certificate
-  store is not used to select a client certificate or key (decision 10); the
-  system trust store is still consulted when `TransportTlsCa` is absent
-  (decision 2).
+- Client certificates and keys are **PEM only** when configured as files in
+  v1. DER and PKCS#12 files are not read, and the Windows certificate store is
+  not used to select a client certificate or key (decision 10). Server trust
+  roots are not a driver-key value at all: they come from the Windows system
+  store (decision 2).
 - Every endpoint is `https`, so TLS material applies to loopback and remote
   alike; there is no plaintext mode in which TLS keys would be inapplicable.
 - There is no `transport.tls.insecure`, no skip-verify flag, no cipher or ALPN
@@ -86,20 +96,26 @@ configuration that names `TransportEndpoint`.
 
 ### 2. Server authentication and mutual TLS
 
-- `transport.endpoint` always uses `https` with TLS 1.2 or later, with TLS 1.3
+- `TransportEndpoint` always uses `https` with TLS 1.2 or later, with TLS 1.3
   preferred. There is no plaintext mode, for loopback or remote.
-- When `transport.tls.ca` is set, the server certificate chain is validated
-  against exactly those roots; the system store is not also consulted. When it
-  is absent, the Windows system trust store is used. The key selects the root
-  set; it does not add to it.
+- When the channel opens, the server certificate chain is validated against
+  the **Windows system trust store, and only that store**. There is no
+  per-deployment PEM root bundle, no key that replaces or adds to the store,
+  and no custom-root path in the host. An enterprise or private CA is
+  distributed to the machine's system store by OS policy (for example AD
+  CS/GPO), or the sidecar presents a certificate issued by a CA the store
+  already trusts; either way the driver reads the store, not a file. An empty
+  or unreadable store is a local configuration error (`IM001`); a certificate
+  that does not chain is `08001` at establish. Neither case falls back to a
+  weaker trust decision.
 - The server certificate must be valid for the endpoint host, or for
-  `transport.tls.server_name` when that override is set. The override changes
+  `TransportTlsServerName` when that override is set. The override changes
   the name used for SNI and verification; it does not weaken verification.
   It exists for an endpoint reached by IP, a load balancer alias, or a local
   listener whose certificate names a host the client does not otherwise use.
   A DNS name is sent as SNI; an IP-literal override is only the verification
   target (RFC 6066 does not carry an IP in SNI).
-- Mutual TLS is configured by `transport.tls.cert` plus `transport.tls.key`,
+- Mutual TLS is configured by `TransportTlsCert` plus `TransportTlsKey`,
   which must be set together. One without the other is a configuration error
   (`IM001`). The certificate file is the client chain, leaf first; the key is
   an unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1). The pair is
@@ -114,9 +130,9 @@ configuration that names `TransportEndpoint`.
   be configured; at least one credential is required, so an anonymous
   loopback channel is not reachable by configuration.
 - Material is read once at `SQLAllocHandle(ENV)`. There is no in-process
-  reload, rotation, or renegotiation path: a changed certificate or trust root
-  requires a new environment, consistent with ADR 0007 §5's
-  no-reconnect rule.
+  reload, rotation, or renegotiation path: a changed client certificate, or a
+  system store changed after allocation, requires a new environment,
+  consistent with ADR 0007 §5's no-reconnect rule.
 
 ### 3. Bearer token material: the file source only
 
@@ -162,7 +178,7 @@ rotated for a local deployment, is settled by decision 10.
 
 ### 4. Endpoint scheme rules and local-versus-remote defaults
 
-`transport.endpoint` has the grammar `scheme://host[:port]` with no userinfo,
+`TransportEndpoint` has the grammar `scheme://host[:port]` with no userinfo,
 path, query, or fragment. A trailing `/` is accepted as the empty path; any
 other path is rejected. IPv6 literals are bracketed (`[::1]`). The port
 defaults to 443.
@@ -189,7 +205,7 @@ defaults to 443.
 | Aspect | Loopback | Remote |
 |---|---|---|
 | Scheme | `https` | `https` |
-| Server authentication | `transport.tls.ca` or system roots | `transport.tls.ca` or system roots |
+| Server authentication | Windows system trust store | Windows system trust store |
 | Host authentication | mutual TLS or bearer token | mutual TLS required; token optional |
 | Minimum TLS | 1.2 | 1.2 |
 | Anonymous | never | never |
@@ -370,13 +386,13 @@ server or client certificate are **deployment tooling**, not driver behavior:
 - Rotate a client certificate by replacing the host's `TransportTlsCert` and
   `TransportTlsKey` files and allocating a new environment. Rotate a server
   certificate by replacing the sidecar's `--tls-cert` and `--tls-key` files and
-  restarting it. A host that still holds the old trust root, or that sees a
-  certificate that does not validate, reports `08001` at establish; a live
-  environment never picks up a new file.
+  restarting it. A host whose system store does not trust the new
+  certificate, or that sees a certificate that does not validate, reports
+  `08001` at establish; a live environment never picks up a new file.
 - The Windows certificate store is not a client-identity source in v1. There
   is no store or thumbprint key and the host does not enumerate the store to
-  select a client certificate or key; the system trust store is still read
-  when `TransportTlsCa` is absent (decision 2). Tooling may export a
+  select a client certificate or key; the system trust store is the only root
+  set for server authentication (decision 2). Tooling may export a
   certificate and key from the store to PEM and ACL the files; a store-backed
   mode would need its own selection and private-key-access design.
 
@@ -421,11 +437,50 @@ Decision 5's mapping is unchanged; these lifecycle events reuse it:
 | Token rotated or revoked while an environment is live | `08S01` on the next call |
 | New environment allocated with a stale token after the sidecar rotated | `08001` on the first authenticated call |
 | Server or client certificate expired, or rejected by the peer at establish | `08001` |
-| Server still serving an old certificate, or host holding an old trust root | `08001` |
+| Server still serving an old certificate, or a system store that does not trust it | `08001` |
 | Store-only deployment with no PEM material | `IM001` |
 
 No lifecycle event adds a SQLSTATE, a retry, or a reconnect. Recovery is a new
 environment after the material is corrected.
+
+### 11. Test-only trust seam
+
+The conformance tiers need a hermetic TLS server whose certificate is not
+issued by a publicly trusted CA. The production surface is system-store-only
+(decision 2), so the tests must not install a root into the machine or user
+store and must not carry a production configuration key that selects one.
+Instead the host crate exposes a **test-only trust seam** compiled out of the
+release build:
+
+- A Cargo feature `test-trust-roots` on `flex-odbc`, off by default. The
+  release DLL and every shipped artifact are built without it.
+- Under the feature, a process-global trust-root injection is consulted when
+  the gRPC client plan is built. The injected PEM replaces only the root set;
+  hostname verification, the TLS 1.2 floor, the client identity, and the token
+  path are unchanged. A guard installs the roots before `SQLAllocHandle(ENV)`
+  and clears them when dropped; the test tiers remain serialized
+  (`--test-threads=1`).
+- `flex-odbc-test-support` enables the feature and wraps the guard, so the
+  fixture hands the server certificate PEM to the seam instead of writing
+  `TransportTlsCa` into the driver key.
+- The same feature adds two non-ODBC C exports to a **test DLL** build
+  (`FlexOdbcTestSetTrustRoots` / `FlexOdbcTestClearTrustRoots`) so the ABI and
+  separate-DLL conformance tiers can inject roots into a loaded DLL. They use
+  the same `extern "system"` and guard boundary rules as the ODBC exports and
+  validate the pointer and length before copying. They are absent from the
+  release DLL and from `sdk/abi-tests/exported-symbols.txt`, and they do not
+  change the ODBC export table the gate checks.
+- The gate builds the feature-enabled DLL as a distinct artifact and passes it
+  explicitly to the ABI tests and the `--dll` tier; the release
+  `flex_odbc.dll` is never used for a TLS conformance run. If a DLL without
+  the seam is loaded, the TLS cases fail with an explicit "test trust seam
+  absent" error rather than silently falling back to the system store.
+- The seam is unreachable from a driver key, DSN, connection string, or
+  environment variable. It exists only in a test artifact compiled with the
+  feature.
+
+This decision adds no wire field, SQLSTATE, or production configuration.
+Rejected alternatives are in the next section.
 
 ## Alternatives considered
 
@@ -434,6 +489,23 @@ environment after the material is corrected.
   precedence ambiguous.
 - **A skip-verify or insecure key.** Rejected by ADR 0007 decision 4; such a
   key turns a deployment error into a silent downgrade.
+- **Keeping `TransportTlsCa` as an optional PEM root bundle.** Rejected: it is
+  a second trust model alongside the OS store, bypasses enterprise certificate
+  policy, and makes the trust decision depend on a driver-key file. The system
+  store already provides policy-driven distribution; a deployment that needs a
+  private root installs it through OS policy (decision 2).
+- **A hidden environment override or a production test key.** Rejected: it is
+  reachable from production and defeats the single-source rule. The test seam
+  is compiled out of the release build (decision 11).
+- **Installing the test CA into the Windows Root store.** Rejected: it mutates
+  global machine state, may require interactive consent for the Current User
+  store, and leaves cleanup to the test. The default gate stays hermetic and
+  side-effect free.
+- **Skipping TLS verification or using plaintext in tests.** Rejected by ADR
+  0007 decision 4; a test-only bypass also risks becoming a production path.
+- **Running TLS conformance only in-process and dropping the DLL tier.**
+  Rejected: it loses the FFI-boundary and separate-DLL coverage. The
+  feature-gated test DLL keeps both tiers (decision 11).
 - **Bearer token instead of mutual TLS for remote.** Rejected: ADR 0007
   requires mutual TLS so the sidecar authenticates the host; a token is a
   weaker shared secret and does not satisfy that decision.
@@ -466,20 +538,27 @@ environment after the material is corrected.
   deployment. It remains a future decision (decision 10).
 - **Auth keys in the registry.** Accepted by the registry-only configuration
   change (ADR 0007 decision 1a). Only paths and non-secret names go in the
-  driver key; the certificate, key, trust-root, and token contents stay in
-  files.
+  driver key; the certificate, key, and token contents stay in files, and
+  trust roots come from the Windows system store (decision 2).
 - **An `ipc.abort.grace.ms` key.** Rejected for v1: the abort sentinel makes
   `recv` return deterministically, so there is no grace window to tune
   (decision 6).
 
 ## Consequences and risks
 
-- The values are additive and grpc-only, so every existing pipe configuration
-  and deployment is unaffected.
-- A remote deployment must provision a trust root and a client certificate.
-  A loopback deployment must provision a server certificate or trust root,
-  plus either a client certificate or a token; a loopback token must live in
-  an ACL-restricted file, which is the only token source.
+- The authentication values are grpc-only; the gRPC-only flip removed pipe, so
+  there is no pipe configuration to affect.
+- A remote deployment must provision a client certificate and a server
+  certificate that chains to the Windows system store. A loopback deployment
+  must provision a server certificate that chains to the system store, plus
+  either a client certificate or a token; a loopback token must live in an
+  ACL-restricted file, which is the only token source. A private or enterprise
+  root is distributed to the machine store by OS policy, never named in the
+  driver key.
+- `TransportTlsCa` is no longer configuration. A stale value is an unknown
+  value and ignored; a server certificate that does not chain to the system
+  store fails closed at establish (`08001`). The failure is a deployment
+  defect, not a reason to weaken trust.
 - File-based material relies on deployment ACLs; the host can check
   readability but cannot enforce who else may read the file.
 - No in-process rotation or reconnect means a revoked credential is recovered
@@ -489,12 +568,20 @@ environment after the material is corrected.
   sidecar enforces, and issuance, distribution, and rotation ordering are
   deployment tooling (decision 10). No provisioning or rotation automation
   ships in this repository.
+- The TLS conformance tiers use the feature-gated trust-root seam (decision
+  11). The release DLL, its ODBC export table, and production behavior are
+  unchanged; the seam is compiled only into a test artifact.
 - The client-auth task implements the parsing and validation in
   `sdk/src/config.rs`, the TLS/token client in the gRPC transport, and the
   replacement of the host-only `IM001` branch in
   `sdk/src/odbc/ffi/env.rs`. The server SDK tasks implement the matching
   validation; a server that accepts a call without the required credential
   violates this ADR.
+- The `7-grpc-system-trust` task removes `TransportTlsCa` from
+  `sdk/src/config.rs`, makes `sdk/src/transport.rs` use the native store
+  unconditionally, replaces the fixture's driver-key writes with the test
+  seam, and updates the ABI, harness, and script tiers. It changes no wire
+  field or SQLSTATE.
 - `PROTOCOL_VERSION = 1` and the pipe wire format are unchanged.
 
 ## Implementation status
@@ -526,11 +613,20 @@ environment after the material is corrected.
 - **Deployment guide, documented (`7-grpc-deployment-docs`).**
   [docs/grpc-deployment.md](../grpc-deployment.md) records the operator
   surface: the gRPC-only build, key reference, loopback and remote examples,
-  endpoint/trust-root rules, provisioning, the credential lifecycle and
+  endpoint and system-trust rules, provisioning, the credential lifecycle and
   rotation runbook, failure SQLSTATEs, and the timeout/idle policy. ADR 0007
   remains the parent decision for selector, framing, session fate, and the
   security model.
-- **Queued:** authorization policy and audit shipping. Credential issuance,
-  token and certificate distribution, and rotation ordering are deployment
-  tooling outside this repository (decision 10); the host contract for them is
-  settled.
+- **System trust only, designed (`7-grpc-system-trust-adr`).** Decision 1
+  removes `TransportTlsCa`; decision 2 makes the Windows system store the only
+  server-trust source; decision 11 settles the test-only trust seam. The
+  deployment guide, `BUILD.md`, and the sidecar guide no longer name the key.
+  The implementation is queued as `7-grpc-system-trust`: it removes the key
+  from `sdk/src/config.rs`, makes the transport use the native store
+  unconditionally, and moves the conformance fixture to the feature-gated
+  test seam. Until that task lands, the code still reads the key; this ADR is
+  the contract.
+- **Queued:** the `7-grpc-system-trust` implementation, authorization policy,
+  and audit shipping. Credential issuance, token and certificate
+  distribution, and rotation ordering are deployment tooling outside this
+  repository (decision 10); the host contract for them is settled.
