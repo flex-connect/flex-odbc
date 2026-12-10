@@ -33,8 +33,10 @@ import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
+import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Parameter;
+import dev.flexconnect.odbc.proto.RefreshAuthResponse;
 import dev.flexconnect.odbc.view.ResponseFactory;
 import dev.flexconnect.odbc.view.ResultProjection;
 import java.nio.file.Path;
@@ -57,6 +59,8 @@ public final class CsvBackend implements SidecarBackend {
     private final Map<Long, Long> activeStatement = new HashMap<>();
     // Connections on which `set nocount on` suppresses affected-row counts.
     private final Set<Long> nocount = new HashSet<>();
+    // The access token held per open connection after a refresh.
+    private final Map<Long, HeldToken> tokens = new HashMap<>();
     private long nextConnectionId = 1;
 
     private CsvBackend(SampleData data) {
@@ -85,6 +89,7 @@ public final class CsvBackend implements SidecarBackend {
         prepared.clear();
         activeStatement.clear();
         nocount.clear();
+        HeldToken.clearAll(tokens);
         return ResponseFactory.success(0);
     }
 
@@ -182,6 +187,7 @@ public final class CsvBackend implements SidecarBackend {
             dropPrepared(connectionId);
             activeStatement.remove(connectionId);
             nocount.remove(connectionId);
+            dropToken(connectionId);
             return ResponseFactory.success(connectionId);
         }
         return ResponseFactory.failure("08003", "connection not open");
@@ -194,7 +200,33 @@ public final class CsvBackend implements SidecarBackend {
         dropPrepared(connectionId);
         activeStatement.remove(connectionId);
         nocount.remove(connectionId);
+        dropToken(connectionId);
         return ResponseFactory.success(connectionId);
+    }
+
+    @Override
+    public RefreshAuthResponse refreshAuth(long connectionId, OAuth2Auth auth) {
+        boolean connected = Boolean.TRUE.equals(connections.get(connectionId));
+        HeldToken.RefreshOutcome outcome =
+                HeldToken.apply(connected, connectionId, auth, tokens);
+        if (!outcome.success()) {
+            return ResponseFactory.refreshAuthFailure(
+                    outcome.sqlState(), outcome.errorMessage());
+        }
+        return ResponseFactory.refreshAuthSuccess();
+    }
+
+    /** Drop and zeroize a connection's held token. */
+    private void dropToken(long connectionId) {
+        HeldToken token = tokens.remove(connectionId);
+        if (token != null) {
+            token.clear();
+        }
+    }
+
+    /** The held token for a connection; used by tests. */
+    HeldToken heldToken(long connectionId) {
+        return tokens.get(connectionId);
     }
 
     @Override

@@ -3,10 +3,12 @@ package dev.flexconnect.odbc.backend;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
+import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.OperationStatus;
 import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.proto.Parameter;
+import dev.flexconnect.odbc.proto.RefreshAuthResponse;
 import dev.flexconnect.odbc.proto.Row;
 import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
@@ -17,9 +19,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -1395,5 +1400,141 @@ class CsvBackendTest {
 
         assertEquals(1, page.getRowsCount());
         assertTrue(page.getHasMore());
+    }
+
+    private static OAuth2Auth oauth2(String token, String tokenType) {
+        return OAuth2Auth.newBuilder()
+            .setAccessToken(token)
+            .setTokenType(tokenType)
+            .setExpiresAtUnixSeconds(1800)
+            .setScope("read")
+            .setIssuer("issuer")
+            .build();
+    }
+
+    @Test
+    void refreshAuthAcceptsAndReplacesTheHeldToken() {
+        Connected fixture = connected();
+        CsvBackend backend = fixture.backend();
+        long connectionId = fixture.connectionId();
+
+        RefreshAuthResponse first =
+            backend.refreshAuth(connectionId, oauth2("first", "Bearer"));
+        assertTrue(first.getSuccess());
+        assertTrue(first.getSqlState().isEmpty());
+        assertTrue(first.getErrorMessage().isEmpty());
+        assertEquals("first", backend.heldToken(connectionId).accessToken());
+
+        RefreshAuthResponse second =
+            backend.refreshAuth(connectionId, oauth2("second", "bearer"));
+        assertTrue(second.getSuccess());
+        assertEquals("second", backend.heldToken(connectionId).accessToken());
+    }
+
+    @Test
+    void refreshAuthRejectsAnUnknownClosedOrFreedConnection() {
+        Connected fixture = connected();
+        CsvBackend backend = fixture.backend();
+        long connectionId = fixture.connectionId();
+
+        assertEquals("08003",
+            backend.refreshAuth(99, oauth2("token", "Bearer")).getSqlState());
+        assertTrue(backend.disconnect(connectionId).getSuccess());
+        assertEquals("08003",
+            backend.refreshAuth(connectionId, oauth2("token", "Bearer")).getSqlState());
+
+        long other = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(other, "DSN=mock").getSuccess());
+        assertTrue(backend.freeConnect(other).getSuccess());
+        assertEquals("08003",
+            backend.refreshAuth(other, oauth2("token", "Bearer")).getSqlState());
+    }
+
+    @Test
+    void refreshAuthRejectsMalformedMaterialAndKeepsTheHeldToken() {
+        Connected fixture = connected();
+        CsvBackend backend = fixture.backend();
+        long connectionId = fixture.connectionId();
+        assertTrue(backend.refreshAuth(connectionId, oauth2("kept", "Bearer")).getSuccess());
+
+        OAuth2Auth[] malformed = {
+            null,
+            oauth2("", "Bearer"),
+            oauth2("replacement", ""),
+            oauth2("replacement", "Basic"),
+        };
+        for (OAuth2Auth auth : malformed) {
+            RefreshAuthResponse reply = backend.refreshAuth(connectionId, auth);
+            assertFalse(reply.getSuccess());
+            assertEquals("HY000", reply.getSqlState());
+            assertEquals("kept", backend.heldToken(connectionId).accessToken());
+        }
+    }
+
+    @Test
+    void disconnectDropsAndZeroizesTheHeldToken() {
+        Connected fixture = connected();
+        CsvBackend backend = fixture.backend();
+        long connectionId = fixture.connectionId();
+        assertTrue(backend.refreshAuth(connectionId, oauth2("first", "Bearer")).getSuccess());
+        AtomicBoolean zeroized = new AtomicBoolean();
+        backend.heldToken(connectionId).setZeroizeProbe(() -> zeroized.set(true));
+
+        assertTrue(backend.disconnect(connectionId).getSuccess());
+
+        assertTrue(zeroized.get());
+        assertNull(backend.heldToken(connectionId));
+    }
+
+    @Test
+    void freeConnectDropsAndZeroizesTheHeldToken() {
+        Connected fixture = connected();
+        CsvBackend backend = fixture.backend();
+        long connectionId = fixture.connectionId();
+        assertTrue(backend.refreshAuth(connectionId, oauth2("first", "Bearer")).getSuccess());
+        AtomicBoolean zeroized = new AtomicBoolean();
+        backend.heldToken(connectionId).setZeroizeProbe(() -> zeroized.set(true));
+
+        assertTrue(backend.freeConnect(connectionId).getSuccess());
+
+        assertTrue(zeroized.get());
+        assertNull(backend.heldToken(connectionId));
+    }
+
+    @Test
+    void aReplacedTokenIsZeroized() {
+        Connected fixture = connected();
+        CsvBackend backend = fixture.backend();
+        long connectionId = fixture.connectionId();
+        assertTrue(backend.refreshAuth(connectionId, oauth2("first", "Bearer")).getSuccess());
+        AtomicInteger zeroized = new AtomicInteger();
+        backend.heldToken(connectionId).setZeroizeProbe(zeroized::incrementAndGet);
+
+        assertTrue(backend.refreshAuth(connectionId, oauth2("second", "Bearer")).getSuccess());
+
+        assertEquals(1, zeroized.get());
+        assertEquals("second", backend.heldToken(connectionId).accessToken());
+    }
+
+    @Test
+    void freeEnvDropsEveryHeldToken() {
+        Connected fixture = connected();
+        CsvBackend backend = fixture.backend();
+        long first = fixture.connectionId();
+        assertTrue(backend.refreshAuth(first, oauth2("first", "Bearer")).getSuccess());
+        long second = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(second, "DSN=mock").getSuccess());
+        assertTrue(backend.refreshAuth(second, oauth2("second", "Bearer")).getSuccess());
+        AtomicBoolean firstZeroized = new AtomicBoolean();
+        AtomicBoolean secondZeroized = new AtomicBoolean();
+        backend.heldToken(first).setZeroizeProbe(() -> firstZeroized.set(true));
+        backend.heldToken(second).setZeroizeProbe(() -> secondZeroized.set(true));
+
+        assertTrue(backend.freeEnv().getSuccess());
+
+        assertTrue(firstZeroized.get());
+        assertTrue(secondZeroized.get());
+        assertNull(backend.heldToken(first));
+        assertNull(backend.heldToken(second));
     }
 }

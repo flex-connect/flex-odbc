@@ -19,6 +19,9 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     private readonly Dictionary<ulong, OdbcConnection?> connections = new();
     private readonly Dictionary<(ulong Connection, ulong Statement), string> prepared = new();
+    // The access token held per open connection after a refresh. The ODBC
+    // backend holds it for later operations without applying it itself.
+    private readonly Dictionary<ulong, HeldToken> tokens = new();
     private ulong nextConnectionId = 1;
 
     public OperationResponse AllocEnv()
@@ -30,6 +33,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
     {
         DisposeConnections();
         prepared.Clear();
+        RefreshAuthRules.ClearAll(tokens);
         return ResponseFactory.Success();
     }
 
@@ -94,6 +98,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
             connection.Dispose();
             connections[connectionId] = null;
             DropPrepared(connectionId);
+            DropToken(connectionId);
             return ResponseFactory.Success(connectionId);
         }
         return ResponseFactory.Failure("08003", "connection not open");
@@ -106,7 +111,30 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
             connection?.Dispose();
         }
         DropPrepared(connectionId);
+        DropToken(connectionId);
         return ResponseFactory.Success(connectionId);
+    }
+
+    public RefreshAuthResponse RefreshAuth(ulong connectionId, OAuth2Auth? auth)
+    {
+        bool connected = connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            && connection is not null;
+        return RefreshAuthRules.Apply(connected, connectionId, auth, tokens);
+    }
+
+    /// <summary>Drop and zeroize a connection's held token.</summary>
+    private void DropToken(ulong connectionId)
+    {
+        if (tokens.Remove(connectionId, out HeldToken? token))
+        {
+            token.Clear();
+        }
+    }
+
+    /// <summary>The held token for a connection; used by tests.</summary>
+    internal HeldToken? HeldTokenForTest(ulong connectionId)
+    {
+        return tokens.TryGetValue(connectionId, out HeldToken? token) ? token : null;
     }
 
     public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
@@ -540,6 +568,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
     public void Dispose()
     {
         DisposeConnections();
+        RefreshAuthRules.ClearAll(tokens);
     }
 
     private void DisposeConnections()

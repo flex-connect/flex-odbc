@@ -22,6 +22,7 @@ public interface ISidecarBackend
         AuthMaterial? auth = null);
     OperationResponse Disconnect(ulong connectionId);
     OperationResponse FreeConnect(ulong connectionId);
+    RefreshAuthResponse RefreshAuth(ulong connectionId, OAuth2Auth? auth);
     OperationResponse FreeStmt(ulong connectionId, ulong statementId);
     OperationResponse Prepare(ulong connectionId, ulong statementId, string query);
     DescribeParamResponse DescribeParam(

@@ -50,6 +50,22 @@ public class OdbcBackendTests
     }
 
     [Fact]
+    public void RefreshAuthRejectsANonOpenConnection()
+    {
+        using var backend = new OdbcBackend();
+        var auth = new OAuth2Auth
+        {
+            AccessToken = "token",
+            TokenType = "Bearer",
+        };
+        ulong allocated = backend.AllocConnect().ConnectionId;
+
+        Assert.Equal("08003", backend.RefreshAuth(99, auth).SqlState);
+        Assert.Equal("08003", backend.RefreshAuth(allocated, auth).SqlState);
+        Assert.True(backend.FreeConnect(allocated).Success);
+    }
+
+    [Fact]
     public void AllocatesAndFreesConnections()
     {
         using var backend = new OdbcBackend();

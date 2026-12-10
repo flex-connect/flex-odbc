@@ -23,6 +23,8 @@ public sealed class CsvBackend : ISidecarBackend
     private readonly Dictionary<ulong, ulong> activeStatement = new();
     // Connections on which `set nocount on` suppresses affected-row counts.
     private readonly HashSet<ulong> nocount = new();
+    // The access token held per open connection after a refresh.
+    private readonly Dictionary<ulong, HeldToken> tokens = new();
     private ulong nextConnectionId = 1;
 
     private CsvBackend(SampleData data)
@@ -53,6 +55,7 @@ public sealed class CsvBackend : ISidecarBackend
         cursors.Clear();
         prepared.Clear();
         activeStatement.Clear();
+        RefreshAuthRules.ClearAll(tokens);
         return ResponseFactory.Success();
     }
 
@@ -164,6 +167,7 @@ public sealed class CsvBackend : ISidecarBackend
             DropPrepared(connectionId);
             activeStatement.Remove(connectionId);
             nocount.Remove(connectionId);
+            DropToken(connectionId);
             return ResponseFactory.Success(connectionId);
         }
         return ResponseFactory.Failure("08003", "connection not open");
@@ -176,7 +180,29 @@ public sealed class CsvBackend : ISidecarBackend
         DropPrepared(connectionId);
         activeStatement.Remove(connectionId);
         nocount.Remove(connectionId);
+        DropToken(connectionId);
         return ResponseFactory.Success(connectionId);
+    }
+
+    public RefreshAuthResponse RefreshAuth(ulong connectionId, OAuth2Auth? auth)
+    {
+        bool connected = connections.TryGetValue(connectionId, out bool open) && open;
+        return RefreshAuthRules.Apply(connected, connectionId, auth, tokens);
+    }
+
+    /// <summary>Drop and zeroize a connection's held token.</summary>
+    private void DropToken(ulong connectionId)
+    {
+        if (tokens.Remove(connectionId, out HeldToken? token))
+        {
+            token.Clear();
+        }
+    }
+
+    /// <summary>The held token for a connection; used by tests.</summary>
+    internal HeldToken? HeldTokenForTest(ulong connectionId)
+    {
+        return tokens.TryGetValue(connectionId, out HeldToken? token) ? token : null;
     }
 
     public OperationResponse FreeStmt(ulong connectionId, ulong statementId)

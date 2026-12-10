@@ -3,8 +3,10 @@ package dev.flexconnect.odbc.backend;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
+import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Parameter;
+import dev.flexconnect.odbc.proto.RefreshAuthResponse;
 import java.util.List;
 
 /** The implementer surface for the versioned sidecar protocol. */
@@ -31,6 +33,9 @@ public interface SidecarBackend {
     OperationResponse disconnect(long connectionId);
 
     OperationResponse freeConnect(long connectionId);
+
+    /** Replace the access token a connection holds for later operations. */
+    RefreshAuthResponse refreshAuth(long connectionId, OAuth2Auth auth);
 
     OperationResponse freeStmt(long connectionId, long statementId);
 

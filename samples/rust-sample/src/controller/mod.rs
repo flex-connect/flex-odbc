@@ -90,9 +90,18 @@ impl RequestRouter {
                     close: false,
                 };
             }
-            request::Body::RefreshAuth(_) => {
-                // The sample does not advertise `supports_auth_refresh`.
-                ResponseFactory::failure("HY000", "refresh_auth is not supported")
+            request::Body::RefreshAuth(refresh) => {
+                return RoutingResult {
+                    response: ResponseFactory::refresh_auth_response(
+                        request_id,
+                        ConnectionHandler::refresh_auth(
+                            backend,
+                            refresh.connection_id,
+                            refresh.auth.as_ref(),
+                        ),
+                    ),
+                    close: false,
+                };
             }
             request::Body::Connect(connect) => ConnectionHandler::connect(
                 backend,
@@ -305,6 +314,76 @@ impl RequestRouter {
         RoutingResult {
             response: ResponseFactory::response(request_id, response::Body::Operation(operation)),
             close,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flex_odbc_proto::{
+        HelloRequest, OAuth2Auth, RefreshAuthRequest, Request, request, response,
+    };
+
+    use super::RequestRouter;
+    use crate::PROTOCOL_VERSION;
+    use crate::backend::Backend;
+    use crate::test_support::backend;
+
+    fn request(request_id: u64, body: request::Body) -> Request {
+        Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id,
+            body: Some(body),
+        }
+    }
+
+    #[test]
+    fn hello_advertises_auth_refresh() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(1, request::Body::Hello(HelloRequest::default())),
+            &mut backend,
+        );
+
+        match routed.response.body {
+            Some(response::Body::Hello(hello)) => {
+                assert!(hello.supports_auth_refresh);
+                assert!(hello.supports_auth_material);
+                assert!(hello.supports_auth_config);
+                assert!(hello.supports_static_cursor);
+                assert!(!hello.supports_cancel);
+            }
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn refresh_auth_replies_with_its_own_body() {
+        let mut backend = backend();
+        let connection_id = backend.alloc_connect().connection_id;
+        assert!(backend.connect(connection_id, "DSN=mock", None).success);
+
+        let routed = RequestRouter::route(
+            request(
+                2,
+                request::Body::RefreshAuth(RefreshAuthRequest {
+                    connection_id,
+                    auth: Some(OAuth2Auth {
+                        access_token: "refreshed".to_owned(),
+                        token_type: "Bearer".to_owned(),
+                        ..Default::default()
+                    }),
+                }),
+            ),
+            &mut backend,
+        );
+
+        match routed.response.body {
+            Some(response::Body::RefreshAuth(reply)) => {
+                assert!(reply.success);
+                assert!(reply.sql_state.is_empty());
+            }
+            other => panic!("expected a refresh_auth reply, got {other:?}"),
         }
     }
 }

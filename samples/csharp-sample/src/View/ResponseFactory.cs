@@ -112,7 +112,40 @@ public static class ResponseFactory
                 SupportsAuthMaterial = true,
                 SupportsAuthConfig = true,
                 SupportsStaticCursor = supportsStaticCursor,
+                // The backend holds and replaces one access token per connection.
+                SupportsAuthRefresh = true,
             },
+        };
+    }
+
+    /// <summary>A successful access-token replacement.</summary>
+    public static RefreshAuthResponse RefreshAuthSuccess()
+    {
+        return new RefreshAuthResponse { Success = true };
+    }
+
+    /// <summary>
+    /// A refused access-token replacement: <c>08003</c> for a connection that
+    /// is not open, <c>HY000</c> for malformed material or a backend without a
+    /// token.
+    /// </summary>
+    public static RefreshAuthResponse RefreshAuthFailure(string sqlState, string message)
+    {
+        return new RefreshAuthResponse
+        {
+            Success = false,
+            SqlState = sqlState,
+            ErrorMessage = message,
+        };
+    }
+
+    public static Response RefreshAuth(ulong requestId, RefreshAuthResponse reply)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            RefreshAuth = reply,
         };
     }
 

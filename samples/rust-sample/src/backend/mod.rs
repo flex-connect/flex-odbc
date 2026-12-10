@@ -2,9 +2,11 @@
 //! state and answers each protocol operation.
 
 mod csv_backend;
+mod held_token;
 
 use flex_odbc_proto::{
-    AuthMaterial, DescribeParamResponse, GetInfoResponse, OperationResponse, Parameter,
+    AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth, OperationResponse, Parameter,
+    RefreshAuthResponse,
 };
 
 use crate::model::{
@@ -47,6 +49,16 @@ pub trait Backend {
 
     /// Release a connection object.
     fn free_connect(&mut self, connection_id: u64) -> OperationResponse;
+
+    /// Replace the access token a connection holds for later operations.
+    /// A backend that has no per-connection token rejects the frame.
+    fn refresh_auth(
+        &mut self,
+        _connection_id: u64,
+        _auth: Option<&OAuth2Auth>,
+    ) -> RefreshAuthResponse {
+        ResponseFactory::refresh_auth_failure("HY000", "refresh_auth is not supported")
+    }
 
     /// Prepare SQL text on a statement, returning its result metadata when the
     /// catalog knows the query.

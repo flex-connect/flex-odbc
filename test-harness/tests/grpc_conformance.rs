@@ -8,6 +8,13 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
+use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
+use flex_odbc_proto::tonic::transport::{Certificate, Channel, ClientTlsConfig, Endpoint};
+use flex_odbc_proto::{
+    AllocConnectRequest, AllocEnvRequest, ConnectRequest, DisconnectRequest, ExecDirectRequest,
+    FreeEnvRequest, HelloRequest, OAuth2Auth, RefreshAuthRequest, Request, Response, request,
+    response,
+};
 use flex_odbc_test_harness::grpc_conformance::{
     GrpcConfig, GrpcConfigOptions, Pki, StubCall, StubFactory, WAIT, start_csv_server,
     wait_for_live,
@@ -858,6 +865,324 @@ fn cli_lifecycle_and_query_waves_pass() {
             .any(|line| !line.contains("pending") && line.ends_with(" passed, 0 failed")),
         "the query summary should end 0 failed: {output}"
     );
+}
+
+fn envelope(request_id: u64, body: request::Body) -> Request {
+    Request {
+        protocol_version: 1,
+        request_id,
+        body: Some(body),
+    }
+}
+
+fn oauth2(access_token: &str) -> OAuth2Auth {
+    OAuth2Auth {
+        access_token: access_token.to_owned(),
+        token_type: "Bearer".to_owned(),
+        ..Default::default()
+    }
+}
+
+async fn call_sidecar(
+    client: &mut SidecarClient<Channel>,
+    token: &str,
+    request: Request,
+) -> Response {
+    let mut tonic_request = flex_odbc_proto::tonic::Request::new(request);
+    tonic_request.metadata_mut().insert(
+        "authorization",
+        format!("Bearer {token}")
+            .parse()
+            .expect("authorization metadata"),
+    );
+    tokio::time::timeout(WAIT, client.call(tonic_request))
+        .await
+        .expect("the sidecar call completes")
+        .expect("the sidecar call succeeds")
+        .into_inner()
+}
+
+fn operation(response: Response) -> flex_odbc_proto::OperationResponse {
+    match response.body {
+        Some(response::Body::Operation(operation)) => operation,
+        other => panic!("expected an operation reply, got {other:?}"),
+    }
+}
+
+fn refresh_reply(response: Response) -> flex_odbc_proto::RefreshAuthResponse {
+    match response.body {
+        Some(response::Body::RefreshAuth(reply)) => reply,
+        other => panic!("expected a refresh_auth reply, got {other:?}"),
+    }
+}
+
+async fn open_client(pki: &Pki, port: u16) -> SidecarClient<Channel> {
+    let endpoint =
+        Endpoint::from_shared(format!("https://127.0.0.1:{port}")).expect("gRPC endpoint");
+    let endpoint = endpoint
+        .tls_config(
+            ClientTlsConfig::new()
+                .ca_certificate(Certificate::from_pem(pki.server_cert.clone()))
+                .domain_name("localhost"),
+        )
+        .expect("client TLS");
+    SidecarClient::new(endpoint.connect().await.expect("connect the test channel"))
+}
+
+#[test]
+fn csv_sample_drives_the_refresh_wire_contract() {
+    let sample_data = flex_odbc_test_support::EnvGuard::new();
+    sample_data.set(
+        flex_odbc_test_harness::SAMPLE_DATA_ENV,
+        flex_odbc_test_harness::query_baselines::data_dir(),
+    );
+    let pki = Pki::generate();
+    let server = start_csv_server(&pki, Some(TOKEN), None);
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    runtime.block_on(async {
+        let mut client = open_client(&pki, server.local_addr().port()).await;
+
+        let hello = call_sidecar(
+            &mut client,
+            TOKEN,
+            envelope(1, request::Body::Hello(HelloRequest::default())),
+        )
+        .await;
+        match hello.body {
+            Some(response::Body::Hello(hello)) => {
+                assert!(hello.supports_auth_refresh, "the sample advertises refresh");
+            }
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+
+        let env = operation(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(2, request::Body::AllocEnv(AllocEnvRequest {})),
+            )
+            .await,
+        );
+        assert!(env.success);
+
+        let allocated = operation(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(3, request::Body::AllocConnect(AllocConnectRequest {})),
+            )
+            .await,
+        );
+        assert!(allocated.success);
+        let connection_id = allocated.connection_id;
+
+        let connected = operation(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(
+                    4,
+                    request::Body::Connect(ConnectRequest {
+                        connection_string: "DSN=mock".to_owned(),
+                        connection_id,
+                        auth: None,
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(connected.success, "connect: {:?}", connected.sql_state);
+
+        let refreshed = refresh_reply(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(
+                    5,
+                    request::Body::RefreshAuth(RefreshAuthRequest {
+                        connection_id,
+                        auth: Some(oauth2("refreshed-access-token")),
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(refreshed.success);
+        assert!(refreshed.sql_state.is_empty());
+
+        let malformed = refresh_reply(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(
+                    6,
+                    request::Body::RefreshAuth(RefreshAuthRequest {
+                        connection_id,
+                        auth: Some(oauth2("")),
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(!malformed.success);
+        assert_eq!(malformed.sql_state, "HY000");
+
+        let executed = operation(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(
+                    7,
+                    request::Body::ExecDirect(ExecDirectRequest {
+                        connection_id,
+                        statement_id: 1,
+                        query: "select customer_id from customers order by customer_id".to_owned(),
+                        max_rows: 0,
+                        ..Default::default()
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(executed.success, "the session stays usable");
+
+        let disconnected = operation(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(
+                    8,
+                    request::Body::Disconnect(DisconnectRequest { connection_id }),
+                ),
+            )
+            .await,
+        );
+        assert!(disconnected.success);
+
+        let closed = refresh_reply(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(
+                    9,
+                    request::Body::RefreshAuth(RefreshAuthRequest {
+                        connection_id,
+                        auth: Some(oauth2("after-disconnect")),
+                    }),
+                ),
+            )
+            .await,
+        );
+        assert!(!closed.success);
+        assert_eq!(closed.sql_state, "08003");
+
+        let freed = operation(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(10, request::Body::FreeEnv(FreeEnvRequest {})),
+            )
+            .await,
+        );
+        assert!(freed.success);
+    });
+}
+
+#[test]
+fn sidecar_without_the_capability_stays_usable() {
+    let pki = Pki::generate();
+    let server = flex_odbc_test_harness::grpc_conformance::GrpcServer::start(
+        flex_odbc_test_harness::grpc_conformance::server_config(&pki, Some(TOKEN), None),
+        StubFactory::ok(),
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .expect("test runtime");
+
+    runtime.block_on(async {
+        let mut client = open_client(&pki, server.local_addr().port()).await;
+
+        let hello = call_sidecar(
+            &mut client,
+            TOKEN,
+            envelope(1, request::Body::Hello(HelloRequest::default())),
+        )
+        .await;
+        match hello.body {
+            Some(response::Body::Hello(hello)) => {
+                assert!(
+                    !hello.supports_auth_refresh,
+                    "the stub advertises no refresh"
+                );
+            }
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+
+        assert!(
+            operation(
+                call_sidecar(
+                    &mut client,
+                    TOKEN,
+                    envelope(2, request::Body::AllocEnv(AllocEnvRequest {})),
+                )
+                .await,
+            )
+            .success
+        );
+        let connection_id = operation(
+            call_sidecar(
+                &mut client,
+                TOKEN,
+                envelope(3, request::Body::AllocConnect(AllocConnectRequest {})),
+            )
+            .await,
+        )
+        .connection_id;
+        assert!(
+            operation(
+                call_sidecar(
+                    &mut client,
+                    TOKEN,
+                    envelope(
+                        4,
+                        request::Body::Connect(ConnectRequest {
+                            connection_string: "DSN=mock".to_owned(),
+                            connection_id,
+                            auth: None,
+                        }),
+                    ),
+                )
+                .await,
+            )
+            .success
+        );
+        assert!(
+            operation(
+                call_sidecar(
+                    &mut client,
+                    TOKEN,
+                    envelope(
+                        5,
+                        request::Body::ExecDirect(ExecDirectRequest {
+                            connection_id,
+                            statement_id: 1,
+                            query: "select 1".to_owned(),
+                            max_rows: 0,
+                            ..Default::default()
+                        }),
+                    ),
+                )
+                .await,
+            )
+            .success,
+            "a sidecar without the capability keeps its connection usable"
+        );
+    });
 }
 
 #[test]

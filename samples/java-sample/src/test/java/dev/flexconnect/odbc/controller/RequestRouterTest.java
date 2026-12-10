@@ -12,7 +12,9 @@ import dev.flexconnect.odbc.proto.GetColumnsRequest;
 import dev.flexconnect.odbc.proto.GetInfoRequest;
 import dev.flexconnect.odbc.proto.GetTablesRequest;
 import dev.flexconnect.odbc.proto.HelloRequest;
+import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.PrepareRequest;
+import dev.flexconnect.odbc.proto.RefreshAuthRequest;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
@@ -40,6 +42,52 @@ class RequestRouterTest {
         assertEquals(Response.BodyCase.HELLO, result.response().getBodyCase());
         assertEquals(1, result.response().getHello().getVersion());
         assertEquals(5L, result.response().getRequestId());
+        assertTrue(result.response().getHello().getSupportsAuthRefresh());
+    }
+
+    @Test
+    void dispatchesRefreshAuthToItsOwnReplyBody() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(17)
+            .setRefreshAuth(RefreshAuthRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setAuth(OAuth2Auth.newBuilder()
+                    .setAccessToken("refreshed")
+                    .setTokenType("Bearer")))
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertFalse(result.close());
+        assertEquals(Response.BodyCase.REFRESH_AUTH, result.response().getBodyCase());
+        assertTrue(result.response().getRefreshAuth().getSuccess());
+    }
+
+    @Test
+    void refreshAuthReplyCarriesTheRejectionState() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(18)
+            .setRefreshAuth(RefreshAuthRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setAuth(OAuth2Auth.newBuilder()
+                    .setAccessToken("")
+                    .setTokenType("Bearer")))
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertFalse(result.close());
+        assertEquals(Response.BodyCase.REFRESH_AUTH, result.response().getBodyCase());
+        assertFalse(result.response().getRefreshAuth().getSuccess());
+        assertEquals("HY000", result.response().getRefreshAuth().getSqlState());
     }
 
     @Test

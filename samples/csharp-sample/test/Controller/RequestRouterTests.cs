@@ -44,6 +44,67 @@ public class RequestRouterTests
         Assert.False(result.Close);
         Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
         Assert.True(result.Response.Hello.SupportsStaticCursor);
+        Assert.True(result.Response.Hello.SupportsAuthRefresh);
+    }
+
+    [Fact]
+    public void DispatchesRefreshAuthToItsOwnReplyBody()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 17,
+            RefreshAuth = new RefreshAuthRequest
+            {
+                ConnectionId = connectionId,
+                Auth = new OAuth2Auth
+                {
+                    AccessToken = "refreshed",
+                    TokenType = "Bearer",
+                },
+            },
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.False(result.Close);
+        Assert.Equal(Response.BodyOneofCase.RefreshAuth, result.Response.BodyCase);
+        Assert.True(result.Response.RefreshAuth.Success);
+        Assert.Equal(
+            "refreshed",
+            backend.HeldTokenForTest(connectionId)!.AccessToken);
+    }
+
+    [Fact]
+    public void RefreshAuthReplyCarriesTheRejectionState()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 18,
+            RefreshAuth = new RefreshAuthRequest
+            {
+                ConnectionId = connectionId,
+                Auth = new OAuth2Auth
+                {
+                    AccessToken = string.Empty,
+                    TokenType = "Bearer",
+                },
+            },
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.False(result.Close);
+        Assert.Equal(Response.BodyOneofCase.RefreshAuth, result.Response.BodyCase);
+        Assert.False(result.Response.RefreshAuth.Success);
+        Assert.Equal("HY000", result.Response.RefreshAuth.SqlState);
     }
 
     [Fact]

@@ -68,6 +68,15 @@ internal static class RequestRouter
                 return Operation(
                     request.RequestId,
                     ConnectionHandler.FreeConnect(backend, request.FreeConnect.ConnectionId));
+            case Request.BodyOneofCase.RefreshAuth:
+                return new RoutingResult(
+                    ResponseFactory.RefreshAuth(
+                        request.RequestId,
+                        ConnectionHandler.RefreshAuth(
+                            backend,
+                            request.RefreshAuth.ConnectionId,
+                            request.RefreshAuth.Auth)),
+                    Close: false);
             case Request.BodyOneofCase.GetInfo:
                 return new RoutingResult(
                     ResponseFactory.GetInfo(

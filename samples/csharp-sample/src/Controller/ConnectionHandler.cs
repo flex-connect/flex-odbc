@@ -30,6 +30,14 @@ internal static class ConnectionHandler
         return backend.FreeConnect(connectionId);
     }
 
+    public static RefreshAuthResponse RefreshAuth(
+        ISidecarBackend backend,
+        ulong connectionId,
+        OAuth2Auth? auth)
+    {
+        return backend.RefreshAuth(connectionId, auth);
+    }
+
     public static GetInfoResponse GetInfo(
         ISidecarBackend backend,
         ulong connectionId,
