@@ -380,7 +380,7 @@ families.
 
 | Condition | SQLSTATE |
 |---|---|
-| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint (including a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`), non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, or an `https://` proxy | `IM001` |
+| Host auth configuration defect: unknown preset/flow, missing required key, a removed credential key naming the replacement, a supplied `OAuth2CaFile`/`OAuth2CaCert` (naming the system store), non-https endpoint (including a non-https `OAuth2DiscoveryUrl` or sidecar `discovery_url`), non-loopback redirect, an invalid custom-scheme redirect URI, a custom scheme not registered for the current user or registered to another application, issuer mismatch, invalid timeout, invalid `OAuth2Proxy`, an `https://` proxy, an invalid `token_response_fields` name (over-length, control character, duplicate, or reserved `error`), or an unknown expiry mode | `IM001` |
 | Inferred OAuth2 family with no `supports_auth_material` | `IM001` |
 | Sidecar rejects the OAuth2 material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
@@ -427,6 +427,7 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 | `malformed-token` | Token body is invalid JSON or lacks `access_token`. |
 | `timeout` | Token request is delayed beyond `OAuth2HttpTimeoutMs`. |
 | `rotated-refresh` | The first refresh returns a new `refresh_token`; later refreshes accept only the new one. |
+| `renamed-fields` (`TokenMode::RenamedFields`) | The token reply uses the JSON keys named by the configured `token_response_fields` map instead of the RFC 6749 names. |
 
 ## Test seams
 

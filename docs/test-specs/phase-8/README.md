@@ -239,8 +239,9 @@ then `auth`).
 - `MOCK_SIDECAR_AUTH_OAUTH2_TOKEN_RESPONSE_ACCESS_TOKEN`, `_TOKEN_TYPE`,
   `_EXPIRES_IN`, `_REFRESH_TOKEN`, `_SCOPE`, and `_EXPIRY_MODE` populate
   `OAuth2Provider.token_response_fields`; empty means unset (the RFC 6749
-  default), and `_EXPIRY_MODE` is `relative_seconds` (default) or
-  `absolute_unix_seconds`.
+  default), and `_EXPIRY_MODE` is `relative_seconds` (default),
+  `absolute_unix_seconds`, or an unrecognized value that is emitted as an
+  unknown enum value for the invalid-map `IM001` case.
 - `MOCK_SIDECAR_AUTH_REJECT_FAMILY` names one family or `*` to reject at
   `connect` with `28000`.
 - `MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE` (with `MOCK_SIDECAR_MESSAGE`):
@@ -285,7 +286,8 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
   `expires_in` and `refresh_token`), `invalid_grant`, `access_denied`,
   `non-bearer-type`, `malformed-token`, `timeout` (beyond
   `OAuth2HttpTimeoutMs`), `rotated-refresh` (the first refresh returns a new
-  `refresh_token`).
+  `refresh_token`), `renamed-fields` (`TokenMode::RenamedFields`: the reply
+  keys come from the configured `token_response_fields` map).
 - A real HTTPS listener with a provisioned test CA is the GH-runner-only tier
   under Determinism rules; it is not part of the default gate.
 
