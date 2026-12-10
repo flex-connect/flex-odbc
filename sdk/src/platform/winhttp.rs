@@ -1,8 +1,12 @@
 //! Blocking HTTPS requests over WinHTTP (Win32 FFI).
 //!
 //! All WinHTTP FFI lives in `platform` so the OAuth2 layer holds no Win32
-//! calls. The helper performs one request with the Windows system trust store
-//! and the system proxy. It never prints a request or response body.
+//! calls. The helper performs one request under the supplied [`HttpPolicy`]:
+//! the system proxy, a direct connection, or one explicit plaintext proxy. It
+//! never prints a request or response body.
+//!
+//! WinHTTP validates the endpoint through the Windows system trust store,
+//! which is the only trust source; there is no custom-root path.
 //!
 //! The OAuth2 connect path uses this helper for discovery, the token exchange,
 //! and refresh; tests substitute the scripted transport. `dead_code` is allowed
@@ -12,16 +16,20 @@
 
 use std::ffi::c_void;
 use std::fmt;
+use std::mem::size_of;
 use std::ptr;
 use std::time::Duration;
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::{
-    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_QUERY_FLAG_NUMBER,
-    WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect, WinHttpOpen, WinHttpOpenRequest,
-    WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse, WinHttpSendRequest,
-    WinHttpSetTimeouts,
+    WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY, WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+    WINHTTP_ACCESS_TYPE_NO_PROXY, WINHTTP_FLAG_SECURE, WINHTTP_OPTION_PROXY, WINHTTP_PROXY_INFO,
+    WINHTTP_QUERY_FLAG_NUMBER, WINHTTP_QUERY_STATUS_CODE, WinHttpCloseHandle, WinHttpConnect,
+    WinHttpOpen, WinHttpOpenRequest, WinHttpQueryHeaders, WinHttpReadData, WinHttpReceiveResponse,
+    WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
+
+use crate::oauth::http::{HttpPolicy, ProxyPolicy};
 
 /// The largest response body the helper buffers.
 const MAX_BODY: usize = 1024 * 1024;
@@ -61,7 +69,7 @@ impl HttpsError {
     }
 }
 
-/// Perform one blocking HTTPS request.
+/// Perform one blocking HTTPS request under `policy`.
 ///
 /// `method` is the HTTP verb, `headers` are request headers, and `body` is the
 /// optional payload. Only `https` URLs are accepted.
@@ -70,24 +78,50 @@ pub(crate) fn https_request(
     url: &str,
     headers: &[(String, String)],
     body: Option<&[u8]>,
+    policy: &HttpPolicy,
     timeout: Duration,
 ) -> Result<HttpsResponse, HttpsError> {
+    let access_type = match &policy.proxy {
+        ProxyPolicy::System => WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
+        ProxyPolicy::None | ProxyPolicy::Explicit { .. } => WINHTTP_ACCESS_TYPE_NO_PROXY,
+    };
+
     let parsed = parse_https_url(url)?;
     let agent = wide("flex-odbc-oauth2");
     // SAFETY: `agent` is a NUL-terminated wide string; the remaining arguments
     // are documented constants or null defaults.
     let session = Handle::new(
-        unsafe {
-            WinHttpOpen(
-                agent.as_ptr(),
-                WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
-                ptr::null(),
-                ptr::null(),
-                0,
-            )
-        },
+        unsafe { WinHttpOpen(agent.as_ptr(), access_type, ptr::null(), ptr::null(), 0) },
         "opening a WinHTTP session",
     )?;
+
+    // Keep the proxy string alive until the request completes; WinHTTP may
+    // retain it for the session's lifetime.
+    let mut proxy_text = match &policy.proxy {
+        ProxyPolicy::Explicit { host, port } => Some(wide(&proxy_authority(host, *port))),
+        ProxyPolicy::System | ProxyPolicy::None => None,
+    };
+    if let Some(text) = proxy_text.as_mut() {
+        let info = WINHTTP_PROXY_INFO {
+            dwAccessType: WINHTTP_ACCESS_TYPE_NAMED_PROXY,
+            lpszProxy: text.as_mut_ptr(),
+            lpszProxyBypass: ptr::null_mut(),
+        };
+        // SAFETY: `session` is live and `info` points at `proxy_text`, which
+        // outlives this call.
+        let configured = unsafe {
+            WinHttpSetOption(
+                session.raw(),
+                WINHTTP_OPTION_PROXY,
+                &info as *const WINHTTP_PROXY_INFO as *const c_void,
+                size_of::<WINHTTP_PROXY_INFO>() as u32,
+            )
+        };
+        if configured == 0 {
+            return Err(last_error("configuring the OAuth2 proxy"));
+        }
+    }
+
     let millis = timeout_ms(timeout);
     // SAFETY: `session` is a live session handle.
     unsafe { WinHttpSetTimeouts(session.raw(), millis, millis, millis, millis) };
@@ -198,6 +232,15 @@ impl Drop for Handle {
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain(std::iter::once(0)).collect()
+}
+
+/// A WinHTTP proxy authority: IPv6 hosts are bracketed.
+fn proxy_authority(host: &str, port: u16) -> String {
+    if host.contains(':') {
+        format!("[{host}]:{port}")
+    } else {
+        format!("{host}:{port}")
+    }
 }
 
 fn last_error(action: &str) -> HttpsError {

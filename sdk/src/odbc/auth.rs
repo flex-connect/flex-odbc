@@ -41,8 +41,9 @@ pub use crate::oauth::discovery::{
     ScriptedDiscoveryClock, install_scripted_discovery_clock, take_scripted_discovery_clock,
 };
 pub use crate::oauth::http::{
-    DeviceAuthorizationMode, DiscoveryMode, RecordedHttpRequest, ScriptedTransport, TokenMode,
-    install_scripted_transport, take_scripted_transport,
+    DeviceAuthorizationMode, DiscoveryMode, HttpPolicy, ProxyPolicy, RecordedHttpPolicy,
+    RecordedHttpRequest, RecordedProxyPolicy, RecordedTlsPolicy, ScriptedTransport, TlsPolicy,
+    TokenMode, install_scripted_transport, take_scripted_transport,
 };
 pub use crate::oauth::scheme::{
     CustomSchemeLaunchRecord, ScriptedCustomSchemeLauncher, custom_scheme_pipe_name,
@@ -983,7 +984,7 @@ pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken,
     let now = unix_now();
     let rejected = context.rejected();
     let fallback = context.fallback_refresh();
-    let transport = crate::oauth::http::transport();
+    let transport = crate::oauth::http::transport(&context.config.http_policy);
     let refresh = |refresh_token: &str| -> Result<token::AccessToken, AuthError> {
         let Some(endpoint) = context.token_endpoint.as_deref() else {
             return Err(AuthError::authorization(
@@ -1077,7 +1078,7 @@ pub(crate) fn oauth2_material(
     let config = OAuth2Config::parse(&merged)?;
     let uid = merged.get("UID").filter(|uid| !uid.is_empty());
 
-    let transport = crate::oauth::http::transport();
+    let transport = crate::oauth::http::transport(&config.http_policy);
     let launcher = crate::oauth::browser::browser_launcher();
     let consent: Box<dyn InteractiveConsent> = match config.custom_scheme.as_deref() {
         Some(scheme) => Box::new(crate::oauth::interactive::CustomSchemeConsent::new(
@@ -1930,6 +1931,7 @@ mod tests {
             refresh_token: None,
             http_timeout: Duration::from_secs(5),
             interactive_timeout: Duration::from_secs(5),
+            http_policy: HttpPolicy::default(),
         }
     }
 
@@ -1969,6 +1971,7 @@ mod tests {
             refresh_token: None,
             http_timeout: Duration::from_secs(5),
             interactive_timeout: Duration::from_secs(5),
+            http_policy: HttpPolicy::default(),
         };
         let transport = DiscoveryTransport {
             body: br#"{"issuer":"https://issuer-no-authz.example","token_endpoint":"https://issuer-no-authz.example/token"}"#,
