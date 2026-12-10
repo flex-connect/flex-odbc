@@ -331,7 +331,8 @@ From ADR 0009 §9:
   bundle once per connection.
 - A real TLS OAuth2 test in the default gate; the hermetic gate uses
   `ScriptedTransport`, and a GH-runner-only tier provisions a test CA.
-- A discovery-metadata TTL; v1 caches per issuer for the process lifetime.
+- A discovery-metadata TTL is frozen by ADR 0009 decision 6 (**Discovery
+  cache**) and `oauth-flows.md`; `8-oauth-discovery-ttl` implements it.
 - Cancel-during-connect is frozen by ADR 0009 decision 11 and
   `cancel-connect.md`; `8-auth-cancel-connect` implements it. Until then the
   consent wait uses only `OAuth2InteractiveTimeoutMs`.

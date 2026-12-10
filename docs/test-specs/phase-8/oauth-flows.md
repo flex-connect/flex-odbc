@@ -132,8 +132,25 @@ Presets supply only non-secret defaults:
   slash is normalized); a mismatch is `IM001`.
 - `authorization_endpoint` and `token_endpoint` must be https and present;
   malformed metadata is `HY000`; a network or TLS failure is `08001`.
-- Metadata is cached per issuer for the process lifetime; a new process
-  re-fetches.
+- Metadata is cached per normalized issuer (exactly one trailing `/` removed)
+  for a fixed five-minute TTL, measured from fetch completion on the
+  monotonic clock. A fresh entry (`now - fetched_at < 300 s`) is reused without
+  a request; a stale entry (`now - fetched_at >= 300 s`) is re-fetched, and a
+  successful fetch resets the TTL. There is no TTL configuration key.
+- An expiry-triggered re-fetch that fails surfaces the ordinary discovery
+  mapping — malformed JSON or a missing/non-https required endpoint `HY000`,
+  issuer mismatch `IM001`, network or TLS failure `08001` — and discards the
+  stale entry, so the next acquisition fetches again rather than serving
+  metadata past its TTL.
+- Discovery is single-flight per normalized issuer: concurrent cold, expiry,
+  and token-failure re-fetches share one HTTP request.
+- A token request (code exchange, client-credentials, refresh, or device-code
+  poll) against a discovered endpoint that fails with `08001` triggers one
+  best-effort metadata re-fetch. The current call still surfaces its original
+  `08001` and does not retry the token request; a failed re-fetch keeps the
+  previous metadata and does not replace the reported error. A non-transport
+  token failure (an OAuth `error`, `HY000`, or an HTTP status from the
+  endpoint), and an explicitly configured endpoint, do not trigger a re-fetch.
 - The request uses the enterprise HTTP policy from §1: the selected trust
   roots and the selected proxy. A TLS failure under the selected roots, or a
   proxy/network failure, is `08001`.
@@ -362,7 +379,14 @@ Discovery (`sdk/src/oauth/discovery.rs`):
 | `discovery_requires_https_present_endpoints` | A missing or non-https endpoint is `HY000`. |
 | `malformed_discovery_metadata_is_hy000` | Invalid JSON or a missing required field is `HY000`. |
 | `discovery_network_or_tls_failure_is_08001` | A transport or TLS error is `08001`. |
-| `discovery_metadata_is_cached_per_issuer_for_the_process_lifetime` | A second connect to the same issuer does not re-fetch. |
+| `discovery_metadata_is_cached_per_issuer_for_the_ttl` | A second acquisition for the same normalized issuer within 300 s issues no request; a different issuer fetches. |
+| `discovery_metadata_is_refetched_at_the_ttl_boundary` | At exactly 300 s the entry is stale and one re-fetch occurs; a success resets the clock, so 299 s after it reuses. |
+| `expired_discovery_refetch_failure_surfaces_the_discovery_mapping` | Malformed → `HY000`, issuer mismatch → `IM001`, unreachable → `08001`; the stale entry is not served and the next acquisition fetches again. |
+| `discovery_refetch_is_single_flight_per_issuer` | Two concurrent acquisitions at expiry issue one GET and observe one result. |
+| `token_transport_failure_refetches_discovery_once_without_retrying_the_token_request` | A token `08001` issues one discovery GET and the call still returns `08001`; the token POST count stays one; a successful re-fetch resets the TTL. |
+| `token_transport_failure_with_a_failed_refetch_keeps_the_previous_metadata` | A failed re-fetch leaves the cached endpoints and `fetched_at` unchanged and still reports the original `08001`. |
+| `non_transport_token_failure_does_not_refetch_discovery` | An OAuth `error` or a malformed token response issues no discovery GET. |
+| `explicit_token_endpoint_does_not_refetch_discovery` | With a configured token endpoint, a transport failure issues no discovery GET. |
 
 Token requests and PKCE (`sdk/src/oauth/token.rs`, `sdk/src/oauth/pkce.rs`):
 
@@ -446,6 +470,9 @@ Transport policy (`sdk/src/oauth/http.rs`):
 | `system_and_none_proxy_policies_reach_the_transport` | Absence and `system` record `System`; `none` records direct. |
 | `tls_failure_under_a_custom_ca_policy_is_08001` | The scripted `untrusted-certificate` mode still maps to `SQL_ERROR`/`08001` when a custom CA is configured. |
 | `proxy_connect_failure_is_08001` | A scripted transport error (proxy refused or 407) maps to `SQL_ERROR`/`08001`, not `HY000`. |
+| `discovery_ttl_is_enforced_end_to_end` | Two `SQLDriverConnect` calls to the same issuer within the injected clock's TTL issue one discovery GET; advancing past 300 s issues one more. |
+| `expired_discovery_refetch_failure_is_08001_end_to_end` | A scripted transport answers the first GET, then fails the expiry re-fetch; the connect is `SQL_ERROR`/`08001` on the DBC. |
+| `token_transport_failure_refetches_discovery_but_surfaces_08001` | A token `08001` triggers one discovery re-fetch; the connect still reports `08001`, the token request is not retried, and a later connect reuses the refreshed metadata. |
 
 ### Real TLS and proxy (GH runner only; not in the default gate)
 

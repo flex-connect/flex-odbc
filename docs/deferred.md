@@ -445,13 +445,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   GH-runner-only tier that provisions a test CA explicitly; the default gate
   stays hermetic.
 
-### 2026-12-07 — OIDC discovery metadata has no TTL — open
+### 2026-12-07 — OIDC discovery metadata TTL — contract frozen; implementation pending — open
 - Found by: architect, while writing ADR 0009
-- Observed: ADR 0009 decision 6 caches discovery metadata per issuer for the
-  process lifetime. A changed endpoint needs a new process.
-- Expected: discovery is stable; a TTL or re-fetch on token failure is
-  additive.
-- Needed: choose a TTL and a refresh trigger if operation shows a need.
+- Observed: ADR 0009 decision 6 cached discovery metadata per issuer for the
+  process lifetime; a changed endpoint needed a new process.
+- Expected: ADR 0009 decision 6 (**Discovery cache**) and
+  `docs/test-specs/phase-8/oauth-flows.md` §2 plus the Discovery unit and SDK
+  conformance tables freeze a fixed five-minute TTL measured from fetch
+  completion, single-flight per normalized issuer, an expiry re-fetch whose
+  failure surfaces the ordinary discovery mapping and discards the stale
+  entry, and a best-effort token-failure re-fetch that keeps the previous
+  metadata and does not replace the original `08001`.
+- Needed: implement it in `8-oauth-discovery-ttl`
+  (`sdk/src/oauth/discovery.rs`, `config.rs`, `test-harness/tests/oauth_flows.rs`);
+  no wire message and no new SQLSTATE.
 
 ### 2026-12-07 — Cancel-during-connect for interactive consent — contract frozen, implementation pending
 - Found by: architect, while writing ADR 0009

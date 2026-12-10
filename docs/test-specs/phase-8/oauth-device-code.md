@@ -129,8 +129,10 @@ other flow.
 - `token_endpoint` and `device_authorization_endpoint` must be present for the
   device flow and https when present; missing required metadata or a non-https
   advertised endpoint is `HY000`, a network or TLS failure is `08001`.
-- An explicit key wins over the metadata value. Metadata is cached per issuer
-  for the process lifetime.
+- An explicit key wins over the metadata value. Metadata is cached per
+  normalized issuer for the fixed five-minute TTL from ADR 0009 decision 6
+  (**Discovery cache**), with single-flight per issuer and the same expiry and
+  token-failure re-fetch rules.
 
 ### 3. Device authorization request and response
 
