@@ -184,12 +184,15 @@ Guardrails:
   `.worktrees\lane1` and `.worktrees\lane2` worktrees (D5).
 - The architect approves the change once the gate is green, review findings
   are resolved or explicitly deferred, and the branch is clean. Do not ask for
-  a merge go-ahead. Under the task queue, the runner performs the mechanical
-  push, PR, checks, and merge after the architect records `stage: reviewed`;
-  direct pushes to `main` stay forbidden. The exception is a genuine decision
-  or question for the user (an unresolved trade-off, a spec/reference
-  conflict, a change to a guarded invariant); in that case pose the branch/PR
-  and continue with the next task rather than blocking.
+  a merge go-ahead. Outside the queue, the agent that opened the PR owns it to
+  the end: watch its checks, squash-merge once the gate and review are green,
+  then remove its worktree and branch. Under the task queue, the runner
+  performs the mechanical push, PR, checks, and merge after the architect
+  records `stage: reviewed`; direct pushes to `main` stay forbidden. The
+  exception is a genuine decision or question for the user (an unresolved
+  trade-off, a spec/reference conflict, a change to a guarded invariant); in
+  that case pose the branch/PR and continue with the next task rather than
+  blocking.
 
 ### Task queue
 

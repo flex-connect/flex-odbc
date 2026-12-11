@@ -348,8 +348,8 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_diag_cursor_row_count.rs` | 8 | `SQL_DIAG_CURSOR_ROW_COUNT` and the exact `SQL_CA2_CRC_EXACT` bit through the host |
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
 | SDK conformance | `test-harness/tests/statement_more_results.rs` | 1 | Batch advancement: result sets, row-count-only results, `NO_DATA` exhaustion, and the no-request states |
-| SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
-| SDK conformance | `test-harness/tests/statement_columns.rs` | 2 | Sidecar-backed column catalog, filters/metadata, cursor state, failure modes, and multi-page continuation |
+| SDK conformance | `test-harness/tests/statement_tables.rs` | 7 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, failure modes, and empty-result reply handling |
+| SDK conformance | `test-harness/tests/statement_columns.rs` | 8 | Sidecar-backed column catalog, filters/metadata, cursor state, failure modes, multi-page continuation, and empty-result reply handling |
 | SDK conformance | `test-harness/tests/statement_procedure_columns.rs` | 1 | Sidecar-backed procedure-column catalog, filters/metadata, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/statement_procedures.rs` | 1 | `SQLProcedures` catalog filters, columns, and failure modes |
 | SDK conformance | `test-harness/tests/statement_column_privileges.rs` | 1 | `SQLColumnPrivileges` catalog filters, columns, and failure modes |
@@ -373,7 +373,7 @@ The test tiers are:
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 33 | Trace parsing, fixture building, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 155 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
+| C# sample | `samples/csharp-sample/test` | 168 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 135 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 89 exports to the SQLSTATEs and
