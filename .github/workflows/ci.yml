@@ -400,7 +400,13 @@ jobs:
   samples:
     name: ${{ matrix.context }}
     needs: build
-    if: github.event_name != 'schedule'
+    # Start the job even when `build` is skipped, so the matrix expands and the
+    # three per-sample required contexts each report. A job skipped through
+    # `needs` never expands its matrix: GitHub reports one `matrix.context` job
+    # instead, and branch protection then waits forever for the real names.
+    # Every step below is gated on a successful build, so a docs-only change
+    # (build skipped) runs each cell as a no-op that reports success.
+    if: ${{ always() && !cancelled() && github.event_name != 'schedule' }}
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -420,21 +426,23 @@ jobs:
             sidecar_path: samples\java-sample\target\java-sidecar.jar
     steps:
       - uses: actions/checkout@v7
+        if: needs.build.result == 'success'
 
       - name: Download binaries
+        if: needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: flex-odbc-binaries
           path: artifacts
 
       - name: Install Rust
-        if: matrix.key == 'rust'
+        if: needs.build.result == 'success' && matrix.key == 'rust'
         uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: 1.100.1
 
       - name: Cache Cargo
-        if: matrix.key == 'rust'
+        if: needs.build.result == 'success' && matrix.key == 'rust'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -446,15 +454,15 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Test Rust sample (unit)
-        if: matrix.key == 'rust'
+        if: needs.build.result == 'success' && matrix.key == 'rust'
         run: cargo test -p flex-odbc-rust-sample -- --test-threads=1
 
       - name: Build Rust sample
-        if: matrix.key == 'rust'
+        if: needs.build.result == 'success' && matrix.key == 'rust'
         run: cargo build -p flex-odbc-rust-sample
 
       - name: Install .NET
-        if: matrix.key == 'csharp'
+        if: needs.build.result == 'success' && matrix.key == 'csharp'
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
@@ -462,19 +470,19 @@ jobs:
           cache-dependency-path: samples/csharp-sample/**/*.csproj
 
       - name: Test C# sample
-        if: matrix.key == 'csharp'
+        if: needs.build.result == 'success' && matrix.key == 'csharp'
         run: dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo
 
       - name: Build the SQL Server baseline tool
-        if: matrix.key == 'csharp'
+        if: needs.build.result == 'success' && matrix.key == 'csharp'
         run: dotnet build tools/sqlserver-baseline/SqlServerBaseline.csproj -c Release --nologo
 
       - name: Build C# sample
-        if: matrix.key == 'csharp'
+        if: needs.build.result == 'success' && matrix.key == 'csharp'
         run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
 
       - name: Install Java
-        if: matrix.key == 'java'
+        if: needs.build.result == 'success' && matrix.key == 'java'
         uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -482,10 +490,11 @@ jobs:
           cache: maven
 
       - name: Test Java sample
-        if: matrix.key == 'java'
+        if: needs.build.result == 'success' && matrix.key == 'java'
         run: mvn -B -f samples/java-sample/pom.xml verify
 
       - name: Cross-implementation host tiers over gRPC
+        if: needs.build.result == 'success'
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
