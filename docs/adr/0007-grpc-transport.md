@@ -372,11 +372,30 @@ For gRPC:
   cross the lifetime boundary (`free_env` must release exactly one session)
   and would share credentials between DSNs that may use different UID/PWD.
 - `SQLDisconnect` leaves the session up (unchanged). `SQLFreeHandle(ENV)`
-  sends `free_env`, then closes the channel. There is no Job Object or child
-  to reap; closing the channel and dropping the client is the equivalent.
-- A dropped channel marks the environment transport dead. There is no
-  transparent reconnect; ODBC reconnect semantics stay as they are, and a new
-  environment is how an application re-establishes a session.
+  sends `free_env` when the channel is open, then closes it. There is no Job
+  Object or child to reap; closing the channel and dropping the client is the
+  equivalent.
+- The host closes an idle channel and transparently re-establishes it. When no
+  request is in flight (data, cancel, or auth refresh) and no connection under
+  the environment is connected, the environment's idle thread closes the
+  channel after `TransportIdleTimeoutMs`. The value is a `REG_SZ` decimal
+  millisecond count read once at `SQLAllocHandle(ENV)`: absent or empty is
+  300000 (300 s, matching the server SDKs' default), `0` disables the close,
+  and an unusable value is the existing present-but-unusable configuration
+  (`IM001` at a connect entrypoint). An idle close sends no `free_env`; the
+  server session ends with the channel.
+- The next sidecar-backed call reopens the channel, reruns `hello` →
+  `alloc_env` with the retained plan, and re-allocates the server-side
+  connection for every disconnected DBC before the caller's frame is built.
+  Environment and connection handles stay valid across the cycle. A request
+  body that embeds a connection id is built after the channel is acquired, so
+  it carries the id the reopened session assigned, never one from the closed
+  session. One channel and one data slot per environment are unchanged, and
+  the close cannot run while a request is in flight or a connection is
+  connected.
+- A channel closed by the server, or lost to a transport failure, is not
+  reopened; later calls fail fast and a new environment is how the application
+  re-establishes a session. ODBC reconnect semantics are otherwise unchanged.
 - Per-environment serialization stays (ADR 0002 §1). HTTP/2 can multiplex, but
   relaxing the one-data-request slot changes the in-flight and cancel model
   and is a separate decision; it is out of scope here.
@@ -565,9 +584,16 @@ substitute a private default.
   pipe removal and grammar flip, and the removal of the `grpc` feature. The
   slice-5 current-facing documentation pass remains; it is recorded in
   `docs/deferred.md` and `docs/architecture/doc-code-audit.md`.
+- **Host idle close and transparent reopen, landed
+  (`7-grpc-idle-reuse`):** the environment channel closes after
+  `TransportIdleTimeoutMs` with no request in flight and no connected
+  connection, and the next sidecar-backed call reopens it, reruns the
+  handshake, and re-allocates the disconnected connections (decision 5). The
+  coverage is `test-harness/tests/grpc_idle_reuse.rs` per
+  `docs/test-specs/phase-7/grpc-idle-reuse.md`; there is no wire change.
 - **Not implemented:** deployment automation. There is no remote endpoint
   provisioning, certificate rotation, or token-provisioning automation, and no
   full cross-language conformance matrix beyond the minimal handshake path.
-  The server SDKs' bounded idle close is the server-side session policy. This
-  ADR records the decisions they must follow; it does not implement them. The
-  authentication-material contract is recorded in ADR 0008.
+  The server SDKs' bounded idle close remains the server-side session policy.
+  This ADR records the decisions they must follow; it does not implement them.
+  The authentication-material contract is recorded in ADR 0008.

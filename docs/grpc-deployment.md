@@ -65,11 +65,18 @@ All values are `REG_SZ` under the driver key.
 | `TransportTlsKey` | conditional | unencrypted PEM private key (PKCS#8, PKCS#1, or SEC1) |
 | `TransportTlsServerName` | no | DNS name used for verification and SNI |
 | `TransportTokenFile` | no | path; first line, ASCII-trimmed, is the token |
+| `TransportIdleTimeoutMs` | no | decimal milliseconds; absent or empty is 300000, `0` disables the host idle close |
 
 Paths are absolute, or relative to the DLL directory. The CWD is never the
 base, and there is no `~` or environment-variable expansion. `TransportTokenFile`
 is the only token source; a driver key carrying `transport.token` or
 `transport.token.env` is ignored.
+
+`TransportIdleTimeoutMs` bounds the host's idle close: with no request in
+flight and no connected connection, the channel closes after that interval and
+the next sidecar-backed call reopens it (ADR 0007 §5). A negative,
+non-numeric, or overflowing value is present-but-unusable configuration, so a
+connect entrypoint reports `IM001`.
 
 ### Trust roots and private CAs
 
