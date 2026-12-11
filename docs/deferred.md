@@ -3704,6 +3704,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and on an explicitly allocated application descriptor). The precision/scale
   and datetime/interval-code consistency bullets also remain deferred. Both
   models are later slices; no expectation changes here.
+- Resolved for SubType (task `5-sql-set-desc-rec-subtype`, implementation
+  commit `aaa28e3`): `SQLSetDescRec` stores `SubType` as
+  `SQL_DESC_DATETIME_INTERVAL_CODE` when `Type` is `SQL_DATETIME` or
+  `SQL_INTERVAL`, derives `SQL_DESC_CONCISE_TYPE` from the pair
+  (date/time/timestamp 91/92/93, interval codes 1-13 to 101-113), and the
+  record reads `SQL_DESC_TYPE` as `SQL_DATETIME` (9) or `SQL_INTERVAL` (10).
+  `set_desc_rec_datetime_subtype_timestamp` and
+  `set_desc_rec_interval_subtype` became golden; the two captures match the
+  host. The bookmark-record model and the invalid
+  datetime/interval-code `HY021` consistency bullet remain deferred.
 
 ## SQLGetDescRec (Phase 5)
 
