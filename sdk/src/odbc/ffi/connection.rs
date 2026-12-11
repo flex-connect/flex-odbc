@@ -1687,11 +1687,11 @@ fn has_pending_result_set(dbc: &Connection) -> bool {
         .any(|id| handles::get_stmt(id).is_some_and(|stmt| handles::lock(&stmt.result).is_some()))
 }
 
-/// `SQLSetConnectAttr`: record one host-local connection attribute.
+/// `SQLSetConnectAttr`: forward one connection attribute to the sidecar.
 ///
-/// These attributes are host-local, so a live connection handle accepts them
-/// before or after `SQLConnect`; the reference's `08003` applies to attributes
-/// whose behavior needs an open connection, and none of the recorded ones do.
+/// A live connection handle accepts the forwarded attributes before or after
+/// `SQLConnect`; the reference's `08003` applies to attributes whose behavior
+/// needs an open connection, and none of the recorded ones do.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLSetConnectAttr(
     connection_handle: SQLHDBC,
@@ -1868,7 +1868,7 @@ unsafe fn set_connect_attr(
     }
 }
 
-/// `SQLGetConnectAttr`: read one host-local connection attribute.
+/// `SQLGetConnectAttr`: read one connection attribute from the sidecar.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetConnectAttr(
     connection_handle: SQLHDBC,

@@ -3703,6 +3703,35 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   harness's sensitive-file guard denies architect writes. No code change. No
   earlier connection-attribute entry was open; this records the residual.
 
+### 2026-12-11 — Connection spec overstates cross-implementation harness coverage — open
+- Found by: odbc-reviewer while reviewing
+  `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
+- Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
+  says "Cross-implementation runs cover the connection forms against each
+  sample." The `flex-odbc-test-harness --library` / `--dll` lifecycle does not
+  call `SQLSetConnectAttr`/`SQLGetConnectAttr`; the per-sample policy is covered
+  by the Rust unit tests and the new C# `ConnectionPolicyTests` / Java
+  `ConnectionPolicyTest`, not by the harness tier.
+- Expected: the spec says which tier exercises the connection forms.
+- Needed: reword when the fixture may be edited again, or add a connection
+  attribute round trip to the harness lifecycle as its own change. No
+  implementation defect.
+
+### 2026-12-11 — Connection spec claims a rejected-set deadline-mirror test — open
+- Found by: odbc-reviewer while reviewing
+  `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
+- Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
+  says the `attributes.rs` unit tests pin the deadline mirror "a rejected set
+  leaves it unchanged". The unit tests pin that only
+  `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` update the mirror and that other
+  identifiers leave it unchanged; the rejected-set path is the `connection.rs`
+  success guard, which no test observes (the mirror is not directly
+  observable).
+- Expected: the spec claim matches the test surface.
+- Needed: reword when the fixture may be edited again, or add a host-flow
+  assertion that can observe the mirror. The shipped guard is correct; no
+  implementation defect.
+
 ### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — resolved (2026-12-09 closeout)
 
 - Found by: odbc-tester, while capturing the explicit application-descriptor

@@ -77,7 +77,7 @@ fn connection_attributes() {
     let env = alloc_env();
     let dbc = alloc_connect(env);
 
-    // --- Host-local attributes work before the connection is opened ---
+    // --- Forwarded attributes work before the connection is opened ---
     assert_eq!(
         get_uinteger(dbc, SQL_ATTR_ACCESS_MODE),
         (SQL_SUCCESS, SQL_MODE_READ_WRITE as SQLUINTEGER)
