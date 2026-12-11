@@ -45,7 +45,7 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 | HY009 | Invalid argument value | (DM) The argument *ParameterValuePtr* was a null pointer, the argument *StrLen_or_IndPtr* was a null pointer, and the argument *InputOutputType* was not SQL_PARAM_OUTPUT. (DM) SQL_PARAM_OUTPUT, where the argument *ParameterValuePtr* was a null pointer, the C type was char or binary, and the BufferLength (*cbValueMax*) was greater than 0. |
 | HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. ... |
 | HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
-| HY021 | Inconsistent descriptor information | The descriptor information checked during a consistency check was not consistent. ... |
+| HY021 | Inconsistent descriptor information | The descriptor information checked during a consistency check was not consistent. (See the "Consistency Checks" section in **SQLSetDescField**.) The value specified for the argument *DecimalDigits* was outside the range of values supported by the data source for a column of the SQL data type specified by the *ParameterType* argument. |
 | HY090 | Invalid string or buffer length | (DM) The value in *BufferLength* was less than 0. (See the description of the SQL_DESC_DATA_PTR field in **SQLSetDescField**.) |
 | HY104 | Invalid precision or scale value | The value specified for the argument *ColumnSize* or *DecimalDigits* was outside the range of values supported by the data source for a column of the SQL data type specified by the *ParameterType* argument. |
 | HY105 | Invalid parameter type | (DM) The value specified for the argument *InputOutputType* was invalid. (See "Comments.") |
@@ -61,6 +61,62 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or SQL_INVALID_HANDLE.
 - *ValueType* "sets the SQL_DESC_TYPE, SQL_DESC_CONCISE_TYPE, and SQL_DESC_DATETIME_INTERVAL_CODE fields of the APD" and must be one of the C data types.
 - *ParameterType* "must be one of the values listed in the SQL Data Types section of Appendix D ... This argument sets the SQL_DESC_TYPE, SQL_DESC_CONCISE_TYPE, and SQL_DESC_DATETIME_INTERVAL_CODE fields of the IPD."
 - "An application calls **SQLBindParameter** to bind each parameter marker in a SQL statement. Bindings remain in effect until the application calls **SQLBindParameter** again, calls **SQLFreeStmt** with the SQL_RESET_PARAMS option, or calls **SQLSetDescField** to set the SQL_DESC_COUNT header field of the APD to 0."
+
+### SQLBindParameter — InputOutputType values and combinations
+
+Verbatim from the "InputOutputType Argument" section (values abbreviated to their
+names; the streaming notes are full).
+
+- `SQL_PARAM_INPUT`: "When the statement is executed, the driver sends data for
+  the parameter to the data source; the \**ParameterValuePtr* buffer must contain
+  a valid input value, or the \**StrLen_or_IndPtr* buffer must contain
+  SQL_NULL_DATA, SQL_DATA_AT_EXEC, or the result of the SQL_LEN_DATA_AT_EXEC
+  macro."
+- `SQL_PARAM_INPUT_OUTPUT`: "When the statement is executed, the driver sends
+  data for the parameter to the data source; ... After the statement is
+  executed, the driver returns data for the parameter to the application; if the
+  data source does not return a value for an input/output parameter, the driver
+  sets the \**StrLen_or_IndPtr* buffer to SQL_NULL_DATA."
+- `SQL_PARAM_OUTPUT`: "After the statement is executed, the driver returns data
+  for the parameter to the application, unless the *ParameterValuePtr* and
+  \**StrLen_or_IndPtr* arguments are both null pointers, in which case the driver
+  discards the output value."
+- `SQL_PARAM_INPUT_OUTPUT_STREAM`: "Indicates that an input/output parameter
+  should be streamed. **SQLGetData** can read parameter values in parts.
+  *BufferLength* is ignored because the buffer length will be determined at the
+  call of **SQLGetData**. The value of the \**StrLen_or_IndPtr* buffer must
+  contain SQL_NULL_DATA, SQL_DEFAULT_PARAM, SQL_DATA_AT_EXEC, or the result of
+  the SQL_LEN_DATA_AT_EXEC macro. A parameter must be bound as a
+  data-at-execution (DAE) parameter at input if it will be streamed at output."
+- `SQL_PARAM_OUTPUT_STREAM`: "Same as SQL_PARAM_INPUT_OUTPUT_STREAM, for an
+  output parameter. \**StrLen_or_IndPtr* is ignored at input."
+
+Verbatim combination table:
+
+| *InputOutputType* | \**StrLen_or_IndPtr* | Outcome | Remark on ParameterValuePtr |
+| --- | --- | --- | --- |
+| SQL_PARAM_INPUT | SQL_LEN_DATA_AT_EXEC(*len*) or SQL_DATA_AT_EXEC | Input in parts | *ParameterValuePtr* can be any pointer value that will be returned by **SQLParamData** as the user-defined token whose value was passed with *ParameterValuePtr*. |
+| SQL_PARAM_INPUT | Not SQL_LEN_DATA_AT_EXEC(*len*) or SQL_DATA_AT_EXEC | Input bound buffer | *ParameterValuePtr* is the address of the input buffer. |
+| SQL_PARAM_OUTPUT | Ignored at input. | Output bound buffer | *ParameterValuePtr* is the address of the output buffer. |
+| SQL_PARAM_OUTPUT_STREAM | Ignored at input. | Streamed output | *ParameterValuePtr* can be any pointer value, which will be returned by **SQLParamData** as the user-defined token whose value was passed with *ParameterValuePtr*. |
+| SQL_PARAM_INPUT_OUTPUT | SQL_LEN_DATA_AT_EXEC(*len*) or SQL_DATA_AT_EXEC | Input in parts and output bound buffer | *ParameterValuePtr* is the address of the output buffer, which will also be returned by **SQLParamData** as the user-defined token whose value was passed with *ParameterValuePtr*. |
+| SQL_PARAM_INPUT_OUTPUT | Not SQL_LEN_DATA_AT_EXEC(*len*) or SQL_DATA_AT_EXEC | Input bound buffer and output bound buffer | *ParameterValuePtr* is the address of the shared input/output buffer. |
+| SQL_PARAM_INPUT_OUTPUT_STREAM | SQL_LEN_DATA_AT_EXEC(*len*) or SQL_DATA_AT_EXEC | Input in parts and streamed output | *ParameterValuePtr* can be any non-null pointer value, which will be returned by **SQLParamData** as the user-defined token whose value was passed with *ParameterValuePtr* for both input and output. |
+
+"The driver must decide which SQL types are allowed when an application binds an
+output or input-output parameter as streamed. The driver manager will not
+generate an error for an invalid SQL type."
+
+### SQLBindParameter — StrLen_or_IndPtr and ParameterValuePtr null-pointer rules
+
+- "An application can set the *ParameterValuePtr* argument to a null pointer, as
+  long as *\*StrLen_or_IndPtr* is SQL_NULL_DATA or SQL_DATA_AT_EXEC. (This
+  applies only to input or input/output parameters.)"
+- "If *StrLen_or_IndPtr* is a null pointer, the driver assumes that all input
+  parameter values are non-NULL and that character and binary data is
+  null-terminated. If *InputOutputType* is SQL_PARAM_OUTPUT or
+  SQL_PARAM_OUTPUT_STREAM and *ParameterValuePtr* and *StrLen_or_IndPtr* are both
+  null pointers, the driver discards the output value."
 
 ### SQLNumParams — Returns
 
@@ -119,10 +175,25 @@ SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVAL
 - *ParameterSizePtr* returns "the size, in characters, of the column or expression of the corresponding parameter marker as defined by the data source."
 - *NullablePtr* "is read from the SQL_DESC_NULLABLE field of the IPD": `SQL_NO_NULLS` (default), `SQL_NULLABLE`, or `SQL_NULLABLE_UNKNOWN`.
 
-### SQLBindParameter — ColumnSize and DecimalDigits rules for the converted targets
+### SQLBindParameter — ColumnSize and DecimalDigits argument rules
 
-- "If *ParameterType* is SQL_DECIMAL, SQL_NUMERIC, SQL_FLOAT, SQL_REAL, or SQL_DOUBLE, the SQL_DESC_PRECISION field of the IPD is set to the value of *ColumnSize*."
-- "If *ParameterType* is SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_INTERVAL_SECOND, SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR_TO_SECOND, or SQL_INTERVAL_MINUTE_TO_SECOND, the SQL_DESC_PRECISION field of the IPD is set to *DecimalDigits*. If *ParameterType* is SQL_NUMERIC or SQL_DECIMAL, the SQL_DESC_SCALE field of the IPD is set to *DecimalDigits*. For all other data types, the *DecimalDigits* argument is ignored."
+Verbatim from the "ColumnSize Argument" and "DecimalDigits Argument" sections;
+a rule of "ignored" means the argument is not validated against that SQL type.
+
+- "If *ParameterType* is SQL_CHAR, SQL_VARCHAR, SQL_LONGVARCHAR, SQL_BINARY,
+  SQL_VARBINARY, SQL_LONGVARBINARY, or one of the concise SQL datetime or
+  interval data types, the SQL_DESC_LENGTH field of the IPD is set to the value
+  of *ColumnSize*."
+- "If *ParameterType* is SQL_DECIMAL, SQL_NUMERIC, SQL_FLOAT, SQL_REAL, or
+  SQL_DOUBLE, the SQL_DESC_PRECISION field of the IPD is set to the value of
+  *ColumnSize*."
+- "For other data types, the *ColumnSize* argument is ignored."
+- "If *ParameterType* is SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_INTERVAL_SECOND,
+  SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR_TO_SECOND, or
+  SQL_INTERVAL_MINUTE_TO_SECOND, the SQL_DESC_PRECISION field of the IPD is set
+  to *DecimalDigits*. If *ParameterType* is SQL_NUMERIC or SQL_DECIMAL, the
+  SQL_DESC_SCALE field of the IPD is set to *DecimalDigits*. For all other data
+  types, the *DecimalDigits* argument is ignored."
 
 ### Converting Data from C to SQL Data Types — input-conversion contract
 
@@ -300,8 +371,19 @@ value }` with the request (ADR 0004); the mock and the three CSV samples
 substitute each `?` marker with the value's SQL literal. This slice adds the
 character (`SQL_C_CHAR`/`SQL_C_WCHAR`) to exact-numeric (`SQL_DECIMAL`/
 `SQL_NUMERIC`) and character to timestamp (`SQL_TIMESTAMP`/`SQL_TYPE_TIMESTAMP`)
-input conversions. Date/time SQL targets, binary values, approximate-to-decimal,
-and data-at-execution remain `HYC00`; see "Conflicts / pending".
+input conversions. Date/time SQL targets, binary values, and
+approximate-to-decimal values remain `HYC00`; a data-at-execution bind is
+accepted, but execution data-at-execution is `HYC00` because
+`SQLParamData`/`SQLPutData` are not exported. See "Conflicts / pending".
+
+The parameter-capture slice adds the `SQLBindParameter` wrapper constants and
+the `ScenarioContext.BindParameter` arguments the captured scenarios need, appends
+22 scenarios to `tools/sqlserver-baseline/Scenarios/BindScenarios.cs`, and
+regenerates `test-data/expected/function-baselines.json` against SQL Server
+2022 through the legacy `SQLSRV32` driver (`capturedWith` records the detected
+driver). The capture is the oracle only where the reference is silent or
+driver-defined; a capture that contradicts the reference is a documented
+deviation, never the host expectation.
 
 ### Resolved input-conversion rules
 
@@ -414,21 +496,62 @@ is observable; each error case checks that no frame reached the mock.
 | `bind_parameter_character_timestamp_text_with_an_invalid_format_or_calendar_is_22018` | host-local | Wrong separators, `T`, an impossible day/month/hour/minute, and a malformed prepared value are `22018`, no frame. |
 | `bind_parameter_wide_character_decimal_and_timestamp_text_converts_like_sql_c_char` | mock sidecar / host-local | `SQL_C_WCHAR` decimal and timestamp values convert and reach the mock; the wide `22001` and `22018` states match `SQL_C_CHAR`. |
 
+### Captured SQL Server scenarios (fixture commit)
+
+Appended to `Scenarios.Bind` in this order. Every row was captured against SQL
+Server 2022 through `SQLSRV32`; the outcome is the captured return and, where
+the scenario matched it, SQLSTATE.
+
+| Scenario | Replay / portability | Captured (SQLSRV32) | Classification |
+|---|---|---|---|
+| `bind_parameter_input_integer` | flex / portable | `SQL_SUCCESS` (SQL_C_SLONG / SQL_INTEGER, ColumnSize 10) | golden |
+| `bind_parameter_input_character` | flex / portable | `SQL_SUCCESS` (SQL_C_CHAR / SQL_VARCHAR, ColumnSize 20) | golden |
+| `bind_parameter_rebind_same_number` | flex / portable | `SQL_SUCCESS` twice on parameter 1 | golden |
+| `bind_parameter_parameter_number_grows_count` | flex / portable | `SQL_SUCCESS` for parameters 3 then 1 | golden |
+| `bind_parameter_deferred_c_types` | flex / portable | `SQL_SUCCESS` for C_DEFAULT/VARCHAR, C_BINARY/VARBINARY, C_NUMERIC/NUMERIC | golden |
+| `bind_parameter_unknown_sql_type` | flex / portable | `SQL_ERROR` / `HY004` (driver) | golden |
+| `bind_parameter_null_value_null_data` | flex / portable | `SQL_SUCCESS` (null value, indicator `SQL_NULL_DATA`) | golden |
+| `bind_parameter_null_value_data_at_exec` | flex / portable | `SQL_SUCCESS` (null value, indicator `SQL_DATA_AT_EXEC`) | golden |
+| `bind_parameter_negative_decimal_digits_numeric` | flex / portable | `SQL_ERROR` / `HY104` (driver, invalid scale) | golden |
+| `bind_parameter_column_size_out_of_range_character` | flex / portable | `SQL_ERROR` / `HY104` (driver, invalid precision) | golden |
+| `bind_parameter_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_OUTPUT`) | `PENDING_REPLAY` |
+| `bind_parameter_input_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_INPUT_OUTPUT`) | `PENDING_REPLAY` |
+| `bind_parameter_streamed_output_kinds` | flex / portable | `SQL_ERROR` / `HY105` (DM) for both streamed kinds | `PENDING_REPLAY` |
+| `bind_parameter_null_indicator` | flex / portable | `SQL_SUCCESS` (null `StrLen_or_IndPtr`, non-null value) | `PENDING_REPLAY` |
+| `bind_parameter_null_value_ordinary_indicator` | flex / portable | `SQL_SUCCESS` (null value, indicator 9) | `PENDING_REPLAY` |
+| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, DecimalDigits -1) | `PENDING_REPLAY` |
+| `bind_parameter_column_size_ignored_for_integer` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, ColumnSize `SQLULEN` max) | `PENDING_REPLAY` |
+| `bind_parameter_parameter_number_zero` | flex / dm | `SQL_ERROR` / `07009` (DM) | not replayed |
+| `bind_parameter_invalid_kind` | flex / dm | `SQL_ERROR` / `HY105` (DM) | not replayed |
+| `bind_parameter_unknown_value_type` | flex / dm | `SQL_ERROR` / `HY003` (DM) | not replayed |
+| `bind_parameter_negative_buffer_length` | flex / dm | `SQL_ERROR` / `HY090` (DM) | not replayed |
+| `bind_parameter_null_value_and_indicator` | flex / dm | `SQL_ERROR` / `HY009` (DM) | not replayed |
+
+The `connect` setup step in every scenario returns `SQL_SUCCESS_WITH_INFO` with
+the SQL Server `01000` informational records; it is `role: "setup"` and matched
+only on `return`.
+
 ## Expected outcomes
 
 | Call | Return | SQLSTATE | State |
 |---|---|---|---|
 | `SQLBindParameter(stmt, 0, ...)` | `SQL_ERROR` | `07009` | any (checked before prepare) |
-| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, 9999, ...)` | `SQL_ERROR` | `HY003` | any |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, 9999, ...)` | `SQL_ERROR` | `HY003` | any (the DM screens it in the capture) |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_CHAR, 9999, ...)` | `SQL_ERROR` | `HY004` | any |
 | `SQLBindParameter(stmt, 1, ..., BufferLength = -1)` | `SQL_ERROR` | `HY090` | any |
 | `SQLBindParameter(stmt, 1, 99, ...)` | `SQL_ERROR` | `HY105` | any |
-| `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT` / `INPUT_OUTPUT` / streamed, ...)` | `SQL_ERROR` | `HYC00` | any |
-| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., StrLen_or_IndPtr = null)` | `SQL_ERROR` | `HY009` | any |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_DEFAULT` / `SQL_C_BINARY` / `SQL_C_NUMERIC`, `SQL_VARCHAR` / `SQL_VARBINARY` / `SQL_NUMERIC`, ...)` | `SQL_SUCCESS` | — | known-but-deferred C targets bind; the conversion at execute is `HYC00` or implemented |
+| `SQLBindParameter(stmt, 3, ...)` then parameter 1, or binding parameter 1 twice | `SQL_SUCCESS` | — | the APD `SQL_DESC_COUNT` grows to the highest number and a rebind replaces the earlier binding |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT` / `SQL_PARAM_INPUT_OUTPUT`, ...)` | `SQL_ERROR` | `HYC00` | host: output values are unsupported; the capture's SQLSRV32 binds successfully (deviation) |
+| `SQLBindParameter(stmt, 1, streamed kind, ...)` | `SQL_ERROR` | `HYC00` | host: optional feature not implemented; the reference defines the kinds (the capture's DM returns `HY105`) |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., StrLen_or_IndPtr = null)` | `SQL_ERROR` | `HY009` | host: a NULL value could not be expressed; the reference permits it and the capture's SQLSRV32 binds (deviation) |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_NULL_DATA)` | `SQL_SUCCESS` | — | a NULL parameter is bound |
-| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | any |
-| `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1)` | `SQL_ERROR` | `HY104` | any |
-| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_DATA_AT_EXEC)` | `SQL_SUCCESS` | — | a data-at-execution parameter is bound |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | host: the reference defines `HY009` only for both null pointers and the capture binds (deviation) |
+| `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_DECIMAL` / `SQL_NUMERIC` / timestamp / interval)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees for SQL_DECIMAL |
+| `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` (reference and capture: ignored) | — | host reports `HY104` for any negative digits (deviation) |
+| `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_VARCHAR)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees (invalid precision) |
+| `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` (reference and capture: ignored) | — | host reports `HY104` (deviation) |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_DATA_AT_EXEC)` | `SQL_SUCCESS` | — | a data-at-execution parameter is bound; executing it is `HYC00` |
 | `SQLNumParams(stmt)` | `SQL_ERROR` | `HY010` | before a successful prepare |
 | `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = the prepared text's marker count | — | prepared |
 | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `HY010` | before any prepare or direct execute |
@@ -476,14 +599,47 @@ is observable; each error case checks that no frame reached the mock.
 
 ## Replay plan
 
-- The Phase 3 slice itself adds no `function-baselines.json` scenarios, so the
-  golden replay set and `PENDING_REPLAY` are unchanged. The separate Phase 0
-  marker fixture (`docs/test-specs/phase-0/sql-prepare.md`) adds seven
-  `ScenarioDefinition`s and `REQUIRED_SCENARIOS` entries; they are flex/portable
-  and auto-pending on the `SQLNumParams`/`SQLDescribeParam` replay mappings, so
-  the golden list is unchanged there too. The character-to-exact-numeric and
-  character-to-timestamp slice also adds no `ScenarioDefinition`, no
-  `REQUIRED_SCENARIOS` entry, and no golden-list or `PENDING_REPLAY` change.
+- **Parameter-capture fixture commit.** The 22 captured scenarios are in
+  `function-baselines.json` and `REQUIRED_SCENARIOS`
+  (`test-harness/src/function_baselines.rs`). The harness `DriverApi.bind_parameter`
+  wrapper and the replay mapping in
+  `test-harness/src/function_baseline_replay.rs` now carry the input/output kind,
+  the value and indicator pointers, an optional `BufferLength`, and the full
+  SQL-type symbol set (`SQL_TYPE(n)` plus the binary/wide/date-time family).
+  Classification and outcome for each scenario:
+
+| Scenario | Classification | Replay outcome |
+|---|---|---|
+| `bind_parameter_input_integer` | flex / portable | green in the golden set |
+| `bind_parameter_input_character` | flex / portable | green in the golden set |
+| `bind_parameter_rebind_same_number` | flex / portable | green in the golden set |
+| `bind_parameter_parameter_number_grows_count` | flex / portable | green in the golden set |
+| `bind_parameter_deferred_c_types` | flex / portable | green in the golden set |
+| `bind_parameter_unknown_sql_type` | flex / portable | green in the golden set |
+| `bind_parameter_null_value_null_data` | flex / portable | green in the golden set |
+| `bind_parameter_null_value_data_at_exec` | flex / portable | green in the golden set |
+| `bind_parameter_negative_decimal_digits_numeric` | flex / portable | green in the golden set |
+| `bind_parameter_column_size_out_of_range_character` | flex / portable | green in the golden set |
+| `bind_parameter_output_kind` | flex / portable | `PENDING_REPLAY`: capture binds, host `HYC00` |
+| `bind_parameter_input_output_kind` | flex / portable | `PENDING_REPLAY`: capture binds, host `HYC00` |
+| `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105`, host `HYC00`; the reference defines the kinds |
+| `bind_parameter_null_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
+| `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
+| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | `PENDING_REPLAY`: reference/capture ignore it for SQL_INTEGER, host `HY104` |
+| `bind_parameter_column_size_ignored_for_integer` | flex / portable | `PENDING_REPLAY`: reference/capture ignore it for SQL_INTEGER, host `HY104` |
+| `bind_parameter_parameter_number_zero` | flex / dm | not replayed |
+| `bind_parameter_invalid_kind` | flex / dm | not replayed |
+| `bind_parameter_unknown_value_type` | flex / dm | not replayed |
+| `bind_parameter_negative_buffer_length` | flex / dm | not replayed |
+| `bind_parameter_null_value_and_indicator` | flex / dm | not replayed |
+
+- The separate Phase 0 marker fixture (`docs/test-specs/phase-0/sql-prepare.md`)
+  adds seven `ScenarioDefinition`s and `REQUIRED_SCENARIOS` entries; they are
+  flex/portable and replay green on the existing `SQLNumParams`/
+  `SQLDescribeParam` mappings, so this slice adds no golden entry for them. The
+  character-to-exact-numeric and character-to-timestamp slice adds no
+  `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no golden-list or
+  `PENDING_REPLAY` change.
 - The three direct-execute describe scenarios are direct SDK conformance tests,
   not captures, so `REQUIRED_SCENARIOS` and the capture files stay unchanged.
   They are the red-first contract for this slice: on the current tree each one
@@ -505,15 +661,18 @@ is observable; each error case checks that no frame reached the mock.
 
 ## Conflicts / pending
 
-- **SQL Server capture exists for `SQLNumParams`/`SQLDescribeParam`, not for
-  `SQLBindParameter`.** The Phase 0 marker fixture
-  (`docs/test-specs/phase-0/sql-prepare.md`) adds the `SQLNumParams` and
-  `SQLDescribeParam` P/Invoke wrappers and captures seven prepared/direct
-  scenarios. It confirms the marker-count rules, the `07009` past-the-markers
-  behavior, the `07002` unbound-marker error at `SQLExecDirect`, and the `HY010`
-  after it. There is still no `SQLBindParameter`/`SQLExecute` capture: the
-  binding and conversion expectations above remain reference-derived and
-  mock-verified. Recorded in `docs/deferred.md`.
+- **All three Phase 3 functions now have a SQL Server capture.** The Phase 0
+  marker fixture (`docs/test-specs/phase-0/sql-prepare.md`) adds the
+  `SQLNumParams` and `SQLDescribeParam` P/Invoke wrappers and captures seven
+  prepared/direct scenarios. The parameter-capture slice adds the
+  `SQLBindParameter` wrapper constants and `ScenarioContext.BindParameter`
+  arguments and captures 22 scenarios through SQL Server's `SQLSRV32` driver
+  (driver version 10.00.26100). The capture confirms the successful bind paths,
+  the `07009`/`HY003`/`HY004`/`HY009`/`HY090`/`HY104`/`HY105` argument gates
+  (`07009`, `HY009`, `HY090`, `HY105`, and the captured `HY003` are DM-screened),
+  and the value/indicator acceptance rules below. It does not execute a
+  parameterized statement, so the conversion expectations remain
+  reference-derived and mock-verified. Recorded in `docs/deferred.md`.
 - **`SQLDescribeParam` metadata is data-source-defined.** The SQL Server
   capture reports `SQL_INTEGER` size 10, digits 0, `SQL_NO_NULLS` for
   `customer_id = ?` and `SQL_BIT` size 1, digits 0, `SQL_NO_NULLS` for
@@ -548,24 +707,50 @@ is observable; each error case checks that no frame reached the mock.
   unchanged.
 - **A null `ParameterValuePtr` is a NULL/DAE parameter, not an unbind.** The
   reference allows a null value pointer when `*StrLen_or_IndPtr` is
-  `SQL_NULL_DATA` or a data-at-execution marker; an ordinary indicator is
-  `HY009`. Bindings are cleared with `SQLFreeStmt(SQL_RESET_PARAMS)` (or by
-  setting the APD `SQL_DESC_COUNT` to 0), not by a null value pointer.
+  `SQL_NULL_DATA` or a data-at-execution marker. This driver reports `HY009`
+  for an ordinary indicator; the reference defines that state only for both
+  null pointers, so the answer is host-defined and the capture's successful
+  bind is recorded as a `PENDING_REPLAY` deviation. Bindings are cleared with
+  `SQLFreeStmt(SQL_RESET_PARAMS)` (or by setting the APD `SQL_DESC_COUNT` to 0),
+  not by a null value pointer.
 - **`SQLBindParameter` requires `StrLen_or_IndPtr` for input parameters.**
   The reference's `HY009` covers a null value pointer *and* a null indicator; it
   also permits a null indicator with a non-null value (the driver then assumes
   the value is non-NULL and character/binary data is null-terminated). This
   driver rejects the null indicator in both cases, because a NULL value could
-  not otherwise be expressed. Deferred as a narrow deviation.
+  not otherwise be expressed. The capture confirms the reference: `SQLSRV32`
+  binds a null `StrLen_or_IndPtr` with a non-null value successfully
+  (`bind_parameter_null_indicator`) and binds a null value with an ordinary
+  indicator (`bind_parameter_null_value_ordinary_indicator`). Both are
+  `PENDING_REPLAY` deviations. Deferred as a narrow deviation.
 - **Output parameters and data-at-execution are `HYC00`/deferred.** The
   reference defines `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT` and the streamed
   kinds; this driver cannot return output values, so it reports "optional
-  feature not implemented". A NULL value with a data-at-execution marker is
-  accepted at bind, but `SQLParamData`/`SQLPutData` are not exported.
+  feature not implemented". The capture shows `SQLSRV32` binds both non-streamed
+  output kinds successfully; the legacy Driver Manager rejects the two streamed
+  kinds with `HY105` even though the reference defines them and notes that "the
+  driver manager will not generate an error for an invalid SQL type". The three
+  scenarios are `PENDING_REPLAY`. A NULL value with a data-at-execution marker
+  is accepted at bind (`bind_parameter_null_value_data_at_exec` replays green),
+  but `SQLParamData`/`SQLPutData` are not exported, so executing it is `HYC00`.
+- **`DecimalDigits`/`ColumnSize` are validated even where the reference ignores
+  them.** The reference ignores `DecimalDigits` "for all other data types" and
+  `ColumnSize` for every SQL type not in its two mapping bullets. The capture
+  agrees: `SQLSRV32` binds `SQL_INTEGER` with `DecimalDigits = -1` and with a
+  `ColumnSize` of `SQLULEN` max successfully. This driver reports `HY104` for
+  both, so `bind_parameter_negative_decimal_digits_ignored` and
+  `bind_parameter_column_size_ignored_for_integer` are `PENDING_REPLAY`
+  deviations. For a mapped type both the reference and the capture agree with
+  `HY104` (`SQL_DECIMAL` scale and `SQL_VARCHAR` precision).
 - **Driver-Manager-screened SQLSTATEs.** `07009`, `HY009`, and `HY105` are marked
   "(DM)" in the reference. The Driver Manager screens them before the driver for
   DM callers; the host also enforces them directly so direct-FFI callers see the
-  same answer, as with the existing `HY095` `SQLGetFunctions` path.
+  same answer, as with the existing `HY095` `SQLGetFunctions` path. The capture
+  records the DM's answers: `07009` for parameter number 0, `HY105` for an
+  invalid or streamed kind, and `HY009` for both-null value/indicator pointers.
+  It also shows the DM rejecting an unknown `ValueType` with `HY003` before the
+  driver, although the reference assigns that check to the driver; the scenario
+  is flex/dm because the recorded answer is the DM's.
 - **Exact-numeric whole-digit loss: `22001` or `22003`?** The C to SQL: Character
   table lists `22001` for "Conversion of data would result in loss of whole (as
   opposed to fractional) digits"; Rules for Conversions lists `22003` for "a

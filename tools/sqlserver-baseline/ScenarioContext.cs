@@ -5365,9 +5365,14 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
-    /// Bind one input parameter. The value and indicator buffers are zeroed and
-    /// kept alive for the scenario so a later SQLGetDescField can read the APD
-    /// binding pointers. The value buffer is sized for the C target.
+    /// Bind one parameter. The value and indicator buffers are zeroed and kept
+    /// alive for the scenario so a later SQLGetDescField can read the APD
+    /// binding pointers. The value buffer is sized for the C target; a
+    /// variable-length, deferred, or unknown C target gets a representative
+    /// buffer. <paramref name="nullValue"/>/<paramref name="nullIndicator"/>
+    /// pass the reference's null pointers, and <paramref name="indicatorValue"/>
+    /// seeds the indicator cell (for example SQL_NULL_DATA). An ordinary bind
+    /// reports the buffer length and a zeroed indicator.
     /// </summary>
     internal short BindParameter(
         IntPtr statement,
@@ -5378,49 +5383,101 @@ internal sealed class ScenarioContext
         short decimalDigits,
         string[]? match = null,
         string role = "assert",
-        int? initialValue = null)
+        int? initialValue = null,
+        short inputOutputType = Odbc.SQL_PARAM_INPUT,
+        bool nullValue = false,
+        bool nullIndicator = false,
+        long? indicatorValue = null,
+        nint? bufferLength = null)
     {
-        int valueSize = Odbc.CTypeSize(valueType);
-        IntPtr data = AllocateZeroed(valueSize);
-        allocations.Add(data);
-        IntPtr indicator = AllocateZeroed(IntPtr.Size);
-        allocations.Add(indicator);
-        if (initialValue is int initial)
+        int valueSize = ParameterProbeSize(valueType);
+        IntPtr data = IntPtr.Zero;
+        if (!nullValue)
+        {
+            data = AllocateZeroed(valueSize);
+            allocations.Add(data);
+        }
+        IntPtr indicator = IntPtr.Zero;
+        if (!nullIndicator)
+        {
+            indicator = AllocateZeroed(IntPtr.Size);
+            allocations.Add(indicator);
+            Marshal.WriteIntPtr(indicator, (IntPtr)(indicatorValue ?? 0));
+        }
+        if (initialValue is int initial && !nullValue)
         {
             // Seed a SQL_C_SLONG parameter buffer and report its length, so a
             // later copy from another descriptor's binding is distinguishable
             // from the value bound here.
             Marshal.WriteInt32(data, initial);
-            Marshal.WriteIntPtr(indicator, (IntPtr)valueSize);
+            if (!nullIndicator)
+            {
+                Marshal.WriteIntPtr(indicator, (IntPtr)valueSize);
+            }
+        }
+        nint length = bufferLength ?? (nint)(nullValue ? 0 : valueSize);
+        List<(string Key, object? Value)> args =
+        [
+            ("handle", NameOf(statement)),
+            ("parameter", (int)parameterNumber),
+            ("inputOutputType", ParameterKindName(inputOutputType)),
+            ("valueType", TargetTypeName(valueType)),
+            ("parameterType", DataTypeName(parameterType)),
+            ("columnSize", (ulong)columnSize),
+            ("decimalDigits", (int)decimalDigits),
+            ("value", nullValue ? "null" : "buffer"),
+            ("indicator", nullIndicator ? "null" : "buffer"),
+        ];
+        if (!nullIndicator && indicatorValue is long seeded)
+        {
+            args.Add(("indicatorValue", seeded));
+        }
+        if (bufferLength is nint authored)
+        {
+            args.Add(("bufferLength", (long)authored));
         }
         return Run(
             "bind_parameter",
             "SQLBindParameter",
-            Args(
-                ("handle", NameOf(statement)),
-                ("parameter", (int)parameterNumber),
-                ("inputOutputType", "SQL_PARAM_INPUT"),
-                ("valueType", TargetTypeName(valueType)),
-                ("parameterType", DataTypeName(parameterType)),
-                ("columnSize", (long)columnSize),
-                ("decimalDigits", (int)decimalDigits),
-                ("value", "buffer"),
-                ("indicator", "buffer")),
+            Args([.. args]),
             role,
             match ?? ["return"],
             () => Odbc.SQLBindParameter(
                 statement,
                 parameterNumber,
-                Odbc.SQL_PARAM_INPUT,
+                inputOutputType,
                 valueType,
                 parameterType,
                 columnSize,
                 decimalDigits,
                 data,
-                (nint)valueSize,
+                length,
                 indicator),
             Odbc.SQL_HANDLE_STMT,
             statement);
+    }
+
+    /// <summary>
+    /// A representative value-buffer size for a C target. Fixed-length targets
+    /// use their C size; variable-length and deferred targets get a buffer
+    /// large enough for the bind-time record, and an unknown target (the HY003
+    /// probe) also gets a representative buffer because its size is undefined.
+    /// </summary>
+    private static int ParameterProbeSize(short valueType)
+    {
+        if (valueType is Odbc.SQL_C_CHAR or Odbc.SQL_C_WCHAR or Odbc.SQL_C_BINARY
+            or Odbc.SQL_C_DEFAULT)
+        {
+            return 256;
+        }
+        try
+        {
+            return Odbc.CTypeSize(valueType);
+        }
+        catch (ArgumentOutOfRangeException)
+        {
+            return 256;
+        }
     }
 
     /// <summary>
@@ -6412,6 +6469,19 @@ internal sealed class ScenarioContext
             Odbc.SQL_UNBIND => "SQL_UNBIND",
             Odbc.SQL_RESET_PARAMS => "SQL_RESET_PARAMS",
             _ => $"option({option})",
+        };
+    }
+
+    private static string ParameterKindName(short kind)
+    {
+        return kind switch
+        {
+            Odbc.SQL_PARAM_INPUT => "SQL_PARAM_INPUT",
+            Odbc.SQL_PARAM_INPUT_OUTPUT => "SQL_PARAM_INPUT_OUTPUT",
+            Odbc.SQL_PARAM_OUTPUT => "SQL_PARAM_OUTPUT",
+            Odbc.SQL_PARAM_INPUT_OUTPUT_STREAM => "SQL_PARAM_INPUT_OUTPUT_STREAM",
+            Odbc.SQL_PARAM_OUTPUT_STREAM => "SQL_PARAM_OUTPUT_STREAM",
+            _ => $"ParameterKind({kind})",
         };
     }
 

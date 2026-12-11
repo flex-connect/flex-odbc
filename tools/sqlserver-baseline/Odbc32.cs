@@ -84,6 +84,8 @@ internal static class Odbc
     internal const short SQL_ALL_TYPES = 0;
     internal const short SQL_DECIMAL = 3;
     internal const short SQL_INTEGER = 4;
+    internal const short SQL_NUMERIC = 2;
+    internal const short SQL_VARBINARY = -3;
     internal const short SQL_DOUBLE = 8;
     internal const short SQL_VARCHAR = 12;
     internal const short SQL_TYPE_TIMESTAMP = 93;
@@ -124,6 +126,8 @@ internal static class Odbc
 
     internal const long SQL_NULL_DATA = -1;
     internal const long SQL_NO_TOTAL = -4;
+    // The data-at-execution indicator from um/sql.h.
+    internal const long SQL_DATA_AT_EXEC = -2;
 
     internal const short SQL_DIAG_NUMBER = 2;
     // The cursor row-count header field (um/sqlext.h). It is an SQLLEN and its
@@ -182,6 +186,9 @@ internal static class Odbc
     internal const int SQL_BIND_BY_COLUMN = 0;
     internal const short SQL_PARAM_INPUT = 1;
     internal const short SQL_PARAM_INPUT_OUTPUT = 2;
+    internal const short SQL_PARAM_OUTPUT = 4;
+    internal const short SQL_PARAM_INPUT_OUTPUT_STREAM = 8;
+    internal const short SQL_PARAM_OUTPUT_STREAM = 16;
     // Values of SQL_DESC_UNNAMED.
     internal const short SQL_NAMED = 0;
     internal const short SQL_UNNAMED = 1;
