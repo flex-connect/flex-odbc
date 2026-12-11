@@ -1530,7 +1530,8 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the opt-in DM tier (`6-dm-harness-*`) records the observed DM
   behavior; the direct-FFI contract is the oracle until then.
 - Needed: run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
-  a provisioned runner (the required CI `dm-tier` job does this on every PR)
+  a provisioned runner (the required `ABI tests` job runs it on code-bearing
+  pull requests, and the `dm-tier` gate depends on that job)
   and copy the four observed chains — shape, entrypoint, each record's
   state/native/message, classification, and teardown — into this entry, then
   close it if the DM either passes the host record through or substitutes a
@@ -1543,18 +1544,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   medium-integrity with no HKLM driver registration, and script execution and
   registry access are approval-blocked, so
   `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` cannot be
-  executed here. The authoritative provisioned run is the `ABI tests` job of
-  this task's pull request, which runs that exact command on `windows-latest`
-  and prints the four chains; the required `dm-tier` check gates it. The
-  confirming run is PR #449,
-  https://github.com/flex-connect/flex-odbc/pull/449/checks (the `ABI tests`
-  job). The entry stays open with that run's link, as the fallback requires,
-  because the four records are readable only in the job log. Close it once the chains — shape,
-  entrypoint, each record's state/native/message, classification, and
-  teardown — are copied here and the classification is confirmed consistent.
-  The direct-FFI `IM002`/`IM001` contract, the mapping table, and every host
-  state are unchanged; no direct-FFI state is aligned to an unverified DM
-  substitution.
+  executed here. This task's change is documentation-only, so the `changes`
+  job reports `docs_only=true` and the `ABI tests` job and the `dm-tier` gate
+  are skipped on its own pull request; nothing in that run prints the chains.
+  The authoritative provisioned run is therefore the most recent code-bearing
+  run of the default DM tier: PR #435's `ABI tests` job,
+  https://github.com/flex-connect/flex-odbc/actions/runs/48861140547/job/150255099671,
+  which ran the exact command on `windows-latest` and prints the four chains;
+  its `dm-tier` gate passed. The entry stays open with that run's link, as the
+  fallback requires, because the four records are readable only in the job
+  log. Close it once the chains — shape, entrypoint, each record's
+  state/native/message, classification, and teardown — are copied here and the
+  classification is confirmed consistent. The direct-FFI `IM002`/`IM001`
+  contract, the mapping table, and every host state are unchanged; no
+  direct-FFI state is aligned to an unverified DM substitution.
 
 ### 2026-12-06 — `.claude/rules/odbc-behavior.md` is stale after the config-failure change — resolved (2026-12-09 closeout)
 - Found by: architect, while implementing `6-config-bad-driver-diagnostic`
