@@ -477,6 +477,161 @@ fn describe_param_ignores_markers_inside_string_literals() {
 }
 
 #[test]
+fn describe_param_after_exec_direct_reports_the_sidecar_metadata() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut name = b"customers\0".to_vec();
+    let mut name_length: SQLLEN = 9;
+    let mut id = b"3\0".to_vec();
+    let mut id_length: SQLLEN = 1;
+    assert_eq!(bind_text(stmt, 1, &mut name, &mut name_length), SQL_SUCCESS);
+    assert_eq!(bind_text(stmt, 2, &mut id, &mut id_length), SQL_SUCCESS);
+
+    // The reference's HY010 covers only a call made before SQLPrepare or
+    // SQLExecDirect, so a successful direct execute is describable while its
+    // execution state is live.
+    let mut sql = b"select * from customers where name = ? and id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The mock parses the executed text's markers and answers one record per
+    // parameter: a VARCHAR whose ColumnSize is 10 * ParameterNumber.
+    for (number, expected_size) in [(1u16, 10usize), (2, 20)] {
+        let (return_code, data_type, column_size, decimal_digits, nullable) =
+            describe_param(stmt, number);
+        assert_eq!(
+            return_code,
+            SQL_SUCCESS,
+            "describe_param({number}): {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+        assert_eq!(data_type, SQL_TYPE_VARCHAR);
+        assert_eq!(column_size, expected_size);
+        assert_eq!(decimal_digits, 0);
+        assert_eq!(nullable, SQL_NULLABLE);
+    }
+
+    // A parameter past the executed text's markers is the sidecar's invalid
+    // descriptor index.
+    assert_eq!(describe_param(stmt, 3).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "past the executed markers");
+}
+
+#[test]
+fn describe_param_after_a_closed_direct_execute_cursor_is_hy010() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut value = b"3\0".to_vec();
+    let mut length: SQLLEN = 1;
+    assert_eq!(bind_text(stmt, 1, &mut value, &mut length), SQL_SUCCESS);
+    let lookup = b"select name from customers where customer_id = ?\0";
+
+    // Describe succeeds while the direct execution state is live.
+    let mut sql = lookup.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        describe_param(stmt, 1).0,
+        SQL_SUCCESS,
+        "describe while the direct cursor is open: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // Closing the cursor returns a directly executed statement to idle, so it
+    // is no longer describable.
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "describe after SQLCloseCursor",
+    );
+
+    // SQLFreeStmt(SQL_CLOSE) discards the same direct execution state.
+    let mut sql = lookup.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        describe_param(stmt, 1).0,
+        SQL_SUCCESS,
+        "describe before SQLFreeStmt(SQL_CLOSE): {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+    assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "describe after SQLFreeStmt(SQL_CLOSE)",
+    );
+}
+
+#[test]
+fn describe_param_after_a_failed_exec_direct_is_hy010() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut value = b"3\0".to_vec();
+    let mut length: SQLLEN = 1;
+    assert_eq!(bind_text(stmt, 1, &mut value, &mut length), SQL_SUCCESS);
+
+    // A successful direct execute is describable first, so the failure below is
+    // what removes the execution state.
+    let mut sql = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        describe_param(stmt, 1).0,
+        SQL_SUCCESS,
+        "describe after a successful direct execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The mock's FAIL marker rejects the statement; a failed direct execute
+    // leaves no execution state to describe.
+    let mut failing = b"select name from customers where customer_id = ? FAIL\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(failing.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "exec_direct FAIL marker");
+
+    assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY010",
+        "describe after a failed exec_direct",
+    );
+}
+
+#[test]
 fn describe_param_rejects_malformed_sidecar_metadata() {
     let config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"

@@ -342,11 +342,17 @@ before the execute request is built, so a rejected parameter sends no frame.
 successful prepare stored, skipping string literals, quoted and bracketed
 identifiers, and `--`/`/* */` comments; bindings do not change the count.
 `SQLDescribeParam` is sidecar-backed: the host forwards a
-`describe_param` request and the sidecar parses the markers. The mock sidecar
-implements that parsing so the SDK and ABI tiers exercise the channel, and the
-three CSV samples parse markers the same way for the cross-implementation tier
-(a `?` counts only outside single-quoted text, so a quoted `?` is a literal) and
-substitute bound parameter values.
+`describe_param` request and the sidecar parses the statement's markers. A
+successful `SQLExecDirect` keeps its execution state describable while the
+cursor is live, so the sidecar parses the directly executed text exactly as it
+parses a prepared statement's text. The function is `HY010` before any
+`SQLPrepare`/`SQLExecDirect`, after `SQLCloseCursor` or
+`SQLFreeStmt(SQL_CLOSE)` returns a directly executed statement to idle, and
+after a failed `SQLExecDirect`. The mock sidecar implements that parsing so the
+SDK and ABI tiers exercise the channel, and the three CSV samples parse markers
+the same way for the cross-implementation tier (a `?` counts only outside
+single-quoted text, so a quoted `?` is a literal) and substitute bound
+parameter values.
 
 ## Scenarios
 
@@ -363,6 +369,9 @@ stray frame would be observable.
 | `describe_param_ignores_markers_inside_string_literals` | mock sidecar | A quoted `?` is a literal, not a marker: `select '?' ... where id = ?` has one parameter, so parameter 2 is `07009`. |
 | `describe_param_rejects_malformed_sidecar_metadata` | mock sidecar | A successful reply whose SQL type is not a valid ODBC type is `HY000`. |
 | `describe_param_reports_a_transport_failure` | mock sidecar | A sidecar that exits after prepare makes `SQLDescribeParam` `08S01` and leaves the process exited. |
+| `describe_param_after_exec_direct_reports_the_sidecar_metadata` | mock sidecar | After a successful `SQLExecDirect` of a two-marker statement, parameters 1 and 2 report the mock's records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`); a number past the markers is `07009`. |
+| `describe_param_after_a_closed_direct_execute_cursor_is_hy010` | mock sidecar | Describing succeeds while a directly executed cursor is open; `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` return the statement to idle, so a later `SQLDescribeParam` is `HY010`. |
+| `describe_param_after_a_failed_exec_direct_is_hy010` | mock sidecar | A failed `SQLExecDirect` (the mock's `FAIL` marker) discards the execution state, so `SQLDescribeParam` is `HY010`. |
 
 The execution half is in
 `test-harness/tests/statement_parameter_execution.rs` against the mock's
@@ -413,12 +422,17 @@ is observable; each error case checks that no frame reached the mock.
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_DATA_AT_EXEC)` | `SQL_SUCCESS` | — | a data-at-execution parameter is bound |
 | `SQLNumParams(stmt)` | `SQL_ERROR` | `HY010` | before a successful prepare |
 | `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = the prepared text's marker count | — | prepared |
-| `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `HY010` | before a successful prepare |
+| `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `HY010` | before any prepare or direct execute |
 | `SQLDescribeParam(stmt, 0)` | `SQL_ERROR` | `07009` | prepared |
 | `SQLDescribeParam(stmt, n)` past the markers | `SQL_ERROR` | `07009` | prepared (sidecar reply) |
 | `SQLDescribeParam(stmt, 1)` on `select ... where name = ? and id = ?` | `SQL_SUCCESS`, VARCHAR/10/0/`SQL_NULLABLE` | — | prepared (mock record) |
 | `SQLDescribeParam(stmt, 1)` with malformed metadata | `SQL_ERROR` | `HY000` | prepared (mock reply) |
 | `SQLDescribeParam(stmt, 1)` after the sidecar exits | `SQL_ERROR` | `08S01` | prepared |
+| `SQLDescribeParam(stmt, 1)` after a successful direct execute | `SQL_SUCCESS`, VARCHAR/10/0/`SQL_NULLABLE` | — | directly executed (mock record) |
+| `SQLDescribeParam(stmt, 2)` after a successful direct execute | `SQL_SUCCESS`, VARCHAR/20/0/`SQL_NULLABLE` | — | directly executed (mock record) |
+| `SQLDescribeParam(stmt, n)` past the markers after a successful direct execute | `SQL_ERROR` | `07009` | directly executed (sidecar reply) |
+| `SQLDescribeParam(stmt, 1)` after `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)` of a direct execute | `SQL_ERROR` | `HY010` | direct execution state discarded |
+| `SQLDescribeParam(stmt, 1)` after a failed `SQLExecDirect` | `SQL_ERROR` | `HY010` | no successful direct execute |
 | `SQLExecDirect`/`SQLExecute` with fewer bindings than markers | `SQL_ERROR` | `07002` | before the round trip |
 | `SQL_C_CHAR` `"3.5"` bound as `SQL_INTEGER` | `SQL_ERROR` | `22001` | fractional truncation (reference character table) |
 | `SQL_C_CHAR` `"9999999999"` bound as `SQL_INTEGER` | `SQL_ERROR` | `22001` | whole-digit truncation (reference character table) |
@@ -458,6 +472,12 @@ is observable; each error case checks that no frame reached the mock.
   are unchanged. The character-to-exact-numeric and character-to-timestamp
   slice also adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no
   golden-list or `PENDING_REPLAY` change.
+- The three direct-execute describe scenarios are direct SDK conformance tests,
+  not captures, so `REQUIRED_SCENARIOS` and the capture files stay unchanged.
+  They are the red-first contract for this slice: on the current tree each one
+  fails at its first assertion because a successful `SQLExecDirect` is still
+  `HY010`; they must pass once the direct execution state is retained, while
+  the prepared-statement describe tests stay green.
 - `DriverApi` surface: the harness gains free functions `bind_parameter`,
   `num_params`, and `describe_param`; the ABI tier resolves the three exports by
   name in `bind_parameter_through_the_dll`. The conversion tests reuse the
@@ -490,14 +510,18 @@ is observable; each error case checks that no frame reached the mock.
 - **`SQLDescribeParam` needs a sidecar that parses markers.**
   The reference reads `SQL_DESC_CONCISE_TYPE`/`SQL_DESC_NULLABLE` from the IPD,
   which the driver normally populates from the data source. The host forwards
-  `describe_param` and reports the sidecar's record. The mock parses markers; the
-  three CSV samples parse markers the same way and substitute bound values like
-  the mock.
-- **`SQLDescribeParam` after `SQLExecDirect` is `HY010`.**
-  The reference permits it (its `HY010` covers calls before either prepare or
-  exec-direct), but the statement does not retain the directly executed text, so
-  the host accepts the function only after a successful prepare. Deferred with
-  the parameter-execution work.
+  `describe_param` and reports the sidecar's record. The sidecar parses the
+  markers of the statement's prepared or directly executed text; the mock does
+  so, and the three CSV samples parse markers the same way and substitute bound
+  values like the mock.
+- **`SQLDescribeParam` after `SQLExecDirect` is permitted while the direct
+  execution state is live.** The reference's `HY010` row covers only a call
+  made before `SQLPrepare` or `SQLExecDirect`, so a successful direct execute
+  is describable and the sidecar parses the directly executed text's markers.
+  A directly executed statement is `HY010` again before any prepare/execute,
+  after `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)` returns it to idle, and
+  after a failed `SQLExecDirect`. A prepared statement's describe behavior is
+  unchanged.
 - **A null `ParameterValuePtr` is a NULL/DAE parameter, not an unbind.** The
   reference allows a null value pointer when `*StrLen_or_IndPtr` is
   `SQL_NULL_DATA` or a data-at-execution marker; an ordinary indicator is
