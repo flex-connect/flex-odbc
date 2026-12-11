@@ -29,6 +29,17 @@ public final class QueryCatalog {
         CREATED_AT_VALUES,
         COUNTRIES,
         CUSTOMER_METADATA,
+        BINARY_VALUE,
+        GUID_VALUE,
+        NUMERIC_TEXT,
+        INVALID_NUMERIC_TEXT,
+        DATE_TEXT,
+        TIME_TEXT,
+        TIMESTAMP_TEXT,
+        INVALID_TEMPORAL_TEXT,
+        INTERVAL_OVERFLOW_TEXT,
+        INTERVAL_INVALID_TEXT,
+        INTERVAL_LITERALS,
     }
 
     /** A matched query's kind and result descriptor. */
@@ -141,6 +152,28 @@ public final class QueryCatalog {
                 return new Spec(Kind.COUNTRIES, countryResult());
             case "select created_at, active, rating from customers order by customer_id":
                 return new Spec(Kind.CUSTOMER_METADATA, customerMetadataResult());
+            case "select cast(0x0001ff as varbinary(3)) as bin_value":
+                return new Spec(Kind.BINARY_VALUE, binaryResult());
+            case "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value":
+                return new Spec(Kind.GUID_VALUE, guidResult());
+            case "select cast('1234.56' as varchar(20)) as num_text":
+                return new Spec(Kind.NUMERIC_TEXT, textResult("num_text", 20));
+            case "select cast('12x' as varchar(20)) as num_text":
+                return new Spec(Kind.INVALID_NUMERIC_TEXT, textResult("num_text", 20));
+            case "select cast('2023-01-15' as varchar(20)) as date_text":
+                return new Spec(Kind.DATE_TEXT, textResult("date_text", 20));
+            case "select cast('10:30:00' as varchar(20)) as time_text":
+                return new Spec(Kind.TIME_TEXT, textResult("time_text", 20));
+            case "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text":
+                return new Spec(Kind.TIMESTAMP_TEXT, textResult("ts_text", 30));
+            case "select cast('2023-13-45' as varchar(20)) as bad_text":
+                return new Spec(Kind.INVALID_TEMPORAL_TEXT, textResult("bad_text", 20));
+            case "select 'interval ''163'' year' as iv_text":
+                return new Spec(Kind.INTERVAL_OVERFLOW_TEXT, textResult("iv_text", 22));
+            case "select 'interval ''abc'' year' as iv_text":
+                return new Spec(Kind.INTERVAL_INVALID_TEXT, textResult("iv_text", 22));
+            case INTERVAL_LITERALS_SQL:
+                return new Spec(Kind.INTERVAL_LITERALS, intervalLiteralsResult());
             default:
                 return null;
         }
@@ -226,4 +259,39 @@ public final class QueryCatalog {
             new ColumnSpec("active", -7, 1, 0, false),
             new ColumnSpec("rating", 6, 53, 0, false));
     }
+
+    private static ResultSchema binaryResult() {
+        return result(new ColumnSpec("bin_value", -2, 3, 0, false));
+    }
+
+    private static ResultSchema guidResult() {
+        return result(new ColumnSpec("guid_value", -11, 36, 0, false));
+    }
+
+    private static ResultSchema textResult(String name, long columnSize) {
+        return result(new ColumnSpec(name, 12, columnSize, 0, false));
+    }
+
+    private static ResultSchema intervalLiteralsResult() {
+        long[] sizes = {22, 24, 21, 22, 24, 30, 32, 30, 33, 42, 33, 39, 37};
+        ColumnSpec[] columns = new ColumnSpec[sizes.length];
+        for (int index = 0; index < sizes.length; index++) {
+            columns[index] =
+                new ColumnSpec("c" + (index + 1), 12, sizes[index], 0, false);
+        }
+        return result(columns);
+    }
+
+    /** The thirteen interval literals the capture reads as one row. */
+    private static final String INTERVAL_LITERALS_SQL =
+        "select 'interval ''63'' year' as c1, 'interval ''11'' month' as c2,"
+            + " 'interval ''63'' day' as c3, 'interval ''12'' hour' as c4,"
+            + " 'interval ''39'' minute' as c5, 'interval ''59.163'' second(3)' as c6,"
+            + " 'interval ''63-11'' year to month' as c7,"
+            + " 'interval ''63 12'' day to hour' as c8,"
+            + " 'interval ''63 12:39'' day to minute' as c9,"
+            + " 'interval ''63 12:39:59.163'' day to second(3)' as c10,"
+            + " 'interval ''12:39'' hour to minute' as c11,"
+            + " 'interval ''12:39:59.163'' hour to second(3)' as c12,"
+            + " 'interval ''39:59.163'' minute to second(3)' as c13";
 }

@@ -149,6 +149,11 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                     requestId,
                     ResponseFactory.describeParamFailure(
                         "HY008", "the operation was cancelled"));
+            case ATTRIBUTE:
+                return ResponseFactory.attribute(
+                    requestId,
+                    ResponseFactory.attributeFailure(
+                        "HY008", "the operation was cancelled"));
             default:
                 return ResponseFactory.response(
                     requestId,
@@ -162,6 +167,9 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 return ReplyShape.GET_INFO;
             case DESCRIBE_PARAM:
                 return ReplyShape.DESCRIBE_PARAM;
+            case SET_ATTRIBUTE:
+            case GET_ATTRIBUTE:
+                return ReplyShape.ATTRIBUTE;
             default:
                 return ReplyShape.OPERATION;
         }
@@ -179,6 +187,7 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
         OPERATION,
         GET_INFO,
         DESCRIBE_PARAM,
+        ATTRIBUTE,
     }
 
     /** Authenticates and attaches the channel's session before dispatch. */

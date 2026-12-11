@@ -775,6 +775,31 @@ public class CsvBackendTests
     }
 
     [Fact]
+    public void FreeCursorReleasesTheSlotAndKeepsThePreparedState()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+        const string Select =
+            "select customer_id from customers order by customer_id";
+
+        Assert.True(backend.ExecDirect(connectionId, 1, Select, 0).Success);
+        Assert.False(backend.ExecDirect(connectionId, 2, Select, 0).Success);
+
+        // A cursor close releases the connection so a second statement can
+        // execute, without freeing the first statement.
+        Assert.True(backend.FreeCursor(connectionId, 1).Success);
+        Assert.True(backend.ExecDirect(connectionId, 2, Select, 0).Success);
+        Assert.True(backend.FreeCursor(connectionId, 2).Success);
+
+        // Close is not free: a prepared statement survives a cursor close and
+        // is executable again. The release is idempotent.
+        Assert.True(backend.Prepare(connectionId, 3, Select).Success);
+        Assert.True(backend.Execute(connectionId, 3, 0).Success);
+        Assert.True(backend.FreeCursor(connectionId, 3).Success);
+        Assert.True(backend.Execute(connectionId, 3, 0).Success);
+        Assert.True(backend.FreeCursor(connectionId, 3).Success);
+    }
+
+    [Fact]
     public void GetTablesReturnsTheSampleCatalog()
     {
         (CsvBackend backend, ulong connectionId) = Connected();

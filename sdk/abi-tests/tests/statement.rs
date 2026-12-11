@@ -2473,6 +2473,101 @@ fn close_cursor_follows_the_captured_states() {
 }
 
 #[test]
+fn close_cursor_releases_the_sidecar_slot() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let report = temp.path().join("report.log");
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+
+    let free_cursor_frames = || -> usize {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("free_cursor "))
+            .count()
+    };
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut first: SqlHandle = std::ptr::null_mut();
+    let mut second: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut first), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut second), SQL_SUCCESS);
+
+        // No cursor open: SQLCloseCursor is 24000 and sends nothing.
+        assert_eq!(close_cursor(first), SQL_ERROR);
+        assert_eq!(free_cursor_frames(), 0);
+
+        let mut text = b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(first, text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(exec_direct(second, text.as_mut_ptr(), -3), SQL_ERROR);
+
+        // A close releases the sidecar slot, so the second statement executes.
+        assert_eq!(close_cursor(first), SQL_SUCCESS);
+        assert_eq!(free_cursor_frames(), 1);
+        assert_eq!(exec_direct(second, text.as_mut_ptr(), -3), SQL_SUCCESS);
+
+        assert_eq!(free(SQL_HANDLE_STMT, first), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, second), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
 fn descriptor_handles_follow_the_captured_states() {
     let mock = mock_sidecar_path();
     assert!(
@@ -3374,10 +3469,6 @@ fn attributes_through_the_dll() {
         unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
     let get_stmt_attr: Symbol<'_, GetAttrFn> =
         unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
-    let set_connect_attr: Symbol<'_, SetAttrFn> =
-        unsafe { library.get(b"SQLSetConnectAttr\0") }.expect("SQLSetConnectAttr");
-    let get_connect_attr: Symbol<'_, GetAttrFn> =
-        unsafe { library.get(b"SQLGetConnectAttr\0") }.expect("SQLGetConnectAttr");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -3396,81 +3487,6 @@ fn attributes_through_the_dll() {
         );
         assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
 
-        // Host-local attributes are readable before the connection is opened.
-        let mut access_mode: u32 = 0;
-        assert_eq!(
-            get_connect_attr(
-                dbc,
-                SQL_ATTR_ACCESS_MODE,
-                std::ptr::addr_of_mut!(access_mode).cast(),
-                4,
-                &mut length,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(access_mode, 0);
-        assert_eq!(
-            set_connect_attr(
-                dbc,
-                SQL_ATTR_ACCESS_MODE,
-                SQL_MODE_READ_ONLY as *mut c_void,
-                0,
-            ),
-            SQL_SUCCESS
-        );
-        access_mode = 0;
-        assert_eq!(
-            get_connect_attr(
-                dbc,
-                SQL_ATTR_ACCESS_MODE,
-                std::ptr::addr_of_mut!(access_mode).cast(),
-                4,
-                &mut length,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(access_mode, SQL_MODE_READ_ONLY as u32);
-
-        // Autocommit off is recognized but unimplemented.
-        assert_eq!(
-            set_connect_attr(dbc, SQL_ATTR_AUTOCOMMIT, std::ptr::null_mut(), 0),
-            SQL_ERROR
-        );
-        assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-            *b"HYC00"
-        );
-        // SQL_ATTR_METADATA_ID is a defined attribute the driver does not
-        // implement, so it is HYC00 rather than an unknown identifier.
-        assert_eq!(
-            set_connect_attr(
-                dbc,
-                SQL_ATTR_METADATA_ID,
-                SQL_METADATA_ID_ON as *mut c_void,
-                0,
-            ),
-            SQL_ERROR
-        );
-        assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-            *b"HYC00"
-        );
-        // An undefined attribute is HY092.
-        assert_eq!(
-            get_connect_attr(
-                dbc,
-                9999,
-                std::ptr::addr_of_mut!(access_mode).cast(),
-                4,
-                &mut length,
-            ),
-            SQL_ERROR
-        );
-        assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
-            *b"HY092"
-        );
-
         let mut input = b"DSN=mock;\0".to_vec();
         let mut output = [0u8; 128];
         let mut output_length: i16 = 0;
@@ -3487,57 +3503,6 @@ fn attributes_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-
-        // The current catalog round-trips through the ANSI text path, and a
-        // catalog that was never set reports SQL_NO_DATA.
-        let mut unset = [0u8; 8];
-        assert_eq!(
-            get_connect_attr(
-                dbc,
-                SQL_ATTR_CURRENT_CATALOG,
-                unset.as_mut_ptr().cast(),
-                8,
-                &mut length,
-            ),
-            SQL_NO_DATA
-        );
-        let mut catalog = b"sales\0".to_vec();
-        assert_eq!(
-            set_connect_attr(
-                dbc,
-                SQL_ATTR_CURRENT_CATALOG,
-                catalog.as_mut_ptr().cast(),
-                -3,
-            ),
-            SQL_SUCCESS
-        );
-        let mut buffer = [0u8; 8];
-        assert_eq!(
-            get_connect_attr(
-                dbc,
-                SQL_ATTR_CURRENT_CATALOG,
-                buffer.as_mut_ptr().cast(),
-                8,
-                &mut length,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(length, 5);
-        assert_eq!(&buffer[..6], b"sales\0");
-
-        // SQL_ATTR_CONNECTION_DEAD reports the live connection state.
-        let mut dead: u32 = 1;
-        assert_eq!(
-            get_connect_attr(
-                dbc,
-                SQL_ATTR_CONNECTION_DEAD,
-                std::ptr::addr_of_mut!(dead).cast(),
-                4,
-                &mut length,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(dead, 0);
 
         macro_rules! expect_row_number_24000 {
             ($context:expr) => {{
@@ -3688,20 +3653,100 @@ fn attributes_through_the_dll() {
         );
         assert_eq!(query_timeout, 0, "0 is stored and reads back");
 
-        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
-        assert_eq!(disconnect(dbc), SQL_SUCCESS);
-        let mut dead: u32 = 0;
+        // The forwarded attributes round-trip through the sidecar policy
+        // (ADR 0012 decision 3).
+        let mut noscan: u32 = u32::MAX;
         assert_eq!(
-            get_connect_attr(
-                dbc,
-                SQL_ATTR_CONNECTION_DEAD,
-                std::ptr::addr_of_mut!(dead).cast(),
+            set_stmt_attr(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_ON as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_NOSCAN,
+                std::ptr::addr_of_mut!(noscan).cast(),
                 4,
                 &mut length,
             ),
             SQL_SUCCESS
         );
-        assert_eq!(dead, 1);
+        assert_eq!(noscan, SQL_NOSCAN_ON as u32);
+        // Bookmarks on is optional feature not implemented. SQL_UB_FIXED is
+        // the ODBC 2.x alias of SQL_UB_ON (1), and SQL_UB_VARIABLE (2) is the
+        // other defined on value.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, 2usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        // An undefined bookmarks value is an illegal value.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, 99usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY024"
+        );
+        // A positive keyset size warns 01S02 and reads back the substituted 0.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_KEYSET_SIZE, 3usize as *mut c_void, 0),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01S02"
+        );
+        let mut keyset_size: usize = usize::MAX;
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_KEYSET_SIZE,
+                std::ptr::addr_of_mut!(keyset_size).cast(),
+                std::mem::size_of::<usize>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(keyset_size, 0);
+        // An unimplemented forwarded attribute is HYC00 on get too.
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(noscan).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        // An unknown identifier is HY092.
+        assert_eq!(
+            set_stmt_attr(stmt, 0x7FFF, std::ptr::null_mut(), 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY092"
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
@@ -4708,7 +4753,8 @@ fn wide_attributes_through_the_dll() {
         assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
 
         // Step 1: integer attributes round-trip through the wide forms with
-        // the ANSI widths. These are host-local, so they work pre-connect.
+        // the ANSI widths. They are forwarded by the sidecar, so they also
+        // work pre-connect.
         assert_eq!(
             set_connect_attr_w(
                 dbc,
@@ -5206,6 +5252,54 @@ fn wide_attributes_through_the_dll() {
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_QUERY_TIMEOUT, std::ptr::null_mut(), 0,),
             SQL_SUCCESS
+        );
+        // The forwarded policy is shared with ANSI: NOSCAN round-trips,
+        // bookmarks on is HYC00, and an unimplemented get is HYC00.
+        let mut noscan: u32 = u32::MAX;
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_ON as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_attr_w(
+                stmt,
+                SQL_ATTR_NOSCAN,
+                std::ptr::addr_of_mut!(noscan).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(noscan, SQL_NOSCAN_ON as u32);
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, 2usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        assert_eq!(
+            get_stmt_attr_w(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(noscan).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
         );
         assert_eq!(
             set_stmt_attr_w(stmt, 0x7FFF, std::ptr::null_mut(), 0),
@@ -11693,11 +11787,20 @@ fn get_data_c_targets_through_the_dll() {
     let country = b"select country from customers order by customer_id\0";
     let created_at = b"select created_at from customers order by customer_id\0";
     let nullable = b"select cast(null as int) as nullable_value\0";
+    let binary = b"select cast(0x0001ff as varbinary(3)) as bin_value\0";
+    let guid =
+        b"select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value\0";
+    let num_text = b"select cast('1234.56' as varchar(20)) as num_text\0";
+    let bad_num_text = b"select cast('12x' as varchar(20)) as num_text\0";
+    let date_text = b"select cast('2023-01-15' as varchar(20)) as date_text\0";
+    let time_text = b"select cast('10:30:00' as varchar(20)) as time_text\0";
+    let interval = b"select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13\0";
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
     let mut stmt: SqlHandle = std::ptr::null_mut();
     let mut value = [0u8; 16];
+    let mut big = [0u8; 40];
     let mut indicator: isize = 0;
 
     // SAFETY: the driver owns whatever it allocates and we free it below.
@@ -11943,7 +12046,8 @@ fn get_data_c_targets_through_the_dll() {
         );
         assert_eq!(indicator, SQL_NULL_DATA);
 
-        // An unknown C identifier is HY003 and a deferred one is HYC00.
+        // An unknown C identifier is HY003; SQL_C_DEFAULT resolves from the
+        // column's concise SQL type (INTEGER -> SLONG).
         positioned(*exec_direct, *fetch, stmt, customer);
         assert_eq!(
             get_data(stmt, 1, 4, value.as_mut_ptr().cast(), 64, &mut indicator,),
@@ -11963,11 +12067,200 @@ fn get_data_c_targets_through_the_dll() {
                 64,
                 &mut indicator,
             ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..4]), (4, &1_i32.to_le_bytes()[..]));
+
+        // SQL_DECIMAL -> SQL_NUMERIC_STRUCT.
+        positioned(*exec_direct, *fetch, stmt, decimal);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_NUMERIC,
+                big.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 19);
+        assert_eq!(
+            &big[..19],
+            &[
+                0x04, 0x00, 0x01, 0x88, 0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ][..]
+        );
+
+        // SQL_BINARY part reads and character rendering.
+        positioned(*exec_direct, *fetch, stmt, binary);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_BINARY,
+                big.as_mut_ptr().cast(),
+                2,
+                &mut indicator,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01004"
+        );
+        assert_eq!((indicator, &big[..2]), (3, &[0x00, 0x01][..]));
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_BINARY,
+                big.as_mut_ptr().cast(),
+                8,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &big[..1]), (1, &[0xff][..]));
+        positioned(*exec_direct, *fetch, stmt, binary);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                big.as_mut_ptr().cast(),
+                64,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &big[..6]), (6, &b"0001FF"[..]));
+
+        // SQL_GUID -> SQLGUID and character text.
+        positioned(*exec_direct, *fetch, stmt, guid);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_GUID,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 16);
+        assert_eq!(
+            &value[..16],
+            &[
+                0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+                0x64, 0xff
+            ][..]
+        );
+        positioned(*exec_direct, *fetch, stmt, guid);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                big.as_mut_ptr().cast(),
+                64,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            (indicator, &big[..36]),
+            (36, &b"6F9619FF-8B86-D011-B42D-00C04FC964FF"[..])
+        );
+
+        // Character numeric and temporal text parse into the typed targets.
+        positioned(*exec_direct, *fetch, stmt, num_text);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_SLONG,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01S07"
+        );
+        assert_eq!((indicator, &value[..4]), (4, &1234_i32.to_le_bytes()[..]));
+        positioned(*exec_direct, *fetch, stmt, bad_num_text);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_SLONG,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
             SQL_ERROR
         );
         assert_eq!(
             &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            b"HYC00"
+            b"22018"
+        );
+        positioned(*exec_direct, *fetch, stmt, date_text);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_TYPE_DATE,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            (indicator, &value[..6]),
+            (6, &[0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00][..])
+        );
+        positioned(*exec_direct, *fetch, stmt, time_text);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_TYPE_TIME,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            (indicator, &value[..6]),
+            (6, &[0x0a, 0x00, 0x1e, 0x00, 0x00, 0x00][..])
+        );
+
+        // Interval text -> SQL_INTERVAL_STRUCT.
+        positioned(*exec_direct, *fetch, stmt, interval);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_INTERVAL_YEAR,
+                big.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 28);
+        assert_eq!(
+            &big[..28],
+            &[
+                0x01, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0
+            ][..]
         );
 
         // SQLDisconnect invalidates live statement handles, so free the

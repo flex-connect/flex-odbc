@@ -48,6 +48,10 @@ public static class ResultProjection
             DataCell.DoubleCell real => NonNull(new Value { DoubleValue = real.Value }),
             DataCell.BitCell bit => NonNull(new Value { Bit = bit.Value }),
             DataCell.TextCell text => NonNull(new Value { Text = text.Value }),
+            DataCell.BinaryCell binary => NonNull(new Value
+            {
+                Binary = Google.Protobuf.ByteString.CopyFrom(binary.Value),
+            }),
             DataCell.TimestampCell timestamp => NonNull(new Value
             {
                 Timestamp = new ProtoTimestampValue

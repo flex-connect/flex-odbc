@@ -158,6 +158,13 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
                         "HY008",
                         "the operation was cancelled"));
                 break;
+            case ReplyShape.Attribute:
+                response = ResponseFactory.Attribute(
+                    requestId,
+                    ResponseFactory.AttributeFailure(
+                        "HY008",
+                        "the operation was cancelled"));
+                break;
             default:
                 response = ResponseFactory.Operation(
                     requestId,
@@ -182,6 +189,8 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
         {
             Request.BodyOneofCase.GetInfo => ReplyShape.GetInfo,
             Request.BodyOneofCase.DescribeParam => ReplyShape.DescribeParam,
+            Request.BodyOneofCase.SetAttribute => ReplyShape.Attribute,
+            Request.BodyOneofCase.GetAttribute => ReplyShape.Attribute,
             _ => ReplyShape.Operation,
         };
     }
@@ -191,5 +200,6 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
         Operation,
         GetInfo,
         DescribeParam,
+        Attribute,
     }
 }

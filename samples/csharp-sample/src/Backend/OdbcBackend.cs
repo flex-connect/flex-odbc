@@ -137,10 +137,65 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         return tokens.TryGetValue(connectionId, out HeldToken? token) ? token : null;
     }
 
+    public OperationResponse FreeCursor(ulong connectionId, ulong statementId)
+    {
+        // The ODBC backend has no cursor model: freeing the statement (or the
+        // next execute) releases its result, so a cursor close is a no-op.
+        _ = statementId;
+        return ResponseFactory.Success(connectionId);
+    }
+
     public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
     {
         prepared.Remove((connectionId, statementId));
         return ResponseFactory.Success(connectionId);
+    }
+
+    /// <summary>
+    /// The ODBC backend does not model statement attributes; the forwarded set
+    /// is optional feature not implemented.
+    /// </summary>
+    public AttributeResponse SetAttribute(
+        ulong connectionId,
+        ulong statementId,
+        int attribute,
+        ulong? integer)
+    {
+        return ResponseFactory.AttributeFailure(
+            "HYC00",
+            "statement attributes are not implemented by the ODBC backend");
+    }
+
+    public AttributeResponse GetAttribute(
+        ulong connectionId,
+        ulong statementId,
+        int attribute)
+    {
+        return ResponseFactory.AttributeFailure(
+            "HYC00",
+            "statement attributes are not implemented by the ODBC backend");
+    }
+
+    /// <summary>
+    /// The ODBC backend does not model connection attributes; the forwarded set
+    /// is optional feature not implemented.
+    /// </summary>
+    public AttributeResponse SetConnectionAttribute(
+        ulong connectionId,
+        int attribute,
+        ulong? integer,
+        string? text)
+    {
+        return ResponseFactory.AttributeFailure(
+            "HYC00",
+            "connection attributes are not implemented by the ODBC backend");
+    }
+
+    public AttributeResponse GetConnectionAttribute(ulong connectionId, int attribute)
+    {
+        return ResponseFactory.AttributeFailure(
+            "HYC00",
+            "connection attributes are not implemented by the ODBC backend");
     }
 
     public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)

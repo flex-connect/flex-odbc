@@ -3,8 +3,10 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    Column, DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest,
-    OperationStatus, Page, PrepareRequest, Row, request, response,
+    AttributeResponse, AttributeScope, Column, DescribeParamRequest, ExecDirectRequest,
+    ExecuteRequest, FetchRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
+    OperationStatus, Page, PrepareRequest, Row, SetAttributeRequest, attribute_response, request,
+    response, set_attribute_request,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
@@ -25,8 +27,9 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 
 use super::common::{
-    guard_with_handle, handle_operation, handle_operation_ref, handle_request_failure,
-    operation_status, operation_succeeded, set_attribute_error, write_attribute_output,
+    guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
+    handle_request_failure, operation_status, operation_succeeded, request_attribute,
+    set_attribute_error, write_attribute_output,
 };
 use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
@@ -74,6 +77,55 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
         }),
         Some(TEARDOWN_TIMEOUT),
     );
+}
+
+/// Release the sidecar cursor state for a statement whose buffered cursor is
+/// open, and clear the buffer once the release succeeds.
+///
+/// `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` send `free_cursor` only when
+/// they hold a cursor. A sidecar error reply keeps the buffered cursor open
+/// (so a retry can release it) and is mapped through `OperationResponse`; a
+/// transport failure is `08S01` with the sidecar shut down and a missed
+/// deadline is `HYT00`. No object lock is held across the round trip.
+fn release_cursor(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    env: &handles::Environment,
+    statement_id: usize,
+) -> SQLRETURN {
+    let request = request::Body::FreeCursor(FreeCursorRequest {
+        connection_id: dbc.connection_id,
+        statement_id: statement_id as u64,
+    });
+    let query_deadline = stmt.attributes.query_timeout();
+    match env.request_with_refresh(dbc, request, query_deadline) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply released the cursor and then reports
+            // its warning, exactly like the execute paths.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            if handles::lock(&stmt.result).take().is_some() {
+                stmt.close_cursor();
+            }
+            return_code
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to free_cursor",
+            );
+            SQL_ERROR
+        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            env,
+            &error,
+            "HYT00",
+            "08S01",
+            "Sidecar communication failed",
+        ),
+    }
 }
 
 /// Whether the statement's effective cursor type is static and the connected
@@ -5615,9 +5667,11 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
 
 /// Close the cursor opened on the statement and discard pending results.
 ///
-/// This is host-local and sends nothing to the sidecar. Closing when no cursor
-/// is open is `SQL_ERROR`/`24000`, which distinguishes it from
-/// `SQLFreeStmt(SQL_CLOSE)` (that option succeeds with no cursor).
+/// An open cursor sends `free_cursor` to the sidecar before the buffered
+/// cursor is cleared; a failed release keeps it open. Closing when no cursor
+/// is open stays host-local: `SQL_ERROR`/`24000` and no request. That
+/// distinguishes it from `SQLFreeStmt(SQL_CLOSE)` (that option succeeds with
+/// no cursor).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
@@ -5637,7 +5691,7 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
         }
         stmt.diags.clear();
 
-        if handles::lock(&stmt.result).take().is_none() {
+        if handles::lock(&stmt.result).is_none() {
             stmt.diags.set(
                 "24000",
                 0,
@@ -5645,15 +5699,21 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
             );
             return SQL_ERROR;
         }
+        let Some(env) = handles::get_env(dbc.env) else {
+            return SQL_INVALID_HANDLE;
+        };
         // Closing the cursor returns the statement to its prepared state (with
         // the prepare-time IRD) or, for a direct execute, to idle.
-        stmt.close_cursor();
-        SQL_SUCCESS
+        release_cursor(&stmt, &dbc, &env, stmt_id)
     })
 }
 
 /// Close the cursor, release bindings or parameters, or drop the statement
 /// handle.
+///
+/// `SQL_CLOSE` with an open cursor sends `free_cursor` and clears the buffer
+/// only after the sidecar releases it; with no cursor it succeeds with no
+/// effect and sends nothing.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLFreeStmt(
     statement_handle: SQLHSTMT,
@@ -5678,15 +5738,18 @@ pub unsafe extern "system" fn SQLFreeStmt(
 
         match option {
             SQL_CLOSE => {
-                // Closing an open cursor discards pending results; a later
-                // SQLFetch finds no open cursor (`HY010`). A prepared
-                // statement keeps its query and returns to the prepared IRD.
-                // With no cursor open (a successful non-query) the option has
-                // no effect.
-                if handles::lock(&stmt.result).take().is_some() {
-                    stmt.close_cursor();
+                // Closing an open cursor releases the sidecar cursor state and
+                // discards pending results; a later SQLFetch finds no open
+                // cursor (`HY010`). A prepared statement keeps its query and
+                // returns to the prepared IRD. With no cursor open the option
+                // has no effect and sends nothing.
+                if handles::lock(&stmt.result).is_none() {
+                    return SQL_SUCCESS;
                 }
-                SQL_SUCCESS
+                let Some(env) = handles::get_env(dbc.env) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                release_cursor(&stmt, &dbc, &env, stmt_id)
             }
             // Unbind every column; with nothing bound this still succeeds.
             SQL_UNBIND => {
@@ -5806,6 +5869,76 @@ fn set_app_descriptor(
     SQL_SUCCESS
 }
 
+/// Send one forwarded statement attribute request under the statement's
+/// `SQL_ATTR_QUERY_TIMEOUT` deadline and return the reply (ADR 0012 decision 6).
+///
+/// No registry or object lock is held across the round trip; the caller owns
+/// the statement and environment handles.
+fn attribute_reply(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    body: request::Body,
+) -> Result<AttributeResponse, SQLRETURN> {
+    request_attribute(&stmt.diags, env, body, stmt.attributes.query_timeout())
+}
+
+/// Forward a statement attribute set to the sidecar by its raw identifier and
+/// value (ADR 0012 decision 3); the sidecar owns the policy.
+fn forward_set_attribute(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    connection_id: u64,
+    statement_id: u64,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+) -> SQLRETURN {
+    let body = request::Body::SetAttribute(SetAttributeRequest {
+        scope: AttributeScope::Statement as i32,
+        connection_id,
+        statement_id,
+        attribute,
+        value: Some(set_attribute_request::Value::Integer(
+            value_pointer as usize as u64,
+        )),
+    });
+    match attribute_reply(stmt, env, body) {
+        Ok(reply) => handle_attribute_reply(&stmt.diags, &reply),
+        Err(code) => code,
+    }
+}
+
+/// Forward a statement attribute get and return the reply's value. A success
+/// reply without a value is malformed and `HY000`.
+fn forward_get_attribute(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    connection_id: u64,
+    statement_id: u64,
+    attribute: SQLINTEGER,
+) -> Result<AttributeValue, SQLRETURN> {
+    let body = request::Body::GetAttribute(GetAttributeRequest {
+        scope: AttributeScope::Statement as i32,
+        connection_id,
+        statement_id,
+        attribute,
+    });
+    let reply = attribute_reply(stmt, env, body)?;
+    match handle_attribute_reply(&stmt.diags, &reply) {
+        SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
+            Some(attribute_response::Value::Integer(value)) => {
+                Ok(AttributeValue::Integer(value as isize))
+            }
+            Some(attribute_response::Value::Text(text)) => Ok(AttributeValue::Text(text)),
+            Some(attribute_response::Value::Null(_)) | None => {
+                stmt.diags
+                    .set("HY000", 0, "The sidecar returned no attribute value");
+                Err(SQL_ERROR)
+            }
+        },
+        code => Err(code),
+    }
+}
+
 /// Shared body of `SQLSetStmtAttr` / `SQLSetStmtAttrW`.
 unsafe fn set_stmt_attr(
     statement_handle: SQLHSTMT,
@@ -5913,6 +6046,26 @@ unsafe fn set_stmt_attr(
             return SQL_SUCCESS;
         }
         _ => {}
+    }
+
+    // Every remaining identifier is forwarded to the sidecar, which owns its
+    // validation, storage, substitution, and readback (ADR 0012 decision 3).
+    // The host never pre-checks a forwarded value; a rejection is mapped from
+    // the reply.
+    if !attributes::StatementAttributes::owns(attribute) {
+        let Some(env) = handles::get_env(dbc.env) else {
+            stmt.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+        return forward_set_attribute(
+            &stmt,
+            &env,
+            dbc.connection_id,
+            stmt_id as u64,
+            attribute,
+            value_pointer,
+        );
     }
 
     // Every statement attribute this host accepts is an integer (or a
@@ -6047,10 +6200,20 @@ unsafe fn get_stmt_attr(
                 return SQL_ERROR;
             }
         }
-    } else {
+    } else if attributes::StatementAttributes::owns(attribute) {
         match stmt.attributes.get(attribute) {
             Ok(value) => value,
             Err(error) => return set_attribute_error(&stmt.diags, error),
+        }
+    } else {
+        let Some(env) = handles::get_env(dbc.env) else {
+            stmt.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+        match forward_get_attribute(&stmt, &env, dbc.connection_id, stmt_id as u64, attribute) {
+            Ok(value) => value,
+            Err(code) => return code,
         }
     };
     // SAFETY: forwarded from the caller.

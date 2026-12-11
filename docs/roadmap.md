@@ -154,19 +154,24 @@ same commit that completes a phase.
   advances and returns `SQL_SUCCESS`, and the end of the result set returns
   `SQL_NO_DATA` and stays there. A `FetchRequest` is sent only when the page
   reports `has_more`.
-- `SQLGetData` reads an unbound column of the current fetched row from the
-  buffered `Page`. The ANSI entrypoint converts the typed wire value to
+- `SQLGetData` reads a column of the current fetched row from the buffered
+  `Page`, and the same SQL-to-C matrix backs the bound fetch. The ANSI
+  entrypoint converts the typed wire value to the full target matrix:
+  `SQL_C_DEFAULT` (the appendix default for the column's concise SQL type),
   `SQL_C_CHAR`, `SQL_C_WCHAR`, the integer family, `SQL_C_FLOAT`/`SQL_C_DOUBLE`,
-  `SQL_C_BIT`, and `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (see
-  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`). Fixed targets ignore
-  `BufferLength`; character targets part-read in bytes and return `01004` with
-  the remaining length; conversion failures use `HY003`, `HYC00`, `07006`,
-  `22003`, and `01S07`. NULL cells return `SQL_NULL_DATA`, and a consumed
-  column returns `SQL_NO_DATA`. A never-executed or prepared-not-executed
-  statement is `HY010`; an executed statement with no result set, or with no
-  fetched row, is `24000`; column numbers outside the result are `07009`. `SQL_C_DEFAULT`/`SQL_C_NUMERIC`/`SQL_C_BINARY`/GUID/
-  interval targets and character-to-numeric/temporal conversions remain pending
-  for the fetch surface.
+  `SQL_C_BIT`, `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP`,
+  `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`, `SQL_C_BINARY`, `SQL_C_GUID`/`SQLGUID`,
+  and every `SQL_C_INTERVAL_*`/`SQL_INTERVAL_STRUCT` (see
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`). Character numeric
+  and temporal text parses into the matching typed target; binary and GUID
+  sources render as uppercase hexadecimal and canonical GUID text. Fixed
+  targets ignore `BufferLength`; character and binary targets part-read and
+  return `01004` with the remaining length; conversion failures use `HY003`,
+  `07006`, `22018`, `22007`, `22003`, and `01S07`. NULL cells return
+  `SQL_NULL_DATA`, and a consumed column returns `SQL_NO_DATA`. A
+  never-executed or prepared-not-executed statement is `HY010`; an executed
+  statement with no result set, or with no fetched row, is `24000`; column
+  numbers outside the result are `07009`.
 - The real data path landed: the Rust, C#, and Java samples are CSV-backed,
   load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, page results
   in two-row pages, and answer the fixture queries. The harness `--queries`
@@ -196,10 +201,12 @@ same commit that completes a phase.
   `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed with nothing bound; an unknown
   option is `SQL_ERROR`/`HY092`.
 - `SQLCloseCursor` closes the cursor opened on the statement and discards the
-  buffered `Page`; it is host-local and sends nothing to the sidecar (D19).
-  With no cursor open it is `SQL_ERROR`/`24000`, a stale handle or a
-  disconnected connection is `SQL_INVALID_HANDLE`, and a closed statement can
-  still execute and open a new cursor. Six of its scenarios replay green
+  buffered `Page`; an open cursor sends the D17 `free_cursor` and releases the
+  sidecar cursor state, while with no cursor open it stays host-local at
+  `SQL_ERROR`/`24000` and sends nothing. A stale handle or a disconnected
+  connection is `SQL_INVALID_HANDLE`, and a closed statement can still execute
+  and open a new cursor. `SQLFreeStmt(SQL_CLOSE)` shares the release but
+  succeeds with no cursor and sends nothing. Six of its scenarios replay green
   (`close_cursor_*`); the null and after-free paths are Driver-Manager
   reference-only.
 - Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
@@ -371,10 +378,14 @@ same connection returns `SQL_ERROR`/`HY000` "Connection is busy with results for
 another hstmt" (captured 2026-12-07; `concurrency_limit_second_statement_busy`).
 A non-query on the active statement, `free_stmt`, disconnect, and `free_connect`
 release the slot. The host will not duplicate the check; the per-environment
-transport serialization (D11) is unrelated. Because `SQLCloseCursor` and
-`SQLFreeStmt(SQL_CLOSE)` are host-local, the sidecar keeps the slot until
-statement free or disconnect (docs/deferred.md). `SQLAllocHandle(SQL_HANDLE_STMT)`
-returns `SQL_ERROR`/`08003` unless the connection is open (D1).
+transport serialization (D11) is unrelated. `SQLCloseCursor` and
+`SQLFreeStmt(SQL_CLOSE)` send the additive `free_cursor` when a cursor is open,
+so the sidecar releases the slot on a close as well as on statement free,
+disconnect, and `free_connect`; the two close paths' release scenarios
+(`concurrency_limit_close_cursor_releases` and
+`concurrency_limit_free_stmt_close_releases`) replay green.
+`SQLAllocHandle(SQL_HANDLE_STMT)` returns `SQL_ERROR`/`08003` unless the
+connection is open (D1).
 
 ## Definition of done per entrypoint
 
@@ -823,7 +834,7 @@ not change the ledger.
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, and `SQLFreeStmt` close/reset landed; wide entrypoints have since landed) | `docs/deferred.md` |
 | 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset, cross-implementation parameter scenario) |
 | 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints have since landed) | `docs/deferred.md` |
-| 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed (`SQLNativeSql` as a passthrough) and the wide `SQLNativeSqlW` passthrough landed; the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLSetStmtAttr` explicit `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` descriptor association landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLSpecialColumns` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, including sidecar interruption (slice 2b); the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`; row-wise binding, bind offsets, and array binding landed (`SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR` store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers, and `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` store the ARD array size and the IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and the row-wise offset, and `SQLGetData` is `HY109` while a block rowset is positioned) | `docs/deferred.md` |
+| 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed (`SQLNativeSql` as a passthrough) and the wide `SQLNativeSqlW` passthrough landed; the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLSetStmtAttr` explicit `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` descriptor association landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLSpecialColumns` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, including sidecar interruption (slice 2b); the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`; row-wise binding, bind offsets, and array binding landed (`SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR` store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers, and `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` store the ARD array size and the IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and the row-wise offset, and `SQLGetData` is `HY109` while a block rowset is positioned); the ADR 0012 statement-attribute pass-through landed (the host keeps only the attributes its own machinery needs and forwards every other statement attribute by raw `SQL_ATTR_*` id/value; the mock and the Rust, C#, and Java samples share the same store and policy; the wide forms share the ANSI path); the ADR 0012 connection-attribute pass-through landed (the ANSI and wide `SQLSetConnectAttr`/`SQLGetConnectAttr` forward every connection attribute except the host-owned `SQL_ATTR_CONNECTION_DEAD` report, the pending-result `24000`, the post-connect `SQL_ATTR_PACKET_SIZE` `HY011`, and the `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` deadline mirror, to a per-connection sidecar store; the mock and the three samples share the policy) | `docs/deferred.md` |
 | 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier landed with the 3.x classification pinned) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, overwrite/remove confirmations, and the reference-aligned ConfigDSN Add-name read-only rule; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred.md` (explicit DRIVER with DSN, database/schema enumeration, DM observation of the config-failure record, remaining ConfigDSN Configure/blank-name rules) |
 | 7 | in progress (ADR 0007, ADR 0008; gRPC is the only transport — the pipe, its configuration, the process supervisor, and the `grpc` feature are removed; session fate, TLS/token client authentication, the Rust, C#, and Java server SDKs, end-to-end gRPC conformance, and the deployment guide landed; the current-facing documentation pass landed (2026-12-09), and credential provisioning and rotation automation is operator-owned tooling outside this repository) | `main` | `docs/deferred.md` (server-side authorization policy) |
 | 8 | done (ADR 0009 implemented: the wire shape and static families (#226), the OAuth2 engine (#240), the interactive flow (#242), the connect integration and SQLSTATE mapping (#243), and the follow-ups — the device authorization grant, cancel-during-connect, reactive mid-session refresh, the DPAPI-protected persistent cache, the bare-value credential surface, sidecar-driven discovery, discovery TTL, custom-scheme redirects, the system-trust-only HTTP policy with `OAuth2Proxy`, ABI coverage, and the docs reconciliation; the Windows integrated and certificate families are designed in the proposed ADR 0011) | `main` (ADR 0009 #218; test specs #220) | `docs/deferred.md` (vendor OAuth2 presets, proactive mid-session refresh, JWT/token-exchange/DPoP grants, sidecar-supplied token-response field names (contract frozen; `8-oauth-token-response-fields` not landed), Windows integrated and certificate auth (ADR 0011 proposed), encrypted secrets/Credential Manager, proxy authentication and an `https://` proxy, sidecar-owned authorization/audit) |

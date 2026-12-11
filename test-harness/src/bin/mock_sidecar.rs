@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
 //! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
@@ -89,17 +89,78 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 use flex_odbc_proto::{
-    AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column, ConnectRequest,
-    DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse, HelloResponse,
-    OAuth2ExpiryMode, OAuth2Provider, OAuth2TokenResponseFields, OperationResponse,
-    OperationStatus, Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse,
-    Request, Response, Result as ResultMeta, Row, TimestampValue, Value, auth_material,
-    get_info_response, request, response, value,
+    AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
+    CancelResponse, Cell, Column, ConnectRequest, DecimalValue, DescribeParamResponse,
+    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode,
+    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, Page, Parameter,
+    ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
+    Result as ResultMeta, Row, SetAttributeRequest, TimestampValue, Value, attribute_response,
+    auth_material, get_info_response, request, response, set_attribute_request, value,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const DEMO_ROW_COUNT: usize = 6;
+
+/// The forwarded statement attribute identifiers and the discrete values the
+/// sidecar policy recognizes (ADR 0012 decision 3).
+const SQL_ATTR_NOSCAN: i32 = 2;
+const SQL_ATTR_MAX_LENGTH: i32 = 3;
+const SQL_ATTR_ASYNC_ENABLE: i32 = 4;
+const SQL_ATTR_KEYSET_SIZE: i32 = 8;
+const SQL_ATTR_SIMULATE_CURSOR: i32 = 10;
+const SQL_ATTR_USE_BOOKMARKS: i32 = 12;
+const SQL_ATTR_ENABLE_AUTO_IPD: i32 = 15;
+const SQL_ATTR_FETCH_BOOKMARK_PTR: i32 = 16;
+const SQL_ATTR_PARAM_BIND_OFFSET_PTR: i32 = 17;
+const SQL_ATTR_PARAM_BIND_TYPE: i32 = 18;
+const SQL_ATTR_PARAM_OPERATION_PTR: i32 = 19;
+const SQL_ATTR_PARAM_STATUS_PTR: i32 = 20;
+const SQL_ATTR_PARAMS_PROCESSED_PTR: i32 = 21;
+const SQL_ATTR_PARAMSET_SIZE: i32 = 22;
+const SQL_ATTR_ROW_OPERATION_PTR: i32 = 24;
+const SQL_ATTR_METADATA_ID: i32 = 10014;
+
+/// The forwarded connection attribute identifiers and the discrete values the
+/// sidecar policy recognizes (ADR 0012 decision 3).
+const SQL_ATTR_ACCESS_MODE: i32 = 101;
+const SQL_ATTR_AUTOCOMMIT: i32 = 102;
+const SQL_ATTR_LOGIN_TIMEOUT: i32 = 103;
+const SQL_ATTR_TRACE: i32 = 104;
+const SQL_ATTR_TRACEFILE: i32 = 105;
+const SQL_ATTR_TRANSLATE_LIB: i32 = 106;
+const SQL_ATTR_TRANSLATE_OPTION: i32 = 107;
+const SQL_ATTR_TXN_ISOLATION: i32 = 108;
+const SQL_ATTR_CURRENT_CATALOG: i32 = 109;
+const SQL_ATTR_ODBC_CURSORS: i32 = 110;
+const SQL_ATTR_QUIET_MODE: i32 = 111;
+const SQL_ATTR_PACKET_SIZE: i32 = 112;
+const SQL_ATTR_CONNECTION_TIMEOUT: i32 = 113;
+const SQL_ATTR_DISCONNECT_BEHAVIOR: i32 = 114;
+const SQL_ATTR_ENLIST_IN_DTC: i32 = 1207;
+const SQL_ATTR_ENLIST_IN_XA: i32 = 1208;
+const SQL_ATTR_AUTO_IPD: i32 = 10001;
+
+const SQL_MODE_READ_WRITE: u64 = 0;
+const SQL_MODE_READ_ONLY: u64 = 1;
+const SQL_AUTOCOMMIT_OFF: u64 = 0;
+const SQL_AUTOCOMMIT_ON: u64 = 1;
+const SQL_TXN_READ_UNCOMMITTED: u64 = 1;
+const SQL_TXN_READ_COMMITTED: u64 = 2;
+const SQL_TXN_REPEATABLE_READ: u64 = 4;
+const SQL_TXN_SERIALIZABLE: u64 = 8;
+const SQL_DRIVER_NOPROMPT: u64 = 0;
+const SQL_DRIVER_COMPLETE: u64 = 1;
+const SQL_DRIVER_PROMPT: u64 = 2;
+const SQL_DRIVER_COMPLETE_REQUIRED: u64 = 3;
+
+const SQL_NOSCAN_OFF: u64 = 0;
+const SQL_NOSCAN_ON: u64 = 1;
+const SQL_ASYNC_ENABLE_OFF: u64 = 0;
+const SQL_ASYNC_ENABLE_ON: u64 = 1;
+const SQL_UB_OFF: u64 = 0;
+const SQL_UB_ON: u64 = 1;
+const SQL_UB_VARIABLE: u64 = 2;
 
 /// Rows the mock-only `many_rows` query returns, for bounded static pages.
 const MANY_ROW_COUNT: usize = 250;
@@ -126,6 +187,10 @@ const SQL_VARCHAR: i32 = 12;
 const SQL_BIT: i32 = -7;
 const SQL_NULLABLE: i32 = 1;
 const SQL_DOUBLE: i32 = 8;
+const SQL_BINARY: i32 = -2;
+/// SQL_GUID. The wire has no GUID variant, so a GUID cell carries the canonical
+/// 16 bytes as the binary family.
+const SQL_GUID: i32 = -11;
 
 /// The sample catalog's tables, in the reference's `TABLE_TYPE`, `TABLE_CAT`,
 /// `TABLE_SCHEM`, `TABLE_NAME` order. The mock has no catalog or schema, so
@@ -807,6 +872,242 @@ const REPLAY_CASES: &[GoldenCase] = &[
         }],
         rows: &[],
     },
+    // New source families for the remaining SQL-to-C targets. A binary or GUID
+    // cell carries the canonical bytes; the character cells carry the numeric,
+    // temporal, and interval text the conversion parses.
+    GoldenCase {
+        sql: "select cast(0x0001ff as varbinary(3)) as bin_value",
+        columns: &[GoldenColumn {
+            name: "bin_value",
+            type_code: SQL_BINARY,
+            column_size: 3,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["0001ff"]],
+    },
+    GoldenCase {
+        sql: "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value",
+        columns: &[GoldenColumn {
+            name: "guid_value",
+            type_code: SQL_GUID,
+            column_size: 36,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["6f9619ff8b86d011b42d00c04fc964ff"]],
+    },
+    GoldenCase {
+        sql: "select cast('1234.56' as varchar(20)) as num_text",
+        columns: &[GoldenColumn {
+            name: "num_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["1234.56"]],
+    },
+    GoldenCase {
+        sql: "select cast('12x' as varchar(20)) as num_text",
+        columns: &[GoldenColumn {
+            name: "num_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["12x"]],
+    },
+    GoldenCase {
+        sql: "select cast('2023-01-15' as varchar(20)) as date_text",
+        columns: &[GoldenColumn {
+            name: "date_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["2023-01-15"]],
+    },
+    GoldenCase {
+        sql: "select cast('10:30:00' as varchar(20)) as time_text",
+        columns: &[GoldenColumn {
+            name: "time_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["10:30:00"]],
+    },
+    GoldenCase {
+        sql: "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text",
+        columns: &[GoldenColumn {
+            name: "ts_text",
+            type_code: SQL_VARCHAR,
+            column_size: 30,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["2023-01-15 10:30:00"]],
+    },
+    GoldenCase {
+        sql: "select cast('2023-13-45' as varchar(20)) as bad_text",
+        columns: &[GoldenColumn {
+            name: "bad_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["2023-13-45"]],
+    },
+    GoldenCase {
+        sql: "select 'INTERVAL ''163'' YEAR' as iv_text",
+        columns: &[GoldenColumn {
+            name: "iv_text",
+            type_code: SQL_VARCHAR,
+            column_size: 22,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["INTERVAL '163' YEAR"]],
+    },
+    GoldenCase {
+        sql: "select 'INTERVAL ''abc'' YEAR' as iv_text",
+        columns: &[GoldenColumn {
+            name: "iv_text",
+            type_code: SQL_VARCHAR,
+            column_size: 22,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["INTERVAL 'abc' YEAR"]],
+    },
+    GoldenCase {
+        sql: "select 'INTERVAL ''63'' YEAR' as c1, \
+              'INTERVAL ''11'' MONTH' as c2, \
+              'INTERVAL ''63'' DAY' as c3, \
+              'INTERVAL ''12'' HOUR' as c4, \
+              'INTERVAL ''39'' MINUTE' as c5, \
+              'INTERVAL ''59.163'' SECOND(3)' as c6, \
+              'INTERVAL ''63-11'' YEAR TO MONTH' as c7, \
+              'INTERVAL ''63 12'' DAY TO HOUR' as c8, \
+              'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, \
+              'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, \
+              'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, \
+              'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, \
+              'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13",
+        columns: &[
+            GoldenColumn {
+                name: "c1",
+                type_code: SQL_VARCHAR,
+                column_size: 22,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c2",
+                type_code: SQL_VARCHAR,
+                column_size: 24,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c3",
+                type_code: SQL_VARCHAR,
+                column_size: 21,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c4",
+                type_code: SQL_VARCHAR,
+                column_size: 22,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c5",
+                type_code: SQL_VARCHAR,
+                column_size: 24,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c6",
+                type_code: SQL_VARCHAR,
+                column_size: 30,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c7",
+                type_code: SQL_VARCHAR,
+                column_size: 32,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c8",
+                type_code: SQL_VARCHAR,
+                column_size: 30,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c9",
+                type_code: SQL_VARCHAR,
+                column_size: 33,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c10",
+                type_code: SQL_VARCHAR,
+                column_size: 42,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c11",
+                type_code: SQL_VARCHAR,
+                column_size: 33,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c12",
+                type_code: SQL_VARCHAR,
+                column_size: 39,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c13",
+                type_code: SQL_VARCHAR,
+                column_size: 37,
+                decimal_digits: 0,
+                nullable: false,
+            },
+        ],
+        rows: &[&[
+            "INTERVAL '63' YEAR",
+            "INTERVAL '11' MONTH",
+            "INTERVAL '63' DAY",
+            "INTERVAL '12' HOUR",
+            "INTERVAL '39' MINUTE",
+            "INTERVAL '59.163' SECOND(3)",
+            "INTERVAL '63-11' YEAR TO MONTH",
+            "INTERVAL '63 12' DAY TO HOUR",
+            "INTERVAL '63 12:39' DAY TO MINUTE",
+            "INTERVAL '63 12:39:59.163' DAY TO SECOND(3)",
+            "INTERVAL '12:39' HOUR TO MINUTE",
+            "INTERVAL '12:39:59.163' HOUR TO SECOND(3)",
+            "INTERVAL '39:59.163' MINUTE TO SECOND(3)",
+        ]],
+    },
 ];
 
 fn normalize_sql(sql: &str) -> String {
@@ -874,11 +1175,14 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::AuthConfig(_) => "auth_config",
         request::Body::RefreshAuth(_) => "refresh_auth",
         request::Body::DescribeParam(_) => "describe_param",
+        request::Body::SetAttribute(_) => "set_attribute",
+        request::Body::GetAttribute(_) => "get_attribute",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
         request::Body::Execute(_) => "execute",
         request::Body::Fetch(_) => "fetch",
         request::Body::FreeStmt(_) => "free_stmt",
+        request::Body::FreeCursor(_) => "free_cursor",
         request::Body::Cancel(_) => "cancel",
     }
 }
@@ -911,6 +1215,21 @@ struct Session {
     reject_remaining: u32,
     /// Connections on which `set nocount on` suppresses affected-row counts.
     nocount: HashSet<u64>,
+    /// Forwarded statement attribute values stored by the sidecar policy,
+    /// keyed by statement and raw `SQL_ATTR_*` identifier.
+    statement_attributes: HashMap<(u64, u64), HashMap<i32, u64>>,
+    /// Forwarded connection attribute values stored by the sidecar policy,
+    /// keyed by `connection_id`; created by `alloc_connect` and cleared by
+    /// `free_connect`, so it survives connect and disconnect.
+    connection_attributes: HashMap<u64, ConnectionAttributeStore>,
+}
+
+/// The per-connection forwarded attribute store: integer/pointer values plus
+/// the one character-valued attribute.
+#[derive(Default)]
+struct ConnectionAttributeStore {
+    integers: HashMap<i32, u64>,
+    catalog: Option<String>,
 }
 
 /// One static cursor's full materialized rows.
@@ -1030,6 +1349,8 @@ impl Session {
             late_reject: None,
             reject_remaining: 0,
             nocount: HashSet::new(),
+            statement_attributes: HashMap::new(),
+            connection_attributes: HashMap::new(),
         }
     }
 
@@ -1081,6 +1402,18 @@ impl Session {
     fn clear_catalog_cursors_connection(&mut self, connection_id: u64) {
         self.catalog_cursors
             .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+    }
+
+    /// Drop every forwarded statement attribute on one connection.
+    fn clear_statement_attributes_connection(&mut self, connection_id: u64) {
+        self.statement_attributes
+            .retain(|(attribute_connection, _), _| *attribute_connection != connection_id);
+    }
+
+    /// Drop the forwarded connection attribute store when the connection is
+    /// freed. It intentionally survives `disconnect`.
+    fn clear_connection_attributes(&mut self, connection_id: u64) {
+        self.connection_attributes.remove(&connection_id);
     }
 
     /// Drop every static snapshot on one connection.
@@ -2240,12 +2573,30 @@ fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
         ),
         SQL_BIT => value::Kind::Bit(matches!(text.to_ascii_lowercase().as_str(), "true" | "1")),
         SQL_TYPE_TIMESTAMP => value::Kind::Timestamp(parse_timestamp(text)),
+        SQL_BINARY | SQL_GUID => value::Kind::Binary(parse_hex_bytes(text)),
         _ => value::Kind::Text(text.to_owned()),
     };
     Cell {
         null: false,
         value: Some(Value { kind: Some(kind) }),
     }
+}
+
+/// Decode a lowercase hex literal into the raw bytes a binary or GUID cell
+/// carries. A GUID is the canonical 16 bytes (the host reorders them into the
+/// SQLGUID layout); a binary value is the byte string itself.
+fn parse_hex_bytes(text: &str) -> Vec<u8> {
+    assert!(
+        text.len() % 2 == 0,
+        "hex literal {text:?} must have an even number of digits"
+    );
+    (0..text.len())
+        .step_by(2)
+        .map(|index| {
+            u8::from_str_radix(&text[index..index + 2], 16)
+                .unwrap_or_else(|error| panic!("invalid hex literal {text:?}: {error}"))
+        })
+        .collect()
 }
 
 fn parse_decimal_unscaled(text: &str, scale: i32) -> i64 {
@@ -3073,6 +3424,489 @@ fn describe_param_failure(request_id: u64, sql_state: &str, error_message: &str)
     )
 }
 
+/// The sidecar's forwarded-attribute policy outcome (ADR 0012 decision 3).
+enum AttributeOutcome {
+    /// The set was stored or the get was read; the option carries a get value.
+    Ok(Option<u64>),
+    /// A set whose value was substituted; the call warns `01S02`.
+    Substituted(u64),
+    /// The set or get failed with a SQLSTATE and message.
+    Failed(&'static str, &'static str),
+}
+
+/// Apply the forwarded set policy to one stored statement attribute.
+fn set_attribute_value(
+    store: &mut HashMap<i32, u64>,
+    attribute: i32,
+    value: u64,
+) -> AttributeOutcome {
+    match attribute {
+        SQL_ATTR_NOSCAN => match value {
+            SQL_NOSCAN_OFF | SQL_NOSCAN_ON => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_NOSCAN value"),
+        },
+        SQL_ATTR_USE_BOOKMARKS => match value {
+            SQL_UB_OFF => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            SQL_UB_ON | SQL_UB_VARIABLE => {
+                AttributeOutcome::Failed("HYC00", "bookmarks are not implemented")
+            }
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_USE_BOOKMARKS value"),
+        },
+        SQL_ATTR_ASYNC_ENABLE => match value {
+            SQL_ASYNC_ENABLE_OFF => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            SQL_ASYNC_ENABLE_ON => {
+                AttributeOutcome::Failed("HYC00", "asynchronous execution is not implemented")
+            }
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_ASYNC_ENABLE value"),
+        },
+        SQL_ATTR_KEYSET_SIZE => {
+            let signed = value as i64;
+            if signed < 0 {
+                AttributeOutcome::Failed("HY024", "SQL_ATTR_KEYSET_SIZE must not be negative")
+            } else {
+                // A positive keyset size is substituted with 0 (the only
+                // supported value) and warns `01S02`.
+                store.insert(attribute, 0);
+                if signed == 0 {
+                    AttributeOutcome::Ok(None)
+                } else {
+                    AttributeOutcome::Substituted(0)
+                }
+            }
+        }
+        SQL_ATTR_ENABLE_AUTO_IPD => match value {
+            0 => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            1 => AttributeOutcome::Failed("HYC00", "automatic IPD population is not implemented"),
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_ENABLE_AUTO_IPD value"),
+        },
+        SQL_ATTR_METADATA_ID => {
+            AttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
+        }
+        SQL_ATTR_MAX_LENGTH => {
+            AttributeOutcome::Failed("HYC00", "SQL_ATTR_MAX_LENGTH is not implemented")
+        }
+        SQL_ATTR_SIMULATE_CURSOR => {
+            AttributeOutcome::Failed("HYC00", "cursor simulation is not implemented")
+        }
+        SQL_ATTR_FETCH_BOOKMARK_PTR
+        | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+        | SQL_ATTR_PARAM_BIND_TYPE
+        | SQL_ATTR_PARAM_OPERATION_PTR
+        | SQL_ATTR_PARAM_STATUS_PTR
+        | SQL_ATTR_PARAMS_PROCESSED_PTR
+        | SQL_ATTR_PARAMSET_SIZE
+        | SQL_ATTR_ROW_OPERATION_PTR => AttributeOutcome::Failed(
+            "HYC00",
+            "parameter arrays and bookmark pointers are not implemented",
+        ),
+        _ => AttributeOutcome::Failed("HY092", "invalid attribute/option identifier"),
+    }
+}
+
+/// Apply the forwarded get policy to one stored statement attribute.
+fn get_attribute_value(store: &HashMap<i32, u64>, attribute: i32) -> AttributeOutcome {
+    match attribute {
+        SQL_ATTR_NOSCAN => AttributeOutcome::Ok(Some(
+            store.get(&attribute).copied().unwrap_or(SQL_NOSCAN_OFF),
+        )),
+        SQL_ATTR_USE_BOOKMARKS => AttributeOutcome::Ok(Some(SQL_UB_OFF)),
+        SQL_ATTR_ASYNC_ENABLE => AttributeOutcome::Ok(Some(SQL_ASYNC_ENABLE_OFF)),
+        SQL_ATTR_KEYSET_SIZE | SQL_ATTR_ENABLE_AUTO_IPD => AttributeOutcome::Ok(Some(0)),
+        SQL_ATTR_METADATA_ID => {
+            AttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
+        }
+        SQL_ATTR_MAX_LENGTH => {
+            AttributeOutcome::Failed("HYC00", "SQL_ATTR_MAX_LENGTH is not implemented")
+        }
+        SQL_ATTR_SIMULATE_CURSOR => {
+            AttributeOutcome::Failed("HYC00", "cursor simulation is not implemented")
+        }
+        SQL_ATTR_FETCH_BOOKMARK_PTR
+        | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+        | SQL_ATTR_PARAM_BIND_TYPE
+        | SQL_ATTR_PARAM_OPERATION_PTR
+        | SQL_ATTR_PARAM_STATUS_PTR
+        | SQL_ATTR_PARAMS_PROCESSED_PTR
+        | SQL_ATTR_PARAMSET_SIZE
+        | SQL_ATTR_ROW_OPERATION_PTR => AttributeOutcome::Failed(
+            "HYC00",
+            "parameter arrays and bookmark pointers are not implemented",
+        ),
+        _ => AttributeOutcome::Failed("HY092", "invalid attribute/option identifier"),
+    }
+}
+
+/// A successful `attribute` reply, carrying a get value when there is one.
+fn attribute_success(request_id: u64, value: Option<u64>) -> Response {
+    response(
+        request_id,
+        response::Body::Attribute(AttributeResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::Success as i32,
+            value: value.map(attribute_response::Value::Integer),
+        }),
+    )
+}
+
+/// A successful `attribute` reply carrying any get value oneof.
+fn attribute_value_success(request_id: u64, value: Option<attribute_response::Value>) -> Response {
+    response(
+        request_id,
+        response::Body::Attribute(AttributeResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::Success as i32,
+            value,
+        }),
+    )
+}
+
+/// An `attribute` reply reporting that the attribute holds no value.
+fn attribute_no_data(request_id: u64) -> Response {
+    response(
+        request_id,
+        response::Body::Attribute(AttributeResponse {
+            success: false,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::NoData as i32,
+            value: None,
+        }),
+    )
+}
+
+/// A successful `attribute` reply that substituted a value (`01S02`).
+fn attribute_warning(request_id: u64, value: u64) -> Response {
+    response(
+        request_id,
+        response::Body::Attribute(AttributeResponse {
+            success: true,
+            sql_state: "01S02".to_owned(),
+            error_message: "Option value changed: the keyset size is substituted with 0".to_owned(),
+            status: OperationStatus::SuccessWithInfo as i32,
+            value: Some(attribute_response::Value::Integer(value)),
+        }),
+    )
+}
+
+/// A failed `attribute` reply.
+fn attribute_failure(request_id: u64, sql_state: &str, error_message: &str) -> Response {
+    response(
+        request_id,
+        response::Body::Attribute(AttributeResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: error_message.to_owned(),
+            status: OperationStatus::Error as i32,
+            value: None,
+        }),
+    )
+}
+
+/// The sidecar's forwarded-connection-attribute policy outcome (ADR 0012
+/// decision 3). Connection scope does not require the `connected` flag; the
+/// store lives from `alloc_connect` to `free_connect`.
+enum ConnectionAttributeOutcome {
+    /// The set was stored or the get was read.
+    Ok(Option<attribute_response::Value>),
+    /// The catalog was never set; the get is `SQL_NO_DATA`.
+    NoData,
+    /// The set or get failed with a SQLSTATE and message.
+    Failed(&'static str, &'static str),
+}
+
+/// Apply the forwarded set policy to one stored connection attribute.
+fn set_connection_attribute_value(
+    store: &mut ConnectionAttributeStore,
+    attribute: i32,
+    value: set_attribute_request::Value,
+) -> ConnectionAttributeOutcome {
+    if attribute == SQL_ATTR_CURRENT_CATALOG {
+        return match value {
+            set_attribute_request::Value::Text(text) => {
+                store.catalog = Some(text);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+            set_attribute_request::Value::Null(_) => {
+                ConnectionAttributeOutcome::Failed("HY009", "Invalid use of null pointer")
+            }
+            set_attribute_request::Value::Integer(_) => {
+                ConnectionAttributeOutcome::Failed("HY024", "invalid attribute value")
+            }
+        };
+    }
+    let integer = match value {
+        set_attribute_request::Value::Integer(value) => value,
+        _ => return ConnectionAttributeOutcome::Failed("HY024", "invalid attribute value"),
+    };
+    let signed = integer as i64;
+    match attribute {
+        SQL_ATTR_ACCESS_MODE => match integer {
+            SQL_MODE_READ_WRITE | SQL_MODE_READ_ONLY => {
+                store.integers.insert(attribute, integer);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+            _ => ConnectionAttributeOutcome::Failed("HY024", "invalid SQL_ATTR_ACCESS_MODE value"),
+        },
+        SQL_ATTR_AUTOCOMMIT => match integer {
+            SQL_AUTOCOMMIT_ON => {
+                store.integers.insert(attribute, integer);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+            SQL_AUTOCOMMIT_OFF => ConnectionAttributeOutcome::Failed(
+                "HYC00",
+                "transaction support is not implemented",
+            ),
+            _ => ConnectionAttributeOutcome::Failed("HY024", "invalid SQL_ATTR_AUTOCOMMIT value"),
+        },
+        SQL_ATTR_LOGIN_TIMEOUT | SQL_ATTR_CONNECTION_TIMEOUT | SQL_ATTR_PACKET_SIZE => {
+            if signed < 0 {
+                ConnectionAttributeOutcome::Failed("HY024", "the attribute must not be negative")
+            } else {
+                store.integers.insert(attribute, integer);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+        }
+        SQL_ATTR_QUIET_MODE => {
+            store.integers.insert(attribute, integer);
+            ConnectionAttributeOutcome::Ok(None)
+        }
+        SQL_ATTR_TXN_ISOLATION => match integer {
+            SQL_TXN_READ_COMMITTED => {
+                store.integers.insert(attribute, integer);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+            SQL_TXN_READ_UNCOMMITTED | SQL_TXN_REPEATABLE_READ | SQL_TXN_SERIALIZABLE => {
+                ConnectionAttributeOutcome::Failed(
+                    "HYC00",
+                    "transaction isolation levels are not implemented",
+                )
+            }
+            _ => {
+                ConnectionAttributeOutcome::Failed("HY024", "invalid SQL_ATTR_TXN_ISOLATION value")
+            }
+        },
+        SQL_ATTR_ASYNC_ENABLE => match integer {
+            SQL_ASYNC_ENABLE_OFF => {
+                store.integers.insert(attribute, integer);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+            SQL_ASYNC_ENABLE_ON => ConnectionAttributeOutcome::Failed(
+                "HYC00",
+                "asynchronous execution is not implemented",
+            ),
+            _ => ConnectionAttributeOutcome::Failed("HY024", "invalid SQL_ATTR_ASYNC_ENABLE value"),
+        },
+        SQL_ATTR_DISCONNECT_BEHAVIOR => match integer {
+            SQL_DRIVER_NOPROMPT => {
+                store.integers.insert(attribute, integer);
+                ConnectionAttributeOutcome::Ok(None)
+            }
+            SQL_DRIVER_COMPLETE | SQL_DRIVER_PROMPT | SQL_DRIVER_COMPLETE_REQUIRED => {
+                ConnectionAttributeOutcome::Failed(
+                    "HYC00",
+                    "disconnect prompting is not implemented",
+                )
+            }
+            _ => ConnectionAttributeOutcome::Failed(
+                "HY024",
+                "invalid SQL_ATTR_DISCONNECT_BEHAVIOR value",
+            ),
+        },
+        SQL_ATTR_AUTO_IPD => ConnectionAttributeOutcome::Failed(
+            "HY092",
+            "invalid attribute/option identifier: the attribute is read-only",
+        ),
+        SQL_ATTR_METADATA_ID => {
+            ConnectionAttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
+        }
+        SQL_ATTR_TRACE
+        | SQL_ATTR_TRACEFILE
+        | SQL_ATTR_TRANSLATE_LIB
+        | SQL_ATTR_TRANSLATE_OPTION
+        | SQL_ATTR_ODBC_CURSORS
+        | SQL_ATTR_ENLIST_IN_DTC
+        | SQL_ATTR_ENLIST_IN_XA => ConnectionAttributeOutcome::Failed(
+            "HYC00",
+            "this attribute is managed by the Driver Manager or the environment",
+        ),
+        _ => ConnectionAttributeOutcome::Failed("HY092", "invalid attribute/option identifier"),
+    }
+}
+
+/// Apply the forwarded get policy to one stored connection attribute.
+fn get_connection_attribute_value(
+    store: &ConnectionAttributeStore,
+    attribute: i32,
+) -> ConnectionAttributeOutcome {
+    let integer = |value: u64| {
+        ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Integer(value)))
+    };
+    match attribute {
+        SQL_ATTR_ACCESS_MODE => integer(
+            store
+                .integers
+                .get(&attribute)
+                .copied()
+                .unwrap_or(SQL_MODE_READ_WRITE),
+        ),
+        SQL_ATTR_LOGIN_TIMEOUT
+        | SQL_ATTR_CONNECTION_TIMEOUT
+        | SQL_ATTR_PACKET_SIZE
+        | SQL_ATTR_QUIET_MODE => integer(store.integers.get(&attribute).copied().unwrap_or(0)),
+        SQL_ATTR_CURRENT_CATALOG => match &store.catalog {
+            Some(text) => {
+                ConnectionAttributeOutcome::Ok(Some(attribute_response::Value::Text(text.clone())))
+            }
+            None => ConnectionAttributeOutcome::NoData,
+        },
+        SQL_ATTR_AUTOCOMMIT => integer(SQL_AUTOCOMMIT_ON),
+        SQL_ATTR_TXN_ISOLATION => integer(SQL_TXN_READ_COMMITTED),
+        SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
+        SQL_ATTR_DISCONNECT_BEHAVIOR => integer(SQL_DRIVER_NOPROMPT),
+        SQL_ATTR_AUTO_IPD => integer(0),
+        SQL_ATTR_METADATA_ID => {
+            ConnectionAttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
+        }
+        SQL_ATTR_TRACE
+        | SQL_ATTR_TRACEFILE
+        | SQL_ATTR_TRANSLATE_LIB
+        | SQL_ATTR_TRANSLATE_OPTION
+        | SQL_ATTR_ODBC_CURSORS
+        | SQL_ATTR_ENLIST_IN_DTC
+        | SQL_ATTR_ENLIST_IN_XA => ConnectionAttributeOutcome::Failed(
+            "HYC00",
+            "this attribute is managed by the Driver Manager or the environment",
+        ),
+        _ => ConnectionAttributeOutcome::Failed("HY092", "invalid attribute/option identifier"),
+    }
+}
+
+/// Answer one `set_attribute` request under the forwarded policy.
+fn set_attribute_reply(
+    request_id: u64,
+    mode: &str,
+    session: &mut Session,
+    set: SetAttributeRequest,
+) -> Response {
+    if set.scope == AttributeScope::Connection as i32 {
+        let Some(store) = session.connection_attributes.get_mut(&set.connection_id) else {
+            return attribute_failure(request_id, "HY000", "unknown connection id");
+        };
+        if mode == "set-attribute-fail" {
+            let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+            let message = env_var("MOCK_SIDECAR_MESSAGE")
+                .unwrap_or_else(|| "mock set_attribute failure".to_owned());
+            return attribute_failure(request_id, &state, &message);
+        }
+        let value = set
+            .value
+            .unwrap_or(set_attribute_request::Value::Null(true));
+        return match set_connection_attribute_value(store, set.attribute, value) {
+            ConnectionAttributeOutcome::Ok(_) => attribute_success(request_id, None),
+            ConnectionAttributeOutcome::NoData => attribute_no_data(request_id),
+            ConnectionAttributeOutcome::Failed(state, message) => {
+                attribute_failure(request_id, state, message)
+            }
+        };
+    }
+    if set.scope != AttributeScope::Statement as i32 {
+        return attribute_failure(request_id, "HY092", "unsupported attribute scope");
+    }
+    match session.connections.get(&set.connection_id) {
+        None => return attribute_failure(request_id, "HY000", "unknown connection id"),
+        Some(false) => return attribute_failure(request_id, "08003", "connection not open"),
+        Some(true) => {}
+    }
+    if mode == "set-attribute-fail" {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message = env_var("MOCK_SIDECAR_MESSAGE")
+            .unwrap_or_else(|| "mock set_attribute failure".to_owned());
+        return attribute_failure(request_id, &state, &message);
+    }
+    let value = match set.value {
+        Some(set_attribute_request::Value::Integer(value)) => value,
+        Some(set_attribute_request::Value::Text(_))
+        | Some(set_attribute_request::Value::Null(_))
+        | None => return attribute_failure(request_id, "HY024", "invalid attribute value"),
+    };
+    let store = session
+        .statement_attributes
+        .entry((set.connection_id, set.statement_id))
+        .or_default();
+    match set_attribute_value(store, set.attribute, value) {
+        AttributeOutcome::Ok(_) => attribute_success(request_id, None),
+        AttributeOutcome::Substituted(value) => attribute_warning(request_id, value),
+        AttributeOutcome::Failed(state, message) => attribute_failure(request_id, state, message),
+    }
+}
+
+/// Answer one `get_attribute` request under the forwarded policy.
+fn get_attribute_reply(
+    request_id: u64,
+    mode: &str,
+    session: &Session,
+    get: GetAttributeRequest,
+) -> Response {
+    if get.scope == AttributeScope::Connection as i32 {
+        let Some(store) = session.connection_attributes.get(&get.connection_id) else {
+            return attribute_failure(request_id, "HY000", "unknown connection id");
+        };
+        if mode == "get-attribute-fail" {
+            let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+            let message = env_var("MOCK_SIDECAR_MESSAGE")
+                .unwrap_or_else(|| "mock get_attribute failure".to_owned());
+            return attribute_failure(request_id, &state, &message);
+        }
+        return match get_connection_attribute_value(store, get.attribute) {
+            ConnectionAttributeOutcome::Ok(value) => attribute_value_success(request_id, value),
+            ConnectionAttributeOutcome::NoData => attribute_no_data(request_id),
+            ConnectionAttributeOutcome::Failed(state, message) => {
+                attribute_failure(request_id, state, message)
+            }
+        };
+    }
+    if get.scope != AttributeScope::Statement as i32 {
+        return attribute_failure(request_id, "HY092", "unsupported attribute scope");
+    }
+    match session.connections.get(&get.connection_id) {
+        None => return attribute_failure(request_id, "HY000", "unknown connection id"),
+        Some(false) => return attribute_failure(request_id, "08003", "connection not open"),
+        Some(true) => {}
+    }
+    if mode == "get-attribute-fail" {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message = env_var("MOCK_SIDECAR_MESSAGE")
+            .unwrap_or_else(|| "mock get_attribute failure".to_owned());
+        return attribute_failure(request_id, &state, &message);
+    }
+    let store = session
+        .statement_attributes
+        .get(&(get.connection_id, get.statement_id));
+    let empty = HashMap::new();
+    let store = store.unwrap_or(&empty);
+    match get_attribute_value(store, get.attribute) {
+        AttributeOutcome::Ok(value) => attribute_success(request_id, value),
+        AttributeOutcome::Substituted(value) => attribute_warning(request_id, value),
+        AttributeOutcome::Failed(state, message) => attribute_failure(request_id, state, message),
+    }
+}
+
 /// A successful `get_info` reply carrying a character value.
 fn info_text(request_id: u64, text: &str) -> Response {
     response(
@@ -3792,6 +4626,9 @@ impl MockState {
                 let connection_id = session.next_connection_id;
                 session.next_connection_id += 1;
                 session.connections.insert(connection_id, false);
+                session
+                    .connection_attributes
+                    .insert(connection_id, ConnectionAttributeStore::default());
                 operation(request_id, true, "", "", connection_id, None)
             }
             request::Body::AuthConfig(_) => {
@@ -3946,6 +4783,7 @@ impl MockState {
                             session.clear_catalog_cursors_connection(disconnect.connection_id);
                             session.clear_static_snapshots_connection(disconnect.connection_id);
                             session.clear_active_connection(disconnect.connection_id);
+                            session.clear_statement_attributes_connection(disconnect.connection_id);
                             session.nocount.remove(&disconnect.connection_id);
                             operation(request_id, true, "", "", disconnect.connection_id, None)
                         }
@@ -3970,6 +4808,8 @@ impl MockState {
                 session.clear_catalog_cursors_connection(free.connection_id);
                 session.clear_static_snapshots_connection(free.connection_id);
                 session.clear_active_connection(free.connection_id);
+                session.clear_statement_attributes_connection(free.connection_id);
+                session.clear_connection_attributes(free.connection_id);
                 session.nocount.remove(&free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
@@ -4827,6 +5667,12 @@ impl MockState {
                     describe_param_failure(request_id, "HY010", "statement is not prepared")
                 }
             }
+            request::Body::SetAttribute(set) => {
+                set_attribute_reply(request_id, &mode, &mut session, set)
+            }
+            request::Body::GetAttribute(get) => {
+                get_attribute_reply(request_id, &mode, &session, get)
+            }
             request::Body::FreeStmt(free) => {
                 session
                     .pending_fetch
@@ -4842,6 +5688,9 @@ impl MockState {
                     .remove(&(free.connection_id, free.statement_id));
                 session
                     .direct_executed
+                    .remove(&(free.connection_id, free.statement_id));
+                session
+                    .statement_attributes
                     .remove(&(free.connection_id, free.statement_id));
                 session.deactivate(free.connection_id, free.statement_id);
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
@@ -4867,6 +5716,42 @@ impl MockState {
                         None,
                     )
                 } else {
+                    operation(request_id, true, "", "", free.connection_id, None)
+                }
+            }
+            request::Body::FreeCursor(free) => {
+                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(report)
+                        .and_then(|mut file| {
+                            writeln!(
+                                file,
+                                "free_cursor {} {}",
+                                free.connection_id, free.statement_id
+                            )
+                        });
+                }
+                if mode == "free-cursor-fail" {
+                    operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "mock free_cursor failure",
+                        free.connection_id,
+                        None,
+                    )
+                } else {
+                    // A cursor close releases the active-cursor state (the
+                    // slot, pending page, catalog cursor, and static snapshot)
+                    // but keeps the prepared text, retained direct-execute
+                    // text, and statement attributes. It is idempotent.
+                    let key = (free.connection_id, free.statement_id);
+                    session.pending_fetch.remove(&key);
+                    session.catalog_cursors.remove(&key);
+                    session.static_snapshots.remove(&key);
+                    session.deactivate(free.connection_id, free.statement_id);
                     operation(request_id, true, "", "", free.connection_id, None)
                 }
             }

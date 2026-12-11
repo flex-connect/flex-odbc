@@ -107,7 +107,20 @@ internal static class Odbc
     internal const short SQL_C_BINARY = -2;
     internal const short SQL_C_NUMERIC = 2; // SQL_NUMERIC
     internal const short SQL_C_GUID = -11;
-    internal const short SQL_C_INTERVAL_YEAR = 101; // 100 + SQL_CODE_YEAR
+    // The 13 interval C types are 100 + the concise interval code (um/sql.h).
+    internal const short SQL_C_INTERVAL_YEAR = 101;
+    internal const short SQL_C_INTERVAL_MONTH = 102;
+    internal const short SQL_C_INTERVAL_DAY = 103;
+    internal const short SQL_C_INTERVAL_HOUR = 104;
+    internal const short SQL_C_INTERVAL_MINUTE = 105;
+    internal const short SQL_C_INTERVAL_SECOND = 106;
+    internal const short SQL_C_INTERVAL_YEAR_TO_MONTH = 107;
+    internal const short SQL_C_INTERVAL_DAY_TO_HOUR = 108;
+    internal const short SQL_C_INTERVAL_DAY_TO_MINUTE = 109;
+    internal const short SQL_C_INTERVAL_DAY_TO_SECOND = 110;
+    internal const short SQL_C_INTERVAL_HOUR_TO_MINUTE = 111;
+    internal const short SQL_C_INTERVAL_HOUR_TO_SECOND = 112;
+    internal const short SQL_C_INTERVAL_MINUTE_TO_SECOND = 113;
 
     internal const long SQL_NULL_DATA = -1;
     internal const long SQL_NO_TOTAL = -4;
@@ -1068,11 +1081,13 @@ internal static class Odbc
         short nullable);
 
     /// <summary>
-    /// The byte size of a C target type on Windows (SQLWCHAR is two bytes and
-    /// the datetime structs are packed). Variable-length character targets
-    /// report their element size; the caller sizes their buffers with
-    /// BufferLength instead. Values verified against um/sql.h, um/sqlext.h,
-    /// and um/sqlucode.h in the Windows SDK.
+    /// The byte size of a fixed-size C target type on Windows. SQLWCHAR is two
+    /// bytes, the datetime structs are packed, and the interval C types share
+    /// the 28-byte SQL_INTERVAL_STRUCT (a 4-byte enum, a 2-byte sign, two
+    /// bytes of padding, then a 20-byte union). SQL_C_NUMERIC and SQL_C_GUID
+    /// are 16 bytes. Character and binary targets are variable length and
+    /// throw; the caller sizes those with BufferLength instead. Values verified
+    /// against um/sql.h, um/sqlext.h, and um/sqlucode.h in the Windows SDK.
     /// </summary>
     internal static int CTypeSize(short targetType)
     {
@@ -1091,9 +1106,24 @@ internal static class Odbc
             SQL_C_UBIGINT => 8,
             SQL_C_FLOAT => 4,
             SQL_C_DOUBLE => 8,
+            SQL_C_NUMERIC => 19,
+            SQL_C_GUID => 16,
             SQL_C_TYPE_DATE => 6,
             SQL_C_TYPE_TIME => 6,
             SQL_C_TYPE_TIMESTAMP => 16,
+            SQL_C_INTERVAL_YEAR => 28,
+            SQL_C_INTERVAL_MONTH => 28,
+            SQL_C_INTERVAL_DAY => 28,
+            SQL_C_INTERVAL_HOUR => 28,
+            SQL_C_INTERVAL_MINUTE => 28,
+            SQL_C_INTERVAL_SECOND => 28,
+            SQL_C_INTERVAL_YEAR_TO_MONTH => 28,
+            SQL_C_INTERVAL_DAY_TO_HOUR => 28,
+            SQL_C_INTERVAL_DAY_TO_MINUTE => 28,
+            SQL_C_INTERVAL_DAY_TO_SECOND => 28,
+            SQL_C_INTERVAL_HOUR_TO_MINUTE => 28,
+            SQL_C_INTERVAL_HOUR_TO_SECOND => 28,
+            SQL_C_INTERVAL_MINUTE_TO_SECOND => 28,
             _ => throw new ArgumentOutOfRangeException(
                 nameof(targetType), targetType, "unknown C target type"),
         };

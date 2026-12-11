@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.view;
 
+import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthConfigResponse;
 import dev.flexconnect.odbc.proto.AuthMethod;
 import dev.flexconnect.odbc.proto.CancelResponse;
@@ -221,6 +222,63 @@ public final class ResponseFactory {
             .setProtocolVersion(PROTOCOL_VERSION)
             .setRequestId(requestId)
             .setDescribeParam(parameter)
+            .build();
+    }
+
+    /** A successful {@code attribute} reply, carrying a get value when present. */
+    public static AttributeResponse attributeSuccess(Long value) {
+        AttributeResponse.Builder reply = AttributeResponse.newBuilder()
+            .setSuccess(true)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS);
+        if (value != null) {
+            reply.setInteger(value);
+        }
+        return reply.build();
+    }
+
+    /** A successful {@code attribute} reply carrying a character value. */
+    public static AttributeResponse attributeTextSuccess(String text) {
+        return AttributeResponse.newBuilder()
+            .setSuccess(true)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
+            .setText(text)
+            .build();
+    }
+
+    /** An {@code attribute} reply reporting that the attribute holds no value. */
+    public static AttributeResponse attributeNoData() {
+        return AttributeResponse.newBuilder()
+            .setSuccess(false)
+            .setStatus(OperationStatus.OPERATION_STATUS_NO_DATA)
+            .build();
+    }
+
+    /** A successful {@code attribute} reply that substituted a value (01S02). */
+    public static AttributeResponse attributeWarning(long value) {
+        return AttributeResponse.newBuilder()
+            .setSuccess(true)
+            .setSqlState("01S02")
+            .setErrorMessage("Option value changed: the keyset size is substituted with 0")
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS_WITH_INFO)
+            .setInteger(value)
+            .build();
+    }
+
+    /** A failed {@code attribute} reply. */
+    public static AttributeResponse attributeFailure(String sqlState, String message) {
+        return AttributeResponse.newBuilder()
+            .setSuccess(false)
+            .setSqlState(sqlState)
+            .setErrorMessage(message)
+            .setStatus(OperationStatus.OPERATION_STATUS_ERROR)
+            .build();
+    }
+
+    public static Response attribute(long requestId, AttributeResponse reply) {
+        return Response.newBuilder()
+            .setProtocolVersion(PROTOCOL_VERSION)
+            .setRequestId(requestId)
+            .setAttribute(reply)
             .build();
     }
 

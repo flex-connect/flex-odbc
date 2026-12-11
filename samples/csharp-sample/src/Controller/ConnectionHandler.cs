@@ -45,4 +45,22 @@ internal static class ConnectionHandler
     {
         return backend.GetInfo(connectionId, infoType);
     }
+
+    public static AttributeResponse SetAttribute(
+        ISidecarBackend backend,
+        ulong connectionId,
+        int attribute,
+        ulong? integer,
+        string? text)
+    {
+        return backend.SetConnectionAttribute(connectionId, attribute, integer, text);
+    }
+
+    public static AttributeResponse GetAttribute(
+        ISidecarBackend backend,
+        ulong connectionId,
+        int attribute)
+    {
+        return backend.GetConnectionAttribute(connectionId, attribute);
+    }
 }

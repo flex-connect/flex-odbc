@@ -242,5 +242,116 @@ internal static partial class Scenarios
             // The Driver Manager screens a null statement handle.
             context.BindCol(IntPtr.Zero, 1, Odbc.SQL_C_CHAR, 64, match: ["return"]);
         }),
+        // Remaining SQL-to-C targets on the shared bound-fetch conversion
+        // (Phase 2). These bind successfully today; the fetch conversion lands
+        // with the SQLGetData matrix, so they are pending until then.
+        new("bind_col_default_target", 2, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT resolves from the source column; INTEGER -> SLONG.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.BindCol(stmt, 1, Odbc.SQL_C_DEFAULT, 64);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_default_wvarchar_deviation", 2, "flex", "portable", context =>
+        {
+            // The reference's default for SQL_WVARCHAR is SQL_C_WCHAR;
+            // SQLSRV32 binds ANSI text (docs/deferred.md).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNames);
+            context.BindCol(stmt, 1, Odbc.SQL_C_DEFAULT, 64);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_numeric_target", 2, "flex", "portable", context =>
+        {
+            // DECIMAL -> SQL_C_NUMERIC with the default scale 0.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCreditLimits);
+            context.BindCol(stmt, 1, Odbc.SQL_C_NUMERIC, 0);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_binary_target", 2, "flex", "portable", context =>
+        {
+            // BINARY(3) -> SQL_C_BINARY in a 16-byte buffer.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectBinary);
+            context.BindCol(stmt, 1, Odbc.SQL_C_BINARY, 16);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_binary_to_char", 2, "flex", "portable", context =>
+        {
+            // BINARY(3) -> SQL_C_CHAR: the bytes render as hex text.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectBinary);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 16);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_guid_target", 2, "flex", "portable", context =>
+        {
+            // GUID -> the 16-byte SQLGUID structure.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectGuid);
+            context.BindCol(stmt, 1, Odbc.SQL_C_GUID, 0);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_interval_targets", 2, "flex", "portable", context =>
+        {
+            // Every interval C target bound to its matching interval literal
+            // column; one fetch writes all thirteen SQL_INTERVAL_STRUCTs.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectIntervalAll);
+            context.BindCol(stmt, 1, Odbc.SQL_C_INTERVAL_YEAR, 0);
+            context.BindCol(stmt, 2, Odbc.SQL_C_INTERVAL_MONTH, 0);
+            context.BindCol(stmt, 3, Odbc.SQL_C_INTERVAL_DAY, 0);
+            context.BindCol(stmt, 4, Odbc.SQL_C_INTERVAL_HOUR, 0);
+            context.BindCol(stmt, 5, Odbc.SQL_C_INTERVAL_MINUTE, 0);
+            context.BindCol(stmt, 6, Odbc.SQL_C_INTERVAL_SECOND, 0);
+            context.BindCol(stmt, 7, Odbc.SQL_C_INTERVAL_YEAR_TO_MONTH, 0);
+            context.BindCol(stmt, 8, Odbc.SQL_C_INTERVAL_DAY_TO_HOUR, 0);
+            context.BindCol(stmt, 9, Odbc.SQL_C_INTERVAL_DAY_TO_MINUTE, 0);
+            context.BindCol(stmt, 10, Odbc.SQL_C_INTERVAL_DAY_TO_SECOND, 0);
+            context.BindCol(stmt, 11, Odbc.SQL_C_INTERVAL_HOUR_TO_MINUTE, 0);
+            context.BindCol(stmt, 12, Odbc.SQL_C_INTERVAL_HOUR_TO_SECOND, 0);
+            context.BindCol(stmt, 13, Odbc.SQL_C_INTERVAL_MINUTE_TO_SECOND, 0);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_char_to_numeric", 2, "flex", "portable", context =>
+        {
+            // Character '1234.56' -> SQL_C_DOUBLE.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNumericText);
+            context.BindCol(stmt, 1, Odbc.SQL_C_DOUBLE, 0);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_char_to_temporal", 2, "flex", "portable", context =>
+        {
+            // Character '2023-01-15' -> the 6-byte DATE_STRUCT.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDateText);
+            context.BindCol(stmt, 1, Odbc.SQL_C_TYPE_DATE, 0);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_decimal_to_char", 2, "flex", "portable", context =>
+        {
+            // DECIMAL -> ANSI text with its exact scale. The conversion is
+            // already shared, so this scenario replays green.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCreditLimits);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 64);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("bind_col_null_new_targets", 2, "flex", "portable", context =>
+        {
+            // A NULL cell sets SQL_NULL_DATA for the new targets before any
+            // conversion; the fixed buffer stays untouched.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNullableValue);
+            context.BindCol(stmt, 1, Odbc.SQL_C_BINARY, 8);
+            context.Fetch(stmt, match: ["return", "result"]);
+            context.CloseCursor(stmt);
+            context.ExecDirect(stmt, SelectNullableValue);
+            context.BindCol(stmt, 1, Odbc.SQL_C_NUMERIC, 0);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
     ];
 }

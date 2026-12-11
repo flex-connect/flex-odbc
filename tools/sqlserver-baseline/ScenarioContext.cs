@@ -5280,10 +5280,14 @@ internal sealed class ScenarioContext
     {
         // The driver ignores BufferLength for fixed-length C targets and
         // assumes the buffer is large enough for the C type, so allocate at
-        // least the type size. Character targets use the authored byte length.
-        int allocation = IsVariableLengthTarget(targetType)
-            ? bufferLength
-            : Math.Max(bufferLength, Odbc.CTypeSize(targetType));
+        // least the type size. Character and binary targets use the authored
+        // byte length. SQL_C_DEFAULT's target is driver-chosen, so probe with
+        // a generous fixed buffer.
+        int allocation = targetType == Odbc.SQL_C_DEFAULT
+            ? Math.Max(bufferLength, DefaultTargetProbeBytes)
+            : IsVariableLengthTarget(targetType)
+                ? Math.Max(bufferLength, 1)
+                : Math.Max(bufferLength, Math.Max(CTypeSizeOrZero(targetType), 1));
         IntPtr buffer = Marshal.AllocHGlobal(allocation);
         try
         {
@@ -5372,7 +5376,7 @@ internal sealed class ScenarioContext
             entry["indicator"] = indicator;
             if (indicator == Odbc.SQL_NULL_DATA)
             {
-                if (IsVariableLengthTarget(binding.TargetType))
+                if (IsCharacterTarget(binding.TargetType))
                 {
                     entry["text"] = null;
                 }
@@ -5384,6 +5388,16 @@ internal sealed class ScenarioContext
             else if (binding.TargetType == Odbc.SQL_C_WCHAR)
             {
                 entry["text"] = ReadWideText(data, allocation);
+            }
+            else if (binding.TargetType is Odbc.SQL_C_BINARY or Odbc.SQL_C_DEFAULT)
+            {
+                int available = AvailableBytes(allocation, indicator ?? 0);
+                entry["hex"] = Convert.ToHexString(ReadBytes(data, available))
+                    .ToLowerInvariant();
+            }
+            else if (binding.TargetType == Odbc.SQL_C_NUMERIC)
+            {
+                AddNumericFields(entry, data);
             }
             else
             {
@@ -5415,8 +5429,17 @@ internal sealed class ScenarioContext
     // SQLExtendedFetch) can still write inside the block instead of past it.
     private const int BindingGuardBytes = 16;
 
+    // SQL_C_DEFAULT has no C type of its own: the driver picks one from the
+    // source SQL type. A 256-byte probe holds every fixed default (the largest
+    // is the 16-byte timestamp) and a short character default.
+    private const int DefaultTargetProbeBytes = 256;
+
     private static int BindingAllocation(short targetType, int bufferLength)
     {
+        if (targetType == Odbc.SQL_C_DEFAULT)
+        {
+            return Math.Max(bufferLength, DefaultTargetProbeBytes);
+        }
         if (IsVariableLengthTarget(targetType))
         {
             return Math.Max(bufferLength, 1);
@@ -5484,7 +5507,7 @@ internal sealed class ScenarioContext
         };
         if (indicator == Odbc.SQL_NULL_DATA)
         {
-            if (IsVariableLengthTarget(targetType))
+            if (IsCharacterTarget(targetType))
             {
                 result["text"] = null;
             }
@@ -5504,6 +5527,31 @@ internal sealed class ScenarioContext
                 }
                 result["text"] = ReadWideText(buffer, allocation);
                 return result;
+            case Odbc.SQL_C_BINARY:
+            case Odbc.SQL_C_DEFAULT:
+                // Binary and driver-chosen default targets have no fixed C
+                // type in the record. The indicator is the byte count the
+                // driver wrote or made available, so record exactly that many
+                // leading bytes.
+                if (!Succeeded(returnCode))
+                {
+                    return result;
+                }
+                result["hex"] = Convert.ToHexString(
+                    ReadBytes(buffer, AvailableBytes(allocation, indicator)))
+                    .ToLowerInvariant();
+                return result;
+            case Odbc.SQL_C_NUMERIC:
+                // SQL_NUMERIC_STRUCT: precision (1), scale (1), sign (1), and
+                // a 16-byte little-endian scaled integer. Precision is
+                // driver-defined, so it is recorded in the spec but not in the
+                // matched result.
+                if (!Succeeded(returnCode))
+                {
+                    return result;
+                }
+                AddNumericFields(result, buffer);
+                return result;
             default:
                 // Fixed-length buffer contents are undefined unless the
                 // conversion succeeded; recording them would make the capture
@@ -5512,15 +5560,61 @@ internal sealed class ScenarioContext
                 {
                     return result;
                 }
-                int size = Odbc.CTypeSize(targetType);
-                byte[] bytes = new byte[size];
-                Marshal.Copy(buffer, bytes, 0, size);
-                result["hex"] = Convert.ToHexString(bytes).ToLowerInvariant();
+                int size = CTypeSizeOrZero(targetType);
+                result["hex"] = Convert.ToHexString(ReadBytes(buffer, size))
+                    .ToLowerInvariant();
                 return result;
         }
     }
 
+    /// <summary>
+    /// How many leading bytes of a binary or default target the driver made
+    /// available this call: the indicator, bounded by the allocation.
+    /// </summary>
+    private static int AvailableBytes(int allocation, long indicator)
+    {
+        if (indicator <= 0)
+        {
+            return 0;
+        }
+        return (int)Math.Min(indicator, allocation);
+    }
+
+    /// <summary>
+    /// Record the reference-defined fields of SQL_NUMERIC_STRUCT: the signed
+    /// scale, the sign (1 positive, 0 negative), and the 16-byte little-endian
+    /// scaled integer. The precision byte is driver-defined and omitted.
+    /// </summary>
+    private static void AddNumericFields(Dictionary<string, object?> entry, IntPtr buffer)
+    {
+        sbyte scale = unchecked((sbyte)Marshal.ReadByte(buffer, 1));
+        byte sign = Marshal.ReadByte(buffer, 2);
+        byte[] value = ReadBytes(IntPtr.Add(buffer, 3), 16);
+        entry["scale"] = (int)scale;
+        entry["sign"] = (int)sign;
+        entry["val"] = Convert.ToHexString(value).ToLowerInvariant();
+    }
+
+    private static byte[] ReadBytes(IntPtr buffer, int length)
+    {
+        byte[] bytes = new byte[Math.Max(length, 0)];
+        if (bytes.Length > 0)
+        {
+            Marshal.Copy(buffer, bytes, 0, bytes.Length);
+        }
+        return bytes;
+    }
+
     private static bool IsVariableLengthTarget(short targetType)
+    {
+        return targetType is Odbc.SQL_C_CHAR or Odbc.SQL_C_WCHAR or Odbc.SQL_C_BINARY;
+    }
+
+    /// <summary>
+    /// Whether a target carries text, so a NULL cell records `text: null` and
+    /// a success records decoded text instead of raw bytes.
+    /// </summary>
+    private static bool IsCharacterTarget(short targetType)
     {
         return targetType is Odbc.SQL_C_CHAR or Odbc.SQL_C_WCHAR;
     }
@@ -6121,6 +6215,18 @@ internal sealed class ScenarioContext
             Odbc.SQL_C_NUMERIC => "SQL_C_NUMERIC",
             Odbc.SQL_C_GUID => "SQL_C_GUID",
             Odbc.SQL_C_INTERVAL_YEAR => "SQL_C_INTERVAL_YEAR",
+            Odbc.SQL_C_INTERVAL_MONTH => "SQL_C_INTERVAL_MONTH",
+            Odbc.SQL_C_INTERVAL_DAY => "SQL_C_INTERVAL_DAY",
+            Odbc.SQL_C_INTERVAL_HOUR => "SQL_C_INTERVAL_HOUR",
+            Odbc.SQL_C_INTERVAL_MINUTE => "SQL_C_INTERVAL_MINUTE",
+            Odbc.SQL_C_INTERVAL_SECOND => "SQL_C_INTERVAL_SECOND",
+            Odbc.SQL_C_INTERVAL_YEAR_TO_MONTH => "SQL_C_INTERVAL_YEAR_TO_MONTH",
+            Odbc.SQL_C_INTERVAL_DAY_TO_HOUR => "SQL_C_INTERVAL_DAY_TO_HOUR",
+            Odbc.SQL_C_INTERVAL_DAY_TO_MINUTE => "SQL_C_INTERVAL_DAY_TO_MINUTE",
+            Odbc.SQL_C_INTERVAL_DAY_TO_SECOND => "SQL_C_INTERVAL_DAY_TO_SECOND",
+            Odbc.SQL_C_INTERVAL_HOUR_TO_MINUTE => "SQL_C_INTERVAL_HOUR_TO_MINUTE",
+            Odbc.SQL_C_INTERVAL_HOUR_TO_SECOND => "SQL_C_INTERVAL_HOUR_TO_SECOND",
+            Odbc.SQL_C_INTERVAL_MINUTE_TO_SECOND => "SQL_C_INTERVAL_MINUTE_TO_SECOND",
             _ => $"SQL_C({targetType})",
         };
     }

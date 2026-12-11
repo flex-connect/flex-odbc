@@ -1,8 +1,9 @@
 //! Panic firewalls and response handling shared by the entrypoints.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
-use flex_odbc_proto::{OperationResponse, OperationStatus};
+use flex_odbc_proto::{AttributeResponse, OperationResponse, OperationStatus, request, response};
 
 use crate::error::IpcError;
 use crate::odbc::attributes::{AttributeValue, value_width};
@@ -174,6 +175,38 @@ pub(super) unsafe fn write_attribute_output(
     }
 }
 
+/// Send one forwarded attribute request under `deadline` and return the reply
+/// (ADR 0012 decisions 5 and 6).
+///
+/// No registry or object lock is held across the round trip; the caller owns
+/// the diagnostics and environment handles.
+pub(super) fn request_attribute(
+    diags: &DiagSink,
+    env: &handles::Environment,
+    body: request::Body,
+    deadline: Option<Duration>,
+) -> Result<AttributeResponse, SQLRETURN> {
+    match env.request(body, deadline) {
+        Ok(response::Body::Attribute(reply)) => Ok(reply),
+        Ok(_) => {
+            diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to an attribute request",
+            );
+            Err(SQL_ERROR)
+        }
+        Err(error) => Err(handle_request_failure(
+            diags,
+            env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        )),
+    }
+}
+
 /// Map an attribute error onto `SQL_ERROR` and its diagnostic.
 pub(super) fn set_attribute_error(
     diags: &DiagSink,
@@ -277,6 +310,60 @@ fn operation_error(diags: &DiagSink, operation: &OperationResponse) -> SQLRETURN
         "The sidecar rejected the operation"
     } else {
         operation.error_message.as_str()
+    };
+    diags.set(state, 0, message);
+    SQL_ERROR
+}
+
+/// The reply's explicit attribute status, or `UNSPECIFIED` when the sidecar
+/// omitted it (or sent a value this host does not know).
+pub(super) fn attribute_status(reply: &AttributeResponse) -> OperationStatus {
+    OperationStatus::try_from(reply.status).unwrap_or(OperationStatus::Unspecified)
+}
+
+/// Map an `AttributeResponse` onto a return code and diagnostics (ADR 0012
+/// decision 5).
+///
+/// `SUCCESS`/`UNSPECIFIED` with `success` is `SQL_SUCCESS`; a
+/// `SUCCESS_WITH_INFO` status posts its SQLSTATE (default `01000`) and message;
+/// `NO_DATA` is `SQL_NO_DATA`; an error posts its SQLSTATE (default `HY000`)
+/// and message. The caller treats a success reply whose value is missing as
+/// malformed.
+pub(super) fn handle_attribute_reply(diags: &DiagSink, reply: &AttributeResponse) -> SQLRETURN {
+    match attribute_status(reply) {
+        OperationStatus::Success => SQL_SUCCESS,
+        OperationStatus::SuccessWithInfo => {
+            let state = if reply.sql_state.is_empty() {
+                "01000"
+            } else {
+                reply.sql_state.as_str()
+            };
+            diags.push(state, 0, reply.error_message.clone());
+            SQL_SUCCESS_WITH_INFO
+        }
+        OperationStatus::NoData => SQL_NO_DATA,
+        OperationStatus::Error => attribute_error(diags, reply),
+        OperationStatus::Unspecified => {
+            if reply.success {
+                SQL_SUCCESS
+            } else {
+                attribute_error(diags, reply)
+            }
+        }
+    }
+}
+
+/// Post an attribute error reply's diagnostic and return `SQL_ERROR`.
+fn attribute_error(diags: &DiagSink, reply: &AttributeResponse) -> SQLRETURN {
+    let state = if reply.sql_state.is_empty() {
+        "HY000"
+    } else {
+        reply.sql_state.as_str()
+    };
+    let message = if reply.error_message.is_empty() {
+        "The sidecar rejected the attribute"
+    } else {
+        reply.error_message.as_str()
     };
     diags.set(state, 0, message);
     SQL_ERROR

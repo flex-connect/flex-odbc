@@ -37,6 +37,29 @@ public sealed class QueryEvaluator
             QueryKind.CreatedAtValues => SingleCustomerColumn(customer => DataCell.FromTimestamp(customer.CreatedAt)),
             QueryKind.Countries => SingleCustomerColumn(customer => DataCell.FromText(customer.Country)),
             QueryKind.CustomerMetadata => CustomerMetadataRows(),
+            QueryKind.BinaryValue => new List<DataRow>
+            {
+                Row(DataCell.FromBinary(new byte[] { 0x00, 0x01, 0xff })),
+            },
+            QueryKind.GuidValue => new List<DataRow> { Row(DataCell.FromBinary(GuidBytes)) },
+            QueryKind.NumericText => new List<DataRow> { Row(DataCell.FromText("1234.56")) },
+            QueryKind.InvalidNumericText => new List<DataRow> { Row(DataCell.FromText("12x")) },
+            QueryKind.DateText => new List<DataRow> { Row(DataCell.FromText("2023-01-15")) },
+            QueryKind.TimeText => new List<DataRow> { Row(DataCell.FromText("10:30:00")) },
+            QueryKind.TimestampText => new List<DataRow>
+            {
+                Row(DataCell.FromText("2023-01-15 10:30:00")),
+            },
+            QueryKind.InvalidTemporalText => new List<DataRow> { Row(DataCell.FromText("2023-13-45")) },
+            QueryKind.IntervalOverflowText => new List<DataRow>
+            {
+                Row(DataCell.FromText("INTERVAL '163' YEAR")),
+            },
+            QueryKind.IntervalInvalidText => new List<DataRow>
+            {
+                Row(DataCell.FromText("INTERVAL 'abc' YEAR")),
+            },
+            QueryKind.IntervalLiterals => new List<DataRow> { IntervalLiteralsRow() },
             _ => new List<DataRow>(),
         };
         return new QuerySelection(spec.Schema, rows);
@@ -163,4 +186,28 @@ public sealed class QueryEvaluator
     {
         return new DataRow(cells);
     }
+
+    private static DataRow IntervalLiteralsRow()
+    {
+        return Row(
+            DataCell.FromText("INTERVAL '63' YEAR"),
+            DataCell.FromText("INTERVAL '11' MONTH"),
+            DataCell.FromText("INTERVAL '63' DAY"),
+            DataCell.FromText("INTERVAL '12' HOUR"),
+            DataCell.FromText("INTERVAL '39' MINUTE"),
+            DataCell.FromText("INTERVAL '59.163' SECOND(3)"),
+            DataCell.FromText("INTERVAL '63-11' YEAR TO MONTH"),
+            DataCell.FromText("INTERVAL '63 12' DAY TO HOUR"),
+            DataCell.FromText("INTERVAL '63 12:39' DAY TO MINUTE"),
+            DataCell.FromText("INTERVAL '63 12:39:59.163' DAY TO SECOND(3)"),
+            DataCell.FromText("INTERVAL '12:39' HOUR TO MINUTE"),
+            DataCell.FromText("INTERVAL '12:39:59.163' HOUR TO SECOND(3)"),
+            DataCell.FromText("INTERVAL '39:59.163' MINUTE TO SECOND(3)"));
+    }
+
+    /// <summary>The canonical 16 GUID bytes the fixture's `uniqueidentifier` literal names.</summary>
+    private static readonly byte[] GuidBytes =
+    {
+        0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9, 0x64, 0xff,
+    };
 }

@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Parameter;
@@ -198,5 +199,24 @@ public final class StatementHandler {
     public static OperationResponse freeStmt(
             SidecarBackend backend, long connectionId, long statementId) {
         return backend.freeStmt(connectionId, statementId);
+    }
+
+    public static OperationResponse freeCursor(
+            SidecarBackend backend, long connectionId, long statementId) {
+        return backend.freeCursor(connectionId, statementId);
+    }
+
+    public static AttributeResponse setAttribute(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            int attribute,
+            Long integer) {
+        return backend.setAttribute(connectionId, statementId, attribute, integer);
+    }
+
+    public static AttributeResponse getAttribute(
+            SidecarBackend backend, long connectionId, long statementId, int attribute) {
+        return backend.getAttribute(connectionId, statementId, attribute);
     }
 }

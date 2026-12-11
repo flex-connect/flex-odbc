@@ -10,6 +10,7 @@ public abstract record DataCell
     public sealed record BitCell(bool Value) : DataCell;
     public sealed record TextCell(string Value) : DataCell;
     public sealed record TimestampCell(TimestampValue Value) : DataCell;
+    public sealed record BinaryCell(byte[] Value) : DataCell;
 
     public static DataCell Null { get; } = new NullCell();
 
@@ -24,4 +25,6 @@ public abstract record DataCell
     public static DataCell FromText(string value) => new TextCell(value);
 
     public static DataCell FromTimestamp(TimestampValue value) => new TimestampCell(value);
+
+    public static DataCell FromBinary(byte[] value) => new BinaryCell(value);
 }

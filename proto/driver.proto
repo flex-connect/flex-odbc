@@ -56,6 +56,12 @@ message Request {
         // Out-of-band cancellation control (ADR 0002). Sent only when the
         // sidecar advertised `HelloResponse.supports_cancel`.
         CancelRequest cancel = 30;
+        // Attribute pass-through (ADR 0012). The raw ODBC SQL_ATTR_* identifier
+        // and value travel unchanged; the sidecar owns validation and storage.
+        SetAttributeRequest set_attribute = 38;
+        GetAttributeRequest get_attribute = 39;
+        // Cursor release on SQLCloseCursor / SQLFreeStmt(SQL_CLOSE) (D17).
+        FreeCursorRequest free_cursor = 40;
     }
 }
 
@@ -69,6 +75,7 @@ message Response {
         DescribeParamResponse describe_param = 13;
         AuthConfigResponse auth_config = 14;
         RefreshAuthResponse refresh_auth = 15;
+        AttributeResponse attribute = 16;
         CancelResponse cancel = 30;
     }
 }
@@ -104,6 +111,49 @@ message CancelResponse {
     bool success = 3;
     string sql_state = 4;
     string error_message = 5;
+}
+
+// Whether an attribute request addresses a connection or a statement
+// (ADR 0012 decision 1).
+enum AttributeScope {
+    ATTRIBUTE_SCOPE_UNSPECIFIED = 0;
+    ATTRIBUTE_SCOPE_CONNECTION = 1;
+    ATTRIBUTE_SCOPE_STATEMENT = 2;
+}
+
+// `value` is the application's ValuePtr: `integer` is the raw
+// SQLPOINTER/SQLULEN/SQLUINTEGER zero-extended, `text` is the UTF-8 form of a
+// character-valued attribute, and `null` is a null ValuePtr.
+message SetAttributeRequest {
+    AttributeScope scope = 1;
+    uint64 connection_id = 2;
+    uint64 statement_id = 3; // statement scope only; 0 otherwise
+    int32 attribute = 4;     // the raw ODBC SQL_ATTR_* identifier
+    oneof value {
+        uint64 integer = 5;
+        string text = 6;
+        bool null = 7;
+    }
+}
+
+message GetAttributeRequest {
+    AttributeScope scope = 1;
+    uint64 connection_id = 2;
+    uint64 statement_id = 3; // statement scope only; 0 otherwise
+    int32 attribute = 4;     // the raw ODBC SQL_ATTR_* identifier
+}
+
+message AttributeResponse {
+    bool success = 1;
+    string sql_state = 2;
+    string error_message = 3;
+    OperationStatus status = 4;
+    // The read-back value for a get reply.
+    oneof value {
+        uint64 integer = 5;
+        string text = 6;
+        bool null = 7;
+    }
 }
 
 // The explicit outcome of an operation reply. Protocol-v1 sidecars omit it and

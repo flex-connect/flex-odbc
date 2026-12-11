@@ -1,6 +1,9 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.AttributeResponse;
+import dev.flexconnect.odbc.proto.AttributeScope;
+import dev.flexconnect.odbc.proto.GetAttributeRequest;
 import dev.flexconnect.odbc.proto.GetColumnPrivilegesRequest;
 import dev.flexconnect.odbc.proto.GetColumnsRequest;
 import dev.flexconnect.odbc.proto.GetForeignKeysRequest;
@@ -13,6 +16,7 @@ import dev.flexconnect.odbc.proto.GetTablePrivilegesRequest;
 import dev.flexconnect.odbc.proto.GetTablesRequest;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
+import dev.flexconnect.odbc.proto.SetAttributeRequest;
 import dev.flexconnect.odbc.view.ResponseFactory;
 
 /** Routes one request envelope to the backend. */
@@ -263,6 +267,14 @@ public final class RequestRouter {
                         request.getFreeStmt().getConnectionId(),
                         request.getFreeStmt().getStatementId()));
                 break;
+            case FREE_CURSOR:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.freeCursor(
+                        backend,
+                        request.getFreeCursor().getConnectionId(),
+                        request.getFreeCursor().getStatementId()));
+                break;
             case EXEC_DIRECT:
                 response = ResponseFactory.response(
                     request.getRequestId(),
@@ -316,6 +328,54 @@ public final class RequestRouter {
                         request.getDescribeParam().getStatementId(),
                         request.getDescribeParam().getParameterNumber()));
                 break;
+            case SET_ATTRIBUTE: {
+                SetAttributeRequest set = request.getSetAttribute();
+                AttributeResponse reply;
+                if (set.getScope() == AttributeScope.ATTRIBUTE_SCOPE_STATEMENT) {
+                    reply = StatementHandler.setAttribute(
+                            backend,
+                            set.getConnectionId(),
+                            set.getStatementId(),
+                            set.getAttribute(),
+                            set.getValueCase() == SetAttributeRequest.ValueCase.INTEGER
+                                ? set.getInteger() : null);
+                } else if (set.getScope() == AttributeScope.ATTRIBUTE_SCOPE_CONNECTION) {
+                    reply = ConnectionHandler.setAttribute(
+                            backend,
+                            set.getConnectionId(),
+                            set.getAttribute(),
+                            set.getValueCase() == SetAttributeRequest.ValueCase.INTEGER
+                                ? set.getInteger() : null,
+                            set.getValueCase() == SetAttributeRequest.ValueCase.TEXT
+                                ? set.getText() : null);
+                } else {
+                    reply = ResponseFactory.attributeFailure(
+                            "HY092", "unsupported attribute scope");
+                }
+                response = ResponseFactory.attribute(request.getRequestId(), reply);
+                break;
+            }
+            case GET_ATTRIBUTE: {
+                GetAttributeRequest get = request.getGetAttribute();
+                AttributeResponse reply;
+                if (get.getScope() == AttributeScope.ATTRIBUTE_SCOPE_STATEMENT) {
+                    reply = StatementHandler.getAttribute(
+                            backend,
+                            get.getConnectionId(),
+                            get.getStatementId(),
+                            get.getAttribute());
+                } else if (get.getScope() == AttributeScope.ATTRIBUTE_SCOPE_CONNECTION) {
+                    reply = ConnectionHandler.getAttribute(
+                            backend,
+                            get.getConnectionId(),
+                            get.getAttribute());
+                } else {
+                    reply = ResponseFactory.attributeFailure(
+                            "HY092", "unsupported attribute scope");
+                }
+                response = ResponseFactory.attribute(request.getRequestId(), reply);
+                break;
+            }
             case CANCEL:
                 response = ResponseFactory.cancelRefusal(
                     request.getRequestId(),

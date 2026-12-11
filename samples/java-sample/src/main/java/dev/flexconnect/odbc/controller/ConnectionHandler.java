@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
@@ -40,5 +41,15 @@ public final class ConnectionHandler {
     public static GetInfoResponse getInfo(
             SidecarBackend backend, long connectionId, int infoType) {
         return backend.getInfo(connectionId, infoType);
+    }
+
+    public static AttributeResponse setAttribute(
+            SidecarBackend backend, long connectionId, int attribute, Long integer, String text) {
+        return backend.setConnectionAttribute(connectionId, attribute, integer, text);
+    }
+
+    public static AttributeResponse getAttribute(
+            SidecarBackend backend, long connectionId, int attribute) {
+        return backend.getConnectionAttribute(connectionId, attribute);
     }
 }

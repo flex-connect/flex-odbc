@@ -70,6 +70,39 @@ public final class QueryEvaluator {
             case CUSTOMER_METADATA:
                 rows = customerMetadataRows();
                 break;
+            case BINARY_VALUE:
+                rows = List.of(DataRow.of(DataCell.binary(new byte[] {0x00, 0x01, (byte) 0xff})));
+                break;
+            case GUID_VALUE:
+                rows = List.of(DataRow.of(DataCell.binary(GUID_BYTES.clone())));
+                break;
+            case NUMERIC_TEXT:
+                rows = List.of(DataRow.of(DataCell.text("1234.56")));
+                break;
+            case INVALID_NUMERIC_TEXT:
+                rows = List.of(DataRow.of(DataCell.text("12x")));
+                break;
+            case DATE_TEXT:
+                rows = List.of(DataRow.of(DataCell.text("2023-01-15")));
+                break;
+            case TIME_TEXT:
+                rows = List.of(DataRow.of(DataCell.text("10:30:00")));
+                break;
+            case TIMESTAMP_TEXT:
+                rows = List.of(DataRow.of(DataCell.text("2023-01-15 10:30:00")));
+                break;
+            case INVALID_TEMPORAL_TEXT:
+                rows = List.of(DataRow.of(DataCell.text("2023-13-45")));
+                break;
+            case INTERVAL_OVERFLOW_TEXT:
+                rows = List.of(DataRow.of(DataCell.text("INTERVAL '163' YEAR")));
+                break;
+            case INTERVAL_INVALID_TEXT:
+                rows = List.of(DataRow.of(DataCell.text("INTERVAL 'abc' YEAR")));
+                break;
+            case INTERVAL_LITERALS:
+                rows = List.of(intervalLiteralsRow());
+                break;
             default:
                 rows = new ArrayList<>();
                 break;
@@ -213,4 +246,27 @@ public final class QueryEvaluator {
         }
         return rows;
     }
+
+    private static DataRow intervalLiteralsRow() {
+        return DataRow.of(
+            DataCell.text("INTERVAL '63' YEAR"),
+            DataCell.text("INTERVAL '11' MONTH"),
+            DataCell.text("INTERVAL '63' DAY"),
+            DataCell.text("INTERVAL '12' HOUR"),
+            DataCell.text("INTERVAL '39' MINUTE"),
+            DataCell.text("INTERVAL '59.163' SECOND(3)"),
+            DataCell.text("INTERVAL '63-11' YEAR TO MONTH"),
+            DataCell.text("INTERVAL '63 12' DAY TO HOUR"),
+            DataCell.text("INTERVAL '63 12:39' DAY TO MINUTE"),
+            DataCell.text("INTERVAL '63 12:39:59.163' DAY TO SECOND(3)"),
+            DataCell.text("INTERVAL '12:39' HOUR TO MINUTE"),
+            DataCell.text("INTERVAL '12:39:59.163' HOUR TO SECOND(3)"),
+            DataCell.text("INTERVAL '39:59.163' MINUTE TO SECOND(3)"));
+    }
+
+    /** The canonical 16 GUID bytes the fixture's `uniqueidentifier` literal names. */
+    private static final byte[] GUID_BYTES = {
+        0x6f, (byte) 0x96, 0x19, (byte) 0xff, (byte) 0x8b, (byte) 0x86, (byte) 0xd0, 0x11,
+        (byte) 0xb4, 0x2d, 0x00, (byte) 0xc0, 0x4f, (byte) 0xc9, 0x64, (byte) 0xff,
+    };
 }

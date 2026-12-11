@@ -1,7 +1,8 @@
 use flex_odbc_proto::{
-    AuthConfigResponse, AuthMethod, CancelResponse, DescribeParamResponse, GetInfoResponse,
-    HelloResponse, OperationResponse, OperationStatus, Page, ParameterMetadata,
-    RefreshAuthResponse, Response, Result as ResultMeta, get_info_response, response,
+    AttributeResponse, AuthConfigResponse, AuthMethod, CancelResponse, DescribeParamResponse,
+    GetInfoResponse, HelloResponse, OperationResponse, OperationStatus, Page, ParameterMetadata,
+    RefreshAuthResponse, Response, Result as ResultMeta, attribute_response, get_info_response,
+    response,
 };
 
 use crate::PROTOCOL_VERSION;
@@ -172,6 +173,65 @@ impl ResponseFactory {
 
     pub fn describe_param_response(request_id: u64, parameter: DescribeParamResponse) -> Response {
         Self::response(request_id, response::Body::DescribeParam(parameter))
+    }
+
+    /// A successful `attribute` reply, carrying a get value when there is one.
+    pub fn attribute_success(value: Option<u64>) -> AttributeResponse {
+        AttributeResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::Success as i32,
+            value: value.map(attribute_response::Value::Integer),
+        }
+    }
+
+    /// A successful `attribute` reply carrying a character get value.
+    pub fn attribute_text_success(text: String) -> AttributeResponse {
+        AttributeResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::Success as i32,
+            value: Some(attribute_response::Value::Text(text)),
+        }
+    }
+
+    /// An `attribute` reply reporting that the attribute holds no value.
+    pub fn attribute_no_data() -> AttributeResponse {
+        AttributeResponse {
+            success: false,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::NoData as i32,
+            value: None,
+        }
+    }
+
+    /// A successful `attribute` reply that substituted a value (`01S02`).
+    pub fn attribute_warning(value: u64) -> AttributeResponse {
+        AttributeResponse {
+            success: true,
+            sql_state: "01S02".to_owned(),
+            error_message: "Option value changed: the keyset size is substituted with 0".to_owned(),
+            status: OperationStatus::SuccessWithInfo as i32,
+            value: Some(attribute_response::Value::Integer(value)),
+        }
+    }
+
+    /// A failed `attribute` reply.
+    pub fn attribute_failure(sql_state: &str, message: &str) -> AttributeResponse {
+        AttributeResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: message.to_owned(),
+            status: OperationStatus::Error as i32,
+            value: None,
+        }
+    }
+
+    pub fn attribute_response(request_id: u64, reply: AttributeResponse) -> Response {
+        Self::response(request_id, response::Body::Attribute(reply))
     }
 
     pub fn hello(implementation: &str) -> HelloResponse {

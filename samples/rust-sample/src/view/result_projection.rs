@@ -57,6 +57,7 @@ impl ResultProjection {
                 second: timestamp.second,
                 nanosecond: timestamp.nanosecond,
             }),
+            DataCell::Binary(bytes) => value::Kind::Binary(bytes.clone()),
         })
     }
 

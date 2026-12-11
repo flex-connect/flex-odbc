@@ -28,6 +28,24 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-11 — `.claude/rules` are stale after the free_cursor release — open
+- Found by: coders/architect, while landing
+  `2-sql-close-cursor-release-sidecar` (Phase 2)
+- Observed: `.claude/rules/wire-protocol.md` still omits `free_cursor = 40` from
+  the envelope list and the host-sends prose, and
+  `.claude/rules/odbc-behavior.md` still says `SQLCloseCursor` and
+  `SQLFreeStmt(SQL_CLOSE)` are host-local and send nothing. The task agents
+  cannot edit `.claude/` — the harness guards that directory as agent
+  configuration — so the two rule files were left unchanged.
+- Needed: a human applies the two rule updates. Expected text:
+  `free_cursor = 40` is a host-sent statement entry keyed by
+  `(connection_id, statement_id)` that releases the active-cursor slot, pending
+  fetch page, catalog cursor, and static snapshot while preserving prepared
+  text, retained direct-execute text, and statement attributes; both close
+  paths send it only with an open cursor (the no-cursor paths stay local:
+  `24000` for `SQLCloseCursor`, success with no effect for `SQLFreeStmt`), and
+  map a transport failure to `08S01` and a missed query deadline to `HYT00`.
+
 ### 2026-12-10 — Architecture audit refresh accepted findings need fix PRs — resolved
 - Found by: architect, while running `7-architecture-audit-refresh` (Phase 7)
 - Observed: the refreshed audit against `origin/main` @ `d6904bb` accepted five
@@ -2361,7 +2379,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   Spec: `docs/test-specs/phase-5/sql-array-binding.md`.
 - Needed: none.
 
-### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — open
+### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
 - Observed: `bind_col_deferred_c_types` shows SQL Server accepts
   `SQL_C_DEFAULT`, `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, and
@@ -2370,9 +2388,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: [SQLBindCol
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
   and the C data-type appendices.
-- Needed: capture the fetch conversions (and the required buffer layouts, for
-  example `SQL_NUMERIC_STRUCT` and interval structs) when those C targets land;
-  the current scenarios pin only that the bind itself succeeds.
+- Resolved (2026-12-11): the remaining SQL-to-C targets landed, so the bound
+  fetch now converts `SQL_C_DEFAULT` (the appendix default for the column's
+  type), `SQL_C_BINARY`, `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`, `SQL_C_GUID`,
+  every `SQL_C_INTERVAL_*`/`SQL_INTERVAL_STRUCT`, character-to-numeric and
+  character-to-temporal parsing, and numeric/temporal/binary/GUID-to-character
+  rendering through the shared conversion matrix. The fetch conversions are
+  captured by the `bind_col_*` scenarios in
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`.
 
 ### 2026-12-02 — Bound SQL_C_CHAR truncation indicator is a SQL Server source length — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
@@ -2854,9 +2877,135 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   synthetic lead-byte predicate. `SQL_C_WCHAR` pair safety and the one-shot
   bound-column truncation are unchanged. No baseline or replay change.
 
+### 2026-12-11 — SQL_C_DEFAULT for SQL_WVARCHAR: reference SQL_C_WCHAR vs capture SQL_C_CHAR — open (deviation)
+- Found by: tester, while capturing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_default_wvarchar_deviation` reads a `SQL_WVARCHAR` column
+  with `SQL_C_DEFAULT` and SQLSRV32 returns ANSI `"Alice"` (indicator 5);
+  `bind_col_default_wvarchar_deviation` binds the same and the bound buffer
+  holds ANSI bytes. The default C data type appendix maps `SQL_WVARCHAR` to
+  `SQL_C_WCHAR`.
+- Expected: [Default C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/default-c-data-types?view=sql-server-ver17),
+  which the host follows (wide text).
+- Needed: the two scenarios are `PENDING_REPLAY` with the deviation reason; the
+  host expectation is the reference's wide result. Resolve by capturing a
+  driver that follows the appendix, or keep the deviation permanently.
+
+### 2026-12-11 — SQL_C_DEFAULT for SQL_UNIQUEIDENTIFIER: reference SQL_C_GUID vs capture SQL_C_CHAR — open (deviation)
+- Found by: tester, while capturing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_default_guid_deviation` reads a `uniqueidentifier`
+  column with `SQL_C_DEFAULT`; SQLSRV32 returns the 36-character text form
+  (`6F9619FF-8B86-D011-B42D-00C04FC964FF`, indicator 36). The default C data
+  type appendix maps `SQL_GUID` to `SQL_C_GUID`.
+- Expected: [Default C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/default-c-data-types?view=sql-server-ver17),
+  which the host follows (16-byte `SQLGUID`).
+- Needed: the scenario is `PENDING_REPLAY` with the deviation reason; the host
+  expectation is the reference's `SQL_C_GUID` result.
+
+### 2026-12-11 — SQLSRV32 continues a character part read across C targets — open (deviation)
+- Found by: tester, while capturing the SQLGetData read state (Phase 2)
+- Observed: `get_data_read_state_character_targets` reads `"Alice"` as
+  `SQL_C_CHAR` in a 4-byte buffer (`"Al"`, indicator 8), then reads the same
+  column as `SQL_C_WCHAR`; SQLSRV32 continues the part and returns `"ice"`
+  (indicator 6). The host restarts the part read for a different target, so the
+  second call returns the wide text from the beginning.
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData", which keys the unread part by the call's
+  `TargetType`; the host's per-(column, target) restart follows it.
+- Needed: `PENDING_REPLAY` with the deviation reason; do not adopt the SQL
+  Server continuation as the host expectation.
+
+### 2026-12-11 — SQLSRV32 rejects returning to an earlier column with 07009 — open (deviation)
+- Found by: tester, while capturing the SQLGetData read state (Phase 2)
+- Observed: `get_data_read_state_column_switch` reads column 1, then column 2,
+  then column 1 again; SQLSRV32 returns `SQL_ERROR`/`07009` on the return to
+  column 1. It does not advertise `SQL_GD_ANY_ORDER`. The host advertises
+  `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER` and, per the reference, switching
+  columns resets the read so the earlier column starts again.
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData" and the `SQL_GD_ANY_ORDER` `SQLGetInfo`
+  capability; the host follows the reference.
+- Needed: `PENDING_REPLAY` with the deviation reason; do not drop
+  `SQL_GD_ANY_ORDER` to match the capture.
+
+### 2026-12-11 — SQLSRV32 rejects a GUID target on a NULL column — open (deviation)
+- Found by: coder, implementing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_null_new_targets` reads a NULL INTEGER column with
+  `SQL_C_GUID`; SQLSRV32 returns `SQL_ERROR`/`07006`, validating the
+  target/source pair before the NULL check. The same scenario's
+  `SQL_C_BINARY`, `SQL_C_NUMERIC`, and `SQL_C_INTERVAL_YEAR` reads return
+  `SQL_SUCCESS` with `SQL_NULL_DATA`.
+- Expected: [SQLGetData
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData", which handles NULL data first: the driver
+  sets `*StrLen_or_IndPtr` to `SQL_NULL_DATA` and returns `SQL_SUCCESS` for
+  every target. The host follows the reference.
+- Needed: the scenario is `PENDING_REPLAY` with the deviation reason; do not
+  validate the target/source pair before the NULL check.
+
+### 2026-12-11 — GUID source truncation returns 01004 instead of 22003 — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `to_c.rs` converts a GUID source to `SQL_C_CHAR`/`SQL_C_WCHAR` with
+  right truncation (`01004`) when `BufferLength < 37`, and to `SQL_C_BINARY`
+  with `01004` when `BufferLength < 16`.
+- Expected: the [SQL to C: GUID](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-guid?view=sql-server-ver17)
+  table requires `22003` and leaves the target undefined when the full form
+  does not fit.
+- Needed: a GUID-specific buffer rule returning `22003`; no captured scenario
+  exercises a short buffer.
+
+### 2026-12-11 — SQL_C_BINARY accepts only the binary source family — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `SQL_C_BINARY` converts only a `SqlValue::Binary` source; a
+  character or exact-numeric source is `07006`.
+- Expected: the SQL-to-C Character and Numeric tables define character and
+  exact-numeric to `SQL_C_BINARY`; the host should convert them or return
+  `HYC00` for a reference-defined conversion it does not implement.
+- Needed: convert those sources to raw bytes, or return `HYC00`; no captured
+  scenario exercises the pair.
+
+### 2026-12-11 — Exact numeric to a single-field interval C type is 07006 — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: an exact numeric source to a single-field `SQL_C_INTERVAL_*` target
+  returns `07006`.
+- Expected: the SQL-to-C Numeric table defines the conversion with `22015` for
+  leading-field loss and `01S07` for fractional truncation.
+- Needed: implement the conversion; no captured scenario exercises it.
+
+### 2026-12-11 — Mismatched date/time text to a temporal struct succeeds with defaults — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: time-only text to `SQL_C_TYPE_DATE` and date-only text to
+  `SQL_C_TYPE_TIME` succeed with default fields; time-only text to
+  `SQL_C_TYPE_TIMESTAMP` uses 1970-01-01 for the date.
+- Expected: the SQL-to-C Character table requires `22018` for a value that is
+  not a valid literal of the target, and its timestamp footnote uses the
+  current date for a time-only value.
+- Needed: reject the mismatched values with `22018` and use the current date;
+  no captured scenario exercises them.
+
+### 2026-12-11 — Character to SQL_C_NUMERIC rejects more than 19 digits — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `numeric.rs` parses the character magnitude through `i64` and
+  returns `22003` above 19 digits, though `SQL_NUMERIC_STRUCT`'s 16-byte
+  magnitude holds up to 38 digits.
+- Expected: the [SQL to C: Numeric](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17)
+  table converts the full precision of the target.
+- Needed: parse the numeric-struct magnitude into `u128`; no captured scenario
+  exercises more than 19 digits.
+
+### 2026-12-11 — Invalid datetime text: SQLGetData 22007 vs SQL-to-C Character 22018 — open (reference conflict)
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: the SQLGetData SQLSTATE table's `22007` covers a character column
+  returned to a date/time/timestamp structure with an invalid value; the SQL
+  to C: Character appendix names `22018` for the same case. The spec and the
+  host use `22007`.
+- Expected: the two reference pages conflict; `22007` is the SQLGetData-specific
+  answer and is kept.
+- Needed: record the conflict in the spec's Conflicts / pending section; no
+  behavior change unless the reference is clarified.
+
 ## SQLFreeStmt (Phase 0)
 
-### 2026-12-01 — SQL_CLOSE and SQLCloseCursor do not release sidecar cursor state — open
+### 2026-12-01 — SQL_CLOSE and SQLCloseCursor do not release sidecar cursor state — resolved (2026-12-11, task `2-sql-close-cursor-release-sidecar`)
 - Found by: reviewer, while reviewing `SQLFreeStmt` (Phase 0)
 - Observed: `SQLFreeStmt(SQL_CLOSE)` clears the host's buffered `Cursor` and
   sends nothing to the sidecar. `SQLCloseCursor` does the same (D19). A
@@ -2874,6 +3023,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   released eagerly. D19 keeps `SQLCloseCursor` host-local for now (wire
   neutrality), so this PR adds no close-cursor wire message; the retention is
   the deliberate decision recorded here.
+- Resolved (2026-12-11, task `2-sql-close-cursor-release-sidecar`): the D17
+  follow-up adds the additive `FreeCursorRequest` (envelope `free_cursor = 40`).
+  Both `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` send it only when a cursor
+  is open, and the sidecar releases the active-cursor slot, pending fetch page,
+  catalog cursor, and static snapshot while preserving prepared text, retained
+  direct-execute text, and statement attributes.
 
 ## SQLSetCursorName (Phase 5)
 
@@ -3531,7 +3686,78 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Statement and connection attributes (Phase 5)
 
+### 2026-12-11 — `.claude/rules` still say statement attributes are host-local — open
+- Found by: architect, while landing the ADR 0012 statement-attribute sidecar
+  pass-through (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr`/`SQLGetStmtAttr`
+  bullet says both are host-local and send nothing to the sidecar, and lists
+  `SQL_ATTR_NOSCAN`, bookmarks, async, keyset size, `SQL_ATTR_METADATA_ID`,
+  `SQL_ATTR_MAX_LENGTH`, `SQL_ATTR_SIMULATE_CURSOR`, and the parameter-array
+  group as host-owned substitutions or `HYC00`. The landed host answers only
+  `SQL_ATTR_MAX_ROWS`, `SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_RETRIEVE_DATA`, the
+  cursor family, the ARD/IRD headers and output pointers, the descriptor
+  attributes, and `SQL_ATTR_ROW_NUMBER` locally, and forwards every other
+  statement attribute by raw id and value; the sidecar owns the forwarded
+  policy. `.claude/rules/wire-protocol.md` omits `set_attribute = 38` /
+  `get_attribute = 39` from its request envelope list and `attribute = 16` from
+  its reply list.
+- Expected: the rule files track the landed surface.
+- Needed: apply the updates when writes under `.claude/` are permitted; the
+  harness's sensitive-file guard denies architect writes. No code change.
+
+### 2026-12-11 — `.claude/rules` still say connection attributes are host-local — open
+- Found by: odbc-tester while freezing the connection attribute pass-through
+  (`5-sql-connect-attr-sidecar-passthrough`), Phase 5
+- Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetConnectAttr`/
+  `SQLGetConnectAttr` bullet says both are host-local and send nothing to the
+  sidecar, and lists every record/read-back and error as host-produced. The
+  landed surface splits them: the host owns only the `SQL_ATTR_CONNECTION_DEAD`
+  report, the pending-result `24000`, the post-connect `SQL_ATTR_PACKET_SIZE`
+  `HY011`, the handle/connection-state gate, the `SQL_ATTR_CURRENT_CATALOG`
+  character ABI, and the `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT`
+  deadline mirror. Every other connection attribute forwards by raw
+  `SQL_ATTR_*` id and value to a per-connection sidecar store, which owns the
+  `HY024`/`HYC00`/`HY092`/`HY009` policy and readback (ANSI and wide).
+  `.claude/rules/wire-protocol.md` still omits `set_attribute = 38`,
+  `get_attribute = 39`, and `attribute = 16`, the same residual as the
+  2026-12-11 statement-attribute entry above; this entry extends that note to
+  the connection scope.
+- Expected: the rule files track the landed surface.
+- Needed: apply the updates when writes under `.claude/` are permitted; the
+  harness's sensitive-file guard denies architect writes. No code change. No
+  earlier connection-attribute entry was open; this records the residual.
+
+### 2026-12-11 — Connection spec overstates cross-implementation harness coverage — open
+- Found by: odbc-reviewer while reviewing
+  `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
+- Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
+  says "Cross-implementation runs cover the connection forms against each
+  sample." The `flex-odbc-test-harness --library` / `--dll` lifecycle does not
+  call `SQLSetConnectAttr`/`SQLGetConnectAttr`; the per-sample policy is covered
+  by the Rust unit tests and the new C# `ConnectionPolicyTests` / Java
+  `ConnectionPolicyTest`, not by the harness tier.
+- Expected: the spec says which tier exercises the connection forms.
+- Needed: reword when the fixture may be edited again, or add a connection
+  attribute round trip to the harness lifecycle as its own change. No
+  implementation defect.
+
+### 2026-12-11 — Connection spec claims a rejected-set deadline-mirror test — open
+- Found by: odbc-reviewer while reviewing
+  `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
+- Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
+  says the `attributes.rs` unit tests pin the deadline mirror "a rejected set
+  leaves it unchanged". The unit tests pin that only
+  `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` update the mirror and that other
+  identifiers leave it unchanged; the rejected-set path is the `connection.rs`
+  success guard, which no test observes (the mirror is not directly
+  observable).
+- Expected: the spec claim matches the test surface.
+- Needed: reword when the fixture may be edited again, or add a host-flow
+  assertion that can observe the mirror. The shipped guard is correct; no
+  implementation defect.
+
 ### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — resolved (2026-12-09 closeout)
+
 - Found by: odbc-tester, while capturing the explicit application-descriptor
   assignment (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr` bullet says the
@@ -3800,15 +4026,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   stays reference-only (only the return code is matched). The host policy is
   `SQL_SUCCESS`/`SQL_TRUE` because the host exports both `SQLCancel` and
   `SQLCancelHandle`, pinned by `test-harness/tests/connection_get_functions.rs`.
-- **The sidecar cannot observe a host-local cursor close (2026-12-07).**
-  `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` are host-local (D19) and send
-  nothing, so the mock and the three CSV backends keep a connection's
+- **The sidecar cannot observe a host-local cursor close — resolved
+  (2026-12-11, task `2-sql-close-cursor-release-sidecar`).** Originally
+  `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` were host-local (D19) and sent
+  nothing, so the mock and the three CSV backends kept a connection's
   active-statement slot (D17, `SQL_MAX_CONCURRENT_ACTIVITIES = 1`) until
-  `SQLFreeHandle(SQL_HANDLE_STMT)` or disconnect. An exhausted cursor also stays
-  active, matching SQL Server's behavior; only `free_stmt` releases the slot. A
-  close notification would be a wire change and is deferred, so the conformance
-  scenario captures the busy rejection and a `SQLFreeHandle` release, not a
-  close-then-execute release.
+  `SQLFreeHandle(SQL_HANDLE_STMT)` or disconnect. The additive `free_cursor`
+  now releases the slot (and the pending page, catalog cursor, and static
+  snapshot) on both close paths when a cursor is open;
+  `concurrency_limit_close_cursor_releases` and
+  `concurrency_limit_free_stmt_close_releases` pin the close-then-execute
+  release. An exhausted cursor with no close still stays active until
+  free/disconnect, matching SQL Server's behavior.
 - **General multiplexing and per-connection parallelism are not implemented.**
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first
@@ -4260,7 +4489,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   Cursors](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/odbc-static-cursors?view=sql-server-ver17).
 - Needed: revisit with positioned updates.
 
-### 2026-12-07 — The sidecar static snapshot is not released on cursor close — open
+### 2026-12-07 — The sidecar static snapshot is not released on cursor close — resolved (2026-12-11, task `2-sql-close-cursor-release-sidecar`)
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
 - Observed: `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` stay host-local (D19)
   and send nothing, so a static snapshot survives until the next execute or
@@ -4270,6 +4499,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a close-cursor wire message if a real backend holds a server-side
   resource that must be released eagerly; this is the same follow-up as the
   existing sidecar cursor-state item.
+- Resolved (2026-12-11, task `2-sql-close-cursor-release-sidecar`): the
+  `free_cursor` close message releases the static snapshot (and the pending
+  page, catalog cursor, and active-cursor slot) on both close paths.
 
 ### 2026-12-07 — The literal `SQLSetStmtOption`/`SQLSetScrollOptions` 2.x entrypoints are not exported — open
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
