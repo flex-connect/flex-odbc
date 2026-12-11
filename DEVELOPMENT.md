@@ -860,9 +860,9 @@ The `fuzz/` crate is a separate workspace (excluded from the root workspace)
 with `cargo-fuzz` targets for the protobuf `Request`/`Response` decode path and
 the pure config parsers, seeded from `fuzz/corpus/`. The `Fuzz` workflow runs a
 bounded nightly sweep weekly and on manual dispatch, never as a PR gate. The
-Rust `CodeQL` workflow is likewise manual-only and unverified, so it cannot
-leave a red required check or a red scheduled run; `docs/deferred.md` tracks it.
-The reviewer checklist is `docs/security-review.md`.
+Rust `CodeQL` workflow analyzes buildlessly (`build-mode: none`) on pull
+requests, pushes to `main`, and weekly, and uploads its SARIF to code scanning;
+it is not a required check. The reviewer checklist is `docs/security-review.md`.
 
 The `Scorecard` workflow runs the OpenSSF Scorecard weekly and on
 branch-protection changes, uploads the SARIF result to code scanning, and
