@@ -4320,6 +4320,44 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   scenario `row_count_after_execute_update_nocount` captured `-1` and replays
   green; the spec is `docs/test-specs/phase-1/sql-row-count.md`.
 
+## Supply chain (Scorecard)
+
+### 2026-12-11 — Scorecard CodeReviewID: `main` has no required approving review — resolved (accepted risk)
+- Found by: architect, while triaging the code-scanning alerts after PR #432
+- Observed: code scanning alert #72 (`Scorecard/CodeReviewID`, `refs/heads/main`)
+  reports `score is 0: Found 0/22 approved changesets`. The pin and
+  token-permission findings were fixed in PR #432; this one is a repository
+  setting, not code.
+- Expected: branch protection on `main` should require an approving review
+  before merge, so recent changesets record an approval.
+- Resolution: accepted risk; required approvals stay off. They would gate every
+  agent-driven PR on a human approver and slow the queue. Behavior is instead
+  covered by the written specs, the SQL Server captures, the reviewer role, and
+  the required status checks. Revisit if the maintainer count grows.
+
+### 2026-12-11 — Scorecard SecurityPolicyID: policy detected but not linked — open
+- Found by: architect, while triaging the code-scanning alerts after PR #432
+- Observed: code scanning alert #71 (`Scorecard/SecurityPolicyID`,
+  `refs/heads/main`) reports `score is 4: security policy file detected:
+  Warn: no linked content found`, although `SECURITY.md` exists at the
+  repository root and `README.md` links it.
+- Expected: the repository security policy should be detected and linked;
+  private vulnerability reporting is already enabled.
+- Needed: verify the "Security > Policy" repository setting and re-run
+  Scorecard. If the warning persists, investigate the Scorecard
+  `SecurityPolicy` check; the fix is a settings/URL change, not a source edit.
+
+### 2026-12-11 — Scorecard CIIBestPracticesID: no OpenSSF Best Practices badge — open
+- Found by: architect, while triaging the code-scanning alerts after PR #432
+- Observed: code scanning alert #73 (`Scorecard/CIIBestPracticesID`,
+  `refs/heads/main`) reports `score is 0: no effort to earn an OpenSSF best
+  practices badge detected`.
+- Expected: the project registers at <https://www.bestpractices.dev/> and links
+  its badge from the README, as the README already does for the Scorecard badge.
+- Needed: a maintainer registers `flex-connect/flex-odbc`, completes the
+  self-assessment, and adds the badge. The action is external to this
+  repository.
+
 ## CI conformance
 
 ### 2026-12-06 — Sample-job conformance quoting is not workspace-space-safe — open
