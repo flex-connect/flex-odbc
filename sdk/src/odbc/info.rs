@@ -251,7 +251,7 @@ fn driver_version() -> String {
 fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoError> {
     let env = handles::get_env(dbc.env).ok_or(InfoError::NoEnvironment)?;
     let request = request::Body::GetInfo(GetInfoRequest {
-        connection_id: dbc.connection_id,
+        connection_id: dbc.connection_id(),
         info_type: u32::from(info_type),
     });
     match env.request_with_refresh(dbc, request, dbc.attributes.connection_timeout()) {

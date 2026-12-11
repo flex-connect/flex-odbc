@@ -15,8 +15,8 @@ use std::thread::JoinHandle;
 use std::time::Duration;
 
 use flex_odbc_proto::{
-    CancelRequest, GetInfoResponse, OAuth2Auth, OperationResponse, RefreshAuthRequest, Request,
-    request, response,
+    AllocEnvRequest, CancelRequest, GetInfoResponse, HelloRequest, OAuth2Auth, OperationResponse,
+    RefreshAuthRequest, Request, request, response,
 };
 
 use crate::error::{IpcError, SidecarError};
@@ -429,6 +429,157 @@ impl Sidecar {
     fn terminate(&self) {
         self.transport.terminate(&self.session);
     }
+}
+
+/// The fixed host deadline for the environment's `hello` and `alloc_env`
+/// handshake, and for environment-level lifecycle requests that have no DBC
+/// attribute yet. No ODBC timeout attribute applies before a DBC exists
+/// (ADR 0007 decision 7).
+pub const ENV_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static ENV_HANDSHAKE_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> =
+        const { std::cell::Cell::new(None) };
+}
+
+/// The handshake deadline. A unit test can shorten it so the 30 s constant is
+/// not slept through.
+pub fn env_handshake_deadline() -> Duration {
+    #[cfg(test)]
+    if let Some(deadline) = ENV_HANDSHAKE_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
+        return deadline;
+    }
+    ENV_HANDSHAKE_TIMEOUT
+}
+
+/// Why establishing a session failed.
+#[derive(Debug)]
+pub enum EstablishFailure {
+    /// The channel, handshake, or first call failed at the transport level.
+    Transport(String),
+    /// The handshake deadline expired. It follows the establish-time rule
+    /// rather than failing the allocation.
+    Timeout(String),
+    /// The peer reported a per-request server failure. The response is a
+    /// `HY000` failure of the establishing call, not a dead channel.
+    Server(String),
+    /// The sidecar answered `alloc_env` but rejected it.
+    Rejected(String),
+}
+
+impl EstablishFailure {
+    pub(crate) fn from_ipc(context: &str, error: IpcError) -> Self {
+        let message = format!("{context}: {error}");
+        if matches!(error, IpcError::Timeout { .. }) {
+            Self::Timeout(message)
+        } else if error.is_server_failure() {
+            Self::Server(message)
+        } else {
+            Self::Transport(message)
+        }
+    }
+
+    /// A transparent reopen failure is reported by the calling operation under
+    /// its normal classification, and the idle environment stays able to retry.
+    pub fn into_ipc(self) -> IpcError {
+        IpcError::Reestablish(self.to_string())
+    }
+}
+
+impl std::fmt::Display for EstablishFailure {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Transport(message)
+            | Self::Timeout(message)
+            | Self::Server(message)
+            | Self::Rejected(message) => formatter.write_str(message),
+        }
+    }
+}
+
+/// Send `hello` and `alloc_env` on an established channel, record the
+/// advertised capabilities, and return the next unused request id.
+///
+/// `first_request_id` and the id after it are consumed by the two handshake
+/// frames, so a reopen keeps request numbering monotonic.
+pub fn run_handshake(
+    sidecar: &Sidecar,
+    first_request_id: u64,
+    deadline: Duration,
+) -> Result<u64, EstablishFailure> {
+    let deadline = Some(deadline);
+    let hello = sidecar.request(
+        first_request_id,
+        request::Body::Hello(HelloRequest {
+            min_version: PROTOCOL_VERSION,
+            max_version: PROTOCOL_VERSION,
+            supports_cancel: true,
+            supports_auth_material: true,
+            supports_auth_config: true,
+            supports_static_cursor: true,
+            supports_auth_refresh: true,
+        }),
+        deadline,
+    );
+    match hello {
+        Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {
+            sidecar.set_supports_cancel(hello.supports_cancel);
+            sidecar.set_supports_static_cursor(hello.supports_static_cursor);
+            sidecar.set_supports_auth_refresh(hello.supports_auth_refresh);
+            sidecar.set_auth_capabilities(AuthCapabilities {
+                supports_auth_material: hello.supports_auth_material,
+                supports_auth_config: hello.supports_auth_config,
+            });
+        }
+        Ok(response::Body::Hello(hello)) => {
+            return Err(EstablishFailure::Transport(format!(
+                "sidecar selected unsupported protocol version {}",
+                hello.version
+            )));
+        }
+        Ok(_) => {
+            return Err(EstablishFailure::Transport(
+                "sidecar returned an unexpected handshake response".to_owned(),
+            ));
+        }
+        Err(error) => {
+            return Err(EstablishFailure::from_ipc(
+                "sidecar handshake failed",
+                error,
+            ));
+        }
+    }
+
+    let opened = sidecar.request(
+        first_request_id + 1,
+        request::Body::AllocEnv(AllocEnvRequest {}),
+        deadline,
+    );
+    match opened {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            Ok(first_request_id + 2)
+        }
+        Ok(response::Body::Operation(operation)) => Err(EstablishFailure::Rejected(
+            if operation.error_message.is_empty() {
+                "the sidecar rejected alloc_env".to_owned()
+            } else {
+                operation.error_message
+            },
+        )),
+        Ok(_) => Err(EstablishFailure::Transport(
+            "sidecar returned an unexpected alloc_env response".to_owned(),
+        )),
+        Err(error) => Err(EstablishFailure::from_ipc("alloc_env failed", error)),
+    }
+}
+
+fn operation_succeeded(operation: &OperationResponse) -> bool {
+    matches!(
+        flex_odbc_proto::OperationStatus::try_from(operation.status),
+        Ok(flex_odbc_proto::OperationStatus::Success
+            | flex_odbc_proto::OperationStatus::SuccessWithInfo)
+    ) || (operation.status == 0 && operation.success)
 }
 
 /// The in-flight record for an internal refresh or retry frame: a connection

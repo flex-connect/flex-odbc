@@ -1,7 +1,7 @@
 //! Connection handle.
 
 use std::collections::HashSet;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use crate::oauth::ConnectCancel;
@@ -13,7 +13,9 @@ use crate::odbc::{SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLRETURN, S
 pub struct Connection {
     pub env: usize,
     /// Identifier assigned by the sidecar for this connection object.
-    pub connection_id: u64,
+    ///
+    /// Re-allocated when an idle-closed channel is re-established.
+    connection_id: AtomicU64,
     /// Statements allocated under this connection.
     pub statements: Mutex<HashSet<usize>>,
     /// Explicit descriptors allocated under this connection.
@@ -45,7 +47,7 @@ impl Connection {
     pub(super) fn new(env: usize, connection_id: u64) -> Self {
         Self {
             env,
-            connection_id,
+            connection_id: AtomicU64::new(connection_id),
             statements: Mutex::new(HashSet::new()),
             descriptors: Mutex::new(HashSet::new()),
             connected: AtomicBool::new(false),
@@ -57,6 +59,17 @@ impl Connection {
             connect: ConnectCancel::new(),
             diags: DiagSink::new(),
         }
+    }
+
+    /// The sidecar-assigned connection identifier, or 0 when the environment
+    /// is host-only.
+    pub fn connection_id(&self) -> u64 {
+        self.connection_id.load(Ordering::Acquire)
+    }
+
+    /// Record the server-side connection assigned when a channel reopens.
+    pub(crate) fn set_connection_id(&self, connection_id: u64) {
+        self.connection_id.store(connection_id, Ordering::Release);
     }
 
     /// Enter the connect window for this DBC.

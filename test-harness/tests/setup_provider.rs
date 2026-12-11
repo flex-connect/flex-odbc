@@ -45,6 +45,7 @@ fn config_with(provider: Option<&str>) -> DriverConfig {
         grpc_auth: Default::default(),
         setup_schema: None,
         setup_provider: provider.map(str::to_owned),
+        transport_idle_timeout: None,
     }
 }
 

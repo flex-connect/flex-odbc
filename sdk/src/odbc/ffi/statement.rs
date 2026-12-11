@@ -70,9 +70,9 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
     let Some(env) = handles::get_env(dbc.env) else {
         return;
     };
-    let _ = env.request(
+    let _ = env.notify(
         request::Body::FreeStmt(FreeStmtRequest {
-            connection_id: dbc.connection_id,
+            connection_id: dbc.connection_id(),
             statement_id: statement_id as u64,
         }),
         Some(TEARDOWN_TIMEOUT),
@@ -94,7 +94,7 @@ fn release_cursor(
     statement_id: usize,
 ) -> SQLRETURN {
     let request = request::Body::FreeCursor(FreeCursorRequest {
-        connection_id: dbc.connection_id,
+        connection_id: dbc.connection_id(),
         statement_id: statement_id as u64,
     });
     let query_deadline = stmt.attributes.query_timeout();
@@ -234,7 +234,7 @@ fn exec_direct(
     // so `SQLDescribeParam` can parse its markers while the cursor is live.
     let direct_query = query.clone();
     let request = request::Body::ExecDirect(ExecDirectRequest {
-        connection_id: dbc.connection_id,
+        connection_id: dbc.connection_id(),
         statement_id: statement_id as u64,
         query,
         // The host drives bulk reads with a bounded page size.
@@ -459,7 +459,7 @@ fn prepare(
     stmt.ird.clear_records();
 
     let request = request::Body::Prepare(PrepareRequest {
-        connection_id: dbc.connection_id,
+        connection_id: dbc.connection_id(),
         statement_id: statement_id as u64,
         query: query.clone(),
     });
@@ -758,7 +758,7 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         let static_cursor = static_cursor_requested(&env, &stmt);
         let row_limit = stmt.attributes.max_rows();
         let request = request::Body::Execute(ExecuteRequest {
-            connection_id: dbc.connection_id,
+            connection_id: dbc.connection_id(),
             statement_id: stmt_id as u64,
             // The host drives bulk reads with a bounded page size.
             max_rows: PAGE_SIZE,
@@ -1120,7 +1120,7 @@ pub unsafe extern "system" fn SQLDescribeParam(
         };
 
         let request = request::Body::DescribeParam(DescribeParamRequest {
-            connection_id: dbc.connection_id,
+            connection_id: dbc.connection_id(),
             statement_id: stmt_id as u64,
             parameter_number: u32::from(parameter_number),
         });
@@ -1536,7 +1536,7 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
             };
 
             let request = request::Body::Fetch(FetchRequest {
-                connection_id: dbc.connection_id,
+                connection_id: dbc.connection_id(),
                 statement_id: stmt_id as u64,
                 // The host drives bulk reads with a bounded page size.
                 max_rows: PAGE_SIZE,
@@ -2003,7 +2003,7 @@ unsafe fn fetch_static(
         };
         while outcomes.len() < rowset_size && next <= last_result_row {
             let request = request::Body::Fetch(FetchRequest {
-                connection_id: dbc.connection_id,
+                connection_id: dbc.connection_id(),
                 statement_id: stmt_id as u64,
                 max_rows: PAGE_SIZE,
                 start_row: next as u64,
@@ -3078,7 +3078,7 @@ unsafe fn tables(
     stmt.begin_catalog_call();
 
     let request =
-        request::Body::GetTables(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
+        request::Body::GetTables(filters.request(dbc.connection_id(), stmt_id as u64, PAGE_SIZE));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
@@ -3291,7 +3291,7 @@ unsafe fn columns(
     stmt.begin_catalog_call();
 
     let request =
-        request::Body::GetColumns(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
+        request::Body::GetColumns(filters.request(dbc.connection_id(), stmt_id as u64, PAGE_SIZE));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
@@ -3542,7 +3542,7 @@ unsafe fn primary_keys(
     stmt.begin_catalog_call();
 
     let request = request::Body::GetPrimaryKeys(filters.request(
-        dbc.connection_id,
+        dbc.connection_id(),
         stmt_id as u64,
         PAGE_SIZE,
     ));
@@ -3774,8 +3774,11 @@ unsafe fn statistics(
     // leaves the previous state unchanged.
     stmt.begin_catalog_call();
 
-    let request =
-        request::Body::GetStatistics(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
+    let request = request::Body::GetStatistics(filters.request(
+        dbc.connection_id(),
+        stmt_id as u64,
+        PAGE_SIZE,
+    ));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
@@ -4032,7 +4035,7 @@ unsafe fn special_columns(
     stmt.begin_catalog_call();
 
     let request = request::Body::GetSpecialColumns(filters.request(
-        dbc.connection_id,
+        dbc.connection_id(),
         stmt_id as u64,
         PAGE_SIZE,
     ));
@@ -4275,7 +4278,7 @@ unsafe fn foreign_keys(
     stmt.begin_catalog_call();
 
     let request = request::Body::GetForeignKeys(filters.request(
-        dbc.connection_id,
+        dbc.connection_id(),
         stmt_id as u64,
         PAGE_SIZE,
     ));
@@ -4507,8 +4510,11 @@ unsafe fn procedures(
     // leaves the previous state unchanged.
     stmt.begin_catalog_call();
 
-    let request =
-        request::Body::GetProcedures(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
+    let request = request::Body::GetProcedures(filters.request(
+        dbc.connection_id(),
+        stmt_id as u64,
+        PAGE_SIZE,
+    ));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
@@ -4724,7 +4730,7 @@ unsafe fn table_privileges(
     stmt.begin_catalog_call();
 
     let request = request::Body::GetTablePrivileges(filters.request(
-        dbc.connection_id,
+        dbc.connection_id(),
         stmt_id as u64,
         PAGE_SIZE,
     ));
@@ -4971,7 +4977,7 @@ unsafe fn column_privileges(
     stmt.begin_catalog_call();
 
     let request = request::Body::GetColumnPrivileges(filters.request(
-        dbc.connection_id,
+        dbc.connection_id(),
         stmt_id as u64,
         PAGE_SIZE,
     ));
@@ -5202,7 +5208,7 @@ unsafe fn procedure_columns(
     stmt.begin_catalog_call();
 
     let request = request::Body::GetProcedureColumns(filters.request(
-        dbc.connection_id,
+        dbc.connection_id(),
         stmt_id as u64,
         PAGE_SIZE,
     ));
@@ -6061,7 +6067,7 @@ unsafe fn set_stmt_attr(
         return forward_set_attribute(
             &stmt,
             &env,
-            dbc.connection_id,
+            dbc.connection_id(),
             stmt_id as u64,
             attribute,
             value_pointer,
@@ -6211,7 +6217,7 @@ unsafe fn get_stmt_attr(
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
-        match forward_get_attribute(&stmt, &env, dbc.connection_id, stmt_id as u64, attribute) {
+        match forward_get_attribute(&stmt, &env, dbc.connection_id(), stmt_id as u64, attribute) {
             Ok(value) => value,
             Err(code) => return code,
         }

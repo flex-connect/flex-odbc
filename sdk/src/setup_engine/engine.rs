@@ -1128,6 +1128,7 @@ mod tests {
             protocol_type: "protobuf".to_owned(),
             transport_endpoint: crate::transport::TransportEndpoint::parse("https://127.0.0.1:443")
                 .expect("valid endpoint"),
+            transport_idle_timeout: None,
             grpc_auth: Default::default(),
             setup_schema: schema_path,
             setup_provider: provider_command.map(str::to_owned),

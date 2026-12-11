@@ -7,6 +7,7 @@
 //! Token IDs increase monotonically and are never reused, so a stale handle can
 //! never alias a freshly allocated object.
 
+mod channel;
 mod connection;
 mod env;
 mod registry;

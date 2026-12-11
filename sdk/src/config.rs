@@ -17,6 +17,7 @@
 //! supply the driver's configuration.
 
 use std::path::PathBuf;
+use std::time::Duration;
 
 use crate::error::ConfigError;
 use crate::platform;
@@ -29,8 +30,12 @@ pub const ODBCINST_ROOT_ENV: &str = "FLEX_ODBC_ODBCINST_ROOT";
 /// entry lives under `ODBCINST.INI\<DRIVER_NAME>`.
 pub const DRIVER_NAME: &str = "flex-odbc";
 
+/// The default host idle close, matching the server SDKs' idle timeout.
+pub const DEFAULT_TRANSPORT_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+
 pub const REGISTRY_PROTOCOL_TYPE: &str = "ProtocolType";
 pub const REGISTRY_TRANSPORT_ENDPOINT: &str = "TransportEndpoint";
+pub const REGISTRY_TRANSPORT_IDLE_TIMEOUT: &str = "TransportIdleTimeoutMs";
 pub const REGISTRY_TRANSPORT_TLS_CERT: &str = "TransportTlsCert";
 pub const REGISTRY_TRANSPORT_TLS_KEY: &str = "TransportTlsKey";
 pub const REGISTRY_TRANSPORT_TLS_SERVER_NAME: &str = "TransportTlsServerName";
@@ -41,6 +46,7 @@ pub const REGISTRY_SETUP_PROVIDER: &str = "SetupProvider";
 /// The diagnostic names used for the registry values.
 pub const PROPERTY_PROTOCOL_TYPE: &str = "protocol.type";
 pub const PROPERTY_TRANSPORT_ENDPOINT: &str = "transport.endpoint";
+pub const PROPERTY_TRANSPORT_IDLE_TIMEOUT: &str = "transport.idle.timeout_ms";
 pub const PROPERTY_TRANSPORT_TLS_CERT: &str = "transport.tls.cert";
 pub const PROPERTY_TRANSPORT_TLS_KEY: &str = "transport.tls.key";
 pub const PROPERTY_TRANSPORT_TLS_SERVER_NAME: &str = "transport.tls.server_name";
@@ -74,6 +80,9 @@ pub struct DriverConfig {
     pub protocol_type: String,
     /// The required remote endpoint.
     pub transport_endpoint: TransportEndpoint,
+    /// The host idle close interval. `Some` closes an idle channel after this
+    /// long; `None` (the value `0`) disables the idle close.
+    pub transport_idle_timeout: Option<Duration>,
     /// Raw authentication values.
     pub grpc_auth: GrpcAuthKeys,
     /// Raw `SetupSchema` value.
@@ -102,6 +111,7 @@ impl DriverConfig {
         Self {
             protocol_type: "protobuf".to_owned(),
             transport_endpoint: TransportEndpoint::parse(endpoint).expect("a valid test endpoint"),
+            transport_idle_timeout: Some(DEFAULT_TRANSPORT_IDLE_TIMEOUT),
             grpc_auth: auth,
             setup_schema: None,
             setup_provider: None,
@@ -314,6 +324,7 @@ fn resolve_driver_key(
 struct RegistryValues {
     protocol_type: Option<String>,
     transport_endpoint: Option<String>,
+    transport_idle_timeout: Option<String>,
     tls_cert: Option<String>,
     tls_key: Option<String>,
     tls_server_name: Option<String>,
@@ -392,6 +403,8 @@ impl DriverConfig {
         let endpoint = value(&values.transport_endpoint)
             .ok_or_else(|| missing(PROPERTY_TRANSPORT_ENDPOINT))?;
         let transport_endpoint = TransportEndpoint::parse(&endpoint)?;
+        let transport_idle_timeout =
+            parse_idle_timeout(value(&values.transport_idle_timeout).as_deref())?;
 
         let grpc_auth = GrpcAuthKeys {
             cert: value(&values.tls_cert).map(PathBuf::from),
@@ -404,11 +417,24 @@ impl DriverConfig {
         Ok(Self {
             protocol_type,
             transport_endpoint,
+            transport_idle_timeout,
             grpc_auth,
             setup_schema: value(&values.setup_schema).map(PathBuf::from),
             setup_provider: value(&values.setup_provider),
         })
     }
+}
+
+/// Parse `TransportIdleTimeoutMs`: decimal milliseconds, absent or empty is
+/// [`DEFAULT_TRANSPORT_IDLE_TIMEOUT`], and `0` disables the idle close.
+fn parse_idle_timeout(raw: Option<&str>) -> Result<Option<Duration>, ConfigError> {
+    let Some(text) = raw.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(Some(DEFAULT_TRANSPORT_IDLE_TIMEOUT));
+    };
+    let millis: u64 = text.parse().map_err(|_| ConfigError::InvalidIdleTimeout {
+        value: text.to_owned(),
+    })?;
+    Ok((millis != 0).then(|| Duration::from_millis(millis)))
 }
 
 #[cfg(windows)]
@@ -443,6 +469,7 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
     Ok(RegistryValues {
         protocol_type: read(REGISTRY_PROTOCOL_TYPE)?,
         transport_endpoint: read(REGISTRY_TRANSPORT_ENDPOINT)?,
+        transport_idle_timeout: read(REGISTRY_TRANSPORT_IDLE_TIMEOUT)?,
         tls_cert: read(REGISTRY_TRANSPORT_TLS_CERT)?,
         tls_key: read(REGISTRY_TRANSPORT_TLS_KEY)?,
         tls_server_name: read(REGISTRY_TRANSPORT_TLS_SERVER_NAME)?,
@@ -1142,5 +1169,59 @@ mod tests {
         let error = load(&key).expect_err("non-string");
         assert!(matches!(error, ConfigError::RegistryType { .. }));
         assert_eq!(error.sql_state(), "IM001");
+    }
+
+    #[test]
+    fn idle_timeout_absent_or_empty_is_the_default() {
+        assert_eq!(
+            parse_idle_timeout(None).expect("absent"),
+            Some(DEFAULT_TRANSPORT_IDLE_TIMEOUT)
+        );
+        assert_eq!(
+            parse_idle_timeout(Some("")).expect("empty"),
+            Some(DEFAULT_TRANSPORT_IDLE_TIMEOUT)
+        );
+        assert_eq!(
+            parse_idle_timeout(Some("   ")).expect("blank"),
+            Some(DEFAULT_TRANSPORT_IDLE_TIMEOUT)
+        );
+    }
+
+    #[test]
+    fn idle_timeout_zero_disables_and_a_value_is_milliseconds() {
+        assert_eq!(parse_idle_timeout(Some("0")).expect("zero"), None);
+        assert_eq!(
+            parse_idle_timeout(Some("1500")).expect("milliseconds"),
+            Some(Duration::from_millis(1500))
+        );
+    }
+
+    #[test]
+    fn idle_timeout_negative_non_numeric_or_overflow_is_im001() {
+        for value in ["-1", "not-a-number", "999999999999999999999999"] {
+            let error = parse_idle_timeout(Some(value)).expect_err(value);
+            assert!(matches!(error, ConfigError::InvalidIdleTimeout { .. }));
+            assert_eq!(error.sql_state(), "IM001");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn registry_idle_timeout_is_read_with_the_rest_of_the_configuration() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let token = temp.path().join("token");
+        std::fs::write(&token, b"idle-timeout-token\n").expect("write the token");
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_PROTOCOL_TYPE, "protobuf");
+        key.set(REGISTRY_TRANSPORT_ENDPOINT, "https://127.0.0.1:443");
+        key.set(REGISTRY_TRANSPORT_TOKEN_FILE, &token.display().to_string());
+        key.set(REGISTRY_TRANSPORT_IDLE_TIMEOUT, "250");
+        let loaded = load(&key).expect("config");
+        assert_eq!(
+            loaded.config.transport_idle_timeout,
+            Some(Duration::from_millis(250))
+        );
+        let plan = loaded.config.grpc_client_plan(temp.path()).expect("plan");
+        assert_eq!(plan.idle_timeout, Some(Duration::from_millis(250)));
     }
 }

@@ -3,25 +3,20 @@
 use std::sync::Arc;
 use std::time::Duration;
 
-use flex_odbc_proto::{AllocEnvRequest, HelloRequest, SetEnvAttrRequest, request, response};
+use flex_odbc_proto::{SetEnvAttrRequest, request, response};
 
 use crate::config::DriverConfig;
-use crate::error::{IpcError, SidecarError};
-use crate::ipc::PROTOCOL_VERSION;
-use crate::odbc::auth::AuthCapabilities;
 use crate::odbc::handles::{self, Environment};
 use crate::odbc::*;
-use crate::sidecar::Sidecar;
+use crate::sidecar::{self, EstablishFailure, Sidecar};
+
+pub(super) use crate::sidecar::env_handshake_deadline;
+#[cfg(test)]
+pub(super) use crate::sidecar::{ENV_HANDSHAKE_TIMEOUT, ENV_HANDSHAKE_TIMEOUT_OVERRIDE};
 
 use super::common::{
     guard, guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
 };
-
-/// The fixed host deadline for the environment's `hello` and `alloc_env`
-/// handshake, and for environment-level lifecycle requests that have no DBC
-/// attribute yet. No ODBC timeout attribute applies before a DBC exists
-/// (ADR 0007 decision 7).
-pub(super) const ENV_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 
 /// The fixed host deadline for notification-only teardown frees (`free_stmt`,
 /// and the `disconnect`/`free_connect` pair sent while freeing a DBC).
@@ -30,22 +25,6 @@ pub(super) const ENV_HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(30);
 /// a user-set `SQL_ATTR_CONNECTION_TIMEOUT` of 0 must not make the notification
 /// unbounded (ADR 0007 decision 7; architecture finding F1).
 pub(super) const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(1);
-
-#[cfg(test)]
-thread_local! {
-    static ENV_HANDSHAKE_TIMEOUT_OVERRIDE: std::cell::Cell<Option<Duration>> =
-        const { std::cell::Cell::new(None) };
-}
-
-/// The handshake deadline. A unit test can shorten it so the 30 s constant is
-/// not slept through.
-pub(super) fn env_handshake_deadline() -> Duration {
-    #[cfg(test)]
-    if let Some(deadline) = ENV_HANDSHAKE_TIMEOUT_OVERRIDE.with(std::cell::Cell::get) {
-        return deadline;
-    }
-    ENV_HANDSHAKE_TIMEOUT
-}
 
 /// Connect the sidecar for an environment and run the handshake and
 /// `alloc_env`.
@@ -57,7 +36,7 @@ pub(super) fn env_handshake_deadline() -> Duration {
 /// and credential defects. A TLS handshake, trust, or hostname failure is an
 /// establish-time transport failure and stores `08001`. `alloc_env`
 /// rejections are errors with no handle.
-pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
+pub(super) fn alloc_env(env: &Arc<Environment>) -> Result<(), String> {
     let loaded = match DriverConfig::load() {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -77,7 +56,7 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
     };
     let sidecar = match Sidecar::connect_grpc(&plan) {
         Ok(sidecar) => sidecar,
-        Err(SidecarError::Config(error)) => {
+        Err(crate::error::SidecarError::Config(error)) => {
             env.record_config_failure(&error);
             return Ok(());
         }
@@ -88,34 +67,7 @@ pub(super) fn alloc_env(env: &Environment) -> Result<(), String> {
             return Ok(());
         }
     };
-    finish_alloc_env(sidecar, env)
-}
-
-/// Why the establish phase failed.
-enum EstablishFailure {
-    /// The channel, handshake, or first call failed at the transport level.
-    Transport(String),
-    /// The handshake deadline expired. It follows the establish-time rule
-    /// rather than failing the allocation.
-    Timeout(String),
-    /// The peer reported a per-request server failure. The response is a
-    /// `HY000` failure of the establishing call, not a dead channel.
-    Server(String),
-    /// The sidecar answered `alloc_env` but rejected it.
-    Rejected(String),
-}
-
-impl EstablishFailure {
-    fn from_ipc(context: &str, error: IpcError) -> Self {
-        let message = format!("{context}: {error}");
-        if matches!(error, IpcError::Timeout { .. }) {
-            Self::Timeout(message)
-        } else if error.is_server_failure() {
-            Self::Server(message)
-        } else {
-            Self::Transport(message)
-        }
-    }
+    finish_alloc_env(sidecar, plan, env)
 }
 
 /// Run the `hello` and `alloc_env` handshake and install the session.
@@ -125,10 +77,14 @@ impl EstablishFailure {
 /// A server-reported per-request failure leaves a host-only environment with
 /// `HY000`: the channel was intact, but no session was installed. An
 /// `alloc_env` rejection is an allocation error with no handle.
-fn finish_alloc_env(sidecar: Sidecar, env: &Environment) -> Result<(), String> {
-    match run_handshake(&sidecar) {
-        Ok(()) => {
-            install_sidecar(sidecar, env);
+fn finish_alloc_env(
+    sidecar: Sidecar,
+    plan: crate::transport::GrpcClientPlan,
+    env: &Arc<Environment>,
+) -> Result<(), String> {
+    match sidecar::run_handshake(&sidecar, 0, env_handshake_deadline()) {
+        Ok(next_request_id) => {
+            env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
             Ok(())
         }
         Err(EstablishFailure::Transport(message) | EstablishFailure::Timeout(message)) => {
@@ -147,74 +103,6 @@ fn finish_alloc_env(sidecar: Sidecar, env: &Environment) -> Result<(), String> {
             sidecar.shutdown();
             Err(message)
         }
-    }
-}
-
-fn install_sidecar(sidecar: Sidecar, env: &Environment) {
-    *handles::lock(&env.sidecar) = Some(Arc::new(sidecar));
-    env.set_next_request_id(2);
-}
-
-/// Send `hello` and `alloc_env`, classifying a transport failure separately
-/// from an `alloc_env` rejection.
-fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
-    let deadline = Some(env_handshake_deadline());
-    let hello = sidecar.request(
-        0,
-        request::Body::Hello(HelloRequest {
-            min_version: PROTOCOL_VERSION,
-            max_version: PROTOCOL_VERSION,
-            supports_cancel: true,
-            supports_auth_material: true,
-            supports_auth_config: true,
-            supports_static_cursor: true,
-            supports_auth_refresh: true,
-        }),
-        deadline,
-    );
-    match hello {
-        Ok(response::Body::Hello(hello)) if hello.version == PROTOCOL_VERSION => {
-            sidecar.set_supports_cancel(hello.supports_cancel);
-            sidecar.set_supports_static_cursor(hello.supports_static_cursor);
-            sidecar.set_supports_auth_refresh(hello.supports_auth_refresh);
-            sidecar.set_auth_capabilities(AuthCapabilities {
-                supports_auth_material: hello.supports_auth_material,
-                supports_auth_config: hello.supports_auth_config,
-            });
-        }
-        Ok(response::Body::Hello(hello)) => {
-            return Err(EstablishFailure::Transport(format!(
-                "sidecar selected unsupported protocol version {}",
-                hello.version
-            )));
-        }
-        Ok(_) => {
-            return Err(EstablishFailure::Transport(
-                "sidecar returned an unexpected handshake response".to_owned(),
-            ));
-        }
-        Err(error) => {
-            return Err(EstablishFailure::from_ipc(
-                "sidecar handshake failed",
-                error,
-            ));
-        }
-    }
-
-    let opened = sidecar.request(1, request::Body::AllocEnv(AllocEnvRequest {}), deadline);
-    match opened {
-        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => Ok(()),
-        Ok(response::Body::Operation(operation)) => Err(EstablishFailure::Rejected(
-            if operation.error_message.is_empty() {
-                "the sidecar rejected alloc_env".to_owned()
-            } else {
-                operation.error_message
-            },
-        )),
-        Ok(_) => Err(EstablishFailure::Transport(
-            "sidecar returned an unexpected alloc_env response".to_owned(),
-        )),
-        Err(error) => Err(EstablishFailure::from_ipc("alloc_env failed", error)),
     }
 }
 
@@ -453,6 +341,7 @@ pub unsafe extern "system" fn SQLFreeEnv(environment_handle: SQLHENV) -> SQLRETU
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::ipc::PROTOCOL_VERSION;
     use std::path::{Path, PathBuf};
 
     use crate::config::test_support::TestDriverKey;
@@ -509,7 +398,7 @@ mod tests {
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
         let env = handles::get_env(id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_none());
+        assert!(!env.has_sidecar());
         free_environment(handle);
     }
 
@@ -643,7 +532,7 @@ mod tests {
         assert!(!connection.connected.load(Ordering::Acquire));
         let env_id = handles::from_handle(env_handle).expect("env handle");
         let env = handles::get_env(env_id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_none());
+        assert!(!env.has_sidecar());
 
         assert_eq!(unsafe { SQLFreeHandle(SQL_HANDLE_DBC, dbc) }, SQL_SUCCESS);
         free_environment(env_handle);
@@ -678,7 +567,7 @@ mod tests {
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("env handle");
         let env = handles::get_env(env_id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_none());
+        assert!(!env.has_sidecar());
         let failure = stored_state(env_handle).expect("stored failure");
         assert_eq!(failure.sql_state, "IM001");
         assert!(
@@ -878,7 +767,7 @@ mod tests {
         let handle = allocate_environment();
         let id = handles::from_handle(handle).expect("handle");
         let env = handles::get_env(id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_some());
+        assert!(env.has_sidecar());
         assert!(stored_state(handle).is_none());
 
         free_environment(handle);
@@ -902,10 +791,7 @@ mod tests {
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
         let env = handles::get_env(env_id).expect("env");
-        assert!(
-            handles::lock(&env.sidecar).is_none(),
-            "no session is installed"
-        );
+        assert!(!env.has_sidecar(), "no session is installed");
         let failure = stored_state(env_handle).expect("stored failure");
         assert_eq!(failure.sql_state, "08001");
         assert!(
@@ -961,7 +847,7 @@ mod tests {
         let env_handle = allocate_environment();
         let env_id = handles::from_handle(env_handle).expect("handle");
         let env = handles::get_env(env_id).expect("env");
-        assert!(handles::lock(&env.sidecar).is_some());
+        assert!(env.has_sidecar());
 
         let mut dbc: SQLHANDLE = std::ptr::null_mut();
         // SAFETY: `dbc` is writable and the environment handle is live.
@@ -988,10 +874,7 @@ mod tests {
         let dbc_id = handles::from_handle(dbc).expect("dbc handle");
         let connection = handles::get_dbc(dbc_id).expect("dbc");
         assert_eq!(connection.diags.records()[0].state_str(), "08S01");
-        assert!(
-            handles::lock(&env.sidecar).is_none(),
-            "the rejected session is shut down"
-        );
+        assert!(!env.has_sidecar(), "the rejected session is shut down");
 
         let started = Instant::now();
         let mut later: SQLHANDLE = std::ptr::null_mut();
@@ -1130,9 +1013,8 @@ mod tests {
         let statement = handles::get_stmt(stmt_id).expect("stmt");
         assert_eq!(statement.diags.records()[0].state_str(), "HYT00");
 
-        let sidecar = handles::lock(&env.sidecar)
-            .as_ref()
-            .cloned()
+        let sidecar = env
+            .sidecar_handle()
             .expect("the session survives the timeout");
         assert!(
             !sidecar.session_is_dead(),
@@ -1209,7 +1091,7 @@ mod tests {
         let env_id = handles::from_handle(env_handle).expect("handle");
         let env = handles::get_env(env_id).expect("env");
         assert!(
-            handles::lock(&env.sidecar).is_none(),
+            !env.has_sidecar(),
             "a missed handshake leaves a host-only environment"
         );
         assert_eq!(
@@ -1469,7 +1351,7 @@ mod tests {
         let host_handle = allocate_environment();
         let host_id = handles::from_handle(host_handle).expect("handle");
         let host_env = handles::get_env(host_id).expect("env");
-        assert!(handles::lock(&host_env.sidecar).is_none());
+        assert!(!host_env.has_sidecar());
         // SAFETY: the environment handle is live and host-only.
         unsafe {
             assert_eq!(
@@ -1515,7 +1397,7 @@ mod tests {
         let id = handles::from_handle(handle).expect("handle");
         let env = handles::get_env(id).expect("env");
         assert_eq!(*handles::lock(&env.odbc_version), SQL_OV_ODBC3);
-        assert!(handles::lock(&env.sidecar).is_none());
+        assert!(!env.has_sidecar());
         free_environment(handle);
     }
 
