@@ -1,31 +1,42 @@
 name: CodeQL
 
-# Best-effort: Rust analysis of a Windows-only C-ABI/cdylib workspace is not
-# verified. It is manual-only until a maintainer dispatch proves the autobuild,
-# so it can never leave a red scheduled or pull-request check.
+# Code scanning for the Rust workspace. Rust is analyzed buildlessly
+# (build-mode: none): CodeQL does not autobuild Rust, and rust-analyzer
+# extraction needs no cargo build. It runs on pull requests, on pushes to
+# main, and weekly so updated query packs are applied to unchanged code.
 on:
+  pull_request:
+  push:
+    branches: [main]
+  schedule:
+    - cron: "47 4 * * 1"
   workflow_dispatch:
 
 permissions:
   contents: read
-  security-events: write
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analyze:
     name: Analyze Rust
     runs-on: windows-latest
     timeout-minutes: 60
+    permissions:
+      contents: read
+      security-events: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
 
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
           languages: rust
-          build-mode: autobuild
-
-      - name: Autobuild
-        uses: github/codeql-action/autobuild@v3
+          build-mode: none
 
       - name: Analyze
         uses: github/codeql-action/analyze@v3
