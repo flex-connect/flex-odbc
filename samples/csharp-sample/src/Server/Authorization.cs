@@ -103,20 +103,25 @@ internal static class AuditFormatter
             return "-";
         }
         var rendered = new StringBuilder(Math.Min(value.Length, ValueLimit));
-        for (int index = 0; index < value.Length && index < ValueLimit; index++)
+        int count = 0;
+        foreach (Rune rune in value.EnumerateRunes())
         {
-            char character = value[index];
-            if (character <= '\u001f' || character == '\u007f')
+            if (count >= ValueLimit)
+            {
+                break;
+            }
+            count++;
+            if (rune.Value <= 0x1f || rune.Value == 0x7f)
             {
                 rendered.Append('?');
             }
-            else if (replaceSpace && character == ' ')
+            else if (replaceSpace && rune.Value == ' ')
             {
                 rendered.Append('?');
             }
             else
             {
-                rendered.Append(character);
+                rendered.Append(rune.ToString());
             }
         }
         return rendered.Length == 0 ? "-" : rendered.ToString();

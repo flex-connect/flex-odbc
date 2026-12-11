@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Threading.Tasks;
@@ -706,6 +707,61 @@ public sealed class GrpcServerTests
                 + new string('r', 128),
             AuditFormatter.FormatAuditLine(
                 Decision.Deny(new string('r', 200)), longContext));
+
+        var astral = new RequestContext(
+            ServerAuthMethod.BearerToken,
+            string.Concat(Enumerable.Repeat("\U0001F600", 200)),
+            "get_info",
+            null,
+            null,
+            null);
+        string astralLine = AuditFormatter.FormatAuditLine(
+            Decision.Deny(string.Concat(Enumerable.Repeat("\U0001F601", 200))),
+            astral);
+        Assert.Equal(
+            "csharp-sidecar authorization decision=deny principal="
+                + string.Concat(Enumerable.Repeat("\U0001F600", 128))
+                + " method=bearer_token operation=get_info connection_id=- statement_id=- reason="
+                + string.Concat(Enumerable.Repeat("\U0001F601", 128)),
+            astralLine);
+    }
+
+    [Fact]
+    public async Task PolicyPanicFailsClosed()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.Panicking("connect");
+        TextWriter original = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        Response response;
+        try
+        {
+            List<Response> responses = await RunWithPolicy(
+                pki,
+                GrpcTestSupport.Token,
+                policy,
+                mutualTls: false,
+                "sidecar",
+                RequestConnect(7, 5, "DSN=x"));
+            response = responses[0];
+        }
+        finally
+        {
+            Console.SetError(original);
+        }
+
+        OperationResponse operation = response.Operation;
+        Assert.False(operation.Success);
+        Assert.Equal(OperationStatus.Error, operation.Status);
+        Assert.Equal("42000", operation.SqlState);
+        Assert.Equal(
+            "Request denied by the server authorization policy",
+            operation.ErrorMessage);
+        string audit = captured.ToString();
+        Assert.Contains("decision=deny", audit);
+        Assert.Contains("reason=policy panicked", audit);
+        Assert.Equal(1, policy.Consultations);
     }
 
     private static async Task<List<Response>> RunWithPolicy(
@@ -874,6 +930,14 @@ public sealed class GrpcServerTests
         public static RecordingPolicy Denying(params string[] operations)
         {
             return new RecordingPolicy(false, operations, Array.Empty<string>());
+        }
+
+        public static RecordingPolicy Panicking(params string[] operations)
+        {
+            return new RecordingPolicy(
+                false,
+                Array.Empty<string>(),
+                operations.Length == 0 ? new[] { "connect" } : operations);
         }
 
         public int Consultations

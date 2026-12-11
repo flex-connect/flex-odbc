@@ -665,6 +665,31 @@ final class GrpcServerTest {
     }
 
     @Test
+    void policyPanicFailsClosed() throws Exception {
+        RecordingPolicy policy = RecordingPolicy.panicking("connect");
+        PrintStream original = System.err;
+        ByteArrayOutputStream captured = new ByteArrayOutputStream();
+        System.setErr(new PrintStream(captured, true, StandardCharsets.UTF_8));
+        Response response;
+        try {
+            response = runWithPolicy(
+                TOKEN, policy, false, "sidecar",
+                connectRequest(7, 5, "DSN=x")).get(0);
+        } finally {
+            System.setErr(original);
+        }
+        OperationResponse operation = response.getOperation();
+        assertFalse(operation.getSuccess());
+        assertEquals(OperationStatus.OPERATION_STATUS_ERROR, operation.getStatus());
+        assertEquals("42000", operation.getSqlState());
+        assertEquals(DENIED, operation.getErrorMessage());
+        String audit = captured.toString(StandardCharsets.UTF_8);
+        assertTrue(audit.contains("decision=deny"));
+        assertTrue(audit.contains("reason=policy panicked"));
+        assertEquals(1, policy.consultations());
+    }
+
+    @Test
     void policyAuditLineIsFixedAndRedactsSecrets() {
         RequestContext context = new RequestContext(
             AuthMethod.BEARER_TOKEN_AND_MUTUAL_TLS,
@@ -835,6 +860,15 @@ final class GrpcServerTest {
 
         static RecordingPolicy denying(String... operations) {
             return new RecordingPolicy(false, operations, new String[0]);
+        }
+
+        static RecordingPolicy panicking(String... operations) {
+            return new RecordingPolicy(
+                false,
+                new String[0],
+                operations.length == 0
+                    ? new String[] {"connect"}
+                    : operations);
         }
 
         int consultations() {
