@@ -137,10 +137,29 @@ defines no wide form (`SQLSetDescRec`).
   `SQLExecDirect` non-query stays `-1`). A sidecar failure is mapped through
   the operation reply, an unexpected response is `HY000`, and a transport
   failure is `08S01` with the sidecar shut down.
+- `SQLMoreResults` advances to the next result set or row count of the batch an
+  execute returned. It is host-local `SQL_NO_DATA` with no request for a
+  never-executed, prepared-but-not-executed, or cursor-closed statement (the
+  captured oracle); an executed statement sends `MoreResultsRequest
+  { connection_id, statement_id, max_rows: PAGE_SIZE }` and installs the next
+  batch result like an execute, discarding the current result and its fetch
+  state even with unfetched rows. A result-set reply replaces the current
+  `Result`/`Page` and IRD; a row-count-only reply (`affected_rows`, no
+  result/page) caches its count and clears the result set; `OperationStatus
+  NO_DATA` clears the result set and returns `SQL_NO_DATA` (a repeated call asks
+  again and stays `SQL_NO_DATA`). After a zero-row intermediate searched DML,
+  `SQLRowCount` is the reference's `SQL_NO_DATA` (the captured
+  `SQL_SUCCESS`/0 is a documented deviation). `SQLCloseCursor` and
+  `SQLFreeStmt(SQL_CLOSE)` discard the remaining sets through `free_cursor`. A
+  sidecar rejection is mapped through the reply, an unexpected reply is
+  `HY000`, and a transport failure is `08S01` with the sidecar shut down; a
+  stale or disconnected handle is `SQL_INVALID_HANDLE`.
 - `SQLFreeStmt` validates the handle and connection state like `SQLExecDirect`
   (a stale handle or a disconnected connection is `SQL_INVALID_HANDLE`).
   `SQL_CLOSE` discards the buffered cursor so the next `SQLFetch` is `HY010`
-  and succeeds even with no cursor; closing an executed prepared statement
+  and succeeds even with no cursor; an open cursor sends `free_cursor` to
+  release the sidecar state first, while the no-cursor path sends nothing;
+  closing an executed prepared statement
   returns it to the prepared state with its query and IRD restored, while a
   directly executed statement becomes idle. `SQL_UNBIND` succeeds with nothing
   bound; `SQL_RESET_PARAMS` clears every APD parameter binding and resets the
@@ -149,8 +168,13 @@ defines no wide form (`SQLSetDescRec`).
   sends the best-effort `free_stmt` notification and frees the local handle, so
   later calls are `SQL_INVALID_HANDLE`.
 - `SQLCloseCursor` closes the cursor opened on the statement and discards the
-  buffered `Page`. It is host-local and sends nothing to the sidecar (D19).
-  With no cursor open it is `SQL_ERROR`/`24000` (unlike `SQLFreeStmt(SQL_CLOSE)`,
+  buffered `Page`. An open cursor sends `free_cursor { connection_id,
+  statement_id }` and clears the buffer once the release succeeds; a sidecar
+  error reply keeps the buffered cursor open (so a retry can release it) and is
+  mapped through `OperationResponse`, a transport failure is `08S01` with the
+  sidecar shut down, and a missed query deadline is `HYT00`. With no cursor
+  open it sends nothing and is `SQL_ERROR`/`24000` (unlike
+  `SQLFreeStmt(SQL_CLOSE)`,
   which succeeds), including in the prepared state; a stale handle or a
   disconnected connection is `SQL_INVALID_HANDLE`. Closing an executed prepared
   statement's cursor restores the prepared query and IRD, so a later
@@ -170,7 +194,8 @@ defines no wide form (`SQLSetDescRec`).
   pointers, buffer length, `ColumnSize`, and `DecimalDigits`). Descriptor field
   and record access is implemented host-local (ANSI and wide get/set, record
   get/set, `SQLCopyDesc`, and `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC`
-  association); statement and connection attributes are host-local (see below).
+  association); statement and connection attributes follow the ADR 0012 split
+  (see below).
 - `SQLFetch` advances the cursor over the `Page` buffered by the last
   successful execute, keeping the statement's `Result` metadata. No open cursor
   (nothing executed, or a statement with no result set) → `SQL_ERROR`/`HY010`; a
@@ -323,60 +348,71 @@ defines no wide form (`SQLSetDescRec`).
   them as `repeated Parameter { number, sql_type, value }`, converting the C
   value to the bound SQL type (ADR 0004); bindings persist across executes until
   `SQL_RESET_PARAMS` clears the APD (`SQL_UNBIND` resets the ARD instead).
-- `SQLSetStmtAttr` and `SQLGetStmtAttr` are host-local and send nothing to the
-  sidecar (`sdk/src/odbc/attributes.rs`). `SQL_ATTR_MAX_ROWS` is stored and
-  honored: 0 is unlimited and a positive value caps the rows a result set
-  returns, trimmed across `Page` boundaries and reported as `SQL_NO_DATA` once
-  reached. `SQL_ATTR_NOSCAN` and `SQL_ATTR_RETRIEVE_DATA` accept their defined
-  values and read back; a scrollable cursor type the sidecar does not support,
-  and a non-read-only concurrency, are substituted with
-  `SQL_SUCCESS_WITH_INFO`/`01S02` and read back as forward-only and
-  read-only. The remaining implemented attributes hold the driver's fixed
-  values and reject any other value with `HYC00` (query timeout other than 0,
-  bookmarks on, async on, `SQL_ATTR_SIMULATE_CURSOR`, automatic IPD
-  population, `SQL_ATTR_METADATA_ID`). `SQL_ATTR_ROW_BIND_TYPE` accepts
-  `SQL_BIND_BY_COLUMN` or a non-negative row size, and `SQL_ATTR_ROW_ARRAY_SIZE`
-  accepts any value at or above 1; the row status, rows-fetched, and bind-offset
-  pointers are stored in the descriptor headers. The parameter-array and
-  bookmark-pointer attributes are `HYC00`.
+- `SQLSetStmtAttr` and `SQLGetStmtAttr` answer the attributes the host's own
+  machinery needs and forward every other identifier by raw `SQL_ATTR_*` id and
+  value to the sidecar as `set_attribute`/`get_attribute`, which owns the
+  forwarded validation and read-back (ADR 0012; `sdk/src/odbc/attributes.rs`).
+  Host-owned: `SQL_ATTR_MAX_ROWS` is stored and honored (0 is unlimited and a
+  positive value caps the rows a result set returns, trimmed across `Page`
+  boundaries and reported as `SQL_NO_DATA` once reached);
+  `SQL_ATTR_QUERY_TIMEOUT` stores any non-negative value (0 means no deadline)
+  and bounds the statement's query requests; `SQL_ATTR_RETRIEVE_DATA` accepts
+  `SQL_RD_OFF`/`SQL_RD_ON`; the cursor family follows ADR 0010 decision 2 (a
+  static request the sidecar does not support, and a keyset/dynamic or
+  non-read-only concurrency request, are substituted with
+  `SQL_SUCCESS_WITH_INFO`/`01S02` and read back as forward-only and read-only,
+  and a substituted cursor value is restored on cursor close);
+  `SQL_ATTR_ROW_BIND_TYPE` accepts `SQL_BIND_BY_COLUMN` or a non-negative row
+  size; `SQL_ATTR_ROW_ARRAY_SIZE` (with the `SQL_ROWSET_SIZE` alias) accepts any
+  value at or above 1; the row binding offset, row status, and rows-fetched
+  pointers are stored in the descriptor headers.
   `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` accept an explicitly
   allocated descriptor on the statement's connection (a null handle or the
   statement's own implicit handle reverts to the implicit descriptor; another
   implicit descriptor is `HY017`; a descriptor from another connection is
-  `HY024`); `SQL_ATTR_IMP_ROW_DESC`/`SQL_ATTR_IMP_PARAM_DESC` are `HY017` on set.
-  `SQL_ATTR_ROW_NUMBER` is read-only (`HY092` on set) and reports the
+  `HY024`); setting `SQL_ATTR_IMP_ROW_DESC`/`SQL_ATTR_IMP_PARAM_DESC` is
+  `HY017`. `SQL_ATTR_ROW_NUMBER` is read-only (`HY092` on set) and reports the
   positioned row with `SQL_SUCCESS`; with no cursor open, or before the first
   row or past the end, it is `SQL_ERROR`/`24000`. Setting `SQL_ATTR_CONCURRENCY`,
   `SQL_ATTR_CURSOR_TYPE`, `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS`
   while a cursor is open is `24000`, and on a prepared statement is `HY011`,
-  both before the value check. Setting `SQL_ATTR_MAX_ROWS` while a cursor is
-  open is `SQL_SUCCESS_WITH_INFO`/`01S02`: the open cursor keeps its limit and
-  the new value applies to later result sets. An unknown attribute is `HY092`
-  and an illegal value is `HY024` on both set and get. Integer output uses `SQLULEN`
+  both before the value check (the last two are forwarded after that gate).
+  Setting `SQL_ATTR_MAX_ROWS` while a cursor is open is
+  `SQL_SUCCESS_WITH_INFO`/`01S02`: the open cursor keeps its limit and the new
+  value applies to later result sets. The sidecar owns the forwarded policy:
+  `SQL_ATTR_NOSCAN` stores off/on, bookmarks on and async on are `HYC00`, a
+  positive `SQL_ATTR_KEYSET_SIZE` substitutes 0 with `01S02` and a negative one
+  is `HY024`, `SQL_ATTR_AUTO_IPD`, `SQL_ATTR_METADATA_ID`,
+  `SQL_ATTR_MAX_LENGTH`, `SQL_ATTR_SIMULATE_CURSOR`, and the
+  parameter-array/bookmark-pointer group are `HYC00`, an out-of-set discrete
+  value is `HY024`, and an unknown identifier is `HY092`. A forward rejection is
+  mapped from the reply, a transport failure is `08S01` with the sidecar shut
+  down, a missed deadline is `HYT01`, and an unexpected reply is `HY000`.
+  Integer output uses `SQLULEN`
   for `MAX_ROWS`/`ROW_ARRAY_SIZE`/`ROW_NUMBER` and `SQLUINTEGER` otherwise; a
   null output pointer writes nothing and succeeds. A stale or disconnected
   statement is `SQL_INVALID_HANDLE`.
-- `SQLSetConnectAttr` and `SQLGetConnectAttr` are host-local and send nothing to
-  the sidecar; they work before connect and after disconnect except where the
-  value is live. `SQL_ATTR_ACCESS_MODE`, `SQL_ATTR_LOGIN_TIMEOUT`,
-  `SQL_ATTR_CONNECTION_TIMEOUT`, and
-  `SQL_ATTR_QUIET_MODE` are recorded and read back; `SQL_ATTR_PACKET_SIZE` is
-  recorded only before the connection opens, and a later set is `HY011`.
-  `SQL_ATTR_CURRENT_CATALOG`
-  is a text attribute whose null pointer is `HY009`, whose negative
-  `BufferLength` is `HY090`, whose set while a result set is pending is
-  `24000`, and whose read before it was set is `SQL_NO_DATA`, with truncation
-  `SQL_SUCCESS_WITH_INFO`/`01004` and
-  the untruncated byte count in `StringLengthPtr`. `SQL_ATTR_AUTOCOMMIT` accepts
-  only `SQL_AUTOCOMMIT_ON`, `SQL_ATTR_TXN_ISOLATION` only
-  `SQL_TXN_READ_COMMITTED`, `SQL_ATTR_ASYNC_ENABLE` only the off value, and
-  `SQL_ATTR_DISCONNECT_BEHAVIOR` only `SQL_DRIVER_NOPROMPT`; any other defined
-  value is `HYC00`. `SQL_ATTR_AUTO_IPD` is read-only and reports 0;
-  `SQL_ATTR_CONNECTION_DEAD` is read-only and reports `SQL_CD_FALSE` while the
-  connection is open and `SQL_CD_TRUE` after disconnect. The Driver Manager's
-  own attributes (trace, translation, enlistment, cursor library) and
-  `SQL_ATTR_METADATA_ID` are `HYC00`.
-  An unknown attribute is `HY092`, an illegal value `HY024`, and a null handle
+- `SQLSetConnectAttr` and `SQLGetConnectAttr` keep the host's handle and state
+  gates and forward every other identifier by raw id and value to the sidecar
+  as `set_attribute`/`get_attribute`, which owns the per-connection policy and
+  read-back (ADR 0012); they work before connect and after disconnect except
+  where the value is live. The host owns the `SQL_ATTR_CONNECTION_DEAD` report
+  (`SQL_CD_FALSE` while open, `SQL_CD_TRUE` after disconnect; `HY092` on set),
+  the pending-result `24000`, the post-connect `SQL_ATTR_PACKET_SIZE` `HY011`,
+  and the `SQL_ATTR_CURRENT_CATALOG` character ABI:
+  a null pointer is `HY009`, a negative `BufferLength` is `HY090`, a set while
+  a result set is pending is `24000`, a read before it was set is
+  `SQL_NO_DATA`, truncation is `SQL_SUCCESS_WITH_INFO`/`01004`, and
+  `StringLengthPtr` gets the untruncated byte count. The sidecar owns the
+  forwarded policy (access mode, timeouts, quiet mode, packet size,
+  autocommit, transaction isolation, async enable, disconnect behavior,
+  automatic IPD, `SQL_ATTR_METADATA_ID`, and the Driver Manager attributes —
+  `HYC00`/`HY024`/`HY092`); a failed forward leaves the host unchanged, and
+  only a successful `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` set
+  updates the deadline mirror the host's own requests use.
+  A forward rejection is mapped from the reply, a transport failure is `08S01`
+  with the sidecar shut down, a missed deadline is `HYT01`, and an unexpected
+  reply is `HY000`; an illegal value is `HY024`, and a null handle is
   `SQL_INVALID_HANDLE`. The wide forms share this policy: only
   `SQL_ATTR_CURRENT_CATALOG` is character-valued, and its Set `StringLength` and
   Get `BufferLength`/`StringLengthPtr` are **byte** counts (reference), so a Get
@@ -453,8 +489,8 @@ defines no wide form (`SQLSetDescRec`).
   text and succeeds.
 - `SQLGetFunctions` is host-local and sends nothing to the sidecar. The single
   domain table in `sdk/src/odbc/functions.rs` is the SDK-defined `SQL_API_*`
-  ids; the supported column is 60 supported ids (88 exported symbols, since the
-  thirty wide symbols share ids with their ANSI forms), including the Driver
+  ids; the supported column is 61 supported ids (89 exported symbols, 30 of
+  them wide forms that share ids with their ANSI forms), including the Driver
   Manager's always-supported `SQLDataSources` and `SQLDrivers`. An individual
   `FunctionId` returns `SQL_SUCCESS` with
   `SQL_TRUE`/`SQL_FALSE` (a defined but unimplemented function is `SQL_FALSE`);

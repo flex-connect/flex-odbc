@@ -28,7 +28,7 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-11 — `.claude/rules` are stale after the free_cursor release — open
+### 2026-12-11 — `.claude/rules` are stale after the free_cursor release — resolved
 - Found by: coders/architect, while landing
   `2-sql-close-cursor-release-sidecar` (Phase 2)
 - Observed: `.claude/rules/wire-protocol.md` still omits `free_cursor = 40` from
@@ -45,6 +45,9 @@ driver behavior to resolve an item silently.
   paths send it only with an open cursor (the no-cursor paths stay local:
   `24000` for `SQLCloseCursor`, success with no effect for `SQLFreeStmt`), and
   map a transport failure to `08S01` and a missed query deadline to `HYT00`.
+- Resolved 2026-12-11 by the round-2 documentation audit (D43–D44): the wire
+  rule lists `free_cursor = 40`, and the behavior rule has both close paths
+  sending it with an open cursor and the no-request no-cursor paths stated.
 
 ### 2026-12-10 — Architecture audit refresh accepted findings need fix PRs — resolved
 - Found by: architect, while running `7-architecture-audit-refresh` (Phase 7)
@@ -2495,7 +2498,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   covers only allocation and rejection paths and `--odbc` needs a provider
   DSN), so the gap is documented rather than implemented untested.
 
-### 2026-12-11 — `.claude/rules` SQLMoreResults and batch text is stale — open (documentation follow-up)
+### 2026-12-11 — `.claude/rules` SQLMoreResults and batch text is stale — resolved (documentation follow-up)
 - Found by: reviewer, while reviewing the SQLMoreResults slice
 - Observed: `.claude/rules/odbc-behavior.md` still reports 60 supported ids /
   88 exported symbols and has no `SQLMoreResults` or batch-`SQLRowCount`
@@ -2506,6 +2509,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   current-facing docs (README, `DEVELOPMENT.md`, `BUILD.md`,
   `docs/conformance-matrix.md`, `docs/odbc-support.md`, `docs/roadmap.md`) are
   updated.
+- Resolved 2026-12-11 by the round-2 documentation audit (D43–D44): both rules
+  now list `more_results = 41` and its reply contract, the behavior rule has a
+  `SQLMoreResults`/batch `SQLRowCount` bullet, and the counts are 61 supported
+  ids and 89 exported symbols.
 
 ## SQLColAttribute (Phase 1)
 
@@ -3795,7 +3802,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Statement and connection attributes (Phase 5)
 
-### 2026-12-11 — `.claude/rules` still say statement attributes are host-local — open
+### 2026-12-11 — `.claude/rules` still say statement attributes are host-local — resolved
 - Found by: architect, while landing the ADR 0012 statement-attribute sidecar
   pass-through (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr`/`SQLGetStmtAttr`
@@ -3813,8 +3820,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the rule files track the landed surface.
 - Needed: apply the updates when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change.
+- Resolved 2026-12-11 by the round-2 documentation audit (D43, D45): both rules
+  now state the host-owned statement set and gates, the raw-id
+  `set_attribute`/`get_attribute` forward, and the sidecar-owned policy.
 
-### 2026-12-11 — `.claude/rules` still say connection attributes are host-local — open
+### 2026-12-11 — `.claude/rules` still say connection attributes are host-local — resolved
 - Found by: odbc-tester while freezing the connection attribute pass-through
   (`5-sql-connect-attr-sidecar-passthrough`), Phase 5
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetConnectAttr`/
@@ -3835,6 +3845,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply the updates when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change. No
   earlier connection-attribute entry was open; this records the residual.
+- Resolved 2026-12-11 by the round-2 documentation audit (D43, D45): both rules
+  now state the host-owned connection gates and deadline mirror, the raw-id
+  forward, and the sidecar-owned policy and error mapping.
 
 ### 2026-12-11 — Connection spec overstates cross-implementation harness coverage — open
 - Found by: odbc-reviewer while reviewing

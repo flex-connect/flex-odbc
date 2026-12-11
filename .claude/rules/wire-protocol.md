@@ -28,14 +28,16 @@ paths:
   `get_primary_keys = 27`, `get_foreign_keys = 28`, `get_statistics = 29`,
   `get_procedures = 31`, `get_procedure_columns = 32`,
   `get_table_privileges = 33`, `get_column_privileges = 34`,
-  `auth_config = 35`, `get_special_columns = 36`, `refresh_auth = 37`, the
-  statement
+  `auth_config = 35`, `get_special_columns = 36`, `refresh_auth = 37`,
+  `set_attribute = 38`, `get_attribute = 39`, `free_cursor = 40`,
+  `more_results = 41`, the statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`, and the out-of-band `cancel = 30` control entry. The host
   sends every envelope entry today: the lifecycle
   entries, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `connect`,
-  `disconnect`, `get_info`, the catalog requests, `describe_param`, and the auth
-  exchange (`auth_config`, `refresh_auth`).
+  `disconnect`, `get_info`, the catalog requests, `describe_param`, the auth
+  exchange (`auth_config`, `refresh_auth`), the attribute pass-through
+  (`set_attribute`, `get_attribute`), `free_cursor`, and `more_results`.
   The catalog requests (`GetTablesRequest` through
   `GetSpecialColumnsRequest`) carry their filter strings as
   proto3 `optional` fields, so presence distinguishes the application's null
@@ -53,10 +55,25 @@ paths:
   `value` a `Cell` whose variant must belong to that SQL type's family
   (ADR 0004). The host snapshots the APD at execution and omits unbound
   numbers; a sidecar that counts markers may reject a count mismatch with
-  `07002`. The response
+  `07002`. `SetAttributeRequest` and `GetAttributeRequest` carry an
+  `AttributeScope`, the `connection_id`, the `statement_id` (statement scope
+  only), and the raw ODBC `SQL_ATTR_*` identifier; a set also carries the
+  application's `ValuePtr` as `integer` (the raw pointer/`SQLULEN`/
+  `SQLUINTEGER` zero-extended), `text` (the UTF-8 form of a character-valued
+  attribute), or `null`, and the sidecar owns validation, storage, and
+  read-back (ADR 0012). `FreeCursorRequest { connection_id, statement_id }`
+  releases the active-cursor slot, pending page, catalog cursor, and static
+  snapshot while preserving prepared text, retained direct-execute text, and
+  attributes; the reply is an `OperationResponse`. `MoreResultsRequest
+  { connection_id, statement_id, max_rows }` advances the batch the sidecar
+  keyed by `(connection_id, statement_id)`; its reply is an
+  `OperationResponse` in which a result set carries `result` plus its first
+  bounded `page`, a row-count-only result carries `affected_rows` (or
+  `affected_rows_unavailable`) with no result or page, and `status = NO_DATA`
+  means the batch is exhausted. The response
   carries `hello = 10`, `operation = 11`, `get_info = 12`,
-  `describe_param = 13`, `auth_config = 14`, `refresh_auth = 15`, and
-  `cancel = 30`.
+  `describe_param = 13`, `auth_config = 14`, `refresh_auth = 15`,
+  `attribute = 16`, and `cancel = 30`.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:

@@ -309,10 +309,10 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 869 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 871 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 140 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 101 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
+| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 102 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 14 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 15 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
@@ -347,6 +347,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/statement_row_count.rs` | 4 | Host-local cached row count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_diag_cursor_row_count.rs` | 8 | `SQL_DIAG_CURSOR_ROW_COUNT` and the exact `SQL_CA2_CRC_EXACT` bit through the host |
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
+| SDK conformance | `test-harness/tests/statement_more_results.rs` | 1 | Batch advancement: result sets, row-count-only results, `NO_DATA` exhaustion, and the no-request states |
 | SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/statement_columns.rs` | 2 | Sidecar-backed column catalog, filters/metadata, cursor state, failure modes, and multi-page continuation |
 | SDK conformance | `test-harness/tests/statement_procedure_columns.rs` | 1 | Sidecar-backed procedure-column catalog, filters/metadata, cursor state, and failure modes |
@@ -372,8 +373,8 @@ The test tiers are:
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 33 | Trace parsing, fixture building, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 130 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 123 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
+| C# sample | `samples/csharp-sample/test` | 142 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 135 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 89 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.

@@ -264,9 +264,10 @@ D21 belong to the same slice-5 pass.
 
 # Documentation-versus-code audit — round 2 (2026-12-11)
 
-Base: `main` @ `2dd69eb`, working tree clean; rebased onto `56f00171` for the
-PR, where the test-count table (D31) was regenerated and D35 was reconciled
-with the newer `SQL_CA2_CRC_EXACT` text. Inputs:
+Base: `main` @ `2dd69eb`, working tree clean; rebased onto `e0226de2` for the
+PR, where the test-count table (D31) was regenerated, D35 was reconciled with
+the newer `SQL_CA2_CRC_EXACT` text, and the residual `.claude/rules` drift
+found on the newer base (D43–D45) was added and fixed. Inputs:
 `docs/architecture/doc-map.md` (416 claims, C1–C416) and
 `docs/architecture/doc-review.md` (Stage 2). Scope: the current-facing
 documents in the cartographer's scope, including ADR 0011 (Proposed) and the
@@ -275,13 +276,15 @@ documents round 1 did not audit in depth (`docs/conformance-matrix.md`,
 `docs/ai-assisted-development.md`, `docs/sidecar-guide.md`). Docs only; no
 driver, wire, sample, or test code was changed.
 
-Counts: **0 carried open, 0 closed this run, 19 new, 0 disputed** — 17
+Counts: **0 carried open, 0 closed this run, 22 new, 0 disputed** — 20
 doc-behind, 2 ambiguous, 0 code issues. All 23 prior findings were re-verified:
 20 fixed, D14 historical, D22 current, D23 not-reproduced (the two snapshots
 now exist on disk but remain untracked and not audited). The counter-round
-accepted 18 of 19 new findings; D38 was reclassified from doc-behind to
-ambiguous by agreement of both agents. No high or medium finding was withdrawn
-or left disputed, and no code finding was accepted, so no task was queued.
+accepted 18 of the 19 findings from stages 1–2; D38 was reclassified from
+doc-behind to ambiguous by agreement of both agents. D43–D45 were found while
+reconciling this branch onto `e0226de2` and are fixed here too. No high or
+medium finding was withdrawn or left disputed, and no code finding was
+accepted, so no task was queued.
 
 ## Doc updates applied
 
@@ -294,7 +297,7 @@ or left disputed, and no code finding was accepted, so no task was queued.
 | D28 | `.claude/rules/odbc-behavior.md:605-606` | `SQL_ATTR_CP_MATCH` setter returns `HY092` | `sdk/src/odbc/ffi/env.rs:348-357` | getter and setter are both `HYC00` |
 | D29 | `docs/deferred.md:572-594`; `docs/adr/0009-data-source-auth.md:1021,1366-1381,1400-1401` | token-response fields "implementation pending"/"not yet landed" | `proto/auth.proto:104-121`; `sdk/src/oauth/config.rs:10,61-111`; `test-harness/tests/oauth_flows.rs:2849,2946` | status changed to implemented/landed with evidence |
 | D30 | `BUILD.md:75-76` | the driver key is the fixed constant `flex-odbc` | `sdk/src/config.rs:29-30,134-135,224-300` | key follows `lpszDriver`/`DRIVER`/the DSN's `Driver=`, with `flex-odbc` as fallback |
-| D31 | `DEVELOPMENT.md:310-357` | stale test counts and a missing-file list | measured at `56f00171` during the PR rebase | table regenerated (869/22/140, 130 C#, 123 Java); omitted files added, including `statement_close_cursor_release` and `statement_diag_cursor_row_count` |
+| D31 | `DEVELOPMENT.md:310-376` | stale test counts and a missing-file list | measured at `e0226de2` during the PR rebase | table regenerated (871/22/140, ABI 102, 142 C#, 135 Java); omitted files added, including `statement_close_cursor_release`, `statement_diag_cursor_row_count`, and `statement_more_results` |
 | D32 | `docs/sidecar-guide.md:445-446` | `SQLDisconnect` reports `08S01` for any request error | `sdk/src/odbc/ffi/connection.rs:729-772` | reply status, `HYT01`, and `08S01` only for non-server transport failure |
 | D33 | `docs/sidecar-guide.md:372-380,423-425` | `OperationResponse` omits `affected_rows_unavailable` | `proto/driver.proto:130`; `statement.rs:124-127` | field added and the `-1` outcome stated |
 | D34 | `docs/sidecar-guide.md:537-540` | `-Register` still requires `-TlsCa` | `scripts/build-sdk.ps1:8-44` | states the current registration surface and system trust |
@@ -304,10 +307,15 @@ or left disputed, and no code finding was accepted, so no task was queued.
 | D39 | `docs/odbcinst-config-plan.md:11-12,36-39` | spawns the sidecar; pre-gRPC key set; fixed driver name | no process spawn; `sdk/src/config.rs:224-300` | superseded note added and the three passages corrected |
 | D40 | `docs/roadmap.md:11-24` | the 88-entrypoint list omits three catalog families and a `W` marker | `sdk/abi-tests/exported-symbols.txt:70-85` | added `SQLSpecialColumns(W)`, `SQLTablePrivileges(W)`, `SQLColumnPrivileges(W)`, and `SQLProcedureColumns(W)` |
 | D42 | `DEVELOPMENT.md:975-980` | stale `.claude/` agent and skill list | `.claude/agents` (9), `.claude/skills` (4) | lists the cartographer/evaluator agents and the four skills |
+| D43 | `.claude/rules/wire-protocol.md:25-38,56-59` | the envelope omits `set_attribute = 38`, `get_attribute = 39`, `free_cursor = 40`, and `more_results = 41`; the reply list omits `attribute = 16`; the host-sent prose omits all of them | `proto/driver.proto:59-66,80,129-159`; `proto/statement.proto:91-110`; `sdk/src/odbc/ffi/statement.rs:82-121,860-961`; `sdk/src/odbc/ffi/common.rs:188-357` | listed the four requests and the `attribute` reply, added their contracts, and named them in the host-sent list |
+| D44 | `.claude/rules/odbc-behavior.md:140-158,454-457` | both close paths are called host-local; there is no `SQLMoreResults` bullet; `SQLGetFunctions` says 60 supported ids and 88 exported symbols | `sdk/src/odbc/ffi/statement.rs:82-121,860-961`; `sdk/src/odbc/functions.rs:127`; `sdk/abi-tests/exported-symbols.txt` (89) | both close paths send `free_cursor` when a cursor is open; added the `SQLMoreResults`/batch `SQLRowCount` contract; counts are 61 ids and 89 symbols |
+| D45 | `.claude/rules/odbc-behavior.md:326-386` | statement and connection attributes are called host-local; the host-owned list wrongly rejects a non-zero query timeout; the landed ADR 0012 pass-through is absent | `sdk/src/odbc/attributes.rs:1-22,208-232,290-478`; `sdk/src/odbc/ffi/statement.rs:6132-6219`; `sdk/src/odbc/ffi/connection.rs:1761-1803`; `docs/conformance-matrix.md:111,113` | both entrypoints state the ADR 0012 split: the host-owned set and gates, raw-id `set_attribute`/`get_attribute` forwarding, and the sidecar-owned policy and error mapping |
 
 `docs/deferred.md` was also updated to close the two entries this round fixed
-(the wire-rule `refresh_auth` item and the sidecar-guide `-TlsCa` item). The
-bare-value half of the second wire-rule entry remains open.
+(the wire-rule `refresh_auth` item and the sidecar-guide `-TlsCa` item), plus
+the four open `.claude/rules` follow-ups D43–D45 resolve (statement and
+connection attribute pass-through, `free_cursor`, and `SQLMoreResults`/batch
+text). The bare-value half of the second wire-rule entry remains open.
 
 ## Code issues (accepted)
 
@@ -370,10 +378,12 @@ ignored (D23).
 3. **D26–D34, D39** — medium and low drift; fixed this round.
 4. **D35–D37, D40, D42** — low counts, wording, and file lists; fixed this
    round.
+5. **D43–D45** — the residual `.claude/rules` drift on the newer base; fixed
+   this round and closes the matching `docs/deferred.md` follow-ups.
 
 ## Changes in this round
 
-- Applied the 17 accepted doc-behind fixes across `README.md`, `BUILD.md`,
+- Applied the 20 accepted doc-behind fixes across `README.md`, `BUILD.md`,
   `DEVELOPMENT.md`, `docs/adr/0009-data-source-auth.md`,
   `docs/ai-assisted-development.md`, `docs/deferred.md`,
   `docs/grpc-deployment.md`, `docs/odbc-support.md`,
@@ -382,6 +392,9 @@ ignored (D23).
   `.claude/rules/wire-protocol.md`.
 - Re-verified D1–D23; D13 is now fixed and D23 is not-reproduced (both
   snapshots exist on disk but remain untracked).
+- Added D43–D45 for the `.claude/rules` drift that the newer `e0226de2` base
+  exposed, fixed all three, and closed the four matching `docs/deferred.md`
+  entries.
 - Updated both audit skills and `scripts/audit.ps1` so an audit commits its
   tracked deliverable and doc edits after a passing guard (workflow change
   requested alongside this round).
