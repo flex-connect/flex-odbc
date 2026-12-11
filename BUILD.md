@@ -312,6 +312,16 @@ The reviewer checklist for authentication, TLS, token, and parser changes is
 analyzes buildlessly (`build-mode: none`) on pull requests, pushes to `main`,
 and weekly, and uploads its SARIF to code scanning; it is not a required check.
 
+`scripts/codeql-alerts.ps1` pulls the open code scanning alerts through
+`gh api` and prints a report grouped by rule and path; it is read-only. The
+`codeql-triage` skill uses it to triage an alert list before any fix or
+dismissal:
+
+```powershell
+.\scripts\codeql-alerts.ps1
+.\scripts\codeql-alerts.ps1 -Format Json -OutFile target\codeql-alerts.json
+```
+
 ## Testing a sidecar implementation
 
 `test-harness` is a reusable conformance harness for any sidecar implementation,
