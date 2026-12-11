@@ -43,6 +43,7 @@ public sealed class QueryEvaluator
                 data.Customers
                     .OrderBy(customer => customer.CustomerId)
                     .Select(_ => DataRow.Of(DataCell.Null))),
+            QueryKind.UnnamedExpression => new List<DataRow> { Row(DataCell.FromInteger(2)) },
             QueryKind.CustomerTypes => CustomerTypeRows(token),
             QueryKind.OrderTypes => OrderTypeRows(token),
             QueryKind.OrderRevenues => OrderRevenueRows(token),

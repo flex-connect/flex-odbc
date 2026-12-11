@@ -19,6 +19,8 @@ pub enum QueryKind {
     OrderIdsCustomersRevenueFirstThree,
     NullableValue,
     NullableValues,
+    /// An unnamed INTEGER expression (`select 1 + 1`).
+    UnnamedExpression,
     NoRows,
     CustomerTypes,
     OrderTypes,
@@ -161,6 +163,10 @@ impl QueryCatalog {
                     schema: nullable_result(),
                 }
             }
+            "select 1 + 1" => QuerySpec {
+                kind: QueryKind::UnnamedExpression,
+                schema: unnamed_expression_result(),
+            },
             "select customer_id from customers where 1 = 0" => QuerySpec {
                 kind: QueryKind::NoRows,
                 schema: customer_id_result(),
@@ -317,6 +323,10 @@ fn order_id_customer_id_revenue_result() -> ResultSchema {
 
 fn nullable_result() -> ResultSchema {
     ResultSchema::new(vec![ColumnSpec::new("nullable_value", 4, 10, 0, true)])
+}
+
+fn unnamed_expression_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("", 4, 10, 0, true)])
 }
 
 fn customer_types_result() -> ResultSchema {

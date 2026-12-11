@@ -1123,6 +1123,20 @@ const REPLAY_CASES: &[GoldenCase] = &[
             "INTERVAL '39:59.163' MINUTE TO SECOND(3)",
         ]],
     },
+    // The unnamed expression: SQL Server reports no column name or alias, so
+    // the IRD carries an empty name (SQL_DESC_UNNAMED 1). The expression is
+    // nullable and its value is the INTEGER 2.
+    GoldenCase {
+        sql: "select 1 + 1",
+        columns: &[GoldenColumn {
+            name: "",
+            type_code: SQL_INTEGER,
+            column_size: 10,
+            decimal_digits: 0,
+            nullable: true,
+        }],
+        rows: &[&["2"]],
+    },
 ];
 
 fn normalize_sql(sql: &str) -> String {

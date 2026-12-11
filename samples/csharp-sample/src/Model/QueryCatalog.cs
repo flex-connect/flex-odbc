@@ -19,6 +19,8 @@ public enum QueryKind
     OrderIdsCustomersRevenueFirstThree,
     NullableValue,
     NullableValues,
+    /// <summary>An unnamed INTEGER expression (select 1 + 1).</summary>
+    UnnamedExpression,
     NoRows,
     CustomerTypes,
     OrderTypes,
@@ -122,6 +124,8 @@ public static class QueryCatalog
                 return new QuerySpec(QueryKind.NullableValue, NullableResult());
             case "select cast(null as int) as nullable_value from customers order by customer_id":
                 return new QuerySpec(QueryKind.NullableValues, NullableResult());
+            case "select 1 + 1":
+                return new QuerySpec(QueryKind.UnnamedExpression, UnnamedExpressionResult());
             case "select customer_id from customers where 1 = 0":
                 return new QuerySpec(QueryKind.NoRows, CustomerIdResult());
             // The descriptor-field probes read record 1 only; the empty
@@ -225,6 +229,11 @@ public static class QueryCatalog
     private static ResultSchema NullableResult()
     {
         return ResultWith(new ColumnSpec("nullable_value", 4, 10, 0, true));
+    }
+
+    private static ResultSchema UnnamedExpressionResult()
+    {
+        return ResultWith(new ColumnSpec("", 4, 10, 0, true));
     }
 
     private static ResultSchema CustomerTypesResult()

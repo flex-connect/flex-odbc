@@ -2628,9 +2628,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_DESC_LABEL` (`StringLengthPtr` 0), `SQL_DESC_TYPE_NAME` `"int"`, the
   INTEGER type/display/octet fields (4/11/4), and `SQL_DESC_NULLABLE` 1. This
   confirms the host's empty-name derivation; no host change is needed. The
-  scenario is an explicit `PENDING_REPLAY` because the mock sidecar maps the
-  unknown query to its default named `customer_id` column; a mock golden case
-  with an empty column name makes it replay green. The re-capture also
+  mock sidecar and the three samples model the unnamed expression, so the
+  scenario replays green and is pinned in the golden expected set. The
+  re-capture also
   refreshed the unmatched `SQL_DRIVER_HDBC` pointer value in the pre-existing
   `get_info_default_driver_hdbc` (dm, never replayed).
 
