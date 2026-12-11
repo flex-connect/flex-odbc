@@ -654,13 +654,10 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     private static ResultSchema ReadSchema(IRowReader reader)
     {
-        var columns = new List<ColumnSpec>();
+        var columns = new List<ColumnSpec>(reader.FieldCount);
         for (int i = 0; i < reader.FieldCount; i++)
         {
-            // Placeholder metadata: report every column as VARCHAR so
-            // the host's SQL_C_CHAR path accepts the text cells until
-            // the reader schema is mapped.
-            columns.Add(new ColumnSpec(reader.GetName(i), 12, 0, 0, true));
+            columns.Add(reader.GetColumn(i));
         }
         return new ResultSchema(columns);
     }

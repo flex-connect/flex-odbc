@@ -2757,7 +2757,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   source, without a DSN. Contract: `docs/test-specs/phase-2/query-tier.md`
   (“OdbcBackend cursor contract (`--odbc`)”).
 
-### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — open
+### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — resolved
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
 - Observed: the C# sample's `OdbcBackend.ExecDirect` fills `Column` with
   zero type/size/decimal digits and `nullable = true`, and encodes every value
@@ -2768,6 +2768,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQLGetData` need real descriptors and typed values.
 - Needed: map the reader schema/type information into the protocol in
   Phase 1-2; until then the sample is illustrative only.
+- Resolved: task 2-csharp-odbc-backend-metadata maps the reader schema and
+  typed cells per “OdbcBackend metadata contract (`--odbc`)” in
+  `docs/test-specs/phase-2/query-tier.md`.
 
 ## SQLGetData (Phase 2)
 

@@ -382,6 +382,189 @@ public class OdbcBackendTests
         Assert.True(reader.Disposed);
     }
 
+    [Fact]
+    public void ExecDirectMapsIntegerColumn()
+    {
+        FakeRowReader reader = TypedReader(
+            new FakeColumn("n", typeof(int), 10, 0, true),
+            42);
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Column column = Assert.Single(response.Result.Columns);
+        Assert.Equal("n", column.Name);
+        Assert.Equal(4, column.TypeCode);
+        Assert.Equal(10UL, column.ColumnSize);
+        Assert.Equal(0, column.DecimalDigits);
+        Assert.True(column.Nullable);
+        Cell cell = Assert.Single(response.Page.Rows[0].Cells);
+        Assert.False(cell.Null);
+        Assert.Equal(42L, cell.Value.Integer);
+    }
+
+    [Fact]
+    public void ExecDirectMapsDecimalColumn()
+    {
+        FakeRowReader reader = TypedReader(
+            new FakeColumn("d", typeof(decimal), 10, 2, false),
+            123.45m);
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Column column = Assert.Single(response.Result.Columns);
+        Assert.Equal(3, column.TypeCode);
+        Assert.Equal(2, column.DecimalDigits);
+        Assert.False(column.Nullable);
+        Cell cell = Assert.Single(response.Page.Rows[0].Cells);
+        Assert.False(cell.Null);
+        Assert.Equal(12345L, cell.Value.DecimalValue.Unscaled);
+        Assert.Equal(2, cell.Value.DecimalValue.Scale);
+    }
+
+    [Fact]
+    public void ExecDirectMapsDoubleColumn()
+    {
+        FakeRowReader reader = TypedReader(
+            new FakeColumn("f", typeof(double), 53, 0, true),
+            3.5);
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Assert.Equal(8, Assert.Single(response.Result.Columns).TypeCode);
+        Cell cell = Assert.Single(response.Page.Rows[0].Cells);
+        Assert.False(cell.Null);
+        Assert.Equal(3.5, cell.Value.DoubleValue);
+    }
+
+    [Fact]
+    public void ExecDirectMapsBitColumn()
+    {
+        FakeRowReader reader = TypedReader(
+            new FakeColumn("b", typeof(bool), 1, 0, false),
+            true);
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Assert.Equal(-7, Assert.Single(response.Result.Columns).TypeCode);
+        Cell cell = Assert.Single(response.Page.Rows[0].Cells);
+        Assert.False(cell.Null);
+        Assert.True(cell.Value.Bit);
+    }
+
+    [Fact]
+    public void ExecDirectMapsVarcharColumn()
+    {
+        FakeRowReader reader = TypedReader(
+            new FakeColumn("s", typeof(string), 20, 0, false),
+            "hello");
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Assert.Equal(12, Assert.Single(response.Result.Columns).TypeCode);
+        Cell cell = Assert.Single(response.Page.Rows[0].Cells);
+        Assert.False(cell.Null);
+        Assert.Equal("hello", cell.Value.Text);
+    }
+
+    [Fact]
+    public void ExecDirectMapsTimestampColumn()
+    {
+        var timestamp = new DateTime(2024, 5, 6, 7, 8, 9, 123, DateTimeKind.Unspecified);
+        FakeRowReader reader = TypedReader(
+            new FakeColumn("t", typeof(DateTime), 23, 3, false),
+            timestamp);
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Column column = Assert.Single(response.Result.Columns);
+        Assert.Equal(93, column.TypeCode);
+        Assert.Equal(3, column.DecimalDigits);
+        Cell cell = Assert.Single(response.Page.Rows[0].Cells);
+        Assert.False(cell.Null);
+        var value = cell.Value.Timestamp;
+        Assert.Equal(2024, value.Year);
+        Assert.Equal(5u, value.Month);
+        Assert.Equal(6u, value.Day);
+        Assert.Equal(7u, value.Hour);
+        Assert.Equal(8u, value.Minute);
+        Assert.Equal(9u, value.Second);
+        Assert.Equal(123_000_000u, value.Nanosecond);
+    }
+
+    [Fact]
+    public void SchemaNullabilityMapsToDescribeColFlags()
+    {
+        var reader = new FakeRowReader(
+            new[]
+            {
+                new FakeColumn("nullable", typeof(int), 10, 0, true),
+                new FakeColumn("required", typeof(int), 10, 0, false),
+            },
+            new[] { new object?[] { 1, 2 } });
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Assert.True(response.Result.Columns[0].Nullable);   // SQL_NULLABLE (1)
+        Assert.False(response.Result.Columns[1].Nullable);  // SQL_NO_NULLS (0)
+    }
+
+    [Fact]
+    public void NullCellInTypedColumnStaysNull()
+    {
+        FakeRowReader reader = TypedReader(
+            new FakeColumn("n", typeof(int), 10, 0, true),
+            DBNull.Value);
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Cell cell = Assert.Single(response.Page.Rows[0].Cells);
+        Assert.True(cell.Null);
+        Assert.Null(cell.Value);
+    }
+
+    [Fact]
+    public void UnmappedClrTypeFallsBackToVarcharText()
+    {
+        var guid = Guid.Parse("6f9619ff-8b86-d011-b42d-00cf4fc964ff");
+        FakeRowReader reader = TypedReader(
+            new FakeColumn("g", typeof(Guid)),
+            guid);
+        using var backend = new OdbcBackend();
+        (ulong connectionId, _) = Attach(backend, reader);
+
+        OperationResponse response = backend.ExecDirect(connectionId, StatementId, "SELECT 1", 2);
+
+        Assert.True(response.Success);
+        Assert.Equal(12, Assert.Single(response.Result.Columns).TypeCode);
+        Cell cell = Assert.Single(response.Page.Rows[0].Cells);
+        Assert.False(cell.Null);
+        Assert.Equal(guid.ToString(), cell.Value.Text);
+    }
+
     private static (ulong ConnectionId, FakeConnection Connection) Attach(
         OdbcBackend backend,
         params FakeRowReader[] readers)
@@ -394,7 +577,20 @@ public class OdbcBackendTests
 
     private static FakeRowReader Reader(string[] columns, params string[][] rows)
     {
-        return new FakeRowReader(columns, rows);
+        FakeColumn[] schema = columns
+            .Select(name => new FakeColumn(name, typeof(string)))
+            .ToArray();
+        object?[][] values = rows
+            .Select(row => row.Select(value => (object?)value).ToArray())
+            .ToArray();
+        return new FakeRowReader(schema, values);
+    }
+
+    private static FakeRowReader TypedReader(FakeColumn column, object? value)
+    {
+        return new FakeRowReader(
+            new[] { column },
+            new[] { new object?[] { value } });
     }
 
     private static string[][] Rows(params string[] values)
@@ -408,20 +604,51 @@ public class OdbcBackendTests
     }
 }
 
+/// <summary>A fake column's CLR field type and schema-table metadata.</summary>
+internal sealed class FakeColumn
+{
+    public FakeColumn(
+        string name,
+        Type fieldType,
+        ulong columnSize = 0,
+        int numericScale = 0,
+        bool isNullable = true)
+    {
+        Name = name;
+        FieldType = fieldType;
+        ColumnSize = columnSize;
+        NumericScale = numericScale;
+        IsNullable = isNullable;
+    }
+
+    public string Name { get; }
+
+    public Type FieldType { get; }
+
+    public ulong ColumnSize { get; }
+
+    public int NumericScale { get; }
+
+    public bool IsNullable { get; }
+
+    public ColumnSpec Spec =>
+        ColumnSpec.FromClrType(Name, FieldType, ColumnSize, NumericScale, IsNullable);
+}
+
 /// <summary>An in-memory row source that counts successful reads and disposal.</summary>
 internal sealed class FakeRowReader : IRowReader
 {
-    private readonly string[] columns;
-    private readonly IReadOnlyList<string[]> rows;
+    private readonly IReadOnlyList<FakeColumn> columns;
+    private readonly IReadOnlyList<object?[]> rows;
     private int next;
 
-    public FakeRowReader(string[] columns, IReadOnlyList<string[]> rows)
+    public FakeRowReader(IReadOnlyList<FakeColumn> columns, IReadOnlyList<object?[]> rows)
     {
         this.columns = columns;
         this.rows = rows;
     }
 
-    public int FieldCount => columns.Length;
+    public int FieldCount => columns.Count;
 
     public int ReadCalls { get; private set; }
 
@@ -429,9 +656,9 @@ internal sealed class FakeRowReader : IRowReader
 
     public bool Disposed { get; private set; }
 
-    public string GetName(int ordinal) => columns[ordinal];
+    public ColumnSpec GetColumn(int ordinal) => columns[ordinal].Spec;
 
-    public DataCell GetValue(int ordinal) => DataCell.FromText(rows[next - 1][ordinal]);
+    public DataCell GetValue(int ordinal) => DataCell.FromValue(rows[next - 1][ordinal]);
 
     public bool Read()
     {

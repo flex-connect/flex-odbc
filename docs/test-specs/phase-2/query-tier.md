@@ -455,6 +455,82 @@ tier already drives multi-page results through the CSV backends (2-row pages
 over 6–7 rows), and `--odbc` needs a real DSN, so the tier does not drive
 `OdbcBackend`; neither the harness code nor the `--queries` procedure changes.
 
+## OdbcBackend metadata contract (`--odbc`)
+
+`OdbcBackend` reports the executed reader's real column metadata and typed
+cells, replacing the placeholder `VARCHAR(0)`/`nullable = true` descriptors and
+text-only values (`docs/deferred.md` "2026-12-01 — C# OdbcBackend ExecDirect
+uses placeholder column metadata"). There is no wire or proto change: the typed
+`Value` variants and the type-family rule already exist
+(`docs/sidecar-guide.md` §7). The change is the reader schema mapping in the
+sample.
+
+### Metadata per column
+
+- `Name` is the reader's column name.
+- The type code and cell family come from the CLR field type:
+
+| CLR field type | `type_code` | Cell |
+|---|---|---|
+| `sbyte`, `byte`, `short`, `ushort`, `int` | 4 (`SQL_INTEGER`) | integer |
+| `uint`, `long` | -5 (`SQL_BIGINT`) | integer |
+| `decimal` | 3 (`SQL_DECIMAL`) | decimal_value |
+| `float` | 7 (`SQL_REAL`) | double_value |
+| `double` | 8 (`SQL_DOUBLE`) | double_value |
+| `bool` | -7 (`SQL_BIT`) | bit |
+| `string` | 12 (`SQL_VARCHAR`) | text |
+| `DateTime` | 93 (`SQL_TYPE_TIMESTAMP`) | timestamp |
+| `byte[]` | -3 (`SQL_VARBINARY`) | binary |
+| any other CLR type | 12 (`SQL_VARCHAR`) | text |
+
+- `column_size`, `decimal_digits`, and `nullable` come from the reader's
+  schema-table row (`ColumnSize`, `NumericScale`, `IsNullable`). When the row
+  or the value is missing, use `0`, `0`, and `true` (unknown). `false` maps to
+  `SQL_NO_NULLS` (0) and `true` maps to `SQL_NULLABLE` (1).
+- An unmapped CLR type is rendered with invariant-culture text, so the wire
+  never carries a variant that disagrees with the column's type family.
+
+### Cells
+
+- `DBNull` stays `Cell.null`.
+- `decimal` becomes `DecimalValue(unscaled, scale)` from `decimal.GetBits`, and
+  the column's `decimal_digits` equals the cell's `scale` (the host rejects a
+  mismatch). A decimal whose unscaled magnitude does not fit `int64` is a
+  sample limitation and is never silently truncated.
+- `DateTime` becomes the timestamp components with nanosecond = sub-second
+  ticks × 100 and no time zone (`.NET` ticks are 100 ns, so the nanosecond is
+  always a multiple of 100).
+- `double` must be finite; text is the string; binary is the raw bytes.
+
+The harness `--queries` tier still drives the CSV sidecar only: it remains a
+regression check, not an `OdbcBackend` driver. `--odbc` needs a real DSN and is
+covered by the unit tests below.
+
+### Unit-test plan (C# xunit, no DSN)
+
+The tests live in `samples/csharp-sample/test/Backend/OdbcBackendTests.cs`
+(`Sidecar.Tests`, already named in the source's `InternalsVisibleTo`). The
+existing `FakeRowReader`/`FakeConnection` seam is extended with per-column
+schema (the CLR field type plus `ColumnSize`, `NumericScale`, `IsNullable`), so
+the metadata mapping and cell conversion run against the fake with no real DSN
+or SQL Server. Each test executes one row through `ExecDirect` and asserts the
+projected `Result.Columns` and `Page.Rows` cells. One line per test:
+
+| Test | Setup | Expected |
+|---|---|---|
+| `ExecDirectMapsIntegerColumn` | one `int` column with schema size/digits/nullable | `type_code` 4, schema values mapped, integer cell value |
+| `ExecDirectMapsDecimalColumn` | one `decimal` column, schema `NumericScale` = the value's scale | `type_code` 3, `decimal_value` unscaled and scale, `decimal_digits` equal to the scale |
+| `ExecDirectMapsDoubleColumn` | one finite `double` column | `type_code` 8, `double_value` |
+| `ExecDirectMapsBitColumn` | one `bool` column | `type_code` -7, bit cell |
+| `ExecDirectMapsVarcharColumn` | one `string` column | `type_code` 12, text cell |
+| `ExecDirectMapsTimestampColumn` | one `DateTime` column with fractional precision 3 | `type_code` 93, timestamp components including the nanosecond, `decimal_digits` equal to the fractional precision |
+| `SchemaNullabilityMapsToDescribeColFlags` | one nullable and one non-nullable column | `nullable` true → `SQL_NULLABLE` (1), false → `SQL_NO_NULLS` (0) |
+| `NullCellInTypedColumnStaysNull` | a `DBNull` cell under a typed column | `Cell.null`, no typed `Value` |
+| `UnmappedClrTypeFallsBackToVarcharText` | a `Guid` column (any unmapped CLR type) | `type_code` 12 and invariant-culture text |
+
+The xunit suite is `OdbcBackend`'s coverage: CI runs it in `build-test`
+(`dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj`).
+
 ## Failure cases
 
 - **Missing data directory / env var / file**: the sidecar fails at startup
@@ -509,13 +585,16 @@ PR):
 - `docs/deferred.md` “2026-12-01 — Query tier and CSV backend are the next
   Phase 2 work — open”: the query tier drives `query_cases()`/`compare_rows`
   against the samples, and the samples read the fixture CSVs.
+- `docs/deferred.md` “2026-12-01 — C# OdbcBackend ExecDirect uses placeholder
+  column metadata — open”: task 2-csharp-odbc-backend-metadata maps the reader
+  schema and typed cells per “OdbcBackend metadata contract (`--odbc`)” above.
 
 Not resolved:
 
-- C# `OdbcBackend` still uses placeholder metadata (zero type/size/decimal
-  digits, `nullable = true`, every value as UTF-8 text); the lookahead-row
-  defect is fixed by the cursor contract above. This tier does not exercise
-  the real-DB backend.
+- C# `OdbcBackend` metadata is covered by the section “OdbcBackend metadata
+  contract (`--odbc`)” above and its unit-test plan; the lookahead-row defect
+  is fixed by the cursor contract. This tier does not exercise the real-DB
+  backend.
 - Metadata (`SQLNumResultCols`/`SQLDescribeCol`), `SQLBindCol`, wide
   entrypoints, and typed/NULL cells remain separate work.
 - Timeouts and cancellation (#1, ADR 0002).
