@@ -22,6 +22,9 @@ use crate::odbc::auth::AuthError;
 /// decision 6). It has no configuration key.
 const DISCOVERY_TTL: Duration = Duration::from_secs(300);
 
+/// The fixed entry bound, matching the persistent token store's cap.
+const MAX_ENTRIES: usize = 64;
+
 /// The endpoints discovery supplies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiscoveryMetadata {
@@ -196,7 +199,9 @@ impl DiscoveryCache {
     }
 
     /// Store a successful fetch and return it. `fetched_at` is the clock
-    /// reading taken after the fetch completed.
+    /// reading taken after the fetch completed. The map is kept at
+    /// [`MAX_ENTRIES`] by evicting the entry with the smallest `fetched_at`,
+    /// never the one just stored.
     fn store(
         &self,
         key: &str,
@@ -204,16 +209,27 @@ impl DiscoveryCache {
         fetched_at: Duration,
     ) -> Result<DiscoveryMetadata, AuthError> {
         if let Ok(metadata) = &result {
-            self.entries
+            let mut entries = self
+                .entries
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(
-                    key.to_owned(),
-                    CacheEntry {
-                        metadata: metadata.clone(),
-                        fetched_at,
-                    },
-                );
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            entries.insert(
+                key.to_owned(),
+                CacheEntry {
+                    metadata: metadata.clone(),
+                    fetched_at,
+                },
+            );
+            if entries.len() > MAX_ENTRIES {
+                let victim = entries
+                    .iter()
+                    .filter(|(candidate, _)| candidate.as_str() != key)
+                    .min_by_key(|(_, entry)| entry.fetched_at)
+                    .map(|(candidate, _)| candidate.as_str().to_owned());
+                if let Some(victim) = victim {
+                    entries.remove(&victim);
+                }
+            }
         }
         result
     }

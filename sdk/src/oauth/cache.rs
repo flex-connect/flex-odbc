@@ -407,11 +407,26 @@ impl TokenCache {
             .cloned()
     }
 
+    /// Insert or replace an entry, then keep the map at the persistent store's
+    /// bound by evicting the entry with the smallest expiry, never the one just
+    /// inserted. An unknown or expired expiry is therefore evicted first, and a
+    /// removed entry drops normally so its secrets zeroize.
     pub(crate) fn insert(&self, key: CacheKey, entry: CacheEntry) {
-        self.entries
+        let mut entries = self
+            .entries
             .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .insert(key, entry);
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        entries.insert(key, entry);
+        if entries.len() > protected_store::MAX_ENTRIES {
+            let victim = entries
+                .iter()
+                .filter(|(candidate, _)| **candidate != key)
+                .min_by_key(|(_, entry)| entry.expires_at)
+                .map(|(candidate, _)| *candidate);
+            if let Some(victim) = victim {
+                entries.remove(&victim);
+            }
+        }
     }
 
     pub(crate) fn evict(&self, key: &CacheKey) {
@@ -421,11 +436,15 @@ impl TokenCache {
             .remove(key);
     }
 
+    /// The flight for `key`, after dropping every idle flight. A flight is idle
+    /// when only the map holds it, so a holder or waiter is never pruned and
+    /// the map is bounded by the number of concurrent flights.
     fn flight(&self, key: &CacheKey) -> Arc<Mutex<()>> {
         let mut flights = self
             .flights
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner());
+        flights.retain(|_, flight| Arc::strong_count(flight) > 1);
         flights
             .entry(*key)
             .or_insert_with(|| Arc::new(Mutex::new(())))
