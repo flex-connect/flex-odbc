@@ -1538,6 +1538,67 @@ fn cancel_during_stalled_token_exchange_is_hy008_and_sends_no_refresh() {
 }
 
 #[test]
+fn connect_cancel_during_a_stalled_token_exchange_is_hy008_on_the_dbc() {
+    let _seams = begin();
+    let transport = install_scripted_transport(ScriptedTransport::new().token(TokenMode::Stalled));
+    let sidecar = fixture("auth-material-only");
+    let text = client_credentials("connect-stalled-cancel");
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    let dbc_token = dbc as usize;
+    let started = Instant::now();
+    let connect_thread =
+        std::thread::spawn(move || connect(dbc_token as SQLHDBC, SQL_DRIVER_NOPROMPT, &text));
+
+    // Wait until the stalled connect-time token POST is on the wire.
+    let deadline = Instant::now() + WAIT;
+    while transport.token_requests().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the stalled connect-time token POST never started"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        cancel_handle(SQL_HANDLE_DBC, dbc),
+        SQL_SUCCESS,
+        "the host-side connect cancel is accepted"
+    );
+    assert_eq!(
+        connect_thread.join().expect("the connect thread finishes"),
+        SQL_ERROR,
+        "the canceled connect fails"
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "the cancel aborts the stalled connect within the bound, took {:?}",
+        started.elapsed()
+    );
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY008",
+        "cancel during the connect-time token exchange",
+    );
+    let report = sidecar.reported();
+    assert_eq!(
+        count(&report, "request connect"),
+        0,
+        "the canceled connect sends no connect frame: {report}"
+    );
+    assert_eq!(
+        count(&report, "request auth_config"),
+        0,
+        "the explicit endpoint needs no auth_config: {report}"
+    );
+
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
 fn stalled_token_exchange_is_28000_after_one_deadline() {
     let _seams = begin();
     let transport = install_scripted_transport(ScriptedTransport::new().token(TokenMode::Stalled));

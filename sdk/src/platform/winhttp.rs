@@ -217,6 +217,14 @@ pub(crate) fn https_request(
             let _ = stop_tx.send(());
             return Err(last_error("receiving the response"));
         }
+        // The watchdog may have closed the request handle between the receive
+        // returning and this point. Never query or read a closed handle.
+        if request_handle.aborted() {
+            let _ = stop_tx.send(());
+            return Err(HttpsError::new(
+                "the request exceeded its whole-exchange deadline or was canceled",
+            ));
+        }
 
         let status = query_status(request.raw())?;
         set_remaining_timeouts(session.raw(), deadline);
@@ -546,7 +554,9 @@ mod tests {
     #[test]
     fn one_configured_deadline_bounds_the_host_side_exchange() {
         // A stalled exchange returns at roughly one configured deadline, not
-        // four per-phase bounds.
+        // four per-phase bounds. At the per-phase code the same stall could
+        // consume roughly four 500 ms phases (~2 s); the one-deadline result
+        // stays under 1.5 s with slack for a loaded parallel gate.
         let (port, server) = stalling_proxy(None);
         let started = Instant::now();
         let error = https_request(
@@ -568,9 +578,11 @@ mod tests {
         drop(server);
 
         // A proxy that answers CONNECT inside the deadline and then stalls the
-        // TLS handshake would consume two phase bounds at HEAD. The one
-        // deadline closes the request before their sum.
-        let (port, server) = stalling_proxy(Some(Duration::from_millis(600)));
+        // TLS handshake would consume two phase bounds at the per-phase code
+        // (~1000 ms CONNECT + 1200 ms TLS = ~2200 ms). The one deadline closes
+        // the request at ~1200 ms; the < 1800 ms bound leaves ~600 ms of slack
+        // while still failing the ~2200 ms per-phase result.
+        let (port, server) = stalling_proxy(Some(Duration::from_millis(1000)));
         let started = Instant::now();
         let error = https_request(
             "POST",
@@ -578,13 +590,13 @@ mod tests {
             &[],
             Some(b"grant_type=refresh_token"),
             &policy(port),
-            Duration::from_millis(800),
+            Duration::from_millis(1200),
             None,
         )
         .expect_err("the TLS handshake stalls");
         let elapsed = started.elapsed();
         assert!(
-            elapsed >= Duration::from_millis(700) && elapsed < Duration::from_millis(1200),
+            elapsed >= Duration::from_millis(1000) && elapsed < Duration::from_millis(1800),
             "phase bounds cannot sum past the one deadline, took {elapsed:?}"
         );
         assert!(error.message.contains("deadline"), "{}", error.message);

@@ -265,10 +265,17 @@ impl Sidecar {
                 ));
             }
         };
-        // (b) The POST returned: a cancel before the frame suppresses it.
-        if context.host_work_cancelled() {
+        // (b) The POST returned. Close the window atomically before the frame:
+        // a cancel that already won suppresses the frame, and one signalled
+        // after this close is advisory because the acquisition won the race.
+        if context.close_host_work() {
             return Ok(failure_body(&body, "HY008", "Operation canceled"));
         }
+        // Reopen across the in-flight frame so a cancel that arrives while it
+        // is on the wire is still observed at the final close; the frame
+        // itself is targeted through the existing sidecar cancel path.
+        drop(window);
+        let window = context.begin_host_work();
 
         let refresh_id = next_request_id.fetch_add(1, Ordering::Relaxed);
         let refresh_body = request::Body::RefreshAuth(RefreshAuthRequest {
@@ -302,11 +309,10 @@ impl Sidecar {
 
         match reply {
             RefreshReply::Accepted => {
-                // (c) After the frame: a cancel before the retry suppresses
-                // it. Close the host-side window first; the retry itself is
-                // the connection's in-flight request, targeted by the existing
-                // sidecar cancel path.
-                if context.host_work_cancelled() {
+                // (c) After the frame: close the window atomically before the
+                // retry. A cancel that already won suppresses the retry; one
+                // signalled after this close is advisory.
+                if context.close_host_work() {
                     return Ok(failure_body(&body, "HY008", "Operation canceled"));
                 }
                 drop(window);

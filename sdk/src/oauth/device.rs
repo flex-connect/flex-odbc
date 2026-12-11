@@ -16,7 +16,9 @@ use serde_json::{Map, Value};
 use crate::oauth::ConnectCancel;
 use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::config::{OAuth2Config, TokenResponseFields};
-use crate::oauth::http::{DEVICE_GRANT_TYPE, FormRequest, HttpResponse, HttpTransport};
+use crate::oauth::http::{
+    DEVICE_GRANT_TYPE, ExchangeCancel, FormRequest, HttpResponse, HttpTransport,
+};
 use crate::oauth::token::{self, AccessToken};
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
@@ -304,8 +306,14 @@ fn poll_until_token(
             ],
             basic_authorization: None,
         };
+        // The DBC window aborts a stalled token POST promptly instead of
+        // leaving the poll to wait out the whole-exchange deadline.
         let response = transport
-            .post_form(&request, config.http_timeout)
+            .post_form_with_cancel(
+                &request,
+                config.http_timeout,
+                cancel.map(|cancel| cancel as &dyn ExchangeCancel),
+            )
             .map_err(|error| {
                 AuthError::transport(format!(
                     "the OAuth2 device token request failed: {}",
