@@ -1019,7 +1019,9 @@ implementation, and each remains a v1 limitation:
   longer deferred as a design: decision 4 (**Sidecar-supplied token-response
   field names**) and decision 6 freeze the optional map, its validation, the
   merge precedence, and the absent-field fallbacks. The lane-1 task
-  `8-oauth-token-response-fields` implements it and is not yet landed.
+  `8-oauth-token-response-fields` implements it, and it has landed
+  (`proto/auth.proto` field 9, `sdk/src/oauth/config.rs`, and
+  `test-harness/tests/oauth_flows.rs`).
 
 ### 11. Cancelling an in-progress connect
 
@@ -1364,8 +1366,7 @@ There is no SQL Server capture for this phase; the frozen host contract is
   cache key, and echo redaction of `OAuth2AccessToken`, `OAuth2RefreshToken`,
   and `OAuth2ClientSecret`. No wire version bump. The lane-1 task
   `8-oauth-sidecar-discovery` landed the implementation.
-- **`8-oauth-token-response-fields-contract` — frozen; implementation
-  pending.** Decisions 4 and 6
+- **`8-oauth-token-response-fields-contract` — frozen; implemented.** Decisions 4 and 6
   and `docs/test-specs/phase-8/auth-wire.md` and `oauth-flows.md` freeze the
   optional `OAuth2Provider.token_response_fields` map (field 9,
   `OAuth2TokenResponseFields`) with `access_token`, `token_type`,
@@ -1378,7 +1379,8 @@ There is no SQL Server capture for this phase; the frozen host contract is
   `expires_at = 0`; a missing `refresh_token` keeps the fresh/interactive
   fallback. No wire version bump; `PROTOCOL_VERSION` stays 1; the fields are
   gated by `supports_auth_config`. The follow-up lane-1 task
-  `8-oauth-token-response-fields` implements it and is not yet landed; no code
+  `8-oauth-token-response-fields` landed it (`proto/auth.proto` field 9,
+  `sdk/src/oauth/config.rs`, and `test-harness/tests/oauth_flows.rs`); no code
   is part of this contract task.
 
 Tests of record: unit tests in `sdk/src/odbc/auth.rs`, `sdk/src/oauth/**`, and
@@ -1399,7 +1401,7 @@ encrypted client secrets and the
 Windows Credential Manager, OAuth2 proxy authentication, external PEM trust
 roots (the Windows system store is the only source), an `https://` proxy,
 sidecar-supplied token-response field names (contract frozen in decisions 4 and
-6; the lane-1 task `8-oauth-token-response-fields` is not yet landed), and
+6; the lane-1 task `8-oauth-token-response-fields` is landed), and
 sidecar-owned authorization policy (landed for gRPC per ADR 0007 §4a) and
 remote audit shipping. The device authorization grant,
 cancel-during-connect, reactive mid-session refresh, the persistent protected

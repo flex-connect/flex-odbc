@@ -45,8 +45,9 @@ capability-negotiated (ADR 0007, ADR 0008; see
 with mutual TLS or a file-based bearer token; there is no plaintext mode.
 Data-source authentication is host-side and independent of the transport: the
 family is inferred from the connection string (anonymous, Basic, UID-only,
-bearer, API key, or OAuth2 with PKCE), secrets come from a file, an
-environment variable, or a literal, and a sidecar can advertise its accepted
+bearer, API key, or OAuth2 with PKCE), secrets are literal connection-string
+values (the removed file, environment-variable, and placement keys are
+`IM001`), and a sidecar can advertise its accepted
 methods and OAuth2 provider metadata (ADR 0009; see
 [docs/adr/0009-data-source-auth.md](docs/adr/0009-data-source-auth.md)).
 Configuration comes only from the `ODBCINST.INI` driver key:

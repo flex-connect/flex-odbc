@@ -72,9 +72,10 @@ schema.
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
 from the resolved registry driver entry, which is the only source:
 
-- `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view). The driver name is
-  the fixed constant `flex-odbc`, matching what a setup DLL or installer
-  registers. Only `HKLM` is read. A test/deployment override,
+- `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` (64-bit view). The key name follows
+  the driver: `ConfigDSN` uses its `lpszDriver`, and a connection uses the
+  `DRIVER` keyword or the resolved DSN's `Driver=`, with `flex-odbc` as the
+  fallback (see below). Only `HKLM` is read. A test/deployment override,
   `FLEX_ODBC_ODBCINST_ROOT`, names a registry path relative to `HKCU` and is
   used only by the test tiers; production never sets it.
 - There is no `FLEX_ODBC_CONFIG`, no `<dll>\config\driver.properties`, no
