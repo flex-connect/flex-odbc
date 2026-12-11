@@ -229,6 +229,7 @@ function Invoke-StartLanesSelfTests {
         Write-Host 'PASS invalid-lane'
 
         $plans = @(New-LanePlan -Lanes @(1, 2) -QueuePath $queueFile -QueuePathSupplied $true -Primary $primary)
+        Assert-LaneTrue ($quotedQueue -eq ('"' + $queueFile + '"')) 'lane-arguments' 'the space-containing queue path is quoted'
         foreach ($plan in $plans) {
             $joined = $plan.ArgumentList -join ' '
             Assert-LaneTrue ($joined.Contains(('-QueueNumber {0}' -f $plan.Lane))) 'lane-arguments' ('lane {0} passes -QueueNumber {0}' -f $plan.Lane)
