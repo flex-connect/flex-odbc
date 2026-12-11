@@ -2422,8 +2422,8 @@ fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> R
 enum DmlReply {
     /// The statement affected this many rows.
     Affected(u64),
-    /// The statement is a non-query with no affected-row count (DDL, or a DML
-    /// under `SET NOCOUNT ON`).
+    /// The statement is a non-query with no affected-row count (DDL, whose
+    /// count does not apply).
     NoCount,
     /// The statement matched no rows: `NO_DATA` with no diagnostic.
     NoData,
@@ -2447,7 +2447,8 @@ fn dml_reply(normalized: &str) -> Option<DmlReply> {
 }
 
 /// Build the reply for a modeled searched DML. `SET NOCOUNT ON` suppresses the
-/// count, so an affected DML becomes an ordinary non-query (`-1` at the host).
+/// count, so an affected DML replies with `affected_rows_unavailable` (`-1` at
+/// the host) instead of a count.
 fn dml_operation(request_id: u64, connection_id: u64, reply: &DmlReply, nocount: bool) -> Response {
     match reply {
         DmlReply::NoData => operation_with_status(

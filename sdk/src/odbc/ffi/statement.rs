@@ -2683,11 +2683,12 @@ unsafe fn col_attribute(
 ///
 /// This is host-local: the count is fixed when the result is installed and no
 /// request is sent to the sidecar. The cached count is the reply's
-/// `affected_rows` when present (an explicit `0` after `SQL_NO_DATA`);
-/// otherwise it is `-1` for a non-empty result page or a direct non-query, and
-/// `0` for an empty initial page or a prepared non-query. A statement that has
-/// not completed a successful execute, or whose cursor was closed, is
-/// `SQL_ERROR`/`HY010`.
+/// `affected_rows` when present (an explicit `0` after `SQL_NO_DATA`); when the
+/// reply instead marks the count unavailable (`affected_rows_unavailable`), it
+/// is `-1`; otherwise it is `-1` for a non-empty result page or a direct
+/// non-query, and `0` for an empty initial page or a prepared non-query. A
+/// statement that has not completed a successful execute, or whose cursor was
+/// closed, is `SQL_ERROR`/`HY010`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLRowCount(
     statement_handle: SQLHSTMT,
