@@ -241,18 +241,7 @@ jobs:
           path: artifacts
 
       - name: Stage downloaded binaries
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug", "target\test-dll\debug" | Out-Null
-          Copy-Item "artifacts\flex_odbc.dll" "target\release\"
-          Copy-Item "artifacts\flex_odbc_setup.dll" "target\release\"
-          Copy-Item "artifacts\setup-schema.json" "target\release\config\"
-          Copy-Item "artifacts\flex-odbc-test-harness.exe" "target\debug\"
-          Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
-          Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
-          # The Driver Manager tier registers and injects the test DLL.
-          Copy-Item "artifacts\flex_odbc_test.dll" "target\test-dll\debug\flex_odbc.dll"
+        uses: ./.github/actions/stage-binaries
 
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
@@ -293,18 +282,7 @@ jobs:
           path: artifacts
 
       - name: Stage downloaded binaries
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug", "target\test-dll\debug" | Out-Null
-          Copy-Item "artifacts\flex_odbc.dll" "target\release\"
-          Copy-Item "artifacts\flex_odbc_setup.dll" "target\release\"
-          Copy-Item "artifacts\setup-schema.json" "target\release\config\"
-          Copy-Item "artifacts\flex-odbc-test-harness.exe" "target\debug\"
-          Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
-          Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
-          # The Driver Manager tier registers and injects the test DLL.
-          Copy-Item "artifacts\flex_odbc_test.dll" "target\test-dll\debug\flex_odbc.dll"
+        uses: ./.github/actions/stage-binaries
 
       # The release DLL still owns the ODBC export-table check; it carries no
       # test seam and is never used for a TLS conformance run.
@@ -419,11 +397,27 @@ jobs:
           }
           Write-Host "The Driver Manager tier runs in the ABI tests job; this job preserves the required check name."
 
-  rust-sample:
-    name: Rust sample
+  samples:
+    name: ${{ matrix.context }}
     needs: build
     if: github.event_name != 'schedule'
     runs-on: windows-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - context: "Rust sample"
+            key: rust
+            sidecar_prefix: ""
+            sidecar_path: target\debug\rust-sidecar.exe
+          - context: "C# sample"
+            key: csharp
+            sidecar_prefix: dotnet
+            sidecar_path: samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll
+          - context: "Java sample"
+            key: java
+            sidecar_prefix: java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar
+            sidecar_path: samples\java-sample\target\java-sidecar.jar
     steps:
       - uses: actions/checkout@v7
 
@@ -434,11 +428,13 @@ jobs:
           path: artifacts
 
       - name: Install Rust
+        if: matrix.key == 'rust'
         uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: 1.100.1
 
       - name: Cache Cargo
+        if: matrix.key == 'rust'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -450,41 +446,15 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Test Rust sample (unit)
+        if: matrix.key == 'rust'
         run: cargo test -p flex-odbc-rust-sample -- --test-threads=1
 
       - name: Build Rust sample
+        if: matrix.key == 'rust'
         run: cargo build -p flex-odbc-rust-sample
 
-      - name: Cross-implementation host tiers over gRPC
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          $workspace = "${{ github.workspace }}"
-          $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
-          $dll = Join-Path $workspace "artifacts\flex_odbc_test.dll"
-          $sidecar = '"' + (Join-Path $workspace 'target\debug\rust-sidecar.exe') + '"'
-
-          & $harness --dll $dll --sidecar $sidecar
-          if ($LASTEXITCODE -ne 0) { throw "base conformance failed" }
-          & $harness --dll $dll --replay --queries --sidecar $sidecar
-          if ($LASTEXITCODE -ne 0) { throw "replay/query conformance failed" }
-
-  csharp-sample:
-    name: C# sample
-    needs: build
-    if: github.event_name != 'schedule'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Download binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: flex-odbc-binaries
-          path: artifacts
-
       - name: Install .NET
+        if: matrix.key == 'csharp'
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
@@ -492,44 +462,19 @@ jobs:
           cache-dependency-path: samples/csharp-sample/**/*.csproj
 
       - name: Test C# sample
+        if: matrix.key == 'csharp'
         run: dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo
 
       - name: Build the SQL Server baseline tool
+        if: matrix.key == 'csharp'
         run: dotnet build tools/sqlserver-baseline/SqlServerBaseline.csproj -c Release --nologo
 
       - name: Build C# sample
+        if: matrix.key == 'csharp'
         run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
 
-      - name: Cross-implementation host tiers over gRPC
-        shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          $workspace = "${{ github.workspace }}"
-          $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
-          $dll = Join-Path $workspace "artifacts\flex_odbc_test.dll"
-          $sidecar = "dotnet `"$(Join-Path $workspace 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll')`""
-
-          & $harness --dll $dll --sidecar $sidecar
-          if ($LASTEXITCODE -ne 0) { throw "base conformance failed" }
-          & $harness --dll $dll --replay --queries --sidecar $sidecar
-          if ($LASTEXITCODE -ne 0) { throw "replay/query conformance failed" }
-
-  java-sample:
-    name: Java sample
-    needs: build
-    if: github.event_name != 'schedule'
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v7
-
-      - name: Download binaries
-        uses: actions/download-artifact@v8
-        with:
-          name: flex-odbc-binaries
-          path: artifacts
-
       - name: Install Java
+        if: matrix.key == 'java'
         uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -537,6 +482,7 @@ jobs:
           cache: maven
 
       - name: Test Java sample
+        if: matrix.key == 'java'
         run: mvn -B -f samples/java-sample/pom.xml verify
 
       - name: Cross-implementation host tiers over gRPC
@@ -547,7 +493,13 @@ jobs:
           $workspace = "${{ github.workspace }}"
           $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
           $dll = Join-Path $workspace "artifacts\flex_odbc_test.dll"
-          $sidecar = "java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$(Join-Path $workspace 'samples\java-sample\target\java-sidecar.jar')`""
+          $prefix = '${{ matrix.sidecar_prefix }}'
+          $path = Join-Path $workspace '${{ matrix.sidecar_path }}'
+          if ($prefix) {
+            $sidecar = $prefix + ' "' + $path + '"'
+          } else {
+            $sidecar = '"' + $path + '"'
+          }
 
           & $harness --dll $dll --sidecar $sidecar
           if ($LASTEXITCODE -ne 0) { throw "base conformance failed" }

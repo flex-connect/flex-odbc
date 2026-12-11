@@ -1,0 +1,19 @@
+name: Stage downloaded binaries
+description: Place the flex-odbc-binaries artifact where the test tiers expect it.
+
+runs:
+  using: composite
+  steps:
+    - name: Stage downloaded binaries
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = "Stop"
+        New-Item -ItemType Directory -Force -Path "target\release\config", "target\debug", "target\test-dll\debug" | Out-Null
+        Copy-Item "artifacts\flex_odbc.dll" "target\release\"
+        Copy-Item "artifacts\flex_odbc_setup.dll" "target\release\"
+        Copy-Item "artifacts\setup-schema.json" "target\release\config\"
+        Copy-Item "artifacts\flex-odbc-test-harness.exe" "target\debug\"
+        Copy-Item "artifacts\flex-odbc-mock-sidecar.exe" "target\debug\"
+        Copy-Item "artifacts\rust-sidecar.exe" "target\debug\"
+        # The Driver Manager tier registers and injects the test DLL.
+        Copy-Item "artifacts\flex_odbc_test.dll" "target\test-dll\debug\flex_odbc.dll"
