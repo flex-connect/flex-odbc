@@ -734,8 +734,25 @@ fn device_flow_values_never_appear_in_the_mock_report_diagnostics_or_stderr() {
     assert_eq!(polls.len(), 1);
     assert!(polls[0].has_field("device_code"));
     assert_eq!(polls[0].field("device_code"), None);
-    // The harness drains the sidecar's stderr into the test process but does
-    // not expose it, so the mock report file is the sidecar-side observable.
+    // The sidecar's captured stderr is bounded, so a chatty sidecar cannot
+    // exhaust the test process. The success response's device_code never
+    // reaches the sidecar, and the prompt values must stay off it too.
+    let tail = sidecar.stderr_tail();
+    assert!(
+        tail.contains("grpc listening on"),
+        "the stderr capture is live: {tail:?}"
+    );
+    for value in [
+        "scripted-device-code",
+        user_code.as_str(),
+        verification_uri.as_str(),
+        complete.as_str(),
+    ] {
+        assert!(
+            !tail.contains(value),
+            "sidecar stderr leaked {value:?}: {tail}"
+        );
+    }
     free_pair(env, dbc);
     drop(sidecar);
 }

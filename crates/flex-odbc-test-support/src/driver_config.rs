@@ -375,6 +375,12 @@ impl DriverConfigFixture {
         self.grpc.as_ref().map(GrpcForwarder::ca_path)
     }
 
+    /// The bounded stderr tail captured from every child this fixture's
+    /// forwarder spawned, or `None` when it started no forwarder.
+    pub fn stderr_tail(&self) -> Option<String> {
+        self.grpc.as_ref().map(GrpcForwarder::stderr_tail)
+    }
+
     /// The registry path relative to `HKCU`.
     pub fn base(&self) -> &str {
         &self.base

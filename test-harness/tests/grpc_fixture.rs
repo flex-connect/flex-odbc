@@ -417,6 +417,20 @@ fn fixture_ignores_the_retired_transport_variable() {
 }
 
 #[test]
+fn the_forwarder_captures_a_spawned_childs_stderr() {
+    let config = SidecarConfig::new(mock());
+    let environment = alloc_env();
+    // Allocating the environment accepts one connection, so the forwarder
+    // spawns one child. Its startup line must reach the bounded tail.
+    let tail = config.stderr_tail();
+    assert!(
+        tail.contains("grpc listening on"),
+        "the bounded stderr capture is live: {tail:?}"
+    );
+    expect_success(free_handle(SQL_HANDLE_ENV, environment), "free env");
+}
+
+#[test]
 fn retired_framing_mode_names_are_ignored() {
     let config = SidecarConfig::new(mock());
     config.set_mode("garbage");
