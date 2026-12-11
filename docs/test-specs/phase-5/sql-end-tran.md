@@ -396,7 +396,7 @@ direct-FFI tests. Resolve `SQLAllocHandle`, `SQLFreeHandle`, `SQLSetEnvAttr`,
    `exports_match_the_checked_in_list`, and `export_list_is_well_formed` tests
    cover the new symbol; also assert the `library.get(b"SQLEndTran\0")`
    resolution.
-2. **Config-failed ENV.** With `FLEX_ODBC_CONFIG` on `unusable_config`
+2. **Config-failed ENV.** With `DriverConfigFixture::unusable()`
    (reuse `config_failed_handles`), `SQLEndTran(SQL_HANDLE_ENV, env, SQL_COMMIT)`
    -> `SQL_SUCCESS`; also the allocated DBC under it is unconnected ->
    `08003`. Free the DBC and ENV.

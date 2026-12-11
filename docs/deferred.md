@@ -4078,6 +4078,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `export-check-bidirectional.md` is historical and stays as written. No code
   change.
 
+### 2026-12-10 — Stale ABI line numbers and out-of-scope spec paths remain — open
+- Found by: reviewer, during `5-docs-abi-test-paths`
+- Observed: the phase-2/4/5 path sweep repointed every `exports.rs` reference
+  at its owning domain file, but test-plan line numbers taken from the deleted
+  file remain (for example `docs/test-specs/phase-5/sql-array-binding.md:972`,
+  `sql-col-attribute-w.md:526`, `sql-column-privileges-w.md:603`,
+  `sql-columns-w.md:496`, `sql-describe-col-w.md:412`,
+  `sql-foreign-keys-w.md:568`), and the phase-6/phase-7 specs still name
+  `sdk/abi-tests/tests/exports.rs` (`phase-6/config-bad-driver-diagnostic.md:245`;
+  `phase-7/grpc-only-slice2-deadlines.md`, `grpc-only-slice3-fixtures.md`,
+  `grpc-only-slice4-flip.md`, `sqlcancel-statement.md`). Those files were
+  outside this task's phase-2/4/5 scope.
+- Expected: line references name the current file's line or drop the number,
+  and every spec names the owning domain file.
+- Needed: a docs-only follow-up when the phase-6/phase-7 specs are next
+  touched. No code change.
+
 ## Test environment cleanup (F10)
 
 ### 2026-12-07 — Conformance test files still mutate the environment without a guard — resolved

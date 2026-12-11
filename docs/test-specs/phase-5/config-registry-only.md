@@ -671,7 +671,7 @@ Coder (code, code-owned comments, fixtures, scripts, and the sample README):
   unchanged.
 - `crates/flex-odbc-test-support/src/lib.rs`, `Cargo.toml` - the fixture and
   windows-sys.
-- `sdk/abi-tests/tests/{exports,auth_abi}.rs` - fixture migration.
+- `sdk/abi-tests/tests/{connect,auth_abi}.rs` - fixture migration.
 - `test-harness/src/{lib,grpc_conformance,dm}.rs`,
   `test-harness/tests/{setup_config_dsn,setup_connection_tester,setup_provider,connection_driver_connect_prompt,dm_cli}.rs`.
 - `setup/src/config_dsn.rs`, `setup/Cargo.toml`.

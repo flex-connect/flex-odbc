@@ -973,8 +973,8 @@ All tests use the mock sidecar and the existing fixture harness, like
     expect a null `ValuePtr` to be `HY024` (unchanged) and set 2 to be
     `SQL_SUCCESS_WITH_INFO`/`01S02` with get 1; set 2 becomes `SQL_SUCCESS`
     with get 2.
-  - `get_diag_field_w_through_the_dll` (line 22125, in `sdk/abi-tests/tests/diagnostics.rs`): the warning-only
-    assertion at lines 22493-22500 uses `SQL_ATTR_ROW_ARRAY_SIZE = 2` as a
+  - `get_diag_field_w_through_the_dll` (in `sdk/abi-tests/tests/diagnostics.rs`): the warning-only
+    assertion uses `SQL_ATTR_ROW_ARRAY_SIZE = 2` as a
     substituted warning vehicle; switch it to a still-substituted attribute
     (for example `SQL_ATTR_CURSOR_TYPE` static) or assert the new success.
   - `attributes_through_the_dll` (line 19408): the single-row row-number
