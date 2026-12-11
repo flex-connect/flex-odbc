@@ -44,9 +44,9 @@ the spawn targets a truncated program. When the first parse strips the quotes
   default (`Windows`).
 - Built the harness and mock into a target directory whose path contains
   spaces: `cargo build -q -p flex-odbc-test-harness --target-dir
-  "C:\Users\xsgao\AppData\Local\Temp\flex odbc quoting probe\target"`.
+  "%TEMP%\flex odbc quoting probe\target"`.
 - Quoted value (as production builds it):
-  `cargo run -q -p flex-odbc-test-harness -- --library --sidecar '"C:\...\flex
+  `cargo run -q -p flex-odbc-test-harness -- --library --sidecar '"%TEMP%\flex
   odbc quoting probe\target\debug\flex-odbc-mock-sidecar.exe"'` printed
   `PASS  "<the quoted path>"` and `all 1 sidecar(s) passed` (exit 0). The
   harness echoed the exact quoted command line, so the embedded quotes survived

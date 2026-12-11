@@ -4312,6 +4312,24 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   roadmap D21 records the rule. Spec:
   `docs/test-specs/phase-7/sample-conformance-quoting.md`.
 
+### 2026-12-11 — Local sample tiers still pre-quote `--sidecar` through native marshalling — open
+- Found by: reviewer, while reviewing `7-sample-conformance-quoting` (Phase 7)
+- Observed: `scripts/test.ps1`'s local sample tiers still pass a pre-quoted
+  value through PowerShell's native `&` marshalling: the sequential
+  `cargo run ... --sidecar "\"$Sidecar\""` lines and the `Invoke-ParallelJobs`
+  `Start-Job` script block that forwards `$Job.Args` (which carry a pre-quoted
+  sample command) to `& $Job.FilePath @arguments`. On a workspace path that
+  contains spaces under Legacy `$PSNativeCommandArgumentPassing` (Windows
+  PowerShell 5.1, pwsh 7.2 and earlier) the first parse can split the value —
+  the failure the CI sample jobs no longer have (roadmap D21). The default
+  Windows/Standard mode is already safe, and GitHub's workspace has no spaces,
+  so CI is unaffected.
+- Expected: the local tiers should deliver the quoted `--sidecar` value through
+  both parses on any workspace path, like `scripts/sample-conformance.ps1`.
+- Needed: route the local tiers' harness launches through the same CRT-escaped
+  `ProcessStartInfo` path (for example a shared helper), in a separate tooling
+  PR. No driver, wire, sample, or baseline change.
+
 ### 2026-12-06 — A failed mode hides the other mode's conformance log — resolved
 - Found by: reviewer, while restructuring the sample conformance CI jobs
 - Observed: in each sample job's conformance step the non-zero-exit `throw`
