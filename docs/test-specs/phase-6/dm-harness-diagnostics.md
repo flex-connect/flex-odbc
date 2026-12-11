@@ -310,3 +310,20 @@ check a freed handle.
 - The required CI job on a provisioned Windows runner; task `6-dm-ci`, and the
   deferred item stays open.
 - Using freed or stale handles; the DM does not validate them.
+
+## Observation status (2026-12-11)
+
+Task `7-dm-wide-diagnostics-provisioned-run` owns the confirming run. The
+queue architect session still cannot execute `scripts/test-dm.ps1`: it is
+medium-integrity with no HKLM driver key, and script and registry execution
+are approval-blocked. A documentation-only pull request reports
+`docs_only=true`, so its own `ABI tests` job and the `dm-tier` gate are
+skipped and print no checks. The authoritative run is the most recent
+code-bearing `ABI tests` job (PR #459,
+https://github.com/flex-connect/flex-odbc/actions/runs/48890256568/job/150356942006),
+which runs `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
+`windows-latest`; it prints one `PASS` line per diagnostics and cleanup check,
+plus the childless connected-DBC `NOTE` with its observed SQLSTATE. The
+2026-12-07 `docs/deferred.md` entry carries the run link and stays open until
+those lines are copied from the job log. Until then the expectations below
+remain reference-derived recorded output, not observations.
