@@ -642,8 +642,8 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
   remove exactly what it created in the existing `finally` (including
   `-VerifyCleanup`). The healthy invocation keeps the override unset.
   `scripts/test.ps1` stays hermetic and
-  DM-free. Running the observations by default keeps the required
-  `dm-tier` CI job green without a workflow edit.
+  DM-free. Running the observations by default keeps the
+  `dm-tier` gate green without a workflow edit.
 - `docs/deferred.md`: update the existing 2026-12-06 "The DM path for a
   config-failure diagnostic is untested" entry (do not add a duplicate) with
   the observed chains: date, command, shape, entrypoint, each record's
@@ -651,7 +651,7 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
   record order/state is recorded output, not a frozen host expectation, and
   that the direct-FFI `IM002`/`IM001` contract is unchanged. If the provisioned
   run is unavailable locally, record the exact command and leave the entry
-  open for the `dm-tier` confirmation.
+  open for the `ABI tests` confirmation.
 - No changes to `sdk/`, `proto/`, `samples/`, `tools/sqlserver-baseline/`,
   `test-data/expected/`, `REQUIRED_SCENARIOS`, `PENDING_REPLAY`, or any
   direct-FFI expectation.
@@ -686,8 +686,27 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
 The harness mode and the script provisioning landed in `2606dca`. The local
 session that added them could not execute `scripts/test-dm.ps1` (script and
 registry execution require approval), so no chain is recorded here yet. The
-required CI `dm-tier` job runs
-`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on every PR and
-prints the four chains; copy them into the 2026-12-06 `docs/deferred.md` entry
-when the job log is available. The chain and its pass-through vs
+CI `ABI tests` job runs
+`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on every
+code-bearing pull request (the `dm-tier` gate depends on that job) and prints
+the four chains; copy them into the 2026-12-06 `docs/deferred.md` entry when
+the job log is available. The chain and its pass-through vs
 dm-substituted classification are recorded output, not a frozen expectation.
+
+### Observation status (2026-12-11)
+
+The first provisioned run (PR #249, task `6-dm-config-failure-diagnostic`)
+showed an empty DBC diagnostic chain, so the harness now falls back to the ENV
+chain and accepts an empty chain on both handles as `unobserved` (`a25a99f0`).
+The queue architect session that owns
+`6-dm-config-failure-provisioned-run` still cannot execute
+`scripts/test-dm.ps1`: it is medium-integrity with no HKLM driver key, and
+script and registry execution are approval-blocked. That task's change is
+documentation-only, so `changes` reports `docs_only=true` and the `ABI tests`
+job and the `dm-tier` gate are skipped on its own pull request. The
+authoritative confirming run is the most recent code-bearing `ABI tests` job:
+PR #435,
+https://github.com/flex-connect/flex-odbc/actions/runs/48861140547/job/150255099671,
+which ran `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
+`windows-latest`. The 2026-12-06 `docs/deferred.md` entry carries the run link
+and stays open until the four chains are copied from the job log.
