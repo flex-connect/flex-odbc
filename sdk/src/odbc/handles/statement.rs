@@ -407,6 +407,10 @@ pub struct Statement {
     /// stores the query that `SQLExecute` re-runs; the host keeps the text as
     /// part of the statement's prepared state.
     prepared_query: Mutex<Option<String>>,
+    /// The original text of the last successful direct execute, retained while
+    /// its cursor is live so `SQLDescribeParam` can parse its markers. A
+    /// directly executed statement stays unprepared for `SQLExecute`.
+    direct_executed_query: Mutex<Option<String>>,
     /// The column metadata the prepare reply installed. Closing an executed
     /// prepared statement's cursor restores the IRD from these columns.
     prepared_columns: Mutex<Vec<Column>>,
@@ -451,6 +455,7 @@ impl Statement {
             row_count: AtomicIsize::new(UNKNOWN_ROW_COUNT),
             prepared: AtomicBool::new(false),
             prepared_query: Mutex::new(None),
+            direct_executed_query: Mutex::new(None),
             prepared_columns: Mutex::new(Vec::new()),
             ard: Arc::new(Descriptor::implicit(DescriptorKind::Ard, handle)),
             apd: Arc::new(Descriptor::implicit(DescriptorKind::Apd, handle)),
@@ -570,6 +575,7 @@ impl Statement {
     pub fn reset_execution(&self) {
         self.row_count.store(UNKNOWN_ROW_COUNT, Ordering::Release);
         self.executed.store(false, Ordering::Release);
+        *lock(&self.direct_executed_query) = None;
     }
 
     /// Record a successful execute and the row count it cached, with or
@@ -577,6 +583,19 @@ impl Statement {
     pub fn mark_executed(&self, row_count: SQLLEN) {
         self.row_count.store(row_count, Ordering::Release);
         self.executed.store(true, Ordering::Release);
+    }
+
+    /// Retain the original text of a successful direct execute so its
+    /// parameter markers stay describable while the cursor is live.
+    pub fn mark_direct_executed(&self, query: String) {
+        *lock(&self.direct_executed_query) = Some(query);
+    }
+
+    /// Whether `SQLDescribeParam` may run: a successful prepare installed a
+    /// query, or a successful direct execute retained its text while the
+    /// cursor is live.
+    pub fn can_describe(&self) -> bool {
+        self.is_prepared() || lock(&self.direct_executed_query).is_some()
     }
 
     /// The 1-based number of the row the cursor is positioned on, or `None`

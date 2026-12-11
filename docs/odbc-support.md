@@ -63,7 +63,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLPrepare`, `SQLPrepareW` | Supported | Installs the IRD and keeps the ARD; an open cursor is `24000`; server-side validation is deferred to `SQLExecute`. |
 | `SQLBindParameter` | Partial | Input parameters only. Output, input/output, and streamed kinds are `HYC00`; the conversion matrix is a subset of the reference. |
 | `SQLNumParams` | Supported | Counts `?` markers in the prepared text, skipping literals, delimited identifiers, and comments. |
-| `SQLDescribeParam` | Supported | Sidecar-backed; `HY010` before a successful prepare; describing after `SQLExecDirect` is `HY010` (deferred). |
+| `SQLDescribeParam` | Supported | Sidecar-backed; `HY010` before a successful prepare or direct execute; a live direct-execute cursor is describable, and closing it or a failed execute returns to `HY010`. |
 
 ## Column metadata
 

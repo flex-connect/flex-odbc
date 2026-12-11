@@ -518,6 +518,30 @@ public class CsvBackendTests
     }
 
     [Fact]
+    public void DescribeParamAnswersAfterASuccessfulDirectExecute()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+        OperationResponse executed = backend.ExecDirect(
+            connectionId,
+            1,
+            "select name from customers where customer_id = ?",
+            0,
+            new[] { IntegerParameter(1, 2) });
+        Assert.True(executed.Success, executed.SqlState);
+
+        DescribeParamResponse first = backend.DescribeParam(connectionId, 1, 1);
+        Assert.True(first.Success);
+        Assert.Equal(10UL, first.Parameter.ColumnSize);
+        // The retained text is the original query, so its single marker
+        // answers parameter 1 and a number past it is 07009.
+        Assert.Equal("07009", backend.DescribeParam(connectionId, 1, 2).SqlState);
+
+        // Freeing the statement drops the retained direct-execute text.
+        Assert.True(backend.FreeStmt(connectionId, 1).Success);
+        Assert.Equal("HY010", backend.DescribeParam(connectionId, 1, 1).SqlState);
+    }
+
+    [Fact]
     public void ExecuteRunsThePreparedQuery()
     {
         (CsvBackend backend, ulong connectionId) = Connected();
