@@ -113,7 +113,7 @@ is `replay: n/a`, `portability: n/a`.
 | Case | Tier | File / test | Change | Expected outcome |
 | --- | --- | --- | --- | --- |
 | `grammar_protocol_is_case_insensitive` | unit | `sdk/src/config.rs::tests::registry_grpc_parses_endpoint_and_protocol` | accept `protobuf`, `PROTOBUF`, `Protobuf` with a valid endpoint | config loads; no `IM001` |
-| `grammar_missing_endpoint` | unit + ABI | `sdk/src/config.rs` missing-endpoint test; `sdk/abi-tests/tests/exports.rs::config_grammar_failures_surface_im001_on_connect` | key has `ProtocolType=protobuf` only; the ABI test writes this shape | config error `IM001`; host-only env; connect `IM001` |
+| `grammar_missing_endpoint` | unit + ABI | `sdk/src/config.rs` missing-endpoint test; `sdk/abi-tests/tests/connect.rs::config_grammar_failures_surface_im001_on_connect` | key has `ProtocolType=protobuf` only; the ABI test writes this shape | config error `IM001`; host-only env; connect `IM001` |
 | `grammar_missing_protocol` | unit + ABI | same files | key has a valid `TransportEndpoint` only; the ABI test writes this shape | `IM001`; message names `protocol.type` |
 | `grammar_non_protobuf_protocol` | unit + ABI | `sdk/src/config.rs::registry_non_protobuf_protocol_im001`; ABI matrix | `ProtocolType=carrier-pigeon` | `IM001`; message names `protocol.type` |
 | `grammar_unparseable_endpoint` | unit + ABI | `sdk/src/config.rs::tests::registry_unparseable_endpoint_im001`; ABI `config_grammar_failures_surface_im001_on_connect` adds a `not-a-url` shape | `TransportEndpoint=not-a-url` | `IM001`; message contains `transport.endpoint` |
@@ -135,7 +135,7 @@ is `replay: n/a`, `portability: n/a`.
 | `ipc_deadline_grpc_fate` | harness | `test-harness/tests/ipc_deadline.rs` `slow_reply...`, `query_timeout...`, `login_timeout...`, `connection_timeout_*` | delete the `uses_pipe` guards and the `process_exited` assertions | `HYT00`/`HYT01` on the documented handle, bounded elapsed time, session usable after expiry |
 | `ipc_pipe_fate_tests_deleted` | harness | `ipc_deadline.rs::hung_sidecar_times_out_and_later_calls_fail_fast`, `blocked_frame_write_is_bounded_by_the_deadline`, `freeing_the_environment_reaps_a_wrapper_tree` | delete the tests | the pipe kill/reap and wrapper-tree assertions no longer exist |
 | `pipe_framing_tests_deleted` | harness | `transport_failures.rs::pipe_framing_failures` | delete the test | the six framing modes are not exercised anywhere |
-| `abi_grpc_only` | ABI | `sdk/abi-tests/Cargo.toml`; `exports.rs`, `auth_abi.rs`, `oauth_abi.rs` | delete the `grpc` feature; delete the pipe-only cancel test | the suite is green with no feature and no `FLEX_ODBC_TEST_TRANSPORT`; same SQLSTATEs as slice 3 |
+| `abi_grpc_only` | ABI | `sdk/abi-tests/Cargo.toml`; the ABI domain test files (`connect.rs`, `statement.rs`, `catalog.rs`, `diagnostics.rs`, `timeouts.rs`), `auth_abi.rs`, `oauth_abi.rs` | delete the `grpc` feature; delete the pipe-only cancel test | the suite is green with no feature and no `FLEX_ODBC_TEST_TRANSPORT`; same SQLSTATEs as slice 3 |
 | `cross_impl_grpc_only` | cross-implementation | `test-harness/src/main.rs`; `grpc_conformance.rs` | no `--grpc` gate; `--sidecar` starts each gRPC server once and runs the lifecycle plus the requested waves | Rust, C#, Java base/replay/queries green; per command `PASS  <command>` and `all N sidecar(s) passed`; replay and queries `0 failed`; exit 0 |
 | `rust_sample_grpc_default` | sample | `samples/rust-sample/src/lib.rs`, `grpc.rs`; `src/transport/`, `src/server.rs` | always `grpc::run`; delete the pipe loop/frame codec; `--grpc` is unknown | `cargo test -p flex-odbc-rust-sample` green; TLS flags parse; `--grpc` rejected |
 | `csharp_sample_grpc_default` | sample | `Program.cs`, `Server/GrpcOptions.cs`, `Server/SidecarServer.cs`, `Transport/FrameCodec.cs` | always `GrpcMode.Run`; delete the pipe loop/frame codec; `--odbc` stays a backend flag | `dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj` green; `--grpc` rejected |
@@ -417,7 +417,7 @@ The only intended remaining hits are:
 - tests that prove a retired input is rejected or ignored:
   `test-harness/tests/cli_usage.rs`, `grpc_conformance.rs` (`--grpc` unknown),
   `grpc_fixture.rs` (registry key absence, stale env, retired mode),
-  `sdk/src/config.rs` and `sdk/abi-tests/tests/exports.rs` (stale-key shapes),
+  `sdk/src/config.rs` and `sdk/abi-tests/tests/connect.rs` (stale-key shapes),
   `crates/flex-odbc-test-support/tests/driver_config.rs` (former property-name
   map), and the `scripts/test.ps1` audit/assertion text itself;
 - `--grpc` in the sample tests that assert it is rejected;

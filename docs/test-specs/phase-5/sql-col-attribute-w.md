@@ -514,20 +514,21 @@ customer_id`.
 
 ### `sdk/abi-tests/tests/statement.rs::col_attribute_w_through_the_dll`
 
-Mirror `describe_col_w_through_the_dll` (line 2169) and
-`col_attribute_through_the_dll` (line 2999): the same `CONFIG_ENV_LOCK`,
+Mirror `describe_col_w_through_the_dll` (line 873) and
+`col_attribute_through_the_dll` (line 1667): the same `CONFIG_ENV_LOCK`,
 temporary `driver.properties`, `mock_sidecar_path()`, `library()`, and cleanup.
 Add:
 
-- Resolve `b"SQLColAttributeW\0"`. The existing `ColAttributeFn` (line 93) is
+- Resolve `b"SQLColAttributeW\0"`. The existing `ColAttributeFn` (line 103) is
   already the right signature: `(SqlHandle, u16, u16, *mut c_void, i16,
   *mut i16, *mut isize) -> SqlReturn`. No new type is needed; `CharacterAttributePtr`
   is passed as a `[u16]` buffer cast to `*mut c_void`.
-- Reuse `wide(text) -> Vec<u16>` (line 6132) and `diagnostic_state` (line 6144)
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line 986)
   with the ANSI `GetDiagRecFn` for `01004`/`HY090`/`HY091`/`07009`/`07005`/`HY010`.
 - Add the missing `SQL_DESC_*` constants used (`SQL_DESC_LABEL` 18,
   `SQL_DESC_TYPE_NAME` 14, `SQL_DESC_TABLE_NAME` 15, `SQL_DESC_LITERAL_PREFIX`
-  27, `SQL_DESC_LITERAL_SUFFIX` 28); only 2/1001/1011 exist today (line 191).
+  27, `SQL_DESC_LITERAL_SUFFIX` 28); only 2/1001/1011 exist today
+  (`common/mod.rs`, line 496).
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `ExecDirectFn`, `PrepareFn`,
   `CloseCursorFn`, `FreeStmtFn`, and ANSI `ColAttributeFn`. No `MOCK_SIDECAR_*`

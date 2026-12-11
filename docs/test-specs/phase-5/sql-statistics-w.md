@@ -556,16 +556,16 @@ report `SQL_NULL_DATA`.
 
 ### `sdk/abi-tests/tests/catalog.rs::statistics_w_through_the_dll`
 
-Mirror `statistics_through_the_dll` (line 9552) and
-`primary_keys_w_through_the_dll` (line 9961): the same `CONFIG_ENV_LOCK`,
+Mirror `statistics_through_the_dll` (line 3351) and
+`primary_keys_w_through_the_dll` (line 11809): the same `CONFIG_ENV_LOCK`,
 temporary `driver.properties`, `mock_sidecar_path()`, `library()`, and cleanup.
 Add:
 
 - `type StatisticsWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16,
   *mut u16, i16, *mut u16, i16, u16, u16) -> SqlReturn;` and resolve
   `b"SQLStatisticsW\0"`.
-- Reuse `wide(text) -> Vec<u16>` (line 16173) and `diagnostic_state` (line
-  16896) with the existing ANSI `GetDiagRecFn`.
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line
+  986) with the existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `StatisticsFn` (ANSI), `NumResultColsFn`,
   `DescribeColFn`, `FetchFn`, `GetDataFn`, `CloseCursorFn`, `RowCountFn`,
@@ -699,7 +699,7 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/catalog.rs::statistics_through_the_dll` (line 9552: the
+- `sdk/abi-tests/tests/catalog.rs::statistics_through_the_dll` (line 3351: the
   13-column catalog, the `customers` table statistic and `PK_customers` index,
   the `SQL_INDEX_UNIQUE` form, the literal `c%` probe, the required-`TableName`
   `HY009`, the negative-length `HY090`, the open-cursor `24000` gate,
@@ -790,7 +790,7 @@ brief.
   `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
   script export array to grow. `exports_all_entrypoints` then covers the
   symbol. Add `StatisticsWFn` (beside
-  `StatisticsFn`, line 204) and `statistics_w_through_the_dll`.
+  `StatisticsFn`, line 259) and `statistics_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 70 exports" -> "the 71 exports"

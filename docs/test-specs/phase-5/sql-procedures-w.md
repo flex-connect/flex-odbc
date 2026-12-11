@@ -523,16 +523,16 @@ read with ANSI `SQLGetData` (`SQL_C_CHAR` for the name columns and `REMARKS`,
 
 ### `sdk/abi-tests/tests/catalog.rs::procedures_w_through_the_dll`
 
-Mirror `procedures_through_the_dll` (line 9977) and
-`statistics_w_through_the_dll` (line 10357): the same `CONFIG_ENV_LOCK`,
+Mirror `procedures_through_the_dll` (line 5396) and
+`statistics_w_through_the_dll` (line 10745): the same `CONFIG_ENV_LOCK`,
 temporary `driver.properties`, `mock_sidecar_path()`, `library()`, and cleanup.
 Add:
 
 - `type ProceduresWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16,
   *mut u16, i16, *mut u16, i16) -> SqlReturn;` and resolve
   `b"SQLProceduresW\0"`.
-- Reuse `wide(text) -> Vec<u16>` (line 17648) and `diagnostic_state` (line
-  18371) with the existing ANSI `GetDiagRecFn`.
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line
+  986) with the existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `ProceduresFn` (ANSI), `NumResultColsFn`,
   `DescribeColFn`, `FetchFn`, `GetDataFn`, `CloseCursorFn`, `RowCountFn`,
@@ -658,7 +658,7 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/catalog.rs::procedures_through_the_dll` (line 9977: the
+- `sdk/abi-tests/tests/catalog.rs::procedures_through_the_dll` (line 5396: the
   eight-column catalog, both sample procedures, the literal catalog versus the
   schema/procedure patterns, the `HY090` negative length, the open-cursor
   `24000` gate, prepared-state clearing, and the invalid handles).
@@ -739,7 +739,7 @@ brief.
   `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
   script export array to grow. `exports_all_entrypoints` then covers the
   symbol. Add `ProceduresWFn` (beside
-  `ProceduresFn`, line 215) and `procedures_w_through_the_dll`.
+  `ProceduresFn`, line 294) and `procedures_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 72 exports" -> "the 73 exports"

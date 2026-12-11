@@ -402,14 +402,14 @@ query is `select credit_limit from customers order by customer_id`.
 
 ### `sdk/abi-tests/tests/statement.rs::describe_col_w_through_the_dll`
 
-Mirror `describe_col_through_the_dll` (lines 1959-2155) and
+Mirror `describe_col_through_the_dll` (line 677) and
 `exec_direct_w_through_the_dll`: the same `CONFIG_ENV_LOCK`, temporary
 `driver.properties`, `mock_sidecar_path()`, `library()`, and cleanup. Add:
 
 - `type DescribeColWFn = unsafe extern "system" fn(SqlHandle, u16, *mut u16,
   i16, *mut i16, *mut i16, *mut usize, *mut i16, *mut i16) -> SqlReturn;` and
   resolve `b"SQLDescribeColW\0"`.
-- Reuse `wide(text) -> Vec<u16>` (line 5487) and `diagnostic_state` (line 5499)
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line 986)
   with the existing ANSI `GetDiagRecFn` for `01004`/`HY090`/`07009`/`07005`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `ExecDirectFn`, `PrepareFn`, `CloseCursorFn`, and

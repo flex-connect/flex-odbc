@@ -530,14 +530,14 @@ PRIVILEGE and IS_GRANTABLE (`SQL_VARCHAR`). Rows are read with ANSI `SQLGetData`
 
 ### `sdk/abi-tests/tests/catalog.rs::table_privileges_w_through_the_dll`
 
-Mirror `table_privileges_through_the_dll` (line 10431) and the wide-filter shape
-of `procedure_columns_w_through_the_dll` (line 11182): the same
+Mirror `table_privileges_through_the_dll` (line 5759) and the wide-filter shape
+of `procedure_columns_w_through_the_dll` (line 8824): the same
 `CONFIG_ENV_LOCK`, temporary `driver.properties`, `mock_sidecar_path()`,
 `library()`, and cleanup. Add:
 
 - `type TablePrivilegesWFn = unsafe extern "system" fn(SqlHandle, *mut u16,
   i16, *mut u16, i16, *mut u16, i16) -> SqlReturn;` beside `TablePrivilegesFn`
-  (line 255) and resolve `b"SQLTablePrivilegesW\0"`.
+  (line 296) and resolve `b"SQLTablePrivilegesW\0"`.
 - Reuse `wide(text) -> Vec<u16>`, `diagnostic_state`, and the existing ANSI
   `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
@@ -754,7 +754,7 @@ brief.
   `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
   script export array to grow. `exports_all_entrypoints` then covers the
   symbol. Add
-  `TablePrivilegesWFn` (beside `TablePrivilegesFn`, line 255) and
+  `TablePrivilegesWFn` (beside `TablePrivilegesFn`, line 296) and
   `table_privileges_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.

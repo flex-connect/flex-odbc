@@ -486,14 +486,14 @@ with ANSI `SQLGetData` (`SQL_C_CHAR` for text, `SQL_C_SLONG` for DATA_TYPE).
 
 ### `sdk/abi-tests/tests/catalog.rs::columns_w_through_the_dll`
 
-Mirror `tables_w_through_the_dll` (line 6067) and `columns_through_the_dll`
-(line 6941): the same `CONFIG_ENV_LOCK`, temporary `driver.properties`,
+Mirror `tables_w_through_the_dll` (line 818) and `columns_through_the_dll`
+(line 1678): the same `CONFIG_ENV_LOCK`, temporary `driver.properties`,
 `mock_sidecar_path()`, `library()`, and cleanup. Add:
 
 - `type ColumnsWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16, *mut
   u16, i16, *mut u16, i16, *mut u16, i16) -> SqlReturn;` and resolve
   `b"SQLColumnsW\0"`.
-- Reuse `wide(text) -> Vec<u16>` (line 9243) and `diagnostic_state` (line 9255)
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line 986)
   with the existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `ColumnsFn` (ANSI), `NumResultColsFn`,

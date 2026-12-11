@@ -558,15 +558,15 @@ report `SQL_NULL_DATA`.
 
 ### `sdk/abi-tests/tests/catalog.rs::foreign_keys_w_through_the_dll`
 
-Mirror `primary_keys_w_through_the_dll` (line 9376) and
+Mirror `primary_keys_w_through_the_dll` (line 11809) and
 `columns_w_through_the_dll`: the same `CONFIG_ENV_LOCK`, temporary
 `driver.properties`, `mock_sidecar_path()`, `library()`, and cleanup. Add:
 
 - `type ForeignKeysWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16,
   *mut u16, i16, *mut u16, i16, *mut u16, i16, *mut u16, i16, *mut u16, i16)
   -> SqlReturn;` and resolve `b"SQLForeignKeysW\0"`.
-- Reuse `wide(text) -> Vec<u16>` (line 13175) and `diagnostic_state` (line
-  13187) with the existing ANSI `GetDiagRecFn`.
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line
+  986) with the existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `ForeignKeysFn` (ANSI; add it beside
   `PrimaryKeysFn` if absent), `NumResultColsFn`, `DescribeColFn`, `FetchFn`,
@@ -785,8 +785,8 @@ brief.
   `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
   script export array to grow. `exports_all_entrypoints` then covers the
   symbol. Add `ForeignKeysFn` (beside
-  `PrimaryKeysFn`, line 184) and `ForeignKeysWFn` (beside `PrimaryKeysWFn`,
-  line 186), and add `foreign_keys_w_through_the_dll`.
+  `PrimaryKeysFn`, line 255) and `ForeignKeysWFn` (beside `PrimaryKeysWFn`,
+  line 257), and add `foreign_keys_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 57 exports" -> "the 58 exports"

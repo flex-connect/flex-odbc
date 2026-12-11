@@ -969,17 +969,16 @@ All tests use the mock sidecar and the existing fixture harness, like
 - `test-harness/tests/connection_get_info.rs` — **no change**:
   `SQL_GETDATA_EXTENSIONS` stays 3.
 - `sdk/abi-tests/tests/statement.rs`
-  - `wide_attributes_through_the_dll` (line 20608): lines 21146-21172 currently
-    expect a null `ValuePtr` to be `HY024` (unchanged) and set 2 to be
+  - `wide_attributes_through_the_dll` (line 4829) currently expects a null
+    `ValuePtr` to be `HY024` (unchanged) and set 2 to be
     `SQL_SUCCESS_WITH_INFO`/`01S02` with get 1; set 2 becomes `SQL_SUCCESS`
     with get 2.
   - `get_diag_field_w_through_the_dll` (in `sdk/abi-tests/tests/diagnostics.rs`): the warning-only
     assertion uses `SQL_ATTR_ROW_ARRAY_SIZE = 2` as a
     substituted warning vehicle; switch it to a still-substituted attribute
     (for example `SQL_ATTR_CURSOR_TYPE` static) or assert the new success.
-  - `attributes_through_the_dll` (line 19408): the single-row row-number
-    expectations at lines 19669-19725 stay; block cases are added in the new
-    tests.
+  - `attributes_through_the_dll` (line 3573): the single-row row-number
+    expectations stay; block cases are added in the new tests.
 - Documentation outside this fixture (architect/coder): the row-wise spec's
   deferred list, `docs/deferred.md`'s row-wise/array entry (narrow it to array
   binding, now reference-derived), `.claude/rules/odbc-behavior.md`'s

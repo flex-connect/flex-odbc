@@ -457,14 +457,14 @@ The five columns are TABLE_CAT, TABLE_SCHEM, TABLE_NAME, TABLE_TYPE, REMARKS.
 
 ### `sdk/abi-tests/tests/catalog.rs::tables_w_through_the_dll`
 
-Mirror `tables_through_the_dll` (line 5833): the same `CONFIG_ENV_LOCK`,
+Mirror `tables_through_the_dll` (line 614): the same `CONFIG_ENV_LOCK`,
 temporary `driver.properties`, `mock_sidecar_path()`, `library()`, and cleanup.
 Add:
 
 - `type TablesWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16, *mut
   u16, i16, *mut u16, i16, *mut u16, i16) -> SqlReturn;` and resolve
   `b"SQLTablesW\0"`.
-- Reuse `wide(text) -> Vec<u16>` (line 8356) and `diagnostic_state` (line 8368)
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line 986)
   with the existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `TablesFn` (ANSI), `NumResultColsFn`,

@@ -242,7 +242,7 @@ as-is and is not asserted here (architect can confirm; see handoff).
 
 ## Required ABI tests
 
-One line per test, in `sdk/abi-tests/tests/exports.rs`. Each test takes
+One line per test, in `sdk/abi-tests/tests/connect.rs`. Each test takes
 `CONFIG_ENV_LOCK`, sets `FLEX_ODBC_CONFIG`, and removes it on drop so a panic
 does not leak the process-global variable. The mock sidecar is deliberately not
 configured, which proves no sidecar is spawned for a config failure.

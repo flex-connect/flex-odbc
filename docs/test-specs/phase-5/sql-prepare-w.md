@@ -459,7 +459,7 @@ through the architect as a new fixture commit.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/statement.rs::prepare_through_the_dll` (lines 3178-3317):
+- `sdk/abi-tests/tests/statement.rs::prepare_through_the_dll` (line 2967):
   null text `HY009`; `-5` `HY090`; a two-column prepare installs 2 IRD columns;
   `set nocount on` reports 0; `SQLExecDirect` over the statement then prepare is
   `24000`; `SQLCloseCursor` makes it preparable; null handle and disconnect are

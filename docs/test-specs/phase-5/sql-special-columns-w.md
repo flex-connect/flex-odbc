@@ -617,16 +617,16 @@ report `SQL_NULL_DATA`.
 
 ### `sdk/abi-tests/tests/catalog.rs::special_columns_w_through_the_dll`
 
-Mirror `special_columns_through_the_dll` (line 10540) and
-`statistics_w_through_the_dll` (line 16361): the same
+Mirror `special_columns_through_the_dll` (line 3742) and
+`statistics_w_through_the_dll` (line 10745): the same
 `DriverConfigFixture::with_sidecar`, `mock_sidecar_path()`, `library()`, and
 cleanup. Add:
 
 - `type SpecialColumnsWFn = unsafe extern "system" fn(SqlHandle, i16, *mut u16,
   i16, *mut u16, i16, *mut u16, i16, i16, i16) -> SqlReturn;` beside
-  `SpecialColumnsFn` (line 256) and resolve `b"SQLSpecialColumnsW\0"`.
-- Reuse `wide(text) -> Vec<u16>` (line 24302) and `diagnostic_state` (line
-  26261) with the existing ANSI `GetDiagRecFn`.
+  `SpecialColumnsFn` (line 270) and resolve `b"SQLSpecialColumnsW\0"`.
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line
+  986) with the existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `SpecialColumnsFn` (ANSI),
   `NumResultColsFn`, `DescribeColFn`, `FetchFn`, `GetDataFn`, `CloseCursorFn`,

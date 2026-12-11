@@ -652,7 +652,7 @@ sidecar `42S02` record from `select 1 FAIL` with `MOCK_SIDECAR_MESSAGE=ab😀cd`
 
 ### `sdk/abi-tests/tests/diagnostics.rs::get_diag_field_w_through_the_dll`
 
-Mirror `get_diag_rec_w_through_the_dll` (line 6139): the same
+Mirror `get_diag_rec_w_through_the_dll` (line 11): the same
 `CONFIG_ENV_LOCK`, temporary `driver.properties`, `mock_sidecar_path()`,
 `library()`, and cleanup. Add:
 
@@ -661,8 +661,8 @@ Mirror `get_diag_rec_w_through_the_dll` (line 6139): the same
   `SQLGetDiagField` exports share this signature (`DiagInfoPtr` is
   `SQLPOINTER` in both). Resolve `b"SQLGetDiagFieldW\0"`, and resolve
   `b"SQLGetDiagField\0"` with the same type for parity.
-- Reuse the existing `GetDiagRecFn` and `diagnostic_state` (line 6837) to prove
-  no record was posted, and `wide(&str) -> Vec<u16>` (line 6825) for text.
+- Reuse the existing `GetDiagRecFn` and `diagnostic_state` (line 986) to prove
+  no record was posted, and `wide(&str) -> Vec<u16>` (line 974) for text.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `SetAttrFn` (used as `SQLSetStmtAttr`), `DriverConnectFn`, `ExecDirectFn`,
   `ExecDirectWFn`, `DisconnectFn`, and `GetDiagRecFn`.
@@ -768,7 +768,7 @@ STMT is already invalid, so free only the DBC and ENV under the lock and remove
 ### F2: `SQL_DIAG_RETURNCODE` after truncation warnings
 
 Each of the eight entrypoint tests below resolves `b"SQLGetDiagField\0"` as the
-existing `GetDiagFieldFn` (line 41) and asserts the header immediately after the
+existing `GetDiagFieldFn` (line 46) and asserts the header immediately after the
 truncation case the test already has. `SQL_DIAG_RETURNCODE` (value 1) is a
 header field: `RecNumber` 0 (ignored), `BufferLength` 0, and a null
 `StringLengthPtr` are sufficient. The assertion returns `SQL_SUCCESS` and writes
@@ -786,23 +786,23 @@ assert_eq!(
 assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 ```
 
-- `get_cursor_name_through_the_dll` (line 25328): after the `BufferLength` 4
-  truncation at 25412-25425, read on `SQL_HANDLE_STMT`/`stmt`.
-- `get_cursor_name_w_through_the_dll` (25577): after 25656-25669, on
-  `SQL_HANDLE_STMT`/`stmt`.
-- `native_sql_through_the_dll` (25853): after 25984-26004, on
+- `get_cursor_name_through_the_dll` (line 6215): after the `BufferLength` 4
+  truncation, read on `SQL_HANDLE_STMT`/`stmt`.
+- `get_cursor_name_w_through_the_dll` (line 6467): after its `BufferLength` 4
+  truncation, on `SQL_HANDLE_STMT`/`stmt`.
+- `native_sql_through_the_dll` (line 6747): after its truncation, on
   `SQL_HANDLE_DBC`/`dbc`.
-- `native_sql_w_through_the_dll` (26161): after 26311-26331, on
+- `native_sql_w_through_the_dll` (line 7071): after its truncation, on
   `SQL_HANDLE_DBC`/`dbc`.
-- `get_desc_field_w_through_the_dll` (30004): after the 8-byte truncation at
-  30111-30119, on `SQL_HANDLE_STMT`/`stmt` (the implicit IRD's diagnostics post
+- `get_desc_field_w_through_the_dll` (line 11179): after the 8-byte truncation,
+  on `SQL_HANDLE_STMT`/`stmt` (the implicit IRD's diagnostics post
   to its parent statement).
-- `get_desc_rec_through_the_dll` (28705): after the 4-byte name truncation at
-  28848-28869, on `SQL_HANDLE_DESC`/`ird`.
-- `get_desc_rec_w_through_the_dll` (29079): after 29225-29246, on
+- `get_desc_rec_through_the_dll` (line 9595): after the 4-byte name truncation,
+  on `SQL_HANDLE_DESC`/`ird`.
+- `get_desc_rec_w_through_the_dll` (line 9985): after its name truncation, on
   `SQL_HANDLE_DESC`/`ird`.
-- `get_desc_field_through_the_dll` (28159): this test's `SQL_DESC_NAME` read at
-  28574 uses a 256-byte buffer and does not truncate today. Add a short
+- `get_desc_field_through_the_dll` (line 9013): this test's `SQL_DESC_NAME` read
+  uses a 256-byte buffer and does not truncate today. Add a short
   (`BufferLength` 4) `SQL_DESC_NAME` read that returns
   `SQL_SUCCESS_WITH_INFO`/`01004` (mirroring the ANSI `col_attribute` and
   `get_desc_rec` four-byte cases), then assert the header on
@@ -812,7 +812,7 @@ assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
 `get_desc_field` and `get_desc_rec` are shared helpers with one ANSI export and
 one W export each, so the wide tests need their own assertion: the helper's code
 path is identical, but an ANSI-only test would not cover the W export's caller
-wiring. `col_attribute_through_the_dll` (4611-4624) is the existing pattern for
+wiring. `col_attribute_through_the_dll` (line 1667) is the existing pattern for
 this assertion.
 
 ### Unit tests
