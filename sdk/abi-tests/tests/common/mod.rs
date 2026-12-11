@@ -392,6 +392,10 @@ pub const SQL_ATTR_ODBC_VERSION: i32 = 200;
 pub const SQL_ATTR_OUTPUT_NTS: i32 = 10001;
 pub const SQL_ATTR_CONNECTION_POOLING: i32 = 201;
 pub const SQL_ATTR_CP_MATCH: i32 = 202;
+/// The defined `SQL_ATTR_CP_MATCH` values; the driver rejects both with
+/// `HYC00`.
+pub const SQL_CP_STRICT_MATCH: usize = 0;
+pub const SQL_CP_RELAXED_MATCH: usize = 1;
 pub const SQL_ATTR_MAX_ROWS: i32 = 1;
 pub const SQL_ATTR_ROW_NUMBER: i32 = 14;
 pub const SQL_ATTR_ACCESS_MODE: i32 = 101;

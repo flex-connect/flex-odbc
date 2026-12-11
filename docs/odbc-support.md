@@ -27,8 +27,8 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLFreeHandle` | Supported | ENV sends `free_env` and closes the channel; freeing a parent with live children is `HY010`; a stale token is `SQL_INVALID_HANDLE`. |
 | `SQLAllocEnv`, `SQLAllocConnect` | Supported | ODBC 2.x wrappers mapped to `SQLAllocHandle`. |
 | `SQLFreeEnv`, `SQLFreeConnect` | Supported | ODBC 2.x wrappers mapped to `SQLFreeHandle`. |
-| `SQLSetEnvAttr` | Supported | `SQL_ATTR_ODBC_VERSION` (`SQL_OV_ODBC2`/`SQL_OV_ODBC3`) is set before connections are allocated. `SQL_ATTR_OUTPUT_NTS` accepts `SQL_TRUE` host-locally (no request, no stored state, allowed at any time), `SQL_FALSE` is `HYC00`, and any other value is `HY024`. Any other attribute is `HY092`. |
-| `SQLGetEnvAttr` | Supported | Host-local. Reads `SQL_ATTR_ODBC_VERSION` (default `SQL_OV_ODBC3`) and the fixed `SQL_ATTR_OUTPUT_NTS` = `SQL_TRUE`; `SQL_ATTR_CP_MATCH` is `HYC00`, other attributes `HY092`. Integer output ignores `BufferLength` and `StringLengthPtr`; a null `ValuePtr` succeeds. |
+| `SQLSetEnvAttr` | Supported | `SQL_ATTR_ODBC_VERSION` (`SQL_OV_ODBC2`/`SQL_OV_ODBC3`) is set before connections are allocated. `SQL_ATTR_OUTPUT_NTS` accepts `SQL_TRUE` host-locally (no request, no stored state, allowed at any time), `SQL_FALSE` is `HYC00`, and any other value is `HY024`. `SQL_ATTR_CP_MATCH` is `HYC00` (valid ODBC 3.0 attribute implemented by the Driver Manager, no request or stored state); any other attribute is `HY092`. |
+| `SQLGetEnvAttr` | Supported | Host-local. Reads `SQL_ATTR_ODBC_VERSION` (default `SQL_OV_ODBC3`) and the fixed `SQL_ATTR_OUTPUT_NTS` = `SQL_TRUE`; `SQL_ATTR_CP_MATCH` is `HYC00`, matching the setter, and other attributes are `HY092`. Integer output ignores `BufferLength` and `StringLengthPtr`; a null `ValuePtr` succeeds. |
 
 ## Connect and diagnostics
 

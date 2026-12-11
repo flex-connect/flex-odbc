@@ -70,6 +70,10 @@ pub const SQL_ATTR_OUTPUT_NTS: SQLINTEGER = 10001;
 pub const SQL_ATTR_ODBC_VERSION: SQLINTEGER = 200;
 pub const SQL_ATTR_CONNECTION_POOLING: SQLINTEGER = 201;
 pub const SQL_ATTR_CP_MATCH: SQLINTEGER = 202;
+/// The defined `SQL_ATTR_CP_MATCH` values. The driver does not implement the
+/// attribute, so both are rejected with `HYC00`.
+pub const SQL_CP_STRICT_MATCH: SQLUINTEGER = 0;
+pub const SQL_CP_RELAXED_MATCH: SQLUINTEGER = 1;
 
 /// `SQLSetStmtAttr`/`SQLGetStmtAttr` identifiers.
 pub const SQL_ATTR_QUERY_TIMEOUT: SQLINTEGER = 0;
