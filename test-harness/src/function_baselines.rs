@@ -520,6 +520,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "row_count_after_zero_row_delete",
     "row_count_after_execute_update",
     "row_count_after_update_nocount",
+    "row_count_after_execute_update_nocount",
     "bind_col_char_target",
     "bind_col_wchar_target",
     "bind_col_integer_target",

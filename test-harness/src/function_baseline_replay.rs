@@ -479,6 +479,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "set_cursor_name_w_quoted_case_variant",
         "known capture/host deviation: SQLSRV32 compares quoted cursor names case-insensitively (3C000); the host follows the reference's case-sensitive quoted-identifier rule (docs/deferred.md)",
     ),
+    (
+        "row_count_after_execute_update_nocount",
+        "prepared searched DML under SET NOCOUNT ON: OperationResponse.affected_rows_unavailable (field 10) and the mock/sample DML NOCOUNT reply are not implemented yet; the host must cache -1 instead of the prepared non-query fallback 0 (docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.

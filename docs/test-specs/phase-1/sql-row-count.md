@@ -12,10 +12,20 @@ driver (`SQLSRV32.DLL` 10.00.26100, DBMS 16.00.4245).
 
 The fixture appends seven scenarios to the end of the `Metadata` domain list
 (after `row_count_null_handle`), regenerates
-`test-data/expected/function-baselines.json` (790 scenarios), and records a
-`PENDING_REPLAY` entry for each scenario whose affected-row path does not exist
-yet. No flex-odbc implementation exists for the DML counts; every outcome below
-is the captured SQL Server / Driver Manager behavior.
+`test-data/expected/function-baselines.json` (790 scenarios at that commit), and
+records a `PENDING_REPLAY` entry for each scenario whose affected-row path did
+not exist yet. No flex-odbc implementation exists for the DML counts; every
+outcome below is the captured SQL Server / Driver Manager behavior.
+
+This extension (task `1-sql-row-count-nocount-prepared`) adds the prepared
+analogue of the NOCOUNT probe. A prepared searched DML executed under
+`SET NOCOUNT ON` must cache `-1`, but the wire could not distinguish a
+suppressed count from a count that does not apply, so the host cached the
+prepared non-query fallback `0` (recorded deviation in `docs/deferred.md`). The
+extension adds the additive `OperationResponse.affected_rows_unavailable` wire
+flag, one captured scenario appended after `row_count_after_update_nocount`
+(`row_count_after_execute_update_nocount`), and a `PENDING_REPLAY` entry until
+the flag, the mock, and the three CSV backends set it.
 
 `SQLRowCount` takes only a handle and a numeric output pointer, so it has no
 wide (`SQL...W`) form and no ANSI/wide entrypoint split.
@@ -108,30 +118,67 @@ SQL_UPDATE_BY_BOOKMARK, or SQL_DELETE_BY_BOOKMARK, or if the *Operation*
 argument in the previous call to **SQLSetPos** was not SQL_UPDATE or
 SQL_DELETE, the value of \**RowCountPtr* is driver-defined.
 
-## Wire contract: `OperationResponse.affected_rows`
+### SQLExecute (related; this extension's rule)
 
-This task adds one additive field to `OperationResponse` (the coder's change,
-not the tester's):
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17,
+for the prepared-DML path that sets the cached count.
+
+Returns:
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NEED_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, SQL_NO_DATA, SQL_INVALID_HANDLE, or SQL_PARAM_DATA_AVAILABLE.
+
+Comments:
+
+If **SQLExecute** executes a searched update, insert, or delete statement that
+does not affect any rows at the data source, the call to **SQLExecute** returns
+SQL_NO_DATA.
+
+The `-1` fallback for an unavailable affected-row count is in the
+`SQLRowCount` *RowCountPtr* rule above. Together they mean a prepared searched
+DML executed by `SQLExecute` caches its affected-row count, or `-1` when that
+count is not available (for example `SET NOCOUNT ON`), exactly like the
+directly executed form.
+
+## Wire contract: `OperationResponse.affected_rows` and `affected_rows_unavailable`
+
+This task adds two additive fields to `OperationResponse` (the coder's change,
+not the tester's). Field 9 landed with the searched-DML fixture; field 10 is
+this extension's flag:
 
 ```proto
-optional uint64 affected_rows = 9;  // rows affected by a searched DML; absent otherwise
+optional uint64 affected_rows = 9;              // rows affected by a searched DML; absent otherwise
+optional bool   affected_rows_unavailable = 10; // searched DML whose count the backend cannot report
 ```
 
-The host contract:
+Field 10 must not reuse the `Cell` fields 2/3, and no existing field changes.
+`affected_rows_unavailable` present and true means: the operation was a searched
+DML whose affected-row count the backend cannot report (the backend honored
+`SET NOCOUNT ON`). The host caches `-1` for both `SQLExecDirect` and
+`SQLExecute`.
 
-- `SUCCESS` or `SUCCESS_WITH_INFO` with `affected_rows` present: the host
-  caches that value as the `SQLRowCount` value; a `SUCCESS_WITH_INFO` reply
-  posts its warning SQLSTATE normally.
-- `NO_DATA` (a zero-row `INSERT`/`UPDATE`/`DELETE`): `SQLExecDirect` returns
-  `SQL_NO_DATA` with no diagnostic. The host caches `affected_rows` when the
-  field is present, otherwise `0`. The capture confirms `SQLRowCount` returns
-  `SQL_SUCCESS`/`0` after `SQL_NO_DATA`.
-- A reply without `affected_rows` keeps the existing page-based rule: `0` for
-  an empty initial page, `-1` for a non-empty SELECT or a non-query, and the
-  prepared non-query stays `0`. This keeps protocol-v1 sidecars working and is
-  also the `SET NOCOUNT ON` path (captured `-1`).
+The host contract, in precedence order:
+
+- `affected_rows` (field 9) present: the host caches that value as the
+  `SQLRowCount` value. A `SUCCESS_WITH_INFO` reply posts its warning SQLSTATE
+  normally; a `NO_DATA` reply (a zero-row `INSERT`/`UPDATE`/`DELETE`) returns
+  `SQL_NO_DATA` with no diagnostic. A present `affected_rows` wins even when
+  `affected_rows_unavailable` is also set.
+- `affected_rows` absent and `affected_rows_unavailable` true: the host caches
+  `-1` (the reference's "not available" value) for a direct or prepared
+  searched DML. A `SUCCESS` or `SUCCESS_WITH_INFO` reply behaves normally
+  otherwise.
+- Both absent: the existing page-based rule is unchanged: `0` for an empty
+  initial page, `-1` for a non-empty SELECT or a direct non-query, and `0` for
+  a prepared non-query. This keeps protocol-v1 sidecars working. A DDL or other
+  non-query whose count does not apply must not set the flag, so it keeps this
+  fallback.
 - An `affected_rows` value above `SQLLEN`'s range is a malformed reply:
   `SQL_ERROR`/`HY000`, like a malformed page.
+- The flag is additive and every existing decoder ignores it. A protocol-v1
+  sidecar that never sets it keeps today's behavior; the prepared NOCOUNT
+  deviation remains until the sidecar sets it.
 
 ## Semantics from the reference
 
@@ -140,6 +187,10 @@ The host contract:
   `SQLBulkOperations`, and for the `SQL_UPDATE`/`SQL_DELETE` operations of
   `SQLSetPos`, the value is the number of affected rows or `-1` when that number
   is not available.
+- `SQLExecute` executes a prepared searched update, insert, or delete and
+  returns `SQL_NO_DATA` when it affects no rows. The row count cached by
+  `SQLExecute` follows the same rule as the direct form: the affected count, or
+  `-1` when it is not available (for example `SET NOCOUNT ON`).
 - `SQLExecute`, `SQLExecDirect`, `SQLBulkOperations`, `SQLSetPos`, and
   `SQLMoreResults` set `SQL_DIAG_ROW_COUNT` and cache the row count.
   `SQLRowCount` returns the cached value. The cache is valid until the
@@ -165,7 +216,9 @@ All scenarios are Phase 1 and are matched only on their `role: "assert"` steps.
 Setup steps (`alloc_env`, `set_env_attr`, `alloc_dbc`, `connect`, `alloc_stmt`,
 and the DDL/DML state-reproduction calls) are skipped by the matcher; the SQL
 Server `connect` warning records are not asserted. The seven new scenarios are
-appended after `row_count_null_handle`, the end of the `Metadata` domain list.
+appended after `row_count_null_handle`; this extension appends
+`row_count_after_execute_update_nocount` after `row_count_after_update_nocount`,
+the end of the `Metadata` domain list.
 
 Existing (Phase 0a / earlier Phase 1 fixture):
 
@@ -221,6 +274,11 @@ Added by this fixture:
   setup, then execute the searched UPDATE and ask for the count; proves the
   count is unavailable (`-1`) when the server suppresses it. NOCOUNT is
   connection-scoped and this scenario has its own connection.
+- `row_count_after_execute_update_nocount` (flex / portable; this extension) —
+  `set nocount on` in setup, then prepare the searched UPDATE, `SQLExecute` it,
+  and ask for the count; proves the prepared path also caches `-1` rather than
+  the prepared non-query fallback `0`. It is the prepared analogue of
+  `row_count_after_update_nocount`, which stays golden and unchanged.
 
 A prepared-but-not-executed statement is not a separate scenario: the reference
 requires an execute before `SQLRowCount`, so the prepared state is the same
@@ -247,13 +305,18 @@ samples so replay reproduces the same server-visible behavior:
   (`SQL_NO_DATA`).
 - `set nocount on` — the setup non-query that makes a later affected-row count
   unavailable.
+- `row_count_after_execute_update_nocount` reuses `set nocount on` and
+  `update customers set name = name where customer_id <= 2`: it prepares and
+  executes the same value-preserving UPDATE under NOCOUNT, so the persistent
+  fixture is unchanged.
 
 The UPDATE self-assignment leaves every persistent `customers`/`orders` value
 unchanged, and the INSERT/DELETE touch only the connection-scoped temp table, so
 the persistent fixture and the query tier are unaffected. Each new scenario was
-captured twice and produced an identical record. See "Capture status" for why
-the checked-in baseline was regenerated with the tool's merge mode rather than
-one monolithic run.
+captured twice and produced an identical record; the extension's scenario was
+captured twice with an identical result. See "Capture status" for why the
+checked-in baseline was regenerated with the tool's merge mode rather than one
+monolithic run.
 
 ## Expected outcomes
 
@@ -296,6 +359,9 @@ From `test-data/expected/function-baselines.json`. `—` means no SQLSTATE and n
 | `row_count_after_execute_update` | `row_count` | `SQLRowCount(stmt)` | `SQL_SUCCESS` | — | 2 | return, result |
 | `row_count_after_update_nocount` | `exec_direct_2` | `SQLExecDirect(stmt, "update customers set name = name where customer_id <= 2")` | `SQL_SUCCESS` | — | — | return |
 | `row_count_after_update_nocount` | `row_count` | `SQLRowCount(stmt)` | `SQL_SUCCESS` | — | -1 | return, result |
+| `row_count_after_execute_update_nocount` | `prepare` | `SQLPrepare(stmt, "update customers set name = name where customer_id <= 2")` | `SQL_SUCCESS` | — | — | return |
+| `row_count_after_execute_update_nocount` | `execute` | `SQLExecute(stmt)` | `SQL_SUCCESS` | — (null) | — | return, sql_state |
+| `row_count_after_execute_update_nocount` | `row_count` | `SQLRowCount(stmt)` | `SQL_SUCCESS` | — | -1 | return, result |
 
 Captured (unmatched) detail:
 
@@ -313,6 +379,9 @@ Captured (unmatched) detail:
   returns `SQL_SUCCESS`/`0`.
 - The `SET NOCOUNT ON` path records an ordinary `SQL_SUCCESS` for the UPDATE but
   `SQLRowCount` returns `SQL_SUCCESS`/`-1`; no diagnostic is posted.
+- The prepared NOCOUNT extension records the same shape: `SQLPrepare` and
+  `SQLExecute` are `SQL_SUCCESS`, `SQLExecute` posts no SQLSTATE, and
+  `SQLRowCount` returns `SQL_SUCCESS`/`-1`.
 - The seven new records were each captured twice and are byte-identical. The
   checked-in baseline has 790 scenarios (the 783 pre-existing records plus the
   seven appended); the fixture diff is add-only. See "Capture status".
@@ -320,7 +389,7 @@ Captured (unmatched) detail:
 ## Capture status
 
 The monolithic `functions --no-load` run with no filter did not complete at the
-current 790-scenario catalog size. Three attempts that ran the whole catalog in
+then-current 790-scenario catalog size. Three attempts that ran the whole catalog in
 one process aborted with exit code 116 at *different* later, unrelated
 scenarios (for example `get_type_info_all_types` and
 `fetch_scroll_rows_fetched_zero_no_data`) and printed no
@@ -340,6 +409,15 @@ and inserted the new records in `Catalog` order. `git diff --numstat` on the
 baseline shows insertions only; no existing record changed. The remaining 783
 records are the previous, already-reviewed capture from the same driver,
 database, and data loader.
+
+This extension repeats the merge mode because the monolithic run still does not
+complete. At this commit the catalog held 828 records (the 790 plus records
+added by later landed functions). `functions --no-load --capture
+row_count_after_execute_update_nocount` was run twice; both runs captured the
+record with identical output (identical file hash), re-serialized every existing
+record unchanged, and inserted the new record in `Catalog` order after
+`row_count_after_update_nocount`. `git diff --numstat` reports 163 insertions
+and 0 deletions, so the baseline is add-only and now holds 829 scenarios.
 
 ## Why the row count is `-1` for SELECT, `0` for an empty result, and the affected count for DML
 
@@ -361,7 +439,10 @@ matches it:
 - UPDATE/DELETE matching no rows: `SQLExecDirect` is `SQL_NO_DATA` and
   `SQLRowCount` is `0` (the count is available and is zero);
 - UPDATE with `SET NOCOUNT ON`: `-1` (the number of affected rows is not
-  available), exactly the reference's "or -1" fallback.
+  available), exactly the reference's "or -1" fallback;
+- the prepared form of the NOCOUNT UPDATE: also `-1`; the capture confirms
+  `SQLExecute` must not turn an unavailable count into the prepared non-query
+  `0`.
 
 No reference/capture conflict exists for these paths: the reference's DML
 meaning and its `-1` fallback both match SQL Server.
@@ -389,10 +470,12 @@ sidecar and holds no object lock across I/O.
   statement needs the minimal "last execute succeeded" state that
   `SQLNumResultCols` also requires.
 - **Value precedence:** a cached `affected_rows` from the last execute wins.
-  Otherwise apply the page-based rule: `0` for an empty initial result page
-  (zero-row SELECT), `-1` for a non-empty SELECT or non-query, and `0` for a
-  prepared non-query executed by `SQLExecute`. The `SET NOCOUNT ON` DML has no
-  `affected_rows`, so it falls to the non-query `-1`.
+  Otherwise, when the reply set `affected_rows_unavailable`, cache `-1` for a
+  direct or prepared searched DML. Otherwise apply the page-based rule: `0` for
+  an empty initial result page (zero-row SELECT), `-1` for a non-empty SELECT or
+  non-query, and `0` for a prepared non-query executed by `SQLExecute`. The
+  direct `SET NOCOUNT ON` DML already reaches `-1` through the non-query
+  fallback; the prepared form needs the flag because its fallback is `0`.
 - **`SQL_NO_DATA`:** `SQLExecDirect` returns `SQL_NO_DATA` with no diagnostic
   and marks the statement executed; `SQLRowCount` then succeeds with the cached
   `affected_rows` (or `0` when absent).
@@ -429,42 +512,45 @@ sidecar and holds no object lock across I/O.
   (`function_baselines_replay_against_the_mock`) drives
   `function_baseline_replay::replay_document` against the mock sidecar; the
   harness CLI runs the same set with `--replay`.
-- Mock/sample work for the coder: teach the mock sidecar and the three CSV
-  samples the exact DML SQL texts above so `exec_direct`/`execute` return
-  `affected_rows` (or `NO_DATA`), with no result/page for a DML. The mock's
-  `exec-success-with-info` mode gains an `affected_rows` value for the
-  mock-only warning case.
-- `PENDING_REPLAY` entries this spec adds: six —
-  `row_count_after_update`, `row_count_after_insert`, `row_count_after_delete`,
-  `row_count_after_zero_row_update`, `row_count_after_zero_row_delete`, and
-  `row_count_after_execute_update`. Each is pending on the `affected_rows`/
-  `NO_DATA` implementation and mock DML modeling (task
-  `1-sql-row-count-searched-dml`). `row_count_after_update_nocount` is **not**
-  pending: it already replays green today (the mock's demo-page fallback yields
-  `-1`, the captured NOCOUNT value), so it joins the golden pin now and must
-  stay green after the mock models the DML (the mock must reply without
-  `affected_rows` for that SQL text).
+- Mock/sample work for the searched-DML fixture (landed): the mock sidecar and
+  the three CSV samples model the exact DML SQL texts above so
+  `exec_direct`/`execute` return `affected_rows` (or `NO_DATA`), with no
+  result/page for a DML. The mock's `exec-success-with-info` mode gains an
+  `affected_rows` value for the mock-only warning case.
+- Mock/sample work for this extension: the mock sidecar and the Rust, C#, and
+  Java CSV backends must set `affected_rows_unavailable` (true) on the reply to
+  a searched DML whose affected-row count the backend suppresses because
+  `SET NOCOUNT ON` ran on that connection. This covers both `exec_direct` and
+  `execute`. A DDL or other non-query whose count does not apply must not set
+  the flag, so its page-based fallback is unchanged. The three backends keep
+  connection-scoped NOCOUNT state and clear it on disconnect/free.
+- `PENDING_REPLAY` entries this extension adds: one —
+  `row_count_after_execute_update_nocount`, pending on the
+  `affected_rows_unavailable` flag plus the mock/sample prepared-DML NOCOUNT
+  reply (task `1-sql-row-count-nocount-prepared`). The six searched-DML
+  scenarios have landed and moved to the golden pin;
+  `row_count_after_update_nocount` stays green (the direct non-query fallback
+  yields `-1`) and is unchanged.
 - Assertions: `step_matches` over the steps above; setup steps are skipped.
-  The new scenarios assert the captured `2`/`1`/`2`/`0`/`0`/`2`/`-1` values and
-  the `SQL_NO_DATA` return with a null SQLSTATE.
-- Fixture-commit totals against the mock over the 790 catalog scenarios:
-  650 are flex/portable, of which 602 replay green and 48 are `PENDING_REPLAY`
-  (42 pre-existing plus the six added here); the other 140 are excluded by
-  policy (131 flex/non-portable and 9 capture-only). 0 failed.
-  `row_count_after_update_nocount` is in the golden
-  `replayable_scenarios_are_the_expected_set`; the six pending entries are not
-  and the golden list is otherwise unchanged.
-- Harness run: `cargo test -p flex-odbc-test-harness -- --test-threads=1` —
-  every test binary reports `ok`, 0 failed; the two replay integration tests
-  (`function_baselines_replay_against_the_mock`,
-  `explicit_pending_entries_still_fail_replay`) pass.
-- Mock readiness today: the exact DML SQL is unmodeled, so `exec_direct` falls
-  through to the synthesized demo result/page and `SQLRowCount` reports `-1`;
-  `execute` of the prepared UPDATE is `HY000` ("unknown query"). That is why the
-  six scenarios are red and pending until the coder models them.
-- When the coder adds `affected_rows` and the mock/sample DML replies, the six
-  `PENDING_REPLAY` entries must be removed in the same implementation commit and
-  the six scenarios join the golden pin. If any one deviates, do not delete a
+  The searched-DML scenarios assert the captured `2`/`1`/`2`/`0`/`0`/`2`/`-1`
+  values and the `SQL_NO_DATA` return with a null SQLSTATE. This extension
+  asserts `SQLPrepare`/`SQLExecute` `SQL_SUCCESS` and `SQLRowCount`
+  `SQL_SUCCESS`/`-1`.
+- Fixture-commit totals: the catalog now holds 829 scenarios; this extension
+  adds one flex/portable scenario and one `PENDING_REPLAY` entry. The golden
+  `replayable_scenarios_are_the_expected_set` is otherwise unchanged.
+- Harness run: `cargo test -p flex-odbc-test-harness --lib` and
+  `cargo test -p flex-odbc-test-harness --test function_baseline_replay --
+  --test-threads=1` both report `ok`, 0 failed. The latter re-validates the new
+  pending entry with `explicit_pending_entries_still_fail_replay`: the scenario
+  still fails because the host caches the prepared non-query fallback `0`.
+- Mock readiness today: the mock already tracks connection-scoped NOCOUNT and
+  omits `affected_rows` from the prepared UPDATE's reply. The host then caches
+  the prepared non-query fallback `0`; the captured `-1` is the awaited
+  behavior. That is why the scenario is red and pending.
+- When the coder adds `affected_rows_unavailable` and the mock/sample replies,
+  the `PENDING_REPLAY` entry must be removed in the same implementation commit
+  and the scenario joins the golden pin. If it deviates, do not delete a
   matched field: keep it pending with the deviation reason and record it in
   `docs/deferred.md`.
 
@@ -472,13 +558,14 @@ Per-scenario outcome:
 
 | Scenario | Classification | Outcome |
 |---|---|---|
-| `row_count_after_update` | flex / portable | `PENDING_REPLAY`: `affected_rows`/mock DML not implemented; green when `SQLRowCount` reports 2. |
-| `row_count_after_insert` | flex / portable | `PENDING_REPLAY`: `affected_rows`/mock DML not implemented; green when `SQLRowCount` reports 1. |
-| `row_count_after_delete` | flex / portable | `PENDING_REPLAY`: `affected_rows`/mock DML not implemented; green when `SQLRowCount` reports 2. |
-| `row_count_after_zero_row_update` | flex / portable | `PENDING_REPLAY`: `NO_DATA`/`affected_rows` not implemented; green when the execute is `SQL_NO_DATA` with no SQLSTATE and the count is 0. |
-| `row_count_after_zero_row_delete` | flex / portable | `PENDING_REPLAY`: `NO_DATA`/`affected_rows` not implemented; green when the execute is `SQL_NO_DATA` with no SQLSTATE and the count is 0. |
-| `row_count_after_execute_update` | flex / portable | `PENDING_REPLAY`: `SQLExecute` has no prepared-DML `affected_rows` caching yet; green when the execute succeeds and the count is 2. |
-| `row_count_after_update_nocount` | flex / portable | golden now: replays green because the reply has no `affected_rows` and the non-query fallback is -1; must stay green after the DML modeling. |
+| `row_count_after_update` | flex / portable | golden: the searched-DML fixture landed; replays green with `SQLRowCount` 2. |
+| `row_count_after_insert` | flex / portable | golden: replays green with `SQLRowCount` 1. |
+| `row_count_after_delete` | flex / portable | golden: replays green with `SQLRowCount` 2. |
+| `row_count_after_zero_row_update` | flex / portable | golden: replays green with `SQL_NO_DATA` and count 0. |
+| `row_count_after_zero_row_delete` | flex / portable | golden: replays green with `SQL_NO_DATA` and count 0. |
+| `row_count_after_execute_update` | flex / portable | golden: the prepared-DML `affected_rows` caching landed; replays green with count 2. |
+| `row_count_after_update_nocount` | flex / portable | golden: the direct non-query fallback yields -1; unchanged by this extension. |
+| `row_count_after_execute_update_nocount` | flex / portable | `PENDING_REPLAY`: `affected_rows_unavailable` and the mock/sample NOCOUNT reply are not implemented; green when the prepared execute caches -1. |
 
 ## Conflicts / pending
 
@@ -490,11 +577,20 @@ Per-scenario outcome:
 - **Null `RowCountPtr` is undefined and omitted.** The reference defines no
   behavior for a null output pointer; no scenario was added and the host guards
   the pointer.
-- **Searched-DML counts — captured, implementation pending.** The reference and
-  the capture agree (`2`/`1`/`2`, `0` after `SQL_NO_DATA`, `-1` with NOCOUNT).
-  The six implementation-dependent scenarios are `PENDING_REPLAY` with the
-  reason above; the `docs/deferred.md` "SQLRowCount for searched DML needs the
+- **Searched-DML counts — captured and landed.** The reference and the capture
+  agree (`2`/`1`/`2`, `0` after `SQL_NO_DATA`, `-1` with NOCOUNT). The six
+  implementation-dependent scenarios have moved from `PENDING_REPLAY` to the
+  golden pin; the `docs/deferred.md` "SQLRowCount for searched DML needs the
   response status shape" item is resolved by the `affected_rows` wire contract.
+- **Prepared NOCOUNT — captured, implementation pending.** The capture returns
+  `-1` for the prepared searched UPDATE under `SET NOCOUNT ON`, matching the
+  reference's "not available" rule. The host currently caches the prepared
+  non-query fallback `0` because the wire cannot distinguish a suppressed count
+  from a count that does not apply (the `docs/deferred.md` "Prepared searched
+  DML under SET NOCOUNT ON reports 0 instead of -1" item). The
+  `affected_rows_unavailable` flag resolves it;
+  `row_count_after_execute_update_nocount` is `PENDING_REPLAY` with the reason
+  above until the flag, the mock, and the three CSV backends set it.
 - **Success-with-info is mock-only.** SQL Server does not warn on a searched
   DML, so no DML `SUCCESS_WITH_INFO` step is captured; the coder covers it with
   the extended `exec_direct_status_success_with_info` host/sidecar test.
