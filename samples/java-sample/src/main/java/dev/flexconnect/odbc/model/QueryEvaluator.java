@@ -14,7 +14,12 @@ public final class QueryEvaluator {
         this.data = data;
     }
 
-    public QuerySelection evaluate(QueryCatalog.Spec spec) {
+    /**
+     * Apply {@code spec}, observing {@code cancel} before every scanned source
+     * row. A null return means the call was cancelled before the rows were
+     * complete.
+     */
+    public QuerySelection evaluate(QueryCatalog.Spec spec, CancelToken cancel) {
         List<DataRow> rows;
         switch (spec.kind()) {
             case EMPTY:
@@ -23,64 +28,69 @@ public final class QueryEvaluator {
                 rows = new ArrayList<>();
                 break;
             case CUSTOMER_IDS:
-                rows = customerIdRows();
+                rows = customerIdRows(cancel);
                 break;
             case CUSTOMER_NAMES:
-                rows = nameRows();
+                rows = nameRows(cancel);
                 break;
             case CUSTOMER_NAME_BY_ID:
-                rows = customerNameByIdRows(spec.customerId());
+                rows = customerNameByIdRows(spec.customerId(), cancel);
                 break;
             case CUSTOMER_ID_AND_NAME:
-                rows = customerIdNameRows();
+                rows = customerIdNameRows(cancel);
                 break;
             case CUSTOMER_IDS_FIRST_TWO:
-                rows = firstRows(customerIdRows(), 2);
+                rows = firstRows(customerIdRows(cancel), 2);
                 break;
             case CUSTOMER_ID_NAME_FIRST_TWO:
-                rows = firstRows(customerIdNameRows(), 2);
+                rows = firstRows(customerIdNameRows(cancel), 2);
                 break;
             case ORDER_IDS_FIRST_THREE:
-                rows = firstColumns(orderTypeRows(), 3, 1);
+                rows = firstColumns(orderTypeRows(cancel), 3, 1);
                 break;
             case ORDER_IDS_CUSTOMERS_REVENUE_FIRST_THREE:
-                rows = firstColumns(orderTypeRows(), 3, 3);
+                rows = firstColumns(orderTypeRows(cancel), 3, 3);
                 break;
             case NULLABLE_VALUE:
                 rows = List.of(DataRow.of(DataCell.NULL));
                 break;
             case NULLABLE_VALUES:
-                rows = nullableValueRows();
+                rows = nullableValueRows(cancel);
                 break;
             case CUSTOMER_TYPES:
-                rows = customerTypeRows();
+                rows = customerTypeRows(cancel);
                 break;
             case ORDER_TYPES:
-                rows = orderTypeRows();
+                rows = orderTypeRows(cancel);
                 break;
             case ORDER_REVENUES:
-                rows = orderRevenueRows();
+                rows = orderRevenueRows(cancel);
                 break;
             case COUNTRY_REVENUE:
-                rows = countryRevenueRows();
+                rows = countryRevenueRows(cancel);
                 break;
             case CREDIT_LIMITS:
-                rows = singleCustomerColumn(customer -> DataCell.decimal(customer.creditLimit()));
+                rows = singleCustomerColumn(
+                    customer -> DataCell.decimal(customer.creditLimit()), cancel);
                 break;
             case RATINGS:
-                rows = singleCustomerColumn(customer -> DataCell.real(customer.rating()));
+                rows = singleCustomerColumn(
+                    customer -> DataCell.real(customer.rating()), cancel);
                 break;
             case ACTIVE_FLAGS:
-                rows = singleCustomerColumn(customer -> DataCell.bit(customer.active()));
+                rows = singleCustomerColumn(
+                    customer -> DataCell.bit(customer.active()), cancel);
                 break;
             case CREATED_AT_VALUES:
-                rows = singleCustomerColumn(customer -> DataCell.timestamp(customer.createdAt()));
+                rows = singleCustomerColumn(
+                    customer -> DataCell.timestamp(customer.createdAt()), cancel);
                 break;
             case COUNTRIES:
-                rows = singleCustomerColumn(customer -> DataCell.text(customer.country()));
+                rows = singleCustomerColumn(
+                    customer -> DataCell.text(customer.country()), cancel);
                 break;
             case CUSTOMER_METADATA:
-                rows = customerMetadataRows();
+                rows = customerMetadataRows(cancel);
                 break;
             case BINARY_VALUE:
                 rows = List.of(DataRow.of(DataCell.binary(new byte[] {0x00, 0x01, (byte) 0xff})));
@@ -119,6 +129,9 @@ public final class QueryEvaluator {
                 rows = new ArrayList<>();
                 break;
         }
+        if (rows == null) {
+            return null;
+        }
         return new QuerySelection(spec.schema(), rows);
     }
 
@@ -129,25 +142,34 @@ public final class QueryEvaluator {
     }
 
     private List<DataRow> singleCustomerColumn(
-            java.util.function.Function<Customer, DataCell> cell) {
+            java.util.function.Function<Customer, DataCell> cell, CancelToken cancel) {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(cell.apply(customer)));
         }
         return rows;
     }
 
-    private List<DataRow> nullableValueRows() {
+    private List<DataRow> nullableValueRows(CancelToken cancel) {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(DataCell.NULL));
         }
         return rows;
     }
 
-    private List<DataRow> customerMetadataRows() {
+    private List<DataRow> customerMetadataRows(CancelToken cancel) {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(
                 DataCell.timestamp(customer.createdAt()),
                 DataCell.bit(customer.active()),
@@ -156,28 +178,37 @@ public final class QueryEvaluator {
         return rows;
     }
 
-    private List<DataRow> customerIdRows() {
+    private List<DataRow> customerIdRows(CancelToken cancel) {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(DataCell.integer(customer.customerId())));
         }
         return rows;
     }
 
-    private List<DataRow> nameRows() {
+    private List<DataRow> nameRows(CancelToken cancel) {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(DataCell.text(customer.name())));
         }
         return rows;
     }
 
-    private List<DataRow> customerNameByIdRows(Long customerId) {
+    private List<DataRow> customerNameByIdRows(Long customerId, CancelToken cancel) {
         List<DataRow> rows = new ArrayList<>();
         if (customerId == null) {
             return rows;
         }
         for (Customer customer : sortedCustomers()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             if (customer.customerId() == customerId) {
                 rows.add(DataRow.of(DataCell.text(customer.name())));
             }
@@ -185,9 +216,12 @@ public final class QueryEvaluator {
         return rows;
     }
 
-    private List<DataRow> customerIdNameRows() {
+    private List<DataRow> customerIdNameRows(CancelToken cancel) {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(
                 DataCell.integer(customer.customerId()),
                 DataCell.text(customer.name())));
@@ -195,9 +229,12 @@ public final class QueryEvaluator {
         return rows;
     }
 
-    private List<DataRow> customerTypeRows() {
+    private List<DataRow> customerTypeRows(CancelToken cancel) {
         List<DataRow> rows = new ArrayList<>();
         for (Customer customer : sortedCustomers()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(
                 DataCell.integer(customer.customerId()),
                 DataCell.text(customer.name()),
@@ -211,10 +248,16 @@ public final class QueryEvaluator {
     }
 
     private static List<DataRow> firstRows(List<DataRow> rows, int count) {
+        if (rows == null) {
+            return null;
+        }
         return List.copyOf(rows.subList(0, Math.min(count, rows.size())));
     }
 
     private static List<DataRow> firstColumns(List<DataRow> rows, int rowCount, int columnCount) {
+        if (rows == null) {
+            return null;
+        }
         List<DataRow> selected = new ArrayList<>();
         for (DataRow row : firstRows(rows, rowCount)) {
             selected.add(new DataRow(row.cells().subList(0, columnCount)));
@@ -222,11 +265,14 @@ public final class QueryEvaluator {
         return selected;
     }
 
-    private List<DataRow> orderTypeRows() {
+    private List<DataRow> orderTypeRows(CancelToken cancel) {
         List<Order> sorted = new ArrayList<>(data.orders());
         sorted.sort(Comparator.comparingLong(order -> order.orderId()));
         List<DataRow> rows = new ArrayList<>();
         for (Order order : sorted) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(
                 DataCell.integer(order.orderId()),
                 DataCell.integer(order.customerId()),
@@ -239,19 +285,25 @@ public final class QueryEvaluator {
         return rows;
     }
 
-    private List<DataRow> orderRevenueRows() {
+    private List<DataRow> orderRevenueRows(CancelToken cancel) {
         List<Order> sorted = new ArrayList<>(data.orders());
         sorted.sort(Comparator.comparingLong(order -> order.orderId()));
         List<DataRow> rows = new ArrayList<>();
         for (Order order : sorted) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(DataCell.decimal(order.revenue())));
         }
         return rows;
     }
 
-    private List<DataRow> countryRevenueRows() {
+    private List<DataRow> countryRevenueRows(CancelToken cancel) {
         Map<String, Long> totals = new TreeMap<>();
         for (Order order : data.orders()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             Customer customer = data.customers().stream()
                 .filter(candidate -> candidate.customerId() == order.customerId())
                 .findFirst()
@@ -264,6 +316,9 @@ public final class QueryEvaluator {
         }
         List<DataRow> rows = new ArrayList<>();
         for (Map.Entry<String, Long> entry : totals.entrySet()) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             rows.add(DataRow.of(
                 DataCell.text(entry.getKey()),
                 DataCell.decimal(new DecimalValue(entry.getValue(), 2))));

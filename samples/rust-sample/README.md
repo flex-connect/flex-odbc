@@ -39,9 +39,10 @@ rust-sidecar --tls-cert <PEM> --tls-key <PEM>
 - A missing value, unknown flag, unreadable file, or invalid configuration is
   a stderr usage error and a nonzero exit.
 - The SDK owns cancel interception. The hello advertises `supports_cancel`, and
-  a cancelled call reports `HY008`. The CSV handler is blocking and cannot
-  interrupt a running query; a late result is discarded and the next call runs
-  after it returns.
+  a cancelled call reports `HY008`. Each call also receives a cloneable
+  `CancelToken`; the CSV handler checks it in every source-row and page-row loop
+  and returns `HY008` itself, so a scan stops promptly instead of running to
+  completion.
 
 ## Use it with the driver
 

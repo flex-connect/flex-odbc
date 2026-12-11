@@ -10,7 +10,7 @@ use flex_odbc_proto::{
 };
 
 use crate::model::{
-    ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
+    CancelFlag, ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
     ProcedureColumnFilters, ProceduresFilters, SpecialColumnFilters, StatisticsFilters,
     TableFilters, TablePrivilegeFilters,
 };
@@ -20,6 +20,10 @@ pub use csv_backend::CsvBackend;
 
 /// The implementer surface. [`CsvBackend`] answers the fixture queries.
 pub trait Backend {
+    /// Install the cancellation check for the operation the router is about to
+    /// dispatch. A backend that cannot interrupt ignores it.
+    fn set_cancel(&mut self, _cancel: CancelFlag) {}
+
     /// Initialize the environment (load client libraries, read configuration).
     fn alloc_env(&mut self) -> OperationResponse {
         ResponseFactory::success(0)

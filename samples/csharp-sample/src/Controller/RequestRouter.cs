@@ -1,5 +1,6 @@
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Backend;
+using FlexOdbc.Sidecar.CSharp.Model;
 using FlexOdbc.Sidecar.CSharp.View;
 
 namespace FlexOdbc.Sidecar.CSharp.Controller;
@@ -7,8 +8,16 @@ namespace FlexOdbc.Sidecar.CSharp.Controller;
 /// <summary>Routes one request envelope to the backend.</summary>
 internal static class RequestRouter
 {
-    public static RoutingResult Route(Request request, ISidecarBackend backend)
+    /// <summary>
+    /// Route one envelope, installing the call's cancellation check on the
+    /// backend so a scanning operation can stop early.
+    /// </summary>
+    public static RoutingResult Route(
+        Request request,
+        ISidecarBackend backend,
+        ICancelToken? cancel = null)
     {
+        backend.SetCancel(cancel ?? NeverCancelToken.Instance);
         if (request.ProtocolVersion != ResponseFactory.ProtocolVersion)
         {
             return new RoutingResult(

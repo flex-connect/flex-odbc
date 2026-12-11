@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Backend;
+using FlexOdbc.Sidecar.CSharp.Model;
 using Xunit;
 
 namespace FlexOdbc.Sidecar.CSharp.Tests;
@@ -1630,5 +1631,137 @@ public class CsvBackendTests
         {
             Directory.Delete(directory, true);
         }
+    }
+
+    private const string CustomerIds =
+        "select customer_id from customers order by customer_id";
+
+    private const string CustomerNames =
+        "select name from customers order by customer_id";
+
+    private const int LargeRows = 200;
+
+    /// <summary>
+    /// A deterministic token double: counts observations and reports cancelled
+    /// once the count reaches <c>tripAt</c>.
+    /// </summary>
+    private sealed class CountingCancel : ICancelToken
+    {
+        private readonly int tripAt;
+        private int observations;
+
+        public CountingCancel(int tripAt)
+        {
+            this.tripAt = tripAt;
+        }
+
+        public bool IsCancelled =>
+            System.Threading.Interlocked.Increment(ref observations) >= tripAt;
+
+        public int Observations => System.Threading.Volatile.Read(ref observations);
+    }
+
+    private static (CsvBackend Backend, ulong ConnectionId) LargeConnected()
+    {
+        var customers = new List<Customer>();
+        for (int number = 1; number <= LargeRows; number++)
+        {
+            customers.Add(new Customer
+            {
+                CustomerId = number,
+                Name = $"customer-{number}",
+                Country = "US",
+                Active = true,
+                Rating = 1.0,
+            });
+        }
+        CsvBackend backend = CsvBackend.FromSample(new SampleData { Customers = customers });
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+        return (backend, connectionId);
+    }
+
+    private static void AssertCancelled(OperationResponse reply)
+    {
+        Assert.False(reply.Success);
+        Assert.Equal("HY008", reply.SqlState);
+        Assert.Equal("the operation was cancelled", reply.ErrorMessage);
+        Assert.Equal(OperationStatus.Error, reply.Status);
+        Assert.Null(reply.Result);
+        Assert.Null(reply.Page);
+    }
+
+    [Fact]
+    public void CancelledScanReturnsHy008WithNoPage()
+    {
+        (CsvBackend backend, ulong connectionId) = LargeConnected();
+
+        var token = new CountingCancel(5);
+        backend.SetCancel(token);
+        OperationResponse reply = backend.ExecDirect(connectionId, 1, CustomerIds, 1000);
+        AssertCancelled(reply);
+        Assert.True(token.Observations <= 6, "exec_direct stops within one check interval");
+
+        backend.SetCancel(NeverCancelToken.Instance);
+        Assert.True(backend.Prepare(connectionId, 2, CustomerIds).Success);
+        token = new CountingCancel(5);
+        backend.SetCancel(token);
+        reply = backend.Execute(connectionId, 2, 1000);
+        AssertCancelled(reply);
+        Assert.True(token.Observations <= 6, "execute stops within one check interval");
+
+        backend.SetCancel(NeverCancelToken.Instance);
+        Assert.True(backend.ExecDirect(connectionId, 3, CustomerIds, 10).Success);
+        // A page is at most the sample's two-row page.
+        token = new CountingCancel(3);
+        backend.SetCancel(token);
+        reply = backend.Fetch(connectionId, 3, 1000);
+        AssertCancelled(reply);
+        Assert.True(token.Observations <= 4, "fetch stops within one check interval");
+    }
+
+    [Fact]
+    public void UntrippedTokenReturnsTheNormalPage()
+    {
+        (CsvBackend backend, ulong connectionId) = LargeConnected();
+        var token = new CountingCancel(int.MaxValue);
+        backend.SetCancel(token);
+
+        OperationResponse reply = backend.ExecDirect(connectionId, 1, CustomerIds, 1000);
+
+        Assert.True(reply.Success);
+        Assert.NotNull(reply.Result);
+        Assert.Equal(2, reply.Page.Rows.Count);
+        Assert.True(reply.Page.HasMore);
+        Assert.True(
+            token.Observations >= LargeRows,
+            "the scan ran over every source row");
+    }
+
+    [Fact]
+    public void CancelLeavesThePriorStatementStateUnchanged()
+    {
+        (CsvBackend backend, ulong connectionId) = LargeConnected();
+        backend.SetCancel(NeverCancelToken.Instance);
+        OperationResponse first = backend.ExecDirect(connectionId, 1, CustomerIds, 10);
+        Assert.True(first.Success);
+        Assert.Equal(2, first.Page.Rows.Count);
+
+        var token = new CountingCancel(3);
+        backend.SetCancel(token);
+        AssertCancelled(backend.ExecDirect(connectionId, 1, CustomerNames, 10));
+        Assert.True(token.Observations <= 4, "the walk stops within one check interval");
+
+        backend.SetCancel(NeverCancelToken.Instance);
+        OperationResponse page = backend.Fetch(connectionId, 1, 10);
+        Assert.Equal(2, page.Page.Rows.Count);
+        Assert.True(page.Page.HasMore);
+
+        (CsvBackend preparedBackend, ulong preparedConnection) = LargeConnected();
+        Assert.True(preparedBackend.Prepare(preparedConnection, 1, CustomerIds).Success);
+        preparedBackend.SetCancel(new CountingCancel(3));
+        AssertCancelled(preparedBackend.Execute(preparedConnection, 1, 10));
+        preparedBackend.SetCancel(NeverCancelToken.Instance);
+        Assert.True(preparedBackend.Execute(preparedConnection, 1, 10).Success);
     }
 }

@@ -4133,16 +4133,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   asserted outcome is `Closed`. `map_status` and the `Cancelled`-as-`Aborted`
   mapping are unchanged.
 
-### 2026-12-09 — The Rust, C#, and Java CSV backends remain non-interruptible under statement cancel — open
+### 2026-12-09 — The Rust, C#, and Java CSV backends remain non-interruptible under statement cancel — resolved (2026-12-11, task `2-sample-cancel-interruptible`)
 - Found by: odbc-coder, while implementing `7-sqlcancel-statement` (Phase 7)
 - Observed: a matching statement cancel now sends `CancelRequest`. The gRPC
   server SDK intercepts it, answers the in-flight execute/fetch with `HY008`,
-  and the CSV backends keep running the query; the late result is discarded.
-  The observable behavior is correct without a backend cancel hook.
+  and the CSV backends ran the whole query; the late result was discarded.
+  The observable behavior was correct without a backend cancel hook.
 - Expected: ADR 0002 §4/§5; the SDK owns cancel interception, so a backend that
   cannot interrupt is still conformant from the application's view.
-- Needed: none for v1. A backend-side interrupt would only save wasted work;
-  revisit if a backend gains expensive or side-effecting operations.
+- Resolved: the shared `flex_odbc_server` session now hands each blocking call a
+  cloneable `CancelToken` (`SessionHandler::call_with_cancel`, defaulting to
+  `call`), and `SessionSlot::cancel` trips it with the async signal. The Rust,
+  C#, and Java sample dispatch passes the token to the CSV backend, which checks
+  it in every source-row and page-row loop and returns `HY008` itself. A backend
+  that ignores the token keeps today's observable behavior.
 
 - **A second in-flight data request blocks on the server handler lock instead
   of returning `HY010` (2026-12-09).** ADR 0002 §5 says a second data request
@@ -4175,12 +4179,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and its Job Object item stay closed (ADR 0007 §6); the setup-provider Job
   Object remains for the process the setup engine starts
   (`platform.rs::keep_child_on_host_exit`, used by `setup_engine/provider.rs`).
-- **Sample-level cancellation is capability-gated (user decision, 2026-12-05).**
-  The transport is out-of-band gRPC: the shared server SDK advertises
-  `supports_cancel=true`, answers the in-flight call with `HY008`, and the CSV
-  backends keep running while the late result is discarded. The Rust, C#, and
-  Java CSV samples expose no backend interrupt hook; a backend that can stop
-  work uses the same SDK surface.
+- **Sample-level cancellation is capability-gated (user decision, 2026-12-05;
+  backends interrupt as of 2026-12-11).** The transport is out-of-band gRPC: the
+  shared server SDK advertises `supports_cancel=true` and answers the in-flight
+  call with `HY008`. Since task `2-sample-cancel-interruptible` it also passes a
+  per-call `CancelToken` to `SessionHandler::call_with_cancel`; the Rust, C#,
+  and Java CSV samples observe it between rows and stop early. A backend that
+  ignores the token keeps today's observable behavior (the late result is
+  discarded).
 - **The Phase 4 `sql-get-functions` spec called id 1550 unsupported — resolved
   (2026-12-08).** `docs/test-specs/phase-4/sql-get-functions.md` and its
   `get_functions_unsupported` scenario (1550 = `SQL_API_SQLCANCELHANDLE`) predated

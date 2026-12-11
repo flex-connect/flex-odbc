@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.server;
 
+import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
 import java.util.concurrent.CompletableFuture;
@@ -18,8 +19,11 @@ public final class GrpcSession {
 
     /** The application's per-channel state. */
     public interface SessionHandler {
-        /** Route one envelope. Must echo the request id. */
-        SessionReply call(Request request);
+        /**
+         * Route one envelope. Must echo the request id. {@code cancel} is the
+         * per-call token a cancel trips while this call is in flight.
+         */
+        SessionReply call(Request request, CancelToken cancel);
 
         /** Channel closed, idle-closed, or after a close reply. Runs once. */
         default void close() {
@@ -69,6 +73,10 @@ public final class GrpcSession {
         }
     }
 
+    /** One in-flight call's side-channel state. */
+    private record InFlightCall(CompletableFuture<Void> signal, AtomicBoolean cancelled) {
+    }
+
     /**
      * State shared by the service, the handler, and the connection cleanup.
      * Handler calls are serialized; cancel is out of band.
@@ -76,7 +84,7 @@ public final class GrpcSession {
     public static final class SessionSlot {
         private final ReentrantLock gate = new ReentrantLock();
         private final Object stateLock = new Object();
-        private final ConcurrentHashMap<Long, CompletableFuture<Void>> inFlight =
+        private final ConcurrentHashMap<Long, InFlightCall> inFlight =
             new ConcurrentHashMap<>();
         private final AtomicBoolean closed = new AtomicBoolean();
         private SessionHandler handler;
@@ -103,24 +111,27 @@ public final class GrpcSession {
         }
 
         /**
-         * Register an in-flight request id and its cancellation signal. A
-         * duplicate in-flight id is rejected instead of overwriting.
+         * Register an in-flight request id, its cancellation signal, and the
+         * token the handler observes. A duplicate in-flight id is rejected
+         * instead of overwriting.
          */
         public CallRegistration beginCall(long requestId) {
-            CompletableFuture<Void> signal = new CompletableFuture<>();
-            if (inFlight.putIfAbsent(requestId, signal) != null) {
+            AtomicBoolean cancelled = new AtomicBoolean();
+            InFlightCall call = new InFlightCall(new CompletableFuture<>(), cancelled);
+            if (inFlight.putIfAbsent(requestId, call) != null) {
                 return null;
             }
-            return new CallRegistration(this, requestId, signal);
+            return new CallRegistration(this, requestId, call);
         }
 
         /** Signal an in-flight target; true when it was still in flight. */
         public boolean cancel(long targetRequestId) {
-            CompletableFuture<Void> signal = inFlight.remove(targetRequestId);
-            if (signal == null) {
+            InFlightCall call = inFlight.remove(targetRequestId);
+            if (call == null) {
                 return false;
             }
-            signal.complete(null);
+            call.cancelled().set(true);
+            call.signal().complete(null);
             return true;
         }
 
@@ -128,7 +139,7 @@ public final class GrpcSession {
          * Run one handler call. A handler exception is contained and leaves
          * the session usable.
          */
-        public CallOutcome runCall(Request request) {
+        public CallOutcome runCall(Request request, CancelToken cancel) {
             if (isClosed()) {
                 return CallOutcome.closed();
             }
@@ -146,7 +157,7 @@ public final class GrpcSession {
                 }
                 SessionReply reply;
                 try {
-                    reply = session.call(request);
+                    reply = session.call(request, cancel);
                 } catch (RuntimeException | Error ex) {
                     System.err.println("java-sidecar: sidecar handler panicked");
                     return CallOutcome.panicked();
@@ -199,17 +210,22 @@ public final class GrpcSession {
     public static final class CallRegistration implements AutoCloseable {
         private final SessionSlot slot;
         private final long requestId;
-        private final CompletableFuture<Void> cancelled;
+        private final InFlightCall call;
 
-        CallRegistration(SessionSlot slot, long requestId, CompletableFuture<Void> cancelled) {
+        CallRegistration(SessionSlot slot, long requestId, InFlightCall call) {
             this.slot = slot;
             this.requestId = requestId;
-            this.cancelled = cancelled;
+            this.call = call;
         }
 
         /** Completes when a cancel call targets this request id. */
         public CompletableFuture<Void> cancelled() {
-            return cancelled;
+            return call.signal();
+        }
+
+        /** Trips when a cancel call targets this request id while in flight. */
+        public CancelToken token() {
+            return call.cancelled()::get;
         }
 
         @Override

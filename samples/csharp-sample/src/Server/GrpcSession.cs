@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Threading;
 using System.Threading.Tasks;
 using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Model;
 
 namespace FlexOdbc.Sidecar.CSharp.Server;
 
@@ -23,12 +24,43 @@ internal sealed class SessionReply
 /// <summary>The application's per-channel state.</summary>
 internal interface ISessionHandler
 {
-    /// <summary>Route one envelope. Must echo the request id.</summary>
-    SessionReply Call(Request request);
+    /// <summary>
+    /// Route one envelope with its call's cancellation token. Must echo the
+    /// request id.
+    /// </summary>
+    SessionReply Call(Request request, ICancelToken token);
 
     /// <summary>Channel closed, idle-closed, or after a close reply.</summary>
     void Close();
 }
+
+/// <summary>
+/// The cancellation token for one in-flight call, tripped by a cancel that
+/// targets it. A handler checks <see cref="IsCancelled"/> between rows.
+/// </summary>
+internal sealed class CancelToken : ICancelToken
+{
+    private readonly CancellationTokenSource source = new();
+
+    public bool IsCancelled => source.IsCancellationRequested;
+
+    public void Cancel()
+    {
+        try
+        {
+            source.Cancel();
+        }
+        catch (ObjectDisposedException)
+        {
+            // A token whose source already went away is still cancelled.
+        }
+    }
+}
+
+/// <summary>One in-flight call's signal and its cancellation token.</summary>
+internal sealed record InFlightCall(
+    TaskCompletionSource<bool> Signal,
+    CancelToken Token);
 
 /// <summary>Creates one application session per accepted channel.</summary>
 internal interface ISessionFactory
@@ -79,7 +111,7 @@ internal sealed class SessionSlot
 {
     private readonly SemaphoreSlim handlerGate = new(1, 1);
     private readonly object stateLock = new();
-    private readonly ConcurrentDictionary<ulong, TaskCompletionSource<bool>> inFlight = new();
+    private readonly ConcurrentDictionary<ulong, InFlightCall> inFlight = new();
     private ISessionHandler? handler;
     private int closed;
     private long lastActivityTicks = Environment.TickCount64;
@@ -102,26 +134,31 @@ internal sealed class SessionSlot
     }
 
     /// <summary>
-    /// Register an in-flight request id and its cancellation signal. A
-    /// duplicate in-flight id is rejected instead of overwriting.
+    /// Register an in-flight request id with its cancellation signal and token.
+    /// A duplicate in-flight id is rejected instead of overwriting.
     /// </summary>
     public CallRegistration? BeginCall(ulong requestId)
     {
         var signal = new TaskCompletionSource<bool>(
             TaskCreationOptions.RunContinuationsAsynchronously);
-        if (!inFlight.TryAdd(requestId, signal))
+        var call = new InFlightCall(signal, new CancelToken());
+        if (!inFlight.TryAdd(requestId, call))
         {
             return null;
         }
-        return new CallRegistration(this, requestId, signal);
+        return new CallRegistration(this, requestId, call);
     }
 
-    /// <summary>Signal an in-flight target; true when it was still in flight.</summary>
+    /// <summary>
+    /// Trip an in-flight target's cancellation token and signal it; true when
+    /// it was still in flight.
+    /// </summary>
     public bool Cancel(ulong targetRequestId)
     {
-        if (inFlight.TryRemove(targetRequestId, out TaskCompletionSource<bool>? signal))
+        if (inFlight.TryRemove(targetRequestId, out InFlightCall? call))
         {
-            signal.TrySetResult(true);
+            call.Token.Cancel();
+            call.Signal.TrySetResult(true);
             return true;
         }
         return false;
@@ -131,7 +168,7 @@ internal sealed class SessionSlot
     /// Run one handler call on a worker thread. A handler exception is
     /// contained and leaves the session usable.
     /// </summary>
-    public CallOutcome RunCall(Request request)
+    public CallOutcome RunCall(Request request, CancelToken token)
     {
         if (IsClosed)
         {
@@ -156,7 +193,7 @@ internal sealed class SessionSlot
             SessionReply reply;
             try
             {
-                reply = session.Call(request);
+                reply = session.Call(request, token);
             }
             catch (Exception)
             {
@@ -223,15 +260,19 @@ internal sealed class CallRegistration : IDisposable
     private readonly SessionSlot slot;
     private readonly ulong requestId;
 
-    internal CallRegistration(SessionSlot slot, ulong requestId, TaskCompletionSource<bool> signal)
+    internal CallRegistration(SessionSlot slot, ulong requestId, InFlightCall call)
     {
         this.slot = slot;
         this.requestId = requestId;
-        Cancelled = signal.Task;
+        Cancelled = call.Signal.Task;
+        Token = call.Token;
     }
 
     /// <summary>Completes when a cancel call targets this request id.</summary>
     public Task Cancelled { get; }
+
+    /// <summary>The token a handler observes while this call runs.</summary>
+    public CancelToken Token { get; }
 
     public void Dispose()
     {

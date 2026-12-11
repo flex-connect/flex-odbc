@@ -117,7 +117,7 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
         using CancellationTokenRegistration _ = rpcCancellation.Register(
             () => rpcCancelled.TrySetResult(true));
 
-        Task<CallOutcome> handlerTask = Task.Run(() => slot.RunCall(request));
+        Task<CallOutcome> handlerTask = Task.Run(() => slot.RunCall(request, call.Token));
         await Task.WhenAny(handlerTask, call.Cancelled, rpcCancelled.Task)
             .ConfigureAwait(false);
         slot.Touch();

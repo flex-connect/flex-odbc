@@ -220,6 +220,44 @@ fn cancel_during_fetch() {
 }
 
 #[test]
+fn mock_scan_mode_observes_the_sdk_token_and_the_session_survives() {
+    let config = mock();
+    config.set_mode("cancel-scan");
+    let driver = LibraryDriver::default();
+    let (env, dbc, stmt) = allocate(&driver);
+
+    let text = NORMAL_QUERY.as_bytes().to_vec();
+    let stmt_token = stmt as usize;
+    let thread = std::thread::spawn(move || {
+        let driver = LibraryDriver::default();
+        let stmt = stmt_token as SQLHSTMT;
+        let mut text = text;
+        driver.exec_direct(stmt, Some(text.as_mut_slice()), NTS)
+    });
+    wait_for_report(&config, "cancel-scan started");
+    assert_eq!(
+        driver.cancel(stmt),
+        SQL_SUCCESS,
+        "the cancel is acknowledged"
+    );
+    assert_eq!(
+        thread.join().expect("the scan thread finishes"),
+        SQL_ERROR,
+        "the cancelled scan fails"
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY008", "cancelled scan");
+    wait_for_report(&config, "cancel-scan stopped");
+
+    assert_eq!(
+        exec(&driver, stmt, "select 1"),
+        SQL_SUCCESS,
+        "the session survives: {}",
+        driver.diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    free_all(&driver, env, dbc, stmt);
+}
+
+#[test]
 fn cancel_and_cancel_handle_share_the_statement_path() {
     let cancel = mock();
     cancel.set_mode("cancel-exec-direct");

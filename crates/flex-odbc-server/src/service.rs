@@ -86,7 +86,7 @@ impl SidecarService {
             }
         }
 
-        let Some((guard, signal)) = self.slot.begin_call(request_id) else {
+        let Some((guard, signal, token)) = self.slot.begin_call(request_id) else {
             return Err(Status::failed_precondition(
                 "the request id is already in flight",
             ));
@@ -96,7 +96,7 @@ impl SidecarService {
         let slot = Arc::clone(&self.slot);
         let (result_tx, result_rx) = tokio::sync::oneshot::channel();
         tokio::task::spawn_blocking(move || {
-            let _ = result_tx.send(slot.run_call(request));
+            let _ = result_tx.send(slot.run_call(request, token));
         });
 
         let outcome = tokio::select! {

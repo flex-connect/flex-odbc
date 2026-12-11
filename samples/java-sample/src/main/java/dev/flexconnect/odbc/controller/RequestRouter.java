@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.SidecarBackend;
+import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AttributeScope;
 import dev.flexconnect.odbc.proto.GetAttributeRequest;
@@ -25,6 +26,12 @@ public final class RequestRouter {
     }
 
     public static RoutingResult route(Request request, SidecarBackend backend) {
+        return route(request, backend, CancelToken.never());
+    }
+
+    public static RoutingResult route(
+            Request request, SidecarBackend backend, CancelToken cancel) {
+        backend.setCancel(cancel);
         if (request.getProtocolVersion() != ResponseFactory.PROTOCOL_VERSION) {
             return new RoutingResult(
                 ResponseFactory.response(

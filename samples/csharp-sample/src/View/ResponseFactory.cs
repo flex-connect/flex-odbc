@@ -100,6 +100,15 @@ public static class ResponseFactory
         };
     }
 
+    /// <summary>
+    /// The reply for an operation stopped by a statement cancel: no result, no
+    /// page, and the reference's HY008 diagnostic.
+    /// </summary>
+    public static OperationResponse Cancelled()
+    {
+        return Failure("HY008", "the operation was cancelled");
+    }
+
     public static Response Operation(ulong requestId, OperationResponse operation)
     {
         return new Response
@@ -123,7 +132,9 @@ public static class ResponseFactory
             {
                 Version = ProtocolVersion,
                 Implementation = implementation,
-                SupportsCancel = false,
+                // The backend observes the per-call token between rows and
+                // stops a cancelled scan with HY008.
+                SupportsCancel = true,
                 SupportsAuthMaterial = true,
                 SupportsAuthConfig = true,
                 SupportsStaticCursor = supportsStaticCursor,

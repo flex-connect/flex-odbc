@@ -6,6 +6,7 @@ using System.Net;
 using System.Text;
 using System.Threading.Tasks;
 using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Model;
 using FlexOdbc.Sidecar.CSharp.Server;
 using ServerAuthMethod = FlexOdbc.Sidecar.CSharp.Server.AuthMethod;
 using Grpc.Core;
@@ -1001,9 +1002,9 @@ internal sealed class RouterSessionFactory : ISessionFactory
             this.factory = factory;
         }
 
-        public SessionReply Call(Request request)
+        public SessionReply Call(Request request, ICancelToken token)
         {
-            return inner.Call(request);
+            return inner.Call(request, token);
         }
 
         public void Close()

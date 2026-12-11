@@ -1,11 +1,20 @@
 using System.Collections.Generic;
 using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Model;
 
 namespace FlexOdbc.Sidecar.CSharp.Backend;
 
 /// <summary>The implementer surface for the versioned sidecar protocol.</summary>
 public interface ISidecarBackend
 {
+    /// <summary>
+    /// Install the cancellation check for the operation the router is about to
+    /// dispatch. A backend that cannot interrupt keeps the default.
+    /// </summary>
+    void SetCancel(ICancelToken token)
+    {
+    }
+
     /// <summary>
     /// Whether this backend can retain a bounded static snapshot and answer
     /// position-addressed pages. Advertised on the hello reply.

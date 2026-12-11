@@ -12,6 +12,16 @@ public sealed class CsvBackend : ISidecarBackend
 {
     public bool SupportsStaticCursor => true;
 
+    // The cancellation check for the operation currently in flight. The router
+    // installs one per call; the default is never cancelled.
+    private ICancelToken cancel = NeverCancelToken.Instance;
+
+    /// <summary>Install the cancellation check for the current call.</summary>
+    public void SetCancel(ICancelToken token)
+    {
+        cancel = token;
+    }
+
     private const int SqlAttrOdbcVersion = 200;
 
     // The forwarded statement attribute identifiers and discrete values the
@@ -128,6 +138,12 @@ public sealed class CsvBackend : ISidecarBackend
     public static CsvBackend Load(string directory)
     {
         return new CsvBackend(CsvDataSource.Load(directory));
+    }
+
+    /// <summary>Build a backend over an in-memory data set (unit tests).</summary>
+    internal static CsvBackend FromSample(SampleData data)
+    {
+        return new CsvBackend(data);
     }
 
     public OperationResponse AllocEnv()
@@ -452,8 +468,6 @@ public sealed class CsvBackend : ISidecarBackend
         }
 
         string substituted;
-        prepared.Remove((connectionId, statementId));
-        directExecuted.Remove((connectionId, statementId));
         try
         {
             substituted = ParameterSubstitution.Substitute(query, parameters);
@@ -469,20 +483,26 @@ public sealed class CsvBackend : ISidecarBackend
             OperationResponse reply = ExecuteBatch(connectionId, statementId, statements, maxRows);
             if (reply.Success)
             {
+                prepared.Remove((connectionId, statementId));
                 directExecuted[(connectionId, statementId)] = query;
             }
             return reply;
         }
-        batchResults.Remove((connectionId, statementId));
         QuerySpec? selected = QueryCatalog.Lookup(normalized);
         if (selected is null)
         {
+            // Unknown SQL still replaces the prepared and direct-execute state.
+            prepared.Remove((connectionId, statementId));
+            directExecuted.Remove((connectionId, statementId));
+            batchResults.Remove((connectionId, statementId));
             return ResponseFactory.Failure("HY000", "unknown query");
         }
         // A searched DML reports its affected-row outcome, or NO_DATA when
         // no row matched. Its cursor is replaced by no result.
         if (selected.Kind == QueryKind.AffectedRows)
         {
+            batchResults.Remove((connectionId, statementId));
+            prepared.Remove((connectionId, statementId));
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             directExecuted[(connectionId, statementId)] = query;
@@ -492,6 +512,8 @@ public sealed class CsvBackend : ISidecarBackend
         }
         if (selected.Kind == QueryKind.NoRowsAffected)
         {
+            batchResults.Remove((connectionId, statementId));
+            prepared.Remove((connectionId, statementId));
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             return ResponseFactory.NoData(connectionId);
@@ -500,6 +522,8 @@ public sealed class CsvBackend : ISidecarBackend
         // replaced by no result, so it releases the connection's slot.
         if (selected.Kind == QueryKind.NonQuery)
         {
+            batchResults.Remove((connectionId, statementId));
+            prepared.Remove((connectionId, statementId));
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             if (normalized == "set nocount on")
@@ -514,18 +538,29 @@ public sealed class CsvBackend : ISidecarBackend
             return BusyFailure();
         }
 
-        // A direct execution replaces the statement's catalog cursor.
-        cursors.Remove((connectionId, statementId));
-        Activate(connectionId, statementId);
-        QuerySelection selection = evaluator.Evaluate(selected);
+        // Scan and build the page before replacing any statement state, so a
+        // cancel leaves the prior cursor and text untouched.
+        QuerySelection? selection = evaluator.Evaluate(selected, cancel);
+        if (selection is null)
+        {
+            return ResponseFactory.Cancelled();
+        }
         var cursor = new RowCursor(selection.Rows);
         if (staticCursor)
         {
             cursor.Truncate(rowLimit);
         }
-        DataPage page = staticCursor
-            ? cursor.TakeStaticPage(maxRows, 0, (ulong)cursor.RowCount)
-            : cursor.TakePage(maxRows);
+        DataPage? page = staticCursor
+            ? cursor.TryTakeStaticPage(maxRows, 0, (ulong)cursor.RowCount, cancel)
+            : cursor.TryTakePage(maxRows, cancel);
+        if (page is null)
+        {
+            return ResponseFactory.Cancelled();
+        }
+        batchResults.Remove((connectionId, statementId));
+        prepared.Remove((connectionId, statementId));
+        cursors.Remove((connectionId, statementId));
+        Activate(connectionId, statementId);
         cursors[(connectionId, statementId)] = cursor;
         directExecuted[(connectionId, statementId)] = query;
         return ResponseFactory.Success(
@@ -568,10 +603,10 @@ public sealed class CsvBackend : ISidecarBackend
         {
             return ExecuteBatch(connectionId, statementId, statements, maxRows);
         }
-        batchResults.Remove((connectionId, statementId));
         QuerySpec? spec = QueryCatalog.Lookup(normalized);
         if (spec is null)
         {
+            batchResults.Remove((connectionId, statementId));
             cursors.Remove((connectionId, statementId));
             return ResponseFactory.Failure("HY000", "unknown query");
         }
@@ -579,6 +614,7 @@ public sealed class CsvBackend : ISidecarBackend
         // no row matched; the prepared query is kept for re-execution.
         if (spec.Kind == QueryKind.AffectedRows)
         {
+            batchResults.Remove((connectionId, statementId));
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             return nocount.Contains(connectionId)
@@ -587,6 +623,7 @@ public sealed class CsvBackend : ISidecarBackend
         }
         if (spec.Kind == QueryKind.NoRowsAffected)
         {
+            batchResults.Remove((connectionId, statementId));
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             return ResponseFactory.NoData(connectionId);
@@ -595,6 +632,7 @@ public sealed class CsvBackend : ISidecarBackend
         // page; the prepared query is kept for a later re-execution.
         if (spec.Kind == QueryKind.NonQuery || spec.Kind == QueryKind.Empty)
         {
+            batchResults.Remove((connectionId, statementId));
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             if (normalized == "set nocount on")
@@ -607,18 +645,28 @@ public sealed class CsvBackend : ISidecarBackend
         {
             return BusyFailure();
         }
-        cursors.Remove((connectionId, statementId));
-        Activate(connectionId, statementId);
-
-        QuerySelection selection = evaluator.Evaluate(spec);
+        // Scan and build the page before replacing the cursor, so a cancel
+        // leaves the prior cursor and prepared text untouched.
+        QuerySelection? selection = evaluator.Evaluate(spec, cancel);
+        if (selection is null)
+        {
+            return ResponseFactory.Cancelled();
+        }
         var cursor = new RowCursor(selection.Rows);
         if (staticCursor)
         {
             cursor.Truncate(rowLimit);
         }
-        DataPage page = staticCursor
-            ? cursor.TakeStaticPage(maxRows, 0, (ulong)cursor.RowCount)
-            : cursor.TakePage(maxRows);
+        DataPage? page = staticCursor
+            ? cursor.TryTakeStaticPage(maxRows, 0, (ulong)cursor.RowCount, cancel)
+            : cursor.TryTakePage(maxRows, cancel);
+        if (page is null)
+        {
+            return ResponseFactory.Cancelled();
+        }
+        batchResults.Remove((connectionId, statementId));
+        cursors.Remove((connectionId, statementId));
+        Activate(connectionId, statementId);
         cursors[(connectionId, statementId)] = cursor;
         return ResponseFactory.Success(
             connectionId,
@@ -636,16 +684,20 @@ public sealed class CsvBackend : ISidecarBackend
         {
             return ResponseFactory.Failure("08003", "connection not open");
         }
-        DataPage page;
+        DataPage? page;
         if (cursors.TryGetValue((connectionId, statementId), out RowCursor? cursor))
         {
             page = startRow > 0
-                ? cursor.TakeStaticPage(maxRows, startRow, (ulong)cursor.RowCount)
-                : cursor.TakePage(maxRows);
+                ? cursor.TryTakeStaticPage(maxRows, startRow, (ulong)cursor.RowCount, cancel)
+                : cursor.TryTakePage(maxRows, cancel);
         }
         else
         {
             page = DataPage.Empty;
+        }
+        if (page is null)
+        {
+            return ResponseFactory.Cancelled();
         }
         return ResponseFactory.SuccessWithPage(
             connectionId,
@@ -671,13 +723,13 @@ public sealed class CsvBackend : ISidecarBackend
         }
 
         BatchItem item = items[0];
-        items.RemoveAt(0);
-        bool exhausted = items.Count == 0;
-        // Advancing discards the current result set and its fetch state.
-        cursors.Remove(key);
+        bool exhausted = items.Count == 1;
         OperationResponse reply;
         if (item.Query is null)
         {
+            items.RemoveAt(0);
+            // Advancing discards the current result set and its fetch state.
+            cursors.Remove(key);
             reply = nocount.Contains(connectionId)
                 ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.SuccessWithAffectedRows(connectionId, item.AffectedRows);
@@ -689,9 +741,22 @@ public sealed class CsvBackend : ISidecarBackend
             {
                 return ResponseFactory.Failure("HY000", "unknown query");
             }
-            QuerySelection selection = evaluator.Evaluate(spec);
+            // Build the next result before consuming the batch item, so a
+            // cancel leaves the prior result and the batch untouched.
+            QuerySelection? selection = evaluator.Evaluate(spec, cancel);
+            if (selection is null)
+            {
+                return ResponseFactory.Cancelled();
+            }
             var cursor = new RowCursor(selection.Rows);
-            DataPage page = cursor.TakePage(maxRows);
+            DataPage? page = cursor.TryTakePage(maxRows, cancel);
+            if (page is null)
+            {
+                return ResponseFactory.Cancelled();
+            }
+            items.RemoveAt(0);
+            // Advancing discards the current result set and its fetch state.
+            cursors.Remove(key);
             cursors[key] = cursor;
             reply = ResponseFactory.Success(
                 connectionId,
@@ -1105,26 +1170,42 @@ public sealed class CsvBackend : ISidecarBackend
             return ResponseFactory.Failure("HY000", "unknown query");
         }
         var key = (connectionId, statementId);
+        if (spec.Kind == QueryKind.AffectedRows
+            || spec.Kind == QueryKind.NoRowsAffected
+            || spec.Kind == QueryKind.NonQuery
+            || spec.Kind == QueryKind.Empty)
+        {
+            cursors.Remove(key);
+            batchResults[key] = items;
+            Activate(connectionId, statementId);
+            if (spec.Kind == QueryKind.AffectedRows)
+            {
+                return nocount.Contains(connectionId)
+                    ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
+                    : ResponseFactory.SuccessWithAffectedRows(connectionId, spec.AffectedRows ?? 0);
+            }
+            if (spec.Kind == QueryKind.NoRowsAffected)
+            {
+                return ResponseFactory.NoData(connectionId);
+            }
+            return ResponseFactory.Success(connectionId);
+        }
+        // A result set scans and builds its page before the batch state is
+        // replaced, so a cancel leaves the prior state untouched.
+        QuerySelection? selection = evaluator.Evaluate(spec, cancel);
+        if (selection is null)
+        {
+            return ResponseFactory.Cancelled();
+        }
+        var cursor = new RowCursor(selection.Rows);
+        DataPage? page = cursor.TryTakePage(maxRows, cancel);
+        if (page is null)
+        {
+            return ResponseFactory.Cancelled();
+        }
         cursors.Remove(key);
         batchResults[key] = items;
         Activate(connectionId, statementId);
-        if (spec.Kind == QueryKind.AffectedRows)
-        {
-            return nocount.Contains(connectionId)
-                ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
-                : ResponseFactory.SuccessWithAffectedRows(connectionId, spec.AffectedRows ?? 0);
-        }
-        if (spec.Kind == QueryKind.NoRowsAffected)
-        {
-            return ResponseFactory.NoData(connectionId);
-        }
-        if (spec.Kind == QueryKind.NonQuery || spec.Kind == QueryKind.Empty)
-        {
-            return ResponseFactory.Success(connectionId);
-        }
-        QuerySelection selection = evaluator.Evaluate(spec);
-        var cursor = new RowCursor(selection.Rows);
-        DataPage page = cursor.TakePage(maxRows);
         cursors[key] = cursor;
         return ResponseFactory.Success(
             connectionId,

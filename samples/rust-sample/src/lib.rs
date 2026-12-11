@@ -29,6 +29,7 @@ use std::io;
 
 pub use backend::{Backend, CsvBackend};
 pub use controller::RequestRouter;
+pub use model::{CancelCheck, CancelFlag};
 
 pub(crate) const PROTOCOL_VERSION: u32 = 1;
 

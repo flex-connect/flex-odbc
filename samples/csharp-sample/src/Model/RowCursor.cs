@@ -17,12 +17,31 @@ public sealed class RowCursor
 
     public DataPage TakePage(uint maxRows)
     {
+        return TryTakePage(maxRows, NeverCancelToken.Instance)
+            ?? throw new System.InvalidOperationException("a never-cancelled cursor finishes");
+    }
+
+    /// <summary>
+    /// Take the next page, observing <paramref name="token"/> before every row
+    /// and before committing the page. <c>null</c> means the call was
+    /// cancelled: the page was not built and the cursor did not advance.
+    /// </summary>
+    public DataPage? TryTakePage(uint maxRows, ICancelToken token)
+    {
         int size = PagePolicy.PageSize(maxRows);
         int end = Math.Min(next + size, rows.Count);
         var pageRows = new List<DataRow>();
         for (int index = next; index < end; index++)
         {
+            if (token.IsCancelled)
+            {
+                return null;
+            }
             pageRows.Add(rows[index]);
+        }
+        if (token.IsCancelled)
+        {
+            return null;
         }
         next = end;
         return new DataPage(pageRows, next < rows.Count);
@@ -36,13 +55,37 @@ public sealed class RowCursor
     /// </summary>
     public DataPage TakeStaticPage(uint maxRows, ulong startRow, ulong rowCount)
     {
+        return TryTakeStaticPage(maxRows, startRow, rowCount, NeverCancelToken.Instance)
+            ?? throw new System.InvalidOperationException("a never-cancelled cursor finishes");
+    }
+
+    /// <summary>
+    /// Take the page starting at a 1-based absolute row, observing
+    /// <paramref name="token"/> before every row and before committing the
+    /// page. <c>null</c> means the call was cancelled: the page was not built
+    /// and the cursor did not advance.
+    /// </summary>
+    public DataPage? TryTakeStaticPage(
+        uint maxRows,
+        ulong startRow,
+        ulong rowCount,
+        ICancelToken token)
+    {
         int size = PagePolicy.PageSize(maxRows);
         int start = startRow == 0 ? next : (int)Math.Min(startRow - 1, int.MaxValue);
         int end = Math.Min(start + size, rows.Count);
         var pageRows = new List<DataRow>();
         for (int index = start; index < end; index++)
         {
+            if (token.IsCancelled)
+            {
+                return null;
+            }
             pageRows.Add(rows[index]);
+        }
+        if (token.IsCancelled)
+        {
+            return null;
         }
         next = end;
         ulong firstRow = startRow > 0

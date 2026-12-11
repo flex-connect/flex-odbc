@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
 //! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
@@ -30,6 +30,11 @@
 //! gRPC server SDK intercepts a matching cancel and answers the held call with
 //! `HY008`, so the mock only has to keep the operation in flight; a
 //! non-matching cancel is rejected in the mock's own handler.
+//! `cancel-scan` advertises `supports_cancel` and, through
+//! `call_with_cancel`, holds the fixture customer-id scan while observing the
+//! per-call token once per 1 ms step. It appends `cancel-scan started` and
+//! `cancel-scan stopped` to the report and touches no session state, so a
+//! follow-up `select 1` succeeds.
 //!   (default `ok`); `exec-fail` rejects every `exec_direct`,
 //!   `exec-no-data` answers an `exec_direct` with status `NO_DATA` and
 //!   `success = false`, `exec-success-with-info` answers it with status
@@ -6367,11 +6372,13 @@ mod grpc_mode {
     use std::time::Duration;
 
     use flex_odbc_server::{
-        AuthToken, DEFAULT_IDLE_TIMEOUT, ServerConfig, SessionFactory, SessionHandler,
+        AuthToken, CancelToken, DEFAULT_IDLE_TIMEOUT, ServerConfig, SessionFactory, SessionHandler,
         SessionReply, TlsIdentity,
     };
 
-    use super::{GRPC_USAGE, HangMode, MockState, Request, env_var, hold};
+    use super::{
+        GRPC_USAGE, HangMode, MockState, Request, env_var, hold, operation, report_line, request,
+    };
 
     pub(super) fn run(args: &[String]) {
         let options = match Options::parse(args) {
@@ -6577,6 +6584,43 @@ mod grpc_mode {
         exit_on_free_env: bool,
     }
 
+    /// The query `cancel-scan` holds open until its per-call token trips.
+    const CANCEL_SCAN_QUERY: &str = "select customer_id from customers";
+    /// Bounds the hold when no cancel arrives; each step sleeps 1 ms.
+    const CANCEL_SCAN_MAX_STEPS: usize = 5_000;
+    const CANCEL_SCAN_STEP: Duration = Duration::from_millis(1);
+
+    impl MockSession {
+        /// Hold a direct scan, observing the token once per step. Appends one
+        /// report line when it starts and one when the token trips, and touches
+        /// no session state so the follow-up query is unaffected.
+        fn cancel_scan(request: &Request, token: &CancelToken, connection_id: u64) -> SessionReply {
+            report_line("cancel-scan started");
+            for _ in 0..CANCEL_SCAN_MAX_STEPS {
+                if token.is_cancelled() {
+                    report_line("cancel-scan stopped");
+                    return SessionReply {
+                        response: operation(
+                            request.request_id,
+                            false,
+                            "HY008",
+                            "the operation was cancelled",
+                            connection_id,
+                            None,
+                        ),
+                        close: false,
+                    };
+                }
+                std::thread::sleep(CANCEL_SCAN_STEP);
+            }
+            // The cap bounds the hold; if no cancel arrived the call completes.
+            SessionReply {
+                response: operation(request.request_id, true, "", "", connection_id, None),
+                close: false,
+            }
+        }
+    }
+
     impl SessionHandler for MockSession {
         fn call(&mut self, request: Request) -> SessionReply {
             // A `die-after-*` reply is already on its way; the next request
@@ -6602,6 +6646,18 @@ mod grpc_mode {
                 response: dispatch.reply,
                 close: false,
             }
+        }
+
+        fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
+            if self.state.mode == "cancel-scan" {
+                if let Some(request::Body::ExecDirect(exec)) = &request.body {
+                    if exec.query.contains(CANCEL_SCAN_QUERY) {
+                        let connection_id = exec.connection_id;
+                        return Self::cancel_scan(&request, &token, connection_id);
+                    }
+                }
+            }
+            self.call(request)
         }
     }
 }

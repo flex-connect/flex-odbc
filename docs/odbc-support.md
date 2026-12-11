@@ -183,7 +183,7 @@ tiers all run over TLS gRPC.
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLCancel`, `SQLCancelHandle` | Partial | Out-of-band cancellation with capability negotiation. A matching connection or statement cancel sends `CancelRequest` and waits for the acknowledgement; the cancelled execute, fetch, or connect reports `HY008`. A statement cancel that matches no in-flight operation is `SQL_SUCCESS` and sends nothing; an unadvertised in-flight operation is `HYC00`. |
+| `SQLCancel`, `SQLCancelHandle` | Partial | Out-of-band cancellation with capability negotiation. A matching connection or statement cancel sends `CancelRequest` and waits for the acknowledgement; the cancelled execute, fetch, or connect reports `HY008`. A statement cancel that matches no in-flight operation is `SQL_SUCCESS` and sends nothing; an unadvertised in-flight operation is `HYC00`. The Rust, C#, and Java CSV sample backends observe the server SDK's per-call token between rows and return `HY008` themselves, so their scan stops promptly; a backend that ignores the token keeps the same observable `HY008`. |
 
 ## Not supported
 

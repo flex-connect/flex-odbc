@@ -13,12 +13,13 @@ use std::time::Duration;
 
 use flex_odbc_proto::Request;
 use flex_odbc_server::{
-    AuthToken, ServerConfig, ServerError, SessionFactory, SessionHandler, SessionReply,
-    TlsIdentity, bind,
+    AuthToken, CancelToken, ServerConfig, ServerError, SessionFactory, SessionHandler,
+    SessionReply, TlsIdentity, bind,
 };
 
 use crate::backend::{Backend, CsvBackend};
 use crate::controller::RequestRouter;
+use crate::model::CancelFlag;
 
 const DEFAULT_BIND: &str = "127.0.0.1:8443";
 const DEFAULT_IDLE_TIMEOUT_MS: u64 = 300_000;
@@ -158,13 +159,23 @@ pub(crate) struct CsvSession {
     backend: CsvBackend,
 }
 
-impl SessionHandler for CsvSession {
-    fn call(&mut self, request: Request) -> SessionReply {
-        let routed = RequestRouter::route(request, &mut self.backend);
+impl CsvSession {
+    fn route(&mut self, request: Request, cancel: CancelFlag) -> SessionReply {
+        let routed = RequestRouter::route(request, &mut self.backend, cancel);
         SessionReply {
             response: routed.response,
             close: routed.close,
         }
+    }
+}
+
+impl SessionHandler for CsvSession {
+    fn call(&mut self, request: Request) -> SessionReply {
+        self.route(request, CancelFlag::default())
+    }
+
+    fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
+        self.route(request, CancelFlag::new(std::sync::Arc::new(token)))
     }
 
     fn close(&mut self) {
@@ -268,8 +279,8 @@ mod tests {
         let hello = hello_response(&hello.response);
         assert_eq!(hello.implementation, "rust-sidecar");
         assert!(
-            !hello.supports_cancel,
-            "the router does not advertise cancel"
+            hello.supports_cancel,
+            "the backend observes the per-call token"
         );
 
         let alloc_env = session.call(request(2, request::Body::AllocEnv(Default::default())));

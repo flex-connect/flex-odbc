@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::{Request, Response};
@@ -14,10 +14,41 @@ pub struct SessionReply {
     pub close: bool,
 }
 
+/// A cooperative cancellation token for one in-flight call.
+///
+/// The SDK creates one token per call and trips it when a `CancelRequest`
+/// targets that call. A handler that scans rows clones the token into its work
+/// and checks [`CancelToken::is_cancelled`] between rows, so a cancel stops the
+/// scan before it finishes. A handler that keeps no token keeps today's
+/// behavior: the transport still answers the original call with `HY008` and
+/// discards the late reply.
+#[derive(Clone, Default)]
+pub struct CancelToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancelToken {
+    /// Whether the call this token belongs to was cancelled.
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+    }
+}
+
 /// The application's per-channel state.
 pub trait SessionHandler: Send + 'static {
     /// Route one envelope. Must echo the request id.
     fn call(&mut self, request: Request) -> SessionReply;
+
+    /// Route one envelope with its call's cancellation token. The default drops
+    /// the token and delegates to [`SessionHandler::call`], so a handler that
+    /// cannot interrupt keeps its behavior.
+    fn call_with_cancel(&mut self, request: Request, _token: CancelToken) -> SessionReply {
+        self.call(request)
+    }
 
     /// Channel closed, idle-closed, or after a `close` reply. Runs once.
     fn close(&mut self) {}
@@ -45,8 +76,15 @@ pub(crate) enum CallOutcome {
 pub(crate) struct SessionSlot {
     handler: Mutex<Option<Box<dyn SessionHandler>>>,
     closed: AtomicBool,
-    in_flight: Mutex<HashMap<u64, tokio::sync::oneshot::Sender<()>>>,
+    in_flight: Mutex<HashMap<u64, InFlightCall>>,
     last_activity: Mutex<Instant>,
+}
+
+/// One dispatched call's cancellation handles: the async signal the service
+/// races against the blocking call and the token the handler observes.
+struct InFlightCall {
+    signal: tokio::sync::oneshot::Sender<()>,
+    token: CancelToken,
 }
 
 impl SessionSlot {
@@ -76,31 +114,43 @@ impl SessionSlot {
         lock(&self.last_activity).elapsed()
     }
 
-    /// Register an in-flight request id and its cancellation signal. The
-    /// returned guard removes the entry when it is dropped. A duplicate
+    /// Register an in-flight request id with its cancellation signal and token.
+    /// The returned guard removes the entry when it is dropped. A duplicate
     /// in-flight id is rejected instead of overwriting the earlier entry.
-    pub(crate) fn begin_call(&self, request_id: u64) -> Option<(InFlightGuard<'_>, CancelSignal)> {
+    pub(crate) fn begin_call(
+        &self,
+        request_id: u64,
+    ) -> Option<(InFlightGuard<'_>, CancelSignal, CancelToken)> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
+        let token = CancelToken::default();
         let mut in_flight = lock(&self.in_flight);
         if in_flight.contains_key(&request_id) {
             return None;
         }
-        in_flight.insert(request_id, sender);
+        in_flight.insert(
+            request_id,
+            InFlightCall {
+                signal: sender,
+                token: token.clone(),
+            },
+        );
         Some((
             InFlightGuard {
                 slot: self,
                 request_id,
             },
             CancelSignal { receiver },
+            token,
         ))
     }
 
-    /// Fire the in-flight target's cancellation signal. Returns whether the
-    /// target was still in flight.
+    /// Trip the in-flight target's cancellation token and fire its signal.
+    /// Returns whether the target was still in flight.
     pub(crate) fn cancel(&self, target_request_id: u64) -> bool {
         match lock(&self.in_flight).remove(&target_request_id) {
-            Some(sender) => {
-                let _ = sender.send(());
+            Some(call) => {
+                call.token.cancel();
+                let _ = call.signal.send(());
                 true
             }
             None => false,
@@ -109,7 +159,7 @@ impl SessionSlot {
 
     /// Run one handler call on the blocking thread. A panic is contained and
     /// leaves the session usable.
-    pub(crate) fn run_call(&self, request: Request) -> CallOutcome {
+    pub(crate) fn run_call(&self, request: Request, token: CancelToken) -> CallOutcome {
         if self.is_closed() {
             return CallOutcome::Closed;
         }
@@ -122,7 +172,9 @@ impl SessionSlot {
             return CallOutcome::Closed;
         };
 
-        match catch_unwind(AssertUnwindSafe(|| session.call(request))) {
+        match catch_unwind(AssertUnwindSafe(|| {
+            session.call_with_cancel(request, token)
+        })) {
             Ok(reply) => {
                 if reply.close {
                     let mut session = guard.take().expect("the session is still present");

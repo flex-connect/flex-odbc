@@ -109,6 +109,12 @@ impl ResponseFactory {
         }
     }
 
+    /// The reply for an operation stopped by a statement cancel: no result, no
+    /// page, and the reference's `HY008` diagnostic.
+    pub fn cancelled() -> OperationResponse {
+        Self::failure("HY008", "the operation was cancelled")
+    }
+
     pub fn response(request_id: u64, body: response::Body) -> Response {
         Response {
             protocol_version: PROTOCOL_VERSION,
@@ -238,9 +244,9 @@ impl ResponseFactory {
         HelloResponse {
             version: PROTOCOL_VERSION,
             implementation: implementation.to_owned(),
-            // No worker here, so the sample cannot interrupt a running
-            // operation and does not advertise cancellation (ADR 0002).
-            supports_cancel: false,
+            // The backend observes the SDK's per-call token between rows and
+            // stops a cancelled scan with HY008 (ADR 0002).
+            supports_cancel: true,
             // The sample validates received material and answers auth_config.
             supports_auth_material: true,
             supports_auth_config: true,

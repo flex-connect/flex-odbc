@@ -1,5 +1,10 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.model.CancelToken;
+import dev.flexconnect.odbc.model.Customer;
+import dev.flexconnect.odbc.model.DecimalValue;
+import dev.flexconnect.odbc.model.SampleData;
+import dev.flexconnect.odbc.model.TimestampValue;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
@@ -31,11 +36,63 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 class CsvBackendTest {
     private record Connected(CsvBackend backend, long connectionId) {}
 
+    private static final String CUSTOMER_IDS =
+        "select customer_id from customers order by customer_id";
+    private static final String CUSTOMER_NAMES =
+        "select name from customers order by customer_id";
+    private static final int LARGE_ROWS = 200;
+
     private static Connected connected() {
         CsvBackend backend = TestData.backend();
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         return new Connected(backend, connectionId);
+    }
+
+    private static Connected connectedLarge() {
+        List<Customer> customers = new ArrayList<>();
+        for (long id = 1; id <= LARGE_ROWS; id++) {
+            customers.add(new Customer(
+                id,
+                "name-" + id,
+                "US",
+                new TimestampValue(2024, 1, 1, 0, 0, 0, 0),
+                new DecimalValue(100_000L, 2),
+                true,
+                4.5));
+        }
+        CsvBackend backend = CsvBackend.fromData(new SampleData(customers, List.of()));
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        return new Connected(backend, connectionId);
+    }
+
+    /** A token that counts observations and trips at {@code tripAt}. */
+    private static final class CountingCancel implements CancelToken {
+        private final AtomicInteger observations = new AtomicInteger();
+        private final int tripAt;
+
+        CountingCancel(int tripAt) {
+            this.tripAt = tripAt;
+        }
+
+        @Override
+        public boolean isCancelled() {
+            return observations.incrementAndGet() >= tripAt;
+        }
+
+        int observations() {
+            return observations.get();
+        }
+    }
+
+    private static void assertCancelled(OperationResponse reply) {
+        assertFalse(reply.getSuccess());
+        assertEquals("HY008", reply.getSqlState());
+        assertEquals("the operation was cancelled", reply.getErrorMessage());
+        assertEquals(OperationStatus.OPERATION_STATUS_ERROR, reply.getStatus());
+        assertFalse(reply.hasResult(), "a cancelled call returns no result");
+        assertFalse(reply.hasPage(), "a cancelled call returns no page");
     }
 
     private static List<Row> collectColumns(
@@ -1637,5 +1694,79 @@ class CsvBackendTest {
         assertTrue(secondZeroized.get());
         assertNull(backend.heldToken(first));
         assertNull(backend.heldToken(second));
+    }
+
+    @Test
+    void cancelledScanReturnsHy008WithNoPage() {
+        Connected fixture = connectedLarge();
+        CsvBackend backend = fixture.backend();
+        long id = fixture.connectionId();
+
+        CountingCancel token = new CountingCancel(5);
+        backend.setCancel(token);
+        assertCancelled(backend.execDirect(id, 1, CUSTOMER_IDS, 1000));
+        assertTrue(token.observations() <= 6, "exec_direct stops within one interval");
+
+        backend.setCancel(CancelToken.never());
+        assertTrue(backend.prepare(id, 2, CUSTOMER_IDS).getSuccess());
+        token = new CountingCancel(5);
+        backend.setCancel(token);
+        assertCancelled(backend.execute(id, 2, 1000));
+        assertTrue(token.observations() <= 6, "execute stops within one interval");
+
+        backend.setCancel(CancelToken.never());
+        assertTrue(backend.execDirect(id, 3, CUSTOMER_IDS, 10).getSuccess());
+        // A page is at most the sample's two-row page, so the page loop can
+        // only observe a handful of rows per call.
+        token = new CountingCancel(3);
+        backend.setCancel(token);
+        assertCancelled(backend.fetch(id, 3, 1000));
+        assertTrue(token.observations() <= 4, "fetch stops within one interval");
+    }
+
+    @Test
+    void untrippedTokenReturnsTheNormalPage() {
+        Connected fixture = connectedLarge();
+        CountingCancel token = new CountingCancel(Integer.MAX_VALUE);
+        fixture.backend().setCancel(token);
+
+        OperationResponse reply =
+            fixture.backend().execDirect(fixture.connectionId(), 1, CUSTOMER_IDS, 1000);
+        assertTrue(reply.getSuccess());
+        assertTrue(reply.hasResult());
+        assertEquals(2, reply.getPage().getRowsCount(), "the normal two-row page");
+        assertTrue(reply.getPage().getHasMore());
+        assertTrue(token.observations() >= LARGE_ROWS, "the scan ran over every source row");
+    }
+
+    @Test
+    void cancelLeavesThePriorStatementStateUnchanged() {
+        Connected fixture = connectedLarge();
+        CsvBackend backend = fixture.backend();
+        long id = fixture.connectionId();
+        OperationResponse first = backend.execDirect(id, 1, CUSTOMER_IDS, 10);
+        assertTrue(first.getSuccess());
+        assertEquals(2, first.getPage().getRowsCount());
+
+        // The cancelled execution would replace the open cursor.
+        CountingCancel token = new CountingCancel(3);
+        backend.setCancel(token);
+        assertCancelled(backend.execDirect(id, 1, CUSTOMER_NAMES, 10));
+        assertTrue(token.observations() <= 4, "the walk stops within one interval");
+
+        // The prior cursor is still fetchable from where it stopped.
+        backend.setCancel(CancelToken.never());
+        OperationResponse page = backend.fetch(id, 1, 10);
+        assertTrue(page.getSuccess());
+        assertEquals(2, page.getPage().getRowsCount(), "the prior cursor still pages");
+        assertTrue(page.getPage().getHasMore());
+
+        // A cancelled execute keeps the prepared text, so a later execute works.
+        Connected second = connectedLarge();
+        assertTrue(second.backend().prepare(second.connectionId(), 1, CUSTOMER_IDS).getSuccess());
+        second.backend().setCancel(new CountingCancel(3));
+        assertCancelled(second.backend().execute(second.connectionId(), 1, 10));
+        second.backend().setCancel(CancelToken.never());
+        assertTrue(second.backend().execute(second.connectionId(), 1, 10).getSuccess());
     }
 }

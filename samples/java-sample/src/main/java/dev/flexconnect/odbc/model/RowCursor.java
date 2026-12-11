@@ -13,11 +13,26 @@ public final class RowCursor {
     }
 
     public DataPage takePage(int maxRows) {
+        return tryTakePage(maxRows, CancelToken.never());
+    }
+
+    /**
+     * Take the next page unless the token trips while it is assembled. The
+     * cursor's position is unchanged when the token trips, and the return is
+     * null so the caller can report HY008.
+     */
+    public DataPage tryTakePage(int maxRows, CancelToken cancel) {
         int size = PagePolicy.pageSize(maxRows);
         int end = Math.min(next + size, rows.size());
         List<DataRow> pageRows = new ArrayList<>();
         for (int index = next; index < end; index++) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             pageRows.add(rows.get(index));
+        }
+        if (cancel.isCancelled()) {
+            return null;
         }
         next = end;
         return new DataPage(pageRows, next < rows.size());
@@ -27,15 +42,28 @@ public final class RowCursor {
      * Take the page starting at a 1-based absolute row (0 = the initial page).
      * {@code rowCount} is the snapshot's total. An empty page echoes the
      * requested start, and {@code hasMore} is set only when rows remain after
-     * this page.
+     * this page. The return is null and the cursor is unchanged when the
+     * token trips.
      */
     public DataPage takeStaticPage(int maxRows, long startRow, long rowCount) {
+        return tryTakeStaticPage(maxRows, startRow, rowCount, CancelToken.never());
+    }
+
+    /** {@link #takeStaticPage} that stops and returns null when cancelled. */
+    public DataPage tryTakeStaticPage(
+            int maxRows, long startRow, long rowCount, CancelToken cancel) {
         int size = PagePolicy.pageSize(maxRows);
         int start = startRow == 0 ? next : (int) Math.min(startRow - 1, Integer.MAX_VALUE);
         int end = Math.min(start + size, rows.size());
         List<DataRow> pageRows = new ArrayList<>();
         for (int index = start; index < end; index++) {
+            if (cancel.isCancelled()) {
+                return null;
+            }
             pageRows.add(rows.get(index));
+        }
+        if (cancel.isCancelled()) {
+            return null;
         }
         next = end;
         long firstRow = startRow > 0 ? startRow : pageRows.isEmpty() ? 0 : start + 1L;

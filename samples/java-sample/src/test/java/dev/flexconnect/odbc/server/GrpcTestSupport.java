@@ -3,6 +3,7 @@ package dev.flexconnect.odbc.server;
 import dev.flexconnect.odbc.backend.SidecarBackend;
 import dev.flexconnect.odbc.controller.RequestRouter;
 import dev.flexconnect.odbc.controller.RoutingResult;
+import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.CancelRequest;
 import dev.flexconnect.odbc.proto.FreeEnvRequest;
@@ -279,8 +280,8 @@ final class GrpcTestSupport {
             SidecarBackend backend = TestData.backend();
             return new SessionHandler() {
                 @Override
-                public SessionReply call(Request request) {
-                    RoutingResult result = RequestRouter.route(request, backend);
+                public SessionReply call(Request request, CancelToken cancel) {
+                    RoutingResult result = RequestRouter.route(request, backend, cancel);
                     return new SessionReply(result.response(), result.close());
                 }
 
@@ -307,7 +308,7 @@ final class GrpcTestSupport {
         }
 
         @Override
-        public SessionReply call(Request request) {
+        public SessionReply call(Request request, CancelToken cancel) {
             metrics.calls.incrementAndGet();
             if (request.getBodyCase() == Request.BodyCase.HELLO) {
                 return new SessionReply(

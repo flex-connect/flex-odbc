@@ -99,6 +99,11 @@ public final class ResponseFactory {
             .build();
     }
 
+    /** The reply to an operation a statement cancel interrupted. */
+    public static OperationResponse cancelled() {
+        return failure("HY008", "the operation was cancelled");
+    }
+
     public static Response response(long requestId, OperationResponse operation) {
         return Response.newBuilder()
             .setProtocolVersion(PROTOCOL_VERSION)
@@ -114,7 +119,7 @@ public final class ResponseFactory {
             .setHello(HelloResponse.newBuilder()
                 .setVersion(PROTOCOL_VERSION)
                 .setImplementation(implementation)
-                .setSupportsCancel(false)
+                .setSupportsCancel(true)
                 .setSupportsAuthMaterial(true)
                 .setSupportsAuthConfig(true)
                 .setSupportsStaticCursor(true)
