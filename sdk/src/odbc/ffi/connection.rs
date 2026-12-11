@@ -4,8 +4,8 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
     AllocConnectRequest, AttributeScope, ConnectRequest, DisconnectRequest, FreeConnectRequest,
-    FreeEnvRequest, GetAttributeRequest, OAuth2Provider, SetAttributeRequest, attribute_response,
-    request, response, set_attribute_request,
+    GetAttributeRequest, OAuth2Provider, SetAttributeRequest, attribute_response, request,
+    response, set_attribute_request,
 };
 
 use crate::odbc::attributes::AttributeValue;
@@ -716,12 +716,15 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
             return SQL_ERROR;
         };
 
-        let request = request::Body::Disconnect(DisconnectRequest {
-            connection_id: dbc.connection_id,
-        });
-        match env.request(request, dbc.attributes.connection_timeout()) {
+        match env.notify(
+            &dbc,
+            |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
+            dbc.attributes.connection_timeout(),
+        ) {
             Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-                dbc.connected.store(false, Ordering::Release);
+                if dbc.connected.swap(false, Ordering::AcqRel) {
+                    env.connection_disconnected();
+                }
                 dbc.clear_refresh_context();
                 handles::free_statements(dbc_id);
                 handles::free_descriptors(dbc_id);
@@ -731,7 +734,9 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 // A sidecar reporting 08003 has no session for this connection;
                 // keep the host state in sync so a later connect is not 08002.
                 if operation.sql_state == "08003" {
-                    dbc.connected.store(false, Ordering::Release);
+                    if dbc.connected.swap(false, Ordering::AcqRel) {
+                        env.connection_disconnected();
+                    }
                     dbc.clear_refresh_context();
                     handles::free_statements(dbc_id);
                     handles::free_descriptors(dbc_id);
@@ -774,7 +779,9 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 if !error.transport_applied_fate() {
                     env.shutdown();
                 }
-                dbc.connected.store(false, Ordering::Release);
+                if dbc.connected.swap(false, Ordering::AcqRel) {
+                    env.connection_disconnected();
+                }
                 dbc.clear_refresh_context();
                 handles::free_statements(dbc_id);
                 handles::free_descriptors(dbc_id);
@@ -939,6 +946,19 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
+    // An idle-closed channel is reopened before its capability bits are read
+    // and before the connect frames are sent. A failed reopen is the
+    // establish-time classification on this entrypoint.
+    if let Err(error) = env.ensure_sidecar() {
+        return handle_request_failure(
+            &dbc.diags,
+            &env,
+            &error,
+            "08001",
+            "08001",
+            "Sidecar communication failed",
+        );
+    }
     let capabilities = env.auth_capabilities();
     let login_deadline = dbc.attributes.login_timeout();
     dbc.clear_oauth2_cache_key();
@@ -969,9 +989,13 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             dbc.diags.set("HY008", 0, "Operation canceled");
             return SQL_ERROR;
         }
-        let request =
-            request::Body::AuthConfig(auth::auth_config_request(dbc.connection_id, forwarded));
-        match env.request(request, login_deadline) {
+        match env.request_with_connection(
+            dbc,
+            |connection_id| {
+                request::Body::AuthConfig(auth::auth_config_request(connection_id, forwarded))
+            },
+            login_deadline,
+        ) {
             Ok(response::Body::AuthConfig(reply)) => {
                 if !reply.success {
                     let state = if reply.sql_state.is_empty() {
@@ -1119,14 +1143,29 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
         return SQL_ERROR;
     }
 
-    let request = request::Body::Connect(ConnectRequest {
-        connection_id: dbc.connection_id,
-        connection_string: forwarded.to_owned(),
-        auth,
-    });
-    match env.request(request, login_deadline) {
+    match env.request_with_connection_then(
+        dbc,
+        |connection_id| {
+            request::Body::Connect(ConnectRequest {
+                connection_id,
+                connection_string: forwarded.to_owned(),
+                auth,
+            })
+        },
+        login_deadline,
+        |reply| {
+            // Record the connected state before the request slot is released,
+            // so the idle thread cannot close the channel between a successful
+            // connect and this transition.
+            if let response::Body::Operation(operation) = reply
+                && operation_succeeded(operation)
+            {
+                dbc.connected.store(true, Ordering::Release);
+                env.connection_connected();
+            }
+        },
+    ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            dbc.connected.store(true, Ordering::Release);
             dbc.ever_connected.store(true, Ordering::Release);
             if let Some(key) = cache_key {
                 dbc.remember_oauth2_cache_key(key);
@@ -1446,7 +1485,7 @@ fn missing_required_message(keys: &[String]) -> String {
 /// replies and run under the fixed teardown deadline, not the DBC connection
 /// timeout.
 pub(super) fn release_connection(dbc: &Connection) {
-    if dbc.connection_id == 0 {
+    if dbc.connection_id() == 0 {
         return;
     }
     let Some(env) = handles::get_env(dbc.env) else {
@@ -1454,17 +1493,16 @@ pub(super) fn release_connection(dbc: &Connection) {
     };
     let teardown_deadline = Some(TEARDOWN_TIMEOUT);
     if dbc.connected.swap(false, Ordering::AcqRel) {
-        let _ = env.request(
-            request::Body::Disconnect(DisconnectRequest {
-                connection_id: dbc.connection_id,
-            }),
+        env.connection_disconnected();
+        let _ = env.notify(
+            dbc,
+            |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
             teardown_deadline,
         );
     }
-    let _ = env.request(
-        request::Body::FreeConnect(FreeConnectRequest {
-            connection_id: dbc.connection_id,
-        }),
+    let _ = env.notify(
+        dbc,
+        |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
         teardown_deadline,
     );
 }
@@ -1658,11 +1696,7 @@ fn free_test_connection(dbc_id: usize, env_id: usize) {
 #[cfg(windows)]
 fn free_test_environment(env_id: usize) {
     if let Some(env) = handles::get_env(env_id) {
-        let _ = env.request(
-            request::Body::FreeEnv(FreeEnvRequest {}),
-            Some(super::env::env_handshake_deadline()),
-        );
-        env.shutdown();
+        env.dissolve(super::env::env_handshake_deadline());
     }
     let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id));
 }
@@ -1847,14 +1881,21 @@ unsafe fn set_connect_attr(
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
-    let body = request::Body::SetAttribute(SetAttributeRequest {
-        scope: AttributeScope::Connection as i32,
-        connection_id: dbc.connection_id,
-        statement_id: 0,
-        attribute,
-        value: Some(value),
-    });
-    match request_attribute(&dbc.diags, &env, body, dbc.attributes.connection_timeout()) {
+    match request_attribute(
+        &dbc.diags,
+        &env,
+        &dbc,
+        |connection_id| {
+            request::Body::SetAttribute(SetAttributeRequest {
+                scope: AttributeScope::Connection as i32,
+                connection_id,
+                statement_id: 0,
+                attribute,
+                value: Some(value),
+            })
+        },
+        dbc.attributes.connection_timeout(),
+    ) {
         Ok(reply) => {
             let return_code = handle_attribute_reply(&dbc.diags, &reply);
             if matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
@@ -1966,17 +2007,23 @@ unsafe fn get_connect_attr(
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
-        let body = request::Body::GetAttribute(GetAttributeRequest {
-            scope: AttributeScope::Connection as i32,
-            connection_id: dbc.connection_id,
-            statement_id: 0,
-            attribute,
-        });
-        let reply =
-            match request_attribute(&dbc.diags, &env, body, dbc.attributes.connection_timeout()) {
-                Ok(reply) => reply,
-                Err(code) => return code,
-            };
+        let reply = match request_attribute(
+            &dbc.diags,
+            &env,
+            &dbc,
+            |connection_id| {
+                request::Body::GetAttribute(GetAttributeRequest {
+                    scope: AttributeScope::Connection as i32,
+                    connection_id,
+                    statement_id: 0,
+                    attribute,
+                })
+            },
+            dbc.attributes.connection_timeout(),
+        ) {
+            Ok(reply) => reply,
+            Err(code) => return code,
+        };
         match handle_attribute_reply(&dbc.diags, &reply) {
             SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
                 Some(attribute_response::Value::Integer(value)) => {
@@ -2598,7 +2645,7 @@ mod tests {
         assert_eq!(connection.diags.records()[0].state_str(), "IM002");
         assert!(!connection.connected.load(Ordering::Acquire));
         let env_object = handles::get_env(connection.env).expect("env");
-        assert!(handles::lock(&env_object.sidecar).is_none());
+        assert!(!env_object.has_sidecar());
 
         let _ =
             crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root);

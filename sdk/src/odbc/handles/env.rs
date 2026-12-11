@@ -5,7 +5,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use flex_odbc_proto::{request, response};
+use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
 
 use crate::error::{ConfigError, IpcError};
 use crate::odbc::auth::AuthCapabilities;
@@ -13,8 +13,10 @@ use crate::odbc::diag::DiagSink;
 use crate::odbc::{
     SQL_COMMIT, SQL_ERROR, SQL_ROLLBACK, SQL_SUCCESS, SQLINTEGER, SQLRETURN, SQLSMALLINT,
 };
-use crate::sidecar::{CancelOutcome, CancelTarget, Sidecar};
+use crate::sidecar::{self, CancelOutcome, CancelTarget, EstablishFailure, Sidecar};
+use crate::transport::GrpcClientPlan;
 
+use super::channel::{Active, Channel, Reopen};
 use super::connection::Connection;
 use super::lock;
 
@@ -32,11 +34,8 @@ pub struct Environment {
     pub odbc_version: Mutex<SQLINTEGER>,
     /// Connections allocated under this environment.
     pub connections: Mutex<HashSet<usize>>,
-    /// The sidecar process for this environment, spawned at allocation.
-    ///
-    /// Cloned out of the mutex before a round trip so the lock is never held
-    /// across the wait (ADR 0002 decision 3).
-    pub sidecar: Mutex<Option<Arc<Sidecar>>>,
+    /// The single channel and its idle-close lifecycle.
+    channel: Arc<Channel>,
     /// The configuration failure that prevented spawning a sidecar, if any.
     /// A failed environment is host-only and every connect reports this.
     config_failure: Mutex<Option<ConfigFailure>>,
@@ -49,11 +48,33 @@ impl Environment {
         Self {
             odbc_version: Mutex::new(crate::odbc::SQL_OV_ODBC3),
             connections: Mutex::new(HashSet::new()),
-            sidecar: Mutex::new(None),
+            channel: Arc::new(Channel::new()),
             config_failure: Mutex::new(None),
             diags: DiagSink::new(),
             next_request_id: AtomicU64::new(0),
         }
+    }
+
+    /// Install a freshly established channel with the plan retained for reuse.
+    pub fn install_sidecar(
+        &self,
+        sidecar: Arc<Sidecar>,
+        plan: GrpcClientPlan,
+        next_request_id: u64,
+    ) {
+        self.channel.install(sidecar, plan);
+        self.next_request_id
+            .store(next_request_id, Ordering::Relaxed);
+    }
+
+    /// Whether a channel is currently installed.
+    pub fn has_sidecar(&self) -> bool {
+        self.channel.sidecar().is_some()
+    }
+
+    /// The installed sidecar, if any.
+    pub fn sidecar_handle(&self) -> Option<Arc<Sidecar>> {
+        self.channel.sidecar()
     }
 
     /// Record a configuration discovery failure and its classified SQLSTATE.
@@ -75,89 +96,292 @@ impl Environment {
     }
 
     /// The sidecar's advertised auth capabilities, or neither bit when the
-    /// environment is host-only.
+    /// environment is host-only or idle-closed.
     pub fn auth_capabilities(&self) -> AuthCapabilities {
-        lock(&self.sidecar)
-            .as_ref()
+        self.channel
+            .sidecar()
             .map(|sidecar| sidecar.auth_capabilities())
             .unwrap_or_default()
     }
 
     /// Whether the connected sidecar advertised a static cursor. A host-only
-    /// environment has no sidecar and reports false.
+    /// or idle-closed environment has no channel and reports false.
     pub fn supports_static_cursor(&self) -> bool {
-        lock(&self.sidecar)
-            .as_ref()
+        self.channel
+            .sidecar()
             .is_some_and(|sidecar| sidecar.supports_static_cursor())
     }
 
-    /// Continue request numbering after the handshake used ids 0 and 1.
-    pub fn set_next_request_id(&self, value: u64) {
-        self.next_request_id.store(value, Ordering::Relaxed);
+    fn next_request_id(&self) -> u64 {
+        self.next_request_id.fetch_add(1, Ordering::Relaxed)
+    }
+
+    /// Acquire the channel for one request.
+    ///
+    /// An open channel reserves the request slot immediately. An idle-closed
+    /// channel is reopened here with the retained plan, rerunning `hello` and
+    /// `alloc_env` and re-allocating the server-side connection for every live
+    /// (disconnected) DBC handle before the caller's request is sent. A
+    /// terminal or host-only channel fails fast with `IpcError::Closed`.
+    fn acquire(&self) -> Result<Active, IpcError> {
+        match self.channel.begin_reopen() {
+            Reopen::Acquired(sidecar) => Ok(self.channel.finish_acquired(sidecar)),
+            Reopen::Closed => Err(IpcError::Closed),
+            Reopen::Plan(plan) => self.reopen(&plan),
+        }
+    }
+
+    /// Ensure the channel is open before a caller reads its capability bits or
+    /// sends the first frame of an entrypoint.
+    pub fn ensure_sidecar(&self) -> Result<(), IpcError> {
+        let _active = self.acquire()?;
+        Ok(())
+    }
+
+    fn reopen(&self, plan: &GrpcClientPlan) -> Result<Active, IpcError> {
+        let deadline = sidecar::env_handshake_deadline();
+        let start = self.next_request_id.load(Ordering::Relaxed);
+        // Release the claim on every exit that does not install a channel,
+        // including a panic, so later acquire calls can retry.
+        let claim = ReopenClaim::claimed(&self.channel);
+        let sidecar = match Sidecar::connect_grpc(plan) {
+            Ok(sidecar) => sidecar,
+            Err(error) => {
+                return Err(EstablishFailure::Transport(error.to_string()).into_ipc());
+            }
+        };
+        let result = sidecar::run_handshake(&sidecar, start, deadline).and_then(|next| {
+            let next = self.restore_connections(&sidecar, next, deadline)?;
+            Ok(next)
+        });
+        match result {
+            Ok(next) => {
+                self.next_request_id.store(next, Ordering::Relaxed);
+                let sidecar = Arc::new(sidecar);
+                match self.channel.finish_reopen(sidecar) {
+                    Some(active) => {
+                        claim.disarm();
+                        Ok(active)
+                    }
+                    // A concurrent stop won the race; the new sidecar was shut
+                    // down and no open channel is installed.
+                    None => Err(IpcError::Closed),
+                }
+            }
+            Err(error) => {
+                sidecar.shutdown();
+                Err(error.into_ipc())
+            }
+        }
+    }
+
+    /// Re-create the server-side connection for every allocated DBC on a
+    /// reopened session and update its assigned id.
+    ///
+    /// At an idle close every connection is disconnected, so no statement or
+    /// cursor state needs restoring. A failure abandons the reopen and leaves
+    /// the environment reusable for a later retry.
+    fn restore_connections(
+        &self,
+        sidecar: &Sidecar,
+        mut next_request_id: u64,
+        deadline: Duration,
+    ) -> Result<u64, EstablishFailure> {
+        let ids: Vec<usize> = lock(&self.connections).iter().copied().collect();
+        for id in ids {
+            let Some(dbc) = super::get_dbc(id) else {
+                continue;
+            };
+            let request_id = next_request_id;
+            next_request_id += 1;
+            match sidecar.request(
+                request_id,
+                request::Body::AllocConnect(AllocConnectRequest {}),
+                Some(deadline),
+            ) {
+                Ok(response::Body::Operation(operation))
+                    if operation.connection_id != 0 && operation_succeeded(&operation) =>
+                {
+                    dbc.set_connection_id(operation.connection_id);
+                }
+                Ok(_) => {
+                    return Err(EstablishFailure::Transport(
+                        "the sidecar could not restore a connection on reopen".to_owned(),
+                    ));
+                }
+                Err(error) => {
+                    return Err(EstablishFailure::from_ipc(
+                        "connection restore failed",
+                        error,
+                    ));
+                }
+            }
+        }
+        Ok(next_request_id)
     }
 
     /// Send one request to this environment's sidecar under `deadline`.
     ///
-    /// The sidecar handle is cloned and the environment lock released before
-    /// the round trip; the sidecar's own round-trip slot preserves one data
+    /// Use this for a body that carries no connection id (`hello`,
+    /// `alloc_env`, `free_env`, `set_env_attr`, `alloc_connect`). A body that
+    /// embeds [`Connection::connection_id`](Connection::connection_id) must be
+    /// built with [`Environment::request_with_connection`] instead.
+    ///
+    /// The sidecar handle is cloned and the state lock released before the
+    /// round trip; the sidecar's own round-trip slot preserves one data
     /// request at a time. `None` waits without a deadline.
     pub fn request(
         &self,
         body: request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let sidecar = lock(&self.sidecar)
-            .as_ref()
-            .cloned()
-            .ok_or(IpcError::Closed)?;
-        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-        sidecar.request(request_id, body, deadline)
+        let active = self.acquire()?;
+        let request_id = self.next_request_id();
+        active.sidecar.request(request_id, body, deadline)
+    }
+
+    /// Send one request whose body embeds a connection id.
+    ///
+    /// The channel is acquired, and an idle-closed one reopened, before
+    /// `build` reads [`Connection::connection_id`](Connection::connection_id).
+    /// A reopen re-allocates every server-side connection, so a body carrying
+    /// a connection id is built after acquire and can never carry a stale id.
+    pub fn request_with_connection(
+        &self,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
+        self.request_with_connection_then(dbc, build, deadline, |_| {})
+    }
+
+    /// Send one request whose body embeds a connection id, then run `then` on
+    /// its reply while the request slot is still held.
+    ///
+    /// The channel is acquired, and an idle-closed one reopened, before
+    /// `build` reads [`Connection::connection_id`](Connection::connection_id).
+    /// `then` runs only for a reply and before the slot is released, so a
+    /// caller that records state keeping the channel busy cannot race the idle
+    /// thread.
+    pub fn request_with_connection_then(
+        &self,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+        then: impl FnOnce(&response::Body),
+    ) -> Result<response::Body, IpcError> {
+        let active = self.acquire()?;
+        let body = build(dbc.connection_id());
+        let request_id = self.next_request_id();
+        let reply = active.sidecar.request(request_id, body, deadline);
+        if let Ok(reply) = &reply {
+            then(reply);
+        }
+        reply
+    }
+
+    /// Send a teardown notification without reopening an idle-closed channel.
+    ///
+    /// The request slot is reserved before `build` reads
+    /// [`Connection::connection_id`](Connection::connection_id), so a body that
+    /// embeds a connection id observes the id of the open channel and never a
+    /// stale one. A host-only, idle-closed, or dead environment has no session
+    /// to notify, so the call fails fast with [`IpcError::Closed`] without
+    /// invoking `build`, and the caller treats it as a local no-op.
+    pub fn notify(
+        &self,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
+        let Some(sidecar) = self.channel.reserve() else {
+            return Err(IpcError::Closed);
+        };
+        let active = self.channel.finish_acquired(sidecar);
+        let body = build(dbc.connection_id());
+        let request_id = self.next_request_id();
+        active.sidecar.request(request_id, body, deadline)
     }
 
     /// Send one data request, refreshing and retrying once on a `28000` when
     /// the connection and the sidecar both support it (ADR 0009 decision 6).
     ///
-    /// A non-OAuth2 connection or a sidecar without the capability sees the
-    /// reply unchanged.
+    /// The channel is acquired, and an idle-closed one reopened, before `build`
+    /// reads [`Connection::connection_id`](Connection::connection_id) and
+    /// before the refresh context is captured. A reopen re-allocates every
+    /// server-side connection, so building the body after acquire means it can
+    /// never carry a stale id. A non-OAuth2 connection or a sidecar without the
+    /// capability sees the reply unchanged.
     pub fn request_with_refresh(
         &self,
         dbc: &Connection,
-        body: request::Body,
+        build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
-        let sidecar = lock(&self.sidecar)
-            .as_ref()
-            .cloned()
-            .ok_or(IpcError::Closed)?;
+        let active = self.acquire()?;
+        let connection_id = dbc.connection_id();
         let refresh = dbc.refresh_context();
-        sidecar.request_with_refresh(
+        active.sidecar.request_with_refresh(
             &self.next_request_id,
-            dbc.connection_id,
-            body,
+            connection_id,
+            build(connection_id),
             deadline,
             refresh.as_deref(),
         )
     }
 
-    /// Send a cancel frame for the in-flight request `target` names.
+    /// Send a cancel frame for the in-flight request `build` names.
     ///
     /// This does not take the sidecar's round-trip slot: cancellation is
-    /// out-of-band control (ADR 0002 decision 4). With no sidecar nothing can
-    /// be in flight, so the outcome is [`CancelOutcome::NoOperation`].
-    pub fn cancel(&self, target: CancelTarget) -> CancelOutcome {
-        let Some(sidecar) = lock(&self.sidecar).as_ref().cloned() else {
+    /// out-of-band control (ADR 0002 decision 4). The request slot is reserved
+    /// before `build` reads a connection id, so it observes the id of the open
+    /// channel. With no open channel nothing can be in flight and no reopen is
+    /// attempted, so the outcome is [`CancelOutcome::NoOperation`].
+    pub fn cancel(&self, build: impl FnOnce() -> CancelTarget) -> CancelOutcome {
+        let Some(sidecar) = self.channel.reserve() else {
             return CancelOutcome::NoOperation;
         };
-        let request_id = self.next_request_id.fetch_add(1, Ordering::Relaxed);
-        sidecar.cancel(request_id, target)
+        let active = self.channel.finish_acquired(sidecar);
+        let request_id = self.next_request_id();
+        active.sidecar.cancel(request_id, build())
     }
 
-    /// Terminate the sidecar, if present. Idempotent.
+    /// Record that a connection opened.
+    pub fn connection_connected(&self) {
+        self.channel.connection_connected();
+    }
+
+    /// Record that a connection is no longer open.
+    pub fn connection_disconnected(&self) {
+        self.channel.connection_disconnected();
+    }
+
+    /// Terminate the channel, if present. Idempotent.
+    ///
+    /// The idle thread is stopped and joined before the installed sidecar is
+    /// taken; an idle-closed channel simply has no sidecar to terminate.
     pub fn shutdown(&self) {
-        let sidecar = lock(&self.sidecar).take();
-        if let Some(sidecar) = sidecar {
+        if let Some(sidecar) = self.channel.stop_and_take() {
             sidecar.shutdown();
         }
+    }
+
+    /// `SQLFreeHandle(ENV)`: stop the idle thread, then send `free_env` to an
+    /// open channel and close it.
+    ///
+    /// An idle-closed channel sends nothing; its server session ended with the
+    /// channel.
+    pub fn dissolve(&self, deadline: Duration) {
+        let Some(sidecar) = self.channel.stop_and_take() else {
+            return;
+        };
+        let request_id = self.next_request_id();
+        let _ = sidecar.request(
+            request_id,
+            request::Body::FreeEnv(FreeEnvRequest {}),
+            Some(deadline),
+        );
+        sidecar.shutdown();
     }
 
     /// `SQLEndTran` for an environment scope.
@@ -178,5 +402,60 @@ impl Environment {
         }
         self.diags.clear();
         SQL_SUCCESS
+    }
+}
+
+impl Drop for Environment {
+    /// A dropped environment joins its idle timer and closes an open channel,
+    /// even when `SQLFreeHandle(ENV)` was never reached (a host-only or failed
+    /// allocation has no timer and nothing to close).
+    fn drop(&mut self) {
+        self.shutdown();
+    }
+}
+
+/// Releases an idle-reopen claim on every exit that does not install a channel.
+///
+/// `Channel::reopen_failed` is idempotent: it clears the claim and wakes the
+/// callers waiting on it, so it is safe after an explicit failure path too.
+struct ReopenClaim<'a> {
+    channel: &'a Channel,
+    installed: bool,
+}
+
+impl<'a> ReopenClaim<'a> {
+    fn claimed(channel: &'a Channel) -> Self {
+        Self {
+            channel,
+            installed: false,
+        }
+    }
+
+    /// Mark the channel installed so the claim is left in place.
+    fn disarm(mut self) {
+        self.installed = true;
+    }
+}
+
+impl Drop for ReopenClaim<'_> {
+    fn drop(&mut self) {
+        if !self.installed {
+            self.channel.reopen_failed();
+        }
+    }
+}
+
+/// Whether the reply is a successful outcome, an `UNSPECIFIED` status falling
+/// back to its `success` bit.
+fn operation_succeeded(operation: &flex_odbc_proto::OperationResponse) -> bool {
+    match flex_odbc_proto::OperationStatus::try_from(operation.status) {
+        Ok(
+            flex_odbc_proto::OperationStatus::Success
+            | flex_odbc_proto::OperationStatus::SuccessWithInfo,
+        ) => true,
+        Ok(flex_odbc_proto::OperationStatus::NoData | flex_odbc_proto::OperationStatus::Error) => {
+            false
+        }
+        Ok(flex_odbc_proto::OperationStatus::Unspecified) | Err(_) => operation.success,
     }
 }

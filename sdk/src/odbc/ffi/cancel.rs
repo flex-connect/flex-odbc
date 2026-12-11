@@ -79,7 +79,7 @@ pub unsafe extern "system" fn SQLCancelHandle(
                 }
                 return SQL_ERROR;
             };
-            let outcome = env.cancel(CancelTarget::Connection(dbc.connection_id));
+            let outcome = env.cancel(|| CancelTarget::Connection(dbc.connection_id()));
             if in_connect {
                 // A connect with a matching sidecar round trip in flight goes
                 // through the ADR 0002 out-of-band path. With nothing in
@@ -127,8 +127,8 @@ pub unsafe extern "system" fn SQLCancelHandle(
                     .set("08001", 0, "The environment is not available");
                 return SQL_ERROR;
             };
-            let outcome = env.cancel(CancelTarget::Statement {
-                connection_id: dbc.connection_id,
+            let outcome = env.cancel(|| CancelTarget::Statement {
+                connection_id: dbc.connection_id(),
                 statement_id: id as u64,
             });
             finish(outcome, &stmt.diags)

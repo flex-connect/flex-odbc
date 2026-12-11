@@ -2,7 +2,7 @@
 
 use std::sync::atomic::Ordering;
 
-use flex_odbc_proto::{AllocConnectRequest, FreeEnvRequest, request, response};
+use flex_odbc_proto::{AllocConnectRequest, request, response};
 
 use crate::odbc::handles;
 use crate::odbc::*;
@@ -200,11 +200,10 @@ pub unsafe extern "system" fn SQLFreeHandle(
                         );
                         return SQL_ERROR;
                     }
-                    let _ = env.request(
-                        request::Body::FreeEnv(FreeEnvRequest {}),
-                        Some(env_handshake_deadline()),
-                    );
-                    env.shutdown();
+                    // Stop and join the idle timer, then send `free_env` only
+                    // to a channel that is still open. An idle-closed channel
+                    // already ended its server session and sends nothing.
+                    env.dissolve(env_handshake_deadline());
                 }
             }
             SQL_HANDLE_STMT => notify_free_stmt(id),
@@ -255,7 +254,7 @@ mod tests {
 
         let dbc_id = env_id(dbc_handle);
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
-        assert_eq!(dbc.connection_id, 0);
+        assert_eq!(dbc.connection_id(), 0);
         assert!(!dbc.connected.load(Ordering::Acquire));
         let env = handles::get_env(env_id(env_handle)).expect("env");
         assert!(handles::lock(&env.connections).contains(&dbc_id));
@@ -355,7 +354,7 @@ mod tests {
         );
         let env = handles::get_env(env_id(env_handle)).expect("env");
         assert!(handles::lock(&env.connections).is_empty());
-        assert!(handles::lock(&env.sidecar).is_none());
+        assert!(!env.has_sidecar());
 
         assert_eq!(
             unsafe { SQLFreeHandle(SQL_HANDLE_ENV, env_handle) },

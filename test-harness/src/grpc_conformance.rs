@@ -133,6 +133,13 @@ impl GrpcConfig {
         Ok(Self::build(endpoint, options, roots, dll_roots))
     }
 
+    /// Write an additional driver-key value before the environment is
+    /// allocated (for example `TransportIdleTimeoutMs`). Empty values count as
+    /// absent, matching production discovery.
+    pub fn set(&self, name: &str, value: &str) {
+        self._config.set(name, value);
+    }
+
     fn build(
         endpoint: SocketAddr,
         options: GrpcConfigOptions<'_>,

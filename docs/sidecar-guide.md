@@ -102,9 +102,19 @@ run that cleanup exactly once. Load per-channel state in the session factory,
 not in process-global mutable state, so a closed channel releases it.
 
 The idle close defaults to 300 seconds without activity and never fires while
-a call is in flight. Setting the idle timeout to zero disables it. There is no
-reconnect: a closed or failed channel makes later calls fail fast, and the
-application must allocate a new environment.
+a call is in flight. Setting the idle timeout to zero disables it.
+
+The host applies a matching policy from its side. `TransportIdleTimeoutMs` is
+a driver-key `REG_SZ` decimal millisecond count read once at
+`SQLAllocHandle(SQL_HANDLE_ENV)`: absent or empty is 300000, `0` disables the
+host close, and an unusable value leaves the environment present-but-unusable
+so a connect entrypoint reports `IM001`. With no request in flight and no
+connected connection, the host closes the channel without sending `free_env`;
+the next sidecar-backed call reopens it, reruns `hello`/`alloc_env`, and
+re-allocates each disconnected connection, so environment and connection
+handles stay valid. A channel closed by the server or lost to a transport
+failure is not reopened: later calls fail fast and the application must
+allocate a new environment (ADR 0007 §5).
 
 # 4. The gRPC transport and the v1 envelope
 
@@ -561,11 +571,17 @@ from the Windows system trust store only; the sidecar's certificate must chain
 to a CA the machine store trusts (ADR 0008 decision 2).
 
 ```text
+TransportIdleTimeoutMs = 300000
 TransportTlsCert       = client.pem
 TransportTlsKey        = client-key.pem
 TransportTlsServerName = sidecar.example.internal
 TransportTokenFile     = sidecar.token
 ```
+
+`TransportIdleTimeoutMs` is the host's idle close, in decimal milliseconds;
+absent or empty is 300000 and `0` disables it. A negative, non-numeric, or
+overflowing value is present-but-unusable configuration (`IM001` at a connect
+entrypoint).
 
 There is no `TransportTlsCa` value; a stale one is ignored. A private or
 enterprise root is distributed to the machine store by OS policy, not named in
@@ -575,8 +591,9 @@ Paths are absolute or relative to the DLL directory; there is no `~`
 expansion, and environment variables are expanded only when the registry
 value is `REG_EXPAND_SZ`. The token is the first line of the file with
 ASCII whitespace trimmed. Material is read once at
-`SQLAllocHandle(SQL_HANDLE_ENV)`; there is no reload, rotation, or reconnect,
-so a changed certificate or token requires a new environment.
+`SQLAllocHandle(SQL_HANDLE_ENV)`; an idle reopen reuses the retained plan, so
+there is no reload or rotation, and a changed certificate or token requires a
+new environment.
 
 The values `TransportType`, `SidecarCommand`, and `IpcTimeoutMs` are ignored.
 A driver key carrying `transport.token` or `transport.token.env` is ignored;

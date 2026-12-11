@@ -285,7 +285,7 @@ mod plan {
     ///
     /// It contains no tonic types: the transport turns it into a TLS config and
     /// a channel. Every byte of trust material and the token are [`Secret`].
-    #[derive(Debug)]
+    #[derive(Debug, Clone)]
     pub struct GrpcClientPlan {
         /// The host placed in the endpoint URI: an IP literal, or a DNS name the
         /// channel resolves.
@@ -303,6 +303,8 @@ mod plan {
         /// The key or source that selected `token`, for a diagnostic that must
         /// not echo the value.
         pub(crate) token_property: Option<&'static str>,
+        /// The host idle close interval; `None` disables it.
+        pub(crate) idle_timeout: Option<std::time::Duration>,
     }
 
     /// Resolve the endpoint classification, credentials, and material.
@@ -380,6 +382,7 @@ mod plan {
             key_pem,
             token,
             token_property,
+            idle_timeout: config.transport_idle_timeout,
         })
     }
 

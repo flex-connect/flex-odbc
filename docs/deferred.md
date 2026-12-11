@@ -4142,16 +4142,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   v1, certificate-store selection is not a host source, and provisioning,
   issuance, and rotation automation are operator tooling (ADR 0008 decision
   10).
-- **#22 is closed as option C: reuse and idle shutdown are deferred.** The
-  sidecar process path is gone (ADR 0007 §6): the host opens a gRPC channel per
-  environment, and there is no child to place in a Job Object. The
-  setup-provider Job Object remains for the process the setup engine starts
+- **#22 idle channel reuse and shutdown — resolved by `7-grpc-idle-reuse`
+  (2026-12-11).** The per-environment channel now closes after
+  `TransportIdleTimeoutMs` when no request is in flight and no connection is
+  connected, and the next sidecar-backed call reopens it, reruns
+  `hello`/`alloc_env`, and re-allocates each disconnected DBC (ADR 0007 §5).
+  The close sends no `free_env`; a server-initiated close or transport failure
+  still fails fast. Cross-environment reuse and `ipc.idle.timeout.ms` remain
+  unimplemented: the host never reuses another environment's session, so the
+  `free_env` full-reset contract the 2026-12-05 decision required is not
+  needed, because each reopen starts a fresh session. The sidecar process path
+  and its Job Object item stay closed (ADR 0007 §6); the setup-provider Job
+  Object remains for the process the setup engine starts
   (`platform.rs::keep_child_on_host_exit`, used by `setup_engine/provider.rs`).
-  Cross-environment reuse and `ipc.idle.timeout.ms`
-  are **not** implemented (user decision, 2026-12-05): reuse requires `free_env`
-  to be a guaranteed full reset of connection/statement/session state in every
-  sample, and the issue's own "prefer a fresh process" caveat. Revisit only with
-  that reset contract written into ADR 0002.
 - **Sample-level cancellation is capability-gated (user decision, 2026-12-05).**
   The transport is out-of-band gRPC: the shared server SDK advertises
   `supports_cancel=true`, answers the in-flight call with `HY008`, and the CSV
@@ -4231,9 +4234,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   against child allocation. Direct-FFI callers must not race a parent free. A
   future transport-level close marker (gRPC or equivalent) will restore the
   local reservation before the RPC.
-- **Idle channel reuse/shutdown is tracked in #22.** Today `SQLFreeHandle(ENV)`
-  sends `free_env` and closes the channel; there is no idle pool. The Job Object
-  item in #22 is closed with the sidecar process path (ADR 0007 §6).
+- **Idle channel reuse/shutdown is implemented (ADR 0007 §5).** The host
+  closes a channel with no request in flight and no connected connection after
+  `TransportIdleTimeoutMs`, and the next sidecar-backed call reopens it; an
+  idle close sends no `free_env`, and `SQLFreeHandle(ENV)` sends `free_env`
+  only when the channel is open. There is no cross-environment pool.
 - **Fetch is pull/unary.** The host asks for rows only from `SQLFetch` and
   `SQLFetchScroll`; there is no server-initiated streaming.
 

@@ -42,6 +42,9 @@ pub enum ConfigError {
     #[error("invalid transport.endpoint '{value}': {reason}")]
     InvalidEndpoint { value: String, reason: &'static str },
 
+    #[error("invalid TransportIdleTimeoutMs '{value}': expected decimal milliseconds")]
+    InvalidIdleTimeout { value: String },
+
     #[error("TransportTlsCert and TransportTlsKey must be set together")]
     IncompleteTlsIdentity,
 
@@ -102,6 +105,7 @@ impl ConfigError {
             | ConfigError::RegistryRead { .. }
             | ConfigError::RegistryType { .. }
             | ConfigError::InvalidEndpoint { .. }
+            | ConfigError::InvalidIdleTimeout { .. }
             | ConfigError::IncompleteTlsIdentity
             | ConfigError::InvalidServerName { .. }
             | ConfigError::LoopbackCredentialRequired { .. }
@@ -165,6 +169,9 @@ pub enum IpcError {
         code: String,
         message: String,
     },
+
+    #[error("could not re-establish the sidecar session: {0}")]
+    Reestablish(String),
 }
 
 impl IpcError {
@@ -192,17 +199,18 @@ impl IpcError {
         }
     }
 
-    /// Whether the transport already applied this error's session fate.
+    /// Whether the caller must not tear the session down for this error.
     ///
     /// A missed deadline cancels the in-flight RPC and keeps the session,
-    /// `Aborted` is the per-request sentinel, and `Server` is a per-request
-    /// rejection the peer reported while the channel stayed intact. A caller
-    /// must not tear the session down again for any of them; every other error
-    /// remains fatal and shuts the sidecar down.
+    /// `Aborted` is the per-request sentinel, `Server` is a per-request
+    /// rejection the peer reported while the channel stayed intact, and
+    /// `Reestablish` is a failed transparent reopen that leaves the idle
+    /// environment able to retry. Every other error remains fatal and shuts
+    /// the sidecar down.
     pub fn transport_applied_fate(&self) -> bool {
         matches!(
             self,
-            Self::Timeout { .. } | Self::Aborted | Self::Server { .. }
+            Self::Timeout { .. } | Self::Aborted | Self::Server { .. } | Self::Reestablish(_)
         )
     }
 }
