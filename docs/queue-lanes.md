@@ -442,9 +442,10 @@ needs triage:
 - `defer` — leave it blocked, record `triage defer: <reason>`, and print a
   ready-to-paste `docs/deferred.md` entry (title, body, rationale) to stdout
   and the attempt log. The runner does not edit `docs/deferred.md`.
-- `escalate` — leave it blocked, record the verdict, print an operator note,
-  and pause the lane. The run loop prints `lane <n> paused by triage: <reason>`
-  and exits; it never kills a lane or child.
+- `escalate` — leave it blocked, record the verdict, and print an operator
+  note. The lane keeps running on the other queued tasks; the escalated task
+  stays blocked until an operator unblocks it with `-Unblock <id>`. An
+  escalation never kills a lane or child.
 
 An invalid or missing verdict is recorded as a `triage-invalid` progress event
 with detail `triage invalid: ...` and changes no status, so a bad response

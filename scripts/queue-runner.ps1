@@ -122,7 +122,8 @@ permission mode (no Write/Edit) returns a strict JSON verdict
 the runner, the sole mutator, applies it under a fresh queue lock: retry
 resets attempts with a hard budget of two per task, skip keeps the task blocked
 with the reason, defer keeps it blocked and prints a ready-to-paste
-docs/deferred.md entry, and escalate pauses the lane without killing it. Triage
+docs/deferred.md entry, and escalate keeps it blocked with an operator note
+while the lane continues with other tasks. Triage
 runs after a delivery or architect block and at the top of each iteration.
 `-NoTriageOnBlock` opts out for a deterministic run. Two consecutive invalid
 verdicts settle the task without spawning another triage child.
@@ -264,8 +265,6 @@ param(
 $ErrorActionPreference = 'Stop'
 $script:LogPath = ''
 $script:PrCommitCache = @{}
-$script:LanePaused = $false
-$script:LanePauseReason = ''
 $script:DrainRequested = $false
 $script:InterruptCount = 0
 $script:CurrentTaskId = ''
@@ -1023,7 +1022,7 @@ function Set-TaskFailure($task, [string]$Message) {
 }
 
 # Blocked-task recovery: a read-only triage verdict decides whether a blocked
-# task retries, stays blocked, is deferred, or pauses the lane.
+# task retries, stays blocked, or is deferred. An escalation never stops the lane.
 function Test-LastProgressTriage($Task) {
     if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
     $entries = @($Task.progress)
@@ -1211,7 +1210,8 @@ Meaning:
 - skip: the task should stay blocked; its reason is recorded and it does not
   satisfy dependents.
 - defer: the issue is real but must be recorded in docs/deferred.md first.
-- escalate: an operator must decide; the lane pauses and stays paused.
+- escalate: an operator must decide; the task stays blocked and the lane
+  keeps running.
 
 Task record (JSON):
 $compact
@@ -1307,9 +1307,7 @@ function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath) {
         Add-AttemptLogLine $LogPath $block
     }
     if ($Verdict.Action -eq 'escalate') {
-        $script:LanePaused = $true
-        $script:LanePauseReason = $reason
-        $note = ('operator note: triage escalated {0}; lane {1} pauses' -f $TaskId, $QueueNumber)
+        $note = ('operator note: triage escalated {0}; task stays blocked' -f $TaskId)
         Write-Host $note
         Add-AttemptLogLine $LogPath $note
     }
@@ -1363,23 +1361,19 @@ function Get-TriageCandidates($queue) {
 }
 
 function Invoke-TriageForTask([string]$TaskId) {
-    if (-not $script:TriageEnabled -or $script:LanePaused) { return }
+    if (-not $script:TriageEnabled) { return }
     # Honor an operator stop: do not start a triage child after a drain.
     if ($script:DrainRequested -or $script:InterruptCount -ge 1) { return }
     $fresh = Find-Task (Read-Queue) $TaskId
     if (-not $fresh -or -not (Test-TaskNeedsTriage $fresh)) { return }
     Write-Stamped ('triage {0}: spawning read-only triage (last error: {1})' -f $fresh.id, $fresh.last_error)
     Invoke-TriageTask $TaskId
-    if ($script:LanePaused) {
-        Write-Stamped ('lane {0} paused by triage: {1}' -f $QueueNumber, $script:LanePauseReason)
-    }
 }
 
 function Invoke-TriageCycle {
-    if (-not $script:TriageEnabled -or $script:LanePaused) { return }
+    if (-not $script:TriageEnabled) { return }
     $queue = Read-Queue
     foreach ($candidate in (Get-TriageCandidates $queue)) {
-        if ($script:LanePaused) { break }
         Invoke-TriageForTask $candidate.id
     }
 }
@@ -3705,6 +3699,38 @@ function Invoke-TriageSelfTests {
     Assert-TrTrue (-not (Test-TaskNeedsTriage $twoInvalid)) 'triage-guard-and-budget' 'the invalid budget settles the task'
     Write-Host 'PASS triage-guard-and-budget'
 
+    # --- escalate-keeps-lane-running ---------------------------------------
+    # An escalation settles the record as blocked; it must not stop the lane.
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    $selftestDir = Join-Path $script:RepoRoot ('target\selftest-escalate-' + [guid]::NewGuid().ToString('N'))
+    try {
+        New-Item -ItemType Directory -Force -Path $selftestDir | Out-Null
+        $script:QueuePath = Join-Path $selftestDir 'tasks.json'
+        $script:LogPath = ''
+        @{
+            updated_at = (Get-UtcNow)
+            tasks = @(
+                [pscustomobject]@{
+                    id = 'esc'; status = 'blocked'; stage = 'pr_open'
+                    attempts = 1; last_error = 'checks failed'
+                }
+            )
+        } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $script:QueuePath -Encoding utf8
+        Invoke-TriageVerdict 'esc' ([pscustomobject]@{
+                Action = 'escalate'; Reason = 'needs an operator'; Evidence = 'e'
+            }) ''
+        $record = Find-Task (Read-Queue) 'esc'
+        Assert-TrEqual ([string]$record.status) 'blocked' 'escalate-keeps-lane-running' 'the task stays blocked'
+        Assert-TrTrue ($record.last_error -like 'triage escalate: *') 'escalate-keeps-lane-running' 'the escalation reason is recorded'
+        Assert-TrTrue (-not (Test-TaskNeedsTriage $record)) 'escalate-keeps-lane-running' 'the settled task is not triaged again'
+    } finally {
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+        Remove-Item -LiteralPath $selftestDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS escalate-keeps-lane-running'
+
     # --- verdict-parsing ---------------------------------------------------
     foreach ($action in @('retry', 'skip', 'defer', 'escalate')) {
         $parsed = ConvertFrom-TriageVerdict ('{"action":"' + $action + '","reason":"r","evidence":"e"}')
@@ -4045,10 +4071,6 @@ try {
 
         if ($script:TriageEnabled) {
             Invoke-TriageCycle
-            if ($script:LanePaused) {
-                Write-Stamped ('lane {0} paused by triage: {1}' -f $QueueNumber, $script:LanePauseReason)
-                break
-            }
         }
 
         $lock = Enter-QueueLock
@@ -4136,7 +4158,6 @@ try {
             $ran++
             Invoke-TriageForTask $task.id
             $script:CurrentTaskId = ''
-            if ($script:LanePaused) { break }
             if ($Once) { break }
             if ($script:DrainRequested) { break }
             continue
@@ -4195,7 +4216,6 @@ Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other ag
         Write-CompletionSummary $task.id $attemptStarted
         Invoke-TriageForTask $task.id
         $script:CurrentTaskId = ''
-        if ($script:LanePaused) { break }
         if ($Once) { break }
         if ($script:DrainRequested) { break }
     }
