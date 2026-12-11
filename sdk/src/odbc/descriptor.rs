@@ -45,7 +45,8 @@ use crate::odbc::{
     SQL_DESC_OCTET_LENGTH_PTR, SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION,
     SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE, SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE,
     SQL_DESC_TABLE_NAME, SQL_DESC_TYPE, SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED,
-    SQL_DESC_UPDATABLE, SQL_NTS, SQL_NULLABLE, SQLINTEGER, SQLLEN, SQLSMALLINT, SQLUSMALLINT,
+    SQL_DESC_UPDATABLE, SQL_NTS, SQL_NULLABLE, SQL_PARAM_INPUT, SQLINTEGER, SQLLEN, SQLSMALLINT,
+    SQLUSMALLINT,
 };
 
 /// `SQL_MAX_IDENTIFIER_LEN`: the maximum identifier length this driver
@@ -896,9 +897,27 @@ impl Descriptor {
     /// source's pointer decides which records are checked: an IPD's or IRD's
     /// record never presents one, and the target read path hides a copied
     /// pointer on an IPD.
+    ///
+    /// An APD target (the implicit APD or an explicitly allocated descriptor
+    /// that may be associated as `SQL_ATTR_APP_PARAM_DESC`) also builds
+    /// executable parameter state: every copied record that presents both
+    /// `SQL_DESC_DATA_PTR` and `SQL_DESC_INDICATOR_PTR` becomes a
+    /// `SQL_PARAM_INPUT` binding, so a copy from an ARD makes the fetched
+    /// buffer the input to a later `SQLExecute`. The C-side fields come from
+    /// the copied record; the SQL-side fields are the IPD state a copy to the
+    /// APD does not replace, so a record that was already bound with
+    /// `SQLBindParameter` keeps its SQL type, kind, `ColumnSize`, and
+    /// `DecimalDigits`, while an unbound record derives the SQL type from the
+    /// copied `SQL_DESC_TYPE` and defaults the rest. A record that does not
+    /// present both pointers materializes nothing. The checks above precede
+    /// this step.
     pub fn copy_from(&self, source: &Descriptor) -> Result<(), DescriptorSetError> {
         let header = *lock(&source.header);
         let source_kind = source.kind();
+        let target_kind = self.kind();
+        // The SQL-side state is the target's pre-existing APD/IPD binding; the
+        // copy replaces the records, so capture it before they are overwritten.
+        let existing_parameters = self.bound_parameters();
         let mut copied_data_ptr = Vec::new();
         let records: Vec<DescriptorRecord> = source
             .records()
@@ -938,7 +957,82 @@ impl Descriptor {
                 self.check_data_ptr_record((index + 1) as i32)?;
             }
         }
+        if matches!(target_kind, Some(DescriptorKind::Apd) | None) {
+            self.materialize_parameter_bindings(target_kind, &existing_parameters);
+        }
         Ok(())
+    }
+
+    /// Build executable parameter state from copied records.
+    ///
+    /// A record whose effective `SQL_DESC_DATA_PTR` and
+    /// `SQL_DESC_INDICATOR_PTR` are both present and non-zero becomes a
+    /// `ParameterBinding`. The C-side fields are the copied record's
+    /// `SQL_DESC_CONCISE_TYPE`, `SQL_DESC_DATA_PTR`, `SQL_DESC_OCTET_LENGTH`,
+    /// and `SQL_DESC_INDICATOR_PTR`. The SQL-side fields are the IPD state a
+    /// copy to the APD does not touch: a record that already carried a
+    /// `ParameterBinding` (from `SQLBindParameter`) keeps its SQL type, kind,
+    /// `ColumnSize`, and `DecimalDigits`; otherwise they default to the
+    /// copied effective `SQL_DESC_TYPE`, `SQL_PARAM_INPUT`, 0, and 0. It is
+    /// called only for an implicit or explicit APD target, after the field
+    /// copy and its consistency checks.
+    fn materialize_parameter_bindings(
+        &self,
+        kind: Option<DescriptorKind>,
+        existing: &[(usize, ParameterBinding)],
+    ) {
+        let mut records = lock(&self.records);
+        for (index, record) in records.iter_mut().enumerate() {
+            let data_ptr = record.descriptor_pointer(kind, SQL_DESC_DATA_PTR);
+            let indicator_ptr = record.descriptor_pointer(kind, SQL_DESC_INDICATOR_PTR);
+            let (Some(value), Some(indicator)) = (data_ptr, indicator_ptr) else {
+                continue;
+            };
+            if value == 0 || indicator == 0 {
+                continue;
+            }
+            let value_type = record
+                .descriptor_numeric(kind, SQL_DESC_CONCISE_TYPE)
+                .map_or(SQL_C_DEFAULT, narrow_type_code);
+            let buffer_length = record
+                .descriptor_numeric(kind, SQL_DESC_OCTET_LENGTH)
+                .unwrap_or(0);
+            let retained = existing
+                .iter()
+                .find(|(number, _)| *number == index + 1)
+                .map(|(_, binding)| *binding);
+            let (parameter_type, parameter_kind, column_size, decimal_digits) = retained
+                .map_or_else(
+                    || {
+                        (
+                            record
+                                .descriptor_numeric(kind, SQL_DESC_TYPE)
+                                .map_or(SQL_C_DEFAULT, narrow_type_code),
+                            SQL_PARAM_INPUT,
+                            0,
+                            0,
+                        )
+                    },
+                    |binding: ParameterBinding| {
+                        (
+                            binding.parameter_type,
+                            binding.parameter_kind,
+                            binding.column_size,
+                            binding.decimal_digits,
+                        )
+                    },
+                );
+            record.parameter = Some(ParameterBinding {
+                value_type,
+                parameter_type,
+                parameter_kind,
+                value,
+                buffer_length,
+                indicator,
+                column_size,
+                decimal_digits,
+            });
+        }
     }
 
     /// The `SQL_DESC_COUNT` header field: the number of records.
@@ -1644,6 +1738,15 @@ fn concise_type(type_code: i32) -> SQLSMALLINT {
     type_code.clamp(SQLSMALLINT::MIN as i32, SQLSMALLINT::MAX as i32) as SQLSMALLINT
 }
 
+/// Narrow a descriptor field value to an ODBC `SQLSMALLINT` type identifier,
+/// clamping rather than wrapping.
+fn narrow_type_code(value: SQLLEN) -> SQLSMALLINT {
+    value.clamp(
+        SQLLEN::from(SQLSMALLINT::MIN),
+        SQLLEN::from(SQLSMALLINT::MAX),
+    ) as SQLSMALLINT
+}
+
 fn column_size(column: &Column) -> SQLLEN {
     SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX)
 }
@@ -1739,7 +1842,8 @@ mod tests {
 
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
-        DescriptorSetError, MAX_IDENTIFIER_LEN, SQL_INTERVAL_TYPE_CODE, set_field_value_kind,
+        DescriptorSetError, MAX_IDENTIFIER_LEN, ParameterBinding, SQL_INTERVAL_TYPE_CODE,
+        set_field_value_kind,
     };
     use crate::odbc::convert::types::{
         SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG, SQL_CODE_DATE, SQL_CODE_TIME,
@@ -2958,6 +3062,136 @@ mod tests {
         assert_eq!(
             record.descriptor_pointer(kind, SQL_DESC_OCTET_LENGTH_PTR),
             Some(0x2000)
+        );
+        // The copied binding is executable, with the SQL side defaulted from
+        // the copied `SQL_DESC_TYPE` and the input kind.
+        assert_eq!(
+            apd.bound_parameters(),
+            vec![(
+                1,
+                ParameterBinding {
+                    value_type: 1,
+                    parameter_type: 1,
+                    parameter_kind: SQL_PARAM_INPUT,
+                    value: 0x1000,
+                    buffer_length: 32,
+                    indicator: 0x2000,
+                    column_size: 0,
+                    decimal_digits: 0,
+                },
+            )]
+        );
+    }
+
+    #[test]
+    fn copying_an_ard_binding_into_an_apd_materializes_an_executable_parameter() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0x1000,
+                buffer_length: 4,
+                indicator: 0x2000,
+            },
+        );
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+
+        apd.copy_from(&ard).expect("copy");
+
+        // The C side comes from the copied record; the SQL side defaults to the
+        // copied effective `SQL_DESC_TYPE` (`SQL_C_SLONG` here) with
+        // `SQL_PARAM_INPUT` and a zero size/scale.
+        assert_eq!(
+            apd.bound_parameters(),
+            vec![(
+                1,
+                ParameterBinding {
+                    value_type: SQL_C_SLONG,
+                    parameter_type: SQL_C_SLONG,
+                    parameter_kind: SQL_PARAM_INPUT,
+                    value: 0x1000,
+                    buffer_length: 4,
+                    indicator: 0x2000,
+                    column_size: 0,
+                    decimal_digits: 0,
+                },
+            )]
+        );
+    }
+
+    #[test]
+    fn copying_an_ard_binding_with_a_null_indicator_materializes_nothing() {
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0x1000,
+                buffer_length: 4,
+                indicator: 0,
+            },
+        );
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+
+        apd.copy_from(&ard).expect("copy");
+
+        assert!(apd.bound_parameters().is_empty());
+        // The field copy still happens: the APD reads the copied pointer.
+        assert_eq!(
+            apd.record(1)
+                .expect("record 1")
+                .descriptor_pointer(Some(DescriptorKind::Apd), SQL_DESC_DATA_PTR),
+            Some(0x1000)
+        );
+    }
+
+    #[test]
+    fn copying_an_ard_binding_onto_a_bound_apd_retains_the_sql_side() {
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 8);
+        apd.bind_parameter(
+            1,
+            ParameterBinding {
+                value_type: SQL_C_CHAR,
+                parameter_type: SQL_INTEGER,
+                parameter_kind: SQL_PARAM_INPUT,
+                value: 0x9000,
+                buffer_length: 8,
+                indicator: 0x9100,
+                column_size: 10,
+                decimal_digits: 0,
+            },
+        );
+        let ard = Descriptor::implicit(DescriptorKind::Ard, 7);
+        ard.bind_column(
+            1,
+            ColumnBinding {
+                target_type: SQL_C_SLONG,
+                target_value: 0x1000,
+                buffer_length: 4,
+                indicator: 0x2000,
+            },
+        );
+
+        apd.copy_from(&ard).expect("copy");
+
+        // The APD record's C side is the copied ARD binding; the SQL side is
+        // the pre-copy `SQLBindParameter` state (type, kind, size, scale).
+        assert_eq!(
+            apd.bound_parameters(),
+            vec![(
+                1,
+                ParameterBinding {
+                    value_type: SQL_C_SLONG,
+                    parameter_type: SQL_INTEGER,
+                    parameter_kind: SQL_PARAM_INPUT,
+                    value: 0x1000,
+                    buffer_length: 4,
+                    indicator: 0x2000,
+                    column_size: 10,
+                    decimal_digits: 0,
+                },
+            )]
         );
     }
 

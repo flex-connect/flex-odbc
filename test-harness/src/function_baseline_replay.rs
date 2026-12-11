@@ -636,6 +636,7 @@ struct ReplayState {
     desc: SQLHDESC,
     dst: SQLHDESC,
     ard: SQLHDESC,
+    ard2: SQLHDESC,
     apd: SQLHDESC,
     ird: SQLHDESC,
     ipd: SQLHDESC,
@@ -654,6 +655,7 @@ impl ReplayState {
             "desc" | "src" => Ok(self.desc),
             "dst" => Ok(self.dst),
             "ard" => Ok(self.ard),
+            "ard2" => Ok(self.ard2),
             "apd" => Ok(self.apd),
             "ird" => Ok(self.ird),
             "ipd" => Ok(self.ipd),
@@ -722,6 +724,7 @@ impl ReplayState {
     fn remember_descriptor(&mut self, name: &str, descriptor: SQLHDESC) -> Result<(), String> {
         let slot = match name {
             "ard" => &mut self.ard,
+            "ard2" => &mut self.ard2,
             "apd" => &mut self.apd,
             "ird" => &mut self.ird,
             "ipd" => &mut self.ipd,
@@ -1055,8 +1058,8 @@ fn execute_step(
             })
         }
         "SQLFetch" => {
-            expect_arg(step, "handle", "stmt")?;
-            let (return_code, bindings) = driver.fetch_bound(state.stmt);
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let (return_code, bindings) = driver.fetch_bound(handle);
             // Bound buffers are only meaningful after a successful fetch;
             // `fetch_bound` already withholds them on other returns. A fetch
             // with no retained binding records `result: null`, matching the
@@ -1065,7 +1068,7 @@ fn execute_step(
                 && !bindings.is_empty())
             .then(|| bound_result(&bindings));
             let sql_state = if return_code != SQL_SUCCESS {
-                resolve_sql_state(driver, SQL_HANDLE_STMT, state.stmt, pick)
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
             } else {
                 None
             };
@@ -3685,6 +3688,7 @@ mod tests {
                 "connect_truncated_output",
                 "copy_desc_apd_to_ipd_data_ptr_consistent",
                 "copy_desc_ard_to_apd",
+                "copy_desc_ard_to_apd_executes_parameter",
                 "copy_desc_ard_to_explicit_descriptor",
                 "copy_desc_explicit_to_explicit_round_trip",
                 "copy_desc_ird_to_ipd_after_execute",

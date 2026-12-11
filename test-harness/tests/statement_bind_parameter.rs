@@ -6,6 +6,7 @@
 //! `Parameter` entries — is covered in `statement_parameter_execution.rs`.
 //! The SQL Server capture of the functions is recorded in `docs/deferred.md`.
 
+use flex_odbc::odbc::convert::types::{SQL_C_SLONG, SQL_INTEGER};
 use flex_odbc_test_harness::*;
 
 /// `ValueType` for a text parameter.
@@ -651,6 +652,117 @@ fn describe_param_rejects_malformed_sidecar_metadata() {
     // A successful reply whose SQL type is not a valid ODBC type is malformed.
     assert_eq!(describe_param(stmt, 1).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "malformed metadata");
+}
+
+#[test]
+fn copy_desc_ard_to_apd_makes_the_copied_binding_executable() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (return_code, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "alloc statement");
+    let (return_code, stmt2) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(return_code, SQL_SUCCESS, "alloc second statement");
+
+    // stmt2 fetches customer ids into a bound buffer; the third fetch leaves
+    // 3 there for the copied binding to execute.
+    let mut fetch_sql = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt2, Some(fetch_sql.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+    let mut customer_id: i32 = 0;
+    let mut fetch_indicator: SQLLEN = 0;
+    // SAFETY: the buffer is a live SQL_C_SLONG cell and the indicator is a live
+    // SQLLEN; both outlive the binding.
+    assert_eq!(
+        unsafe {
+            SQLBindCol(
+                stmt2,
+                1,
+                SQL_C_SLONG,
+                (&mut customer_id as *mut i32).cast(),
+                4,
+                &mut fetch_indicator,
+            )
+        },
+        SQL_SUCCESS,
+        "bind column: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt2)
+    );
+    for expected in [1i32, 2, 3] {
+        assert_eq!(fetch(stmt2), SQL_SUCCESS, "fetch {expected}");
+        assert_eq!(customer_id, expected);
+        assert_eq!(fetch_indicator, 4);
+    }
+
+    // The reference's row-to-parameter use case: copy the fetched ARD binding
+    // to a prepared statement's APD, then execute it.
+    assert_eq!(close_cursor(stmt2), SQL_SUCCESS);
+    let mut lookup = b"select name from customers where customer_id = ?\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(lookup.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // Seed the APD with the pre-copy value 1; the copy retains this SQL side
+    // but replaces the C-side buffer.
+    let mut seed: i32 = 1;
+    let mut seed_indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut seed as *mut i32).cast(),
+            4,
+            &mut seed_indicator,
+        ),
+        SQL_SUCCESS
+    );
+
+    let (return_code, ard2) = get_stmt_attr_handle(stmt2, SQL_ATTR_APP_ROW_DESC);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert!(!ard2.is_null());
+    let (return_code, apd) = get_stmt_attr_handle(stmt, SQL_ATTR_APP_PARAM_DESC);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert!(!apd.is_null());
+
+    assert_eq!(copy_desc(ard2, apd), SQL_SUCCESS);
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The copied buffer (3) drove the lookup, not the pre-copy binding (1).
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    let (return_code, text, length) = get_data(stmt, 1, SQL_C_CHAR, 16);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "get_data: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(text.as_deref(), Some("Carol"));
+    assert_eq!(length, Some(5));
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt2), "free stmt2");
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free stmt");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
 }
 
 #[test]

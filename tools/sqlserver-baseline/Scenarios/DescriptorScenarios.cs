@@ -7,6 +7,10 @@ internal static partial class Scenarios
         + "from customers where 1 = 0";
     private const string SelectCustomerNameNoRows =
         "select name from customers where 1 = 0";
+    private const string SelectDescriptorCustomerIds =
+        "select customer_id from customers order by customer_id";
+    private const string SelectCustomerNameByParameter =
+        "select name from customers where customer_id = ?";
     // SQLExecDirectW is the only entrypoint that can carry these aliases: the
     // ANSI code page cannot encode U+1F600, so an ANSI statement would lose the
     // astral code point before the driver saw it.
@@ -1376,6 +1380,42 @@ internal static partial class Scenarios
             context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_CONCISE_TYPE);
             context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_TYPE);
             context.GetDescFieldNumeric(ipd, 1, Odbc.SQL_DESC_OCTET_LENGTH);
+        }),
+        new("copy_desc_ard_to_apd_executes_parameter", 5, "flex","portable", context =>
+        {
+            // The reference's row-to-parameter use case: stmt2 fetches customer
+            // ids into its ARD buffers, and a copy of stmt2's ARD record to
+            // stmt1's APD makes the copied buffer the executable parameter.
+            // SQLBindParameter ran first and its value buffer holds 1, so a
+            // result of "Carol" (customer_id 3) proves SQLExecute used the
+            // copied buffer, not the pre-copy binding.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc, "stmt2");
+            context.ExecDirect(
+                stmt2, SelectDescriptorCustomerIds, role: "setup", handle: "stmt2");
+            context.BindCol(stmt2, 1, Odbc.SQL_C_SLONG, 4);
+            context.Fetch(stmt2, match: ["return", "result"], handle: "stmt2");
+            context.Fetch(stmt2, match: ["return", "result"], handle: "stmt2");
+            context.Fetch(stmt2, match: ["return", "result"], handle: "stmt2");
+            // SQL Server has one active statement per connection (no MARS), so
+            // close the source cursor before executing on stmt1. SQLCloseCursor
+            // keeps the ARD bindings and the fetched buffer value (the captured
+            // "closest accepted shape": SQLSRV32 rejects the execute otherwise
+            // with HY000 "Connection is busy with results for another hstmt").
+            context.CloseCursor(stmt2, role: "setup");
+            context.Prepare(stmt, SelectCustomerNameByParameter, role: "setup");
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                role: "setup", initialValue: 1);
+            IntPtr ard2 = context.GetStmtAttrDescriptor(
+                stmt2, Odbc.SQL_ATTR_APP_ROW_DESC, "ard2", "setup");
+            IntPtr apd = context.GetStmtAttrDescriptor(
+                stmt, Odbc.SQL_ATTR_APP_PARAM_DESC, "apd", "setup");
+            context.CopyDesc(ard2, apd, ["return", "sql_state"]);
+            context.Execute(stmt, match: ["return", "sql_state"]);
+            // Position the cursor on the only result row before SQLGetData.
+            context.Fetch(stmt, role: "setup");
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 16, ["return", "result"]);
         }),
 
         // SQLGetDescRec: the seven record fields (NAME, TYPE,

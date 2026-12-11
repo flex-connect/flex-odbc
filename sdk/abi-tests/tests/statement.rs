@@ -10780,6 +10780,183 @@ fn copy_desc_through_the_dll() {
     }
 }
 
+/// `SQLCopyDesc` ARD-to-APD then `SQLExecute` through the real DLL: the copied
+/// record becomes an executable parameter, so the fetched customer id (3)
+/// drives the parameterized lookup and the result is "Carol".
+#[test]
+fn copy_desc_ard_to_apd_executes_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let prepare: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let execute: Symbol<'_, ExecuteFn> =
+        unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+    let bind_parameter: Symbol<'_, BindParameterFn> =
+        unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+    let bind_col: Symbol<'_, BindColFn> =
+        unsafe { library.get(b"SQLBindCol\0") }.expect("SQLBindCol");
+    let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let copy_desc: Symbol<'_, CopyDescFn> =
+        unsafe { library.get(b"SQLCopyDesc\0") }.expect("SQLCopyDesc");
+    let get_stmt_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetStmtAttr\0") }.expect("SQLGetStmtAttr");
+    let get_data: Symbol<'_, GetDataFn> =
+        unsafe { library.get(b"SQLGetData\0") }.expect("SQLGetData");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut stmt2: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates; every handle is freed
+    // below (children before parents).
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt2), SQL_SUCCESS);
+
+        // stmt2 fetches customer ids into a bound buffer; the third fetch
+        // leaves 3 there for the copied binding to execute.
+        let mut fetch_sql = b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(exec_direct(stmt2, fetch_sql.as_mut_ptr(), -3), SQL_SUCCESS);
+        let mut customer_id: i32 = 0;
+        let mut fetch_indicator: isize = 0;
+        assert_eq!(
+            bind_col(
+                stmt2,
+                1,
+                SQL_C_SLONG,
+                (&mut customer_id as *mut i32).cast(),
+                4,
+                &mut fetch_indicator,
+            ),
+            SQL_SUCCESS
+        );
+        for expected in [1i32, 2, 3] {
+            assert_eq!(fetch(stmt2), SQL_SUCCESS, "fetch {expected}");
+            assert_eq!(customer_id, expected);
+            assert_eq!(fetch_indicator, 4);
+        }
+        assert_eq!(close_cursor(stmt2), SQL_SUCCESS);
+
+        // Prepare the lookup and seed the APD with value 1; the copy retains
+        // this SQL side but replaces the C-side buffer with stmt2's fetched 3.
+        let mut lookup = b"select name from customers where customer_id = ?\0".to_vec();
+        assert_eq!(prepare(stmt, lookup.as_mut_ptr(), -3), SQL_SUCCESS);
+        let mut seed: i32 = 1;
+        let mut seed_indicator: isize = 4;
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                1,
+                SQL_C_SLONG,
+                SQL_INTEGER,
+                10,
+                0,
+                (&mut seed as *mut i32).cast(),
+                4,
+                &mut seed_indicator,
+            ),
+            SQL_SUCCESS
+        );
+
+        let mut ard2: SqlHandle = std::ptr::null_mut();
+        assert_eq!(
+            get_stmt_attr(
+                stmt2,
+                SQL_ATTR_APP_ROW_DESC,
+                (&mut ard2 as *mut SqlHandle).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        let mut apd: SqlHandle = std::ptr::null_mut();
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_APP_PARAM_DESC,
+                (&mut apd as *mut SqlHandle).cast(),
+                0,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+
+        assert_eq!(copy_desc(ard2, apd), SQL_SUCCESS);
+        assert_eq!(execute(stmt), SQL_SUCCESS);
+        assert_eq!(fetch(stmt), SQL_SUCCESS);
+
+        let mut text = [0u8; 16];
+        let mut text_length: isize = 0;
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                text.as_mut_ptr().cast(),
+                text.len() as isize,
+                &mut text_length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(text_length, 5);
+        assert_eq!(&text[..6], b"Carol\0");
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt2), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
 /// `SQLGetDescFieldW` through the real DLL: UTF-16LE output, byte-counted
 /// `BufferLength`/`StringLengthPtr`, whole-unit truncation (odd lengths
 /// tolerated), a null `ValuePtr`, and numeric parity.
