@@ -37,7 +37,9 @@ After stage 1 returns, spawn the `document-evaluator` agent:
 > `docs/architecture/doc-review.md`. Classify each finding as doc-behind,
 > code-deviation, ambiguous, historical, accurate, or unverified. Cite exact
 > file:line. For doc-behind, give the exact doc edit; for code-deviation, give
-> the smallest code fix and owning area.
+> the smallest code fix and owning area. Also re-verify every prior finding
+> recorded in `docs/architecture/doc-code-audit.md` and report its current
+> status in a "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/architecture/doc-review.md` (git-ignored). Do not let it
 restate the map or propose deferred rewrites.
@@ -98,11 +100,12 @@ Before writing it:
 
 1. Read the committed deliverable and collect every finding ID (`D1`, `D2`,
    ...) with its status and evidence.
-2. Re-verify every open finding against the current tree. Mark it `fixed` only
-   with evidence (the commit, PR, or file:line that fixes it). If it still
-   reproduces, carry it forward with refreshed file:line evidence. If it no
-   longer reproduces and no fix is visible, mark it `not-reproduced` and keep
-   the ID; never drop it.
+2. Re-verify every open finding against the current tree, using the
+   evaluator's **Prior findings** section as the first pass and spot-checking
+   its evidence. Mark it `fixed` only with evidence (the commit, PR, or
+   file:line that fixes it). If it still reproduces, carry it forward with
+   refreshed file:line evidence. If it no longer reproduces and no fix is
+   visible, mark it `not-reproduced` and keep the ID; never drop it.
 3. If a finding was queued, check `target/queue/tasks.json` and the task's PR:
    a `done` or merged task marks the finding `fixed`; a pending or blocked task
    keeps it open with the task id.

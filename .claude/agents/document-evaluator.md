@@ -18,6 +18,14 @@ Microsoft ODBC reference.
 Output: write exactly one file, `docs/architecture/doc-review.md`. Nothing
 else. Do not commit or push. PowerShell is read-only.
 
+Prior findings: if `docs/architecture/doc-code-audit.md` exists, read it
+before evaluating. Re-verify every finding it records as open, and every
+finding whose status is unclear, against the current tree. Report each in a
+"Prior findings" section of `doc-review.md`: ID, prior status, current status
+(`fixed` with evidence, `still open` with refreshed file:line, or
+`not-reproduced` with the check you ran), and whether the prior evidence still
+holds. Never renumber, reuse, or silently drop a prior finding ID.
+
 Do one cheap `git ls-files`/Glob inventory pass to catch a document or module
 the map missed, then read code only for the claims you intend to classify.
 Anything you did not read goes under "unverified", not under findings.

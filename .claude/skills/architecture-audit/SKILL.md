@@ -26,6 +26,9 @@ After stage 1 returns, spawn the `architecture-evaluator` agent:
 > Read `docs/architecture/code-map.md`, verify findings in code, and write
 > `docs/architecture/design-review.md`. Evaluate against the project rules
 > first, then the anti-pattern list in your definition. Cite exact file:line.
+> Also re-verify every prior finding recorded in
+> `docs/architecture/agreed-findings.md` and report its current status in a
+> "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/architecture/design-review.md`. Do not let it restate the
 map or propose deferred rewrites.
@@ -81,11 +84,12 @@ Before writing it:
 
 1. Read the committed deliverable and collect every finding ID (`F1`, ...) with
    its status and evidence.
-2. Re-verify every open finding against the current tree. Mark it `fixed` only
-   with evidence (the commit, PR, or file:line that fixes it). If it still
-   reproduces, carry it forward with refreshed file:line evidence. If it no
-   longer reproduces and no fix is visible, mark it `not-reproduced` and keep
-   the ID; never drop it.
+2. Re-verify every open finding against the current tree, using the
+   evaluator's **Prior findings** section as the first pass and spot-checking
+   its evidence. Mark it `fixed` only with evidence (the commit, PR, or
+   file:line that fixes it). If it still reproduces, carry it forward with
+   refreshed file:line evidence. If it no longer reproduces and no fix is
+   visible, mark it `not-reproduced` and keep the ID; never drop it.
 3. Add this run's new findings with the next unused IDs.
 4. Regenerate the cumulative tables from the full ledger. The header counts
    `N carried open, N closed this run, N new, N disputed`.
