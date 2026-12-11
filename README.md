@@ -117,3 +117,4 @@ Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
 - [docs/adr/](./docs/adr/) — architecture decisions, including ADR 0010 (scrollable static cursors, `SQLFetchScroll`, and `SQLExtendedFetch`).
 - [CONTRIBUTING.md](./CONTRIBUTING.md) — branch/PR process and code style.
 - [SECURITY.md](./SECURITY.md) — supported versions and how to report a vulnerability privately.
+- [CHANGELOG.md](./CHANGELOG.md) — release notes for the current version.
