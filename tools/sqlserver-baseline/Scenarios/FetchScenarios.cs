@@ -1032,5 +1032,290 @@ internal static partial class Scenarios
             context.GetInfo(dbc, Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2, sizeof(uint));
             context.GetInfo(dbc, Odbc.SQL_STATIC_CURSOR_ATTRIBUTES2, sizeof(uint));
         }),
+        // Remaining SQL-to-C targets (Phase 2). Each scenario pins one source
+        // family against the C targets the reference defines. The new
+        // conversions land in the same phase, so their scenarios are pending
+        // until then; the spec's replay plan lists every outcome.
+        new("get_data_default_targets", 2, "flex", "portable", context =>
+        {
+            // SQL_C_DEFAULT resolves to the source's default C type: INTEGER ->
+            // SLONG, DECIMAL -> CHAR, FLOAT -> DOUBLE, BIT -> BIT, VARCHAR ->
+            // CHAR, BINARY -> BINARY, TIMESTAMP -> TIMESTAMP. The result records
+            // the resolved target's bytes and indicator.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectCreditLimits);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectRatings);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectActive);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectCountry);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectBinary);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectCreatedAt);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_default_wvarchar_deviation", 2, "flex", "portable", context =>
+        {
+            // The reference's default C type for SQL_WVARCHAR is SQL_C_WCHAR;
+            // SQLSRV32 returns SQL_C_CHAR (docs/deferred.md). The capture keeps
+            // the driver's ANSI bytes, so the host expectation stays pending.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNames);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_default_guid_deviation", 2, "flex", "portable", context =>
+        {
+            // The reference's default C type for SQL_GUID is SQL_C_GUID;
+            // SQLSRV32 returns the 36-character text form (docs/deferred.md).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectGuid);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_DEFAULT, 64, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_numeric_target", 2, "flex", "portable", context =>
+        {
+            // DECIMAL -> SQL_C_NUMERIC. The default scale is 0 (reference), so
+            // 5000.00 is exact and 2500.50 truncates its fraction (01S07). The
+            // precision byte is driver-defined and omitted from the result.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCreditLimits);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_NUMERIC, 0, ["return", "sql_state", "result"]);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_NUMERIC, 0, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_binary_target", 2, "flex", "portable", context =>
+        {
+            // BINARY(3) -> SQL_C_BINARY: a full buffer returns all three bytes;
+            // a two-byte buffer right-truncates with 01004 and reports the
+            // three bytes available.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectBinary);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_BINARY, 8, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectBinary);
+            context.GetData(stmt, 1, Odbc.SQL_C_BINARY, 2, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_binary_to_character", 2, "flex", "portable", context =>
+        {
+            // BINARY -> ANSI and wide character: the binary bytes render as
+            // uppercase hexadecimal text.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectBinary);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 16, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectBinary);
+            context.GetData(stmt, 1, Odbc.SQL_C_WCHAR, 16, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_guid_target", 2, "flex", "portable", context =>
+        {
+            // GUID -> SQL_C_GUID (16-byte SQLGUID), SQL_C_CHAR (the
+            // 36-character text form), and SQL_C_BINARY (the 16 raw bytes).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectGuid);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_GUID, 0, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectGuid);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 40, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectGuid);
+            context.GetData(stmt, 1, Odbc.SQL_C_BINARY, 16, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_interval_targets", 2, "flex", "portable", context =>
+        {
+            // Every SQL_C_INTERVAL_* target from its matching ODBC interval
+            // literal. Each writes a 28-byte SQL_INTERVAL_STRUCT with the
+            // interval type, sign, and the parsed leading/trailing fields.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectIntervalAll);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_INTERVAL_YEAR, 0, ["return", "sql_state", "result"]);
+            context.GetData(stmt, 2, Odbc.SQL_C_INTERVAL_MONTH, 0, ["return", "sql_state", "result"]);
+            context.GetData(stmt, 3, Odbc.SQL_C_INTERVAL_DAY, 0, ["return", "sql_state", "result"]);
+            context.GetData(stmt, 4, Odbc.SQL_C_INTERVAL_HOUR, 0, ["return", "sql_state", "result"]);
+            context.GetData(stmt, 5, Odbc.SQL_C_INTERVAL_MINUTE, 0, ["return", "sql_state", "result"]);
+            context.GetData(stmt, 6, Odbc.SQL_C_INTERVAL_SECOND, 0, ["return", "sql_state", "result"]);
+            context.GetData(
+                stmt,
+                7,
+                Odbc.SQL_C_INTERVAL_YEAR_TO_MONTH,
+                0,
+                ["return", "sql_state", "result"]);
+            context.GetData(
+                stmt,
+                8,
+                Odbc.SQL_C_INTERVAL_DAY_TO_HOUR,
+                0,
+                ["return", "sql_state", "result"]);
+            context.GetData(
+                stmt,
+                9,
+                Odbc.SQL_C_INTERVAL_DAY_TO_MINUTE,
+                0,
+                ["return", "sql_state", "result"]);
+            context.GetData(
+                stmt,
+                10,
+                Odbc.SQL_C_INTERVAL_DAY_TO_SECOND,
+                0,
+                ["return", "sql_state", "result"]);
+            context.GetData(
+                stmt,
+                11,
+                Odbc.SQL_C_INTERVAL_HOUR_TO_MINUTE,
+                0,
+                ["return", "sql_state", "result"]);
+            context.GetData(
+                stmt,
+                12,
+                Odbc.SQL_C_INTERVAL_HOUR_TO_SECOND,
+                0,
+                ["return", "sql_state", "result"]);
+            context.GetData(
+                stmt,
+                13,
+                Odbc.SQL_C_INTERVAL_MINUTE_TO_SECOND,
+                0,
+                ["return", "sql_state", "result"]);
+        }),
+        new("get_data_interval_overflow", 2, "flex", "portable", context =>
+        {
+            // A three-digit leading field does not fit the SQLGetData default
+            // interval leading precision (2). The source is character text, so
+            // the reference's 22018 clause applies (an invalid literal of the
+            // bound C type); 22015 covers an exact-numeric or interval source.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectIntervalOverflow);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_INTERVAL_YEAR, 0, ["return", "sql_state"]);
+        }),
+        new("get_data_interval_invalid", 2, "flex", "portable", context =>
+        {
+            // Text that is not a valid interval literal for the C target: 22018.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectIntervalInvalid);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_INTERVAL_YEAR, 0, ["return", "sql_state"]);
+        }),
+        new("get_data_char_to_numeric", 2, "flex", "portable", context =>
+        {
+            // '1234.56' -> DOUBLE is exact; -> SLONG truncates the fraction
+            // (01S07); -> STINYINT loses the whole part (22003).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNumericText);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_DOUBLE, 0, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectNumericText);
+            context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectNumericText);
+            context.GetData(stmt, 1, Odbc.SQL_C_STINYINT, 0, ["return", "sql_state"]);
+        }),
+        new("get_data_char_to_numeric_invalid", 2, "flex", "portable", context =>
+        {
+            // '12x' is not a valid numeric literal: 22018.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectInvalidNumericText);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "sql_state"]);
+        }),
+        new("get_data_char_to_temporal", 2, "flex", "portable", context =>
+        {
+            // Character date/time/timestamp text parses into the matching C
+            // structure; a timestamp read as a date truncates the time (01S07).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectDateText);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_DATE, 0, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectTimeText);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIME, 0, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectTimestampText);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIMESTAMP, 0, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectTimestampText);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_DATE, 0, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_char_to_temporal_invalid", 2, "flex", "portable", context =>
+        {
+            // '2023-13-45' is not a valid timestamp: 22007.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectInvalidTemporalText);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_TYPE_TIMESTAMP, 0, ["return", "sql_state"]);
+        }),
+        new("get_data_null_new_targets", 2, "flex", "portable", context =>
+        {
+            // A NULL cell sets SQL_NULL_DATA for every new target before any
+            // conversion, including the deferred targets.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNullableValue);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_BINARY, 8, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectNullableValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_NUMERIC, 0, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectNullableValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_GUID, 0, ["return", "sql_state", "result"]);
+            Reposition(context, stmt, SelectNullableValue);
+            context.GetData(stmt, 1, Odbc.SQL_C_INTERVAL_YEAR, 0, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_read_state_fixed", 2, "flex", "portable", context =>
+        {
+            // A fixed target consumes the column: a second read with a
+            // different fixed target is SQL_NO_DATA.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "sql_state", "result"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_DOUBLE, 0, ["return", "sql_state"]);
+        }),
+        new("get_data_read_state_column_switch", 2, "flex", "portable", context =>
+        {
+            // Switching columns resets the read: after reading column 2, a new
+            // read of column 1 starts from the beginning (reference Comments).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_SLONG, 0, ["return", "result"]);
+            context.GetData(stmt, 2, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_read_state_character_targets", 2, "flex", "portable", context =>
+        {
+            // A character part read followed by a different character target:
+            // SQLSRV32 continues the part ("ice"); the host restarts per
+            // (column, target). Recorded as a capture deviation and pending
+            // (docs/deferred.md).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectNames);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 4, ["return", "sql_state", "result"]);
+            context.GetData(stmt, 1, Odbc.SQL_C_WCHAR, 64, ["return", "sql_state", "result"]);
+        }),
+        new("get_data_unknown_target", 2, "flex", "dm", context =>
+        {
+            // 9999 is not a defined C type: the reference's HY003, marked DM.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, 9999, 64, ["return", "sql_state"]);
+        }),
+        new("get_data_negative_buffer", 2, "flex", "dm", context =>
+        {
+            // A negative BufferLength is HY090, marked DM.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, -1, ["return", "sql_state"]);
+        }),
     ];
+
+    private static void Reposition(ScenarioContext context, IntPtr stmt, string sql)
+    {
+        context.CloseCursor(stmt);
+        context.ExecDirect(stmt, sql);
+        context.Fetch(stmt);
+    }
 }

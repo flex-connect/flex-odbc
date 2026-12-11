@@ -7,10 +7,13 @@ values on the wire (PR 1) and the existing `SQL_C_CHAR` slice
 (`docs/test-specs/phase-2/sql-get-data.md`). Captured from the SQL Server driver
 `SQLSRV32.DLL` 10.00.26100 against SQL Server 16.00.4245.
 
-Out of scope and unchanged by this fixture: `SQLBindCol`, `SQLBindParameter`,
-the `SQL...W` entrypoints, `SQL_C_NUMERIC`, `SQL_C_BINARY`, `SQL_C_GUID`, the
-interval C types, character-to-numeric/temporal conversions, and
-`SQL_C_DEFAULT`.
+The 2026-12-11 fixture (section "Remaining SQL-to-C targets" below) adds the
+rest of the matrix: `SQL_C_DEFAULT`, `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`,
+`SQL_C_BINARY`, `SQL_C_GUID`/`SQLGUID`, every `SQL_C_INTERVAL_*`/
+`SQL_INTERVAL_STRUCT`, character-to-numeric and character-to-temporal parsing,
+numeric/temporal-to-character rendering, and the shared `SQLBindCol` bound-fetch
+conversion. Still out of scope: `SQLBindParameter`, the `SQL...W` entrypoints,
+and any wire change (the conversion is host-local).
 
 ## Reference
 
@@ -647,3 +650,284 @@ fractional digits.
   "SQL_C_WCHAR part reads can split a surrogate pair — open"; the architect
   updates `docs/deferred.md`. The baseline, CSVs, `REQUIRED_SCENARIOS`, the
   golden replay set, and `PENDING_REPLAY` are unchanged.
+
+## Remaining SQL-to-C targets (2026-12-11 fixture)
+
+This fixture completes the C-target matrix and the shared `SQLBindCol`
+bound-fetch conversion. The conversion is host-local; there is no proto or wire
+change. The SQLGetData reference digest above is normative; the appendix pages
+below define the conversion tables and the C structure layouts. Where the
+reference and the SQL Server capture disagree, the reference wins and the
+capture is a documented deviation (see Conflicts / pending).
+
+### Additional reference
+
+- [Default C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/default-c-data-types?view=sql-server-ver17)
+- [SQL to C: Numeric](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17)
+- [SQL to C: Character](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17)
+- [SQL to C: Binary](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-binary?view=sql-server-ver17)
+- [SQL to C: GUID](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-guid?view=sql-server-ver17)
+- [SQL to C: Interval](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-interval?view=sql-server-ver17)
+- [C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17)
+- [SQLBindCol](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
+
+Applicable rules (from the pages above and the SQLGetData digest):
+
+- `SQL_C_DEFAULT` asks the driver to choose the default C type from the column's
+  concise SQL type. For the captured sources: `INTEGER` → `SQL_C_SLONG`,
+  `DECIMAL` → `SQL_C_CHAR`, `FLOAT` → `SQL_C_DOUBLE`, `BIT` → `SQL_C_BIT`,
+  `VARCHAR` → `SQL_C_CHAR`, `WVARCHAR` → `SQL_C_WCHAR`, `BINARY` →
+  `SQL_C_BINARY`, `TYPE_TIMESTAMP` → `SQL_C_TYPE_TIMESTAMP`, `GUID` →
+  `SQL_C_GUID`, and an interval type → the matching interval C type.
+- `SQL_NUMERIC_STRUCT` is 19 bytes: precision (1, driver-defined), signed scale
+  (1), sign (1: 1 positive, 0 negative), and a 16-byte little-endian scaled
+  integer. A target that does not specify a scale uses 0, so a source fraction
+  truncates (`01S07`); a value whose whole part does not fit is `22003`.
+- `SQL_C_BINARY` is variable length: at most `BufferLength` bytes, no NUL
+  terminator, right truncation `01004` with the available length in the
+  indicator. Binary data converted to a character target renders as uppercase
+  hexadecimal text.
+- `SQLGUID` is 16 bytes. A GUID source renders to character as the 36-character
+  canonical text and to `SQL_C_BINARY` as the 16 raw bytes.
+- `SQL_INTERVAL_STRUCT` is 28 bytes: interval type enum (4), interval sign (2),
+  and a 20-byte union of leading/trailing fields. `SQLGetData` uses the default
+  leading precision 2 and seconds precision 6. A character source that is not a
+  valid interval literal is `22018`; the `22015` leading-field clause applies to
+  exact-numeric and interval sources, not to character text.
+- A character source converted to an exact/approximate numeric target parses the
+  text: invalid text is `22018`, fractional loss is `01S07`, whole-part range
+  loss is `22003`. A character source converted to a date/time/timestamp
+  structure parses the text: invalid text is `22007`.
+- Numeric and temporal sources rendered to character use the canonical forms in
+  the earlier fixture: exact scale for DECIMAL, the shortest round-trip form for
+  FLOAT/DOUBLE, and `YYYY-MM-DD HH:MM:SS[.f...]` at the column's fractional
+  digits for timestamps.
+- `SQLBindCol`'s fetch uses the same conversion. Bind-time acceptance of the
+  known-but-deferred targets is unchanged; the fetch conversion is what this
+  fixture covers. A NULL cell sets `SQL_NULL_DATA` before any conversion and
+  leaves the data buffer untouched.
+- Error precedence is unchanged: unknown C identifier `HY003`; a target the
+  reference defines but this driver still cannot convert `HYC00`; an undefined
+  source/target pair `07006`; whole-part loss `22003`; fractional truncation
+  `01S07`; right truncation `01004`; negative `BufferLength` `HY090`; null
+  target `HY009`.
+
+### Scenarios
+
+Appended to the end of the `Fetch` and `Bind` domain lists; the catalog order
+stays insertion-only. One line per scenario:
+
+- `get_data_default_targets` — `SQL_C_DEFAULT` over INTEGER, DECIMAL, FLOAT,
+  BIT, VARCHAR, BINARY, and TIMESTAMP sources; each resolves to the appendix's
+  default C type.
+- `get_data_default_wvarchar_deviation` — `SQL_C_DEFAULT` over `WVARCHAR`; the
+  reference default is `SQL_C_WCHAR`, the capture returns ANSI `SQL_C_CHAR`.
+- `get_data_default_guid_deviation` — `SQL_C_DEFAULT` over `uniqueidentifier`;
+  the reference default is `SQL_C_GUID`, the capture returns 36-character text.
+- `get_data_numeric_target` — DECIMAL → `SQL_C_NUMERIC`: exact at default scale
+  0, then the fractional row truncates with `01S07`.
+- `get_data_binary_target` — BINARY(3) → `SQL_C_BINARY` in an 8-byte buffer
+  (full value) and a 2-byte buffer (`01004`).
+- `get_data_binary_to_character` — BINARY(3) → `SQL_C_CHAR` and `SQL_C_WCHAR`
+  uppercase hexadecimal text.
+- `get_data_guid_target` — GUID → `SQL_C_GUID`, `SQL_C_CHAR` (canonical text),
+  and `SQL_C_BINARY` (raw 16 bytes).
+- `get_data_interval_targets` — one `SQL_C_INTERVAL_*` target per matching
+  interval literal column, thirteen reads; each writes a 28-byte
+  `SQL_INTERVAL_STRUCT`.
+- `get_data_interval_overflow` — character `INTERVAL '163' YEAR` to
+  `SQL_C_INTERVAL_YEAR`: `22018`.
+- `get_data_interval_invalid` — character `INTERVAL 'abc' YEAR` to
+  `SQL_C_INTERVAL_YEAR`: `22018`.
+- `get_data_char_to_numeric` — character `'1234.56'` → `SQL_C_DOUBLE`,
+  `SQL_C_SLONG` (`01S07`), and `SQL_C_STINYINT` (`22003`).
+- `get_data_char_to_numeric_invalid` — character `'12x'` → `SQL_C_SLONG`:
+  `22018`.
+- `get_data_char_to_temporal` — character date/time/timestamp text → the date,
+  time, and timestamp structs; a timestamp source to `SQL_C_TYPE_DATE` is
+  `01S07`.
+- `get_data_char_to_temporal_invalid` — character `'2023-13-45'` →
+  `SQL_C_TYPE_TIMESTAMP`: `22007`.
+- `get_data_null_new_targets` — a NULL cell read with `SQL_C_BINARY`,
+  `SQL_C_NUMERIC`, `SQL_C_GUID`, and an interval target; each sets
+  `SQL_NULL_DATA`.
+- `get_data_read_state_fixed` — a fixed target consumes the column; a second
+  read with a different fixed target is `SQL_NO_DATA`.
+- `get_data_read_state_column_switch` — read column 1, column 2, then column 1;
+  the reference resets on the switch, SQLSRV32 returns `07009`.
+- `get_data_read_state_character_targets` — character part read then a different
+  character target; SQLSRV32 continues the part, the host restarts per
+  (column, target).
+- `get_data_unknown_target` — an unknown C identifier (`SQL_C(9999)`): `HY003`
+  (DM).
+- `get_data_negative_buffer` — negative `BufferLength`: `HY090` (DM).
+- `bind_col_default_target` — `SQL_C_DEFAULT` bound on INTEGER.
+- `bind_col_default_wvarchar_deviation` — `SQL_C_DEFAULT` bound on `WVARCHAR`
+  (same deviation as the SQLGetData scenario).
+- `bind_col_numeric_target` — DECIMAL bound to `SQL_C_NUMERIC`, default scale 0.
+- `bind_col_binary_target` — BINARY(3) bound to `SQL_C_BINARY`.
+- `bind_col_binary_to_char` — BINARY(3) bound to `SQL_C_CHAR`.
+- `bind_col_guid_target` — GUID bound to `SQL_C_GUID`.
+- `bind_col_interval_targets` — all thirteen interval targets bound to the
+  matching interval literal columns; one fetch writes thirteen structs.
+- `bind_col_char_to_numeric` — character `'1234.56'` bound to `SQL_C_DOUBLE`.
+- `bind_col_char_to_temporal` — character `'2023-01-15'` bound to
+  `SQL_C_TYPE_DATE`.
+- `bind_col_decimal_to_char` — DECIMAL bound to `SQL_C_CHAR`, exact scale.
+- `bind_col_null_new_targets` — a NULL cell bound to `SQL_C_BINARY` then
+  `SQL_C_NUMERIC`; both set `SQL_NULL_DATA`.
+
+### Expected outcomes
+
+Captured values are from `test-data/expected/function-baselines.json` (31 new
+scenarios). `hex` is the raw C value in native little-endian byte order; the
+repositioning `close_cursor`/`exec_direct`/`fetch` steps are `SQL_SUCCESS` and
+are omitted. A `SQL_C_NUMERIC` result reports `scale`, `sign`, and the 16-byte
+`val`; the precision byte is driver-defined and not matched.
+
+| Scenario | Call | Return | SQLSTATE | Result |
+|---|---|---|---|---|
+| `get_data_default_targets` | INTEGER, DECIMAL, FLOAT, BIT, VARCHAR, BINARY, TIMESTAMP with `SQL_C_DEFAULT`, buffer 64 | `SQL_SUCCESS` | — | indicator 4 `hex 01000000`; 7 `hex "5000.00"`; 8 `hex 0000000000001240`; 1 `hex 01`; 2 `hex "US"`; 3 `hex 0001ff`; 16 `hex e70701000f000a001e00000000000000` |
+| `get_data_default_wvarchar_deviation` | WVARCHAR `SQL_C_DEFAULT` | `SQL_SUCCESS` | — | indicator 5, `hex 416c696365` (deviation) |
+| `get_data_default_guid_deviation` | GUID `SQL_C_DEFAULT` | `SQL_SUCCESS` | — | indicator 36, 36-character uppercase text (deviation) |
+| `get_data_numeric_target` | DECIMAL → `SQL_C_NUMERIC` | `SQL_SUCCESS` | — | indicator 19, scale 0, sign 1, `val 88130000000000000000000000000000` |
+| `get_data_numeric_target` | second row → `SQL_C_NUMERIC` | `SQL_SUCCESS_WITH_INFO` | `01S07` | indicator 19, scale 0, sign 1, `val c4090000000000000000000000000000` |
+| `get_data_binary_target` | BINARY(3) → `SQL_C_BINARY`, buffer 8 | `SQL_SUCCESS` | — | indicator 3, `hex 0001ff` |
+| `get_data_binary_target` | BINARY(3) → `SQL_C_BINARY`, buffer 2 | `SQL_SUCCESS_WITH_INFO` | `01004` | indicator 3, `hex 0001` |
+| `get_data_binary_to_character` | BINARY(3) → `SQL_C_CHAR`, buffer 16 | `SQL_SUCCESS` | — | indicator 6, text `"0001FF"` |
+| `get_data_binary_to_character` | BINARY(3) → `SQL_C_WCHAR`, buffer 16 | `SQL_SUCCESS` | — | indicator 12, text `"0001FF"` |
+| `get_data_guid_target` | GUID → `SQL_C_GUID` | `SQL_SUCCESS` | — | indicator 16, `hex ff19966f868b11d0b42d00c04fc964ff` |
+| `get_data_guid_target` | GUID → `SQL_C_CHAR`, buffer 40 | `SQL_SUCCESS` | — | indicator 36, text `"6F9619FF-8B86-D011-B42D-00C04FC964FF"` |
+| `get_data_guid_target` | GUID → `SQL_C_BINARY`, buffer 16 | `SQL_SUCCESS` | — | indicator 16, `hex ff19966f868b11d0b42d00c04fc964ff` |
+| `get_data_interval_targets` | thirteen matching interval targets | `SQL_SUCCESS` | — | indicator 28 each; structs below |
+| `get_data_interval_overflow` | character `INTERVAL '163' YEAR` → `SQL_C_INTERVAL_YEAR` | `SQL_ERROR` | `22018` | indicator 0 |
+| `get_data_interval_invalid` | character `INTERVAL 'abc' YEAR` → `SQL_C_INTERVAL_YEAR` | `SQL_ERROR` | `22018` | indicator 0 |
+| `get_data_char_to_numeric` | `'1234.56'` → `SQL_C_DOUBLE` | `SQL_SUCCESS` | — | indicator 8, `hex 0ad7a3703d4a9340` |
+| `get_data_char_to_numeric` | `'1234.56'` → `SQL_C_SLONG` | `SQL_SUCCESS_WITH_INFO` | `01S07` | indicator 4, `hex d2040000` |
+| `get_data_char_to_numeric` | `'1234.56'` → `SQL_C_STINYINT` | `SQL_ERROR` | `22003` | indicator 0 |
+| `get_data_char_to_numeric_invalid` | `'12x'` → `SQL_C_SLONG` | `SQL_ERROR` | `22018` | indicator 0 |
+| `get_data_char_to_temporal` | `'2023-01-15'` → `SQL_C_TYPE_DATE` | `SQL_SUCCESS` | — | indicator 6, `hex e70701000f00` |
+| `get_data_char_to_temporal` | `'10:30:00'` → `SQL_C_TYPE_TIME` | `SQL_SUCCESS` | — | indicator 6, `hex 0a001e000000` |
+| `get_data_char_to_temporal` | `'2023-01-15 10:30:00'` → `SQL_C_TYPE_TIMESTAMP` | `SQL_SUCCESS` | — | indicator 16, `hex e70701000f000a001e00000000000000` |
+| `get_data_char_to_temporal` | the same text → `SQL_C_TYPE_DATE` | `SQL_SUCCESS_WITH_INFO` | `01S07` | indicator 6, `hex e70701000f00` |
+| `get_data_char_to_temporal_invalid` | `'2023-13-45'` → `SQL_C_TYPE_TIMESTAMP` | `SQL_ERROR` | `22007` | indicator 0 |
+| `get_data_null_new_targets` | NULL with `SQL_C_BINARY`/`NUMERIC`/`GUID`/interval | `SQL_SUCCESS` | — | indicator -1 |
+| `get_data_read_state_fixed` | INTEGER → `SQL_C_SLONG`, then `SQL_C_DOUBLE` | `SQL_SUCCESS`, then `SQL_NO_DATA` | — | indicator 4 `hex 01000000`; second indicator 0 |
+| `get_data_read_state_column_switch` | column 1, column 2, column 1 | success, success, `SQL_ERROR` | —, —, `07009` | 4 `hex 01000000`; text `"Alice"`; error (deviation) |
+| `get_data_read_state_character_targets` | `SQL_C_CHAR` buffer 4, then `SQL_C_WCHAR` | `SQL_SUCCESS_WITH_INFO`, `SQL_SUCCESS` | `01004`, — | indicator 8 text `"Al"`; indicator 6 text `"ice"` (deviation) |
+| `get_data_unknown_target` | `SQL_C(9999)` | `SQL_ERROR` | `HY003` | (DM) |
+| `get_data_negative_buffer` | `SQL_C_CHAR`, buffer -1 | `SQL_ERROR` | `HY090` | (DM) |
+| `bind_col_default_target` | INTEGER bound `SQL_C_DEFAULT` | `SQL_SUCCESS` | — | indicator 4, `hex 01000000` |
+| `bind_col_default_wvarchar_deviation` | WVARCHAR bound `SQL_C_DEFAULT` | `SQL_SUCCESS` | — | indicator 5, `hex 416c696365` (deviation) |
+| `bind_col_numeric_target` | DECIMAL bound `SQL_C_NUMERIC` | `SQL_SUCCESS` | — | indicator 19, scale 0, sign 1, `val 88130000000000000000000000000000` |
+| `bind_col_binary_target` | BINARY(3) bound `SQL_C_BINARY` | `SQL_SUCCESS` | — | indicator 3, `hex 0001ff` |
+| `bind_col_binary_to_char` | BINARY(3) bound `SQL_C_CHAR` | `SQL_SUCCESS` | — | indicator 6, text `"0001FF"` |
+| `bind_col_guid_target` | GUID bound `SQL_C_GUID` | `SQL_SUCCESS` | — | indicator 16, `hex ff19966f868b11d0b42d00c04fc964ff` |
+| `bind_col_interval_targets` | thirteen interval bindings | `SQL_SUCCESS` | — | indicator 28 each; structs below |
+| `bind_col_char_to_numeric` | `'1234.56'` bound `SQL_C_DOUBLE` | `SQL_SUCCESS` | — | indicator 8, `hex 0ad7a3703d4a9340` |
+| `bind_col_char_to_temporal` | `'2023-01-15'` bound `SQL_C_TYPE_DATE` | `SQL_SUCCESS` | — | indicator 6, `hex e70701000f00` |
+| `bind_col_decimal_to_char` | DECIMAL bound `SQL_C_CHAR` | `SQL_SUCCESS` | — | indicator 7, text `"5000.00"` |
+| `bind_col_null_new_targets` | NULL bound `SQL_C_BINARY`, then `SQL_C_NUMERIC` | `SQL_SUCCESS` | — | indicator -1 both |
+
+Interval structs (28 bytes each, `interval_type` then `interval_sign` then the
+union; the capture's type codes are YEAR 1, MONTH 2, DAY 3, HOUR 4, MINUTE 5,
+SECOND 6, YEAR_TO_MONTH 7, DAY_TO_HOUR 8, DAY_TO_MINUTE 9, DAY_TO_SECOND 10,
+HOUR_TO_MINUTE 11, HOUR_TO_SECOND 12, MINUTE_TO_SECOND 13):
+
+| Target | `hex` (SQLGetData and bound fetch are identical) |
+|---|---|
+| `SQL_C_INTERVAL_YEAR` | `01000000000000003f00000000000000000000000000000000000000` |
+| `SQL_C_INTERVAL_MONTH` | `0200000000000000000000000b000000000000000000000000000000` |
+| `SQL_C_INTERVAL_DAY` | `03000000000000003f00000000000000000000000000000000000000` |
+| `SQL_C_INTERVAL_HOUR` | `0400000000000000000000000c000000000000000000000000000000` |
+| `SQL_C_INTERVAL_MINUTE` | `05000000000000000000000000000000270000000000000000000000` |
+| `SQL_C_INTERVAL_SECOND` | `06000000000000000000000000000000000000003b000000c02eb709` |
+| `SQL_C_INTERVAL_YEAR_TO_MONTH` | `07000000000000003f0000000b000000000000000000000000000000` |
+| `SQL_C_INTERVAL_DAY_TO_HOUR` | `08000000000000003f0000000c000000000000000000000000000000` |
+| `SQL_C_INTERVAL_DAY_TO_MINUTE` | `09000000000000003f0000000c000000270000000000000000000000` |
+| `SQL_C_INTERVAL_DAY_TO_SECOND` | `0a000000000000003f0000000c000000270000003b000000c02eb709` |
+| `SQL_C_INTERVAL_HOUR_TO_MINUTE` | `0b00000000000000000000000c000000270000000000000000000000` |
+| `SQL_C_INTERVAL_HOUR_TO_SECOND` | `0c00000000000000000000000c000000270000003b000000c02eb709` |
+| `SQL_C_INTERVAL_MINUTE_TO_SECOND` | `0d000000000000000000000000000000270000003b000000c02eb709` |
+
+### Replay plan
+
+- Harness mappings added in `test-harness/src/function_baseline_replay.rs`:
+  `target_type_code` and `bind_target_type_code` accept `SQL_C_DEFAULT`,
+  `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, and all thirteen
+  `SQL_C_INTERVAL_*` symbols; `KNOWN_TARGET_TYPES` lists them; an unknown
+  `SQL_C(n)` parses as a bare identifier for the DM scenario.
+  `get_data_result`/`bound_value_result` report the captured shapes:
+  `SQL_C_NUMERIC` → `{indicator, scale, sign, val}` (precision omitted);
+  `SQL_C_BINARY`/`SQL_C_DEFAULT` → `{indicator, hex}` with the indicator-bounded
+  leading bytes; the other fixed targets keep the full-buffer `hex`.
+- `REQUIRED_SCENARIOS` in `test-harness/src/function_baselines.rs` gains the 31
+  names. The mock (`test-harness/src/bin/mock_sidecar.rs`) gains `REPLAY_CASES`
+  for the new source queries: the binary, GUID, numeric-text, invalid-numeric,
+  date/time/timestamp-text, invalid-temporal, interval-overflow, and
+  interval-invalid one-column selects and the thirteen-column interval select.
+- Replay test location and scenario filter: the golden replay is
+  `test-harness/tests/function_baseline_replay.rs`; `cargo test -p
+  flex-odbc-test-harness -- --test-threads=1` replays every green scenario and
+  re-validates every explicit `PENDING_REPLAY` entry.
+
+Per-scenario classification:
+
+| Scenario | Classification | Fixture commit | After the matrix lands |
+|---|---|---|---|
+| `bind_col_decimal_to_char` | flex / portable | **green**; added to the golden set | stays green |
+| `bind_col_null_new_targets` | flex / portable | **green**; added to the golden set | stays green |
+| `get_data_read_state_fixed` | flex / portable | **green**; added to the golden set | stays green |
+| `get_data_default_targets` | flex / portable | `PENDING_REPLAY` — `SQL_C_DEFAULT` conversion not implemented (HYC00) | **green**; remove the entry |
+| `get_data_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_WCHAR) | **green** once the host resolves `SQL_WVARCHAR` to `SQL_C_WCHAR`; remove the entry |
+| `get_data_default_guid_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation (SQL_C_CHAR vs SQL_C_GUID) | **green** once the host resolves GUID to `SQL_C_GUID`; remove the entry |
+| `get_data_numeric_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_NUMERIC` not implemented (HYC00) | **green**; remove the entry |
+| `get_data_binary_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_BINARY` not implemented (HYC00) | **green**; remove the entry |
+| `get_data_binary_to_character` | flex / portable | `PENDING_REPLAY` — BINARY → character not implemented | **green**; remove the entry |
+| `get_data_guid_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_GUID`/GUID conversions not implemented | **green**; remove the entry |
+| `get_data_interval_targets` | flex / portable | `PENDING_REPLAY` — interval targets not implemented (HYC00) | **green**; remove the entry |
+| `get_data_interval_overflow` | flex / portable | `PENDING_REPLAY` — character → interval not implemented | **green**; remove the entry |
+| `get_data_interval_invalid` | flex / portable | `PENDING_REPLAY` — character → interval not implemented | **green**; remove the entry |
+| `get_data_char_to_numeric` | flex / portable | `PENDING_REPLAY` — character → numeric not implemented | **green**; remove the entry |
+| `get_data_char_to_numeric_invalid` | flex / portable | `PENDING_REPLAY` — character → numeric not implemented | **green**; remove the entry |
+| `get_data_char_to_temporal` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
+| `get_data_char_to_temporal_invalid` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
+| `get_data_null_new_targets` | flex / portable | `PENDING_REPLAY` — the host rejects a deferred target before the NULL check | **green**; remove the entry |
+| `get_data_read_state_column_switch` | flex / portable | `PENDING_REPLAY` — capture deviation (SQLSRV32 07009 vs ANY_ORDER reset) | **green** once the host implements the reset; remove the entry |
+| `get_data_read_state_character_targets` | flex / portable | `PENDING_REPLAY` — capture deviation (cross-target continuation) | **green** once the host implements the per-target restart; remove the entry |
+| `bind_col_default_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_DEFAULT` fetch conversion not implemented | **green**; remove the entry |
+| `bind_col_default_wvarchar_deviation` | flex / portable | `PENDING_REPLAY` — capture deviation | **green** once the host resolves `SQL_WVARCHAR` to `SQL_C_WCHAR`; remove the entry |
+| `bind_col_numeric_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_NUMERIC` fetch conversion not implemented | **green**; remove the entry |
+| `bind_col_binary_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_BINARY` fetch conversion not implemented | **green**; remove the entry |
+| `bind_col_binary_to_char` | flex / portable | `PENDING_REPLAY` — BINARY → character not implemented | **green**; remove the entry |
+| `bind_col_guid_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_GUID` fetch conversion not implemented | **green**; remove the entry |
+| `bind_col_interval_targets` | flex / portable | `PENDING_REPLAY` — interval fetch conversion not implemented | **green**; remove the entry |
+| `bind_col_char_to_numeric` | flex / portable | `PENDING_REPLAY` — character → numeric not implemented | **green**; remove the entry |
+| `bind_col_char_to_temporal` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
+| `get_data_unknown_target` | flex / dm | not replayed (DM) | stays reference-only |
+| `get_data_negative_buffer` | flex / dm | not replayed (DM) | stays reference-only |
+
+The coder moves each `PENDING_REPLAY` entry out in the commit that makes it
+green; the staleness test names any entry that is no longer red. Do not delete a
+`match` field to make a deviation pass.
+
+### Conflicts / pending
+
+- **`SQL_WVARCHAR` default C type.** The appendix maps `SQL_WVARCHAR` to
+  `SQL_C_WCHAR`; SQLSRV32 resolves `SQL_C_DEFAULT` to ANSI `SQL_C_CHAR`
+  (`get_data_default_wvarchar_deviation`, `bind_col_default_wvarchar_deviation`).
+  The host follows the reference; recorded in `docs/deferred.md`.
+- **`uniqueidentifier` default C type.** The appendix maps `SQL_GUID` to
+  `SQL_C_GUID`; SQLSRV32 resolves `SQL_C_DEFAULT` to the 36-character
+  `SQL_C_CHAR` text (`get_data_default_guid_deviation`). The host follows the
+  reference; recorded in `docs/deferred.md`.
+- **Character part read across targets.** SQLSRV32 continues a `SQL_C_CHAR`
+  part read when the next call uses `SQL_C_WCHAR` (`get_data_read_state_character_targets`
+  returns `"ice"`); the reference keys the unread part by the call's
+  `TargetType`, and the host restarts per (column, target). Recorded in
+  `docs/deferred.md`.
+- **Returning to an earlier column.** SQLSRV32 returns `07009` on a return to
+  column 1 after reading column 2 (it does not advertise `SQL_GD_ANY_ORDER`);
+  the host advertises `SQL_GD_ANY_ORDER` and follows the reference's
+  column-switch reset (`get_data_read_state_column_switch`). Recorded in
+  `docs/deferred.md`.

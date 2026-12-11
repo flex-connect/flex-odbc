@@ -2844,6 +2844,56 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   synthetic lead-byte predicate. `SQL_C_WCHAR` pair safety and the one-shot
   bound-column truncation are unchanged. No baseline or replay change.
 
+### 2026-12-11 — SQL_C_DEFAULT for SQL_WVARCHAR: reference SQL_C_WCHAR vs capture SQL_C_CHAR — open (deviation)
+- Found by: tester, while capturing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_default_wvarchar_deviation` reads a `SQL_WVARCHAR` column
+  with `SQL_C_DEFAULT` and SQLSRV32 returns ANSI `"Alice"` (indicator 5);
+  `bind_col_default_wvarchar_deviation` binds the same and the bound buffer
+  holds ANSI bytes. The default C data type appendix maps `SQL_WVARCHAR` to
+  `SQL_C_WCHAR`.
+- Expected: [Default C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/default-c-data-types?view=sql-server-ver17),
+  which the host follows (wide text).
+- Needed: the two scenarios are `PENDING_REPLAY` with the deviation reason; the
+  host expectation is the reference's wide result. Resolve by capturing a
+  driver that follows the appendix, or keep the deviation permanently.
+
+### 2026-12-11 — SQL_C_DEFAULT for SQL_UNIQUEIDENTIFIER: reference SQL_C_GUID vs capture SQL_C_CHAR — open (deviation)
+- Found by: tester, while capturing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_default_guid_deviation` reads a `uniqueidentifier`
+  column with `SQL_C_DEFAULT`; SQLSRV32 returns the 36-character text form
+  (`6F9619FF-8B86-D011-B42D-00C04FC964FF`, indicator 36). The default C data
+  type appendix maps `SQL_GUID` to `SQL_C_GUID`.
+- Expected: [Default C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/default-c-data-types?view=sql-server-ver17),
+  which the host follows (16-byte `SQLGUID`).
+- Needed: the scenario is `PENDING_REPLAY` with the deviation reason; the host
+  expectation is the reference's `SQL_C_GUID` result.
+
+### 2026-12-11 — SQLSRV32 continues a character part read across C targets — open (deviation)
+- Found by: tester, while capturing the SQLGetData read state (Phase 2)
+- Observed: `get_data_read_state_character_targets` reads `"Alice"` as
+  `SQL_C_CHAR` in a 4-byte buffer (`"Ali"`, indicator 5), then reads the same
+  column as `SQL_C_WCHAR`; SQLSRV32 continues the part and returns `"ice"`
+  (indicator 6). The host restarts the part read for a different target, so the
+  second call returns the wide text from the beginning.
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData", which keys the unread part by the call's
+  `TargetType`; the host's per-(column, target) restart follows it.
+- Needed: `PENDING_REPLAY` with the deviation reason; do not adopt the SQL
+  Server continuation as the host expectation.
+
+### 2026-12-11 — SQLSRV32 rejects returning to an earlier column with 07009 — open (deviation)
+- Found by: tester, while capturing the SQLGetData read state (Phase 2)
+- Observed: `get_data_read_state_column_switch` reads column 1, then column 2,
+  then column 1 again; SQLSRV32 returns `SQL_ERROR`/`07009` on the return to
+  column 1. It does not advertise `SQL_GD_ANY_ORDER`. The host advertises
+  `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER` and, per the reference, switching
+  columns resets the read so the earlier column starts again.
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData" and the `SQL_GD_ANY_ORDER` `SQLGetInfo`
+  capability; the host follows the reference.
+- Needed: `PENDING_REPLAY` with the deviation reason; do not drop
+  `SQL_GD_ANY_ORDER` to match the capture.
+
 ## SQLFreeStmt (Phase 0)
 
 ### 2026-12-01 — SQL_CLOSE and SQLCloseCursor do not release sidecar cursor state — open
