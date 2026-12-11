@@ -522,6 +522,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "more_results_zero_row_searched_dml",
         "known capture deviation: after SQLMoreResults positions on a zero-row intermediate searched DML, SQLSRV32 reports SQLRowCount SQL_SUCCESS/0; the reference says SQL_NO_DATA, which the host follows (docs/deferred.md)",
     ),
+    (
+        "col_attribute_unnamed_expression",
+        "mock sidecar does not model the unnamed expression: `select 1 + 1` hits the default one-column reply (`customer_id`, INTEGER, named), so SQL_DESC_NAME/LABEL/UNNAMED differ from the capture's empty name and SQL_UNNAMED; add a mock case with an empty column name (docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
