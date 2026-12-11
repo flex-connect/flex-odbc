@@ -202,15 +202,15 @@ function Stop-TlsMaterial {
 # comes from the Windows system store, and this tier injects the minted root
 # through the test seam. Stale transport-selection values are never written.
 function Set-DriverValues {
-    param([string]$Endpoint, $Material)
-    New-Item -Path $DriverKey -Force | Out-Null
-    New-ItemProperty -Path $DriverKey -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $DriverKey -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $DriverKey -Name "TransportEndpoint" -Value $Endpoint -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $DriverKey -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $DriverKey -Name "TransportTlsServerName" -Value "localhost" -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $DriverKey -Name "TransportTokenFile" -Value $Material.TokenPath -PropertyType String -Force | Out-Null
-    New-ItemProperty -Path $DriverKey -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
+    param([string]$Endpoint, $Material, [string]$KeyPath = $DriverKey)
+    New-Item -Path $KeyPath -Force | Out-Null
+    New-ItemProperty -Path $KeyPath -Name "Driver" -Value $Dll -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $KeyPath -Name "Setup" -Value $SetupDll -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $KeyPath -Name "TransportEndpoint" -Value $Endpoint -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $KeyPath -Name "ProtocolType" -Value "protobuf" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $KeyPath -Name "TransportTlsServerName" -Value "localhost" -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $KeyPath -Name "TransportTokenFile" -Value $Material.TokenPath -PropertyType String -Force | Out-Null
+    New-ItemProperty -Path $KeyPath -Name "SetupSchema" -Value $StagedSchema -PropertyType String -Force | Out-Null
 }
 
 # Run the harness once and echo its report. The caller applies the skip /
@@ -459,9 +459,9 @@ function New-DmProvisioning {
             } else {
                 $material = New-TlsMaterial
                 $endpoint = Start-GrpcSidecar -Material $material
-                Set-DriverValues -Endpoint $endpoint -Material $material
-                $script:TrustRoots = $material.CertPath
                 $state.CreatedDriverKey = $true
+                Set-DriverValues -Endpoint $endpoint -Material $material -KeyPath $DriverKeyPath
+                $script:TrustRoots = $material.CertPath
             }
 
             if (-not (Test-Path $DriverListKeyPath)) {
@@ -492,9 +492,9 @@ function New-DmProvisioning {
 
             if (-not (Test-Path $dsnKeyPath)) {
                 New-Item -Path $dsnKeyPath -Force | Out-Null
+                $state.CreatedDsnKey = $true
                 New-ItemProperty -Path $dsnKeyPath -Name "DSN" -Value $DsnName -PropertyType String -Force | Out-Null
                 New-ItemProperty -Path $dsnKeyPath -Name "Driver" -Value $DriverName -PropertyType String -Force | Out-Null
-                $state.CreatedDsnKey = $true
             }
         }
     }
