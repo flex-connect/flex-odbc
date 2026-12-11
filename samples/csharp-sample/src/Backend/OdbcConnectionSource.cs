@@ -18,9 +18,17 @@ internal sealed class OdbcConnectionSource : IBackendConnection
     public IRowReader Execute(string query)
     {
         OdbcCommand command = connection.CreateCommand();
-        command.CommandText = query;
-        OdbcDataReader reader = command.ExecuteReader();
-        return new OdbcRowReader(command, reader);
+        try
+        {
+            command.CommandText = query;
+            OdbcDataReader reader = command.ExecuteReader();
+            return new OdbcRowReader(command, reader);
+        }
+        catch
+        {
+            command.Dispose();
+            throw;
+        }
     }
 
     public void Dispose() => connection.Dispose();
