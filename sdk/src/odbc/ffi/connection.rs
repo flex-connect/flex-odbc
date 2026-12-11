@@ -988,9 +988,13 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             dbc.diags.set("HY008", 0, "Operation canceled");
             return SQL_ERROR;
         }
-        let request =
-            request::Body::AuthConfig(auth::auth_config_request(dbc.connection_id(), forwarded));
-        match env.request(request, login_deadline) {
+        match env.request_with_connection(
+            dbc,
+            |connection_id| {
+                request::Body::AuthConfig(auth::auth_config_request(connection_id, forwarded))
+            },
+            login_deadline,
+        ) {
             Ok(response::Body::AuthConfig(reply)) => {
                 if !reply.success {
                     let state = if reply.sql_state.is_empty() {
@@ -1138,12 +1142,17 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
         return SQL_ERROR;
     }
 
-    let request = request::Body::Connect(ConnectRequest {
-        connection_id: dbc.connection_id(),
-        connection_string: forwarded.to_owned(),
-        auth,
-    });
-    match env.request(request, login_deadline) {
+    match env.request_with_connection(
+        dbc,
+        |connection_id| {
+            request::Body::Connect(ConnectRequest {
+                connection_id,
+                connection_string: forwarded.to_owned(),
+                auth,
+            })
+        },
+        login_deadline,
+    ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
             dbc.connected.store(true, Ordering::Release);
             dbc.ever_connected.store(true, Ordering::Release);
@@ -1864,14 +1873,21 @@ unsafe fn set_connect_attr(
             .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
-    let body = request::Body::SetAttribute(SetAttributeRequest {
-        scope: AttributeScope::Connection as i32,
-        connection_id: dbc.connection_id(),
-        statement_id: 0,
-        attribute,
-        value: Some(value),
-    });
-    match request_attribute(&dbc.diags, &env, body, dbc.attributes.connection_timeout()) {
+    match request_attribute(
+        &dbc.diags,
+        &env,
+        &dbc,
+        |connection_id| {
+            request::Body::SetAttribute(SetAttributeRequest {
+                scope: AttributeScope::Connection as i32,
+                connection_id,
+                statement_id: 0,
+                attribute,
+                value: Some(value),
+            })
+        },
+        dbc.attributes.connection_timeout(),
+    ) {
         Ok(reply) => {
             let return_code = handle_attribute_reply(&dbc.diags, &reply);
             if matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
@@ -1983,17 +1999,23 @@ unsafe fn get_connect_attr(
                 .set("08001", 0, "The environment is not available");
             return SQL_ERROR;
         };
-        let body = request::Body::GetAttribute(GetAttributeRequest {
-            scope: AttributeScope::Connection as i32,
-            connection_id: dbc.connection_id(),
-            statement_id: 0,
-            attribute,
-        });
-        let reply =
-            match request_attribute(&dbc.diags, &env, body, dbc.attributes.connection_timeout()) {
-                Ok(reply) => reply,
-                Err(code) => return code,
-            };
+        let reply = match request_attribute(
+            &dbc.diags,
+            &env,
+            &dbc,
+            |connection_id| {
+                request::Body::GetAttribute(GetAttributeRequest {
+                    scope: AttributeScope::Connection as i32,
+                    connection_id,
+                    statement_id: 0,
+                    attribute,
+                })
+            },
+            dbc.attributes.connection_timeout(),
+        ) {
+            Ok(reply) => reply,
+            Err(code) => return code,
+        };
         match handle_attribute_reply(&dbc.diags, &reply) {
             SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
                 Some(attribute_response::Value::Integer(value)) => {

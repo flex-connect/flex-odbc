@@ -178,15 +178,20 @@ pub(super) unsafe fn write_attribute_output(
 /// Send one forwarded attribute request under `deadline` and return the reply
 /// (ADR 0012 decisions 5 and 6).
 ///
+/// The body is built after the channel is acquired, from the connection's
+/// current sidecar id, so an idle reopen that re-allocates the server-side
+/// connection cannot leave the frame with a stale id.
+///
 /// No registry or object lock is held across the round trip; the caller owns
-/// the diagnostics and environment handles.
+/// the diagnostics, environment, and connection handles.
 pub(super) fn request_attribute(
     diags: &DiagSink,
     env: &handles::Environment,
-    body: request::Body,
+    dbc: &handles::Connection,
+    build: impl FnOnce(u64) -> request::Body,
     deadline: Option<Duration>,
 ) -> Result<AttributeResponse, SQLRETURN> {
-    match env.request(body, deadline) {
+    match env.request_with_connection(dbc, build, deadline) {
         Ok(response::Body::Attribute(reply)) => Ok(reply),
         Ok(_) => {
             diags.set(

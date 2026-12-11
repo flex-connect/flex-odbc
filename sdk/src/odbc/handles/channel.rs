@@ -160,9 +160,19 @@ impl Channel {
     }
 
     /// Install the reopened channel and reserve the caller's request slot.
-    pub(super) fn finish_reopen(self: &Arc<Self>, sidecar: Arc<Sidecar>) -> Active {
+    ///
+    /// Returns `None` when a concurrent stop claimed the channel while the
+    /// reopen ran; the freshly established sidecar is shut down instead of
+    /// being installed, so `SQLFreeHandle(ENV)` cannot leave an open channel
+    /// behind.
+    pub(super) fn finish_reopen(self: &Arc<Self>, sidecar: Arc<Sidecar>) -> Option<Active> {
         {
             let mut data = self.data();
+            if data.stopping {
+                drop(data);
+                sidecar.shutdown();
+                return None;
+            }
             data.state = ChannelState::Open(Arc::clone(&sidecar));
             data.reopening = false;
             data.in_flight += 1;
@@ -170,10 +180,10 @@ impl Channel {
             self.changed.notify_all();
         }
         self.ensure_thread();
-        Active {
+        Some(Active {
             channel: Arc::clone(self),
             sidecar,
-        }
+        })
     }
 
     /// Reserve the already-open channel for a reopen claimant that won a race.

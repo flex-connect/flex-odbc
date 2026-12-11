@@ -345,7 +345,9 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use crate::config::test_support::TestDriverKey;
-    use crate::config::{REGISTRY_PROTOCOL_TYPE, REGISTRY_TRANSPORT_ENDPOINT};
+    use crate::config::{
+        REGISTRY_PROTOCOL_TYPE, REGISTRY_TRANSPORT_ENDPOINT, REGISTRY_TRANSPORT_IDLE_TIMEOUT,
+    };
     use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
 
     use std::sync::atomic::{AtomicBool, Ordering};
@@ -631,6 +633,16 @@ mod tests {
     }
 
     fn grpc_tls_config(dir: &Path, endpoint: &str, identity: &TlsIdentity) -> GrpcTlsConfig {
+        grpc_tls_config_with_idle(dir, endpoint, identity, None)
+    }
+
+    /// [`grpc_tls_config`] with an optional `TransportIdleTimeoutMs` value.
+    fn grpc_tls_config_with_idle(
+        dir: &Path,
+        endpoint: &str,
+        identity: &TlsIdentity,
+        idle_timeout_ms: Option<&str>,
+    ) -> GrpcTlsConfig {
         let token = write_material(dir, "token", b"env-token\n");
         let key = grpc_key(endpoint);
         key.set(
@@ -641,6 +653,9 @@ mod tests {
             crate::config::REGISTRY_TRANSPORT_TOKEN_FILE,
             &token.display().to_string(),
         );
+        if let Some(milliseconds) = idle_timeout_ms {
+            key.set(REGISTRY_TRANSPORT_IDLE_TIMEOUT, milliseconds);
+        }
         let roots = crate::ipc::trust_roots::TrustRootsGuard::install(identity.ca_cert.as_bytes())
             .expect("install the test trust roots");
         GrpcTlsConfig {

@@ -156,7 +156,12 @@ impl Environment {
             Ok(next) => {
                 self.next_request_id.store(next, Ordering::Relaxed);
                 let sidecar = Arc::new(sidecar);
-                Ok(self.channel.finish_reopen(sidecar))
+                match self.channel.finish_reopen(sidecar) {
+                    Some(active) => Ok(active),
+                    // A concurrent stop won the race; the new sidecar was shut
+                    // down and no open channel is installed.
+                    None => Err(IpcError::Closed),
+                }
             }
             Err(error) => {
                 sidecar.shutdown();
@@ -213,6 +218,11 @@ impl Environment {
 
     /// Send one request to this environment's sidecar under `deadline`.
     ///
+    /// Use this for a body that carries no connection id (`hello`,
+    /// `alloc_env`, `free_env`, `set_env_attr`, `alloc_connect`). A body that
+    /// embeds [`Connection::connection_id`](Connection::connection_id) must be
+    /// built with [`Environment::request_with_connection`] instead.
+    ///
     /// The sidecar handle is cloned and the state lock released before the
     /// round trip; the sidecar's own round-trip slot preserves one data
     /// request at a time. `None` waits without a deadline.
@@ -222,6 +232,24 @@ impl Environment {
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
         let active = self.acquire()?;
+        let request_id = self.next_request_id();
+        active.sidecar.request(request_id, body, deadline)
+    }
+
+    /// Send one request whose body embeds a connection id.
+    ///
+    /// The channel is acquired, and an idle-closed one reopened, before
+    /// `build` reads [`Connection::connection_id`](Connection::connection_id).
+    /// A reopen re-allocates every server-side connection, so a body carrying
+    /// a connection id is built after acquire and can never carry a stale id.
+    pub fn request_with_connection(
+        &self,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+    ) -> Result<response::Body, IpcError> {
+        let active = self.acquire()?;
+        let body = build(dbc.connection_id());
         let request_id = self.next_request_id();
         active.sidecar.request(request_id, body, deadline)
     }
@@ -247,38 +275,44 @@ impl Environment {
     /// Send one data request, refreshing and retrying once on a `28000` when
     /// the connection and the sidecar both support it (ADR 0009 decision 6).
     ///
-    /// A non-OAuth2 connection or a sidecar without the capability sees the
-    /// reply unchanged.
+    /// The channel is acquired, and an idle-closed one reopened, before `build`
+    /// reads [`Connection::connection_id`](Connection::connection_id) and
+    /// before the refresh context is captured. A reopen re-allocates every
+    /// server-side connection, so building the body after acquire means it can
+    /// never carry a stale id. A non-OAuth2 connection or a sidecar without the
+    /// capability sees the reply unchanged.
     pub fn request_with_refresh(
         &self,
         dbc: &Connection,
-        body: request::Body,
+        build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
         let active = self.acquire()?;
+        let connection_id = dbc.connection_id();
         let refresh = dbc.refresh_context();
         active.sidecar.request_with_refresh(
             &self.next_request_id,
-            dbc.connection_id(),
-            body,
+            connection_id,
+            build(connection_id),
             deadline,
             refresh.as_deref(),
         )
     }
 
-    /// Send a cancel frame for the in-flight request `target` names.
+    /// Send a cancel frame for the in-flight request `build` names.
     ///
     /// This does not take the sidecar's round-trip slot: cancellation is
-    /// out-of-band control (ADR 0002 decision 4). With no open channel nothing
-    /// can be in flight and no reopen is attempted, so the outcome is
-    /// [`CancelOutcome::NoOperation`].
-    pub fn cancel(&self, target: CancelTarget) -> CancelOutcome {
+    /// out-of-band control (ADR 0002 decision 4). The request slot is reserved
+    /// before `build` reads a connection id, so it observes the id of the open
+    /// channel. With no open channel nothing can be in flight and no reopen is
+    /// attempted, so the outcome is [`CancelOutcome::NoOperation`].
+    pub fn cancel(&self, build: impl FnOnce() -> CancelTarget) -> CancelOutcome {
         let Some(sidecar) = self.channel.reserve() else {
             return CancelOutcome::NoOperation;
         };
         let active = self.channel.finish_acquired(sidecar);
         let request_id = self.next_request_id();
-        active.sidecar.cancel(request_id, target)
+        active.sidecar.cancel(request_id, build())
     }
 
     /// Record that a connection opened.
