@@ -94,7 +94,7 @@ One line per scenario; every scenario is a host test, not a `ScenarioDefinition`
 - `free_stmt_drop_notification_is_bounded_by_the_fixed_teardown_deadline` — mode `hang-free-stmt`, default `SQL_ATTR_CONNECTION_TIMEOUT` 0: `SQLFreeStmt(SQL_DROP)` returns `SQL_SUCCESS` under 1.5 s (the mock's hold is 2 s).
 - `free_handle_stmt_notification_is_bounded_by_the_fixed_teardown_deadline` — mode `hang-free-stmt`: `SQLFreeHandle(SQL_HANDLE_STMT)` returns `SQL_SUCCESS` under 1.5 s.
 - `free_connect_notification_is_bounded_by_the_fixed_teardown_deadline` — mode `hang-free-connect`, default connection timeout 0: `SQLFreeHandle(SQL_HANDLE_DBC)` returns `SQL_SUCCESS` under 1.5 s.
-- `disconnect_keeps_the_connection_timeout_attribute` — mode `hang-disconnect`, `SQL_ATTR_CONNECTION_TIMEOUT` 1: `SQLDisconnect` returns `SQL_ERROR`/`HYT01` under 1.8 s; the connection stays active — `SQL_ATTR_CONNECTION_DEAD` reads `SQL_CD_FALSE`, a statement allocated before the call stays a valid handle (`SQLNumResultCols` is `SQL_ERROR`/`HY010`), and a retried `SQLDisconnect` under a 10 s deadline succeeds; the default reads back 0.
+- `disconnect_keeps_the_connection_timeout_attribute` — mode `hang-disconnect`, `SQL_ATTR_CONNECTION_TIMEOUT` 1: `SQLDisconnect` returns `SQL_ERROR`/`HYT01` under 1.8 s; the connection stays active — `SQL_ATTR_CONNECTION_DEAD` reads `SQL_CD_FALSE`, a statement and an explicitly allocated descriptor from before the call stay valid handles (`SQLNumResultCols` is `SQL_ERROR`/`HY010`; `SQLGetDescField(SQL_DESC_COUNT)` succeeds), and a retried `SQLDisconnect` under a 10 s deadline succeeds; the default reads back 0.
 
 ## Expected outcomes
 
@@ -106,6 +106,7 @@ One line per scenario; every scenario is a host test, not a `ScenarioDefinition`
 | `disconnect` under `SQL_ATTR_CONNECTION_TIMEOUT` 1 with a hung `disconnect` | `SQL_ERROR` under 1.8 s | `HYT01` | DBC | n/a |
 | `get_connect_attr(SQL_ATTR_CONNECTION_DEAD)` after the expiry | `SQL_SUCCESS`, `SQL_CD_FALSE` | none | DBC | n/a |
 | `num_result_cols` on the statement allocated before the expiry | `SQL_ERROR` | `HY010` (live handle on a connected DBC) | STMT | n/a |
+| `get_desc_field(SQL_DESC_COUNT)` on the descriptor allocated before the expiry | `SQL_SUCCESS`, value 0 | none | DESC | n/a |
 | retried `disconnect` with `SQL_ATTR_CONNECTION_TIMEOUT` 10 | `SQL_SUCCESS` under 10 s | none | DBC | n/a |
 | `get_connect_attr(SQL_ATTR_CONNECTION_TIMEOUT)` with nothing set | `SQL_SUCCESS`, value 0 | none | DBC | n/a |
 
@@ -120,14 +121,15 @@ One line per scenario; every scenario is a host test, not a `ScenarioDefinition`
 - `PENDING_REPLAY` entries this spec adds or removes: none.
 - Assertions: return codes, elapsed-time bounds, `SQLGetConnectAttr` read-back
   (`SQL_ATTR_CONNECTION_TIMEOUT`, `SQL_ATTR_CONNECTION_DEAD`),
-  `SQLNumResultCols` on the preserved statement, and `SQLGetDiagRec` SQLSTATE on
-  the DBC and statement. `step_matches` is not used.
+  `SQLNumResultCols` on the preserved statement, `SQLGetDescField` on the
+  preserved descriptor, and `SQLGetDiagRec` SQLSTATE on the DBC and statement.
+  `step_matches` is not used.
 - Outcome for every scenario: no scenario is a baseline case. Every scenario is
   a host test whose replay class is `replay: n/a`, `portability: n/a`. The
   fixed-deadline cases are red before the coder implements the slice and green
   after. `disconnect_keeps_the_connection_timeout_attribute` is red before this
-  slice (`08S01`, DBC marked dead, statement freed) and green after (`HYT01`,
-  connection still active).
+  slice (`08S01`, DBC marked dead, statement and descriptor freed) and green
+  after (`HYT01`, connection still active).
 
 ## Conflicts / pending
 
@@ -138,8 +140,9 @@ One line per scenario; every scenario is a host test, not a `ScenarioDefinition`
   expiry of `SQLDisconnect` the host therefore posts `HYT01`, keeps the DBC
   connected, and preserves the connection's statements and explicitly allocated
   descriptors so the application can retry `SQLDisconnect`. Only a successful
-  disconnect, a sidecar-reported `08003`, or a genuine channel/link failure
-  (`08S01`) clears host state. `HY000` stays for a server-reported failure.
+  disconnect, a sidecar-reported `08003`, or a non-timeout transport failure
+  (`08S01`, or `HY000` for a server-reported failure) clears host state; only
+  the connection-timeout expiry preserves it.
 - The mock fixes `MOCK_SIDECAR_MODE` for the sidecar process and the fixture
   forwarder spawns one child per channel, so clearing the process variable
   cannot change the live session. The retry observable therefore raises

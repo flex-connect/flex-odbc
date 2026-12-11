@@ -190,9 +190,9 @@ fn free_connect_notification_is_bounded_by_the_fixed_teardown_deadline() {
 /// `SQLDisconnect` is a user operation: it keeps the DBC
 /// `SQL_ATTR_CONNECTION_TIMEOUT`. With 1 s an expiry posts the reference's
 /// `HYT01` under the attribute deadline and leaves the connection active: the
-/// DBC reports `SQL_CD_FALSE`, a statement allocated before the call is still a
-/// live handle, and a retried `SQLDisconnect` succeeds. The default is 0 (no
-/// deadline, which may block).
+/// DBC reports `SQL_CD_FALSE`, a statement and an explicit descriptor allocated
+/// before the call are still live handles, and a retried `SQLDisconnect`
+/// succeeds. The default is 0 (no deadline, which may block).
 #[test]
 fn disconnect_keeps_the_connection_timeout_attribute() {
     let config = SidecarConfig::new(mock());
@@ -213,6 +213,8 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
         "set SQL_ATTR_CONNECTION_TIMEOUT"
     );
     let stmt = allocate_stmt(dbc);
+    let (desc_return_code, desc) = alloc_handle(SQL_HANDLE_DESC, dbc);
+    assert_eq!(desc_return_code, SQL_SUCCESS, "SQLAllocHandle(DESC)");
 
     let started = Instant::now();
     let return_code = disconnect(dbc);
@@ -220,10 +222,13 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
     let (_, sql_state) = get_diag_rec(SQL_HANDLE_DBC, dbc, 1);
 
     // "the connection is still active": the host keeps the DBC connected and
-    // does not free the statement allocated before the timed-out call.
+    // does not free the statement or explicit descriptor allocated before the
+    // timed-out call.
     let (dead_return, dead) = get_uinteger(dbc, SQL_ATTR_CONNECTION_DEAD);
     let (stmt_return, columns) = num_result_cols(stmt);
     let (_, stmt_state) = get_diag_rec(SQL_HANDLE_STMT, stmt, 1);
+    let (desc_field_return, desc_count) =
+        get_desc_field_numeric(desc, 0, SQL_DESC_COUNT as SQLSMALLINT);
 
     // The mock fixes its mode for the sidecar process and the forwarder spawns
     // one child per channel, so clearing the process variable cannot change the
@@ -241,8 +246,9 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
     let retry_elapsed = retry_started.elapsed();
 
     // Clean up before asserting so a failing bound cannot leak the mock. A
-    // successful retry already freed the statement on the host.
+    // successful retry already freed the statement and descriptor on the host.
     let _ = free_handle(SQL_HANDLE_STMT, stmt);
+    let _ = free_handle(SQL_HANDLE_DESC, desc);
     let dbc_freed = free_handle(SQL_HANDLE_DBC, dbc);
     let env_freed = free_handle(SQL_HANDLE_ENV, env);
     config.clear_mode();
@@ -268,6 +274,12 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
         (SQL_ERROR, 0, Some("HY010")),
         "a statement allocated before the timed-out disconnect stays a valid \
          handle on the still-connected DBC"
+    );
+    assert_eq!(
+        (desc_field_return, desc_count),
+        (SQL_SUCCESS, 0),
+        "an explicit descriptor allocated before the timed-out disconnect stays \
+         a valid handle on the still-connected DBC"
     );
     assert_eq!(
         retry_return, SQL_SUCCESS,
