@@ -1,0 +1,158 @@
+<#
+.SYNOPSIS
+Run one flex-odbc audit with a cumulative-ledger guard.
+
+.DESCRIPTION
+Starts one `claude -p` process that invokes the document-audit or
+architecture-audit skill. Before the run it snapshots the tracked deliverable;
+after the run it verifies with `scripts/check-audit-deliverable.ps1` that every
+prior finding ID is still present. On a timeout, a nonzero exit, or a lost
+finding, it restores the snapshot and fails, so a repeated or scheduled run
+cannot overwrite an unresolved finding.
+
+The wrapper never commits or pushes. Review the deliverable and the doc edits
+before handing them off.
+
+.PARAMETER Kind
+`document` writes `docs/architecture/doc-code-audit.md` with `D` finding IDs.
+`architecture` writes `docs/architecture/agreed-findings.md` with `F` IDs.
+
+.PARAMETER Queue
+The default: accepted code findings are added with
+`scripts/queue-runner.ps1 -AddTask` under `target/audit-queue/`. Kept for
+explicitness; `-NoQueue` suppresses it. Disputed findings are never queued.
+
+.PARAMETER NoQueue
+Print the ready-to-run `-AddTask` commands and task JSON instead of changing
+the queue.
+
+.NOTES
+`-WhatIf` prints the brief the wrapper would send to `claude -p` and exits. No
+audit runs, and no document, log, snapshot, or queue changes.
+
+.EXAMPLE
+.\scripts\audit.ps1 -Kind document
+.\scripts\audit.ps1 -Kind architecture -TimeoutMinutes 180
+.\scripts\audit.ps1 -Kind document -NoQueue
+.\scripts\audit.ps1 -Kind document -WhatIf
+#>
+[CmdletBinding(SupportsShouldProcess)]
+param(
+    [ValidateSet('document', 'architecture')][string]$Kind = 'document',
+    [string]$ClaudePath = '',
+    [int]$TimeoutMinutes = 120,
+    [switch]$Queue,
+    [switch]$NoQueue
+)
+
+#requires -Version 7
+
+$ErrorActionPreference = 'Stop'
+$auditKind = $Kind
+$auditClaudePath = $ClaudePath
+$auditTimeoutMinutes = $TimeoutMinutes
+$auditQueue = -not [bool]$NoQueue
+
+# The runner's entrypoint does not run when the file is dot-sourced. Its
+# functions are the shared process/logging helpers.
+. (Join-Path $PSScriptRoot 'queue-runner.ps1')
+
+$script:RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
+$script:ClaudePath = $auditClaudePath
+
+$deliverable = if ($auditKind -eq 'document') {
+    'docs\architecture\doc-code-audit.md'
+} else {
+    'docs\architecture\agreed-findings.md'
+}
+$prefix = if ($auditKind -eq 'document') { 'D' } else { 'F' }
+$skill = "$auditKind-audit"
+$deliverablePath = Join-Path $script:RepoRoot $deliverable
+
+$base = (& git -C $script:RepoRoot rev-parse --short origin/main 2>$null)
+if ($LASTEXITCODE -ne 0 -or -not $base) { $base = 'origin/main' }
+$base = ($base | Select-Object -First 1).Trim()
+
+$queueLine = if ($auditQueue) {
+    'Add accepted code findings to the local queue with scripts/queue-runner.ps1 -AddTask, under target/audit-queue/. Never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
+} else {
+    'Do not modify target/queue/tasks.json. Print the ready-to-run -AddTask commands and task JSON for accepted code findings instead.'
+}
+
+$brief = @"
+Use the $skill skill and follow it exactly.
+Base: $base. Deliverable: $deliverable. Finding prefix: $prefix.
+The deliverable is cumulative. Before writing it, read the committed deliverable,
+re-verify every prior finding, and carry forward every unresolved one with its
+ID and status. Never delete, renumber, or reuse an ID. Add this run's new
+findings with the next unused IDs. If the existing deliverable cannot be parsed,
+stop and report; do not overwrite it.
+$queueLine
+Do not commit or push. This wrapper snapshots the deliverable and runs
+scripts/check-audit-deliverable.ps1 after you finish; a lost prior finding
+restores the snapshot and fails the run.
+"@
+
+if ($WhatIfPreference) {
+    Write-Host $brief
+    exit 0
+}
+
+$historyDir = Join-Path $script:RepoRoot 'target\audit\history'
+$logDir = Join-Path $script:RepoRoot 'target\audit\logs'
+New-Item -ItemType Directory -Force -Path $historyDir, $logDir | Out-Null
+$stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+$script:LogPath = Join-Path $logDir ("{0}-{1}.log" -f $auditKind, $stamp)
+$snapshot = Join-Path $historyDir ("{0}-{1}.md" -f $auditKind, $stamp)
+$hadDeliverable = Test-Path -LiteralPath $deliverablePath
+if ($hadDeliverable) {
+    Copy-Item -LiteralPath $deliverablePath -Destination $snapshot
+}
+
+function Restore-Deliverable {
+    if ($hadDeliverable) {
+        Copy-Item -LiteralPath $snapshot -Destination $deliverablePath -Force
+        Write-RunnerLog ("restored {0} from {1}" -f $deliverable, $snapshot)
+    } elseif (Test-Path -LiteralPath $deliverablePath) {
+        Remove-Item -LiteralPath $deliverablePath -Force
+        Write-RunnerLog ("removed {0}; it did not exist before the run" -f $deliverable)
+    }
+}
+
+Write-RunnerLog ("==> {0} audit started (deliverable: {1})" -f $auditKind, $deliverable)
+$timer = [System.Diagnostics.Stopwatch]::StartNew()
+$result = Invoke-Claude $brief $auditTimeoutMinutes
+Write-ProcessOutput $result
+Write-Tail $result.Stdout
+$timer.Stop()
+
+if ($result.TimedOut) {
+    Restore-Deliverable
+    throw ("{0} audit timed out after {1} minutes. Log: {2}" -f $auditKind, $auditTimeoutMinutes, $script:LogPath)
+}
+if ($result.ExitCode -ne 0) {
+    Restore-Deliverable
+    throw ("{0} audit failed (exit {1}). Log: {2}" -f $auditKind, $result.ExitCode, $script:LogPath)
+}
+if (-not (Test-Path -LiteralPath $deliverablePath)) {
+    Restore-Deliverable
+    throw ("{0} audit finished without writing {1}. Log: {2}" -f $auditKind, $deliverable, $script:LogPath)
+}
+
+$guardArgs = @{
+    Deliverable = $deliverable
+    Prefix      = $prefix
+    RepoRoot    = $script:RepoRoot
+}
+if ($hadDeliverable) {
+    $guardArgs.BaselinePath = $snapshot
+} else {
+    $guardArgs.BaselineRef = 'HEAD'
+}
+& (Join-Path $PSScriptRoot 'check-audit-deliverable.ps1') @guardArgs
+if ($LASTEXITCODE -ne 0) {
+    Restore-Deliverable
+    throw ("{0} audit lost a prior finding; the deliverable was restored. Log: {1}" -f $auditKind, $script:LogPath)
+}
+
+Write-RunnerLog ("==> {0} audit finished in {1}" -f $auditKind, $timer.Elapsed.ToString('hh\:mm\:ss'))

@@ -29,17 +29,21 @@ function Write-StageTiming([string]$Stage, $Timer) {
     Write-Host ('[timing] {0} {1:00}:{2:00} ({3}s)' -f $Stage, $minutes, $seconds, $total)
 }
 
-function Get-ChangedPaths {
+function Get-MergeBase {
     param([string]$RepoRoot, [string]$Base)
 
     $mergeBase = [string](git -C $RepoRoot merge-base $Base HEAD)
     if ($LASTEXITCODE -ne 0 -or -not $mergeBase) {
         throw "git merge-base $Base HEAD failed; pass -Base with the branch point."
     }
-    $mergeBase = ($mergeBase -split "`n")[0].Trim()
+    return ($mergeBase -split "`n")[0].Trim()
+}
+
+function Get-ChangedPaths {
+    param([string]$RepoRoot, [string]$MergeBase)
 
     $paths = @()
-    $paths += git -C $RepoRoot diff --name-only --no-renames $mergeBase HEAD
+    $paths += git -C $RepoRoot diff --name-only --no-renames $MergeBase HEAD
     $paths += git -C $RepoRoot diff --name-only --no-renames
     $paths += git -C $RepoRoot diff --name-only --no-renames --cached
     $paths += git -C $RepoRoot ls-files --others --exclude-standard
@@ -84,7 +88,26 @@ try {
         }
     }
 
-    $changed = Get-ChangedPaths -RepoRoot $RepoRoot -Base $Base
+    $mergeBase = Get-MergeBase -RepoRoot $RepoRoot -Base $Base
+    $changed = Get-ChangedPaths -RepoRoot $RepoRoot -MergeBase $mergeBase
+
+    # The audit deliverables are cumulative. A docs-only change still runs this
+    # check, because dropping a prior finding is a documentation defect.
+    $auditTimer = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        foreach ($check in @(
+                @{ Deliverable = 'docs/architecture/doc-code-audit.md'; Prefix = 'D' },
+                @{ Deliverable = 'docs/architecture/agreed-findings.md'; Prefix = 'F' })) {
+            & (Join-Path $PSScriptRoot 'check-audit-deliverable.ps1') `
+                -Deliverable $check.Deliverable -Prefix $check.Prefix -BaselineRef $mergeBase
+            if ($LASTEXITCODE -ne 0) {
+                throw "the $($check.Deliverable) audit deliverable dropped a prior finding"
+            }
+        }
+    } finally {
+        Write-StageTiming 'audit-ledger' $auditTimer
+    }
+
     if (Test-DocsOnly -Paths $changed) {
         Write-Host "Docs-only change ($($changed.Count) path(s)); skipping fmt, clippy, and test.ps1." -ForegroundColor Green
         return
