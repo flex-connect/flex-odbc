@@ -567,6 +567,24 @@ internal static class Odbc
         out short nullable);
 
     /// <summary>
+    /// Pass a null output pointer (NameLengthPtr, DataTypePtr, ColumnSizePtr,
+    /// DecimalDigitsPtr, or NullablePtr). The reference defines no behavior for
+    /// a null output pointer, so each is passed through to capture the Driver
+    /// Manager's screen. Every non-null pointer is a caller-allocated buffer.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi, EntryPoint = "SQLDescribeCol")]
+    internal static extern short SQLDescribeColNullOutput(
+        IntPtr statementHandle,
+        ushort columnNumber,
+        byte[] columnName,
+        short bufferLength,
+        IntPtr nameLengthPtr,
+        IntPtr dataTypePtr,
+        IntPtr columnSizePtr,
+        IntPtr decimalDigitsPtr,
+        IntPtr nullablePtr);
+
+    /// <summary>
     /// One entrypoint covers both output shapes: numeric fields use
     /// <paramref name="numericAttributePtr"/> and ignore the character
     /// arguments; character fields use <paramref name="characterAttributePtr"/>

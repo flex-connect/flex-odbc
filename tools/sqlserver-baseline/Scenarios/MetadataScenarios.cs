@@ -728,6 +728,60 @@ internal static partial class Scenarios
             context.ColAttributeCharacter(stmt, 1, Odbc.SQL_DESC_LABEL);
             context.ColAttributeCharacter(stmt, 1, Odbc.SQL_DESC_TYPE_NAME);
         }),
+        new("col_attribute_negative_buffer_length", 1, "flex", "dm", context =>
+        {
+            // The reference defines HY090 (DM) when a character field gets a
+            // negative BufferLength other than SQL_NTS; the Driver Manager
+            // screens it before the driver sees the call.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.ColAttributeCharacter(
+                stmt,
+                1,
+                Odbc.SQL_DESC_NAME,
+                bufferLength: -1,
+                match: ["return", "sql_state"]);
+        }),
+        new("col_attribute_null_numeric_output", 1, "flex", "dm", context =>
+        {
+            // The reference defines no behavior for a null NumericAttributePtr;
+            // capture what the Driver Manager does with a numeric field.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.ColAttributeNumeric(
+                stmt,
+                1,
+                Odbc.SQL_DESC_CONCISE_TYPE,
+                ["return"],
+                nullNumericBuffer: true);
+        }),
+        new("describe_col_negative_buffer_length", 1, "flex", "dm", context =>
+        {
+            // The reference defines HY090 (DM) when BufferLength is negative;
+            // the Driver Manager screens it before the driver sees the call.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.DescribeCol(
+                stmt,
+                2,
+                out _,
+                nameBufferLength: -1,
+                match: ["return", "sql_state"]);
+        }),
+        new("describe_col_null_outputs", 1, "flex", "dm", context =>
+        {
+            // The reference defines no behavior for a null NameLengthPtr,
+            // DataTypePtr, ColumnSizePtr, DecimalDigitsPtr, or NullablePtr.
+            // Each is passed as null in turn; the Driver Manager tolerates all
+            // five and returns SQL_SUCCESS (probed individually first).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomers);
+            context.DescribeColNullOutput(stmt, 2, DescribeColOutput.NameLength);
+            context.DescribeColNullOutput(stmt, 2, DescribeColOutput.DataType);
+            context.DescribeColNullOutput(stmt, 2, DescribeColOutput.ColumnSize);
+            context.DescribeColNullOutput(stmt, 2, DescribeColOutput.DecimalDigits);
+            context.DescribeColNullOutput(stmt, 2, DescribeColOutput.Nullable);
+        }),
     ];
 
     private static void NumericAttributes(

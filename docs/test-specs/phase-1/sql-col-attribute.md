@@ -22,6 +22,18 @@ named or aliased. The re-capture also refreshed the nondeterministic
 step matches only `return`); that single value replacement is the only
 non-additive line in `function-baselines.json`.
 
+An argument-screen follow-up fixture adds two DM-reference-only scenarios,
+`col_attribute_negative_buffer_length` and `col_attribute_null_numeric_output`,
+at the end of the `Metadata` domain list (after
+`col_attribute_unnamed_expression`). Both are `replay: "flex"`,
+`portability: "dm"` and never replay: they record that the Windows Driver
+Manager screens a negative `BufferLength` as `HY090` and tolerates a null
+`NumericAttributePtr` with `SQL_SUCCESS`. The fixture updates
+`function-baselines.json` by insertion only; no existing record changes. A full
+`functions --no-load` run remains blocked by the pre-existing
+process-accumulation native fault documented for `copy_desc_stale_target`; the
+new records were captured with the tool's documented `--capture` merge mode.
+
 Only the ANSI `SQLColAttribute` is captured and required now.
 `SQLColAttributeW` belongs to the wide-entrypoint phase (Phase 5). This function
 is not a C target type, so `SQL_C_CHAR`/`SQL_C_WCHAR` are not involved; the
@@ -245,6 +257,14 @@ Added by this fixture commit (all after `describe_col_after_free_stmt_drop`):
 - `col_attribute_unnamed_expression` (flex / portable) - an unnamed
   `select 1 + 1`: `SQL_DESC_UNNAMED` 1 (`SQL_UNNAMED`), empty `NAME`/`LABEL`,
   and the INTEGER type/display/octet fields for column 1.
+- `col_attribute_negative_buffer_length` (flex / dm) - `SQL_DESC_NAME` on
+  `customer_id` with `BufferLength` -1: the Driver Manager screens it as
+  `SQL_ERROR`/`HY090` before the driver sees the call. Reference-only, never
+  replayed.
+- `col_attribute_null_numeric_output` (flex / dm) - `SQL_DESC_CONCISE_TYPE`
+  with a null `NumericAttributePtr`: the Driver Manager returns
+  `SQL_SUCCESS`; the reference defines no behavior for the null pointer.
+  Reference-only, never replayed.
 
 ## Expected outcomes
 
@@ -301,6 +321,10 @@ Error and edge scenarios:
 | `col_attribute_name_truncated` | `col_attribute` | NAME, BufferLength 4 | `SQL_SUCCESS_WITH_INFO` | `01004` | text `"cus"`, stringLength 22 (recorded, not matched) | return, sql_state |
 | `col_attribute_null_character_buffer` | `exec_direct` | the two-column select | `SQL_SUCCESS` | — | — | return |
 | `col_attribute_null_character_buffer` | `col_attribute` | NAME, null buffer | `SQL_SUCCESS` | — | text `null`, stringLength 22 (recorded, not matched) | return |
+| `col_attribute_negative_buffer_length` | `exec_direct` | the two-column select | `SQL_SUCCESS` | — | — | return |
+| `col_attribute_negative_buffer_length` | `col_attribute` | NAME, BufferLength -1 | `SQL_ERROR` | `HY090` | — | return, sql_state |
+| `col_attribute_null_numeric_output` | `exec_direct` | the two-column select | `SQL_SUCCESS` | — | — | return |
+| `col_attribute_null_numeric_output` | `col_attribute` | CONCISE_TYPE, NumericAttributePtr NULL | `SQL_SUCCESS` | — | — | return |
 
 Captured (unmatched) detail:
 
@@ -319,6 +343,10 @@ Captured (unmatched) detail:
   Driver Manager's wide (UTF-16) byte count left behind by its ANSI-to-Unicode
   thunk; the ANSI reference value for `"customer_id"` is 11. The captured text
   is `"cus"` (three bytes) on the truncation step. See "Conflicts / pending".
+- `col_attribute_negative_buffer_length` records `SQL_ERROR`/`HY090` with
+  `[Microsoft][ODBC Driver Manager] Invalid string or buffer length` (native
+  0). `col_attribute_null_numeric_output` records `SQL_SUCCESS` with no
+  diagnostic and no result.
 - Every pre-existing scenario object is byte-identical; the fixture diff is
   add-only.
 
@@ -384,8 +412,19 @@ sidecar and holds no object lock across I/O.
      The capture used a valid column, so the relative precedence of `HY091` and
      `07009` is not pinned; a field-first or column-first check is acceptable as
      long as each captured scenario matches.
-  6. A negative `BufferLength` is `HY090` (reference/DM; not captured below the
-     Driver Manager).
+  6. A negative `BufferLength` on a character field is `SQL_ERROR`/`HY090`
+     (reference (DM); captured as `col_attribute_negative_buffer_length`).
+     Numeric fields ignore the character arguments, so a negative
+     `BufferLength` there succeeds. A null `NumericAttributePtr` is guarded,
+     never dereferenced: the host still succeeds (the reference leaves it
+     undefined; the capture records `SQL_SUCCESS` as
+     `col_attribute_null_numeric_output`). A null `CharacterAttributePtr`
+     writes no text but still sets `StringLengthPtr`; a null `StringLengthPtr`
+     is guarded. The direct-FFI contract is pinned by
+     `test-harness/tests/statement_col_attribute.rs` (negative buffer `HY090`;
+     null character/string-length and null numeric outputs succeed) and
+     `sdk/abi-tests/tests/statement.rs` (the wide form's null numeric output
+     with `BufferLength` -1 succeeds).
 - **Character conversion and truncation:** the ANSI entrypoint writes the field
   in the active code page (`platform::encode_ansi`), at most `BufferLength` bytes
   including the NUL. `StringLengthPtr` is the untruncated ANSI byte count. When
@@ -443,6 +482,17 @@ sidecar and holds no object lock across I/O.
   when it replays green, remove the `PENDING_REPLAY` entry and add the name to
   the golden pin in `replayable_scenarios_are_the_expected_set`. No host
   behavior change is needed: the capture confirms the empty-name derivation.
+- Argument-screen follow-up (`col_attribute_negative_buffer_length`,
+  `col_attribute_null_numeric_output`): both are `flex` / `dm` and excluded by
+  policy like `col_attribute_null_handle`; they never replay and add no
+  `PENDING_REPLAY` entry, so the golden pin is unchanged. The direct-FFI
+  contract is pinned by `test-harness/tests/statement_col_attribute.rs`
+  (`negative buffer` -> `HY090`; null character/string-length and null numeric
+  outputs succeed) and `sdk/abi-tests/tests/statement.rs` (the wide form's null
+  numeric output with `BufferLength` -1 succeeds). `SQLGetData`'s null-target
+  and negative-length paths stay reference-only in
+  `docs/test-specs/phase-2/sql-get-data.md` (`get_data_null_target`,
+  `get_data_null_target_zero_length`, and the negative-`BufferLength` path).
 - Assertions: `step_matches` over the steps above; setup steps are skipped.
   `col_attribute_name_truncated` and `col_attribute_null_character_buffer`
   assert the return (and the truncation SQLSTATE) but not `result`, because the
@@ -488,6 +538,8 @@ Per-scenario outcome:
 | `col_attribute_null_character_buffer` | flex / portable | auto-pending; green if the null buffer returns `SQL_SUCCESS` (result not asserted). |
 | `col_attribute_count_ignores_column` | flex / portable | auto-pending; green if COUNT with column 99 reports 2. |
 | `col_attribute_unnamed_expression` | flex / portable | explicit `PENDING_REPLAY`: the mock answers the unknown `select 1 + 1` with its default named `customer_id` column; green once the mock models an empty-name INTEGER column, then moved to the golden pin. |
+| `col_attribute_negative_buffer_length` | flex / dm | never replayed: the Driver Manager screens the negative `BufferLength` as `HY090`; reference-only. |
+| `col_attribute_null_numeric_output` | flex / dm | never replayed: the reference leaves a null `NumericAttributePtr` undefined and the capture records `SQL_SUCCESS`; reference-only. |
 
 ## Conflicts / pending
 
@@ -514,13 +566,20 @@ Per-scenario outcome:
   for numeric/datetime and asks for 0 when a field does not apply. The fixture
   pins the captured value; the host derives precision from `column_size` for
   character types.
-- **Not captured (undefined or Driver-Manager-screened).** A null
-  `NumericAttributePtr` (the reference defines only a null
-  `CharacterAttributePtr`), a negative `BufferLength` (`HY090`), and `HYC00`
-  for an unsupported field were not captured. The host guards the numeric output
-  pointer, rejects a negative `BufferLength` with `HY090`, and supports every
-  reference field. A null `StringLengthPtr` is also undefined; the host guards
-  it.
+- **Argument screens are captured but reference-only.** A negative
+  `BufferLength` on a character field is `SQL_ERROR`/`HY090`
+  (`[Microsoft][ODBC Driver Manager] Invalid string or buffer length`); the
+  reference's `HY090` is marked (DM). A null `NumericAttributePtr` is
+  reference-undefined; the Windows Driver Manager tolerates it and returns
+  `SQL_SUCCESS`. Both paths are captured (`col_attribute_negative_buffer_length`,
+  `col_attribute_null_numeric_output`), classified `flex` / `dm`, and never
+  replay. The host's direct-FFI contract is unchanged: a negative
+  `BufferLength` on a character field is `HY090`, and a null output pointer
+  (`NumericAttributePtr`, `StringLengthPtr`) is guarded, never dereferenced.
+  Pinned by `test-harness/tests/statement_col_attribute.rs` and
+  `sdk/abi-tests/tests/statement.rs`. An unsupported field identifier that the
+  driver would reject with `HYC00` is still not captured; the host supports
+  every reference field.
 - **Prepared-but-not-executed is deferred to `SQLPrepare`.** The reference
   allows `SQLColAttribute` in the prepared state, but flex has no
   `SQLPrepare`/`SQLExecute` yet. The scenario belongs to the query-lifecycle PR
