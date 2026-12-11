@@ -281,11 +281,11 @@ Merge rules:
 - If the application supplied an explicit family and the sidecar does not list
   it, or lists a different `required`, the sidecar rejects the connect with
   `SQL_ERROR`/`28000`; the host does not silently switch families.
-- A genuine exchange transport failure (channel, TLS, or protocol failure
-  before or after the deadline) is `08001`; expiry of the exchange's
-  `SQL_ATTR_LOGIN_TIMEOUT` deadline is `HYT00`. `success = false` is surfaced
-  on the DBC with its own `sql_state` and no `connect` is sent. A malformed
-  reply is `HY000`.
+- A genuine exchange transport failure (a channel, TLS, or protocol failure
+  the host observes instead of a deadline expiry) is `08001`; expiry of the
+  exchange's `SQL_ATTR_LOGIN_TIMEOUT` deadline is `HYT00`. `success = false`
+  is surfaced on the DBC with its own `sql_state` and no `connect` is sent. A
+  malformed reply is `HY000`.
 - The exchange is advisory for acquisition and authoritative for the sidecar's
   acceptance: the sidecar still validates the material it receives on
   `connect`.
@@ -455,7 +455,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | Sidecar rejects the material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
 | Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
-| Auth-config exchange transport failure (channel, TLS, or protocol failure before or after the deadline) | `08001` |
+| Auth-config exchange transport failure (channel, TLS, or protocol failure observed instead of a deadline expiry) | `08001` |
 | Auth-config exchange login-timeout expiry (`SQL_ATTR_LOGIN_TIMEOUT`) | `HYT00` |
 | Data source rejects Basic, UID-only, anonymous, bearer, or API-key material | `28000` |
 | Token rejected by the data source after connect | `28000` on that call |
