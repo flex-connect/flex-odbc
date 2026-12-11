@@ -41,6 +41,9 @@ pub const SQL_NTS_LEN: SQLSMALLINT = -3;
 /// Diagnostic identifier for the record count (`SQLGetDiagField`).
 pub const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
 
+/// Diagnostic identifier for the cursor row count (`SQLGetDiagField`).
+pub const SQL_DIAG_CURSOR_ROW_COUNT: SQLSMALLINT = -1249;
+
 /// Diagnostic message buffer size. Matches the baseline capture tool so replay
 /// observes the same truncation (`SQL_SUCCESS_WITH_INFO`) results.
 const DIAG_MESSAGE_LENGTH: usize = 1024;
@@ -1327,6 +1330,13 @@ pub trait DriverApi {
 
     /// `SQLGetDiagField` for `SQL_DIAG_NUMBER`.
     fn get_diag_field(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32);
+
+    /// `SQLGetDiagField` for `SQL_DIAG_CURSOR_ROW_COUNT`.
+    fn get_diag_cursor_row_count(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+    ) -> (SQLRETURN, SQLLEN);
 }
 
 /// Uses the linked SDK library.
@@ -2113,6 +2123,14 @@ impl DriverApi for LibraryDriver {
 
     fn get_diag_field(&self, handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
         get_diag_field(handle_type, handle)
+    }
+
+    fn get_diag_cursor_row_count(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+    ) -> (SQLRETURN, SQLLEN) {
+        get_diag_cursor_row_count(handle_type, handle)
     }
 }
 
@@ -4194,6 +4212,28 @@ impl DriverApi for DllDriver {
         };
         (return_code, count)
     }
+
+    fn get_diag_cursor_row_count(
+        &self,
+        handle_type: SQLSMALLINT,
+        handle: SQLHANDLE,
+    ) -> (SQLRETURN, SQLLEN) {
+        let mut count: SQLLEN = 0;
+        let mut length: SQLSMALLINT = 0;
+        // SAFETY: the buffer is sized for the SQLLEN diagnostic field.
+        let return_code = unsafe {
+            (self.get_diag_field)(
+                handle_type,
+                handle,
+                0,
+                SQL_DIAG_CURSOR_ROW_COUNT,
+                &mut count as *mut SQLLEN as SQLPOINTER,
+                std::mem::size_of::<SQLLEN>() as SQLSMALLINT,
+                &mut length,
+            )
+        };
+        (return_code, count)
+    }
 }
 
 /// Which SDK surface the harness drives.
@@ -4308,6 +4348,28 @@ pub fn get_diag_field(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN
             SQL_DIAG_NUMBER,
             &mut count as *mut SQLINTEGER as SQLPOINTER,
             std::mem::size_of::<SQLINTEGER>() as SQLSMALLINT,
+            &mut length,
+        )
+    };
+    (return_code, count)
+}
+
+/// `SQLGetDiagField` for `SQL_DIAG_CURSOR_ROW_COUNT`.
+pub fn get_diag_cursor_row_count(
+    handle_type: SQLSMALLINT,
+    handle: SQLHANDLE,
+) -> (SQLRETURN, SQLLEN) {
+    let mut count: SQLLEN = 0;
+    let mut length: SQLSMALLINT = 0;
+    // SAFETY: the buffer is sized for the SQLLEN diagnostic field.
+    let return_code = unsafe {
+        SQLGetDiagField(
+            handle_type,
+            handle,
+            0,
+            SQL_DIAG_CURSOR_ROW_COUNT,
+            &mut count as *mut SQLLEN as SQLPOINTER,
+            std::mem::size_of::<SQLLEN>() as SQLSMALLINT,
             &mut length,
         )
     };

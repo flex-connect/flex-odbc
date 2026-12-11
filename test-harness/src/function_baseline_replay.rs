@@ -479,26 +479,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "set_cursor_name_w_quoted_case_variant",
         "known capture/host deviation: SQLSRV32 compares quoted cursor names case-insensitively (3C000); the host follows the reference's case-sensitive quoted-identifier rule (docs/deferred.md)",
     ),
-    (
-        "diag_cursor_row_count_static_exec_direct",
-        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured static count",
-    ),
-    (
-        "diag_cursor_row_count_static_execute",
-        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured static count",
-    ),
-    (
-        "diag_cursor_row_count_forward_only",
-        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured -1",
-    ),
-    (
-        "diag_cursor_row_count_before_execute",
-        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured -1",
-    ),
-    (
-        "diag_cursor_row_count_after_close",
-        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured -1",
-    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -2354,6 +2334,17 @@ fn execute_step(
                         result: Some(serde_json::json!({ "count": count })),
                     })
                 }
+                "SQL_DIAG_CURSOR_ROW_COUNT" => {
+                    let (return_code, value) =
+                        driver.get_diag_cursor_row_count(handle_type, handle);
+                    Ok(ActualOutcome {
+                        return_code,
+                        sql_state: None,
+                        native_error: None,
+                        message: None,
+                        result: Some(serde_json::json!({ "value": value })),
+                    })
+                }
                 other => Err(format!("unsupported diagnostic identifier '{other}'")),
             }
         }
@@ -3582,6 +3573,11 @@ mod tests {
                 "describe_col_size",
                 "describe_col_timestamp",
                 "describe_col_type",
+                "diag_cursor_row_count_after_close",
+                "diag_cursor_row_count_before_execute",
+                "diag_cursor_row_count_forward_only",
+                "diag_cursor_row_count_static_exec_direct",
+                "diag_cursor_row_count_static_execute",
                 "disconnect_when_closed",
                 "disconnect_with_live_desc",
                 "disconnect_with_live_statement",

@@ -1,6 +1,6 @@
 //! Diagnostic entrypoints.
 
-use crate::odbc::diag::{DiagSink, SQL_STATE_LEN};
+use crate::odbc::diag::SQL_STATE_LEN;
 use crate::odbc::handles::{self, HandleObject};
 use crate::odbc::*;
 use crate::platform::encode_ansi;
@@ -13,6 +13,7 @@ const SQL_DIAG_NUMBER: SQLSMALLINT = 2;
 const SQL_DIAG_SQLSTATE: SQLSMALLINT = 4;
 const SQL_DIAG_NATIVE: SQLSMALLINT = 5;
 const SQL_DIAG_MESSAGE_TEXT: SQLSMALLINT = 6;
+const SQL_DIAG_CURSOR_ROW_COUNT: SQLSMALLINT = -1249;
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLGetDiagRec(
@@ -26,7 +27,8 @@ pub unsafe extern "system" fn SQLGetDiagRec(
     text_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(handle_type, handle, || {
-        let Some(return_code) = with_diags(handle_type, handle, |diags| {
+        let Some(return_code) = with_diags(handle_type, handle, |object| {
+            let diags = object.diags();
             let records = diags.records();
             if rec_number < 1 {
                 return SQL_ERROR;
@@ -75,7 +77,8 @@ pub unsafe extern "system" fn SQLGetDiagRecW(
     text_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(handle_type, handle, || {
-        let Some(return_code) = with_diags(handle_type, handle, |diags| {
+        let Some(return_code) = with_diags(handle_type, handle, |object| {
+            let diags = object.diags();
             let records = diags.records();
             if rec_number < 1 {
                 return SQL_ERROR;
@@ -120,7 +123,8 @@ pub unsafe extern "system" fn SQLGetDiagField(
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(handle_type, handle, || {
-        let Some(return_code) = with_diags(handle_type, handle, |diags| {
+        let Some(return_code) = with_diags(handle_type, handle, |object| {
+            let diags = object.diags();
             let records = diags.records();
 
             // SAFETY: `diag_info` is interpreted according to the requested
@@ -140,6 +144,16 @@ pub unsafe extern "system" fn SQLGetDiagField(
                             return SQL_ERROR;
                         };
                         *return_code = diags.last_return_code();
+                        SQL_SUCCESS
+                    }
+                    SQL_DIAG_CURSOR_ROW_COUNT => {
+                        let HandleObject::Stmt(stmt) = object else {
+                            return SQL_ERROR;
+                        };
+                        let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                            return SQL_ERROR;
+                        };
+                        *count = stmt.cursor_row_count();
                         SQL_SUCCESS
                     }
                     _ => {
@@ -219,7 +233,8 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
     string_length: *mut SQLSMALLINT,
 ) -> SQLRETURN {
     guard_with_handle(handle_type, handle, || {
-        let Some(return_code) = with_diags(handle_type, handle, |diags| {
+        let Some(return_code) = with_diags(handle_type, handle, |object| {
+            let diags = object.diags();
             let records = diags.records();
 
             // SAFETY: `diag_info` is interpreted according to the requested
@@ -239,6 +254,16 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
                             return SQL_ERROR;
                         };
                         *return_code = diags.last_return_code();
+                        SQL_SUCCESS
+                    }
+                    SQL_DIAG_CURSOR_ROW_COUNT => {
+                        let HandleObject::Stmt(stmt) = object else {
+                            return SQL_ERROR;
+                        };
+                        let Some(count) = diag_info.cast::<SQLLEN>().as_mut() else {
+                            return SQL_ERROR;
+                        };
+                        *count = stmt.cursor_row_count();
                         SQL_SUCCESS
                     }
                     _ => {
@@ -292,15 +317,15 @@ pub unsafe extern "system" fn SQLGetDiagFieldW(
 fn with_diags<T>(
     handle_type: SQLSMALLINT,
     handle: SQLHANDLE,
-    use_sink: impl FnOnce(&DiagSink) -> T,
+    use_object: impl FnOnce(&HandleObject) -> T,
 ) -> Option<T> {
     let id = handles::from_handle(handle)?;
     let object: HandleObject = handles::get(id)?;
-    match (handle_type, object) {
-        (SQL_HANDLE_ENV, HandleObject::Env(env)) => Some(use_sink(&env.diags)),
-        (SQL_HANDLE_DBC, HandleObject::Dbc(dbc)) => Some(use_sink(&dbc.diags)),
-        (SQL_HANDLE_STMT, HandleObject::Stmt(stmt)) => Some(use_sink(&stmt.diags)),
-        (SQL_HANDLE_DESC, HandleObject::Desc(desc)) => Some(use_sink(&desc.diags)),
+    match (handle_type, &object) {
+        (SQL_HANDLE_ENV, HandleObject::Env(_))
+        | (SQL_HANDLE_DBC, HandleObject::Dbc(_))
+        | (SQL_HANDLE_STMT, HandleObject::Stmt(_))
+        | (SQL_HANDLE_DESC, HandleObject::Desc(_)) => Some(use_object(&object)),
         _ => None,
     }
 }
@@ -560,6 +585,100 @@ mod tests {
         );
         assert_eq!(
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id)),
+            SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn cursor_row_count_is_a_statement_header_field() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+
+        // A statement before execute reports the driver-defined unknown value,
+        // and the header field ignores RecNumber and BufferLength.
+        for rec_number in [0, 1, -5] {
+            for buffer_length in [-1, 0, 8] {
+                let mut value: SQLLEN = 0;
+                // SAFETY: the buffer is sized for the SQLLEN field.
+                assert_eq!(
+                    unsafe {
+                        SQLGetDiagField(
+                            SQL_HANDLE_STMT,
+                            handles::to_handle(stmt),
+                            rec_number,
+                            SQL_DIAG_CURSOR_ROW_COUNT,
+                            (&mut value as *mut SQLLEN).cast(),
+                            buffer_length,
+                            std::ptr::null_mut(),
+                        )
+                    },
+                    SQL_SUCCESS
+                );
+                assert_eq!(value, -1);
+            }
+        }
+        let mut value: SQLLEN = 0;
+        // SAFETY: the buffer is sized for the SQLLEN field.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagFieldW(
+                    SQL_HANDLE_STMT,
+                    handles::to_handle(stmt),
+                    0,
+                    SQL_DIAG_CURSOR_ROW_COUNT,
+                    (&mut value as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_SUCCESS
+        );
+        assert_eq!(value, -1);
+
+        // A null integer pointer is an error, and a non-statement handle is
+        // SQL_ERROR (the reference's verbatim condition).
+        // SAFETY: a null pointer is deliberately passed.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_STMT,
+                    handles::to_handle(stmt),
+                    0,
+                    SQL_DIAG_CURSOR_ROW_COUNT,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_ERROR
+        );
+        // SAFETY: the buffer is sized for the SQLLEN field.
+        assert_eq!(
+            unsafe {
+                SQLGetDiagField(
+                    SQL_HANDLE_ENV,
+                    handles::to_handle(env),
+                    0,
+                    SQL_DIAG_CURSOR_ROW_COUNT,
+                    (&mut value as *mut SQLLEN).cast(),
+                    0,
+                    std::ptr::null_mut(),
+                )
+            },
+            SQL_ERROR
+        );
+
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
             SQL_SUCCESS
         );
     }
