@@ -12,6 +12,16 @@ fixture adds 5,774 JSON lines and leaves every pre-existing scenario object
 byte-identical. No flex-odbc implementation exists yet; every outcome below is
 the captured SQL Server / Driver Manager behavior.
 
+An unnamed-expression follow-up fixture adds one scenario,
+`col_attribute_unnamed_expression`, at the end of the `Metadata` domain list
+(after `row_count_after_execute_update_nocount`). It captures `select 1 + 1`,
+the case the earlier fixture could not reach because every captured column was
+named or aliased. The re-capture also refreshed the nondeterministic
+`SQL_DRIVER_HDBC` pointer value recorded by the pre-existing
+`get_info_default_driver_hdbc` scenario (a `dm` capture, never replayed, whose
+step matches only `return`); that single value replacement is the only
+non-additive line in `function-baselines.json`.
+
 Only the ANSI `SQLColAttribute` is captured and required now.
 `SQLColAttributeW` belongs to the wide-entrypoint phase (Phase 5). This function
 is not a C target type, so `SQL_C_CHAR`/`SQL_C_WCHAR` are not involved; the
@@ -46,6 +56,53 @@ SQLRETURN SQLColAttribute(
      SQLSMALLINT *  StringLengthPtr,
      SQLLEN *       NumericAttributePtr);
 ```
+
+## Reference digest
+Verbatim from the page above.
+
+### Returns
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLSTATE
+When **SQLColAttribute** returns either SQL_ERROR or SQL_SUCCESS_WITH_INFO, an associated SQLSTATE value may be obtained by calling **SQLGetDiagRec** with a *HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The following table lists the SQLSTATE values commonly returned by **SQLColAttribute** and explains each one in the context of this function; the notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver Manager. The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01004 | String data, right truncated | The buffer **CharacterAttributePtr* was not large enough to return the entire string value, so the string value was truncated. The length of the untruncated string value is returned in **StringLengthPtr*. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07005 | Prepared statement not a *cursor-specification* | The statement associated with the *StatementHandle* did not return a result set and *FieldIdentifier* was not SQL_DESC_COUNT. There were no columns to describe. |
+| 07009 | Invalid descriptor index | (DM) The value specified for *ColumnNumber* was equal to 0, and the SQL_ATTR_USE_BOOKMARKS statement attribute was SQL_UB_OFF. The value specified for the argument *ColumnNumber* was greater than the number of columns in the result set. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagField** from the diagnostic data structure describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*. Then the function was called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when SQLColAttribute was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL_PARAM_DATA_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) The function was called prior to calling **SQLPrepare**, **SQLExecDirect**, or a catalog function for the *StatementHandle*. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) **CharacterAttributePtr* is a character string, and *BufferLength* was less than 0 but not equal to SQL_NTS. |
+| HY091 | Invalid descriptor field identifier | The value specified for the argument *FieldIdentifier* was not one of the defined values and was not an implementation-defined value. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYC00 | Driver not capable | The value specified for the argument *FieldIdentifier* was not supported by the driver. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL_ATTR_CONNECTION_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL_STILL_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+When called after **SQLPrepare** and before **SQLExecute**, **SQLColAttribute** can return any SQLSTATE that can be returned by **SQLPrepare** or **SQLExecute**, depending on when the data source evaluates the SQL statement associated with the *StatementHandle*.
+
+### Argument rules
+- *StatementHandle* [Input] Statement handle.
+- *ColumnNumber* [Input] The number of the record in the IRD from which the field value is to be retrieved. This argument corresponds to the column number of result data, ordered sequentially in increasing column order, starting at 1. Columns can be described in any order. Column 0 can be specified in this argument, but all values except SQL_DESC_TYPE and SQL_DESC_OCTET_LENGTH will return undefined values.
+- *FieldIdentifier* [Input] The descriptor handle. This handle defines which field in the IRD should be queried (for example, SQL_COLUMN_TABLE_NAME).
+- *CharacterAttributePtr* [Output] Pointer to a buffer in which to return the value in the *FieldIdentifier* field of the *ColumnNumber* row of the IRD, if the field is a character string. Otherwise, the field is unused. If *CharacterAttributePtr* is NULL, *StringLengthPtr* will still return the total number of bytes (excluding the null-termination character for character data) available to return in the buffer pointed to by *CharacterAttributePtr*.
+- *BufferLength* [Input] If *FieldIdentifier* is an ODBC-defined field and *CharacterAttributePtr* points to a character string or binary buffer, this argument should be the length of **CharacterAttributePtr*. If *FieldIdentifier* is an ODBC-defined field and **CharacterAttributePtr* is an integer, this field is ignored. If the **CharacterAttributePtr* is a Unicode string (when calling **SQLColAttributeW**), the *BufferLength* argument must be an even number.
+- *StringLengthPtr* [Output] Pointer to a buffer in which to return the total number of bytes (excluding the null-termination byte for character data) available to return in **CharacterAttributePtr*. For character data, if the number of bytes available to return is greater than or equal to *BufferLength*, the descriptor information in **CharacterAttributePtr* is truncated to *BufferLength* minus the length of a null-termination character and is null-terminated by the driver. For all other types of data, the value of *BufferLength* is ignored and the driver assumes the size of **CharacterAttributePtr* is 32 bits.
+- *NumericAttributePtr* [Output] Pointer to an integer buffer in which to return the value in the *FieldIdentifier* field of the *ColumnNumber* row of the IRD, if the field is a numeric descriptor type, such as SQL_DESC_COLUMN_LENGTH. Otherwise, the field is unused. Please note that some drivers may only write the lower 32-bit or 16-bit of a buffer and leave the higher-order bit unchanged. Therefore, applications should initialize the value to 0 before calling this function.
+
+### SQL_UNNAMED
+The descriptor-field table defines the unnamed rule:
+
+- SQL_DESC_LABEL (ODBC 2.0) [CharacterAttributePtr]: The column label or title. For example, a column named EmpName might be labeled Employee Name or might be labeled with an alias. If a column does not have a label, the column name is returned. If the column is unlabeled and unnamed, an empty string is returned.
+- SQL_DESC_NAME (ODBC 3.0) [CharacterAttributePtr]: The column alias, if it applies. If the column alias does not apply, the column name is returned. In either case, SQL_DESC_UNNAMED is set to SQL_NAMED. If there is no column name or a column alias, an empty string is returned and SQL_DESC_UNNAMED is set to SQL_UNNAMED. This information is returned from the SQL_DESC_NAME record field of the IRD.
+- SQL_DESC_UNNAMED (ODBC 3.0) [NumericAttributePtr]: SQL_NAMED or SQL_UNNAMED. If the SQL_DESC_NAME field of the IRD contains a column alias or a column name, SQL_NAMED is returned. If there is no column name or column alias, SQL_UNNAMED is returned. This information is returned from the SQL_DESC_UNNAMED record field of the IRD.
 
 ## Semantics from the reference
 
@@ -128,6 +185,7 @@ Column families and result sets:
 - `select active from customers order by customer_id` - BIT.
 - `select rating from customers order by customer_id` - FLOAT.
 - `select cast(null as int) as nullable_value` - nullable INTEGER with an alias.
+- `select 1 + 1` - an unnamed INTEGER expression (no name or alias).
 - `set nocount on` - successful non-query.
 
 Added by this fixture commit (all after `describe_col_after_free_stmt_drop`):
@@ -184,6 +242,9 @@ Added by this fixture commit (all after `describe_col_after_free_stmt_drop`):
   recorded but not asserted (see "Conflicts / pending").
 - `col_attribute_count_ignores_column` (flex / portable) - `SQL_DESC_COUNT` with
   `ColumnNumber` 99 still reports 2.
+- `col_attribute_unnamed_expression` (flex / portable) - an unnamed
+  `select 1 + 1`: `SQL_DESC_UNNAMED` 1 (`SQL_UNNAMED`), empty `NAME`/`LABEL`,
+  and the INTEGER type/display/octet fields for column 1.
 
 ## Expected outcomes
 
@@ -206,6 +267,7 @@ Success scenarios:
 | `col_attribute_core_bit` | `SQL_SUCCESS` | CONCISE_TYPE=-7, TYPE=-7, NULLABLE=0, PRECISION=1, COLUMN_PRECISION=1, SCALE=0, COLUMN_SCALE=0, LENGTH=1, COLUMN_LENGTH=1, OCTET_LENGTH=1, DISPLAY_SIZE=1, NUM_PREC_RADIX=10, UNSIGNED=1, TYPE_NAME="bit"(3), LITERAL_PREFIX=""(0), LITERAL_SUFFIX=""(0) | return, result |
 | `col_attribute_core_double` | `SQL_SUCCESS` | CONCISE_TYPE=6, TYPE=6, NULLABLE=0, PRECISION=53, COLUMN_PRECISION=15, SCALE=0, COLUMN_SCALE=0, LENGTH=53, COLUMN_LENGTH=8, OCTET_LENGTH=8, DISPLAY_SIZE=24, NUM_PREC_RADIX=2, UNSIGNED=0, TYPE_NAME="float"(5), LITERAL_PREFIX=""(0), LITERAL_SUFFIX=""(0) | return, result |
 | `col_attribute_nullable` | `SQL_SUCCESS` | NULLABLE=1, CONCISE_TYPE=4, UNNAMED=0, NAME="nullable_value"(14), LABEL="nullable_value"(14), TYPE_NAME="int"(3) | return, result |
+| `col_attribute_unnamed_expression` | `SQL_SUCCESS` | CONCISE_TYPE=4, TYPE=4, NULLABLE=1, PRECISION=10, COLUMN_PRECISION=10, SCALE=0, COLUMN_SCALE=0, LENGTH=10, COLUMN_LENGTH=4, OCTET_LENGTH=4, DISPLAY_SIZE=11, UNSIGNED=0, NUM_PREC_RADIX=10, UNNAMED=1, COUNT=1, NAME=""(0), LABEL=""(0), TYPE_NAME="int"(3) | return, result |
 | `col_attribute_count_after_non_query` | `SQL_SUCCESS` | COUNT=0 | return, result |
 | `col_attribute_count_ignores_column` | `SQL_SUCCESS` | COUNT=2 (ColumnNumber 99) | return, result |
 
@@ -294,14 +356,14 @@ sidecar and holds no object lock across I/O.
 | `SQL_DESC_AUTO_UNIQUE_VALUE` | 0 (no identity columns). |
 | `SQL_DESC_NUM_PREC_RADIX` | 2 for approximate numerics; 10 for exact numerics and BIT; 0 for character (see "Conflicts / pending" for BIT). |
 | `SQL_DESC_FIXED_PREC_SCALE` | 0. |
-| `SQL_DESC_UNNAMED` | 0 (`SQL_NAMED`) when the wire name is non-empty. |
+| `SQL_DESC_UNNAMED` | 0 (`SQL_NAMED`) when the wire name is non-empty; 1 (`SQL_UNNAMED`) when it is empty. Pinned by `col_attribute_unnamed_expression` for `select 1 + 1`. |
 | `SQL_DESC_COUNT` | The IRD record count; 0 for a successful non-query. `ColumnNumber` is ignored. |
 
 - **Character derivation:**
 
 | Field | Rule |
 |---|---|
-| `SQL_DESC_NAME`, `SQL_DESC_LABEL` | `Column.name` (the alias when present). |
+| `SQL_DESC_NAME`, `SQL_DESC_LABEL` | `Column.name` (the alias when present); empty for the unnamed `select 1 + 1` (an empty wire name). |
 | `SQL_DESC_TYPE_NAME` | 4 `"int"`, 12 `"varchar"`, -9 `"nvarchar"`, 3 `"decimal"`, 93 `"datetime"`, -7 `"bit"`, 6 `"float"`. |
 | `SQL_DESC_TABLE_NAME`, `SQL_DESC_BASE_COLUMN_NAME`, `SQL_DESC_BASE_TABLE_NAME`, `SQL_DESC_SCHEMA_NAME`, `SQL_DESC_CATALOG_NAME` | Empty string for the captured simple column selects (the reference's "cannot be determined" fallback; the wire carries no source names). |
 | `SQL_DESC_LITERAL_PREFIX` | VARCHAR `"'"`; WVARCHAR `"N'"`; TIMESTAMP `"'"`; INTEGER/DECIMAL/BIT/FLOAT `""`. |
@@ -365,10 +427,22 @@ sidecar and holds no object lock across I/O.
   (`function_baselines_replay_against_the_mock`) drives
   `function_baseline_replay::replay_document` against the mock sidecar; the
   harness CLI runs the same set with `--replay`.
-- `PENDING_REPLAY` entries this spec adds: **none**. All 22 new flex/portable
-  scenarios auto-pend because `SQLColAttribute` is in `KNOWN_CALLS` but not in
-  `SUPPORTED_CALLS`; `classify_scenario` reports the "no replay mapping" reason.
-  The two `dm` scenarios are excluded by policy and never replay.
+- `PENDING_REPLAY` entries this spec adds: **none** for the original 22
+  flex/portable scenarios. All auto-pend because `SQLColAttribute` was in
+  `KNOWN_CALLS` but not in `SUPPORTED_CALLS` at the time;
+  `classify_scenario` reports the "no replay mapping" reason. The two `dm`
+  scenarios are excluded by policy and never replay.
+- Follow-up (`col_attribute_unnamed_expression`): this fixture adds one
+  explicit `PENDING_REPLAY` entry. `SQLColAttribute` has since landed in
+  `SUPPORTED_CALLS`, so the scenario is `Replayable`; the mock sidecar does not
+  model `select 1 + 1` (its default one-column reply is named `customer_id`, so
+  NAME/LABEL/UNNAMED differ from the capture), and
+  `explicit_pending_entries_still_fail_replay` confirms it is red. The coder
+  adds a `REPLAY_CASES`/`GoldenCase` for `select 1 + 1` with an empty `name`,
+  `SQL_INTEGER`, `column_size` 10, `decimal_digits` 0, and `nullable: true`;
+  when it replays green, remove the `PENDING_REPLAY` entry and add the name to
+  the golden pin in `replayable_scenarios_are_the_expected_set`. No host
+  behavior change is needed: the capture confirms the empty-name derivation.
 - Assertions: `step_matches` over the steps above; setup steps are skipped.
   `col_attribute_name_truncated` and `col_attribute_null_character_buffer`
   assert the return (and the truncation SQLSTATE) but not `result`, because the
@@ -413,6 +487,7 @@ Per-scenario outcome:
 | `col_attribute_name_truncated` | flex / portable | auto-pending; green if the return is `SQL_SUCCESS_WITH_INFO`/`01004` (result not asserted). |
 | `col_attribute_null_character_buffer` | flex / portable | auto-pending; green if the null buffer returns `SQL_SUCCESS` (result not asserted). |
 | `col_attribute_count_ignores_column` | flex / portable | auto-pending; green if COUNT with column 99 reports 2. |
+| `col_attribute_unnamed_expression` | flex / portable | explicit `PENDING_REPLAY`: the mock answers the unknown `select 1 + 1` with its default named `customer_id` column; green once the mock models an empty-name INTEGER column, then moved to the golden pin. |
 
 ## Conflicts / pending
 
@@ -450,9 +525,16 @@ Per-scenario outcome:
   allows `SQLColAttribute` in the prepared state, but flex has no
   `SQLPrepare`/`SQLExecute` yet. The scenario belongs to the query-lifecycle PR
   (ADR 0003 Sequencing step 4).
-- **An unnamed expression is not captured.** All captured columns are named or
-  aliased (`UNNAMED` 0). The reference's `SQL_UNNAMED` (1) path for an empty
-  name/alias is not pinned; the host can derive it from an empty wire name.
+- **An unnamed expression is captured; the mock does not model it yet.**
+  `col_attribute_unnamed_expression` (`select 1 + 1`) captures the reference's
+  `SQL_UNNAMED` path: `SQL_DESC_UNNAMED` 1, `SQL_DESC_NAME` and `SQL_DESC_LABEL`
+  empty (`StringLengthPtr` 0), `SQL_DESC_TYPE_NAME` `"int"`, and
+  `SQL_DESC_NULLABLE` 1 (SQL Server treats the expression as nullable). This
+  confirms the host's derivation of `SQL_UNNAMED` from an empty wire name; no
+  host change is needed. The scenario is an explicit `PENDING_REPLAY` because
+  the mock sidecar maps the unknown query to its default named `customer_id`
+  column; adding a mock golden case with an empty column name makes it replay
+  green (see the replay plan).
 - **Source names are empty.** The wire carries no table/schema/catalog/base
   names, and SQL Server returns empty strings for these fields on the captured
   simple column selects. The host returns empty strings, which matches both the

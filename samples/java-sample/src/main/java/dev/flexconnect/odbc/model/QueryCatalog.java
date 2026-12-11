@@ -22,6 +22,8 @@ public final class QueryCatalog {
         ORDER_IDS_CUSTOMERS_REVENUE_FIRST_THREE,
         NULLABLE_VALUE,
         NULLABLE_VALUES,
+        /** An unnamed INTEGER expression (select 1 + 1). */
+        UNNAMED_EXPRESSION,
         NO_ROWS,
         CUSTOMER_TYPES,
         ORDER_TYPES,
@@ -134,6 +136,8 @@ public final class QueryCatalog {
                 return new Spec(Kind.NULLABLE_VALUE, nullableResult());
             case "select cast(null as int) as nullable_value from customers order by customer_id":
                 return new Spec(Kind.NULLABLE_VALUES, nullableResult());
+            case "select 1 + 1":
+                return new Spec(Kind.UNNAMED_EXPRESSION, unnamedExpressionResult());
             case "select customer_id from customers where 1 = 0":
                 return new Spec(Kind.NO_ROWS, customerIdResult());
             // The descriptor-field probes read record 1 only; the empty
@@ -228,6 +232,10 @@ public final class QueryCatalog {
 
     private static ResultSchema nullableResult() {
         return result(new ColumnSpec("nullable_value", 4, 10, 0, true));
+    }
+
+    private static ResultSchema unnamedExpressionResult() {
+        return result(new ColumnSpec("", 4, 10, 0, true));
     }
 
     private static ResultSchema customerTypesResult() {

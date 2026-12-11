@@ -712,6 +712,22 @@ internal static partial class Scenarios
             context.Execute(stmt, match: ["return", "sql_state"]);
             context.RowCount(stmt, out _, ["return", "result"]);
         }),
+        new("col_attribute_unnamed_expression", 1, "flex", "portable", context =>
+        {
+            // "select 1 + 1": an expression with no name or alias reports the
+            // reference's SQL_UNNAMED, an empty NAME/LABEL, and the INTEGER
+            // type/display/octet fields for column 1.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectUnnamedExpression);
+            NumericAttributes(context, stmt, 1, CoreAttributeFields);
+            context.ColAttributeNumeric(stmt, 1, Odbc.SQL_DESC_UNSIGNED);
+            context.ColAttributeNumeric(stmt, 1, Odbc.SQL_DESC_NUM_PREC_RADIX);
+            context.ColAttributeNumeric(stmt, 1, Odbc.SQL_DESC_UNNAMED);
+            context.ColAttributeNumeric(stmt, 1, Odbc.SQL_DESC_COUNT);
+            context.ColAttributeCharacter(stmt, 1, Odbc.SQL_DESC_NAME);
+            context.ColAttributeCharacter(stmt, 1, Odbc.SQL_DESC_LABEL);
+            context.ColAttributeCharacter(stmt, 1, Odbc.SQL_DESC_TYPE_NAME);
+        }),
     ];
 
     private static void NumericAttributes(
@@ -743,6 +759,7 @@ internal static partial class Scenarios
     // whose text contains the uppercase FAIL marker, so replay reproduces the
     // failed execute without depending on the server's SQLSTATE.
     private const string NonQuerySql = "set nocount on";
+    private const string SelectUnnamedExpression = "select 1 + 1";
     private const string EmptySelectSql =
         "select customer_id from customers where 1 = 0";
     private const string InvalidSqlWithReplayMarker =

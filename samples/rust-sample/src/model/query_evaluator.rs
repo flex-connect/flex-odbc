@@ -60,6 +60,7 @@ impl QueryEvaluator {
                     .into_iter()
                     .map(|_| DataRow::new(vec![DataCell::Null])),
             )?,
+            QueryKind::UnnamedExpression => vec![typed_row(vec![DataCell::integer(2)])],
             QueryKind::CustomerTypes => self.customer_type_rows(cancel)?,
             QueryKind::OrderTypes => self.order_type_rows(cancel)?,
             QueryKind::OrderRevenues => self.order_revenue_rows(cancel)?,

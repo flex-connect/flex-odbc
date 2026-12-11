@@ -528,6 +528,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "col_attribute_name_truncated",
     "col_attribute_null_character_buffer",
     "col_attribute_count_ignores_column",
+    "col_attribute_unnamed_expression",
     "row_count_before_execute",
     "row_count_after_close_cursor",
     "row_count_after_free_stmt_close",

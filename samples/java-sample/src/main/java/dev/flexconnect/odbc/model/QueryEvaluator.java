@@ -57,6 +57,9 @@ public final class QueryEvaluator {
             case NULLABLE_VALUES:
                 rows = nullableValueRows(cancel);
                 break;
+            case UNNAMED_EXPRESSION:
+                rows = List.of(DataRow.of(DataCell.integer(2)));
+                break;
             case CUSTOMER_TYPES:
                 rows = customerTypeRows(cancel);
                 break;
