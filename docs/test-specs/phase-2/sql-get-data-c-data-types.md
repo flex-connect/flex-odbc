@@ -811,7 +811,7 @@ are omitted. A `SQL_C_NUMERIC` result reports `scale`, `sign`, and the 16-byte
 | `get_data_char_to_temporal` | `'2023-01-15 10:30:00'` → `SQL_C_TYPE_TIMESTAMP` | `SQL_SUCCESS` | — | indicator 16, `hex e70701000f000a001e00000000000000` |
 | `get_data_char_to_temporal` | the same text → `SQL_C_TYPE_DATE` | `SQL_SUCCESS_WITH_INFO` | `01S07` | indicator 6, `hex e70701000f00` |
 | `get_data_char_to_temporal_invalid` | `'2023-13-45'` → `SQL_C_TYPE_TIMESTAMP` | `SQL_ERROR` | `22007` | indicator 0 |
-| `get_data_null_new_targets` | NULL with `SQL_C_BINARY`/`NUMERIC`/`GUID`/interval | `SQL_SUCCESS` | — | indicator -1 |
+| `get_data_null_new_targets` | NULL with `SQL_C_BINARY`/`NUMERIC`/`GUID`/interval | `SQL_SUCCESS`; GUID `SQL_ERROR` | —; GUID `07006` | indicator -1 for the success steps; GUID step is the deviation below |
 | `get_data_read_state_fixed` | INTEGER → `SQL_C_SLONG`, then `SQL_C_DOUBLE` | `SQL_SUCCESS`, then `SQL_NO_DATA` | — | indicator 4 `hex 01000000`; second indicator 0 |
 | `get_data_read_state_column_switch` | column 1, column 2, column 1 | success, success, `SQL_ERROR` | —, —, `07009` | 4 `hex 01000000`; text `"Alice"`; error (deviation) |
 | `get_data_read_state_character_targets` | `SQL_C_CHAR` buffer 4, then `SQL_C_WCHAR` | `SQL_SUCCESS_WITH_INFO`, `SQL_SUCCESS` | `01004`, — | indicator 8 text `"Al"`; indicator 6 text `"ice"` (deviation) |
@@ -892,7 +892,7 @@ Per-scenario classification:
 | `get_data_char_to_numeric_invalid` | flex / portable | `PENDING_REPLAY` — character → numeric not implemented | **green**; remove the entry |
 | `get_data_char_to_temporal` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
 | `get_data_char_to_temporal_invalid` | flex / portable | `PENDING_REPLAY` — character → temporal not implemented | **green**; remove the entry |
-| `get_data_null_new_targets` | flex / portable | `PENDING_REPLAY` — the host rejects a deferred target before the NULL check | **green**; remove the entry |
+| `get_data_null_new_targets` | flex / portable | `PENDING_REPLAY` — capture deviation: SQLSRV32 validates `SQL_C_GUID` against the INTEGER source before the NULL check and returns `07006`; the host handles NULL first and returns `SQL_SUCCESS` | stays `PENDING_REPLAY` with the deviation reason (`docs/deferred.md`) |
 | `get_data_read_state_column_switch` | flex / portable | `PENDING_REPLAY` — capture deviation (SQLSRV32 07009 vs ANY_ORDER reset) | **green** once the host implements the reset; remove the entry |
 | `get_data_read_state_character_targets` | flex / portable | `PENDING_REPLAY` — capture deviation (cross-target continuation) | **green** once the host implements the per-target restart; remove the entry |
 | `bind_col_default_target` | flex / portable | `PENDING_REPLAY` — `SQL_C_DEFAULT` fetch conversion not implemented | **green**; remove the entry |
