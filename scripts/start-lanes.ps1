@@ -29,7 +29,8 @@ Absolute path to the shared queue file. Defaults to the primary checkout's
 same absolute path, so a relative path is rejected.
 
 .PARAMETER WindowsTerminal
-Open each lane with `wt.exe -w new` instead of a plain `pwsh` window.
+Open each lane in a `wt.exe -w new` tab that runs the same `pwsh` lane command,
+instead of a plain `pwsh` window.
 
 .PARAMETER Force
 Override the Claude Code session check.
@@ -136,6 +137,7 @@ function New-LanePlan {
                 (Quote-Argument ("flex-odbc lane {0}" -f $number))
                 '-d'
                 (Quote-Argument $Primary)
+                'pwsh'
             ) + $laneCommand
             $windowStyle = $null
         } else {
@@ -155,60 +157,83 @@ function New-LanePlan {
 }
 
 function Invoke-StartLanesSelfTests {
+    param(
+        [int[]]$Lanes = @(1, 2),
+        [bool]$LanesBound = $false
+    )
     function Assert-LaneTrue {
         param([bool]$Condition, [string]$Case, [string]$Detail)
         if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
     }
 
+    function Get-ArgumentAfter([string[]]$ArgumentList, [string]$Name) {
+        $index = -1
+        for ($i = 0; $i -lt $ArgumentList.Count; $i++) {
+            if ($ArgumentList[$i] -eq $Name) { $index = $i }
+        }
+        if ($index -lt 0 -or $index + 1 -ge $ArgumentList.Count) { return $null }
+        $ArgumentList[$index + 1]
+    }
+
     $primary = Split-Path -Parent $PSScriptRoot
+    $runner = Quote-Argument (Join-Path $primary 'scripts\queue-runner.ps1')
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-start-lanes-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $temp | Out-Null
+    # A space in the directory name exercises Quote-Argument on the queue path.
+    $queueDir = Join-Path $temp 'queue dir'
+    New-Item -ItemType Directory -Path $queueDir -Force | Out-Null
     try {
-        $queueFile = Join-Path $temp 'tasks.json'
+        $queueFile = Join-Path $queueDir 'tasks.json'
+        $quotedQueue = Quote-Argument $queueFile
         Set-Content -LiteralPath $queueFile -Value '{"tasks":[]}' -Encoding utf8
 
-        $plans = @(New-LanePlan -Lanes @(1, 2) -QueuePath $queueFile -QueuePathSupplied $true -Primary $primary)
-        Assert-LaneTrue ($plans.Count -eq 2) 'default-lanes' 'the default is lanes 1 and 2'
-        Assert-LaneTrue (((($plans | ForEach-Object { $_.Lane }) -join ',') -eq '1,2')) 'default-lanes' 'the default lane order is 1 then 2'
-        Write-Host 'PASS default-lanes'
+        $plans = @(New-LanePlan -Lanes $Lanes -QueuePath $queueFile -QueuePathSupplied $true -Primary $primary)
+        $expectedLanes = (@($Lanes) | Sort-Object -Unique) -join ','
+        Assert-LaneTrue ((($plans | ForEach-Object { $_.Lane }) -join ',') -eq $expectedLanes) 'lane-parameter' 'the planned lanes match the -Lane value'
+        if ($LanesBound) {
+            Write-Host 'PASS bound-lane'
+        } else {
+            Assert-LaneTrue ((@($Lanes) -join ',') -eq '1,2') 'default-lanes' 'the -Lane parameter default is 1,2'
+            Write-Host 'PASS default-lanes'
+        }
 
         $plans = @(New-LanePlan -Lanes @(2) -QueuePath $queueFile -QueuePathSupplied $true -Primary $primary)
         Assert-LaneTrue ($plans.Count -eq 1) 'single-lane' '-Lane 2 yields one plan'
         Assert-LaneTrue ($plans[0].Lane -eq 2) 'single-lane' 'the plan is for lane 2'
         Write-Host 'PASS single-lane'
 
-        $threw = $false
+        $message = ''
         try {
             New-LanePlan -Lanes @(1) -QueuePath 'target\queue\tasks.json' -QueuePathSupplied $true -Primary $primary | Out-Null
         } catch {
-            $threw = $true
+            $message = $_.Exception.Message
         }
-        Assert-LaneTrue $threw 'relative-queue-path' 'a relative -QueuePath must throw'
+        Assert-LaneTrue ($message -like '*must be absolute*') 'relative-queue-path' ("expected 'must be absolute', got '{0}'" -f $message)
         Write-Host 'PASS relative-queue-path'
 
-        $threw = $false
+        $message = ''
         try {
             New-LanePlan -Lanes @(1) -QueuePath (Join-Path $temp 'missing.json') -QueuePathSupplied $true -Primary $primary | Out-Null
         } catch {
-            $threw = $true
+            $message = $_.Exception.Message
         }
-        Assert-LaneTrue $threw 'missing-queue-file' 'a missing queue file must throw'
+        Assert-LaneTrue ($message -like '*queue file not found*') 'missing-queue-file' ("expected 'queue file not found', got '{0}'" -f $message)
         Write-Host 'PASS missing-queue-file'
 
-        $threw = $false
+        $message = ''
         try {
             New-LanePlan -Lanes @(3) -QueuePath $queueFile -QueuePathSupplied $true -Primary $primary | Out-Null
         } catch {
-            $threw = $true
+            $message = $_.Exception.Message
         }
-        Assert-LaneTrue $threw 'invalid-lane' 'a lane other than 1 or 2 must throw'
+        Assert-LaneTrue ($message -like '*invalid -Lane*') 'invalid-lane' ("expected 'invalid -Lane', got '{0}'" -f $message)
         Write-Host 'PASS invalid-lane'
 
         $plans = @(New-LanePlan -Lanes @(1, 2) -QueuePath $queueFile -QueuePathSupplied $true -Primary $primary)
         foreach ($plan in $plans) {
             $joined = $plan.ArgumentList -join ' '
             Assert-LaneTrue ($joined.Contains(('-QueueNumber {0}' -f $plan.Lane))) 'lane-arguments' ('lane {0} passes -QueueNumber {0}' -f $plan.Lane)
-            Assert-LaneTrue ($joined.Contains($queueFile)) 'lane-arguments' ('lane {0} passes the absolute -QueuePath' -f $plan.Lane)
+            Assert-LaneTrue ((Get-ArgumentAfter $plan.ArgumentList '-QueuePath') -eq $quotedQueue) 'lane-arguments' ('lane {0} passes the quoted absolute -QueuePath' -f $plan.Lane)
+            Assert-LaneTrue ($plan.CommandLine.Contains($quotedQueue)) 'lane-arguments' ('lane {0} shows the quoted queue path in its command line' -f $plan.Lane)
         }
         Write-Host 'PASS lane-arguments'
 
@@ -224,6 +249,12 @@ function Invoke-StartLanesSelfTests {
         foreach ($plan in $wtPlans) {
             Assert-LaneTrue ($plan.Executable -eq 'wt.exe') 'windows-terminal' '-WindowsTerminal launches wt.exe'
             Assert-LaneTrue ($plan.ArgumentList[0] -eq '-w' -and $plan.ArgumentList[1] -eq 'new') 'windows-terminal' 'wt.exe opens a new window with -w new'
+            $noExit = -1
+            for ($i = 0; $i -lt $plan.ArgumentList.Count; $i++) {
+                if ($plan.ArgumentList[$i] -eq '-NoExit') { $noExit = $i }
+            }
+            Assert-LaneTrue ($noExit -ge 1 -and $plan.ArgumentList[$noExit - 1] -eq 'pwsh') 'windows-terminal' 'the tab commandline starts with pwsh before -NoExit'
+            Assert-LaneTrue ((Get-ArgumentAfter $plan.ArgumentList '-File') -eq $runner) 'windows-terminal' 'the tab runs the quoted runner path'
             Assert-LaneTrue (($plan.ArgumentList -join ' ').Contains(('-QueueNumber {0}' -f $plan.Lane))) 'windows-terminal' 'the wt.exe tab runs the lane command'
         }
         Write-Host 'PASS windows-terminal'
@@ -234,7 +265,7 @@ function Invoke-StartLanesSelfTests {
 
 if ($SelfTest) {
     try {
-        Invoke-StartLanesSelfTests
+        Invoke-StartLanesSelfTests -Lanes $Lane -LanesBound ($PSBoundParameters.ContainsKey('Lane'))
         Write-Host 'all start-lanes self-tests passed'
         exit 0
     } catch {
