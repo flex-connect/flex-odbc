@@ -1545,9 +1545,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` cannot be
   executed here. The authoritative provisioned run is the `ABI tests` job of
   this task's pull request, which runs that exact command on `windows-latest`
-  and prints the four chains; the required `dm-tier` check gates it. The entry
-  stays open with that run's link, as the fallback requires, because the four
-  records are readable only in the job log. Close it once the chains — shape,
+  and prints the four chains; the required `dm-tier` check gates it. The
+  confirming run is PR #449,
+  https://github.com/flex-connect/flex-odbc/pull/449/checks (the `ABI tests`
+  job). The entry stays open with that run's link, as the fallback requires,
+  because the four records are readable only in the job log. Close it once the chains — shape,
   entrypoint, each record's state/native/message, classification, and
   teardown — are copied here and the classification is confirmed consistent.
   The direct-FFI `IM002`/`IM001` contract, the mapping table, and every host

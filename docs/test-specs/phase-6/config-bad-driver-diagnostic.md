@@ -701,7 +701,8 @@ The queue architect session that owns
 `6-dm-config-failure-provisioned-run` still cannot execute
 `scripts/test-dm.ps1`: it is medium-integrity with no HKLM driver key, and
 script and registry execution are approval-blocked. The confirming run is that
-task's pull request `ABI tests` job, which runs
+task's pull request `ABI tests` job (PR #449,
+https://github.com/flex-connect/flex-odbc/pull/449/checks), which runs
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
 `windows-latest`. The 2026-12-06 `docs/deferred.md` entry carries the run link
 and stays open until the four chains are copied from the job log. The chain and
