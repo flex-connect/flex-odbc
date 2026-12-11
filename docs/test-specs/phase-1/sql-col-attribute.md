@@ -413,8 +413,10 @@ sidecar and holds no object lock across I/O.
      `07009` is not pinned; a field-first or column-first check is acceptable as
      long as each captured scenario matches.
   6. A negative `BufferLength` on a character field is `SQL_ERROR`/`HY090`
-     (reference (DM); captured as `col_attribute_negative_buffer_length`).
-     Numeric fields ignore the character arguments, so a negative
+     (reference (DM); captured as `col_attribute_negative_buffer_length`). The
+     host also rejects `SQL_NTS`, which the reference's `HY090` row excludes
+     without defining another outcome (see "Conflicts / pending"). Numeric
+     fields ignore the character arguments, so a negative
      `BufferLength` there succeeds. A null `NumericAttributePtr` is guarded,
      never dereferenced: the host still succeeds (the reference leaves it
      undefined; the capture records `SQL_SUCCESS` as
@@ -472,17 +474,12 @@ sidecar and holds no object lock across I/O.
   `KNOWN_CALLS` but not in `SUPPORTED_CALLS` at the time;
   `classify_scenario` reports the "no replay mapping" reason. The two `dm`
   scenarios are excluded by policy and never replay.
-- Follow-up (`col_attribute_unnamed_expression`): this fixture adds one
-  explicit `PENDING_REPLAY` entry. `SQLColAttribute` has since landed in
-  `SUPPORTED_CALLS`, so the scenario is `Replayable`; the mock sidecar does not
-  model `select 1 + 1` (its default one-column reply is named `customer_id`, so
-  NAME/LABEL/UNNAMED differ from the capture), and
-  `explicit_pending_entries_still_fail_replay` confirms it is red. The coder
-  adds a `REPLAY_CASES`/`GoldenCase` for `select 1 + 1` with an empty `name`,
-  `SQL_INTEGER`, `column_size` 10, `decimal_digits` 0, and `nullable: true`;
-  when it replays green, remove the `PENDING_REPLAY` entry and add the name to
-  the golden pin in `replayable_scenarios_are_the_expected_set`. No host
-  behavior change is needed: the capture confirms the empty-name derivation.
+- Follow-up (`col_attribute_unnamed_expression`): the mock models `select 1 + 1`
+  as an empty-name `SQL_INTEGER` column (`column_size` 10, `decimal_digits` 0,
+  `nullable: true`), so the scenario replays green and is in the golden pin
+  `replayable_scenarios_are_the_expected_set`. No `PENDING_REPLAY` entry
+  remains, and the capture confirms the empty-name derivation without a host
+  change.
 - Argument-screen follow-up (`col_attribute_negative_buffer_length`,
   `col_attribute_null_numeric_output`): both are `flex` / `dm` and excluded by
   policy like `col_attribute_null_handle`; they never replay and add no
@@ -540,7 +537,7 @@ Per-scenario outcome:
 | `col_attribute_name_truncated` | flex / portable | auto-pending; green if the return is `SQL_SUCCESS_WITH_INFO`/`01004` (result not asserted). |
 | `col_attribute_null_character_buffer` | flex / portable | auto-pending; green if the null buffer returns `SQL_SUCCESS` (result not asserted). |
 | `col_attribute_count_ignores_column` | flex / portable | auto-pending; green if COUNT with column 99 reports 2. |
-| `col_attribute_unnamed_expression` | flex / portable | explicit `PENDING_REPLAY`: the mock answers the unknown `select 1 + 1` with its default named `customer_id` column; green once the mock models an empty-name INTEGER column, then moved to the golden pin. |
+| `col_attribute_unnamed_expression` | flex / portable | golden: the mock models the empty-name INTEGER column; replay pins the captured values. |
 | `col_attribute_negative_buffer_length` | flex / dm | never replayed: the Driver Manager screens the negative `BufferLength` as `HY090`; reference-only. |
 | `col_attribute_null_numeric_output` | flex / dm | never replayed: the reference leaves a null `NumericAttributePtr` undefined and the capture records `SQL_SUCCESS`; reference-only. |
 
@@ -584,20 +581,23 @@ Per-scenario outcome:
   `sdk/abi-tests/tests/statement.rs`. An unsupported field identifier that the
   driver would reject with `HYC00` is still not captured; the host supports
   every reference field.
+- **`SQL_NTS` as a character-field `BufferLength` is not defined.** The
+  reference's `HY090` row covers a negative `BufferLength` "less than 0 but not
+  equal to `SQL_NTS`" and defines no other outcome for `SQL_NTS` on an output
+  buffer. The host rejects it with `SQL_ERROR`/`HY090`; the path is neither
+  captured nor changed by this task.
 - **Prepared-but-not-executed is deferred to `SQLPrepare`.** The reference
   allows `SQLColAttribute` in the prepared state, but flex has no
   `SQLPrepare`/`SQLExecute` yet. The scenario belongs to the query-lifecycle PR
   (ADR 0003 Sequencing step 4).
-- **An unnamed expression is captured; the mock does not model it yet.**
-  `col_attribute_unnamed_expression` (`select 1 + 1`) captures the reference's
-  `SQL_UNNAMED` path: `SQL_DESC_UNNAMED` 1, `SQL_DESC_NAME` and `SQL_DESC_LABEL`
-  empty (`StringLengthPtr` 0), `SQL_DESC_TYPE_NAME` `"int"`, and
-  `SQL_DESC_NULLABLE` 1 (SQL Server treats the expression as nullable). This
-  confirms the host's derivation of `SQL_UNNAMED` from an empty wire name; no
-  host change is needed. The scenario is an explicit `PENDING_REPLAY` because
-  the mock sidecar maps the unknown query to its default named `customer_id`
-  column; adding a mock golden case with an empty column name makes it replay
-  green (see the replay plan).
+- **An unnamed expression is captured and replayed.** The mock models an
+  empty-name INTEGER column for `select 1 + 1`, so
+  `col_attribute_unnamed_expression` replays the reference's `SQL_UNNAMED`
+  path: `SQL_DESC_UNNAMED` 1, `SQL_DESC_NAME` and `SQL_DESC_LABEL` empty
+  (`StringLengthPtr` 0), `SQL_DESC_TYPE_NAME` `"int"`, and `SQL_DESC_NULLABLE` 1
+  (SQL Server treats the expression as nullable). This confirms the host's
+  derivation of `SQL_UNNAMED` from an empty wire name; no host change is
+  needed.
 - **Source names are empty.** The wire carries no table/schema/catalog/base
   names, and SQL Server returns empty strings for these fields on the captured
   simple column selects. The host returns empty strings, which matches both the

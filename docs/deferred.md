@@ -2643,6 +2643,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   refreshed the unmatched `SQL_DRIVER_HDBC` pointer value in the pre-existing
   `get_info_default_driver_hdbc` (dm, never replayed).
 
+### 2026-12-11 — `.claude/rules/odbc-behavior.md` SQLColAttribute bullet predates the numeric-field rule — open
+- Found by: reviewer, while reviewing task `2-sql-null-pointer-capture`
+- Observed: the rules bullet says "a negative `BufferLength` is `HY090`"
+  without the character-field qualifier. After this task the ANSI form ignores
+  `BufferLength` on a numeric field, matching the wide form and the reference;
+  the spec records the same rule.
+- Needed: a one-line rule update ("on a character field; numeric fields ignore
+  it"). The `.claude/` tree is harness-guarded for agents, so the maintainer
+  makes the edit; no code or spec change.
+
 ## Descriptor handles (Phase 1)
 
 ### 2026-12-02 — `disconnect_with_live_desc` can crash a full function capture — resolved

@@ -2739,7 +2739,8 @@ fn narrow(value: i32) -> SQLSMALLINT {
 /// field except `SQL_DESC_COUNT`, which reports 0 and succeeds. `SQL_DESC_COUNT`
 /// ignores `ColumnNumber`; for other fields column 0 (bookmarks off) and numbers
 /// past the result columns are `SQL_ERROR`/`07009`. An unknown field identifier
-/// is `SQL_ERROR`/`HY091`, and a negative `BufferLength` on a character field is
+/// is `SQL_ERROR`/`HY091`, and a negative `BufferLength` on a character field
+/// (including `SQL_NTS`, for which the reference defines no other outcome) is
 /// `SQL_ERROR`/`HY090` (a numeric field ignores the character arguments). The
 /// unused output pointer and length arguments are ignored.
 #[unsafe(no_mangle)]
