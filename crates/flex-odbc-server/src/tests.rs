@@ -7,15 +7,19 @@ use std::time::{Duration, Instant};
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
 use flex_odbc_proto::tonic::Code;
 use flex_odbc_proto::{
-    CancelRequest, HelloRequest, HelloResponse, OperationResponse, OperationStatus, Request,
-    Response, request, response,
+    AttributeResponse, CancelRequest, ConnectRequest, DescribeParamRequest, DescribeParamResponse,
+    GetInfoRequest, GetInfoResponse, HelloRequest, HelloResponse, OperationResponse,
+    OperationStatus, PrepareRequest, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
+    SetAttributeRequest, request, response,
 };
 use prost::Message;
 
+use crate::authorization::{AUDIT_FORMAT_CALLS, format_audit_line};
 use crate::test_support::{TestPki, WAIT, call, client_runtime, connect, try_connect, with_server};
 use crate::{
-    AuthToken, BoundServer, DEFAULT_IDLE_TIMEOUT, MAX_MESSAGE_SIZE, ServerConfig, ServerError,
-    SessionFactory, SessionHandler, SessionReply, TlsIdentity, bind,
+    AuthMethod, AuthToken, AuthorizationPolicy, BoundServer, DEFAULT_IDLE_TIMEOUT, Decision,
+    MAX_MESSAGE_SIZE, RequestContext, ServerConfig, ServerError, SessionFactory, SessionHandler,
+    SessionReply, TlsIdentity, bind,
 };
 
 const TOKEN: &str = "test-token";
@@ -271,6 +275,8 @@ fn config(pki: &TestPki, token: Option<&str>, idle_timeout: Duration) -> ServerC
         tls: pki.server.clone(),
         token: token.map(AuthToken::new),
         idle_timeout,
+        principal: "sidecar".to_owned(),
+        policy: None,
     }
 }
 
@@ -806,6 +812,8 @@ fn no_credential_configuration_is_rejected() {
         tls: pki.server.clone(),
         token: None,
         idle_timeout: Duration::ZERO,
+        principal: "sidecar".to_owned(),
+        policy: None,
     };
     assert!(matches!(anonymous.validate(), Err(ServerError::Config(_))));
     assert!(
@@ -827,6 +835,8 @@ fn no_credential_configuration_is_rejected() {
         tls: bad,
         token: Some(AuthToken::new("super-secret-token")),
         idle_timeout: Duration::ZERO,
+        principal: "sidecar".to_owned(),
+        policy: None,
     };
     let error = config
         .validate()
@@ -924,8 +934,593 @@ fn auth_token_debug_and_errors_redact_the_secret() {
         },
         token: Some(AuthToken::new("s3cret-token")),
         idle_timeout: DEFAULT_IDLE_TIMEOUT,
+        principal: "sidecar".to_owned(),
+        policy: None,
     };
     assert!(!format!("{config:?}").contains("s3cret-token"));
     let error = config.validate().expect_err("broken PEM");
     assert!(!format!("{error}").contains("s3cret-token"));
+}
+
+// --- authorization policy -------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct RecordedContext {
+    method: AuthMethod,
+    principal: String,
+    operation: &'static str,
+    connection_id: Option<u64>,
+    statement_id: Option<u64>,
+    connection_string: Option<String>,
+}
+
+struct TestPolicy {
+    contexts: std::sync::Mutex<Vec<RecordedContext>>,
+    consulted: AtomicUsize,
+    deny_all: bool,
+    deny: Vec<&'static str>,
+    panic_on: Vec<&'static str>,
+}
+
+impl TestPolicy {
+    fn new(deny_all: bool, deny: &[&'static str], panic_on: &[&'static str]) -> Arc<Self> {
+        Arc::new(Self {
+            contexts: std::sync::Mutex::new(Vec::new()),
+            consulted: AtomicUsize::new(0),
+            deny_all,
+            deny: deny.to_vec(),
+            panic_on: panic_on.to_vec(),
+        })
+    }
+
+    fn allow_all() -> Arc<Self> {
+        Self::new(false, &[], &[])
+    }
+
+    fn deny_all() -> Arc<Self> {
+        Self::new(true, &[], &[])
+    }
+
+    fn denying(operations: &[&'static str]) -> Arc<Self> {
+        Self::new(false, operations, &[])
+    }
+
+    fn panicking() -> Arc<Self> {
+        Self::new(false, &[], &["connect"])
+    }
+
+    fn contexts(&self) -> Vec<RecordedContext> {
+        lock(&self.contexts).clone()
+    }
+
+    fn consultations(&self) -> usize {
+        self.consulted.load(Ordering::SeqCst)
+    }
+}
+
+impl AuthorizationPolicy for TestPolicy {
+    fn decide(&self, context: &RequestContext<'_>) -> Decision {
+        self.consulted.fetch_add(1, Ordering::SeqCst);
+        lock(&self.contexts).push(RecordedContext {
+            method: context.method,
+            principal: context.principal.to_owned(),
+            operation: context.operation,
+            connection_id: context.connection_id,
+            statement_id: context.statement_id,
+            connection_string: context.connection_string.map(str::to_owned),
+        });
+        if self.panic_on.contains(&context.operation) {
+            panic!("test policy panic");
+        }
+        if self.deny_all || self.deny.contains(&context.operation) {
+            Decision::deny("policy denial")
+        } else {
+            Decision::allow()
+        }
+    }
+}
+
+fn policy_config(
+    pki: &TestPki,
+    token: Option<&str>,
+    principal: &str,
+    policy: Arc<TestPolicy>,
+) -> ServerConfig {
+    ServerConfig {
+        bind: "127.0.0.1:0".parse().expect("loopback address"),
+        tls: pki.server.clone(),
+        token: token.map(AuthToken::new),
+        idle_timeout: Duration::ZERO,
+        principal: principal.to_owned(),
+        policy: Some(policy),
+    }
+}
+
+fn run_with_policy(
+    pki: &TestPki,
+    token: Option<&str>,
+    principal: &str,
+    policy: Arc<TestPolicy>,
+    with_identity: bool,
+    requests: Vec<Request>,
+) -> Vec<Response> {
+    let bound = bind(
+        policy_config(pki, token, principal, policy),
+        Factory::new(&Arc::new(Metrics::default()), Mode::Echo),
+    )
+    .expect("bind");
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, pki, with_identity).await;
+            let mut responses = Vec::with_capacity(requests.len());
+            for request in requests {
+                responses.push(
+                    call(&mut client, request, token)
+                        .await
+                        .expect("policy call"),
+                );
+            }
+            drop(client);
+            wait_live(&bound, 0).await;
+            responses
+        })
+    })
+}
+
+fn connect_request(request_id: u64, connection_id: u64, connection_string: &str) -> Request {
+    request(
+        request_id,
+        request::Body::Connect(ConnectRequest {
+            connection_string: connection_string.to_owned(),
+            connection_id,
+            auth: None,
+        }),
+    )
+}
+
+fn prepare_request(request_id: u64, connection_id: u64, statement_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::Prepare(PrepareRequest {
+            connection_id,
+            statement_id,
+            query: "SELECT 1".to_owned(),
+        }),
+    )
+}
+
+fn get_info_request(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::GetInfo(GetInfoRequest {
+            connection_id,
+            info_type: 6,
+        }),
+    )
+}
+
+fn describe_param_request(request_id: u64, connection_id: u64, statement_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::DescribeParam(DescribeParamRequest {
+            connection_id,
+            statement_id,
+            parameter_number: 1,
+        }),
+    )
+}
+
+fn set_attribute_request(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::SetAttribute(SetAttributeRequest {
+            connection_id,
+            ..SetAttributeRequest::default()
+        }),
+    )
+}
+
+fn refresh_auth_request(request_id: u64, connection_id: u64) -> Request {
+    request(
+        request_id,
+        request::Body::RefreshAuth(RefreshAuthRequest {
+            connection_id,
+            auth: None,
+        }),
+    )
+}
+
+fn get_info_reply(response: &Response) -> &GetInfoResponse {
+    match &response.body {
+        Some(response::Body::GetInfo(info)) => info,
+        other => panic!("expected a get_info reply, got {other:?}"),
+    }
+}
+
+fn describe_param_reply(response: &Response) -> &DescribeParamResponse {
+    match &response.body {
+        Some(response::Body::DescribeParam(describe)) => describe,
+        other => panic!("expected a describe_param reply, got {other:?}"),
+    }
+}
+
+fn attribute_reply(response: &Response) -> &AttributeResponse {
+    match &response.body {
+        Some(response::Body::Attribute(attribute)) => attribute,
+        other => panic!("expected an attribute reply, got {other:?}"),
+    }
+}
+
+fn refresh_auth_reply(response: &Response) -> &RefreshAuthResponse {
+    match &response.body {
+        Some(response::Body::RefreshAuth(refresh)) => refresh,
+        other => panic!("expected a refresh_auth reply, got {other:?}"),
+    }
+}
+
+const DENIED: &str = "Request denied by the server authorization policy";
+
+fn run_denied(pki: &TestPki, request: Request) -> Response {
+    run_with_policy(
+        pki,
+        Some(TOKEN),
+        "sidecar",
+        TestPolicy::deny_all(),
+        false,
+        vec![request],
+    )
+    .remove(0)
+}
+
+#[test]
+fn policy_allow_observes_identity_and_context() {
+    // A bearer token only, with a custom principal.
+    let token_pki = TestPki::generate();
+    let token_policy = TestPolicy::allow_all();
+    let responses = run_with_policy(
+        &token_pki,
+        Some(TOKEN),
+        "service-a",
+        Arc::clone(&token_policy),
+        false,
+        vec![
+            connect_request(1, 5, "DSN=sentinel;UID=u;PWD=secret"),
+            prepare_request(2, 5, 9),
+            get_info_request(3, 5),
+        ],
+    );
+    assert!(responses.iter().all(|response| operation(response).success));
+    let contexts = token_policy.contexts();
+    assert_eq!(contexts.len(), 3);
+    assert_eq!(contexts[0].method, AuthMethod::BearerToken);
+    assert_eq!(contexts[0].principal, "service-a");
+    assert_eq!(contexts[0].operation, "connect");
+    assert_eq!(contexts[0].connection_id, Some(5));
+    assert_eq!(contexts[0].statement_id, None);
+    assert_eq!(
+        contexts[0].connection_string.as_deref(),
+        Some("DSN=sentinel;UID=u;PWD=secret")
+    );
+    assert_eq!(contexts[1].operation, "prepare");
+    assert_eq!(contexts[1].connection_id, Some(5));
+    assert_eq!(contexts[1].statement_id, Some(9));
+    assert_eq!(contexts[1].connection_string, None);
+    assert_eq!(contexts[2].operation, "get_info");
+    assert_eq!(contexts[2].connection_id, Some(5));
+    assert_eq!(contexts[2].statement_id, None);
+
+    // A client CA only, with the default principal.
+    let ca_pki = TestPki::generate().with_mutual_tls();
+    let ca_policy = TestPolicy::allow_all();
+    let responses = run_with_policy(
+        &ca_pki,
+        None,
+        "sidecar",
+        Arc::clone(&ca_policy),
+        true,
+        vec![connect_request(1, 6, "DSN=ca"), get_info_request(2, 6)],
+    );
+    assert!(responses.iter().all(|response| operation(response).success));
+    let contexts = ca_policy.contexts();
+    assert_eq!(contexts[0].method, AuthMethod::MutualTls);
+    assert_eq!(contexts[0].principal, "sidecar");
+    assert_eq!(contexts[0].connection_id, Some(6));
+    assert_eq!(contexts[1].operation, "get_info");
+
+    // Both credentials.
+    let both_pki = TestPki::generate().with_mutual_tls();
+    let both_policy = TestPolicy::allow_all();
+    run_with_policy(
+        &both_pki,
+        Some(TOKEN),
+        "both",
+        Arc::clone(&both_policy),
+        true,
+        vec![prepare_request(1, 7, 8)],
+    );
+    let contexts = both_policy.contexts();
+    assert_eq!(contexts.len(), 1);
+    assert_eq!(contexts[0].method, AuthMethod::BearerTokenAndMutualTls);
+    assert_eq!(contexts[0].principal, "both");
+    assert_eq!(contexts[0].operation, "prepare");
+    assert_eq!(contexts[0].connection_id, Some(7));
+    assert_eq!(contexts[0].statement_id, Some(8));
+    assert_eq!(contexts[0].connection_string, None);
+}
+
+#[test]
+fn policy_deny_connect_returns_42000_operation_reply() {
+    let pki = TestPki::generate();
+    let response = run_denied(&pki, connect_request(7, 5, "DSN=x"));
+    assert_eq!(response.request_id, 7);
+    assert_eq!(response.protocol_version, 1);
+    let operation = operation(&response);
+    assert!(!operation.success);
+    assert_eq!(operation.status, OperationStatus::Error as i32);
+    assert_eq!(operation.sql_state, "42000");
+    assert_eq!(operation.error_message, DENIED);
+    assert_eq!(operation.connection_id, 0);
+    assert!(operation.result.is_none());
+    assert!(operation.page.is_none());
+    assert!(operation.affected_rows.is_none());
+}
+
+#[test]
+fn policy_deny_get_info_returns_42000_get_info_reply() {
+    let pki = TestPki::generate();
+    let response = run_denied(&pki, get_info_request(8, 5));
+    let info = get_info_reply(&response);
+    assert!(!info.success);
+    assert_eq!(info.sql_state, "42000");
+    assert_eq!(info.error_message, DENIED);
+    assert!(info.value.is_none());
+}
+
+#[test]
+fn policy_deny_describe_param_returns_42000_describe_param_reply() {
+    let pki = TestPki::generate();
+    let response = run_denied(&pki, describe_param_request(9, 5, 6));
+    let describe = describe_param_reply(&response);
+    assert!(!describe.success);
+    assert_eq!(describe.sql_state, "42000");
+    assert_eq!(describe.error_message, DENIED);
+    assert!(describe.parameter.is_none());
+}
+
+#[test]
+fn policy_deny_set_attribute_returns_42000_attribute_reply() {
+    let pki = TestPki::generate();
+    let response = run_denied(&pki, set_attribute_request(10, 5));
+    let attribute = attribute_reply(&response);
+    assert!(!attribute.success);
+    assert_eq!(attribute.status, OperationStatus::Error as i32);
+    assert_eq!(attribute.sql_state, "42000");
+    assert_eq!(attribute.error_message, DENIED);
+    assert!(attribute.value.is_none());
+}
+
+#[test]
+fn policy_deny_refresh_auth_returns_42000_refresh_auth_reply() {
+    let pki = TestPki::generate();
+    let response = run_denied(&pki, refresh_auth_request(11, 5));
+    let refresh = refresh_auth_reply(&response);
+    assert!(!refresh.success);
+    assert_eq!(refresh.sql_state, "42000");
+    assert_eq!(refresh.error_message, DENIED);
+}
+
+#[test]
+fn policy_deny_leaves_the_session_usable() {
+    let pki = TestPki::generate();
+    let policy = TestPolicy::denying(&["connect"]);
+    let responses = run_with_policy(
+        &pki,
+        Some(TOKEN),
+        "sidecar",
+        Arc::clone(&policy),
+        false,
+        vec![connect_request(5, 5, "DSN=x"), prepare_request(5, 5, 9)],
+    );
+    assert!(!operation(&responses[0]).success);
+    assert_eq!(operation(&responses[0]).sql_state, "42000");
+    assert!(
+        operation(&responses[1]).success,
+        "the next allowed governed call reuses the denied request id"
+    );
+    assert_eq!(policy.consultations(), 2);
+}
+
+#[test]
+fn exempt_entries_dispatch_without_policy() {
+    let pki = TestPki::generate();
+    let policy = TestPolicy::allow_all();
+    let requests = vec![
+        hello(1),
+        alloc_env(2),
+        free_env(3),
+        request(4, request::Body::SetEnvAttr(Default::default())),
+        request(5, request::Body::AllocConnect(Default::default())),
+        request(6, request::Body::Disconnect(Default::default())),
+        request(7, request::Body::FreeConnect(Default::default())),
+        request(8, request::Body::FreeStmt(Default::default())),
+        request(9, request::Body::FreeCursor(Default::default())),
+        request(10, request::Body::AuthConfig(Default::default())),
+        cancel(11, 99),
+    ];
+    let responses = run_with_policy(
+        &pki,
+        Some(TOKEN),
+        "sidecar",
+        Arc::clone(&policy),
+        false,
+        requests,
+    );
+    assert_eq!(
+        policy.consultations(),
+        0,
+        "exempt entries never consult the policy"
+    );
+    assert!(policy.contexts().is_empty());
+    for (index, response) in responses.iter().enumerate() {
+        assert_eq!(response.request_id, index as u64 + 1);
+    }
+}
+
+#[test]
+fn without_policy_governed_requests_are_allowed() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let before = AUDIT_FORMAT_CALLS.load(Ordering::SeqCst);
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::new(&metrics, Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let responses = vec![
+                call(&mut client, connect_request(1, 5, "DSN=x"), Some(TOKEN))
+                    .await
+                    .expect("connect"),
+                call(&mut client, prepare_request(2, 5, 9), Some(TOKEN))
+                    .await
+                    .expect("prepare"),
+                call(&mut client, get_info_request(3, 5), Some(TOKEN))
+                    .await
+                    .expect("get_info"),
+            ];
+            for response in &responses {
+                assert!(operation(response).success);
+            }
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+
+    assert_eq!(
+        AUDIT_FORMAT_CALLS.load(Ordering::SeqCst),
+        before,
+        "no policy writes no audit line"
+    );
+}
+
+#[test]
+fn policy_panic_fails_closed() {
+    let pki = TestPki::generate();
+    let response = run_with_policy(
+        &pki,
+        Some(TOKEN),
+        "sidecar",
+        TestPolicy::panicking(),
+        false,
+        vec![connect_request(1, 5, "DSN=x")],
+    )
+    .remove(0);
+    assert!(!operation(&response).success);
+    assert_eq!(operation(&response).sql_state, "42000");
+}
+
+#[test]
+fn policy_audit_line_is_fixed_and_redacts_secrets() {
+    let context = RequestContext {
+        method: AuthMethod::BearerTokenAndMutualTls,
+        principal: "cli ent\nname",
+        operation: "connect",
+        connection_id: Some(7),
+        statement_id: None,
+        connection_string: Some("DSN=sentinel;PWD=pem-key-bytes"),
+    };
+    let allow = format_audit_line(&Decision::allow(), &context);
+    assert_eq!(
+        allow,
+        "flex-odbc-server authorization decision=allow principal=cli?ent?name method=bearer_token+mutual_tls operation=connect connection_id=7 statement_id=- reason=-"
+    );
+    let deny = format_audit_line(&Decision::deny("denied\tfor\rreason"), &context);
+    assert_eq!(
+        deny,
+        "flex-odbc-server authorization decision=deny principal=cli?ent?name method=bearer_token+mutual_tls operation=connect connection_id=7 statement_id=- reason=denied?for?reason"
+    );
+    for secret in [
+        "test-token",
+        "DSN=sentinel",
+        "pem-key-bytes",
+        "BEGIN PRIVATE KEY",
+    ] {
+        assert!(!allow.contains(secret));
+        assert!(!deny.contains(secret));
+    }
+
+    let empty = RequestContext {
+        method: AuthMethod::BearerToken,
+        principal: "",
+        operation: "get_info",
+        connection_id: None,
+        statement_id: None,
+        connection_string: None,
+    };
+    assert_eq!(
+        format_audit_line(&Decision::allow(), &empty),
+        "flex-odbc-server authorization decision=allow principal=- method=bearer_token operation=get_info connection_id=- statement_id=- reason=-"
+    );
+
+    let long_principal = "p".repeat(200);
+    let long_reason = "r".repeat(200);
+    let long_context = RequestContext {
+        method: AuthMethod::MutualTls,
+        principal: &long_principal,
+        operation: "get_info",
+        connection_id: None,
+        statement_id: None,
+        connection_string: None,
+    };
+    let line = format_audit_line(&Decision::deny(&long_reason), &long_context);
+    assert_eq!(
+        line,
+        format!(
+            "flex-odbc-server authorization decision=deny principal={} method=mutual_tls operation=get_info connection_id=- statement_id=- reason={}",
+            "p".repeat(128),
+            "r".repeat(128)
+        )
+    );
+}
+
+#[test]
+fn unauthenticated_call_never_reaches_the_policy() {
+    let pki = TestPki::generate();
+    let policy = TestPolicy::allow_all();
+    let bound = bind(
+        policy_config(&pki, Some(TOKEN), "sidecar", Arc::clone(&policy)),
+        Factory::new(&Arc::new(Metrics::default()), Mode::Echo),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let missing = call(&mut client, connect_request(1, 5, "DSN=x"), None)
+                .await
+                .expect_err("a missing token is unauthenticated");
+            assert_eq!(missing.code(), Code::Unauthenticated);
+            let wrong = call(
+                &mut client,
+                connect_request(2, 5, "DSN=x"),
+                Some("wrong-token"),
+            )
+            .await
+            .expect_err("a wrong token is unauthenticated");
+            assert_eq!(wrong.code(), Code::Unauthenticated);
+            assert!(policy.contexts().is_empty());
+
+            let allowed = call(&mut client, connect_request(3, 5, "DSN=x"), Some(TOKEN))
+                .await
+                .expect("the authenticated call dispatches");
+            assert!(operation(&allowed).success);
+            assert_eq!(policy.consultations(), 1);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
 }

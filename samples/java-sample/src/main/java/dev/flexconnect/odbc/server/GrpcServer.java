@@ -133,7 +133,11 @@ public final class GrpcServer {
             return thread;
         });
         try {
-            GrpcService service = new GrpcService(handlerExecutor);
+            GrpcService service = new GrpcService(
+                handlerExecutor,
+                config.policy(),
+                config.principal(),
+                authMethod(config));
             NettyServerBuilder builder = NettyServerBuilder
                 .forAddress(config.bind())
                 .sslContext(sslContext)
@@ -153,6 +157,16 @@ public final class GrpcServer {
             throw new GrpcConfig.GrpcConfigException(
                 "could not bind " + config.bind() + ": " + ex.getMessage());
         }
+    }
+
+    /** Derive the listener's authentication method from its credentials. */
+    private static AuthMethod authMethod(GrpcServerConfig config) {
+        boolean hasToken = config.token() != null;
+        boolean hasClientCa = config.tls().clientCaPem() != null;
+        if (hasToken && hasClientCa) {
+            return AuthMethod.BEARER_TOKEN_AND_MUTUAL_TLS;
+        }
+        return hasToken ? AuthMethod.BEARER_TOKEN : AuthMethod.MUTUAL_TLS;
     }
 
     /** Creates one session per accepted channel and cleans it up on close. */

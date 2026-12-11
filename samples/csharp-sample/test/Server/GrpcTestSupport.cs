@@ -26,7 +26,9 @@ internal static class GrpcTestSupport
         TestPki pki,
         string? token,
         bool mutualTls = false,
-        TimeSpan? idle = null)
+        TimeSpan? idle = null,
+        IAuthorizationPolicy? policy = null,
+        string principal = "sidecar")
     {
         return new GrpcServerConfig
         {
@@ -39,6 +41,8 @@ internal static class GrpcTestSupport
                 ? null
                 : AuthToken.FromFirstLine(Encoding.UTF8.GetBytes(token)),
             IdleTimeout = idle ?? TimeSpan.Zero,
+            Principal = principal,
+            Policy = policy,
         };
     }
 

@@ -127,6 +127,18 @@ internal sealed class GrpcServerConfig : IDisposable
     public TimeSpan IdleTimeout { get; init; } = GrpcLimits.DefaultIdleTimeout;
 
     /// <summary>
+    /// The authenticated client population's name, reported to the policy and
+    /// the audit line.
+    /// </summary>
+    public string Principal { get; init; } = "sidecar";
+
+    /// <summary>
+    /// When set, every governed request is decided before dispatch. A null
+    /// policy allows every governed request and writes no audit line.
+    /// </summary>
+    public IAuthorizationPolicy? Policy { get; init; }
+
+    /// <summary>
     /// Parse the certificate and key material and require at least one
     /// credential. A local defect fails here, before the listener accepts.
     /// </summary>
@@ -148,7 +160,9 @@ internal sealed class GrpcServerConfig : IDisposable
     {
         return $"GrpcServerConfig(bind={Bind}, tls={Tls}, token="
             + (Token is null ? "none" : "AuthToken(***)")
-            + $", idle={IdleTimeout})";
+            + $", idle={IdleTimeout}, principal={Principal}, policy="
+            + (Policy is null ? "none" : "<set>")
+            + ")";
     }
 
     public void Dispose()

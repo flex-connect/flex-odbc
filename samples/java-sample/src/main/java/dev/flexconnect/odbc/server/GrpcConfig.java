@@ -145,7 +145,24 @@ public final class GrpcConfig {
         InetSocketAddress bind,
         TlsIdentity tls,
         AuthToken token,
-        long idleTimeoutMs) {
+        long idleTimeoutMs,
+        AuthorizationPolicy policy,
+        String principal) {
+
+        public GrpcServerConfig {
+            if (principal == null) {
+                principal = "sidecar";
+            }
+        }
+
+        /** The same material with no policy and the default principal. */
+        public GrpcServerConfig(
+                InetSocketAddress bind,
+                TlsIdentity tls,
+                AuthToken token,
+                long idleTimeoutMs) {
+            this(bind, tls, token, idleTimeoutMs, null, "sidecar");
+        }
 
         /**
          * Parse the certificate and key material and require at least one

@@ -24,7 +24,7 @@ public final class GrpcOptions {
     private static final String USAGE =
         "usage: java-sidecar --tls-cert <PEM> --tls-key <PEM>\n"
         + "           [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]\n"
-        + "           [--idle-timeout-ms <N>]";
+        + "           [--idle-timeout-ms <N>] [--principal <NAME>]";
 
     private GrpcOptions() {
     }
@@ -36,7 +36,8 @@ public final class GrpcOptions {
         Path tlsKey,
         Path clientCa,
         Path tokenFile,
-        long idleTimeoutMs) {
+        long idleTimeoutMs,
+        String principal) {
     }
 
     /** Parse the flags. Throws {@link GrpcUsageException} on a usage error. */
@@ -47,6 +48,7 @@ public final class GrpcOptions {
         Path clientCa = null;
         Path tokenFile = null;
         long idleTimeoutMs = GrpcConfig.DEFAULT_IDLE_TIMEOUT_MS;
+        String principal = "sidecar";
 
         int index = 0;
         while (index < args.length) {
@@ -83,6 +85,9 @@ public final class GrpcOptions {
                             "invalid --idle-timeout-ms value: " + value);
                     }
                     break;
+                case "--principal":
+                    principal = value;
+                    break;
                 default:
                     throw new GrpcUsageException("unknown flag: " + flag);
             }
@@ -106,7 +111,8 @@ public final class GrpcOptions {
             tlsKey,
             clientCa,
             tokenFile,
-            idleTimeoutMs);
+            idleTimeoutMs,
+            principal);
     }
 
     /** Serve the sample over gRPC until the process ends. */
@@ -126,7 +132,9 @@ public final class GrpcOptions {
                 options.bind(),
                 new TlsIdentity(certPem, keyPem, clientCaPem),
                 token,
-                options.idleTimeoutMs());
+                options.idleTimeoutMs(),
+                null,
+                options.principal());
             try (GrpcServer.BoundServer bound =
                     GrpcServer.bind(config, new CsvSessionFactory())) {
                 System.err.println(

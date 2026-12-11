@@ -7,6 +7,8 @@
 //!
 //! - a TLS-only listener with a bearer token and/or mutual-TLS authentication
 //!   checked before dispatch;
+//! - an authorization decision point over the authenticated listener identity
+//!   and the governed request, with a stderr audit line per decision;
 //! - one application session per accepted channel, with exactly-once cleanup
 //!   on a `free_env` reply, channel close, idle close, or server shutdown;
 //! - cancel interception with `HY008` for the cancelled call;
@@ -14,14 +16,17 @@
 //! - stderr-only logging with redacted secrets.
 //!
 //! The application surface is [`ServerConfig`], [`TlsIdentity`], [`AuthToken`],
+//! [`AuthorizationPolicy`], [`RequestContext`], [`Decision`], [`AuthMethod`],
 //! [`SessionHandler`], [`SessionFactory`], [`SessionReply`], [`bind`],
 //! [`BoundServer`], and [`serve_blocking`].
 
+mod authorization;
 mod config;
 mod server;
 mod service;
 mod session;
 
+pub use authorization::{AuthMethod, AuthorizationPolicy, Decision, RequestContext};
 pub use config::{
     AuthToken, DEFAULT_IDLE_TIMEOUT, MAX_MESSAGE_SIZE, ServerConfig, ServerError, TlsIdentity,
 };

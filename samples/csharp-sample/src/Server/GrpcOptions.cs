@@ -24,6 +24,9 @@ internal sealed class GrpcOptions
 
     public long IdleTimeoutMs { get; init; }
 
+    /// <summary>The authenticated client population's name.</summary>
+    public string Principal { get; init; } = "sidecar";
+
     public bool UseOdbc { get; init; }
 
     /// <summary>Parse the server flags. Paths are not read here.</summary>
@@ -35,6 +38,7 @@ internal sealed class GrpcOptions
         string? clientCa = null;
         string? tokenFile = null;
         long idleTimeoutMs = (long)GrpcLimits.DefaultIdleTimeout.TotalMilliseconds;
+        string principal = "sidecar";
         bool useOdbc = false;
 
         int index = 0;
@@ -88,6 +92,9 @@ internal sealed class GrpcOptions
                             $"invalid --idle-timeout-ms value: {value}");
                     }
                     break;
+                case "--principal":
+                    principal = value;
+                    break;
                 default:
                     throw new GrpcUsageException($"unknown flag: {flag}");
             }
@@ -116,6 +123,7 @@ internal sealed class GrpcOptions
             ClientCaPath = clientCa,
             TokenFilePath = tokenFile,
             IdleTimeoutMs = idleTimeoutMs,
+            Principal = principal,
             UseOdbc = useOdbc,
         };
     }
@@ -136,7 +144,7 @@ internal static class GrpcMode
     public const string Usage =
         "usage: csharp-sidecar --tls-cert <PEM> --tls-key <PEM>\n"
         + "           [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]\n"
-        + "           [--idle-timeout-ms <N>] [--odbc]";
+        + "           [--idle-timeout-ms <N>] [--principal <NAME>] [--odbc]";
 
     public static int Run(string[] args)
     {
@@ -159,6 +167,7 @@ internal static class GrpcMode
                 Tls = new TlsIdentity(certPem, keyPem, clientCaPem),
                 Token = token,
                 IdleTimeout = TimeSpan.FromMilliseconds(options.IdleTimeoutMs),
+                Principal = options.Principal,
             };
 
             using GrpcBoundServer bound = GrpcBoundServer.Bind(

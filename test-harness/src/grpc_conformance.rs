@@ -261,6 +261,8 @@ pub fn server_config(pki: &Pki, token: Option<&str>, client_ca_pem: Option<&str>
         },
         token: token.map(AuthToken::new),
         idle_timeout: Duration::ZERO,
+        principal: "sidecar".to_owned(),
+        policy: None,
     }
 }
 

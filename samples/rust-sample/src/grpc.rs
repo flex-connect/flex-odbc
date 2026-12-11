@@ -31,6 +31,7 @@ pub(crate) struct Options {
     pub(crate) client_ca: Option<PathBuf>,
     pub(crate) token_file: Option<PathBuf>,
     pub(crate) idle_timeout_ms: u64,
+    pub(crate) principal: String,
 }
 
 /// Serve the sample over gRPC until the process ends.
@@ -60,6 +61,8 @@ pub(crate) fn run(args: &[String]) -> io::Result<()> {
         },
         token,
         idle_timeout: Duration::from_millis(options.idle_timeout_ms),
+        principal: options.principal,
+        policy: None,
     };
 
     let bound = bind(config, CsvSessionFactory::new()).map_err(server_usage)?;
@@ -87,7 +90,7 @@ fn server_usage(error: ServerError) -> io::Error {
 const USAGE: &str = "\
 usage: rust-sidecar --tls-cert <PEM> --tls-key <PEM>
            [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
-           [--idle-timeout-ms <N>]";
+           [--idle-timeout-ms <N>] [--principal <NAME>]";
 
 /// Parse the server flags. Paths are not read here; [`run`] reads them.
 pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
@@ -97,6 +100,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
     let mut client_ca: Option<PathBuf> = None;
     let mut token_file: Option<PathBuf> = None;
     let mut idle_timeout_ms = DEFAULT_IDLE_TIMEOUT_MS;
+    let mut principal = "sidecar".to_owned();
 
     let mut index = 0;
     while index < args.len() {
@@ -121,6 +125,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
                     .parse()
                     .map_err(|_| format!("invalid --idle-timeout-ms value: {value}"))?;
             }
+            "--principal" => principal = value.clone(),
             other => return Err(format!("unknown flag: {other}")),
         }
         index += 2;
@@ -144,6 +149,7 @@ pub(crate) fn parse_args(args: &[String]) -> Result<Options, String> {
         client_ca,
         token_file,
         idle_timeout_ms,
+        principal,
     })
 }
 
@@ -343,6 +349,8 @@ mod tests {
             "token",
             "--idle-timeout-ms",
             "1234",
+            "--principal",
+            "service-a",
         ]))
         .expect("the documented full form parses");
         let Options {
@@ -352,6 +360,7 @@ mod tests {
             client_ca,
             token_file,
             idle_timeout_ms,
+            principal,
         } = parsed;
         assert_eq!(bind.port(), 0);
         assert_eq!(bind.ip().to_string(), "127.0.0.1");
@@ -360,6 +369,7 @@ mod tests {
         assert!(client_ca.is_some());
         assert!(token_file.is_some());
         assert_eq!(idle_timeout_ms, 1234);
+        assert_eq!(principal, "service-a");
     }
 
     fn mint(names: &[&str]) -> (String, String) {
@@ -439,6 +449,8 @@ mod tests {
             },
             token: Some(AuthToken::new(TOKEN)),
             idle_timeout: Duration::ZERO,
+            principal: "sidecar".to_owned(),
+            policy: None,
         };
         let bound = bind(config, CsvSessionFactory::from_dir(data_dir())).expect("bind");
 
