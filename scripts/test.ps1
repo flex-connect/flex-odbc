@@ -347,6 +347,16 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE"
         }
+
+        # Lock the sample-conformance `--sidecar` quoting against a workspace
+        # path that contains spaces, independent of the host's native argument
+        # passing mode. Uses the harness and mock just built.
+        Write-Host "Checking the sample-conformance quoting self-test..." -ForegroundColor Cyan
+        & (Join-Path $PSScriptRoot 'sample-conformance.ps1') -SelfTest
+        if ($LASTEXITCODE -ne 0) {
+            throw "sample-conformance quoting self-test failed with exit code $LASTEXITCODE"
+        }
+
         # The custom-scheme conformance cases spawn the staged helper from the
         # target directory.
         cargo build -q -p flex-odbc-oauth-callback
