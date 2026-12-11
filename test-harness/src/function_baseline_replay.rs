@@ -145,7 +145,9 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLBindCol",
     "SQLGetData",
     "SQLNumResultCols",
+    "SQLNumParams",
     "SQLDescribeCol",
+    "SQLDescribeParam",
     "SQLColAttribute",
     "SQLRowCount",
     "SQLGetInfo",
@@ -1294,6 +1296,24 @@ fn execute_step(
                 result,
             })
         }
+        "SQLNumParams" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let (return_code, count) = driver.num_params(handle);
+            let result = (return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO)
+                .then(|| serde_json::json!({ "parameterCount": count }));
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
         "SQLDescribeCol" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let column = arg_i64(step, "column")?;
@@ -1330,6 +1350,43 @@ fn execute_step(
 
             // Truncation is a warning (`SQL_SUCCESS_WITH_INFO`/`01004`), so
             // resolve the SQLSTATE for every non-success return.
+            let sql_state = if return_code != SQL_SUCCESS {
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
+            } else {
+                None
+            };
+            Ok(ActualOutcome {
+                return_code,
+                sql_state,
+                native_error: None,
+                message: None,
+                result,
+            })
+        }
+        "SQLDescribeParam" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let parameter = arg_i64(step, "parameter")?;
+            let parameter = SQLUSMALLINT::try_from(parameter).map_err(|_| {
+                format!(
+                    "step '{}': parameter {parameter} is outside SQLUSMALLINT",
+                    step.id
+                )
+            })?;
+            let (return_code, data_type, column_size, decimal_digits, nullable) =
+                driver.describe_param(handle, parameter);
+
+            let result = if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+                Some(serde_json::json!({
+                    "dataType": data_type_symbol(data_type)?,
+                    "dataTypeCode": data_type,
+                    "parameterSize": column_size,
+                    "decimalDigits": decimal_digits,
+                    "nullable": nullable,
+                }))
+            } else {
+                None
+            };
+
             let sql_state = if return_code != SQL_SUCCESS {
                 resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
             } else {
@@ -3735,6 +3792,7 @@ mod tests {
                 "exec_direct_before_connect",
                 "exec_direct_empty_string",
                 "exec_direct_explicit_length",
+                "exec_direct_unbound_parameter_marker",
                 "exec_direct_valid_select",
                 "execute_after_close_cursor",
                 "execute_after_close_fetched",
@@ -4019,8 +4077,14 @@ mod tests {
                 "prepare_empty_string",
                 "prepare_execute_valid_select",
                 "prepare_explicit_length",
+                "prepare_many_parameter_markers",
+                "prepare_marker_in_block_comment",
+                "prepare_marker_in_line_comment",
+                "prepare_marker_in_quoted_identifiers",
+                "prepare_marker_in_string_literal",
                 "prepare_null_string",
                 "prepare_on_disconnected_connection",
+                "prepare_one_parameter_marker",
                 "prepare_twice",
                 "row_count_after_close_cursor",
                 "row_count_after_delete",

@@ -725,6 +725,9 @@ pub trait DriverApi {
         parameter_number: SQLUSMALLINT,
     ) -> (SQLRETURN, SQLSMALLINT, SQLULEN, SQLSMALLINT, SQLSMALLINT);
 
+    /// `SQLNumParams`: the return code and the reported parameter count.
+    fn num_params(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT);
+
     /// `SQLExecDirect`. `text` is null when the caller supplies a null
     /// `StatementText` pointer.
     fn exec_direct(&self, stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER)
@@ -1393,6 +1396,10 @@ impl DriverApi for LibraryDriver {
         parameter_number: SQLUSMALLINT,
     ) -> (SQLRETURN, SQLSMALLINT, SQLULEN, SQLSMALLINT, SQLSMALLINT) {
         describe_param(stmt, parameter_number)
+    }
+
+    fn num_params(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
+        num_params(stmt)
     }
 
     fn exec_direct(
@@ -2190,6 +2197,7 @@ type BindColFn = unsafe extern "system" fn(
     *mut SQLLEN,
 ) -> SQLRETURN;
 type NumResultColsFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLSMALLINT) -> SQLRETURN;
+type NumParamsFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLSMALLINT) -> SQLRETURN;
 type DescribeColFn = unsafe extern "system" fn(
     SQLHSTMT,
     SQLUSMALLINT,
@@ -2493,6 +2501,7 @@ pub struct DllDriver {
     disconnect: DisconnectFn,
     prepare: ExecDirectFn,
     describe_param: DescribeParamFn,
+    num_params: NumParamsFn,
     exec_direct: ExecDirectFn,
     exec_direct_w: ExecDirectWFn,
     execute: ExecuteFn,
@@ -2572,6 +2581,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLPrepare: {error}"))?;
         let describe_param = *unsafe { library.get::<DescribeParamFn>(b"SQLDescribeParam\0") }
             .map_err(|error| format!("missing SQLDescribeParam: {error}"))?;
+        let num_params = *unsafe { library.get::<NumParamsFn>(b"SQLNumParams\0") }
+            .map_err(|error| format!("missing SQLNumParams: {error}"))?;
         let exec_direct = *unsafe { library.get::<ExecDirectFn>(b"SQLExecDirect\0") }
             .map_err(|error| format!("missing SQLExecDirect: {error}"))?;
         let exec_direct_w = *unsafe { library.get::<ExecDirectWFn>(b"SQLExecDirectW\0") }
@@ -2683,6 +2694,7 @@ impl DllDriver {
             disconnect,
             prepare,
             describe_param,
+            num_params,
             exec_direct,
             exec_direct_w,
             execute,
@@ -2871,6 +2883,13 @@ impl DriverApi for DllDriver {
             decimal_digits,
             nullable,
         )
+    }
+
+    fn num_params(&self, stmt: SQLHSTMT) -> (SQLRETURN, SQLSMALLINT) {
+        let mut count: SQLSMALLINT = 0;
+        // SAFETY: the statement handle is live and the output pointer is valid.
+        let return_code = unsafe { (self.num_params)(stmt, &mut count) };
+        (return_code, count)
     }
 
     fn exec_direct(
