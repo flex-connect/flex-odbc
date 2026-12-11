@@ -246,6 +246,17 @@ public class CsvBackendTests
         Assert.True(response.Success);
         Assert.Null(response.Result);
         Assert.Null(response.Page);
+
+        // A DDL non-query's count does not apply, so it carries no
+        // unavailable-count flag.
+        OperationResponse ddl = backend.ExecDirect(
+            connectionId,
+            1,
+            "create table #row_count_temp (id int not null, name varchar(20) null)",
+            0);
+        Assert.True(ddl.Success);
+        Assert.False(ddl.HasAffectedRows);
+        Assert.False(ddl.HasAffectedRowsUnavailable);
     }
 
     [Fact]
@@ -289,6 +300,7 @@ public class CsvBackendTests
             0);
         Assert.True(suppressed.Success);
         Assert.False(suppressed.HasAffectedRows);
+        Assert.True(suppressed.HasAffectedRowsUnavailable);
     }
 
     [Fact]
@@ -331,6 +343,37 @@ public class CsvBackendTests
         Assert.Equal(2UL, executed.AffectedRows);
         Assert.Null(executed.Result);
         Assert.Null(executed.Page);
+    }
+
+    [Fact]
+    public void PreparedSearchedDmlUnderNocountReportsAnUnavailableCount()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+
+        Assert.True(
+            backend.Prepare(
+                connectionId,
+                1,
+                "update customers set name = name where customer_id <= 2").Success);
+        Assert.True(backend.ExecDirect(connectionId, 2, "set nocount on", 0).Success);
+
+        OperationResponse executed = backend.Execute(connectionId, 1, 0);
+        Assert.True(executed.Success);
+        Assert.False(executed.HasAffectedRows);
+        Assert.True(executed.HasAffectedRowsUnavailable);
+        Assert.Null(executed.Result);
+        Assert.Null(executed.Page);
+
+        // A prepared DDL non-query does not set the flag.
+        Assert.True(
+            backend.Prepare(
+                connectionId,
+                1,
+                "create table #row_count_temp (id int not null, name varchar(20) null)").Success);
+        OperationResponse ddl = backend.Execute(connectionId, 1, 0);
+        Assert.True(ddl.Success);
+        Assert.False(ddl.HasAffectedRows);
+        Assert.False(ddl.HasAffectedRowsUnavailable);
     }
 
     [Fact]

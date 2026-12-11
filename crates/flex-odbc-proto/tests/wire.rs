@@ -332,6 +332,7 @@ fn operation_response_result_and_page_bytes_are_pinned() {
         page: Some(pinned_page()),
         status: OperationStatus::Unspecified as i32,
         affected_rows: None,
+        affected_rows_unavailable: None,
     };
     assert_eq!(
         operation.encode_to_vec(),
@@ -436,6 +437,51 @@ fn operation_response_affected_rows_round_trips() {
     assert_eq!(decoded.affected_rows, None);
 }
 
+#[test]
+fn operation_response_affected_rows_unavailable_round_trips() {
+    // Field 10 is an `optional bool`: tag 0x50 (field 10, varint).
+    let operation = OperationResponse {
+        success: true,
+        status: OperationStatus::Success as i32,
+        affected_rows_unavailable: Some(true),
+        ..Default::default()
+    };
+    assert_eq!(
+        operation.encode_to_vec(),
+        [
+            0x08, 0x01, // success = true
+            0x40, 0x01, // status = SUCCESS
+            0x50, 0x01, // affected_rows_unavailable = true
+        ]
+    );
+    let decoded = OperationResponse::decode(operation.encode_to_vec().as_slice()).expect("decode");
+    assert_eq!(decoded, operation);
+    assert_eq!(decoded.affected_rows_unavailable, Some(true));
+
+    // Absent adds no bytes; a reply that carries no count and no flag decodes
+    // with the flag unset, so the page-based fallback applies.
+    let without = OperationResponse {
+        status: OperationStatus::Success as i32,
+        ..Default::default()
+    };
+    let encoded = without.encode_to_vec();
+    assert_eq!(encoded, [0x40, 0x01]);
+    assert!(!encoded.contains(&0x50));
+    let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");
+    assert_eq!(decoded.affected_rows_unavailable, None);
+
+    // An old-shape reply (fields 1-3 only) still decodes with the flag unset.
+    let old_shape = OperationResponse {
+        success: true,
+        sql_state: "01000".to_owned(),
+        error_message: "old".to_owned(),
+        ..Default::default()
+    };
+    let decoded = OperationResponse::decode(old_shape.encode_to_vec().as_slice()).expect("decode");
+    assert_eq!(decoded.affected_rows_unavailable, None);
+    assert_eq!(decoded.affected_rows, None);
+}
+
 /// The `Result` used by the pinned-bytes tests: one column.
 fn pinned_result() -> Result {
     Result {
@@ -504,6 +550,7 @@ fn operation_response_carries_result_and_page() {
         page: Some(page),
         status: OperationStatus::Unspecified as i32,
         affected_rows: None,
+        affected_rows_unavailable: None,
     };
     let encoded = operation.encode_to_vec();
     let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");

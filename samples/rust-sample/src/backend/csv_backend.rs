@@ -348,7 +348,7 @@ impl Backend for CsvBackend {
                 self.cursors.remove(&(connection_id, statement_id));
                 self.deactivate(connection_id, statement_id);
                 return if self.nocount.contains(&connection_id) {
-                    ResponseFactory::success(connection_id)
+                    ResponseFactory::success_with_unavailable_affected_rows(connection_id)
                 } else {
                     ResponseFactory::success_with_affected_rows(connection_id, rows)
                 };
@@ -428,7 +428,7 @@ impl Backend for CsvBackend {
                 self.cursors.remove(&(connection_id, statement_id));
                 self.deactivate(connection_id, statement_id);
                 return if self.nocount.contains(&connection_id) {
-                    ResponseFactory::success(connection_id)
+                    ResponseFactory::success_with_unavailable_affected_rows(connection_id)
                 } else {
                     ResponseFactory::success_with_affected_rows(connection_id, rows)
                 };
@@ -1095,6 +1095,19 @@ mod tests {
         assert!(response.success);
         assert!(response.result.is_none());
         assert!(response.page.is_none());
+
+        // A DDL non-query's count does not apply, so it carries no
+        // unavailable-count flag.
+        let ddl = backend.exec_direct(
+            id,
+            1,
+            "create table #row_count_temp (id int not null, name varchar(20) null)",
+            &[],
+            0,
+        );
+        assert!(ddl.success);
+        assert_eq!(ddl.affected_rows, None);
+        assert_eq!(ddl.affected_rows_unavailable, None);
     }
 
     #[test]
@@ -1137,6 +1150,7 @@ mod tests {
         );
         assert!(suppressed.success);
         assert_eq!(suppressed.affected_rows, None);
+        assert_eq!(suppressed.affected_rows_unavailable, Some(true));
 
         // A different connection still reports its count.
         let other = backend.alloc_connect().connection_id;
@@ -1226,6 +1240,44 @@ mod tests {
         assert_eq!(executed.affected_rows, Some(2));
         assert!(executed.result.is_none());
         assert!(executed.page.is_none());
+    }
+
+    #[test]
+    fn a_prepared_searched_dml_under_nocount_reports_an_unavailable_count() {
+        let (mut backend, id) = connected();
+
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "update customers set name = name where customer_id <= 2"
+                )
+                .success
+        );
+        assert!(backend.exec_direct(id, 2, "set nocount on", &[], 0).success);
+
+        let executed = backend.execute(id, 1, &[], 0);
+        assert!(executed.success);
+        assert_eq!(executed.affected_rows, None);
+        assert_eq!(executed.affected_rows_unavailable, Some(true));
+        assert!(executed.result.is_none());
+        assert!(executed.page.is_none());
+
+        // A prepared DDL non-query does not set the flag.
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "create table #row_count_temp (id int not null, name varchar(20) null)"
+                )
+                .success
+        );
+        let ddl = backend.execute(id, 1, &[], 0);
+        assert!(ddl.success);
+        assert_eq!(ddl.affected_rows, None);
+        assert_eq!(ddl.affected_rows_unavailable, None);
     }
 
     #[test]

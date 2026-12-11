@@ -127,4 +127,5 @@ message OperationResponse {
     Page page = 7;            // the next bounded batch of rows
     OperationStatus status = 8; // falls back to `success` when UNSPECIFIED
     optional uint64 affected_rows = 9; // rows affected by a searched DML; absent otherwise
+    optional bool affected_rows_unavailable = 10; // searched DML whose count the backend cannot report
 }

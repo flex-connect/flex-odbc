@@ -112,14 +112,19 @@ fn install_result(
 }
 
 /// Resolve the row count an execute reply caches. A searched-DML
-/// `affected_rows` wins over the page-derived `fallback`; a count that does
-/// not fit `SQLLEN` is a malformed reply (`HY000`).
+/// `affected_rows` wins over the page-derived `fallback`; a searched DML whose
+/// count the backend could not report (`affected_rows_unavailable`) caches
+/// "not available"; a count that does not fit `SQLLEN` is a malformed reply
+/// (`HY000`).
 fn reply_row_count(
     stmt: &handles::Statement,
     operation: &flex_odbc_proto::OperationResponse,
     fallback: SQLLEN,
 ) -> Option<SQLLEN> {
     match operation.affected_rows {
+        None if operation.affected_rows_unavailable == Some(true) => {
+            Some(handles::UNKNOWN_ROW_COUNT)
+        }
         None => Some(fallback),
         Some(count) => match SQLLEN::try_from(count) {
             Ok(count) => Some(count),

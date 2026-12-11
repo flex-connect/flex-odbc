@@ -306,7 +306,7 @@ public final class CsvBackend implements SidecarBackend {
             cursors.remove(new Key(connectionId, statementId));
             deactivate(connectionId, statementId);
             return nocount.contains(connectionId)
-                ? ResponseFactory.success(connectionId)
+                ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.successWithAffectedRows(
                     connectionId, selected.affectedRows());
         }
@@ -381,7 +381,7 @@ public final class CsvBackend implements SidecarBackend {
             cursors.remove(new Key(connectionId, statementId));
             deactivate(connectionId, statementId);
             return nocount.contains(connectionId)
-                ? ResponseFactory.success(connectionId)
+                ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.successWithAffectedRows(
                     connectionId, selected.affectedRows());
         }

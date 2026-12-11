@@ -67,6 +67,19 @@ public final class ResponseFactory {
             .build();
     }
 
+    /**
+     * A searched DML success whose affected-row count the backend suppressed
+     * (for example under {@code SET NOCOUNT ON}): the count is unavailable.
+     */
+    public static OperationResponse successWithUnavailableAffectedRows(long connectionId) {
+        return OperationResponse.newBuilder()
+            .setSuccess(true)
+            .setConnectionId(connectionId)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
+            .setAffectedRowsUnavailable(true)
+            .build();
+    }
+
     /** A searched DML that matched no rows: no diagnostic, no payload. */
     public static OperationResponse noData(long connectionId) {
         return OperationResponse.newBuilder()

@@ -301,6 +301,17 @@ class CsvBackendTest {
         assertTrue(response.getSuccess());
         assertFalse(response.hasResult());
         assertFalse(response.hasPage());
+
+        // A DDL non-query's count does not apply, so it carries no
+        // unavailable-count flag.
+        OperationResponse ddl = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "create table #row_count_temp (id int not null, name varchar(20) null)",
+            0);
+        assertTrue(ddl.getSuccess());
+        assertFalse(ddl.hasAffectedRows());
+        assertFalse(ddl.hasAffectedRowsUnavailable());
     }
 
     @Test
@@ -344,6 +355,7 @@ class CsvBackendTest {
             0);
         assertTrue(suppressed.getSuccess());
         assertFalse(suppressed.hasAffectedRows());
+        assertTrue(suppressed.hasAffectedRowsUnavailable());
     }
 
     @Test
@@ -384,6 +396,35 @@ class CsvBackendTest {
         assertEquals(2L, executed.getAffectedRows());
         assertFalse(executed.hasResult());
         assertFalse(executed.hasPage());
+    }
+
+    @Test
+    void preparedSearchedDmlUnderNocountReportsAnUnavailableCount() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "update customers set name = name where customer_id <= 2").getSuccess());
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 2, "set nocount on", 0).getSuccess());
+
+        OperationResponse executed = fixture.backend().execute(fixture.connectionId(), 1, 0);
+
+        assertTrue(executed.getSuccess());
+        assertFalse(executed.hasAffectedRows());
+        assertTrue(executed.hasAffectedRowsUnavailable());
+        assertFalse(executed.hasResult());
+        assertFalse(executed.hasPage());
+
+        // A prepared DDL non-query does not set the flag.
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "create table #row_count_temp (id int not null, name varchar(20) null)").getSuccess());
+        OperationResponse ddl = fixture.backend().execute(fixture.connectionId(), 1, 0);
+        assertTrue(ddl.getSuccess());
+        assertFalse(ddl.hasAffectedRows());
+        assertFalse(ddl.hasAffectedRowsUnavailable());
     }
 
     @Test

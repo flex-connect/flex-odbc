@@ -25,6 +25,8 @@ const INSERT_ONE: &[u8] = b"insert into #row_count_temp (id, name) values (1, 'a
 const DELETE_TWO: &[u8] = b"delete from #row_count_temp where id <= 2\0";
 const ZERO_ROW_UPDATE: &[u8] = b"update #row_count_temp set name = name where id = 99\0";
 const ZERO_ROW_DELETE: &[u8] = b"delete from #row_count_temp where id = 99\0";
+const CREATE_TEMP: &[u8] =
+    b"create table #row_count_temp (id int not null, name varchar(20) null)\0";
 
 fn exec_direct_bytes(stmt: SQLHSTMT, query: &[u8]) -> SQLRETURN {
     let mut text = query.to_vec();
@@ -199,6 +201,20 @@ fn statement_row_count_searched_dml() {
     assert_eq!(exec_direct_bytes(nocount_stmt, NON_QUERY), SQL_SUCCESS);
     assert_eq!(exec_direct_bytes(nocount_stmt, UPDATED_ROWS), SQL_SUCCESS);
     assert_eq!(row_count(nocount_stmt), (SQL_SUCCESS, -1));
+
+    // The prepared form also caches -1: the reply marks the suppressed count
+    // as unavailable instead of relying on the prepared non-query fallback.
+    assert_eq!(prepare_bytes(nocount_stmt, UPDATED_ROWS), SQL_SUCCESS);
+    assert_eq!(flex_odbc_test_harness::execute(nocount_stmt), SQL_SUCCESS);
+    assert_eq!(row_count(nocount_stmt), (SQL_SUCCESS, -1));
+
+    // A DDL non-query's count does not apply, so it keeps the page-based
+    // fallback: -1 when executed directly and 0 when prepared.
+    assert_eq!(exec_direct_bytes(nocount_stmt, CREATE_TEMP), SQL_SUCCESS);
+    assert_eq!(row_count(nocount_stmt), (SQL_SUCCESS, -1));
+    assert_eq!(prepare_bytes(nocount_stmt, CREATE_TEMP), SQL_SUCCESS);
+    assert_eq!(flex_odbc_test_harness::execute(nocount_stmt), SQL_SUCCESS);
+    assert_eq!(row_count(nocount_stmt), (SQL_SUCCESS, 0));
 
     expect_success(disconnect(dbc), "SQLDisconnect");
     expect_success(disconnect(nocount_dbc), "SQLDisconnect (nocount)");

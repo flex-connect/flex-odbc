@@ -3922,7 +3922,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   captured scenarios replay green; the spec is
   `docs/test-specs/phase-1/sql-row-count.md`.
 
-### 2026-12-08 — Prepared searched DML under SET NOCOUNT ON reports 0 instead of -1 — open
+### 2026-12-08 — Prepared searched DML under SET NOCOUNT ON reports 0 instead of -1 — resolved (2026-12-10, task `1-sql-row-count-nocount-prepared`)
 - Found by: reviewer, while reviewing task `1-sql-row-count-searched-dml`
 - Observed: a searched DML replied without `affected_rows` (the sidecar honored
   `SET NOCOUNT ON`) caches the page-less prepared fallback `0` when it was
@@ -3936,6 +3936,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   capture a prepared searched DML under NOCOUNT and replay it. The directly
   executed NOCOUNT scenario (`row_count_after_update_nocount`, `-1`) is
   captured and green; no scenario exercises the prepared form yet.
+- Resolution: `OperationResponse.affected_rows_unavailable` (field 10,
+  `optional bool`) separates a suppressed count from one that does not apply.
+  The host caches `-1` when field 9 is absent and field 10 is true, for both
+  `SQLExecDirect` and `SQLExecute`; the mock and the three CSV backends set it
+  for a DML suppressed by connection-scoped `SET NOCOUNT ON`, and a DDL or
+  other non-query whose count does not apply leaves it unset. The prepared
+  scenario `row_count_after_execute_update_nocount` captured `-1` and replays
+  green; the spec is `docs/test-specs/phase-1/sql-row-count.md`.
 
 ## CI conformance
 

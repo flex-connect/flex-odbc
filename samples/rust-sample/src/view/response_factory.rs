@@ -44,6 +44,7 @@ impl ResponseFactory {
             page,
             status: OperationStatus::Success as i32,
             affected_rows: None,
+            affected_rows_unavailable: None,
         }
     }
 
@@ -58,6 +59,23 @@ impl ResponseFactory {
             page: None,
             status: OperationStatus::Success as i32,
             affected_rows: Some(affected_rows),
+            affected_rows_unavailable: None,
+        }
+    }
+
+    /// A searched-DML success whose affected-row count the backend suppressed
+    /// (for example under `SET NOCOUNT ON`): the count is unavailable.
+    pub fn success_with_unavailable_affected_rows(connection_id: u64) -> OperationResponse {
+        OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: None,
+            page: None,
+            status: OperationStatus::Success as i32,
+            affected_rows: None,
+            affected_rows_unavailable: Some(true),
         }
     }
 
@@ -72,6 +90,7 @@ impl ResponseFactory {
             page: None,
             status: OperationStatus::NoData as i32,
             affected_rows: None,
+            affected_rows_unavailable: None,
         }
     }
 
@@ -85,6 +104,7 @@ impl ResponseFactory {
             page: None,
             status: OperationStatus::Error as i32,
             affected_rows: None,
+            affected_rows_unavailable: None,
         }
     }
 
