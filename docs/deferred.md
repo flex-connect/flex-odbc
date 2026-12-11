@@ -2051,6 +2051,27 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: the required `dm-tier` CI job is the confirming run; its first result
   is the pull request's own `dm-tier` check. Do not treat the reference-derived
   expectations as confirmed until that run passes; no host change.
+- Updated (2026-12-11, task `7-dm-wide-diagnostics-provisioned-run`): the
+  provisioned run is still unavailable to the queue architect session. It is
+  medium-integrity with no HKLM driver registration, and script execution and
+  registry access are approval-blocked, so
+  `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` cannot be
+  executed here. This task's change is documentation-only, so the `changes`
+  job reports `docs_only=true` and the `ABI tests` job and the `dm-tier` gate
+  are skipped on its own pull request; nothing in that run prints the checks.
+  The authoritative provisioned run is therefore the most recent code-bearing
+  run of the default DM tier: PR #459's `ABI tests` job,
+  https://github.com/flex-connect/flex-odbc/actions/runs/48890256568/job/150356942006,
+  which ran the exact command on `windows-latest` and prints each diagnostics
+  and cleanup check's `PASS` line (the childless connected-DBC step also
+  prints a `NOTE` with its observed SQLSTATE); its `dm-tier` gate passed. The
+  entry stays open with that run's link, as the fallback requires, because
+  those lines are readable only in the job log. Close it once the three
+  `HY010` cleanup steps (free the ENV with a live DBC, free the childless
+  connected DBC, free the DBC with a live statement), the second-disconnect
+  `08003`, and the ANSI/wide diagnostics `PASS` lines are copied here and the
+  observations are confirmed consistent. The direct-FFI host rules, the wide
+  diagnostics contract, and every host state are unchanged.
 
 ### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
 - Found by: coder, while implementing `tools/client-simulator`
