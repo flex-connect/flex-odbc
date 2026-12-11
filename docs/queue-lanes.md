@@ -153,7 +153,9 @@ when its attempts are exhausted) and is picked up again.
 Each worktree has its own `target/`, so the queue does not follow the
 worktree. Lane N always runs in `.worktrees\lane<N>` under the primary
 checkout, created detached at `origin/main` when missing; the primary checkout
-is never used for lane work. Both lanes take the same absolute `-QueuePath`:
+is never used for lane work. Both lanes take the same absolute `-QueuePath`.
+Start them with `scripts/start-lanes.ps1` (see
+[Starting the lanes](#starting-the-lanes)); the underlying commands are:
 
 ```powershell
 # runs in .worktrees\lane1, creating it on first use
@@ -168,6 +170,72 @@ The lane worktree is seeded with the primary checkout's
 project root and `claude -p` denies anything the local allow rules do not
 cover; a stale copy is overwritten from the primary. Logs and the lock file
 live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
+
+## Starting the lanes
+
+Run each lane in its own standalone console window, outside VS Code and
+outside any Claude Code session. A lane started as a Claude Code background
+shell is tracked by the harness: its memory-pressure reaper can stop the
+runner and the in-flight `claude -p` architect with it, leaving the task
+claimed even when physical memory is not exhausted. `scripts/start-lanes.ps1`
+starts the lanes the supported way — one detached window per lane, from the
+primary checkout:
+
+```powershell
+# both lanes, one standalone pwsh window each
+.\scripts\start-lanes.ps1
+# lane 1 started in a standalone pwsh window (pid 41200): ...\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath ...
+# lane 2 started in a standalone pwsh window (pid 41204): ...
+
+# one lane, a Windows Terminal window, or a dry run that starts nothing
+.\scripts\start-lanes.ps1 -Lane 2
+.\scripts\start-lanes.ps1 -WindowsTerminal
+.\scripts\start-lanes.ps1 -WhatIf
+```
+
+- `-Lane 1`, `-Lane 2`, or both (the default).
+- `-QueuePath` defaults to the primary checkout's
+  `target\queue\tasks.json` and must be absolute. Every window receives it,
+  so both lanes and every `-Checkpoint` share one queue. The file must
+  already exist; run `scripts/queue-planner.ps1` first.
+- Each window runs
+  `pwsh -NoExit -File <primary>\scripts\queue-runner.ps1 -QueueNumber <N> -QueuePath <absolute>`
+  with the primary checkout as its working directory. The default launch
+  goes through `Start-Process -WindowStyle Normal`; `-WindowsTerminal` uses
+  `wt.exe -w new`. Either way it is a new console, not a job, a runspace, or
+  a tracked background shell, and `-NoExit` leaves the output readable after
+  the lane drains.
+- `-WindowsTerminal` opens the window with `wt.exe -w new`; it requires
+  Windows Terminal on `PATH`. The default `pwsh` window opens through the
+  machine's default terminal application.
+- The script refuses to run while `$env:CLAUDECODE` is set, because a window
+  started from a Claude Code tool shell is still inside that session; run it
+  from a normal terminal. `-Force` overrides the check for scripted use.
+- `-SelfTest` builds each lane's plan without starting a process and checks
+  the absolute queue path, the lane numbers, the per-lane argument list, and
+  the new-window launch.
+
+If the reaper fires anyway, start Claude Code with
+`CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1`, free commit by closing unused
+VS Code windows, Edge, Docker's WSL VM, or idle agent sessions, and serialise
+the two lanes' heavy gates.
+
+### Recovering a claim orphaned by a killed architect
+
+A killed lane window can leave its task `claimed`. Every lane iteration calls
+`Reset-StaleClaims` before it claims the next task, so recovery needs no
+hand-edit:
+
+- the claim is reset as soon as the lane runner's PID recorded in
+  `claimed_by_pid` is gone: the task returns to `pending` and is picked up
+  again, or to `blocked` with `attempts exhausted after a stale claim` when
+  its attempts are used up;
+- a recycled PID delays that until `lease_minutes` has elapsed from
+  `claimed_at`;
+- `-Status` shows the claimed task with its lane, attempt count, and last
+  error. Restarting the lane with `scripts/start-lanes.ps1`, or waiting for an
+  already-running lane's 30-second idle poll, applies the reset; a task left
+  `blocked` is retried with `-Unblock <id>`.
 
 ## Commands
 

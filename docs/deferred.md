@@ -1283,7 +1283,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   commit ahead of the local branch and fails unless that remote-only subject
   survives the replay.
 
-### 2026-12-09 — The background-shell memory reaper kills harness-managed lane runners — open
+### 2026-12-09 — The background-shell memory reaper kills harness-managed lane runners — resolved (2026-12-11 closeout)
 - Found by: scheduler, while lane 2 delivered `7-grpc-only-slice3-fixtures` and
   ran slice4's gate
 - Observed: Claude Code reported critically low memory and stopped the
@@ -1302,6 +1302,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reaper fires again; free commit with unused VS Code windows, Edge, Docker's
   WSL VM, or idle agent sessions; serialise the two lanes' heavy gates. Deferred
   until it recurs; no driver or wire change.
+- Resolved: `scripts/start-lanes.ps1` starts each lane in its own detached
+  `pwsh` window through `Start-Process -WindowStyle Normal` (or a Windows
+  Terminal window with `wt.exe -w new`), from a normal terminal, passing the
+  absolute shared `-QueuePath`; `-SelfTest` checks the plan without starting
+  a process.
+  `docs/queue-lanes.md` documents the supported start method, the
+  `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1` fallback, and the
+  `Reset-StaleClaims` recovery for a claim orphaned by a killed architect,
+  and the `scripts/queue-runner.ps1` help points at it. No driver, wire, or
+  queue-format change.
 
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` treats deadline kill/reap as transport-neutral — resolved (2026-12-09 closeout)
 - Found by: architect, while refreshing the gRPC status surface
