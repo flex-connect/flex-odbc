@@ -51,6 +51,55 @@ public sealed class GrpcServerTests
     }
 
     [Fact]
+    public async Task ServerPresentsIntermediateFromChainPem()
+    {
+        using TestChainPki pki = TestChainPki.Generate();
+        var factory = new TestSessionFactory();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection =
+            GrpcTestSupport.ConnectTrustingOnlyRoot(
+                bound, pki.RootCertificate);
+        TimeSpan deadline = TimeSpan.FromSeconds(5);
+
+        Response hello = await GrpcTestSupport.Call(
+            connection.Client,
+            GrpcTestSupport.Hello(1),
+            GrpcTestSupport.Token,
+            deadline);
+        Assert.Equal("csharp-sidecar", hello.Hello.Implementation);
+        Assert.True(hello.Hello.SupportsCancel);
+
+        Response alloc = await GrpcTestSupport.Call(
+            connection.Client,
+            GrpcTestSupport.AllocEnv(2),
+            GrpcTestSupport.Token,
+            deadline);
+        Assert.True(alloc.Operation.Success);
+    }
+
+    [Fact]
+    public async Task LeafOnlyServerFailsForRootOnlyClient()
+    {
+        using TestChainPki pki = TestChainPki.Generate();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(
+                pki, GrpcTestSupport.Token, pki.LeafOnlyCertPem),
+            new TestSessionFactory());
+        using TestConnection connection =
+            GrpcTestSupport.ConnectTrustingOnlyRoot(
+                bound, pki.RootCertificate);
+
+        await Assert.ThrowsAsync<RpcException>(
+            () => GrpcTestSupport.Call(
+                connection.Client,
+                GrpcTestSupport.Hello(1),
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(5)));
+    }
+
+    [Fact]
     public async Task MutualTlsRequiresATrustedClientCertificate()
     {
         using TestPki pki = TestPki.Generate();
