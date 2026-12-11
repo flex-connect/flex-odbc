@@ -36,7 +36,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 |---|---|---|
 | `SQLConnect`, `SQLConnectW` | Supported | Empty DSN is `IM002`; a registered `DSN` is resolved from HKCU then HKLM ODBC.INI and explicit `UID`/`PWD` values win. |
 | `SQLDriverConnect`, `SQLDriverConnectW` | Supported | Full connection string, DSN merge, `OutConnectionString` echo, and prompting. The Driver Manager tier runs in the CI `abi-test` job (`scripts/test-dm.ps1`), and the `E2E tests` job replays the Power BI fixture over the DM; the required `dm-tier` check name is a gate that depends on `changes`, `build`, `test`, and `abi_test`. |
-| `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the session stays up. |
+| `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the session stays up. A `SQL_ATTR_CONNECTION_TIMEOUT` expiry posts `HYT01` and leaves the connection active: the DBC stays connected and its statements and explicit descriptors survive so the application can retry. A genuine link failure is `08S01` and a server-reported failure `HY000`. |
 | `SQLEndTran` | Partial | Autocommit-only no-op. `SQL_COMMIT`/`SQL_ROLLBACK` succeed but there is no transaction support; no wire message. |
 | `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |
 | `SQLGetDiagField`, `SQLGetDiagFieldW` | Supported | `NUMBER`, `RETURNCODE`, `SQLSTATE`, `NATIVE`, and `MESSAGE_TEXT`. The wide form's `BufferLength`/`StringLengthPtr` count bytes. |
