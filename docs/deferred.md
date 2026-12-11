@@ -3672,7 +3672,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a separate change with its own test update; it alters a user-visible
   SQLSTATE and is outside F1's deadline-source fix.
 
-### 2026-12-09 — `dropped_channel_fails_fast` can observe `Aborted` instead of `Closed` — resolved (2026-12-10, task 7-dropped-channel-fails-fast)
+### 2026-12-09 — `dropped_channel_fails_fast` can observe `Aborted` instead of `Closed` — resolved (2026-12-10, task `7-dropped-channel-fails-fast`)
 - Found by: odbc-reviewer, while reviewing `arch-f3-server-panic` (Phase 7)
 - Observed: `sdk/src/ipc/grpc.rs` `dropped_channel_fails_fast` failed once with
   `got Aborted` after `server.shutdown()` and passed on rerun; a shutting-down
@@ -3684,11 +3684,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: make the test synchronize with the channel shutdown, or pin the
   client's shutdown behavior so `Cancelled` cannot arrive after a deliberate
   shutdown. Pre-existing; not introduced by `arch-f3-server-panic`.
-- Resolved: the test now waits for the server to drop every accepted connection
-  (`wait_for_live(&server, 0)`) and then retries the post-shutdown round trip
-  while the client observes the close; each `Aborted` is a call that raced the
-  teardown, and the final asserted outcome is `Closed`. `map_status` and the
-  `Cancelled`-as-`Aborted` mapping are unchanged.
+- Resolved (2026-12-10, task `7-dropped-channel-fails-fast`): the test now waits
+  for the server to drop every accepted connection (`wait_for_live(&server, 0)`)
+  and then retries the post-shutdown round trip while the client observes the
+  close; each `Aborted` is a call that raced the teardown, and the final
+  asserted outcome is `Closed`. `map_status` and the `Cancelled`-as-`Aborted`
+  mapping are unchanged.
 
 ### 2026-12-09 — The Rust, C#, and Java CSV backends remain non-interruptible under statement cancel — open
 - Found by: odbc-coder, while implementing `7-sqlcancel-statement` (Phase 7)
