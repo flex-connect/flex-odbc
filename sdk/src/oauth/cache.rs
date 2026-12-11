@@ -176,7 +176,9 @@ impl Default for TokenCache {
 }
 
 impl TokenCache {
-    /// A memory-only cache. Existing unit tests stay hermetic.
+    /// A memory-only cache. Existing unit tests stay hermetic, and the
+    /// non-Windows `global()` fallback has no protected store to attach.
+    #[cfg(any(not(windows), test))]
     pub(crate) fn new() -> Self {
         Self::default()
     }

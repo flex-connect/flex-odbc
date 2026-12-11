@@ -359,11 +359,6 @@ impl OAuth2Config {
         self.access_token.is_some()
     }
 
-    /// Whether a configured secret selects confidential-client presentation.
-    pub(crate) fn is_confidential(&self) -> bool {
-        self.client_secret.is_some()
-    }
-
     /// Whether a configured discovery point can supply absent endpoints: an
     /// explicit discovery URL or an issuer.
     pub(crate) fn has_discovery_point(&self) -> bool {
