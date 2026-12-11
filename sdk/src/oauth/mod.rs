@@ -52,6 +52,9 @@ impl std::fmt::Debug for ConsentGrant {
 /// wire work and clears it before returning. `SQLCancelHandle(SQL_HANDLE_DBC,
 /// ...)` observes the window and signals it; a host-side consent or token wait
 /// wakes on the signal and abandons the acquisition with no sidecar frame.
+/// The same type also backs [`crate::odbc::auth::RefreshContext`]'s `host`
+/// window, so a mid-session acquisition observes the DBC cancel between the
+/// token `POST` and the refresh frame and retry.
 pub(crate) struct ConnectCancel {
     state: Mutex<ConnectState>,
     wake: Condvar,
@@ -94,6 +97,18 @@ impl ConnectCancel {
         let mut state = self.lock();
         state.in_progress = false;
         state.cancelled = false;
+    }
+
+    /// Close the window and return whether a cancel was signalled while it was
+    /// open. The close and [`ConnectCancel::signal`] serialize on the state
+    /// lock, so a signal either wins here or arrives after the close and is
+    /// advisory.
+    pub(crate) fn close(&self) -> bool {
+        let mut state = self.lock();
+        let cancelled = state.cancelled;
+        state.in_progress = false;
+        state.cancelled = false;
+        cancelled
     }
 
     /// Signal the connect in progress and wake a host-side wait. Returns

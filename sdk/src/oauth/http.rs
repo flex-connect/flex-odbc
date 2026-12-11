@@ -10,7 +10,7 @@
 use std::fmt;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use crate::secret::Secret;
 
@@ -141,6 +141,30 @@ pub(crate) struct FormRequest {
     pub basic_authorization: Option<Secret<String>>,
 }
 
+/// A host-side cancellation window a blocking HTTP exchange observes (F7).
+///
+/// The DBC's connect window and the mid-session acquisition window both
+/// implement it, so a production adapter can abort an in-flight request and a
+/// scripted transport can release a stalled one.
+pub(crate) trait ExchangeCancel: Send + Sync {
+    /// Whether the window has already been signalled.
+    fn is_cancelled(&self) -> bool;
+
+    /// Wait up to `duration` for the window to be signalled, returning whether
+    /// it is.
+    fn wait_timeout(&self, duration: Duration) -> bool;
+}
+
+impl ExchangeCancel for crate::oauth::ConnectCancel {
+    fn is_cancelled(&self) -> bool {
+        crate::oauth::ConnectCancel::is_cancelled(self)
+    }
+
+    fn wait_timeout(&self, duration: Duration) -> bool {
+        crate::oauth::ConnectCancel::wait_timeout(self, duration)
+    }
+}
+
 /// The HTTP seam. Tests inject a scripted transport; production uses
 /// [`WinHttpTransport`]. The transport carries the [`HttpPolicy`] the engine
 /// selected for the connection.
@@ -152,6 +176,20 @@ pub(crate) trait HttpTransport: Send + Sync {
         request: &FormRequest,
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError>;
+
+    /// Like [`HttpTransport::post_form`], but the blocking exchange observes a
+    /// host-side cancellation window and one whole-exchange `timeout` (F7).
+    /// A transport that does not implement the abort seam falls back to
+    /// [`HttpTransport::post_form`].
+    fn post_form_with_cancel(
+        &self,
+        request: &FormRequest,
+        timeout: Duration,
+        cancel: Option<&dyn ExchangeCancel>,
+    ) -> Result<HttpResponse, HttpError> {
+        let _ = cancel;
+        self.post_form(request, timeout)
+    }
 }
 
 /// Percent-encode an unreserved-set query or form component (RFC 3986 §2.3).
@@ -255,6 +293,9 @@ pub enum TokenMode {
     Timeout,
     /// A success reply that also rotates the refresh token.
     RotatedRefresh,
+    /// A token `POST` that stays blocked until the host-side cancel window is
+    /// signalled or the configured deadline passes (F7).
+    Stalled,
     /// The first device poll is `authorization_pending`, the second a token.
     DevicePendingThenSuccess,
     /// Device polls are `slow_down`, then `authorization_pending`, then a token.
@@ -286,6 +327,8 @@ pub struct RecordedHttpRequest {
     pub has_basic_authorization: bool,
     /// The TLS and proxy policy the transport was given for this request.
     pub policy: RecordedHttpPolicy,
+    /// The one whole-exchange deadline the caller handed the transport.
+    pub timeout: Duration,
 }
 
 /// A form field whose value must never be stored or printed.
@@ -305,7 +348,7 @@ fn is_secret_form_field(name: &str) -> bool {
 }
 
 impl RecordedHttpRequest {
-    fn from_form(request: &FormRequest, policy: &HttpPolicy) -> Self {
+    fn from_form(request: &FormRequest, policy: &HttpPolicy, timeout: Duration) -> Self {
         let mut fields = Vec::new();
         let mut secret_fields = Vec::new();
         for (name, value) in &request.fields {
@@ -322,6 +365,7 @@ impl RecordedHttpRequest {
             secret_fields,
             has_basic_authorization: request.basic_authorization.is_some(),
             policy: policy.recorded(),
+            timeout,
         }
     }
 
@@ -356,6 +400,7 @@ pub struct ScriptedTransport {
     replies: Mutex<u64>,
     device_polls: Mutex<u64>,
     discovery_fetches: AtomicUsize,
+    after_token_post: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 impl Default for ScriptedTransport {
@@ -376,6 +421,7 @@ impl ScriptedTransport {
             replies: Mutex::new(0),
             device_polls: Mutex::new(0),
             discovery_fetches: AtomicUsize::new(0),
+            after_token_post: Mutex::new(None),
         }
     }
 
@@ -394,6 +440,14 @@ impl ScriptedTransport {
     /// Set the token response mode.
     pub fn token(mut self, mode: TokenMode) -> Self {
         self.token = mode;
+        self
+    }
+
+    /// Run `callback` once, after the next token `POST` produces its reply and
+    /// before the exchange returns it. A test uses it to signal the host-side
+    /// cancel window at a deterministic point (F7).
+    pub fn after_token_post(mut self, callback: impl FnOnce() + Send + 'static) -> Self {
+        self.after_token_post = Mutex::new(Some(Box::new(callback)));
         self
     }
 
@@ -667,6 +721,7 @@ impl ScriptedTransport {
             }),
             TokenMode::Success | TokenMode::RotatedRefresh => Ok(self.success_token()),
             TokenMode::RenamedFields => Ok(self.renamed_fields_token()),
+            TokenMode::Stalled => unreachable!("the stall seam handles this mode"),
         }
     }
 
@@ -712,12 +767,40 @@ impl ScriptedTransport {
                 "the scripted token request exceeded its deadline",
             )),
             TokenMode::RenamedFields => Ok(self.renamed_fields_token()),
+            TokenMode::Stalled => unreachable!("the stall seam handles this mode"),
             // The device-grant variants degrade to a success token off the
             // device grant so a mixed script never stalls another flow.
             TokenMode::DevicePendingThenSuccess
             | TokenMode::DeviceSlowDownThenSuccess
             | TokenMode::ExpiredToken
             | TokenMode::DeviceMalformedError => Ok(self.success_token()),
+        }
+    }
+
+    /// Keep a token `POST` blocked until the cancel window is signalled or the
+    /// one whole-exchange deadline passes (F7).
+    fn stall(
+        &self,
+        timeout: Duration,
+        cancel: Option<&dyn ExchangeCancel>,
+    ) -> Result<HttpResponse, HttpError> {
+        let deadline = Instant::now() + timeout;
+        loop {
+            let now = Instant::now();
+            if now >= deadline {
+                return Err(HttpError::new(
+                    "the scripted token request exceeded its deadline",
+                ));
+            }
+            let slice = (deadline - now).min(Duration::from_millis(10));
+            match cancel {
+                Some(cancel) => {
+                    if cancel.wait_timeout(slice) {
+                        return Err(HttpError::new("the scripted token request was canceled"));
+                    }
+                }
+                None => std::thread::sleep(slice),
+            }
         }
     }
 }
@@ -728,7 +811,7 @@ impl ScriptedTransport {
         &self,
         url: &str,
         policy: &HttpPolicy,
-        _timeout: Duration,
+        timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         self.record(RecordedHttpRequest {
             method: "GET",
@@ -737,6 +820,7 @@ impl ScriptedTransport {
             secret_fields: Vec::new(),
             has_basic_authorization: false,
             policy: policy.recorded(),
+            timeout,
         });
         self.discovery_response(url)
     }
@@ -746,17 +830,29 @@ impl ScriptedTransport {
         &self,
         request: &FormRequest,
         policy: &HttpPolicy,
-        _timeout: Duration,
+        timeout: Duration,
+        cancel: Option<&dyn ExchangeCancel>,
     ) -> Result<HttpResponse, HttpError> {
-        self.record(RecordedHttpRequest::from_form(request, policy));
+        self.record(RecordedHttpRequest::from_form(request, policy, timeout));
         // The device authorization request carries no `grant_type`; every token
         // request does.
         let is_token_request = request.fields.iter().any(|(name, _)| name == "grant_type");
-        if is_token_request {
-            self.token_response(request)
-        } else {
-            self.device_authorization_response()
+        if !is_token_request {
+            return self.device_authorization_response();
         }
+        if self.token == TokenMode::Stalled {
+            return self.stall(timeout, cancel);
+        }
+        let response = self.token_response(request)?;
+        let callback = self
+            .after_token_post
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .take();
+        if let Some(callback) = callback {
+            callback();
+        }
+        Ok(response)
     }
 }
 
@@ -772,7 +868,16 @@ impl HttpTransport for ScriptedTransport {
         request: &FormRequest,
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
-        self.post_form_with_policy(request, &HttpPolicy::default(), timeout)
+        self.post_form_with_policy(request, &HttpPolicy::default(), timeout, None)
+    }
+
+    fn post_form_with_cancel(
+        &self,
+        request: &FormRequest,
+        timeout: Duration,
+        cancel: Option<&dyn ExchangeCancel>,
+    ) -> Result<HttpResponse, HttpError> {
+        self.post_form_with_policy(request, &HttpPolicy::default(), timeout, cancel)
     }
 }
 
@@ -787,6 +892,15 @@ impl HttpTransport for Arc<ScriptedTransport> {
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         (**self).post_form(request, timeout)
+    }
+
+    fn post_form_with_cancel(
+        &self,
+        request: &FormRequest,
+        timeout: Duration,
+        cancel: Option<&dyn ExchangeCancel>,
+    ) -> Result<HttpResponse, HttpError> {
+        (**self).post_form_with_cancel(request, timeout, cancel)
     }
 }
 
@@ -808,7 +922,17 @@ impl HttpTransport for PolicyTransport {
         timeout: Duration,
     ) -> Result<HttpResponse, HttpError> {
         self.inner
-            .post_form_with_policy(request, &self.policy, timeout)
+            .post_form_with_policy(request, &self.policy, timeout, None)
+    }
+
+    fn post_form_with_cancel(
+        &self,
+        request: &FormRequest,
+        timeout: Duration,
+        cancel: Option<&dyn ExchangeCancel>,
+    ) -> Result<HttpResponse, HttpError> {
+        self.inner
+            .post_form_with_policy(request, &self.policy, timeout, cancel)
     }
 }
 
@@ -863,9 +987,16 @@ pub(crate) struct WinHttpTransport {
 #[cfg(windows)]
 impl HttpTransport for WinHttpTransport {
     fn get_json(&self, url: &str, timeout: Duration) -> Result<HttpResponse, HttpError> {
-        let response =
-            crate::platform::winhttp::https_request("GET", url, &[], None, &self.policy, timeout)
-                .map_err(|error| HttpError::new(error.message))?;
+        let response = crate::platform::winhttp::https_request(
+            "GET",
+            url,
+            &[],
+            None,
+            &self.policy,
+            timeout,
+            None,
+        )
+        .map_err(|error| HttpError::new(error.message))?;
         Ok(HttpResponse {
             status: response.status,
             headers: response.headers,
@@ -877,6 +1008,15 @@ impl HttpTransport for WinHttpTransport {
         &self,
         request: &FormRequest,
         timeout: Duration,
+    ) -> Result<HttpResponse, HttpError> {
+        self.post_form_with_cancel(request, timeout, None)
+    }
+
+    fn post_form_with_cancel(
+        &self,
+        request: &FormRequest,
+        timeout: Duration,
+        cancel: Option<&dyn ExchangeCancel>,
     ) -> Result<HttpResponse, HttpError> {
         let body = encode_form(&request.fields);
         let mut headers = vec![(
@@ -893,6 +1033,7 @@ impl HttpTransport for WinHttpTransport {
             Some(body.as_bytes()),
             &self.policy,
             timeout,
+            cancel,
         )
         .map_err(|error| HttpError::new(error.message))?;
         Ok(HttpResponse {
@@ -958,7 +1099,7 @@ mod tests {
             basic_authorization: None,
         };
         transport
-            .post_form_with_policy(&request, &policy, timeout)
+            .post_form_with_policy(&request, &policy, timeout, None)
             .expect("token");
 
         let requests = transport.requests();

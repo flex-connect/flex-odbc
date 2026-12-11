@@ -20,7 +20,7 @@ use crate::oauth::browser::BrowserLauncher;
 use crate::oauth::cache::{CacheKey, TokenCache};
 use crate::oauth::config::{ExpiryMode, Flow, OAuth2Config, TokenResponseFields};
 use crate::oauth::device::{DeviceCodeClock, DeviceCodePresenter};
-use crate::oauth::http::HttpTransport;
+use crate::oauth::http::{ExchangeCancel, HttpTransport};
 use crate::oauth::pkce::{self, CodeVerifier};
 use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
@@ -59,7 +59,9 @@ pub const STATE_PROTOCOL: &str = "HY000";
 pub const STATE_CONNECTION: &str = "08001";
 /// An invalid authorization specification (ADR 0009 decision 8).
 pub const STATE_AUTHORIZATION: &str = "28000";
-/// The interactive consent wait expired or was cancelled (ADR 0009 decision 7).
+/// The interactive consent wait expired or was cancelled, and it backs a
+/// cancelled host-side acquisition (ADR 0009 decisions 7 and 11). The same
+/// state serves the mid-session acquisition window.
 pub const STATE_TIMEOUT: &str = "HY008";
 
 /// A host-side auth failure with the SQLSTATE the connect entrypoint posts.
@@ -132,7 +134,8 @@ impl AuthError {
         }
     }
 
-    /// The interactive consent wait expired or was cancelled.
+    /// The interactive consent wait expired or was cancelled, or a host-side
+    /// acquisition window was signalled (the mid-session refresh included).
     pub fn timeout(message: impl Into<String>) -> Self {
         Self {
             sql_state: STATE_TIMEOUT,
@@ -833,6 +836,24 @@ pub(crate) struct AcquisitionSeams<'a> {
     pub cancel: Option<&'a ConnectCancel>,
 }
 
+/// Classify a token-exchange result against the connect window.
+///
+/// A signalled window that aborted the exchange is the connect's own `HY008`,
+/// not a transport failure: the host-side cancel won before any endpoint
+/// result existed, and no discovery re-fetch may run for it (ADR 0009
+/// decisions 7 and 11).
+fn cancelled_acquisition(
+    cancel: Option<&dyn ExchangeCancel>,
+    result: Result<token::AccessToken, AuthError>,
+) -> Result<token::AccessToken, AuthError> {
+    match result {
+        Err(_) if cancel.is_some_and(|window| window.is_cancelled()) => Err(AuthError::timeout(
+            "the OAuth2 token acquisition was canceled",
+        )),
+        other => other,
+    }
+}
+
 /// Acquire one OAuth2 access token for the host connect slice (ADR 0009
 /// decisions 5-7).
 ///
@@ -893,6 +914,10 @@ pub(crate) fn acquire_oauth2(
         &refetch_clock,
     );
 
+    // A connect cancel aborts an in-flight token POST through the same
+    // whole-exchange seam the mid-session refresh uses (ADR 0009 decision 11).
+    let cancel = seams.cancel.map(|window| window as &dyn ExchangeCancel);
+
     let entry = cache.acquire(
         &key,
         now,
@@ -903,11 +928,15 @@ pub(crate) fn acquire_oauth2(
                     token::refresh_request(config, &token_endpoint, refresh_token.expose())?;
                 return refetch.guard(
                     token_discovered,
-                    token::exchange(
-                        transport,
-                        &request,
-                        config.http_timeout,
-                        &config.token_response_fields,
+                    cancelled_acquisition(
+                        cancel,
+                        token::exchange(
+                            transport,
+                            &request,
+                            config.http_timeout,
+                            &config.token_response_fields,
+                            cancel,
+                        ),
                     ),
                 );
             }
@@ -916,12 +945,16 @@ pub(crate) fn acquire_oauth2(
                     let request = token::client_credentials_request(config, &token_endpoint)?;
                     refetch.guard(
                         token_discovered,
-                        token::exchange(
-                        transport,
-                        &request,
-                        config.http_timeout,
-                        &config.token_response_fields,
-                    ),
+                        cancelled_acquisition(
+                            cancel,
+                            token::exchange(
+                                transport,
+                                &request,
+                                config.http_timeout,
+                                &config.token_response_fields,
+                                cancel,
+                            ),
+                        ),
                     )
                 }
                 Flow::AuthorizationCode => {
@@ -951,12 +984,16 @@ pub(crate) fn acquire_oauth2(
                     )?;
                     refetch.guard(
                         token_discovered,
-                        token::exchange(
-                        transport,
-                        &request,
-                        config.http_timeout,
-                        &config.token_response_fields,
-                    ),
+                        cancelled_acquisition(
+                            cancel,
+                            token::exchange(
+                                transport,
+                                &request,
+                                config.http_timeout,
+                                &config.token_response_fields,
+                                cancel,
+                            ),
+                        ),
                     )
                 }
                 Flow::DeviceCode => {
@@ -979,17 +1016,20 @@ pub(crate) fn acquire_oauth2(
                     // device-authorization request is not a token request.
                     let authorization =
                         device::request_authorization(config, transport, device_endpoint)?;
-                    let token = device::poll(
-                        config,
-                        transport,
-                        &token_endpoint,
-                        &authorization,
-                        device::DeviceRunner {
-                            presenter: device_seams.presenter,
-                            clock: device_seams.clock,
-                            browser: device_seams.browser,
-                            cancel: seams.cancel,
-                        },
+                    let token = cancelled_acquisition(
+                        cancel,
+                        device::poll(
+                            config,
+                            transport,
+                            &token_endpoint,
+                            &authorization,
+                            device::DeviceRunner {
+                                presenter: device_seams.presenter,
+                                clock: device_seams.clock,
+                                browser: device_seams.browser,
+                                cancel: seams.cancel,
+                            },
+                        ),
                     );
                     refetch.guard(token_discovered, token)
                 }
@@ -998,17 +1038,33 @@ pub(crate) fn acquire_oauth2(
         |refresh_token| {
             let token = token::refresh_request(config, &token_endpoint, refresh_token).and_then(
                 |request| {
-                    token::exchange(
-                        transport,
-                        &request,
-                        config.http_timeout,
-                        &config.token_response_fields,
+                    cancelled_acquisition(
+                        cancel,
+                        token::exchange(
+                            transport,
+                            &request,
+                            config.http_timeout,
+                            &config.token_response_fields,
+                            cancel,
+                        ),
                     )
                 },
             );
             refetch.guard(token_discovered, token)
         },
-    )?;
+    );
+    // A cancel that wins anywhere in the acquisition is the connect's `HY008`,
+    // whatever the inner call reported; the exchange itself already avoids the
+    // discovery re-fetch above (ADR 0009 decision 11).
+    let entry = match entry {
+        Ok(entry) => entry,
+        Err(_) if cancel.is_some_and(|window| window.is_cancelled()) => {
+            return Err(AuthError::timeout(
+                "the OAuth2 token acquisition was canceled",
+            ));
+        }
+        Err(error) => return Err(error),
+    };
 
     Ok(TokenAcquisition {
         auth: ResolvedAuth::OAuth2 {
@@ -1043,6 +1099,12 @@ pub(crate) struct RefreshContext {
     issuer: String,
     current: Mutex<Secret<String>>,
     refresh_token: Mutex<Option<Secret<String>>>,
+    /// The host-side acquisition window a DBC cancel signals (F7). The
+    /// blocking `POST` observes it, and it wraps the refresh frame; each of
+    /// the frame and retry boundaries closes it atomically with the cancel
+    /// check. `SQLCancelHandle(SQL_HANDLE_DBC, ...)` returns `SQL_SUCCESS`
+    /// with no DBC diagnostic while it is open (ADR 0009 decisions 6 and 11).
+    host: ConnectCancel,
 }
 
 impl RefreshContext {
@@ -1061,7 +1123,42 @@ impl RefreshContext {
             issuer,
             current: Mutex::new(access_token),
             refresh_token: Mutex::new(refresh_token),
+            host: ConnectCancel::new(),
         }
+    }
+
+    /// Open the host-side acquisition window. The guard closes it on every
+    /// return, including an unwinding panic caught at the FFI boundary.
+    pub(crate) fn begin_host_work(&self) -> HostWorkGuard<'_> {
+        self.host.begin();
+        HostWorkGuard(self)
+    }
+
+    fn finish_host_work(&self) {
+        self.host.finish();
+    }
+
+    /// Signal the host-side acquisition window. Returns whether it was open; a
+    /// signal after the retry began is the sidecar's in-flight path instead.
+    pub(crate) fn signal_host_work(&self) -> bool {
+        self.host.signal()
+    }
+
+    /// Close the host-side acquisition window, atomically reporting whether a
+    /// cancel was signalled while it was open. A signal after this close is
+    /// advisory; the acquisition won the race.
+    pub(crate) fn close_host_work(&self) -> bool {
+        self.host.close()
+    }
+
+    /// Whether a cancel won the host-side acquisition window.
+    pub(crate) fn host_work_cancelled(&self) -> bool {
+        self.host.is_cancelled()
+    }
+
+    /// The blocking exchange's cancellation seam.
+    fn cancel_signal(&self) -> &dyn ExchangeCancel {
+        &self.host
     }
 
     fn rejected(&self) -> Secret<String> {
@@ -1094,6 +1191,15 @@ impl RefreshContext {
     }
 }
 
+/// Closes a [`RefreshContext`] host-side acquisition window when dropped.
+pub(crate) struct HostWorkGuard<'a>(&'a RefreshContext);
+
+impl Drop for HostWorkGuard<'_> {
+    fn drop(&mut self) {
+        self.0.finish_host_work();
+    }
+}
+
 impl std::fmt::Debug for RefreshContext {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
@@ -1122,23 +1228,48 @@ pub(crate) struct RefreshedToken {
 /// fallback refresh token. It never starts an authorization-code, device-code,
 /// or client-credentials flow. An `invalid_grant` evicts the cache entry.
 pub(crate) fn refresh_oauth2(context: &RefreshContext) -> Result<RefreshedToken, AuthError> {
+    // A cancel that won before the token POST prevents the exchange entirely:
+    // the original operation owns `HY008` and nothing goes on the wire (F7).
+    if context.host_work_cancelled() {
+        return Err(AuthError::timeout(
+            "the OAuth2 access token refresh was canceled",
+        ));
+    }
     let now = unix_now();
     let rejected = context.rejected();
     let fallback = context.fallback_refresh();
     let transport = crate::oauth::http::transport(&context.config.http_policy);
     let refresh = |refresh_token: &str| -> Result<token::AccessToken, AuthError> {
+        // Re-check just before the POST: the cache may have done other work
+        // first, and a cancel during that work must still win.
+        if context.host_work_cancelled() {
+            return Err(AuthError::timeout(
+                "the OAuth2 access token refresh was canceled",
+            ));
+        }
         let Some(endpoint) = context.token_endpoint.as_deref() else {
             return Err(AuthError::authorization(
                 "the OAuth2 access token was rejected and no token endpoint is available to refresh it",
             ));
         };
         let request = token::refresh_request(&context.config, endpoint, refresh_token)?;
-        token::exchange(
+        // The POST observes the same window, so a cancel aborts the blocking
+        // request instead of waiting for the one whole-exchange deadline.
+        let result = token::exchange(
             &*transport,
             &request,
             context.config.http_timeout,
             &context.config.token_response_fields,
-        )
+            Some(context.cancel_signal()),
+        );
+        // A cancel that arrives while the POST was outstanding is observed
+        // before any further work; it never leaks into a refresh frame.
+        if context.host_work_cancelled() {
+            return Err(AuthError::timeout(
+                "the OAuth2 access token refresh was canceled",
+            ));
+        }
+        result
     };
 
     let entry = match context.cache_key {
@@ -2470,5 +2601,103 @@ mod tests {
         assert_eq!(field("redirect_uri"), Some(bound_redirect));
         assert_eq!(field("code_verifier"), Some(verifier.as_str()));
         assert_eq!(field("client_id"), Some("client"));
+    }
+
+    // ---- F7: the host-side acquisition cancellation window ----
+
+    fn refresh_window_context(unique: &str, timeout_ms: u64) -> RefreshContext {
+        let text = format!(
+            "OAuth2AccessToken=rejected-{unique};\
+             OAuth2RefreshToken=refresh-{unique};\
+             OAuth2ClientId=client-{unique};\
+             OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
+             OAuth2HttpTimeoutMs={timeout_ms}"
+        );
+        let config =
+            OAuth2Config::parse(&ConnectionString::parse(&text).expect("connection string"))
+                .expect("config");
+        RefreshContext::new(
+            config,
+            Some(format!("https://token-{unique}.invalid/token")),
+            None,
+            Secret::new(format!("rejected-{unique}")),
+            Some(Secret::new(format!("refresh-{unique}"))),
+            String::new(),
+        )
+    }
+
+    struct ScriptedGuard;
+
+    impl Drop for ScriptedGuard {
+        fn drop(&mut self) {
+            let _ = take_scripted_transport();
+        }
+    }
+
+    #[test]
+    fn the_host_side_acquisition_carries_the_connection_cancel_window() {
+        let _ = take_scripted_transport();
+        let _guard = ScriptedGuard;
+        let transport =
+            install_scripted_transport(ScriptedTransport::new().token(TokenMode::Stalled));
+        let context = refresh_window_context("window", 5000);
+        let window = context.begin_host_work();
+
+        let started = std::time::Instant::now();
+        let result = std::thread::scope(|scope| {
+            let exchange = scope.spawn(|| refresh_oauth2(&context));
+            // Wait until the stalled POST is on the wire, then signal the same
+            // window a DBC cancel signals.
+            let deadline = std::time::Instant::now() + Duration::from_secs(2);
+            while transport.token_requests().is_empty() {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "the stalled token POST never reached the transport"
+                );
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            assert!(
+                context.signal_host_work(),
+                "the acquisition window is open before the POST"
+            );
+            exchange.join().expect("the exchange thread finishes")
+        });
+        let error = result.err().expect("a signaled window aborts the exchange");
+        assert_eq!(error.sql_state, "HY008");
+        assert!(
+            started.elapsed() < Duration::from_secs(2),
+            "the window aborts the POST without waiting for the 5 s deadline"
+        );
+        assert_eq!(
+            transport.token_requests().len(),
+            1,
+            "the POST was attempted"
+        );
+        assert_eq!(
+            transport.token_requests()[0].timeout,
+            Duration::from_secs(5),
+            "the exchange carries the one configured whole-exchange deadline"
+        );
+        drop(window);
+    }
+
+    #[test]
+    fn cancel_before_the_token_post_skips_the_exchange_and_returns_hy008() {
+        let _ = take_scripted_transport();
+        let _guard = ScriptedGuard;
+        let transport = install_scripted_transport(ScriptedTransport::new());
+        let context = refresh_window_context("before", 5000);
+        let window = context.begin_host_work();
+        assert!(context.signal_host_work(), "the window is open");
+
+        let error = refresh_oauth2(&context)
+            .err()
+            .expect("a cancel before the POST skips the exchange");
+        assert_eq!(error.sql_state, "HY008");
+        assert!(
+            transport.token_requests().is_empty(),
+            "no token POST is written"
+        );
+        drop(window);
     }
 }
