@@ -54,7 +54,7 @@ public sealed class GrpcServerTests
     public async Task ServerPresentsIntermediateFromChainPem()
     {
         using TestChainPki pki = TestChainPki.Generate();
-        var factory = new TestSessionFactory();
+        var factory = new RouterSessionFactory();
         using GrpcBoundServer bound = GrpcBoundServer.Bind(
             GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
             factory);
