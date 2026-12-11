@@ -28,8 +28,8 @@ use crate::platform::encode_ansi;
 
 use super::common::{
     guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
-    handle_request_failure, operation_status, operation_succeeded, set_attribute_error,
-    write_attribute_output,
+    handle_request_failure, operation_status, operation_succeeded, request_attribute,
+    set_attribute_error, write_attribute_output,
 };
 use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
@@ -5819,25 +5819,7 @@ fn attribute_reply(
     env: &handles::Environment,
     body: request::Body,
 ) -> Result<AttributeResponse, SQLRETURN> {
-    match env.request(body, stmt.attributes.query_timeout()) {
-        Ok(response::Body::Attribute(reply)) => Ok(reply),
-        Ok(_) => {
-            stmt.diags.set(
-                "HY000",
-                0,
-                "The sidecar returned an unexpected response to an attribute request",
-            );
-            Err(SQL_ERROR)
-        }
-        Err(error) => Err(handle_request_failure(
-            &stmt.diags,
-            env,
-            &error,
-            "HYT01",
-            "08S01",
-            "Sidecar communication failed",
-        )),
-    }
+    request_attribute(&stmt.diags, env, body, stmt.attributes.query_timeout())
 }
 
 /// Forward a statement attribute set to the sidecar by its raw identifier and

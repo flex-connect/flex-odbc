@@ -186,6 +186,28 @@ impl ResponseFactory {
         }
     }
 
+    /// A successful `attribute` reply carrying a character get value.
+    pub fn attribute_text_success(text: String) -> AttributeResponse {
+        AttributeResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::Success as i32,
+            value: Some(attribute_response::Value::Text(text)),
+        }
+    }
+
+    /// An `attribute` reply reporting that the attribute holds no value.
+    pub fn attribute_no_data() -> AttributeResponse {
+        AttributeResponse {
+            success: false,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::NoData as i32,
+            value: None,
+        }
+    }
+
     /// A successful `attribute` reply that substituted a value (`01S02`).
     pub fn attribute_warning(value: u64) -> AttributeResponse {
         AttributeResponse {

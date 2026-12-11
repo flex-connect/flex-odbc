@@ -51,6 +51,18 @@ public interface SidecarBackend {
     /** Read one forwarded statement attribute by its raw identifier. */
     AttributeResponse getAttribute(long connectionId, long statementId, int attribute);
 
+    /**
+     * Store one forwarded connection attribute by its raw ODBC identifier and
+     * value; the backend owns the per-connection store and policy. Exactly one
+     * of {@code integer} and {@code text} is non-null; both null is the null
+     * ValuePtr.
+     */
+    AttributeResponse setConnectionAttribute(
+            long connectionId, int attribute, Long integer, String text);
+
+    /** Read one forwarded connection attribute by its raw identifier. */
+    AttributeResponse getConnectionAttribute(long connectionId, int attribute);
+
     OperationResponse prepare(long connectionId, long statementId, String query);
 
     DescribeParamResponse describeParam(

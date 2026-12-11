@@ -265,6 +265,19 @@ pub trait Backend {
         attribute: i32,
     ) -> AttributeResponse;
 
+    /// Store one forwarded connection attribute by its raw ODBC identifier and
+    /// value; the backend owns the per-connection store and policy.
+    fn set_connection_attribute(
+        &mut self,
+        connection_id: u64,
+        attribute: i32,
+        value: Option<set_attribute_request::Value>,
+    ) -> AttributeResponse;
+
+    /// Read one forwarded connection attribute by its raw ODBC identifier.
+    fn get_connection_attribute(&mut self, connection_id: u64, attribute: i32)
+    -> AttributeResponse;
+
     /// Answer a backend-specific connection information type (`SQLGetInfo`).
     fn get_info(&mut self, connection_id: u64, info_type: u32) -> GetInfoResponse;
 }

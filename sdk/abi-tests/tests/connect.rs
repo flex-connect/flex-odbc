@@ -3110,3 +3110,514 @@ fn config_failed_handles_free_without_a_sidecar() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 }
+
+/// Connection-scope attributes through the DLL: the host keeps the handle and
+/// state gates, forwards everything else to the sidecar (ADR 0012 decision 3),
+/// and the ANSI and wide forms share the policy.
+#[test]
+fn connection_attributes_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let report = temp.path().join("report.log");
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let set_attr: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetConnectAttr\0") }.expect("SQLSetConnectAttr");
+    let get_attr: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetConnectAttr\0") }.expect("SQLGetConnectAttr");
+    let set_attr_w: Symbol<'_, SetAttrFn> =
+        unsafe { library.get(b"SQLSetConnectAttrW\0") }.expect("SQLSetConnectAttrW");
+    let get_attr_w: Symbol<'_, GetAttrFn> =
+        unsafe { library.get(b"SQLGetConnectAttrW\0") }.expect("SQLGetConnectAttrW");
+
+    let frames = |line: &'static str| -> usize {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter(|candidate| *candidate == line)
+            .count()
+    };
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut length: i32 = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        // --- Forwarded attributes work before the connection is opened ---
+        let mut value: u32 = u32::MAX;
+        let get_default = get_attr(
+            dbc,
+            SQL_ATTR_ACCESS_MODE,
+            std::ptr::addr_of_mut!(value).cast(),
+            4,
+            &mut length,
+        );
+        assert_eq!(
+            get_default,
+            SQL_SUCCESS,
+            "diagnostics: {:?}",
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc)
+        );
+        assert_eq!(value, 0, "the ACCESS_MODE default is READ_WRITE");
+        let set_before = frames("request set_attribute");
+        let get_before = frames("request get_attribute");
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_ACCESS_MODE,
+                SQL_MODE_READ_ONLY as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(frames("request set_attribute"), set_before + 1);
+        value = u32::MAX;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_ACCESS_MODE,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, SQL_MODE_READ_ONLY as u32);
+        assert_eq!(frames("request get_attribute"), get_before + 1);
+
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_LOGIN_TIMEOUT, 30usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 15usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_PACKET_SIZE, 4096usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        // The integer path ignores StringLength; a negative timeout is HY024.
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_CONNECTION_TIMEOUT,
+                (-1isize) as *mut c_void,
+                7
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY024"
+        );
+        value = 0;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_CONNECTION_TIMEOUT,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, 15, "a rejected value leaves the stored one");
+        // Quiet mode round-trips a pointer-width value.
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_QUIET_MODE, 0x1234usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        let mut quiet: usize = 0;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_QUIET_MODE,
+                std::ptr::addr_of_mut!(quiet).cast(),
+                std::mem::size_of::<usize>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(quiet, 0x1234);
+
+        // --- Host-owned gates send no frame ---
+        let set_before = frames("request set_attribute");
+        let get_before = frames("request get_attribute");
+        let mut dead: u32 = 0;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_CONNECTION_DEAD,
+                std::ptr::addr_of_mut!(dead).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(dead, 1, "SQL_CD_TRUE");
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_CONNECTION_DEAD, std::ptr::null_mut(), 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY092"
+        );
+        assert_eq!(
+            frames("request set_attribute"),
+            set_before,
+            "the read-only CONNECTION_DEAD set sends no frame"
+        );
+        assert_eq!(
+            frames("request get_attribute"),
+            get_before,
+            "the CONNECTION_DEAD get sends no frame"
+        );
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_CONNECTION_DEAD,
+                std::ptr::addr_of_mut!(dead).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(dead, 0, "SQL_CD_FALSE");
+        // Packet size is a pre-connect attribute.
+        let set_before = frames("request set_attribute");
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_PACKET_SIZE, 8192usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY011"
+        );
+        assert_eq!(
+            frames("request set_attribute"),
+            set_before,
+            "the post-connect packet-size gate sends no frame"
+        );
+        value = 0;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_PACKET_SIZE,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, 4096);
+
+        // --- CURRENT_CATALOG is character-valued with byte lengths ---
+        let mut unset = [0xFFu8; 8];
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                unset.as_mut_ptr().cast(),
+                8,
+                &mut length,
+            ),
+            SQL_NO_DATA
+        );
+        let mut catalog = b"sales\0".to_vec();
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                catalog.as_mut_ptr().cast(),
+                -3,
+            ),
+            SQL_SUCCESS
+        );
+        let mut buffer = [0xFFu8; 8];
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                buffer.as_mut_ptr().cast(),
+                8,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 5);
+        assert_eq!(&buffer[..6], b"sales\0");
+        let mut small = [0xFFu8; 4];
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                small.as_mut_ptr().cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            b"01004"
+        );
+        assert_eq!(length, 5);
+        assert_eq!(&small[..3], b"sal");
+        // A null pointer is HY009 and a negative length is HY090.
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_CURRENT_CATALOG, std::ptr::null_mut(), 0,),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY009"
+        );
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                catalog.as_mut_ptr().cast(),
+                -5,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HY090"
+        );
+        // An empty catalog stores and reads back length 0.
+        let mut empty = b"\0".to_vec();
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_CURRENT_CATALOG, empty.as_mut_ptr().cast(), 0,),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                buffer.as_mut_ptr().cast(),
+                8,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 0);
+
+        // --- Wide forms share the policy ---
+        assert_eq!(
+            set_attr_w(
+                dbc,
+                SQL_ATTR_ACCESS_MODE,
+                SQL_MODE_READ_ONLY as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        value = 0;
+        assert_eq!(
+            get_attr_w(
+                dbc,
+                SQL_ATTR_ACCESS_MODE,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, SQL_MODE_READ_ONLY as u32);
+        let mut wide_catalog = wide("cat");
+        assert_eq!(
+            set_attr_w(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                wide_catalog.as_mut_ptr().cast(),
+                6,
+            ),
+            SQL_SUCCESS
+        );
+        let mut wide_output = [0xFFFFu16; 8];
+        assert_eq!(
+            get_attr_w(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                wide_output.as_mut_ptr().cast(),
+                16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 6);
+        assert_eq!(&wide_output[..4], wide("cat").as_slice());
+
+        // --- Error mapping ---
+        // Autocommit off is recognized but unimplemented.
+        assert_eq!(
+            set_attr(dbc, SQL_ATTR_AUTOCOMMIT, std::ptr::null_mut(), 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HYC00"
+        );
+        // A defined but unimplemented attribute is HYC00, not unknown.
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::dangling_mut::<c_void>(),
+                0
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"HYC00"
+        );
+        // An unknown identifier and a statement-only id are HY092.
+        for attribute in [9999, SQL_ATTR_QUERY_TIMEOUT] {
+            assert_eq!(
+                get_attr(
+                    dbc,
+                    attribute,
+                    std::ptr::addr_of_mut!(value).cast(),
+                    4,
+                    &mut length,
+                ),
+                SQL_ERROR
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+                *b"HY092"
+            );
+        }
+
+        // --- A pending result set gates CURRENT_CATALOG with 24000 ---
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+        let mut query = b"select customer_id from customers\0".to_vec();
+        assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+        let set_before = frames("request set_attribute");
+        assert_eq!(
+            set_attr(
+                dbc,
+                SQL_ATTR_CURRENT_CATALOG,
+                catalog.as_mut_ptr().cast(),
+                -3,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"24000"
+        );
+        assert_eq!(
+            frames("request set_attribute"),
+            set_before,
+            "the pending-result gate sends no frame"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+
+        // A null connection handle is invalid.
+        assert_eq!(
+            get_attr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ACCESS_MODE,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_INVALID_HANDLE
+        );
+
+        // --- Forwarded values survive disconnect; dead flips back ---
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_CONNECTION_DEAD,
+                std::ptr::addr_of_mut!(dead).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(dead, 1, "SQL_CD_TRUE");
+        value = 0;
+        assert_eq!(
+            get_attr(
+                dbc,
+                SQL_ATTR_ACCESS_MODE,
+                std::ptr::addr_of_mut!(value).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, SQL_MODE_READ_ONLY as u32);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+
+    env_guard.remove("MOCK_SIDECAR_REPORT");
+    env_guard.remove("MOCK_SIDECAR_MODE");
+    env_guard.remove("MOCK_SIDECAR_SQLSTATE");
+}

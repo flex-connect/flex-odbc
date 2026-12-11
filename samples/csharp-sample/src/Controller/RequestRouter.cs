@@ -272,18 +272,37 @@ internal static class RequestRouter
             case Request.BodyOneofCase.SetAttribute:
             {
                 SetAttributeRequest set = request.SetAttribute;
-                AttributeResponse reply = set.Scope == AttributeScope.Statement
-                    ? StatementHandler.SetAttribute(
+                AttributeResponse reply;
+                if (set.Scope == AttributeScope.Statement)
+                {
+                    reply = StatementHandler.SetAttribute(
                         backend,
                         set.ConnectionId,
                         set.StatementId,
                         set.Attribute,
                         set.ValueCase == SetAttributeRequest.ValueOneofCase.Integer
                             ? set.Integer
-                            : null)
-                    : ResponseFactory.AttributeFailure(
+                            : null);
+                }
+                else if (set.Scope == AttributeScope.Connection)
+                {
+                    reply = ConnectionHandler.SetAttribute(
+                        backend,
+                        set.ConnectionId,
+                        set.Attribute,
+                        set.ValueCase == SetAttributeRequest.ValueOneofCase.Integer
+                            ? set.Integer
+                            : null,
+                        set.ValueCase == SetAttributeRequest.ValueOneofCase.Text
+                            ? set.Text
+                            : null);
+                }
+                else
+                {
+                    reply = ResponseFactory.AttributeFailure(
                         "HY092",
                         "unsupported attribute scope");
+                }
                 return new RoutingResult(
                     ResponseFactory.Attribute(request.RequestId, reply),
                     Close: false);
@@ -291,15 +310,28 @@ internal static class RequestRouter
             case Request.BodyOneofCase.GetAttribute:
             {
                 GetAttributeRequest get = request.GetAttribute;
-                AttributeResponse reply = get.Scope == AttributeScope.Statement
-                    ? StatementHandler.GetAttribute(
+                AttributeResponse reply;
+                if (get.Scope == AttributeScope.Statement)
+                {
+                    reply = StatementHandler.GetAttribute(
                         backend,
                         get.ConnectionId,
                         get.StatementId,
-                        get.Attribute)
-                    : ResponseFactory.AttributeFailure(
+                        get.Attribute);
+                }
+                else if (get.Scope == AttributeScope.Connection)
+                {
+                    reply = ConnectionHandler.GetAttribute(
+                        backend,
+                        get.ConnectionId,
+                        get.Attribute);
+                }
+                else
+                {
+                    reply = ResponseFactory.AttributeFailure(
                         "HY092",
                         "unsupported attribute scope");
+                }
                 return new RoutingResult(
                     ResponseFactory.Attribute(request.RequestId, reply),
                     Close: false);

@@ -1,12 +1,12 @@
-//! SDK conformance: host-local `SQLSetConnectAttr`/`SQLGetConnectAttr`.
+//! SDK conformance: `SQLSetConnectAttr`/`SQLGetConnectAttr`.
 //!
-//! These attributes send no sidecar frame. The file pins the default values,
-//! the record-and-read-back attributes (`SQL_ATTR_ACCESS_MODE`,
-//! `SQL_ATTR_LOGIN_TIMEOUT`, `SQL_ATTR_PACKET_SIZE`, `SQL_ATTR_QUIET_MODE`,
-//! `SQL_ATTR_CURRENT_CATALOG`), the read-only `SQL_ATTR_CONNECTION_DEAD`, and
-//! the reference's error mapping: an unknown attribute is `HY092`, an
-//! unimplemented behavior is `HYC00`, an illegal value is `HY024`, and a stale
-//! handle is `SQL_INVALID_HANDLE`.
+//! The host keeps only the handle and state gates (the pending-result `24000`,
+//! the post-connect `HY011`, the read-only `CONNECTION_DEAD`) and forwards
+//! every other identifier to the sidecar (ADR 0012 decision 3). The file pins
+//! the forwarded policy through the mock, the host-owned gates, the
+//! pre-connect/post-disconnect behavior, and the reference's error mapping: an
+//! unknown attribute is `HY092`, an unimplemented behavior is `HYC00`, an
+//! illegal value is `HY024`, and a stale handle is `SQL_INVALID_HANDLE`.
 
 use flex_odbc_test_harness::*;
 
@@ -47,6 +47,25 @@ fn get_text(dbc: SQLHDBC, attribute: SQLINTEGER, buffer: &mut [u8]) -> (SQLRETUR
         )
     };
     (return_code, length)
+}
+
+fn connect_dbc(dbc: SQLHDBC) {
+    let mut input = b"DSN=mock;\0".to_vec();
+    let mut out = [0u8; 128];
+    let (connected, _) = driver_connect(dbc, &mut input, &mut out);
+    assert_eq!(
+        connected,
+        SQL_SUCCESS,
+        "connect: {}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+}
+
+fn report_count(report: &str, line: &str) -> usize {
+    report
+        .lines()
+        .filter(|candidate| *candidate == line)
+        .count()
 }
 
 #[test]
@@ -300,5 +319,394 @@ fn connection_attributes() {
     );
 
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// The forwarded connection attributes follow the sidecar policy (ADR 0012
+/// decision 3) and each call reaches the sidecar.
+#[test]
+fn connection_attributes_forwarded_policy() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+
+    // ACCESS_MODE defaults to READ_WRITE, stores READ_ONLY, and each call is
+    // visible in the report.
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_ACCESS_MODE),
+        (SQL_SUCCESS, SQL_MODE_READ_WRITE as SQLUINTEGER)
+    );
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    let get_before = report_count(&sidecar.reported(), "request get_attribute");
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_ONLY),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before + 1
+    );
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_ACCESS_MODE),
+        (SQL_SUCCESS, SQL_MODE_READ_ONLY as SQLUINTEGER)
+    );
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_attribute"),
+        get_before + 1
+    );
+    assert_eq!(set_attribute(dbc, SQL_ATTR_ACCESS_MODE, 99), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid access mode");
+
+    // The timeouts store and read back; a negative value leaves the prior
+    // value in place.
+    assert_eq!(set_attribute(dbc, SQL_ATTR_LOGIN_TIMEOUT, 30), SQL_SUCCESS);
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_LOGIN_TIMEOUT), (SQL_SUCCESS, 30));
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 45),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, -1),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "negative connection timeout");
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_CONNECTION_TIMEOUT),
+        (SQL_SUCCESS, 45)
+    );
+
+    // Autocommit and transaction isolation accept only their supported value.
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "autocommit off");
+    assert_eq!(set_attribute(dbc, SQL_ATTR_AUTOCOMMIT, 99), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid autocommit");
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_AUTOCOMMIT),
+        (SQL_SUCCESS, SQL_AUTOCOMMIT_ON as SQLUINTEGER)
+    );
+    for value in [
+        SQL_TXN_READ_UNCOMMITTED,
+        SQL_TXN_REPEATABLE_READ,
+        SQL_TXN_SERIALIZABLE,
+    ] {
+        assert_eq!(
+            set_attribute(dbc, SQL_ATTR_TXN_ISOLATION, value),
+            SQL_ERROR,
+            "isolation {value}"
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "unsupported isolation");
+    }
+    assert_eq!(set_attribute(dbc, SQL_ATTR_TXN_ISOLATION, 99), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid isolation");
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_TXN_ISOLATION),
+        (SQL_SUCCESS, SQL_TXN_READ_COMMITTED as SQLUINTEGER)
+    );
+
+    // Async enable and disconnect behavior accept only their default value.
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "async on");
+    assert_eq!(set_attribute(dbc, SQL_ATTR_ASYNC_ENABLE, 2), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid async enable");
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_ASYNC_ENABLE),
+        (SQL_SUCCESS, SQL_ASYNC_ENABLE_OFF as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(
+            dbc,
+            SQL_ATTR_DISCONNECT_BEHAVIOR,
+            SQL_DRIVER_PROMPT as isize
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "disconnect prompt");
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_DISCONNECT_BEHAVIOR, 99),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY024", "invalid disconnect behavior");
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_DISCONNECT_BEHAVIOR),
+        (SQL_SUCCESS, SQL_DRIVER_NOPROMPT as SQLUINTEGER)
+    );
+
+    // AUTO_IPD is read-only and reports 0.
+    assert_eq!(set_attribute(dbc, SQL_ATTR_AUTO_IPD, 0), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY092", "read-only auto IPD");
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_AUTO_IPD), (SQL_SUCCESS, 0));
+
+    // The Driver Manager's attributes are HYC00 on set and get.
+    for attribute in [
+        SQL_ATTR_METADATA_ID,
+        SQL_ATTR_TRACE,
+        SQL_ATTR_TRACEFILE,
+        SQL_ATTR_TRANSLATE_LIB,
+        SQL_ATTR_TRANSLATE_OPTION,
+        SQL_ATTR_ODBC_CURSORS,
+        SQL_ATTR_ENLIST_IN_DTC,
+        SQL_ATTR_ENLIST_IN_XA,
+    ] {
+        assert_eq!(
+            set_attribute(dbc, attribute, 0),
+            SQL_ERROR,
+            "set {attribute}"
+        );
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "managed attribute");
+        assert_eq!(get_uinteger(dbc, attribute).0, SQL_ERROR, "get {attribute}");
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "HYC00", "managed attribute get");
+    }
+
+    // An unknown identifier and a statement-only id at connection scope are
+    // HY092 on set and get.
+    for attribute in [9999, SQL_ATTR_QUERY_TIMEOUT] {
+        assert_eq!(set_attribute(dbc, attribute, 0), SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY092", "unknown connection attribute");
+        assert_eq!(get_uinteger(dbc, attribute).0, SQL_ERROR);
+        expect_sqlstate(
+            SQL_HANDLE_DBC,
+            dbc,
+            "HY092",
+            "unknown connection attribute get",
+        );
+    }
+
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// Forwarded values set before `SQLDriverConnect` survive `SQLDisconnect`, and
+/// each connection has its own store.
+#[test]
+fn connection_attributes_before_connect_and_after_disconnect() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let first = alloc_connect(env);
+    let second = alloc_connect(env);
+
+    assert_eq!(
+        set_attribute(first, SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_ONLY),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(first, SQL_ATTR_ACCESS_MODE),
+        (SQL_SUCCESS, SQL_MODE_READ_ONLY as SQLUINTEGER)
+    );
+    // The second, never-connected connection has an independent store.
+    assert_eq!(
+        get_uinteger(second, SQL_ATTR_ACCESS_MODE),
+        (SQL_SUCCESS, SQL_MODE_READ_WRITE as SQLUINTEGER)
+    );
+
+    connect_dbc(first);
+    assert_eq!(disconnect(first), SQL_SUCCESS);
+    // The stored value persists across connect and disconnect.
+    assert_eq!(
+        get_uinteger(first, SQL_ATTR_ACCESS_MODE),
+        (SQL_SUCCESS, SQL_MODE_READ_ONLY as SQLUINTEGER)
+    );
+    assert_eq!(
+        get_uinteger(second, SQL_ATTR_ACCESS_MODE),
+        (SQL_SUCCESS, SQL_MODE_READ_WRITE as SQLUINTEGER)
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_DBC, first), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, second), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// `SQL_ATTR_CONNECTION_DEAD` is answered by the host and sends no frame.
+#[test]
+fn connection_attributes_connection_dead_is_host_owned() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    let get_before = report_count(&sidecar.reported(), "request get_attribute");
+    // An allocated-but-unconnected DBC reports dead.
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_CONNECTION_DEAD),
+        (SQL_SUCCESS, SQL_CD_TRUE as SQLUINTEGER)
+    );
+    assert_eq!(set_attribute(dbc, SQL_ATTR_CONNECTION_DEAD, 0), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY092", "read-only connection dead");
+
+    connect_dbc(dbc);
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_CONNECTION_DEAD),
+        (SQL_SUCCESS, SQL_CD_FALSE as SQLUINTEGER)
+    );
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_CONNECTION_DEAD),
+        (SQL_SUCCESS, SQL_CD_TRUE as SQLUINTEGER)
+    );
+
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before,
+        "the read-only set sends no frame"
+    );
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_attribute"),
+        get_before,
+        "the host-owned get sends no frame"
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// A sidecar rejection of a host-legal forwarded value is mapped from the
+/// reply, proving the host does not pre-check it (ADR 0012 decision 5).
+#[test]
+fn connection_attributes_sidecar_failure_is_mapped() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("set-attribute-fail");
+    config.set_env("MOCK_SIDECAR_SQLSTATE", "42000");
+    config.set_env(
+        "MOCK_SIDECAR_MESSAGE",
+        "mock connection attribute rejection",
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_ONLY),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "42000", "set_attribute failure");
+    assert!(
+        diagnostics(SQL_HANDLE_DBC, dbc).contains("mock connection attribute rejection"),
+        "the sidecar's message is reported"
+    );
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+
+    config.set_mode("get-attribute-fail");
+    config.set_env("MOCK_SIDECAR_SQLSTATE", "HY096");
+    config.set_env(
+        "MOCK_SIDECAR_MESSAGE",
+        "mock connection attribute get rejection",
+    );
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    assert_eq!(get_uinteger(dbc, SQL_ATTR_ACCESS_MODE).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "HY096", "get_attribute failure");
+    assert!(
+        diagnostics(SQL_HANDLE_DBC, dbc).contains("mock connection attribute get rejection"),
+        "the sidecar's message is reported on get"
+    );
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// A sidecar that dies during a forwarded connection attribute call is `08S01`
+/// and shuts the sidecar down.
+#[test]
+fn connection_attributes_transport_failure() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("die-after-connect");
+    let env = alloc_env();
+    let pid = config.read_pid();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_ONLY),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_DBC, dbc, "08S01", "attribute transport failure");
+    assert!(
+        process_exited(pid),
+        "an attribute transport failure must shut the sidecar down"
+    );
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// Null, wrong-type, and freed DBC handles are `SQL_INVALID_HANDLE` with no
+/// diagnostic.
+#[test]
+fn connection_attributes_invalid_handles() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    // SAFETY: the null handle is not a token the registry knows.
+    assert_eq!(
+        unsafe {
+            SQLSetConnectAttr(
+                std::ptr::null_mut(),
+                SQL_ATTR_ACCESS_MODE,
+                SQL_MODE_READ_ONLY as SQLPOINTER,
+                0,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+    // SAFETY: the environment handle is a live token of the wrong type, which
+    // is not in the connection registry.
+    assert_eq!(
+        unsafe {
+            SQLSetConnectAttr(
+                env,
+                SQL_ATTR_ACCESS_MODE,
+                SQL_MODE_READ_ONLY as SQLPOINTER,
+                0,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+    let mut value: SQLUINTEGER = 0;
+    let mut length: SQLINTEGER = 0;
+    // SAFETY: the environment handle is a live token of the wrong type.
+    assert_eq!(
+        unsafe {
+            SQLGetConnectAttr(
+                env,
+                SQL_ATTR_ACCESS_MODE,
+                std::ptr::addr_of_mut!(value).cast(),
+                std::mem::size_of::<SQLUINTEGER>() as SQLINTEGER,
+                &mut length,
+            )
+        },
+        SQL_INVALID_HANDLE
+    );
+
+    // A freed connection handle is invalid for both.
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(
+        set_attribute(dbc, SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_ONLY),
+        SQL_INVALID_HANDLE
+    );
+    assert_eq!(
+        get_uinteger(dbc, SQL_ATTR_ACCESS_MODE).0,
+        SQL_INVALID_HANDLE
+    );
+
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }

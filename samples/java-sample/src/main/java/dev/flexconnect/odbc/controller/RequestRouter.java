@@ -322,31 +322,49 @@ public final class RequestRouter {
                 break;
             case SET_ATTRIBUTE: {
                 SetAttributeRequest set = request.getSetAttribute();
-                AttributeResponse reply =
-                    set.getScope() == AttributeScope.ATTRIBUTE_SCOPE_STATEMENT
-                        ? StatementHandler.setAttribute(
+                AttributeResponse reply;
+                if (set.getScope() == AttributeScope.ATTRIBUTE_SCOPE_STATEMENT) {
+                    reply = StatementHandler.setAttribute(
                             backend,
                             set.getConnectionId(),
                             set.getStatementId(),
                             set.getAttribute(),
                             set.getValueCase() == SetAttributeRequest.ValueCase.INTEGER
-                                ? set.getInteger() : null)
-                        : ResponseFactory.attributeFailure(
+                                ? set.getInteger() : null);
+                } else if (set.getScope() == AttributeScope.ATTRIBUTE_SCOPE_CONNECTION) {
+                    reply = ConnectionHandler.setAttribute(
+                            backend,
+                            set.getConnectionId(),
+                            set.getAttribute(),
+                            set.getValueCase() == SetAttributeRequest.ValueCase.INTEGER
+                                ? set.getInteger() : null,
+                            set.getValueCase() == SetAttributeRequest.ValueCase.TEXT
+                                ? set.getText() : null);
+                } else {
+                    reply = ResponseFactory.attributeFailure(
                             "HY092", "unsupported attribute scope");
+                }
                 response = ResponseFactory.attribute(request.getRequestId(), reply);
                 break;
             }
             case GET_ATTRIBUTE: {
                 GetAttributeRequest get = request.getGetAttribute();
-                AttributeResponse reply =
-                    get.getScope() == AttributeScope.ATTRIBUTE_SCOPE_STATEMENT
-                        ? StatementHandler.getAttribute(
+                AttributeResponse reply;
+                if (get.getScope() == AttributeScope.ATTRIBUTE_SCOPE_STATEMENT) {
+                    reply = StatementHandler.getAttribute(
                             backend,
                             get.getConnectionId(),
                             get.getStatementId(),
-                            get.getAttribute())
-                        : ResponseFactory.attributeFailure(
+                            get.getAttribute());
+                } else if (get.getScope() == AttributeScope.ATTRIBUTE_SCOPE_CONNECTION) {
+                    reply = ConnectionHandler.getAttribute(
+                            backend,
+                            get.getConnectionId(),
+                            get.getAttribute());
+                } else {
+                    reply = ResponseFactory.attributeFailure(
                             "HY092", "unsupported attribute scope");
+                }
                 response = ResponseFactory.attribute(request.getRequestId(), reply);
                 break;
             }

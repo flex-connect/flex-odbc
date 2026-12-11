@@ -3,8 +3,9 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    AllocConnectRequest, ConnectRequest, DisconnectRequest, FreeConnectRequest, FreeEnvRequest,
-    OAuth2Provider, request, response,
+    AllocConnectRequest, AttributeScope, ConnectRequest, DisconnectRequest, FreeConnectRequest,
+    FreeEnvRequest, GetAttributeRequest, OAuth2Provider, SetAttributeRequest, attribute_response,
+    request, response, set_attribute_request,
 };
 
 use crate::odbc::attributes::AttributeValue;
@@ -15,8 +16,8 @@ use crate::odbc::*;
 use crate::setup_engine::dsn::ConnectionString;
 
 use super::common::{
-    guard, guard_with_handle, handle_operation, handle_operation_ref, handle_request_failure,
-    operation_succeeded, set_attribute_error, write_attribute_output,
+    guard, guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
+    handle_request_failure, operation_succeeded, request_attribute, write_attribute_output,
 };
 use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
@@ -1745,6 +1746,13 @@ pub unsafe extern "system" fn SQLSetConnectAttrW(
 
 /// Shared body of `SQLSetConnectAttr` / `SQLSetConnectAttrW`.
 ///
+/// The host keeps only the ABI gates its own machinery needs: the pending
+/// result `24000` for the catalog, the post-connect `HY011` for the packet
+/// size, and the read-only `HY092` for `SQL_ATTR_CONNECTION_DEAD`. Every other
+/// identifier is forwarded to the sidecar by its raw value (ADR 0012 decision
+/// 3); only the catalog's application pointer is read, and its value travels
+/// as `text` or the `null` oneof.
+///
 /// # Safety
 ///
 /// For `SQL_ATTR_CURRENT_CATALOG`, `value_pointer` must be null or point at
@@ -1767,7 +1775,8 @@ unsafe fn set_connect_attr(
 
     // The reference forbids changing the catalog while a result set is
     // pending (`24000`), and packet size is a pre-connect attribute
-    // (`HY011` once connected).
+    // (`HY011` once connected). Both run before the value check and send no
+    // frame.
     if attribute == SQL_ATTR_CURRENT_CATALOG && has_pending_result_set(&dbc) {
         dbc.diags
             .set("24000", 0, "Invalid cursor state: a result set is pending");
@@ -1781,52 +1790,81 @@ unsafe fn set_connect_attr(
         );
         return SQL_ERROR;
     }
+    // `SQL_ATTR_CONNECTION_DEAD` is read-only and answered by the host.
+    if attribute == SQL_ATTR_CONNECTION_DEAD {
+        dbc.diags.set(
+            "HY092",
+            0,
+            "Invalid attribute/option identifier: the attribute is read-only",
+        );
+        return SQL_ERROR;
+    }
 
-    let result = if attribute == SQL_ATTR_CURRENT_CATALOG {
+    let value = if attribute == SQL_ATTR_CURRENT_CATALOG {
         if value_pointer.is_null() {
-            dbc.diags.set("HY009", 0, "Invalid use of null pointer");
-            return SQL_ERROR;
-        }
-        let read = if wide {
-            if string_length < 0 && string_length != SQL_NTS as SQLINTEGER {
-                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
-                return SQL_ERROR;
-            }
-            if string_length >= 0 && string_length % 2 != 0 {
-                // Reference gap: an odd byte count is not a whole UTF-16 unit.
-                dbc.diags.set("HY090", 0, "Invalid string or buffer length");
-                return SQL_ERROR;
-            }
-            let units = if string_length == SQL_NTS as SQLINTEGER {
-                string_length
-            } else {
-                string_length / 2
-            };
-            // SAFETY: the caller guarantees the pointer/unit pair is valid.
-            unsafe { read_wide_string(value_pointer.cast(), units) }
+            set_attribute_request::Value::Null(true)
         } else {
-            // SAFETY: the caller guarantees the pointer/length pair is valid.
-            unsafe { read_string(value_pointer.cast(), string_length) }
-        };
-        match read {
-            Ok(catalog) => dbc.attributes.set_catalog(catalog),
-            Err(error) => {
-                dbc.diags.set(
-                    "HY090",
-                    0,
-                    format!("Invalid current catalog value: {error}"),
-                );
-                return SQL_ERROR;
+            let read = if wide {
+                if string_length < 0 && string_length != SQL_NTS as SQLINTEGER {
+                    dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                    return SQL_ERROR;
+                }
+                if string_length >= 0 && string_length % 2 != 0 {
+                    // Reference gap: an odd byte count is not a whole UTF-16
+                    // unit.
+                    dbc.diags.set("HY090", 0, "Invalid string or buffer length");
+                    return SQL_ERROR;
+                }
+                let units = if string_length == SQL_NTS as SQLINTEGER {
+                    string_length
+                } else {
+                    string_length / 2
+                };
+                // SAFETY: the caller guarantees the pointer/unit pair is valid.
+                unsafe { read_wide_string(value_pointer.cast(), units) }
+            } else {
+                // SAFETY: the caller guarantees the pointer/length pair is valid.
+                unsafe { read_string(value_pointer.cast(), string_length) }
+            };
+            match read {
+                Ok(text) => set_attribute_request::Value::Text(text),
+                Err(error) => {
+                    dbc.diags.set(
+                        "HY090",
+                        0,
+                        format!("Invalid current catalog value: {error}"),
+                    );
+                    return SQL_ERROR;
+                }
             }
         }
     } else {
-        dbc.attributes
-            .set_integer(attribute, value_pointer as isize)
+        set_attribute_request::Value::Integer(value_pointer as usize as u64)
     };
 
-    match result {
-        Ok(()) => SQL_SUCCESS,
-        Err(error) => set_attribute_error(&dbc.diags, error),
+    let Some(env) = handles::get_env(dbc.env) else {
+        dbc.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+    let body = request::Body::SetAttribute(SetAttributeRequest {
+        scope: AttributeScope::Connection as i32,
+        connection_id: dbc.connection_id,
+        statement_id: 0,
+        attribute,
+        value: Some(value),
+    });
+    match request_attribute(&dbc.diags, &env, body, dbc.attributes.connection_timeout()) {
+        Ok(reply) => {
+            let return_code = handle_attribute_reply(&dbc.diags, &reply);
+            if matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO) {
+                // Only a successful forwarded set changes the deadline mirror.
+                dbc.attributes
+                    .record_timeout(attribute, value_pointer as isize);
+            }
+            return_code
+        }
+        Err(code) => code,
     }
 }
 
@@ -1889,6 +1927,12 @@ pub unsafe extern "system" fn SQLGetConnectAttrW(
 
 /// Shared body of `SQLGetConnectAttr` / `SQLGetConnectAttrW`.
 ///
+/// `SQL_ATTR_CONNECTION_DEAD` is answered by the host from the connection
+/// state. Every other identifier is forwarded to the sidecar, which owns the
+/// per-connection store and readback; `NO_DATA` (an unset catalog) is returned
+/// before any buffer check. Integer output keeps [`value_width`]'s ANSI
+/// widths, and the catalog uses the byte-counted wide output rule.
+///
 /// # Safety
 ///
 /// `value_pointer` must be null or writable for the attribute's output width
@@ -1916,15 +1960,40 @@ unsafe fn get_connect_attr(
         } else {
             SQL_CD_TRUE
         })
-    } else if attribute == SQL_ATTR_CURRENT_CATALOG && dbc.attributes.catalog().is_none() {
-        // The reference: an attribute with no default that was never set
-        // returns SQL_NO_DATA.
-        dbc.diags.record_return(SQL_NO_DATA);
-        return SQL_NO_DATA;
     } else {
-        match dbc.attributes.get(attribute) {
-            Ok(value) => value,
-            Err(error) => return set_attribute_error(&dbc.diags, error),
+        let Some(env) = handles::get_env(dbc.env) else {
+            dbc.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+        let body = request::Body::GetAttribute(GetAttributeRequest {
+            scope: AttributeScope::Connection as i32,
+            connection_id: dbc.connection_id,
+            statement_id: 0,
+            attribute,
+        });
+        let reply =
+            match request_attribute(&dbc.diags, &env, body, dbc.attributes.connection_timeout()) {
+                Ok(reply) => reply,
+                Err(code) => return code,
+            };
+        match handle_attribute_reply(&dbc.diags, &reply) {
+            SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
+                Some(attribute_response::Value::Integer(value)) => {
+                    AttributeValue::Integer(value as isize)
+                }
+                Some(attribute_response::Value::Text(text)) => AttributeValue::Text(text),
+                Some(attribute_response::Value::Null(_)) | None => {
+                    dbc.diags
+                        .set("HY000", 0, "The sidecar returned no attribute value");
+                    return SQL_ERROR;
+                }
+            },
+            SQL_NO_DATA => {
+                dbc.diags.record_return(SQL_NO_DATA);
+                return SQL_NO_DATA;
+            }
+            code => return code,
         }
     };
     // SAFETY: forwarded from the caller.

@@ -138,13 +138,13 @@ class AttributePolicyTest {
     }
 
     @Test
-    void nonStatementScopeIsRejected() {
+    void unspecifiedScopeIsRejected() {
         CsvBackend backend = TestData.backend();
         Request request = Request.newBuilder()
             .setProtocolVersion(1)
             .setRequestId(23)
             .setSetAttribute(SetAttributeRequest.newBuilder()
-                .setScope(AttributeScope.ATTRIBUTE_SCOPE_CONNECTION)
+                .setScope(AttributeScope.ATTRIBUTE_SCOPE_UNSPECIFIED)
                 .setConnectionId(1)
                 .setStatementId(1)
                 .setAttribute(SQL_ATTR_NOSCAN)
