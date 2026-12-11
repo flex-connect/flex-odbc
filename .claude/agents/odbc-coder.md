@@ -28,7 +28,8 @@ You are the coder for flex-odbc.
   capture that contradicts the reference is a documented deviation in
   `docs/deferred.md`, never the expectation. Escalate only when the reference
   is genuinely ambiguous. Never edit the baseline to make a test pass.
-- Do not create a git worktree. The architect chooses isolation (roadmap D5).
+- Work in the task worktree and branch the architect provides (roadmap D5);
+  do not create or switch worktrees yourself.
 - Edit existing files. Use Write only for new files.
 - While iterating, run only the affected tests quietly (`cargo test -q -p
   <crate> --test <name> -- --test-threads=1`, or a `--replay`-only harness

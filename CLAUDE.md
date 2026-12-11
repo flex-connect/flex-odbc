@@ -152,7 +152,7 @@ task; the main session is only the scheduler.
   run the tester and coder in parallel on the same function. The fixture is
   the contract and precedes implementation (D2); both edit shared files and
   the same build tree (D5).
-- Parallelism is only independent functions on architect-chosen worktrees with
+- Parallelism is only independent functions on disjoint worktrees with
   disjoint shared files, or read-only reviewer fan-out. Same-tree
   `cargo`/`dotnet`/`mvn`, the harness's process-global environment, and the
   SQL Server capture share make parallel builds flaky.
@@ -174,8 +174,14 @@ Guardrails:
   commit precedes implementation. Shared files change once per PR (D2). A
   minor bug in an already-landed function gets its own fix PR first; a major
   bug is recorded in `docs/deferred.md`, filed, and deferred (D4).
-- Worktree isolation is decided at spawn; sequential agents share the main
-  tree (D5).
+- Every agent that changes files works in its own git worktree on its own
+  branch, never in the primary checkout. Sequential agents on one task
+  (tester → fixture commit → coder → reviewer) share that task's worktree and
+  branch because they hand off commits in order; agents running at the same
+  time use disjoint worktrees and branches. Delete the branch and remove the
+  worktree once the PR is merged (`scripts/cleanup-local.ps1` previews this
+  with `-WhatIf`). Queue-runner tasks run in their dedicated
+  `.worktrees\lane1` and `.worktrees\lane2` worktrees (D5).
 - The architect approves the change once the gate is green, review findings
   are resolved or explicitly deferred, and the branch is clean. Do not ask for
   a merge go-ahead. Under the task queue, the runner performs the mechanical

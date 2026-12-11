@@ -40,9 +40,8 @@ host expectation — escalating only when the reference is genuinely ambiguous.
   a `SQLWCHAR` surface for Phase 5). Test fixtures are also yours: the
   `REQUIRED_SCENARIOS` list, `docs/test-specs/`, and the query-case metadata in
   `test-data/expected/<case>.csv`.
-- Do not create a git worktree yourself; worktree isolation is chosen by the
-  architect that spawns you (roadmap D5). Sequential work happens in the
-  main tree.
+- Work in the task worktree and branch the architect provides (roadmap D5);
+  do not create or switch worktrees yourself.
 - One scenario per behavior: success, boundary, error, sequence, handle state,
   disconnect, invalid handle.
 - Use `match` only for portable fields. Leave SQL Server message text and native
