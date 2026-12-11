@@ -332,7 +332,7 @@ The default gate's mock OIDC server is the in-process `ScriptedTransport` in
 - `Secret<T>` `Debug` is `Secret(***)`; there is no `Display`.
 - A diagnostic names the key that failed and never the value.
 - A unique sentinel secret must not appear in `MOCK_SIDECAR_REPORT`, the mock
-  sidecar's stderr, any `SQLGetDiagRec` text, or `DriverConfig`'s `Debug`.
+  sidecar's stderr, any `SQLGetDiagRec` text, or `OAuth2Config`'s `Debug`.
 - The OAuth2 HTTP client logs only the endpoint host, HTTP status, and OAuth
   `error` code; it never logs `Authorization`, bodies, `code`,
   `code_verifier`, `state`, tokens, `id_token`, `client_secret`, an API key, or

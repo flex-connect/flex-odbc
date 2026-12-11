@@ -313,7 +313,7 @@ later call attempts one refresh again.
 - The mock report records `request refresh_auth` (and the fact of a replacement)
   but never the token value. A unique sentinel access token must not appear in
   `MOCK_SIDECAR_REPORT`, the mock's stderr, `SQLGetDiagRec` text, or
-  `DriverConfig`'s `Debug`.
+  `OAuth2Config`'s `Debug`.
 - The sidecar zeroizes the replaced token, and the host zeroizes its
   intermediate copies (existing `Secret<T>` rules).
 

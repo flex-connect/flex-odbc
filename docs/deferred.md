@@ -130,7 +130,7 @@ driver behavior to resolve an item silently.
   writes under `.claude/`. The refresh entries are fixed; the bare-value update
   remains blocked by the `.claude/` write guard.
 
-### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — open
+### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — resolved (2026-12-11, task `7-token-cache-redaction-spec-type`)
 - Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
   `8-oauth-protected-cache`
 - Observed: `docs/test-specs/phase-8/oauth-token-cache.md` requires
@@ -143,6 +143,12 @@ driver behavior to resolve an item silently.
   carries the tokens; no behavior or SQLSTATE change.
 - Needed: correct the frozen spec's type name when it is next touched; no code
   change.
+- Resolved (2026-12-11, task `7-token-cache-redaction-spec-type`): the
+  redaction clauses in `oauth-token-cache.md`, `README.md`,
+  `auth-refresh-wire.md`, and `auth-wire.md` now name `OAuth2Config`, the
+  type that carries the literal OAuth2 access and refresh tokens. The
+  guarantee is unchanged; the landed test still asserts `CacheEntry`,
+  `CacheKey`, and `OAuth2Config` `Debug`. Documentation-only.
 
 ### 2026-12-10 — `docs/sidecar-guide.md` still describes the removed `-TlsCa` registration — resolved (2026-12-11, document audit D34)
 - Found by: `odbc-reviewer`, task `8-auth-docs-reconcile`
@@ -695,8 +701,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   file store, the persisted-field set, the partition-key validation, the
   30-day/64-entry eviction, `invalid_grant` deletion, the store-unavailable
   fallback, and the `FLEX_ODBC_OAUTH_CACHE_ROOT` override landed. The frozen
-  spec's redaction clause names `DriverConfig`; the test asserts
-  `OAuth2Config`, `CacheEntry`, and `CacheKey` instead (recorded above).
+  spec's redaction clause named `DriverConfig`; the test asserts
+  `OAuth2Config`, `CacheEntry`, and `CacheKey` instead (corrected in task
+  `7-token-cache-redaction-spec-type`).
 
 ### 2026-12-07 — Mid-session OAuth2 token refresh is not defined — resolved (2026-12-09, task `8-oauth-refresh-contract`)
 - Found by: architect, while writing ADR 0009
