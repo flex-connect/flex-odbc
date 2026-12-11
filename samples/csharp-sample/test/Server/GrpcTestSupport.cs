@@ -47,6 +47,25 @@ internal static class GrpcTestSupport
         };
     }
 
+    public static GrpcServerConfig Config(
+        TestChainPki pki,
+        string? token,
+        string? certPem = null)
+    {
+        return new GrpcServerConfig
+        {
+            Bind = new IPEndPoint(IPAddress.Loopback, 0),
+            Tls = new TlsIdentity(
+                Encoding.UTF8.GetBytes(certPem ?? pki.ServerChainPem),
+                Encoding.UTF8.GetBytes(pki.ServerKeyPem),
+                null),
+            Token = token is null
+                ? null
+                : AuthToken.FromFirstLine(Encoding.UTF8.GetBytes(token)),
+            IdleTimeout = TimeSpan.Zero,
+        };
+    }
+
     public static TestConnection Connect(
         GrpcBoundServer bound,
         TestPki pki,
@@ -72,6 +91,25 @@ internal static class GrpcTestSupport
                 HttpHandler = handler,
                 MaxSendMessageSize = maxSendMessageSize,
             });
+        return new TestConnection(channel, handler);
+    }
+
+    /// <summary>
+    /// A client that trusts exactly <paramref name="root"/> and preloads no
+    /// other certificate, so any intermediate must arrive in the server's
+    /// presented chain.
+    /// </summary>
+    public static TestConnection ConnectTrustingOnlyRoot(
+        GrpcBoundServer bound,
+        X509Certificate2 root)
+    {
+        var handler = new SocketsHttpHandler();
+        handler.SslOptions.RemoteCertificateValidationCallback =
+            (_, certificate, chain, errors) =>
+                ValidateServerWithPresentedChain(certificate, chain, root, errors);
+        GrpcChannel channel = GrpcChannel.ForAddress(
+            $"https://{bound.LocalAddress}",
+            new GrpcChannelOptions { HttpHandler = handler });
         return new TestConnection(channel, handler);
     }
 
@@ -172,6 +210,43 @@ internal static class GrpcTestSupport
         chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
         chain.ChainPolicy.CustomTrustStore.Add(ca);
         chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        return chain.Build(leaf);
+    }
+
+    /// <summary>
+    /// Rebuild the peer chain trusting only <paramref name="root"/>, copying
+    /// the intermediates the peer presented into the extra store. The build
+    /// succeeds only when the server actually sent the intermediate.
+    /// </summary>
+    private static bool ValidateServerWithPresentedChain(
+        X509Certificate? certificate,
+        X509Chain? presented,
+        X509Certificate2 root,
+        SslPolicyErrors errors)
+    {
+        if (certificate is not X509Certificate2 leaf || presented is null)
+        {
+            return false;
+        }
+        if ((errors & SslPolicyErrors.RemoteCertificateNameMismatch) != 0)
+        {
+            return false;
+        }
+        using var chain = new X509Chain();
+        chain.ChainPolicy.TrustMode = X509ChainTrustMode.CustomRootTrust;
+        chain.ChainPolicy.CustomTrustStore.Add(root);
+        chain.ChainPolicy.RevocationMode = X509RevocationMode.NoCheck;
+        chain.ChainPolicy.VerificationFlags = X509VerificationFlags.NoFlag;
+        foreach (X509ChainElement element in presented.ChainElements)
+        {
+            if (!string.Equals(
+                element.Certificate.Thumbprint,
+                root.Thumbprint,
+                StringComparison.OrdinalIgnoreCase))
+            {
+                chain.ChainPolicy.ExtraStore.Add(element.Certificate);
+            }
+        }
         return chain.Build(leaf);
     }
 }
@@ -437,5 +512,143 @@ internal sealed class TestPki : IDisposable
             DateTimeOffset.UtcNow.AddHours(1),
             serial);
         return certificate.CopyWithPrivateKey(key);
+    }
+}
+
+/// <summary>
+/// Minted TLS material for a two-level chain: a root CA, an intermediate CA
+/// signed by the root, and a server leaf signed by the intermediate.
+/// </summary>
+internal sealed class TestChainPki : IDisposable
+{
+    private TestChainPki(
+        RSA rootKey,
+        X509Certificate2 root,
+        RSA intermediateKey,
+        X509Certificate2 intermediate,
+        RSA serverKey,
+        X509Certificate2 server)
+    {
+        RootKey = rootKey;
+        RootCertificate = root;
+        IntermediateKey = intermediateKey;
+        IntermediateCertificate = intermediate;
+        ServerKey = serverKey;
+        ServerCertificate = server;
+    }
+
+    public RSA RootKey { get; }
+
+    public X509Certificate2 RootCertificate { get; }
+
+    public RSA IntermediateKey { get; }
+
+    public X509Certificate2 IntermediateCertificate { get; }
+
+    public RSA ServerKey { get; }
+
+    public X509Certificate2 ServerCertificate { get; }
+
+    public string RootCertPem => RootCertificate.ExportCertificatePem();
+
+    /// <summary>The server leaf followed by its intermediate, leaf first.</summary>
+    public string ServerChainPem =>
+        ServerCertificate.ExportCertificatePem()
+        + Environment.NewLine
+        + IntermediateCertificate.ExportCertificatePem();
+
+    public string LeafOnlyCertPem => ServerCertificate.ExportCertificatePem();
+
+    public string ServerKeyPem => ServerKey.ExportPkcs8PrivateKeyPem();
+
+    public static TestChainPki Generate()
+    {
+        DateTimeOffset notBefore = DateTimeOffset.UtcNow.AddMinutes(-5);
+        DateTimeOffset caNotAfter = DateTimeOffset.UtcNow.AddHours(2);
+        DateTimeOffset leafNotAfter = DateTimeOffset.UtcNow.AddHours(1);
+
+        RSA rootKey = RSA.Create(2048);
+        var rootRequest = new CertificateRequest(
+            "CN=flex-odbc-test-root",
+            rootKey,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        rootRequest.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(true, false, 0, true));
+        rootRequest.CertificateExtensions.Add(
+            new X509KeyUsageExtension(
+                X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
+                true));
+        rootRequest.CertificateExtensions.Add(
+            new X509SubjectKeyIdentifierExtension(rootRequest.PublicKey, false));
+        X509Certificate2 root = rootRequest.CreateSelfSigned(notBefore, caNotAfter);
+
+        RSA intermediateKey = RSA.Create(2048);
+        var intermediateRequest = new CertificateRequest(
+            "CN=flex-odbc-test-intermediate",
+            intermediateKey,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        intermediateRequest.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(true, false, 0, true));
+        intermediateRequest.CertificateExtensions.Add(
+            new X509KeyUsageExtension(
+                X509KeyUsageFlags.KeyCertSign | X509KeyUsageFlags.CrlSign,
+                true));
+        intermediateRequest.CertificateExtensions.Add(
+            new X509SubjectKeyIdentifierExtension(
+                intermediateRequest.PublicKey, false));
+        intermediateRequest.CertificateExtensions.Add(
+            X509AuthorityKeyIdentifierExtension.CreateFromCertificate(
+                root, true, false));
+        byte[] intermediateSerial = new byte[16];
+        RandomNumberGenerator.Fill(intermediateSerial);
+        X509Certificate2 intermediate = intermediateRequest.Create(
+            root, notBefore, caNotAfter, intermediateSerial);
+
+        RSA serverKey = RSA.Create(2048);
+        var serverRequest = new CertificateRequest(
+            "CN=localhost",
+            serverKey,
+            HashAlgorithmName.SHA256,
+            RSASignaturePadding.Pkcs1);
+        var san = new SubjectAlternativeNameBuilder();
+        san.AddDnsName("localhost");
+        san.AddIpAddress(IPAddress.Loopback);
+        serverRequest.CertificateExtensions.Add(san.Build());
+        serverRequest.CertificateExtensions.Add(
+            new X509BasicConstraintsExtension(false, false, 0, true));
+        serverRequest.CertificateExtensions.Add(
+            new X509KeyUsageExtension(X509KeyUsageFlags.DigitalSignature, true));
+        serverRequest.CertificateExtensions.Add(
+            new X509EnhancedKeyUsageExtension(
+                new OidCollection { new Oid("1.3.6.1.5.5.7.3.1") },
+                false));
+        serverRequest.CertificateExtensions.Add(
+            X509AuthorityKeyIdentifierExtension.CreateFromCertificate(
+                intermediate, true, false));
+        byte[] serverSerial = new byte[16];
+        RandomNumberGenerator.Fill(serverSerial);
+        X509SignatureGenerator generator = X509SignatureGenerator.CreateForRSA(
+            intermediateKey, RSASignaturePadding.Pkcs1);
+        X509Certificate2 server = serverRequest.Create(
+            intermediate.SubjectName,
+            generator,
+            notBefore,
+            leafNotAfter,
+            serverSerial);
+
+        return new TestChainPki(
+            rootKey, root, intermediateKey, intermediate, serverKey, server);
+    }
+
+    public void Dispose()
+    {
+        ServerCertificate.Dispose();
+        IntermediateCertificate.Dispose();
+        RootCertificate.Dispose();
+        ServerKey.Dispose();
+        IntermediateKey.Dispose();
+        RootKey.Dispose();
     }
 }

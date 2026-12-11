@@ -801,7 +801,10 @@ points for a Rust server.
   cancel behind the operation it targets; use the server SDK's intercept or
   an equivalent out-of-band path.
 - Honor the configured TLS listener and bearer token. There is no anonymous or
-  plaintext mode; require a client CA or a token.
+  plaintext mode; require a client CA or a token. Read every certificate in the
+  `--tls-cert` PEM (leaf first) and present its intermediates so the client
+  needs only the root in its trust store; the Rust SDK, C#, and Java samples
+  all do this.
 - Decide each governed request after authentication through the server SDK's
   authorization hook (section 5a). Deny with `42000` in the ordinary reply
   shape, keep lifecycle, teardown, and cancel exempt, and audit the decision

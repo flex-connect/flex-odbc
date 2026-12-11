@@ -50,6 +50,7 @@ internal sealed class GrpcBoundServer : IDisposable
     private readonly WebApplication app;
     private readonly SessionRegistry registry;
     private readonly X509Certificate2 serverCertificate;
+    private readonly X509Certificate2Collection serverChain;
     private readonly X509Certificate2Collection clientCa;
     private int stopped;
 
@@ -57,12 +58,14 @@ internal sealed class GrpcBoundServer : IDisposable
         WebApplication app,
         SessionRegistry registry,
         X509Certificate2 serverCertificate,
+        X509Certificate2Collection serverChain,
         X509Certificate2Collection clientCa,
         IPEndPoint localAddress)
     {
         this.app = app;
         this.registry = registry;
         this.serverCertificate = serverCertificate;
+        this.serverChain = serverChain;
         this.clientCa = clientCa;
         LocalAddress = localAddress;
     }
@@ -80,7 +83,8 @@ internal sealed class GrpcBoundServer : IDisposable
     public static GrpcBoundServer Bind(GrpcServerConfig config, ISessionFactory factory)
     {
         config.Validate();
-        X509Certificate2 certificate = BuildServerCertificate(config.Tls);
+        (X509Certificate2 certificate, X509Certificate2Collection chain) =
+            BuildServerCertificate(config.Tls);
         X509Certificate2Collection ca = LoadClientCa(config.Tls);
 
         var registry = new SessionRegistry();
@@ -108,6 +112,10 @@ internal sealed class GrpcBoundServer : IDisposable
                 listen.UseHttps(https =>
                 {
                     https.ServerCertificate = certificate;
+                    if (chain.Count > 0)
+                    {
+                        https.ServerCertificateChain = chain;
+                    }
                     if (ca.Count > 0)
                     {
                         https.ClientCertificateMode =
@@ -136,6 +144,10 @@ internal sealed class GrpcBoundServer : IDisposable
         {
             app.DisposeAsync().AsTask().GetAwaiter().GetResult();
             certificate.Dispose();
+            foreach (X509Certificate2 intermediate in chain)
+            {
+                intermediate.Dispose();
+            }
             foreach (X509Certificate2 trusted in ca)
             {
                 trusted.Dispose();
@@ -144,7 +156,7 @@ internal sealed class GrpcBoundServer : IDisposable
         }
 
         IPEndPoint local = ResolveLocalAddress(app, config.Bind);
-        return new GrpcBoundServer(app, registry, certificate, ca, local);
+        return new GrpcBoundServer(app, registry, certificate, chain, ca, local);
     }
 
     /// <summary>Wait until shutdown, then close every live session.</summary>
@@ -168,6 +180,10 @@ internal sealed class GrpcBoundServer : IDisposable
         {
             app.DisposeAsync().AsTask().GetAwaiter().GetResult();
             serverCertificate.Dispose();
+            foreach (X509Certificate2 intermediate in serverChain)
+            {
+                intermediate.Dispose();
+            }
             foreach (X509Certificate2 certificate in clientCa)
             {
                 certificate.Dispose();
@@ -255,15 +271,58 @@ internal sealed class GrpcBoundServer : IDisposable
         }
     }
 
-    private static X509Certificate2 BuildServerCertificate(TlsIdentity tls)
+    /// <summary>
+    /// Load the leaf with its key and return the remaining certificates from
+    /// the configured PEM as the chain the server presents. The leaf is the
+    /// first certificate in the PEM.
+    /// </summary>
+    private static (X509Certificate2 Leaf, X509Certificate2Collection Chain)
+        BuildServerCertificate(TlsIdentity tls)
     {
-        using X509Certificate2 pem = X509Certificate2.CreateFromPem(
-            Encoding.UTF8.GetString(tls.CertPem),
-            Encoding.UTF8.GetString(tls.KeyPem));
-        // Re-import so SslStream gets a key it can use for a server
-        // handshake; an ephemeral PEM key is not usable on every platform.
-        byte[] pfx = pem.Export(X509ContentType.Pkcs12);
-        return X509CertificateLoader.LoadPkcs12(pfx, null);
+        var parsed = new X509Certificate2Collection();
+        try
+        {
+            parsed.ImportFromPem(Encoding.UTF8.GetString(tls.CertPem));
+        }
+        catch
+        {
+            foreach (X509Certificate2 certificate in parsed)
+            {
+                certificate.Dispose();
+            }
+            throw;
+        }
+        X509Certificate2 leaf;
+        try
+        {
+            using X509Certificate2 pem = X509Certificate2.CreateFromPem(
+                Encoding.UTF8.GetString(tls.CertPem),
+                Encoding.UTF8.GetString(tls.KeyPem));
+            // Re-import so SslStream gets a key it can use for a server
+            // handshake; an ephemeral PEM key is not usable on every platform.
+            byte[] pfx = pem.Export(X509ContentType.Pkcs12);
+            leaf = X509CertificateLoader.LoadPkcs12(pfx, null);
+        }
+        catch
+        {
+            foreach (X509Certificate2 certificate in parsed)
+            {
+                certificate.Dispose();
+            }
+            throw;
+        }
+
+        var chain = new X509Certificate2Collection();
+        for (int index = 0; index < parsed.Count; index++)
+        {
+            if (index == 0)
+            {
+                parsed[index].Dispose();
+                continue;
+            }
+            chain.Add(parsed[index]);
+        }
+        return (leaf, chain);
     }
 
     private static X509Certificate2Collection LoadClientCa(TlsIdentity tls)

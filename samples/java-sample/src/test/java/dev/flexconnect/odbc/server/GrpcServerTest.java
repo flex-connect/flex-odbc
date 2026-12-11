@@ -89,6 +89,43 @@ final class GrpcServerTest {
     }
 
     @Test
+    void serverPresentsIntermediateFromChainPem() throws Exception {
+        try (GrpcTestSupport.ChainPki pki = new GrpcTestSupport.ChainPki()) {
+            GrpcTestSupport.RouterSessionFactory factory =
+                new GrpcTestSupport.RouterSessionFactory();
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channelTrustingOnlyRoot(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+
+                Response hello = client.call(GrpcTestSupport.hello(1));
+                assertEquals("java-sidecar",
+                    hello.getHello().getImplementation());
+                assertTrue(hello.getHello().getSupportsCancel());
+
+                assertTrue(client.call(GrpcTestSupport.allocEnv(2))
+                    .getOperation().getSuccess());
+            }
+        }
+    }
+
+    @Test
+    void leafOnlyServerFailsForRootOnlyClient() throws Exception {
+        try (GrpcTestSupport.ChainPki pki = new GrpcTestSupport.ChainPki();
+                GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN, pki.leafOnlyPem),
+                    new GrpcTestSupport.TestSessionFactory())) {
+            try (GrpcTestSupport.TestChannel channel =
+                    GrpcTestSupport.channelTrustingOnlyRoot(bound, pki)) {
+                assertThrows(StatusRuntimeException.class,
+                    () -> channel.stub(TOKEN)
+                        .call(GrpcTestSupport.hello(1)));
+            }
+        }
+    }
+
+    @Test
     void mutualTlsRequiresATrustedClientCertificate() throws Exception {
         try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki();
                 GrpcTestSupport.TestPki trusted = new GrpcTestSupport.TestPki();

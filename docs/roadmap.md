@@ -566,7 +566,9 @@ Linux/unixODBC (#4), ODBC asynchronous
 execution (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`),
 and the remaining gRPC work (remote audit shipping and per-certificate caller
 identity; ADR 0007, ADR 0008; see `docs/deferred.md`). Idle channel
-reuse/shutdown (#22) landed per ADR 0007 §5.
+reuse/shutdown (#22) landed per ADR 0007 §5, and the sample servers load the
+intermediate certificate chain from the configured PEM (2026-12-11, task
+`7-grpc-server-chain-loading`).
 The setup dialog and connect prompting are implemented per ADR 0005 and
 `docs/setup-dialog-plan.md`.
 
@@ -576,7 +578,7 @@ The setup dialog and connect prompting are implemented per ADR 0005 and
 | Idle channel reuse and shutdown | #22 (landed; ADR 0007 §5) |
 | Unix reaping | #4 |
 | ODBC async execution | future ADR; out of scope in #1 |
-| gRPC transport and server SDKs | ADR 0007, ADR 0008; gRPC-only transport, the Rust SDK, the full C#/Java conformance matrix, and the server-side authorization decision point landed (Phase 7); remote audit shipping remains operator-owned |
+| gRPC transport and server SDKs | ADR 0007, ADR 0008; gRPC-only transport, the Rust SDK, the full C#/Java conformance matrix, the server-side authorization decision point, and explicit intermediate-chain loading landed (Phase 7); remote audit shipping remains operator-owned |
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
 | Setup dialog and `SQLDriverConnect` prompting | ADR 0005; `docs/setup-dialog-plan.md` |

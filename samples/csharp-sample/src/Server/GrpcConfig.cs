@@ -183,6 +183,23 @@ internal sealed class GrpcServerConfig : IDisposable
         }
         try
         {
+            var certificates = new X509Certificate2Collection();
+            try
+            {
+                certificates.ImportFromPem(Encoding.UTF8.GetString(Tls.CertPem));
+            }
+            finally
+            {
+                foreach (X509Certificate2 parsed in certificates)
+                {
+                    parsed.Dispose();
+                }
+            }
+            if (certificates.Count == 0)
+            {
+                throw new GrpcConfigException(
+                    "the certificate PEM contained no certificate");
+            }
             using X509Certificate2 certificate = X509Certificate2.CreateFromPem(
                 Encoding.UTF8.GetString(Tls.CertPem),
                 Encoding.UTF8.GetString(Tls.KeyPem));
