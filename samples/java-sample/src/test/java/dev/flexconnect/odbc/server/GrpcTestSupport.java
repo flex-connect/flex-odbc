@@ -53,23 +53,29 @@ final class GrpcTestSupport {
     }
 
     static GrpcServerConfig config(TestPki pki, String token, byte[] clientCaPem) {
+        return config(pki, token, clientCaPem, 0L, null, "sidecar");
+    }
+
+    static GrpcServerConfig config(TestPki pki, String token, long idleTimeoutMs) {
+        return config(pki, token, null, idleTimeoutMs, null, "sidecar");
+    }
+
+    static GrpcServerConfig config(
+            TestPki pki,
+            String token,
+            byte[] clientCaPem,
+            long idleTimeoutMs,
+            AuthorizationPolicy policy,
+            String principal) {
         return new GrpcServerConfig(
             new InetSocketAddress("127.0.0.1", 0),
             new TlsIdentity(pki.certPem, pki.keyPem, clientCaPem),
             token == null
                 ? null
                 : AuthToken.fromFirstLine(token.getBytes(StandardCharsets.UTF_8)),
-            0L);
-    }
-
-    static GrpcServerConfig config(TestPki pki, String token, long idleTimeoutMs) {
-        return new GrpcServerConfig(
-            new InetSocketAddress("127.0.0.1", 0),
-            new TlsIdentity(pki.certPem, pki.keyPem, null),
-            token == null
-                ? null
-                : AuthToken.fromFirstLine(token.getBytes(StandardCharsets.UTF_8)),
-            idleTimeoutMs);
+            idleTimeoutMs,
+            policy,
+            principal);
     }
 
     static TestChannel channel(GrpcServer.BoundServer bound, TestPki pki)

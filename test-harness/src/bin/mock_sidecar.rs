@@ -5933,6 +5933,8 @@ mod grpc_mode {
             },
             token,
             idle_timeout: options.idle_timeout,
+            principal: "sidecar".to_owned(),
+            policy: None,
         };
         let bound = match flex_odbc_server::bind(
             config,

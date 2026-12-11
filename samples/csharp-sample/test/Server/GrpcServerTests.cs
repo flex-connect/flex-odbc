@@ -1,9 +1,13 @@
 using System;
+using System.Collections.Generic;
+using System.IO;
+using System.Linq;
 using System.Net;
 using System.Text;
 using System.Threading.Tasks;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Server;
+using ServerAuthMethod = FlexOdbc.Sidecar.CSharp.Server.AuthMethod;
 using Grpc.Core;
 using Grpc.Net.Client;
 using Xunit;
@@ -390,6 +394,589 @@ public sealed class GrpcServerTests
             "the idle channel is closed");
         Assert.Equal(1, factory.Metrics.Creates);
         Assert.Equal(1, factory.Metrics.Closes);
+    }
+
+    // --- server-side authorization policy ---------------------------------
+
+    private const string Denied =
+        "Request denied by the server authorization policy";
+
+    [Fact]
+    public async Task PolicyAllowObservesIdentityAndContext()
+    {
+        using (TestPki tokenPki = TestPki.Generate())
+        {
+            RecordingPolicy policy = RecordingPolicy.AllowAll();
+            List<Response> responses = await RunWithPolicy(
+                tokenPki,
+                GrpcTestSupport.Token,
+                policy,
+                mutualTls: false,
+                "service-a",
+                RequestConnect(1, 5, "DSN=sentinel;UID=u;PWD=secret"),
+                RequestPrepare(2, 5, 9),
+                RequestGetInfo(3, 5));
+            Assert.All(responses, response => Assert.True(response.Operation.Success));
+
+            IReadOnlyList<RequestContext> contexts = policy.Contexts;
+            Assert.Equal(3, contexts.Count);
+            Assert.Equal(ServerAuthMethod.BearerToken, contexts[0].Method);
+            Assert.Equal("service-a", contexts[0].Principal);
+            Assert.Equal("connect", contexts[0].Operation);
+            Assert.Equal(5UL, contexts[0].ConnectionId!.Value);
+            Assert.Null(contexts[0].StatementId);
+            Assert.Equal(
+                "DSN=sentinel;UID=u;PWD=secret",
+                contexts[0].ConnectionString);
+            Assert.Equal("prepare", contexts[1].Operation);
+            Assert.Equal(5UL, contexts[1].ConnectionId!.Value);
+            Assert.Equal(9UL, contexts[1].StatementId!.Value);
+            Assert.Null(contexts[1].ConnectionString);
+            Assert.Equal("get_info", contexts[2].Operation);
+            Assert.Equal(5UL, contexts[2].ConnectionId!.Value);
+            Assert.Null(contexts[2].StatementId);
+        }
+
+        using (TestPki caPki = TestPki.Generate())
+        {
+            RecordingPolicy policy = RecordingPolicy.AllowAll();
+            List<Response> responses = await RunWithPolicy(
+                caPki,
+                null,
+                policy,
+                mutualTls: true,
+                "sidecar",
+                RequestConnect(1, 6, "DSN=ca"),
+                RequestGetInfo(2, 6));
+            Assert.All(responses, response => Assert.True(response.Operation.Success));
+            Assert.Equal(ServerAuthMethod.MutualTls, policy.Contexts[0].Method);
+            Assert.Equal("sidecar", policy.Contexts[0].Principal);
+            Assert.Equal(6UL, policy.Contexts[0].ConnectionId!.Value);
+        }
+
+        using (TestPki bothPki = TestPki.Generate())
+        {
+            RecordingPolicy policy = RecordingPolicy.AllowAll();
+            await RunWithPolicy(
+                bothPki,
+                GrpcTestSupport.Token,
+                policy,
+                mutualTls: true,
+                "both",
+                RequestPrepare(1, 7, 8));
+            RequestContext context = policy.Contexts[0];
+            Assert.Equal(ServerAuthMethod.BearerTokenAndMutualTls, context.Method);
+            Assert.Equal("both", context.Principal);
+            Assert.Equal("prepare", context.Operation);
+            Assert.Equal(7UL, context.ConnectionId!.Value);
+            Assert.Equal(8UL, context.StatementId!.Value);
+            Assert.Null(context.ConnectionString);
+        }
+    }
+
+    [Fact]
+    public async Task PolicyDenyConnectReturns42000OperationReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        Response response = await RunDenied(pki, RequestConnect(7, 5, "DSN=x"));
+        Assert.Equal(7UL, response.RequestId);
+        Assert.Equal(1U, response.ProtocolVersion);
+        OperationResponse operation = response.Operation;
+        Assert.False(operation.Success);
+        Assert.Equal(OperationStatus.Error, operation.Status);
+        Assert.Equal("42000", operation.SqlState);
+        Assert.Equal(Denied, operation.ErrorMessage);
+        Assert.Equal(0UL, operation.ConnectionId);
+        Assert.Null(operation.Result);
+        Assert.Null(operation.Page);
+    }
+
+    [Fact]
+    public async Task PolicyDenyGetInfoReturns42000GetInfoReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        Response response = await RunDenied(pki, RequestGetInfo(8, 5));
+        GetInfoResponse info = response.GetInfo;
+        Assert.False(info.Success);
+        Assert.Equal("42000", info.SqlState);
+        Assert.Equal(Denied, info.ErrorMessage);
+        Assert.Equal(GetInfoResponse.ValueOneofCase.None, info.ValueCase);
+    }
+
+    [Fact]
+    public async Task PolicyDenyDescribeParamReturns42000DescribeParamReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        Response response = await RunDenied(pki, RequestDescribeParam(9, 5, 6));
+        DescribeParamResponse describe = response.DescribeParam;
+        Assert.False(describe.Success);
+        Assert.Equal("42000", describe.SqlState);
+        Assert.Equal(Denied, describe.ErrorMessage);
+        Assert.Null(describe.Parameter);
+    }
+
+    [Fact]
+    public async Task PolicyDenySetAttributeReturns42000AttributeReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        Response response = await RunDenied(pki, RequestSetAttribute(10, 5));
+        AttributeResponse attribute = response.Attribute;
+        Assert.False(attribute.Success);
+        Assert.Equal(OperationStatus.Error, attribute.Status);
+        Assert.Equal("42000", attribute.SqlState);
+        Assert.Equal(Denied, attribute.ErrorMessage);
+        Assert.Equal(AttributeResponse.ValueOneofCase.None, attribute.ValueCase);
+    }
+
+    [Fact]
+    public async Task PolicyDenyRefreshAuthReturns42000RefreshAuthReply()
+    {
+        using TestPki pki = TestPki.Generate();
+        Response response = await RunDenied(pki, RequestRefreshAuth(11, 5));
+        RefreshAuthResponse refresh = response.RefreshAuth;
+        Assert.False(refresh.Success);
+        Assert.Equal("42000", refresh.SqlState);
+        Assert.Equal(Denied, refresh.ErrorMessage);
+    }
+
+    [Fact]
+    public async Task PolicyDenyLeavesTheSessionUsable()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.Denying("connect");
+        List<Response> responses = await RunWithPolicy(
+            pki,
+            GrpcTestSupport.Token,
+            policy,
+            mutualTls: false,
+            "sidecar",
+            RequestConnect(5, 5, "DSN=x"),
+            RequestPrepare(5, 5, 9));
+        Assert.False(responses[0].Operation.Success);
+        Assert.Equal("42000", responses[0].Operation.SqlState);
+        Assert.True(
+            responses[1].Operation.Success,
+            "the next allowed governed call reuses the denied request id");
+        Assert.Equal(2, policy.Consultations);
+    }
+
+    [Fact]
+    public async Task ExemptEntriesDispatchWithoutPolicy()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.AllowAll();
+        var requests = new[]
+        {
+            GrpcTestSupport.Hello(1),
+            GrpcTestSupport.AllocEnv(2),
+            GrpcTestSupport.FreeEnv(3),
+            new Request { ProtocolVersion = 1, RequestId = 4, SetEnvAttr = new SetEnvAttrRequest() },
+            new Request { ProtocolVersion = 1, RequestId = 5, AllocConnect = new AllocConnectRequest() },
+            new Request { ProtocolVersion = 1, RequestId = 6, Disconnect = new DisconnectRequest() },
+            new Request { ProtocolVersion = 1, RequestId = 7, FreeConnect = new FreeConnectRequest() },
+            new Request { ProtocolVersion = 1, RequestId = 8, FreeStmt = new FreeStmtRequest() },
+            new Request { ProtocolVersion = 1, RequestId = 9, FreeCursor = new FreeCursorRequest() },
+            new Request { ProtocolVersion = 1, RequestId = 10, AuthConfig = new AuthConfigRequest() },
+            GrpcTestSupport.Cancel(11, 99),
+        };
+        List<Response> responses = await RunWithPolicy(
+            pki,
+            GrpcTestSupport.Token,
+            policy,
+            mutualTls: false,
+            "sidecar",
+            requests);
+        Assert.Equal(0, policy.Consultations);
+        Assert.Empty(policy.Contexts);
+        for (int index = 0; index < responses.Count; index++)
+        {
+            Assert.Equal((ulong)(index + 1), responses[index].RequestId);
+        }
+    }
+
+    [Fact]
+    public async Task WithoutPolicyGovernedRequestsAreAllowed()
+    {
+        using TestPki pki = TestPki.Generate();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            new TestSessionFactory());
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+
+        TextWriter original = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        try
+        {
+            Response connect = await GrpcTestSupport.Call(
+                connection.Client,
+                RequestConnect(1, 5, "DSN=x"),
+                GrpcTestSupport.Token);
+            Response prepare = await GrpcTestSupport.Call(
+                connection.Client,
+                RequestPrepare(2, 5, 9),
+                GrpcTestSupport.Token);
+            Response info = await GrpcTestSupport.Call(
+                connection.Client,
+                RequestGetInfo(3, 5),
+                GrpcTestSupport.Token);
+            Assert.True(connect.Operation.Success);
+            Assert.True(prepare.Operation.Success);
+            Assert.True(info.Operation.Success);
+        }
+        finally
+        {
+            Console.SetError(original);
+        }
+        Assert.Equal(string.Empty, captured.ToString());
+    }
+
+    [Fact]
+    public async Task UnauthenticatedCallNeverReachesThePolicy()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.AllowAll();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token, policy: policy),
+            new TestSessionFactory());
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+
+        RpcException missing = await Assert.ThrowsAsync<RpcException>(
+            () => GrpcTestSupport.Call(
+                connection.Client, RequestConnect(1, 5, "DSN=x"), null));
+        Assert.Equal(StatusCode.Unauthenticated, missing.StatusCode);
+        RpcException wrong = await Assert.ThrowsAsync<RpcException>(
+            () => GrpcTestSupport.Call(
+                connection.Client, RequestConnect(2, 5, "DSN=x"), "wrong-token"));
+        Assert.Equal(StatusCode.Unauthenticated, wrong.StatusCode);
+        Assert.Equal(0, policy.Consultations);
+
+        Response allowed = await GrpcTestSupport.Call(
+            connection.Client,
+            RequestConnect(3, 5, "DSN=x"),
+            GrpcTestSupport.Token);
+        Assert.True(allowed.Operation.Success);
+        Assert.Equal(1, policy.Consultations);
+    }
+
+    [Fact]
+    public void PolicyAuditLineIsFixedAndRedactsSecrets()
+    {
+        var context = new RequestContext(
+            ServerAuthMethod.BearerTokenAndMutualTls,
+            "cli ent\nname",
+            "connect",
+            7,
+            null,
+            "DSN=sentinel;PWD=pem-key-bytes");
+        string allow = AuditFormatter.FormatAuditLine(Decision.Allow(), context);
+        Assert.Equal(
+            "csharp-sidecar authorization decision=allow principal=cli?ent?name method=bearer_token+mutual_tls operation=connect connection_id=7 statement_id=- reason=-",
+            allow);
+        string deny = AuditFormatter.FormatAuditLine(
+            Decision.Deny("denied\tfor\rreason"), context);
+        Assert.Equal(
+            "csharp-sidecar authorization decision=deny principal=cli?ent?name method=bearer_token+mutual_tls operation=connect connection_id=7 statement_id=- reason=denied?for?reason",
+            deny);
+        foreach (string secret in new[]
+        {
+            "test-token", "DSN=sentinel", "pem-key-bytes", "BEGIN PRIVATE KEY",
+        })
+        {
+            Assert.DoesNotContain(secret, allow);
+            Assert.DoesNotContain(secret, deny);
+        }
+
+        var empty = new RequestContext(
+            ServerAuthMethod.BearerToken, string.Empty, "get_info", null, null, null);
+        Assert.Equal(
+            "csharp-sidecar authorization decision=allow principal=- method=bearer_token operation=get_info connection_id=- statement_id=- reason=-",
+            AuditFormatter.FormatAuditLine(Decision.Allow(), empty));
+
+        var longContext = new RequestContext(
+            ServerAuthMethod.MutualTls,
+            new string('p', 200),
+            "get_info",
+            null,
+            null,
+            null);
+        Assert.Equal(
+            "csharp-sidecar authorization decision=deny principal="
+                + new string('p', 128)
+                + " method=mutual_tls operation=get_info connection_id=- statement_id=- reason="
+                + new string('r', 128),
+            AuditFormatter.FormatAuditLine(
+                Decision.Deny(new string('r', 200)), longContext));
+
+        var astral = new RequestContext(
+            ServerAuthMethod.BearerToken,
+            string.Concat(Enumerable.Repeat("\U0001F600", 200)),
+            "get_info",
+            null,
+            null,
+            null);
+        string astralLine = AuditFormatter.FormatAuditLine(
+            Decision.Deny(string.Concat(Enumerable.Repeat("\U0001F601", 200))),
+            astral);
+        Assert.Equal(
+            "csharp-sidecar authorization decision=deny principal="
+                + string.Concat(Enumerable.Repeat("\U0001F600", 128))
+                + " method=bearer_token operation=get_info connection_id=- statement_id=- reason="
+                + string.Concat(Enumerable.Repeat("\U0001F601", 128)),
+            astralLine);
+    }
+
+    [Fact]
+    public async Task PolicyPanicFailsClosed()
+    {
+        using TestPki pki = TestPki.Generate();
+        RecordingPolicy policy = RecordingPolicy.Panicking("connect");
+        TextWriter original = Console.Error;
+        var captured = new StringWriter();
+        Console.SetError(captured);
+        Response response;
+        try
+        {
+            List<Response> responses = await RunWithPolicy(
+                pki,
+                GrpcTestSupport.Token,
+                policy,
+                mutualTls: false,
+                "sidecar",
+                RequestConnect(7, 5, "DSN=x"));
+            response = responses[0];
+        }
+        finally
+        {
+            Console.SetError(original);
+        }
+
+        OperationResponse operation = response.Operation;
+        Assert.False(operation.Success);
+        Assert.Equal(OperationStatus.Error, operation.Status);
+        Assert.Equal("42000", operation.SqlState);
+        Assert.Equal(
+            "Request denied by the server authorization policy",
+            operation.ErrorMessage);
+        string audit = captured.ToString();
+        Assert.Contains("decision=deny", audit);
+        Assert.Contains("reason=policy panicked", audit);
+        Assert.Equal(1, policy.Consultations);
+    }
+
+    private static async Task<List<Response>> RunWithPolicy(
+        TestPki pki,
+        string? token,
+        RecordingPolicy policy,
+        bool mutualTls,
+        string principal,
+        params Request[] requests)
+    {
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(
+                pki,
+                token,
+                mutualTls: mutualTls,
+                policy: policy,
+                principal: principal),
+            new TestSessionFactory());
+        using TestConnection connection = GrpcTestSupport.Connect(
+            bound, pki, withClientCertificate: mutualTls);
+        var responses = new List<Response>();
+        foreach (Request request in requests)
+        {
+            responses.Add(
+                await GrpcTestSupport.Call(connection.Client, request, token));
+        }
+        return responses;
+    }
+
+    private static async Task<Response> RunDenied(TestPki pki, Request request)
+    {
+        List<Response> responses = await RunWithPolicy(
+            pki,
+            GrpcTestSupport.Token,
+            RecordingPolicy.DenyAll(),
+            mutualTls: false,
+            "sidecar",
+            request);
+        return responses[0];
+    }
+
+    private static Request RequestConnect(
+        ulong requestId,
+        ulong connectionId,
+        string connectionString)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            Connect = new ConnectRequest
+            {
+                ConnectionId = connectionId,
+                ConnectionString = connectionString,
+            },
+        };
+    }
+
+    private static Request RequestPrepare(
+        ulong requestId,
+        ulong connectionId,
+        ulong statementId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            Prepare = new PrepareRequest
+            {
+                ConnectionId = connectionId,
+                StatementId = statementId,
+                Query = "SELECT 1",
+            },
+        };
+    }
+
+    private static Request RequestGetInfo(ulong requestId, ulong connectionId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            GetInfo = new GetInfoRequest
+            {
+                ConnectionId = connectionId,
+                InfoType = 6,
+            },
+        };
+    }
+
+    private static Request RequestDescribeParam(
+        ulong requestId,
+        ulong connectionId,
+        ulong statementId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            DescribeParam = new DescribeParamRequest
+            {
+                ConnectionId = connectionId,
+                StatementId = statementId,
+                ParameterNumber = 1,
+            },
+        };
+    }
+
+    private static Request RequestSetAttribute(ulong requestId, ulong connectionId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            SetAttribute = new SetAttributeRequest
+            {
+                ConnectionId = connectionId,
+            },
+        };
+    }
+
+    private static Request RequestRefreshAuth(ulong requestId, ulong connectionId)
+    {
+        return new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = requestId,
+            RefreshAuth = new RefreshAuthRequest
+            {
+                ConnectionId = connectionId,
+            },
+        };
+    }
+
+    private sealed class RecordingPolicy : IAuthorizationPolicy
+    {
+        private readonly object gate = new();
+        private readonly List<RequestContext> contexts = new();
+        private readonly HashSet<string> deny;
+        private readonly HashSet<string> panicOn;
+        private readonly bool denyAll;
+        private int consulted;
+
+        private RecordingPolicy(
+            bool denyAll,
+            IEnumerable<string> deny,
+            IEnumerable<string> panicOn)
+        {
+            this.denyAll = denyAll;
+            this.deny = new HashSet<string>(deny, StringComparer.Ordinal);
+            this.panicOn = new HashSet<string>(panicOn, StringComparer.Ordinal);
+        }
+
+        public static RecordingPolicy AllowAll()
+        {
+            return new RecordingPolicy(
+                false, Array.Empty<string>(), Array.Empty<string>());
+        }
+
+        public static RecordingPolicy DenyAll()
+        {
+            return new RecordingPolicy(
+                true, Array.Empty<string>(), Array.Empty<string>());
+        }
+
+        public static RecordingPolicy Denying(params string[] operations)
+        {
+            return new RecordingPolicy(false, operations, Array.Empty<string>());
+        }
+
+        public static RecordingPolicy Panicking(params string[] operations)
+        {
+            return new RecordingPolicy(
+                false,
+                Array.Empty<string>(),
+                operations.Length == 0 ? new[] { "connect" } : operations);
+        }
+
+        public int Consultations
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return consulted;
+                }
+            }
+        }
+
+        public IReadOnlyList<RequestContext> Contexts
+        {
+            get
+            {
+                lock (gate)
+                {
+                    return contexts.ToArray();
+                }
+            }
+        }
+
+        public Decision Decide(RequestContext context)
+        {
+            lock (gate)
+            {
+                consulted++;
+                contexts.Add(context);
+            }
+            if (panicOn.Contains(context.Operation))
+            {
+                throw new InvalidOperationException("test policy panic");
+            }
+            return denyAll || deny.Contains(context.Operation)
+                ? Decision.Deny("policy denial")
+                : Decision.Allow();
+        }
     }
 }
 

@@ -8,24 +8,45 @@ use flex_odbc_proto::tonic::metadata::MetadataMap;
 use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
 use flex_odbc_proto::{
     AttributeResponse, CancelResponse, DescribeParamResponse, GetInfoResponse, OperationResponse,
-    OperationStatus, Request, Response, request, response,
+    OperationStatus, RefreshAuthResponse, Request, Response, request, response,
 };
 
 use crate::AuthToken;
+use crate::authorization::{
+    AuthMethod, AuthorizationPolicy, format_audit_line, governed_operation, request_context,
+};
 use crate::session::{CallOutcome, SessionSlot};
 
 /// The protocol version the server answers with when it synthesizes a reply.
 const PROTOCOL_VERSION: u32 = 1;
 
+/// The fixed message a policy denial returns on the wire.
+const DENIED_MESSAGE: &str = "Request denied by the server authorization policy";
+
 /// One channel's generated service. The slot holds exactly one session.
 pub(crate) struct SidecarService {
     slot: Arc<SessionSlot>,
     token: Option<AuthToken>,
+    method: AuthMethod,
+    principal: String,
+    policy: Option<Arc<dyn AuthorizationPolicy>>,
 }
 
 impl SidecarService {
-    pub(crate) fn new(slot: Arc<SessionSlot>, token: Option<AuthToken>) -> Self {
-        Self { slot, token }
+    pub(crate) fn new(
+        slot: Arc<SessionSlot>,
+        token: Option<AuthToken>,
+        method: AuthMethod,
+        principal: String,
+        policy: Option<Arc<dyn AuthorizationPolicy>>,
+    ) -> Self {
+        Self {
+            slot,
+            token,
+            method,
+            principal,
+            policy,
+        }
     }
 
     fn authorize(&self, metadata: &MetadataMap) -> Result<(), Status> {
@@ -55,6 +76,16 @@ impl SidecarService {
         let request_id = request.request_id;
         let is_hello = matches!(request.body, Some(request::Body::Hello(_)));
         let shape = reply_shape(&request);
+
+        if let (Some(operation), Some(policy)) = (governed_operation(&request), &self.policy) {
+            let context = request_context(self.method, &self.principal, operation, &request);
+            let decision = crate::authorization::decide(policy.as_ref(), &context);
+            eprintln!("{}", format_audit_line(&decision, &context));
+            if !decision.is_allow() {
+                return Ok(denied_response(request_id, shape));
+            }
+        }
+
         let Some((guard, signal)) = self.slot.begin_call(request_id) else {
             return Err(Status::failed_precondition(
                 "the request id is already in flight",
@@ -135,13 +166,15 @@ impl Sidecar for SidecarService {
     }
 }
 
-/// The reply family a call belongs to, used to shape a cancelled reply.
+/// The reply family a call belongs to, used to shape a cancelled or denied
+/// reply.
 #[derive(Clone, Copy)]
 enum ReplyShape {
     Operation,
     GetInfo,
     DescribeParam,
     Attribute,
+    RefreshAuth,
 }
 
 fn reply_shape(request: &Request) -> ReplyShape {
@@ -151,6 +184,7 @@ fn reply_shape(request: &Request) -> ReplyShape {
         Some(request::Body::SetAttribute(_)) | Some(request::Body::GetAttribute(_)) => {
             ReplyShape::Attribute
         }
+        Some(request::Body::RefreshAuth(_)) => ReplyShape::RefreshAuth,
         _ => ReplyShape::Operation,
     }
 }
@@ -177,10 +211,57 @@ fn cancelled_response(request_id: u64, shape: ReplyShape) -> Response {
             status: OperationStatus::Error as i32,
             value: None,
         }),
+        ReplyShape::RefreshAuth => response::Body::RefreshAuth(RefreshAuthResponse {
+            success: false,
+            sql_state: "HY008".to_owned(),
+            error_message: "the operation was cancelled".to_owned(),
+        }),
         ReplyShape::Operation => response::Body::Operation(OperationResponse {
             success: false,
             sql_state: "HY008".to_owned(),
             error_message: "the operation was cancelled".to_owned(),
+            status: OperationStatus::Error as i32,
+            ..OperationResponse::default()
+        }),
+    };
+    Response {
+        protocol_version: PROTOCOL_VERSION,
+        request_id,
+        body: Some(body),
+    }
+}
+
+/// The ordinary reply shape for a policy denial (ADR 0007 §4a).
+fn denied_response(request_id: u64, shape: ReplyShape) -> Response {
+    let body = match shape {
+        ReplyShape::GetInfo => response::Body::GetInfo(GetInfoResponse {
+            success: false,
+            sql_state: "42000".to_owned(),
+            error_message: DENIED_MESSAGE.to_owned(),
+            value: None,
+        }),
+        ReplyShape::DescribeParam => response::Body::DescribeParam(DescribeParamResponse {
+            success: false,
+            sql_state: "42000".to_owned(),
+            error_message: DENIED_MESSAGE.to_owned(),
+            parameter: None,
+        }),
+        ReplyShape::Attribute => response::Body::Attribute(AttributeResponse {
+            success: false,
+            sql_state: "42000".to_owned(),
+            error_message: DENIED_MESSAGE.to_owned(),
+            status: OperationStatus::Error as i32,
+            value: None,
+        }),
+        ReplyShape::RefreshAuth => response::Body::RefreshAuth(RefreshAuthResponse {
+            success: false,
+            sql_state: "42000".to_owned(),
+            error_message: DENIED_MESSAGE.to_owned(),
+        }),
+        ReplyShape::Operation => response::Body::Operation(OperationResponse {
+            success: false,
+            sql_state: "42000".to_owned(),
+            error_message: DENIED_MESSAGE.to_owned(),
             status: OperationStatus::Error as i32,
             ..OperationResponse::default()
         }),

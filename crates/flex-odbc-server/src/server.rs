@@ -18,7 +18,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use tokio_stream::StreamExt;
 
-use crate::config::{AuthToken, MAX_MESSAGE_SIZE, ServerConfig, ServerError, TlsIdentity};
+use crate::config::{MAX_MESSAGE_SIZE, ServerConfig, ServerError};
 use crate::service::SidecarService;
 use crate::session::{DynSessionFactory, SessionFactory, SessionSlot};
 
@@ -99,9 +99,7 @@ impl BoundServer {
                             tasks.spawn(serve_connection(
                                 stream,
                                 slot,
-                                self.config.tls.clone(),
-                                self.config.token.clone(),
-                                self.config.idle_timeout,
+                                self.config.clone(),
                                 shutdown_tx.subscribe(),
                                 std::sync::Arc::clone(&self.live),
                             ));
@@ -140,9 +138,7 @@ pub fn serve_blocking(
 async fn serve_connection(
     stream: TcpStream,
     slot: std::sync::Arc<SessionSlot>,
-    tls: TlsIdentity,
-    token: Option<AuthToken>,
-    idle_timeout: Duration,
+    config: ServerConfig,
     shutdown: watch::Receiver<bool>,
     live: std::sync::Arc<AtomicUsize>,
 ) {
@@ -159,11 +155,21 @@ async fn serve_connection(
     });
     let idle = tokio::spawn(idle_watch(
         std::sync::Arc::clone(&slot),
-        idle_timeout,
+        config.idle_timeout,
         std::sync::Arc::clone(&cleanup),
     ));
 
-    let service = SidecarService::new(std::sync::Arc::clone(&slot), token);
+    let method = crate::authorization::auth_method(
+        config.token.is_some(),
+        config.tls.client_ca_pem.is_some(),
+    );
+    let service = SidecarService::new(
+        std::sync::Arc::clone(&slot),
+        config.token.clone(),
+        method,
+        config.principal.clone(),
+        config.policy.clone(),
+    );
     let generated = SidecarServer::new(service)
         .max_encoding_message_size(MAX_MESSAGE_SIZE)
         .max_decoding_message_size(MAX_MESSAGE_SIZE);
@@ -182,7 +188,7 @@ async fn serve_connection(
     };
     let incoming = tokio_stream::once(Ok::<_, io::Error>(tracked))
         .chain(tokio_stream::pending::<Result<TrackedStream, io::Error>>());
-    let result = match tls.server_tls() {
+    let result = match config.tls.server_tls() {
         Ok(tls) => match Server::builder().tls_config(tls) {
             Ok(mut builder) => builder
                 .add_service(generated)

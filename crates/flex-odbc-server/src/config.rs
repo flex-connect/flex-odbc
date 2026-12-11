@@ -1,12 +1,15 @@
 //! Listener, TLS, and token configuration, including secret redaction.
 
 use std::fmt;
+use std::sync::Arc;
 use std::time::Duration;
 
 use flex_odbc_proto::tonic::transport::{Certificate, Identity, ServerTlsConfig};
 use rustls_pki_types::pem::PemObject;
 use rustls_pki_types::{CertificateDer, PrivateKeyDer};
 use zeroize::Zeroize;
+
+use crate::authorization::AuthorizationPolicy;
 
 /// The maximum encoded message size accepted in either direction: 64 MiB,
 /// the same bound the pipe codec and the gRPC client enforce.
@@ -118,7 +121,7 @@ impl Drop for AuthToken {
 }
 
 /// One listener's configuration.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct ServerConfig {
     /// The address to bind. A port of 0 asks the OS for an ephemeral port.
     pub bind: std::net::SocketAddr,
@@ -127,6 +130,32 @@ pub struct ServerConfig {
     pub token: Option<AuthToken>,
     /// `Duration::ZERO` disables the idle close.
     pub idle_timeout: Duration,
+    /// The authenticated client population's name, reported to the policy and
+    /// the audit line. Defaults to `sidecar` in the samples.
+    pub principal: String,
+    /// When set, every governed request is decided before dispatch. `None`
+    /// allows every governed request and writes no audit line.
+    pub policy: Option<Arc<dyn AuthorizationPolicy>>,
+}
+
+impl fmt::Debug for ServerConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ServerConfig")
+            .field("bind", &self.bind)
+            .field("tls", &self.tls)
+            .field("token", &self.token)
+            .field("idle_timeout", &self.idle_timeout)
+            .field("principal", &self.principal)
+            .field(
+                "policy",
+                &if self.policy.is_some() {
+                    "<set>"
+                } else {
+                    "None"
+                },
+            )
+            .finish()
+    }
 }
 
 /// A server configuration or listener error. The message never contains a

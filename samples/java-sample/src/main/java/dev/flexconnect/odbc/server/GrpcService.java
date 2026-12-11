@@ -28,10 +28,23 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
     static final Context.Key<SessionSlot> SLOT =
         Context.key("flex-sidecar-session");
 
-    private final ExecutorService handlerExecutor;
+    private static final String DENIED_MESSAGE =
+        "Request denied by the server authorization policy";
 
-    public GrpcService(ExecutorService handlerExecutor) {
+    private final ExecutorService handlerExecutor;
+    private final AuthorizationPolicy policy;
+    private final String principal;
+    private final AuthMethod method;
+
+    public GrpcService(
+            ExecutorService handlerExecutor,
+            AuthorizationPolicy policy,
+            String principal,
+            AuthMethod method) {
         this.handlerExecutor = handlerExecutor;
+        this.policy = policy;
+        this.principal = principal;
+        this.method = method;
     }
 
     @Override
@@ -64,6 +77,21 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
         long requestId = request.getRequestId();
         boolean isHello = request.getBodyCase() == Request.BodyCase.HELLO;
         ReplyShape shape = shape(request);
+
+        String operation = governedOperation(request);
+        if (operation != null && policy != null) {
+            RequestContext context = buildContext(request, operation);
+            Decision decision;
+            try {
+                decision = policy.decide(context);
+            } catch (RuntimeException ex) {
+                decision = Decision.deny("policy panicked");
+            }
+            System.err.println(AuditFormatter.formatAuditLine(decision, context));
+            if (!decision.allowed()) {
+                return deniedResponse(requestId, shape);
+            }
+        }
 
         CallRegistration call = slot.beginCall(requestId);
         if (call == null) {
@@ -154,11 +182,183 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                     requestId,
                     ResponseFactory.attributeFailure(
                         "HY008", "the operation was cancelled"));
+            case REFRESH_AUTH:
+                return ResponseFactory.refreshAuth(
+                    requestId,
+                    ResponseFactory.refreshAuthFailure(
+                        "HY008", "the operation was cancelled"));
             default:
                 return ResponseFactory.response(
                     requestId,
                     ResponseFactory.failure("HY008", "the operation was cancelled"));
         }
+    }
+
+    private static Response deniedResponse(long requestId, ReplyShape shape) {
+        switch (shape) {
+            case GET_INFO:
+                return ResponseFactory.getInfo(
+                    requestId,
+                    ResponseFactory.infoFailure("42000", DENIED_MESSAGE));
+            case DESCRIBE_PARAM:
+                return ResponseFactory.describeParam(
+                    requestId,
+                    ResponseFactory.describeParamFailure("42000", DENIED_MESSAGE));
+            case ATTRIBUTE:
+                return ResponseFactory.attribute(
+                    requestId,
+                    ResponseFactory.attributeFailure("42000", DENIED_MESSAGE));
+            case REFRESH_AUTH:
+                return ResponseFactory.refreshAuth(
+                    requestId,
+                    ResponseFactory.refreshAuthFailure("42000", DENIED_MESSAGE));
+            default:
+                return ResponseFactory.response(
+                    requestId,
+                    ResponseFactory.failure("42000", DENIED_MESSAGE));
+        }
+    }
+
+    /** The frozen entry name when the request is governed. */
+    private static String governedOperation(Request request) {
+        switch (request.getBodyCase()) {
+            case CONNECT:
+                return "connect";
+            case PREPARE:
+                return "prepare";
+            case EXECUTE:
+                return "execute";
+            case EXEC_DIRECT:
+                return "exec_direct";
+            case FETCH:
+                return "fetch";
+            case GET_INFO:
+                return "get_info";
+            case GET_TABLES:
+                return "get_tables";
+            case GET_COLUMNS:
+                return "get_columns";
+            case GET_PRIMARY_KEYS:
+                return "get_primary_keys";
+            case GET_FOREIGN_KEYS:
+                return "get_foreign_keys";
+            case GET_STATISTICS:
+                return "get_statistics";
+            case GET_PROCEDURES:
+                return "get_procedures";
+            case GET_PROCEDURE_COLUMNS:
+                return "get_procedure_columns";
+            case GET_TABLE_PRIVILEGES:
+                return "get_table_privileges";
+            case GET_COLUMN_PRIVILEGES:
+                return "get_column_privileges";
+            case GET_SPECIAL_COLUMNS:
+                return "get_special_columns";
+            case DESCRIBE_PARAM:
+                return "describe_param";
+            case SET_ATTRIBUTE:
+                return "set_attribute";
+            case GET_ATTRIBUTE:
+                return "get_attribute";
+            case REFRESH_AUTH:
+                return "refresh_auth";
+            default:
+                return null;
+        }
+    }
+
+    private RequestContext buildContext(Request request, String operation) {
+        Long connectionId = null;
+        Long statementId = null;
+        String connectionString = null;
+        switch (request.getBodyCase()) {
+            case CONNECT:
+                connectionId = id(request.getConnect().getConnectionId());
+                connectionString = request.getConnect().getConnectionString();
+                break;
+            case PREPARE:
+                connectionId = id(request.getPrepare().getConnectionId());
+                statementId = id(request.getPrepare().getStatementId());
+                break;
+            case EXECUTE:
+                connectionId = id(request.getExecute().getConnectionId());
+                statementId = id(request.getExecute().getStatementId());
+                break;
+            case EXEC_DIRECT:
+                connectionId = id(request.getExecDirect().getConnectionId());
+                statementId = id(request.getExecDirect().getStatementId());
+                break;
+            case FETCH:
+                connectionId = id(request.getFetch().getConnectionId());
+                statementId = id(request.getFetch().getStatementId());
+                break;
+            case GET_INFO:
+                connectionId = id(request.getGetInfo().getConnectionId());
+                break;
+            case GET_TABLES:
+                connectionId = id(request.getGetTables().getConnectionId());
+                statementId = id(request.getGetTables().getStatementId());
+                break;
+            case GET_COLUMNS:
+                connectionId = id(request.getGetColumns().getConnectionId());
+                statementId = id(request.getGetColumns().getStatementId());
+                break;
+            case GET_PRIMARY_KEYS:
+                connectionId = id(request.getGetPrimaryKeys().getConnectionId());
+                statementId = id(request.getGetPrimaryKeys().getStatementId());
+                break;
+            case GET_FOREIGN_KEYS:
+                connectionId = id(request.getGetForeignKeys().getConnectionId());
+                statementId = id(request.getGetForeignKeys().getStatementId());
+                break;
+            case GET_STATISTICS:
+                connectionId = id(request.getGetStatistics().getConnectionId());
+                statementId = id(request.getGetStatistics().getStatementId());
+                break;
+            case GET_PROCEDURES:
+                connectionId = id(request.getGetProcedures().getConnectionId());
+                statementId = id(request.getGetProcedures().getStatementId());
+                break;
+            case GET_PROCEDURE_COLUMNS:
+                connectionId = id(request.getGetProcedureColumns().getConnectionId());
+                statementId = id(request.getGetProcedureColumns().getStatementId());
+                break;
+            case GET_TABLE_PRIVILEGES:
+                connectionId = id(request.getGetTablePrivileges().getConnectionId());
+                statementId = id(request.getGetTablePrivileges().getStatementId());
+                break;
+            case GET_COLUMN_PRIVILEGES:
+                connectionId = id(request.getGetColumnPrivileges().getConnectionId());
+                statementId = id(request.getGetColumnPrivileges().getStatementId());
+                break;
+            case GET_SPECIAL_COLUMNS:
+                connectionId = id(request.getGetSpecialColumns().getConnectionId());
+                statementId = id(request.getGetSpecialColumns().getStatementId());
+                break;
+            case DESCRIBE_PARAM:
+                connectionId = id(request.getDescribeParam().getConnectionId());
+                statementId = id(request.getDescribeParam().getStatementId());
+                break;
+            case SET_ATTRIBUTE:
+                connectionId = id(request.getSetAttribute().getConnectionId());
+                statementId = id(request.getSetAttribute().getStatementId());
+                break;
+            case GET_ATTRIBUTE:
+                connectionId = id(request.getGetAttribute().getConnectionId());
+                statementId = id(request.getGetAttribute().getStatementId());
+                break;
+            case REFRESH_AUTH:
+                connectionId = id(request.getRefreshAuth().getConnectionId());
+                break;
+            default:
+                break;
+        }
+        return new RequestContext(
+            method, principal, operation, connectionId, statementId, connectionString);
+    }
+
+    private static Long id(long value) {
+        return value == 0 ? null : value;
     }
 
     private static ReplyShape shape(Request request) {
@@ -170,6 +370,8 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             case SET_ATTRIBUTE:
             case GET_ATTRIBUTE:
                 return ReplyShape.ATTRIBUTE;
+            case REFRESH_AUTH:
+                return ReplyShape.REFRESH_AUTH;
             default:
                 return ReplyShape.OPERATION;
         }
@@ -188,6 +390,7 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
         GET_INFO,
         DESCRIBE_PARAM,
         ATTRIBUTE,
+        REFRESH_AUTH,
     }
 
     /** Authenticates and attaches the channel's session before dispatch. */

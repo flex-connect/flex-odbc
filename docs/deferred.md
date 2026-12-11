@@ -912,7 +912,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   landed. The conformance job builds the callback helper before the harness
   tier runs.
 
-### 2026-12-07 — Data-source authorization policy and audit are sidecar-owned — open
+### 2026-12-07 — Data-source authorization policy and audit are sidecar-owned — resolved (2026-12-11, task `7-grpc-authorization-policy`)
 - Found by: architect, while writing ADR 0009
 - Observed: the host authenticates the sidecar to the data source; which
   principal may use which DSN, and audit shipping, remain the sidecar
@@ -920,6 +920,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   equivalent).
 - Expected: ADR 0009 decision 10.
 - Needed: a server-side authorization and audit design, not a host change.
+- Resolved: ADR 0007 §4a and `docs/sidecar-guide.md` §5a freeze the server-SDK
+  decision point. The policy sees the listener identity (method and principal),
+  the operation, the connection/statement ids, and the connection string for
+  `connect`; a deny answers the ordinary reply shape with SQLSTATE `42000`;
+  lifecycle, teardown, and cancel are exempt; every decision is audited to
+  stderr without tokens, credentials, or the connection string. Rust, C#, and
+  Java implement and test allow, deny, unauthenticated, exempt, no-policy, and
+  panic cases. The host is unchanged and never authorizes. Remote audit-log
+  shipping stays operator-owned, and per-certificate caller identity beyond
+  the listener principal is not adopted in v1.
 
 ### 2026-12-07 — `.claude/rules/wire-protocol.md` does not name the auth entries — resolved (2026-12-09 closeout)
 - Found by: architect, while writing ADR 0009
@@ -4081,8 +4091,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   policy. The credential lifecycle and its host/tooling boundary are settled
   in ADR 0008 decision 10 and the deployment guide; deployment automation
   (endpoint provisioning, certificate and token distribution, rotation) is
-  operator-owned tooling outside this repository. Authorization policy remains
-  open. The C# server loads the leaf certificate and key from the PEM; an
+  operator-owned tooling outside this repository. The server-side authorization
+  decision point landed (ADR 0007 §4a); remote audit shipping remains
+  operator-owned. The C# server loads the leaf certificate and key from the PEM; an
   intermediate chain must be reachable through the platform trust store until
   a deployment task adds explicit chain loading. The transport imposes an
   internal 1 s connect timeout so an unreachable endpoint fails fast.
