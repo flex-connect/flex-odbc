@@ -297,8 +297,8 @@ impl Environment {
         let Some(sidecar) = self.channel.reserve() else {
             return Err(IpcError::Closed);
         };
-        let body = build(dbc.connection_id());
         let active = self.channel.finish_acquired(sidecar);
+        let body = build(dbc.connection_id());
         let request_id = self.next_request_id();
         active.sidecar.request(request_id, body, deadline)
     }
