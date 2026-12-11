@@ -1538,6 +1538,21 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   unverified DM substitution. The local session that added the case could not
   run the DM script (script/registry execution requires approval), so the
   first `dm-tier` CI run is the observation.
+- Updated (2026-12-11, task `6-dm-config-failure-provisioned-run`): the
+  provisioned run is still unavailable to the queue architect session. It is
+  medium-integrity with no HKLM driver registration, and script execution and
+  registry access are approval-blocked, so
+  `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` cannot be
+  executed here. The authoritative provisioned run is the `ABI tests` job of
+  this task's pull request, which runs that exact command on `windows-latest`
+  and prints the four chains; the required `dm-tier` check gates it. The entry
+  stays open with that run's link, as the fallback requires, because the four
+  records are readable only in the job log. Close it once the chains — shape,
+  entrypoint, each record's state/native/message, classification, and
+  teardown — are copied here and the classification is confirmed consistent.
+  The direct-FFI `IM002`/`IM001` contract, the mapping table, and every host
+  state are unchanged; no direct-FFI state is aligned to an unverified DM
+  substitution.
 
 ### 2026-12-06 — `.claude/rules/odbc-behavior.md` is stale after the config-failure change — resolved (2026-12-09 closeout)
 - Found by: architect, while implementing `6-config-bad-driver-diagnostic`

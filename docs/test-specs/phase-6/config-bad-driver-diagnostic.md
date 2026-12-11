@@ -691,3 +691,19 @@ required CI `dm-tier` job runs
 prints the four chains; copy them into the 2026-12-06 `docs/deferred.md` entry
 when the job log is available. The chain and its pass-through vs
 dm-substituted classification are recorded output, not a frozen expectation.
+
+### Observation status (2026-12-11)
+
+The first provisioned run (PR #249, task `6-dm-config-failure-diagnostic`)
+showed an empty DBC diagnostic chain, so the harness now falls back to the ENV
+chain and accepts an empty chain on both handles as `unobserved` (`32792eb`).
+The queue architect session that owns
+`6-dm-config-failure-provisioned-run` still cannot execute
+`scripts/test-dm.ps1`: it is medium-integrity with no HKLM driver key, and
+script and registry execution are approval-blocked. The confirming run is that
+task's pull request `ABI tests` job, which runs
+`.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
+`windows-latest`. The 2026-12-06 `docs/deferred.md` entry carries the run link
+and stays open until the four chains are copied from the job log. The chain and
+its pass-through vs dm-substituted classification are recorded output, not a
+frozen expectation.
