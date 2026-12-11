@@ -6,6 +6,22 @@ We welcome contributions from the community! Please follow these guidelines when
 1. **Fork** this repository.
 2. **Clone** your forked repository to your local machine.
 
+## Reporting Issues
+
+Use GitHub issues for bug reports, questions, and feature requests; the issue
+form asks which one it is. Check the [roadmap](./docs/roadmap.md) and
+[deferred log](./docs/deferred.md) first — they record what is implemented,
+planned, and deliberately deferred.
+
+Issues are the intake and discussion surface. Durable decisions and scheduled
+work live in the repository: a design decision belongs in `docs/adr/`, planned
+work in `docs/roadmap.md`, and a known issue that is being deferred in
+`docs/deferred.md`. When an issue is promoted into one of those, it is closed
+with a pointer to the document that now tracks it.
+
+Do not open a public issue for a security vulnerability; follow
+[SECURITY.md](./SECURITY.md).
+
 ## Making Changes
 1. Create a new branch for your changes:
    ```sh
