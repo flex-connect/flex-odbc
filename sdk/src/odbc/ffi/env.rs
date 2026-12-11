@@ -1182,7 +1182,7 @@ mod tests {
     #[test]
     fn hung_handshake_gives_host_only_env_and_08001_on_connect() {
         let identity = TlsIdentity::generate();
-        let server = TestServer::start_tls(HungHelloServer, &identity, false);
+        let mut server = TestServer::start_tls(HungHelloServer, &identity, false);
         let temp = tempfile::tempdir().expect("tempdir");
         let _key = grpc_tls_config(temp.path(), server.endpoint(), &identity);
 

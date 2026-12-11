@@ -616,7 +616,10 @@ pub(crate) mod test_support {
         }
 
         /// Stop the listener and forcibly close its remaining connections.
-        pub(crate) fn shutdown(mut self) {
+        ///
+        /// Takes `&mut self` so a test can inspect [`Self::live_connections`]
+        /// after the server is gone; [`Drop`] still performs the same stop.
+        pub(crate) fn shutdown(&mut self) {
             self.stop();
         }
 
@@ -973,7 +976,7 @@ mod tests {
 
     #[test]
     fn dropped_channel_fails_fast() {
-        let server = TestServer::start(Echo);
+        let mut server = TestServer::start(Echo);
         let (mut sender, mut receiver, _abort) = connect(server.endpoint());
 
         sender.send(&request(1)).expect("send before shutdown");
@@ -981,9 +984,24 @@ mod tests {
         assert_eq!(response.request_id, 1);
 
         server.shutdown();
+        wait_for_live(&server, 0);
 
-        sender.send(&request(2)).expect("enqueue after shutdown");
-        let error = recv_bounded(receiver.as_mut(), WAIT).expect_err("recv after shutdown");
+        // The server has dropped every connection, but the client channel may
+        // not have processed that close yet. A call issued in that window is
+        // cancelled by the channel teardown, which maps to `Aborted`, the
+        // per-request abort sentinel (ADR 0007 section 3). Retrying is
+        // synchronization with the channel close, not a relaxed expectation:
+        // the loop ends only when the client observes `Closed`, and the final
+        // asserted outcome is that `Closed`.
+        let started = Instant::now();
+        let error = loop {
+            sender.send(&request(2)).expect("enqueue after shutdown");
+            match recv_bounded(receiver.as_mut(), WAIT).expect_err("recv after shutdown") {
+                IpcError::Closed => break IpcError::Closed,
+                IpcError::Aborted if started.elapsed() < WAIT => {}
+                other => panic!("got {other:?}"),
+            }
+        };
         assert!(matches!(error, IpcError::Closed), "got {error:?}");
 
         let started = Instant::now();
