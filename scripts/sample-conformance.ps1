@@ -5,7 +5,7 @@
 # with CommandLineToArgvW before spawning. Quote the executable path so a
 # workspace path that contains spaces stays one token through that second parse.
 #
-# `-SelfTest` exercises the same construction and native invocation against the
+# `-SelfTest` exercises the same construction and invocation against the
 # mock sidecar staged under a path that contains spaces, under every
 # `$PSNativeCommandArgumentPassing` mode the host supports, and exits non-zero
 # if the harness does not receive the value and start the sidecar. It is
@@ -24,7 +24,6 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$PSNativeCommandUseErrorActionPreference = $true
 
 # Build the single `--sidecar` argv element: the prefix (for example `dotnet`)
 # followed by the quoted executable path. The harness re-splits this value, so
@@ -34,8 +33,47 @@ function New-SidecarCommandLine {
     if ($Prefix) { $Prefix + ' "' + $Path + '"' } else { '"' + $Path + '"' }
 }
 
-# The one native invocation, shared by the CI run and the self-test so the test
-# locks the real path. It leaves the exit code in $LASTEXITCODE.
+# Escape one argument token with the C runtime's command-line quoting rules so
+# the child sees exactly this string as one argv element. A token with no
+# whitespace or quote passes through unchanged; otherwise it is wrapped in
+# quotes and its embedded quotes are backslash-escaped (backslashes before a
+# quote doubled). For example `"C:\a b\x.exe"` becomes `"\"C:\a b\x.exe\""`,
+# which CommandLineToArgvW reads back as the quoted path.
+function ConvertTo-CommandLineArgument {
+    param([AllowEmptyString()][string]$Argument)
+    if ($Argument -notmatch '[\s"]') { return $Argument }
+    $builder = New-Object System.Text.StringBuilder
+    [void]$builder.Append('"')
+    $backslashes = 0
+    foreach ($character in $Argument.ToCharArray()) {
+        if ($character -eq '\') {
+            $backslashes++
+            continue
+        }
+        if ($character -eq '"') {
+            [void]$builder.Append([char]'\', (2 * $backslashes + 1))
+            [void]$builder.Append('"')
+            $backslashes = 0
+            continue
+        }
+        if ($backslashes -gt 0) {
+            [void]$builder.Append([char]'\', $backslashes)
+            $backslashes = 0
+        }
+        [void]$builder.Append($character)
+    }
+    if ($backslashes -gt 0) {
+        [void]$builder.Append([char]'\', (2 * $backslashes))
+    }
+    [void]$builder.Append('"')
+    return $builder.ToString()
+}
+
+# The one invocation, shared by the CI run and the self-test so the test locks
+# the real path. It assembles one prepopulated command-line string and hands it
+# to ProcessStartInfo, so the first parse does not depend on the host's
+# `$PSNativeCommandArgumentPassing` mode. Returns the child's exit code; without
+# redirection the child inherits this console and its output flows live.
 function Invoke-SampleHarness {
     param(
         [Parameter(Mandatory)][string]$Harness,
@@ -44,15 +82,58 @@ function Invoke-SampleHarness {
         [Parameter(Mandatory)][string]$SidecarCommand,
         [string[]]$ExtraArgs = @(),
         [string]$ArgumentPassingMode,
-        [switch]$NoThrow
+        [string]$RedirectStandardOutput,
+        [string]$RedirectStandardError
     )
-    if ($ArgumentPassingMode) { $PSNativeCommandArgumentPassing = $ArgumentPassingMode }
-    if ($NoThrow) { $PSNativeCommandUseErrorActionPreference = $false }
-    if ($Mode -eq 'dll') {
-        & $Harness --dll $Dll @ExtraArgs --sidecar $SidecarCommand
-    } else {
-        & $Harness --library @ExtraArgs --sidecar $SidecarCommand
+    # Pin the mode the self-test asked for, so the probe still means what it
+    # says on a host that has the preference. The invocation below never uses
+    # PowerShell's native `&` marshalling, so the value cannot change the result.
+    if ($ArgumentPassingMode -and (Get-Variable -Name PSNativeCommandArgumentPassing -ErrorAction SilentlyContinue)) {
+        $PSNativeCommandArgumentPassing = $ArgumentPassingMode
     }
+
+    $argv = New-Object System.Collections.Generic.List[string]
+    if ($Mode -eq 'dll') {
+        $argv.Add('--dll')
+        $argv.Add($Dll)
+    } else {
+        $argv.Add('--library')
+    }
+    foreach ($extra in $ExtraArgs) { $argv.Add($extra) }
+    $argv.Add('--sidecar')
+    $argv.Add($SidecarCommand)
+    $arguments = ($argv | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' '
+
+    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
+    $startInfo.FileName = $Harness
+    $startInfo.Arguments = $arguments
+    $startInfo.UseShellExecute = $false
+    $startInfo.CreateNoWindow = $true
+    if ($RedirectStandardOutput) {
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
+    }
+    if ($RedirectStandardError) {
+        $startInfo.RedirectStandardError = $true
+        $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
+    }
+
+    $process = New-Object System.Diagnostics.Process
+    $process.StartInfo = $startInfo
+    [void]$process.Start()
+    # Drain both pipes concurrently so a large stream cannot block the child.
+    $stdoutTask = if ($RedirectStandardOutput) { $process.StandardOutput.ReadToEndAsync() } else { $null }
+    $stderrTask = if ($RedirectStandardError) { $process.StandardError.ReadToEndAsync() } else { $null }
+    $process.WaitForExit()
+    if ($RedirectStandardOutput) {
+        [System.IO.File]::WriteAllText($RedirectStandardOutput, $stdoutTask.Result)
+    }
+    if ($RedirectStandardError) {
+        [System.IO.File]::WriteAllText($RedirectStandardError, $stderrTask.Result)
+    }
+    $exitCode = $process.ExitCode
+    $process.Dispose()
+    return $exitCode
 }
 
 function Invoke-SelfTest {
@@ -84,18 +165,19 @@ function Invoke-SelfTest {
         New-Item -ItemType File -Path $stdout, $stderr -Force | Out-Null
         # A wrong value is the fixture, not a terminating error: gate on the
         # harness exit code and on the command line it reports it received.
-        # Redirect native stderr to a file, never merge it into the success
-        # stream (Windows PowerShell 5.1 turns that into error records).
+        # Capture stdout and stderr in files; never merge stderr into the
+        # success stream (Windows PowerShell 5.1 turns that into error records).
         foreach ($mode in $modes) {
             # A host without the preference behaves as Legacy; do not set it.
             $probeMode = if ($hasArgumentMode) { $mode } else { '' }
-            Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar -ArgumentPassingMode $probeMode -NoThrow 1> $stdout 2> $stderr
+            $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
+                -ArgumentPassingMode $probeMode -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $output = @(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
                       @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)
             $received = ($output -join "`n").Contains('PASS  ' + $sidecar)
-            if (($LASTEXITCODE -ne 0) -or -not $received) {
+            if (($exitCode -ne 0) -or -not $received) {
                 Write-Output ("self-test {0}: the harness did not receive --sidecar {1}" -f $mode, $sidecar)
-                Write-Output ("  exit {0}: {1}" -f $LASTEXITCODE, ($output -join ' '))
+                Write-Output ("  exit {0}: {1}" -f $exitCode, ($output -join ' '))
                 $failed++
             }
         }
@@ -122,8 +204,8 @@ $dll = Join-Path $workspace 'artifacts\flex_odbc_test.dll'
 $path = Join-Path $workspace $SidecarPath
 $sidecar = New-SidecarCommandLine -Prefix $SidecarPrefix -Path $path
 
-Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar
-if ($LASTEXITCODE -ne 0) { throw 'base conformance failed' }
+$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar
+if ($exitCode -ne 0) { throw 'base conformance failed' }
 
-Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs @('--replay', '--queries')
-if ($LASTEXITCODE -ne 0) { throw 'replay/query conformance failed' }
+$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs @('--replay', '--queries')
+if ($exitCode -ne 0) { throw 'replay/query conformance failed' }
