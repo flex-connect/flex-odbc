@@ -1022,12 +1022,36 @@ internal static partial class Scenarios
             // D17: SQL_MAX_CONCURRENT_ACTIVITIES is 1, so a second statement
             // cannot execute while the first has results pending. Freeing the
             // first statement sends free_stmt to the sidecar and releases the
-            // connection; SQLCloseCursor is host-local and cannot be captured.
+            // connection; the close scenarios below cover the cursor-release
+            // paths.
             (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
             context.ExecDirect(stmt, SelectCustomerIds);
             IntPtr stmt2 = context.AllocExtraStmt(dbc);
             context.ExecDirect(stmt2, SelectCustomerIds, match: ["return", "sql_state"], handle: "stmt2");
             context.FreeHandle(Odbc.SQL_HANDLE_STMT, stmt);
+            context.ExecDirect(stmt2, SelectCustomerIds, handle: "stmt2");
+        }),
+        new("concurrency_limit_close_cursor_releases", 5, "flex", "portable", context =>
+        {
+            // D17: closing the cursor releases the connection's active-statement
+            // slot, so a second statement can execute after SQLCloseCursor
+            // instead of only after SQLFreeHandle(SQL_HANDLE_STMT).
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.ExecDirect(stmt2, SelectCustomerIds, match: ["return", "sql_state"], handle: "stmt2");
+            context.CloseCursor(stmt, ["return"]);
+            context.ExecDirect(stmt2, SelectCustomerIds, handle: "stmt2");
+        }),
+        new("concurrency_limit_free_stmt_close_releases", 5, "flex", "portable", context =>
+        {
+            // The same release through SQLFreeStmt(SQL_CLOSE): it closes the
+            // cursor and discards pending results, releasing the slot.
+            (_, IntPtr dbc, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            IntPtr stmt2 = context.AllocExtraStmt(dbc);
+            context.ExecDirect(stmt2, SelectCustomerIds, match: ["return", "sql_state"], handle: "stmt2");
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE, ["return"]);
             context.ExecDirect(stmt2, SelectCustomerIds, handle: "stmt2");
         }),
     ];

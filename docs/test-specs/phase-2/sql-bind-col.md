@@ -214,8 +214,10 @@ Captured detail the coder needs:
 | `SQLFreeStmt(SQL_DROP)` | The binding dies with the statement (same rule; not separately captured). |
 
 The host ARD must therefore survive close/execute and be cleared by
-`SQL_UNBIND` and statement free. Because `SQLCloseCursor` is host-local (D19),
-no wire message is needed for the binding lifecycle.
+`SQL_UNBIND` and statement free. Closing the cursor sends the D17
+`FreeCursorRequest` (see `sql-close-cursor.md`), but ARD bindings stay
+host-local and the release does not touch them, so the binding lifecycle needs
+no message of its own.
 
 ## C target matrix
 
