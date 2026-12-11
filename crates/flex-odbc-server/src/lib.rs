@@ -11,14 +11,21 @@
 //!   and the governed request, with a stderr audit line per decision;
 //! - one application session per accepted channel, with exactly-once cleanup
 //!   on a `free_env` reply, channel close, idle close, or server shutdown;
-//! - cancel interception with `HY008` for the cancelled call;
+//! - cancel interception with `HY008` for the cancelled call, plus a per-call
+//!   [`CancelToken`] a handler can observe to stop its own work early;
 //! - the 64 MiB message bound and a bounded idle-close policy;
 //! - stderr-only logging with redacted secrets.
 //!
 //! The application surface is [`ServerConfig`], [`TlsIdentity`], [`AuthToken`],
 //! [`AuthorizationPolicy`], [`RequestContext`], [`Decision`], [`AuthMethod`],
-//! [`SessionHandler`], [`SessionFactory`], [`SessionReply`], [`bind`],
-//! [`BoundServer`], and [`serve_blocking`].
+//! [`SessionHandler`], [`SessionFactory`], [`SessionReply`], [`CancelToken`],
+//! [`bind`], [`BoundServer`], and [`serve_blocking`].
+//!
+//! A handler that implements only [`SessionHandler::call`] keeps today's
+//! behavior: [`SessionHandler::call_with_cancel`] defaults to it and the
+//! transport still answers a cancelled call with `HY008` and discards the late
+//! reply. A handler that overrides `call_with_cancel` receives the call's
+//! [`CancelToken`] and can stop scanning when it is tripped.
 
 mod authorization;
 mod config;
@@ -31,7 +38,7 @@ pub use config::{
     AuthToken, DEFAULT_IDLE_TIMEOUT, MAX_MESSAGE_SIZE, ServerConfig, ServerError, TlsIdentity,
 };
 pub use server::{BoundServer, bind, serve_blocking};
-pub use session::{SessionFactory, SessionHandler, SessionReply};
+pub use session::{CancelToken, SessionFactory, SessionHandler, SessionReply};
 
 #[cfg(test)]
 mod test_support;

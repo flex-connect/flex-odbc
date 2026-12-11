@@ -8,6 +8,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using FlexConnect.Odbc.Proto;
+using FlexOdbc.Sidecar.CSharp.Model;
 using FlexOdbc.Sidecar.CSharp.Server;
 using FlexOdbc.Sidecar.CSharp.View;
 using Grpc.Core;
@@ -268,7 +269,7 @@ internal sealed class TestSession : ISessionHandler
         this.gate = gate;
     }
 
-    public SessionReply Call(Request request)
+    public SessionReply Call(Request request, ICancelToken token)
     {
         Interlocked.Increment(ref metrics.Calls);
         if (request.BodyCase == Request.BodyOneofCase.Hello)

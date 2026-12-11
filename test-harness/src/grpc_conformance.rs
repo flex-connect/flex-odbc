@@ -22,10 +22,10 @@ use flex_odbc::ipc::trust_roots::TrustRootsGuard;
 use flex_odbc_proto::{
     AttributeResponse, HelloResponse, OperationResponse, Request, Response, request, response,
 };
-use flex_odbc_rust_sample::{Backend, CsvBackend, RequestRouter};
+use flex_odbc_rust_sample::{Backend, CancelFlag, CsvBackend, RequestRouter};
 use flex_odbc_server::{
-    AuthToken, BoundServer, MAX_MESSAGE_SIZE, ServerConfig, ServerError, SessionFactory,
-    SessionHandler, SessionReply, TlsIdentity, bind,
+    AuthToken, BoundServer, CancelToken, MAX_MESSAGE_SIZE, ServerConfig, ServerError,
+    SessionFactory, SessionHandler, SessionReply, TlsIdentity, bind,
 };
 use flex_odbc_test_support::{
     DllTrustRootsGuard, DriverConfigFixture, EnvGuard, GrpcCommandServer,
@@ -295,13 +295,23 @@ impl SessionFactory for CsvSessionFactory {
     }
 }
 
-impl SessionHandler for CsvSession {
-    fn call(&mut self, request: Request) -> SessionReply {
-        let routed = RequestRouter::route(request, &mut self.backend);
+impl CsvSession {
+    fn route(&mut self, request: Request, cancel: CancelFlag) -> SessionReply {
+        let routed = RequestRouter::route(request, &mut self.backend, cancel);
         SessionReply {
             response: routed.response,
             close: routed.close,
         }
+    }
+}
+
+impl SessionHandler for CsvSession {
+    fn call(&mut self, request: Request) -> SessionReply {
+        self.route(request, CancelFlag::default())
+    }
+
+    fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
+        self.route(request, CancelFlag::new(Arc::new(token)))
     }
 
     fn close(&mut self) {

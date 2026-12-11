@@ -11,7 +11,7 @@ use flex_odbc_proto::{AttributeScope, Request, Response, request, response};
 use crate::PROTOCOL_VERSION;
 use crate::backend::Backend;
 use crate::model::{
-    ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
+    CancelFlag, ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
     ProcedureColumnFilters, ProceduresFilters, SpecialColumnFilters, StatisticsFilters,
     TableFilters, TablePrivilegeFilters,
 };
@@ -32,7 +32,14 @@ pub struct RoutingResult {
 pub struct RequestRouter;
 
 impl RequestRouter {
-    pub fn route<B: Backend>(request: Request, backend: &mut B) -> RoutingResult {
+    /// Route one envelope, installing the call's cancellation check on the
+    /// backend so a scanning operation can stop early.
+    pub fn route<B: Backend>(
+        request: Request,
+        backend: &mut B,
+        cancel: CancelFlag,
+    ) -> RoutingResult {
+        backend.set_cancel(cancel);
         let request_id = request.request_id;
 
         if request.protocol_version != PROTOCOL_VERSION {
@@ -378,6 +385,7 @@ mod tests {
     use super::RequestRouter;
     use crate::PROTOCOL_VERSION;
     use crate::backend::Backend;
+    use crate::model::CancelFlag;
     use crate::test_support::backend;
 
     fn request(request_id: u64, body: request::Body) -> Request {
@@ -394,6 +402,7 @@ mod tests {
         let routed = RequestRouter::route(
             request(1, request::Body::Hello(HelloRequest::default())),
             &mut backend,
+            CancelFlag::default(),
         );
 
         match routed.response.body {
@@ -402,7 +411,7 @@ mod tests {
                 assert!(hello.supports_auth_material);
                 assert!(hello.supports_auth_config);
                 assert!(hello.supports_static_cursor);
-                assert!(!hello.supports_cancel);
+                assert!(hello.supports_cancel);
             }
             other => panic!("expected a hello reply, got {other:?}"),
         }
@@ -427,6 +436,7 @@ mod tests {
                 }),
             ),
             &mut backend,
+            CancelFlag::default(),
         );
 
         match routed.response.body {

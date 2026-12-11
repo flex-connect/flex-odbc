@@ -108,7 +108,8 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
             };
             context.addListener(listener, Runnable::run);
             CompletableFuture<CallOutcome> handler =
-                CompletableFuture.supplyAsync(() -> slot.runCall(request), handlerExecutor);
+                CompletableFuture.supplyAsync(
+                    () -> slot.runCall(request, call.token()), handlerExecutor);
             try {
                 CompletableFuture.anyOf(handler, call.cancelled(), rpcCancelled).join();
             } catch (CompletionException ex) {

@@ -732,8 +732,12 @@ The Rust sample is the reference implementation:
 The `flex-odbc-server` surface is `ServerConfig` (bind address, `TlsIdentity`,
 optional `AuthToken`, idle timeout), `TlsIdentity` (certificate chain,
 unencrypted key, optional client CA), `AuthToken`, `SessionFactory` and
-`SessionHandler` (per-channel application state and `SessionReply`), `bind`,
-`BoundServer`, and `serve_blocking`. `SessionReply.close` marks the reply to
+`SessionHandler` (per-channel application state, `SessionReply`, and the
+cloneable `CancelToken`), `bind`, `BoundServer`, and `serve_blocking`.
+`SessionHandler::call_with_cancel(request, token)` is a defaulted method that
+falls back to `call(request)`, so a handler that ignores cancellation is
+unchanged; a handler that overrides it observes the token and can stop its own
+work when a statement cancel trips it. `SessionReply.close` marks the reply to
 a `free_env`; the SDK then runs `SessionHandler::close` exactly once.
 
 The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`

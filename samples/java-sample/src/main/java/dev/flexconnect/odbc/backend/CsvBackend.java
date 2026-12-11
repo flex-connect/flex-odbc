@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.backend;
 
 import dev.flexconnect.odbc.data.CsvDataSource;
+import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.model.ColumnCatalog;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
@@ -113,6 +114,8 @@ public final class CsvBackend implements SidecarBackend {
     private static final long SQL_UB_VARIABLE = 2;
 
     private final QueryEvaluator evaluator;
+    // The token the current request observes between scanned rows.
+    private CancelToken cancel = CancelToken.never();
     private final Map<Long, Boolean> connections = new HashMap<>();
     private final Map<Key, RowCursor> cursors = new HashMap<>();
     private final Map<Key, String> prepared = new HashMap<>();
@@ -173,6 +176,16 @@ public final class CsvBackend implements SidecarBackend {
     /** Load from an explicit directory (also used by unit tests). */
     public static CsvBackend load(Path directory) {
         return new CsvBackend(CsvDataSource.load(directory));
+    }
+
+    /** Build over explicit data (unit tests). */
+    static CsvBackend fromData(SampleData data) {
+        return new CsvBackend(data);
+    }
+
+    @Override
+    public void setCancel(CancelToken cancel) {
+        this.cancel = cancel;
     }
 
     @Override
@@ -463,12 +476,15 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
-        prepared.remove(new Key(connectionId, statementId));
-        directExecuted.remove(new Key(connectionId, statementId));
+        Key key = new Key(connectionId, statementId);
         String substituted;
         try {
             substituted = ParameterSubstitution.substitute(query, parameters);
         } catch (ParameterSubstitutionException error) {
+            // A failed substitution replaces the statement's prepared and
+            // retained text, before any scan observes the cancel token.
+            prepared.remove(key);
+            directExecuted.remove(key);
             return ResponseFactory.failure(error.getSqlState(), error.getMessage());
         }
         String normalized = QueryNormalizer.normalize(substituted);
@@ -477,58 +493,77 @@ public final class CsvBackend implements SidecarBackend {
             OperationResponse reply =
                 executeBatch(connectionId, statementId, statements, maxRows);
             if (reply.getSuccess()) {
-                directExecuted.put(new Key(connectionId, statementId), query);
+                prepared.remove(key);
+                directExecuted.put(key, query);
             }
             return reply;
         }
-        batchResults.remove(new Key(connectionId, statementId));
         QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
+            batchResults.remove(key);
+            prepared.remove(key);
+            directExecuted.remove(key);
             return ResponseFactory.failure("HY000", "unknown query");
         }
         // A searched DML reports its affected-row outcome, or NO_DATA when no
         // row matched; its cursor is replaced by no result.
         if (selected.kind() == QueryCatalog.Kind.AFFECTED_ROWS) {
-            cursors.remove(new Key(connectionId, statementId));
+            batchResults.remove(key);
+            prepared.remove(key);
+            cursors.remove(key);
             deactivate(connectionId, statementId);
-            directExecuted.put(new Key(connectionId, statementId), query);
+            directExecuted.put(key, query);
             return nocount.contains(connectionId)
                 ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.successWithAffectedRows(
                     connectionId, selected.affectedRows());
         }
         if (selected.kind() == QueryCatalog.Kind.NO_ROWS_AFFECTED) {
-            cursors.remove(new Key(connectionId, statementId));
+            batchResults.remove(key);
+            prepared.remove(key);
+            cursors.remove(key);
             deactivate(connectionId, statementId);
             return ResponseFactory.noData(connectionId);
         }
         // A non-query succeeds without a result set or page; its cursor is
         // replaced by no result, so it releases the connection's slot.
         if (selected.kind() == QueryCatalog.Kind.NON_QUERY) {
-            cursors.remove(new Key(connectionId, statementId));
+            batchResults.remove(key);
+            prepared.remove(key);
+            cursors.remove(key);
             deactivate(connectionId, statementId);
             if (normalized.equals("set nocount on")) {
                 nocount.add(connectionId);
             }
-            directExecuted.put(new Key(connectionId, statementId), query);
+            directExecuted.put(key, query);
             return ResponseFactory.success(connectionId);
         }
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        // A direct execution replaces the statement's catalog cursor.
-        cursors.remove(new Key(connectionId, statementId));
-        activate(connectionId, statementId);
-        QuerySelection selection = evaluator.evaluate(selected);
+        // Scan and build the page before replacing any statement state, so a
+        // cancel leaves the prior cursor and text untouched.
+        QuerySelection selection = evaluator.evaluate(selected, cancel);
+        if (selection == null) {
+            return ResponseFactory.cancelled();
+        }
         RowCursor cursor = new RowCursor(selection.rows());
         if (staticCursor) {
             cursor.truncate(rowLimit);
         }
         DataPage page = staticCursor
-            ? cursor.takeStaticPage(maxRows, 0, cursor.rowCount())
-            : cursor.takePage(maxRows);
-        cursors.put(new Key(connectionId, statementId), cursor);
-        directExecuted.put(new Key(connectionId, statementId), query);
+            ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
+            : cursor.tryTakePage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
+        // A direct execution replaces the statement's catalog cursor.
+        batchResults.remove(key);
+        prepared.remove(key);
+        cursors.remove(key);
+        activate(connectionId, statementId);
+        cursors.put(key, cursor);
+        directExecuted.put(key, query);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(selection.schema()),
@@ -556,6 +591,7 @@ public final class CsvBackend implements SidecarBackend {
         } catch (ParameterSubstitutionException error) {
             return ResponseFactory.failure(error.getSqlState(), error.getMessage());
         }
+        Key key = new Key(connectionId, statementId);
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
         String normalized = QueryNormalizer.normalize(substituted);
@@ -563,16 +599,17 @@ public final class CsvBackend implements SidecarBackend {
         if (statements.size() > 1) {
             return executeBatch(connectionId, statementId, statements, maxRows);
         }
-        batchResults.remove(new Key(connectionId, statementId));
         QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
-            cursors.remove(new Key(connectionId, statementId));
+            batchResults.remove(key);
+            cursors.remove(key);
             return ResponseFactory.failure("HY000", "unknown query");
         }
         // A searched DML reports its affected-row outcome, or NO_DATA when no
         // row matched; the prepared query is kept for re-execution.
         if (selected.kind() == QueryCatalog.Kind.AFFECTED_ROWS) {
-            cursors.remove(new Key(connectionId, statementId));
+            batchResults.remove(key);
+            cursors.remove(key);
             deactivate(connectionId, statementId);
             return nocount.contains(connectionId)
                 ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
@@ -580,7 +617,8 @@ public final class CsvBackend implements SidecarBackend {
                     connectionId, selected.affectedRows());
         }
         if (selected.kind() == QueryCatalog.Kind.NO_ROWS_AFFECTED) {
-            cursors.remove(new Key(connectionId, statementId));
+            batchResults.remove(key);
+            cursors.remove(key);
             deactivate(connectionId, statementId);
             return ResponseFactory.noData(connectionId);
         }
@@ -588,7 +626,8 @@ public final class CsvBackend implements SidecarBackend {
         // the prepared query is kept for a later re-execution.
         if (selected.kind() == QueryCatalog.Kind.NON_QUERY
             || selected.kind() == QueryCatalog.Kind.EMPTY) {
-            cursors.remove(new Key(connectionId, statementId));
+            batchResults.remove(key);
+            cursors.remove(key);
             deactivate(connectionId, statementId);
             if (normalized.equals("set nocount on")) {
                 nocount.add(connectionId);
@@ -598,17 +637,26 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        cursors.remove(new Key(connectionId, statementId));
-        activate(connectionId, statementId);
-        QuerySelection selection = evaluator.evaluate(selected);
+        // Scan and build the page before replacing the cursor, so a cancel
+        // leaves the prior cursor and prepared text untouched.
+        QuerySelection selection = evaluator.evaluate(selected, cancel);
+        if (selection == null) {
+            return ResponseFactory.cancelled();
+        }
         RowCursor cursor = new RowCursor(selection.rows());
         if (staticCursor) {
             cursor.truncate(rowLimit);
         }
         DataPage page = staticCursor
-            ? cursor.takeStaticPage(maxRows, 0, cursor.rowCount())
-            : cursor.takePage(maxRows);
-        cursors.put(new Key(connectionId, statementId), cursor);
+            ? cursor.tryTakeStaticPage(maxRows, 0, cursor.rowCount(), cancel)
+            : cursor.tryTakePage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
+        batchResults.remove(key);
+        cursors.remove(key);
+        activate(connectionId, statementId);
+        cursors.put(key, cursor);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(selection.schema()),
@@ -626,9 +674,12 @@ public final class CsvBackend implements SidecarBackend {
         if (cursor == null) {
             page = DataPage.EMPTY;
         } else if (startRow > 0) {
-            page = cursor.takeStaticPage(maxRows, startRow, cursor.rowCount());
+            page = cursor.tryTakeStaticPage(maxRows, startRow, cursor.rowCount(), cancel);
         } else {
-            page = cursor.takePage(maxRows);
+            page = cursor.tryTakePage(maxRows, cancel);
+        }
+        if (page == null) {
+            return ResponseFactory.cancelled();
         }
         return ResponseFactory.successWithPage(connectionId, ResultProjection.toPage(page));
     }
@@ -648,12 +699,13 @@ public final class CsvBackend implements SidecarBackend {
             deactivate(connectionId, statementId);
             return ResponseFactory.noData(connectionId);
         }
-        BatchItem item = items.remove(0);
-        boolean exhausted = items.isEmpty();
-        // Advancing discards the current result set and its fetch state.
-        cursors.remove(key);
+        BatchItem item = items.get(0);
+        boolean exhausted = items.size() == 1;
         OperationResponse reply;
         if (item.isCount()) {
+            items.remove(0);
+            // Advancing discards the current result set and its fetch state.
+            cursors.remove(key);
             reply = nocount.contains(connectionId)
                 ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.successWithAffectedRows(connectionId, item.affectedRows());
@@ -662,9 +714,20 @@ public final class CsvBackend implements SidecarBackend {
             if (spec == null) {
                 return ResponseFactory.failure("HY000", "unknown query");
             }
-            QuerySelection selection = evaluator.evaluate(spec);
+            // Build the next result before consuming the batch item, so a
+            // cancel leaves the prior result and the batch untouched.
+            QuerySelection selection = evaluator.evaluate(spec, cancel);
+            if (selection == null) {
+                return ResponseFactory.cancelled();
+            }
             RowCursor cursor = new RowCursor(selection.rows());
-            DataPage page = cursor.takePage(maxRows);
+            DataPage page = cursor.tryTakePage(maxRows, cancel);
+            if (page == null) {
+                return ResponseFactory.cancelled();
+            }
+            items.remove(0);
+            // Advancing discards the current result set and its fetch state.
+            cursors.remove(key);
             cursors.put(key, cursor);
             reply = ResponseFactory.success(
                 connectionId,
@@ -693,12 +756,15 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        RowCursor cursor = new RowCursor(
+            TableCatalog.rows(new TableFilters(catalog, schema, table, tableType)));
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        RowCursor cursor = new RowCursor(
-            TableCatalog.rows(new TableFilters(catalog, schema, table, tableType)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -721,12 +787,15 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        RowCursor cursor = new RowCursor(
+            ColumnCatalog.rows(new ColumnFilters(catalog, schema, table, column)));
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        RowCursor cursor = new RowCursor(
-            ColumnCatalog.rows(new ColumnFilters(catalog, schema, table, column)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -748,12 +817,15 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        RowCursor cursor = new RowCursor(
+            PrimaryKeyCatalog.rows(new PrimaryKeyFilters(catalog, schema, table)));
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        RowCursor cursor = new RowCursor(
-            PrimaryKeyCatalog.rows(new PrimaryKeyFilters(catalog, schema, table)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -777,12 +849,15 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        RowCursor cursor = new RowCursor(
+            StatisticsCatalog.rows(new StatisticsFilters(catalog, schema, table, unique, reserved)));
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        RowCursor cursor = new RowCursor(
-            StatisticsCatalog.rows(new StatisticsFilters(catalog, schema, table, unique, reserved)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -807,13 +882,16 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        activate(connectionId, statementId);
-        // A catalog call replaces the statement's query state.
-        prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
             SpecialColumnsCatalog.rows(new SpecialColumnFilters(
                 catalog, schema, table, identifierType, scope, nullable)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
+        activate(connectionId, statementId);
+        // A catalog call replaces the statement's query state.
+        prepared.remove(new Key(connectionId, statementId));
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -835,12 +913,15 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        RowCursor cursor =
+            new RowCursor(ProceduresCatalog.rows(new ProceduresFilters(catalog, schema, proc)));
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        RowCursor cursor =
-            new RowCursor(ProceduresCatalog.rows(new ProceduresFilters(catalog, schema, proc)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -862,12 +943,15 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        RowCursor cursor = new RowCursor(
+            TablePrivilegesCatalog.rows(new TablePrivilegeFilters(catalog, schema, table)));
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        RowCursor cursor = new RowCursor(
-            TablePrivilegesCatalog.rows(new TablePrivilegeFilters(catalog, schema, table)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -890,13 +974,16 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        activate(connectionId, statementId);
-        // A catalog call replaces the statement's query state.
-        prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
             ColumnPrivilegesCatalog.rows(
                 new ColumnPrivilegeFilters(catalog, schema, table, column)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
+        activate(connectionId, statementId);
+        // A catalog call replaces the statement's query state.
+        prepared.remove(new Key(connectionId, statementId));
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -919,13 +1006,16 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
-        activate(connectionId, statementId);
-        // A catalog call replaces the statement's query state.
-        prepared.remove(new Key(connectionId, statementId));
         RowCursor cursor = new RowCursor(
             ProcedureColumnsCatalog.rows(
                 new ProcedureColumnsFilters(catalog, schema, proc, column)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
+        activate(connectionId, statementId);
+        // A catalog call replaces the statement's query state.
+        prepared.remove(new Key(connectionId, statementId));
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -950,12 +1040,15 @@ public final class CsvBackend implements SidecarBackend {
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
         }
+        RowCursor cursor = new RowCursor(ForeignKeyCatalog.rows(
+            new ForeignKeyFilters(pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable)));
+        DataPage page = cursor.tryTakeCatalogPage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
         activate(connectionId, statementId);
         // A catalog call replaces the statement's query state.
         prepared.remove(new Key(connectionId, statementId));
-        RowCursor cursor = new RowCursor(ForeignKeyCatalog.rows(
-            new ForeignKeyFilters(pkCatalog, pkSchema, pkTable, fkCatalog, fkSchema, fkTable)));
-        DataPage page = cursor.takeCatalogPage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
         return ResponseFactory.success(
             connectionId,
@@ -1045,26 +1138,43 @@ public final class CsvBackend implements SidecarBackend {
             return ResponseFactory.failure("HY000", "unknown query");
         }
         Key key = new Key(connectionId, statementId);
-        cursors.remove(key);
-        batchResults.put(key, items);
-        activate(connectionId, statementId);
         switch (spec.kind()) {
             case AFFECTED_ROWS:
+                cursors.remove(key);
+                batchResults.put(key, items);
+                activate(connectionId, statementId);
                 return nocount.contains(connectionId)
                     ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
                     : ResponseFactory.successWithAffectedRows(
                         connectionId, spec.affectedRows() == null ? 0 : spec.affectedRows());
             case NO_ROWS_AFFECTED:
+                cursors.remove(key);
+                batchResults.put(key, items);
+                activate(connectionId, statementId);
                 return ResponseFactory.noData(connectionId);
             case NON_QUERY:
             case EMPTY:
+                cursors.remove(key);
+                batchResults.put(key, items);
+                activate(connectionId, statementId);
                 return ResponseFactory.success(connectionId);
             default:
                 break;
         }
-        QuerySelection selection = evaluator.evaluate(spec);
+        // Scan and build the first page before opening the batch, so a cancel
+        // leaves the prior cursor and batch state untouched.
+        QuerySelection selection = evaluator.evaluate(spec, cancel);
+        if (selection == null) {
+            return ResponseFactory.cancelled();
+        }
         RowCursor cursor = new RowCursor(selection.rows());
-        DataPage page = cursor.takePage(maxRows);
+        DataPage page = cursor.tryTakePage(maxRows, cancel);
+        if (page == null) {
+            return ResponseFactory.cancelled();
+        }
+        cursors.remove(key);
+        batchResults.put(key, items);
+        activate(connectionId, statementId);
         cursors.put(key, cursor);
         return ResponseFactory.success(
             connectionId,

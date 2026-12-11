@@ -13,40 +13,46 @@ public sealed class QueryEvaluator
         this.data = data;
     }
 
-    public QuerySelection Evaluate(QuerySpec spec)
+    /// <summary>
+    /// Apply <paramref name="spec"/>, observing <paramref name="token"/>
+    /// before every scanned source row. <c>null</c> means the call was
+    /// cancelled before the rows were complete.
+    /// </summary>
+    public QuerySelection? Evaluate(QuerySpec spec, ICancelToken token)
     {
-        IReadOnlyList<DataRow> rows = spec.Kind switch
+        IReadOnlyList<DataRow>? rows = spec.Kind switch
         {
             QueryKind.Empty or QueryKind.NonQuery or QueryKind.NoRows => new List<DataRow>(),
-            QueryKind.CustomerIds => CustomerIdRows(),
-            QueryKind.CustomerNames => NameRows(),
-            QueryKind.CustomerNameById => CustomerNameByIdRows(spec.CustomerId),
-            QueryKind.CustomerIdAndName => CustomerIdNameRows(),
-            QueryKind.CustomerIdsFirstTwo => CustomerIdRows().Take(2).ToList(),
-            QueryKind.CustomerIdNameFirstTwo => CustomerIdNameRows().Take(2).ToList(),
-            QueryKind.OrderIdsFirstThree => OrderTypeRows()
+            QueryKind.CustomerIds => CustomerIdRows(token),
+            QueryKind.CustomerNames => NameRows(token),
+            QueryKind.CustomerNameById => CustomerNameByIdRows(spec.CustomerId, token),
+            QueryKind.CustomerIdAndName => CustomerIdNameRows(token),
+            QueryKind.CustomerIdsFirstTwo => CustomerIdRows(token)?.Take(2).ToList(),
+            QueryKind.CustomerIdNameFirstTwo => CustomerIdNameRows(token)?.Take(2).ToList(),
+            QueryKind.OrderIdsFirstThree => OrderTypeRows(token)?
                 .Take(3)
                 .Select(row => new DataRow(row.Cells.Take(1).ToList()))
                 .ToList(),
-            QueryKind.OrderIdsCustomersRevenueFirstThree => OrderTypeRows()
+            QueryKind.OrderIdsCustomersRevenueFirstThree => OrderTypeRows(token)?
                 .Take(3)
                 .Select(row => new DataRow(row.Cells.Take(3).ToList()))
                 .ToList(),
             QueryKind.NullableValue => new List<DataRow> { DataRow.Of(DataCell.Null) },
-            QueryKind.NullableValues => data.Customers
-                .OrderBy(customer => customer.CustomerId)
-                .Select(_ => DataRow.Of(DataCell.Null))
-                .ToList(),
-            QueryKind.CustomerTypes => CustomerTypeRows(),
-            QueryKind.OrderTypes => OrderTypeRows(),
-            QueryKind.OrderRevenues => OrderRevenueRows(),
-            QueryKind.CountryRevenue => CountryRevenueRows(),
-            QueryKind.CreditLimits => SingleCustomerColumn(customer => DataCell.FromDecimal(customer.CreditLimit)),
-            QueryKind.Ratings => SingleCustomerColumn(customer => DataCell.FromDouble(customer.Rating)),
-            QueryKind.ActiveFlags => SingleCustomerColumn(customer => DataCell.FromBit(customer.Active)),
-            QueryKind.CreatedAtValues => SingleCustomerColumn(customer => DataCell.FromTimestamp(customer.CreatedAt)),
-            QueryKind.Countries => SingleCustomerColumn(customer => DataCell.FromText(customer.Country)),
-            QueryKind.CustomerMetadata => CustomerMetadataRows(),
+            QueryKind.NullableValues => Scan(
+                token,
+                data.Customers
+                    .OrderBy(customer => customer.CustomerId)
+                    .Select(_ => DataRow.Of(DataCell.Null))),
+            QueryKind.CustomerTypes => CustomerTypeRows(token),
+            QueryKind.OrderTypes => OrderTypeRows(token),
+            QueryKind.OrderRevenues => OrderRevenueRows(token),
+            QueryKind.CountryRevenue => CountryRevenueRows(token),
+            QueryKind.CreditLimits => SingleCustomerColumn(customer => DataCell.FromDecimal(customer.CreditLimit), token),
+            QueryKind.Ratings => SingleCustomerColumn(customer => DataCell.FromDouble(customer.Rating), token),
+            QueryKind.ActiveFlags => SingleCustomerColumn(customer => DataCell.FromBit(customer.Active), token),
+            QueryKind.CreatedAtValues => SingleCustomerColumn(customer => DataCell.FromTimestamp(customer.CreatedAt), token),
+            QueryKind.Countries => SingleCustomerColumn(customer => DataCell.FromText(customer.Country), token),
+            QueryKind.CustomerMetadata => CustomerMetadataRows(token),
             QueryKind.BinaryValue => new List<DataRow>
             {
                 Row(DataCell.FromBinary(new byte[] { 0x00, 0x01, 0xff })),
@@ -72,110 +78,125 @@ public sealed class QueryEvaluator
             QueryKind.IntervalLiterals => new List<DataRow> { IntervalLiteralsRow() },
             _ => new List<DataRow>(),
         };
-        return new QuerySelection(spec.Schema, rows);
+        return rows is null ? null : new QuerySelection(spec.Schema, rows);
     }
 
-    private List<DataRow> SingleCustomerColumn(System.Func<Customer, DataCell> cell)
+    private List<DataRow>? SingleCustomerColumn(
+        System.Func<Customer, DataCell> cell,
+        ICancelToken token)
     {
-        return data.Customers
-            .OrderBy(customer => customer.CustomerId)
-            .Select(customer => Row(cell(customer)))
-            .ToList();
+        return Scan(
+            token,
+            data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(cell(customer))));
     }
 
-    private List<DataRow> CustomerMetadataRows()
+    private List<DataRow>? CustomerMetadataRows(ICancelToken token)
     {
-        return data.Customers
-            .OrderBy(customer => customer.CustomerId)
-            .Select(customer => Row(
-                DataCell.FromTimestamp(customer.CreatedAt),
-                DataCell.FromBit(customer.Active),
-                DataCell.FromDouble(customer.Rating)))
-            .ToList();
+        return Scan(
+            token,
+            data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(
+                    DataCell.FromTimestamp(customer.CreatedAt),
+                    DataCell.FromBit(customer.Active),
+                    DataCell.FromDouble(customer.Rating))));
     }
 
-    private List<DataRow> CustomerIdRows()
+    private List<DataRow>? CustomerIdRows(ICancelToken token)
     {
-        return data.Customers
-            .OrderBy(customer => customer.CustomerId)
-            .Select(customer => Row(DataCell.FromInteger(customer.CustomerId)))
-            .ToList();
+        return Scan(
+            token,
+            data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(DataCell.FromInteger(customer.CustomerId))));
     }
 
-    private List<DataRow> NameRows()
+    private List<DataRow>? NameRows(ICancelToken token)
     {
-        return data.Customers
-            .OrderBy(customer => customer.CustomerId)
-            .Select(customer => Row(DataCell.FromText(customer.Name)))
-            .ToList();
+        return Scan(
+            token,
+            data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(DataCell.FromText(customer.Name))));
     }
 
-    private List<DataRow> CustomerNameByIdRows(long? id)
+    private List<DataRow>? CustomerNameByIdRows(long? id, ICancelToken token)
     {
         if (id is null)
         {
             return new List<DataRow>();
         }
-        return data.Customers
-            .Where(customer => customer.CustomerId == id.Value)
-            .OrderBy(customer => customer.CustomerId)
-            .Select(customer => Row(DataCell.FromText(customer.Name)))
-            .ToList();
+        return Scan(
+            token,
+            data.Customers
+                .Where(customer => customer.CustomerId == id.Value)
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(DataCell.FromText(customer.Name))));
     }
 
-    private List<DataRow> CustomerIdNameRows()
+    private List<DataRow>? CustomerIdNameRows(ICancelToken token)
     {
-        return data.Customers
-            .OrderBy(customer => customer.CustomerId)
-            .Select(customer => Row(
-                DataCell.FromInteger(customer.CustomerId),
-                DataCell.FromText(customer.Name)))
-            .ToList();
+        return Scan(
+            token,
+            data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(
+                    DataCell.FromInteger(customer.CustomerId),
+                    DataCell.FromText(customer.Name))));
     }
 
-    private List<DataRow> CustomerTypeRows()
+    private List<DataRow>? CustomerTypeRows(ICancelToken token)
     {
-        return data.Customers
-            .OrderBy(customer => customer.CustomerId)
-            .Select(customer => Row(
-                DataCell.FromInteger(customer.CustomerId),
-                DataCell.FromText(customer.Name),
-                DataCell.FromText(customer.Country),
-                DataCell.FromTimestamp(customer.CreatedAt),
-                DataCell.FromDecimal(customer.CreditLimit),
-                DataCell.FromBit(customer.Active),
-                DataCell.FromDouble(customer.Rating)))
-            .ToList();
+        return Scan(
+            token,
+            data.Customers
+                .OrderBy(customer => customer.CustomerId)
+                .Select(customer => Row(
+                    DataCell.FromInteger(customer.CustomerId),
+                    DataCell.FromText(customer.Name),
+                    DataCell.FromText(customer.Country),
+                    DataCell.FromTimestamp(customer.CreatedAt),
+                    DataCell.FromDecimal(customer.CreditLimit),
+                    DataCell.FromBit(customer.Active),
+                    DataCell.FromDouble(customer.Rating))));
     }
 
-    private List<DataRow> OrderTypeRows()
+    private List<DataRow>? OrderTypeRows(ICancelToken token)
     {
-        return data.Orders
-            .OrderBy(order => order.OrderId)
-            .Select(order => Row(
-                DataCell.FromInteger(order.OrderId),
-                DataCell.FromInteger(order.CustomerId),
-                DataCell.FromDecimal(order.Revenue),
-                DataCell.FromTimestamp(order.OrderTs),
-                DataCell.FromDouble(order.DiscountRate),
-                DataCell.FromInteger(order.Quantity),
-                DataCell.FromBit(order.Paid)))
-            .ToList();
+        return Scan(
+            token,
+            data.Orders
+                .OrderBy(order => order.OrderId)
+                .Select(order => Row(
+                    DataCell.FromInteger(order.OrderId),
+                    DataCell.FromInteger(order.CustomerId),
+                    DataCell.FromDecimal(order.Revenue),
+                    DataCell.FromTimestamp(order.OrderTs),
+                    DataCell.FromDouble(order.DiscountRate),
+                    DataCell.FromInteger(order.Quantity),
+                    DataCell.FromBit(order.Paid))));
     }
 
-    private List<DataRow> OrderRevenueRows()
+    private List<DataRow>? OrderRevenueRows(ICancelToken token)
     {
-        return data.Orders
-            .OrderBy(order => order.OrderId)
-            .Select(order => Row(DataCell.FromDecimal(order.Revenue)))
-            .ToList();
+        return Scan(
+            token,
+            data.Orders
+                .OrderBy(order => order.OrderId)
+                .Select(order => Row(DataCell.FromDecimal(order.Revenue))));
     }
 
-    private List<DataRow> CountryRevenueRows()
+    private List<DataRow>? CountryRevenueRows(ICancelToken token)
     {
         var totals = new SortedDictionary<string, long>(System.StringComparer.Ordinal);
         foreach (Order order in data.Orders)
         {
+            if (token.IsCancelled)
+            {
+                return null;
+            }
             Customer? customer = data.Customers.FirstOrDefault(
                 candidate => candidate.CustomerId == order.CustomerId);
             if (customer is null)
@@ -190,6 +211,25 @@ public sealed class QueryEvaluator
                 DataCell.FromText(entry.Key),
                 DataCell.FromDecimal(new DecimalValue(entry.Value, 2))))
             .ToList();
+    }
+
+    /// <summary>
+    /// Collect <paramref name="items"/>, observing
+    /// <paramref name="token"/> before each one. <c>null</c> means the call was
+    /// cancelled before the scan finished.
+    /// </summary>
+    private static List<T>? Scan<T>(ICancelToken token, IEnumerable<T> items)
+    {
+        var collected = new List<T>();
+        foreach (T item in items)
+        {
+            if (token.IsCancelled)
+            {
+                return null;
+            }
+            collected.Add(item);
+        }
+        return collected;
     }
 
     private static DataRow Row(params DataCell[] cells)

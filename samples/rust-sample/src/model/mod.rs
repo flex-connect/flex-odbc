@@ -1,6 +1,7 @@
 //! Protobuf-free domain model: fixture entities, result metadata, row values,
 //! cursor/page policy, and the normalized query dispatch.
 
+mod cancellation;
 mod column_catalog;
 mod column_privileges_catalog;
 mod column_spec;
@@ -28,6 +29,7 @@ mod table_privileges_catalog;
 mod timestamp;
 mod value;
 
+pub use cancellation::{CancelCheck, CancelFlag};
 pub use column_catalog::{ColumnCatalog, ColumnFilters};
 pub use column_privileges_catalog::{ColumnPrivilegeFilters, ColumnPrivilegesCatalog};
 pub use column_spec::ColumnSpec;

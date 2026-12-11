@@ -4,6 +4,7 @@ import dev.flexconnect.odbc.backend.CsvBackend;
 import dev.flexconnect.odbc.backend.SidecarBackend;
 import dev.flexconnect.odbc.controller.RequestRouter;
 import dev.flexconnect.odbc.controller.RoutingResult;
+import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.server.GrpcConfig.AuthToken;
 import dev.flexconnect.odbc.server.GrpcConfig.GrpcConfigException;
@@ -204,8 +205,8 @@ public final class GrpcOptions {
         }
 
         @Override
-        public SessionReply call(Request request) {
-            RoutingResult result = RequestRouter.route(request, backend);
+        public SessionReply call(Request request, CancelToken cancel) {
+            RoutingResult result = RequestRouter.route(request, backend, cancel);
             return new SessionReply(result.response(), result.close());
         }
 

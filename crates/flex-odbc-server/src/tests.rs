@@ -1,7 +1,7 @@
 //! Server SDK tests: TLS, auth, sessions, cancel, idle, and bounds.
 
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
@@ -17,9 +17,9 @@ use prost::Message;
 use crate::authorization::{AUDIT_FORMAT_CALLS, format_audit_line};
 use crate::test_support::{TestPki, WAIT, call, client_runtime, connect, try_connect, with_server};
 use crate::{
-    AuthMethod, AuthToken, AuthorizationPolicy, BoundServer, DEFAULT_IDLE_TIMEOUT, Decision,
-    MAX_MESSAGE_SIZE, RequestContext, ServerConfig, ServerError, SessionFactory, SessionHandler,
-    SessionReply, TlsIdentity, bind,
+    AuthMethod, AuthToken, AuthorizationPolicy, BoundServer, CancelToken, DEFAULT_IDLE_TIMEOUT,
+    Decision, MAX_MESSAGE_SIZE, RequestContext, ServerConfig, ServerError, SessionFactory,
+    SessionHandler, SessionReply, TlsIdentity, bind,
 };
 
 const TOKEN: &str = "test-token";
@@ -31,6 +31,8 @@ struct Metrics {
     creates: AtomicUsize,
     calls: AtomicUsize,
     closes: AtomicUsize,
+    /// The token state the handler last observed after its blocking wait.
+    token_cancelled: AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -38,6 +40,7 @@ enum Mode {
     Echo,
     PanicOnce,
     BlockOperations,
+    ObserveToken,
     CloseOnFreeEnv,
 }
 
@@ -111,6 +114,7 @@ impl SessionFactory for Factory {
             mode: self.mode,
             gate: Arc::clone(&self.gate),
             panicked: false,
+            pending_token: None,
         })
     }
 }
@@ -121,6 +125,7 @@ struct TestSession {
     mode: Mode,
     gate: Arc<Gate>,
     panicked: bool,
+    pending_token: Option<CancelToken>,
 }
 
 impl SessionHandler for TestSession {
@@ -164,14 +169,69 @@ impl SessionHandler for TestSession {
             self.gate.wait();
         }
 
+        if self.mode == Mode::ObserveToken {
+            // Wait until the test has sent its cancel, then record what the
+            // handler sees.
+            self.gate.wait();
+            let cancelled = self
+                .pending_token
+                .as_ref()
+                .is_some_and(CancelToken::is_cancelled);
+            self.metrics
+                .token_cancelled
+                .store(cancelled, Ordering::SeqCst);
+        }
+
         SessionReply {
             response: operation_success(request_id),
             close: false,
         }
     }
 
+    fn call_with_cancel(&mut self, request: Request, token: CancelToken) -> SessionReply {
+        self.pending_token = Some(token);
+        self.call(request)
+    }
+
     fn close(&mut self) {
         self.metrics.closes.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+/// A handler that implements only `SessionHandler::call`, exercising the
+/// defaulted `call_with_cancel`.
+struct BareSession;
+
+impl SessionHandler for BareSession {
+    fn call(&mut self, request: Request) -> SessionReply {
+        let request_id = request.request_id;
+        if matches!(request.body, Some(request::Body::Hello(_))) {
+            return SessionReply {
+                response: reply(
+                    request_id,
+                    response::Body::Hello(HelloResponse {
+                        version: 1,
+                        implementation: "bare-session".to_owned(),
+                        ..HelloResponse::default()
+                    }),
+                ),
+                close: false,
+            };
+        }
+        SessionReply {
+            response: operation_success(request_id),
+            close: false,
+        }
+    }
+}
+
+struct BareFactory;
+
+impl SessionFactory for BareFactory {
+    type Session = BareSession;
+
+    fn create(&self) -> Result<BareSession, String> {
+        Ok(BareSession)
     }
 }
 
@@ -468,6 +528,93 @@ fn cancel_for_a_completed_request_is_hy008_not_accepted() {
                 .await
                 .expect("the session stays usable");
             assert!(operation(&later).success);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn cancel_trips_the_handler_token_and_a_later_call_is_untripped() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::with_gate(&metrics, Mode::ObserveToken, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let original =
+                tokio::spawn(async move { call(&mut worker, alloc_env(2), Some(TOKEN)).await });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the handler did not start");
+
+            let cancelled = call(&mut client, cancel(3, 2), Some(TOKEN))
+                .await
+                .expect("cancel reply");
+            assert!(cancel_response(&cancelled).success);
+
+            gate.release();
+            let original = original
+                .await
+                .expect("the original call task")
+                .expect("the original call answers HY008");
+            assert_eq!(operation(&original).sql_state, "HY008");
+            assert!(
+                metrics.token_cancelled.load(Ordering::SeqCst),
+                "the handler observes the tripped token"
+            );
+
+            // The next call registers a fresh, untripped token.
+            metrics.token_cancelled.store(false, Ordering::SeqCst);
+            let later = call(&mut client, alloc_env(4), Some(TOKEN))
+                .await
+                .expect("the session stays usable");
+            assert!(operation(&later).success);
+            assert!(
+                !metrics.token_cancelled.load(Ordering::SeqCst),
+                "a new call has an untripped token"
+            );
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
+fn handler_without_call_with_cancel_serves_requests() {
+    let pki = TestPki::generate();
+    let bound = bind(config(&pki, Some(TOKEN), Duration::ZERO), BareFactory).expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            let hello = call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+            assert_eq!(hello_response(&hello).implementation, "bare-session");
+
+            let alloc = call(&mut client, alloc_env(2), Some(TOKEN))
+                .await
+                .expect("alloc_env");
+            assert!(
+                operation(&alloc).success,
+                "the default call_with_cancel delegates to call"
+            );
 
             drop(client);
             wait_live(&bound, 0).await;

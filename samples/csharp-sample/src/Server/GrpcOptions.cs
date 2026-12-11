@@ -6,6 +6,7 @@ using System.Net;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Backend;
 using FlexOdbc.Sidecar.CSharp.Controller;
+using FlexOdbc.Sidecar.CSharp.Model;
 
 namespace FlexOdbc.Sidecar.CSharp.Server;
 
@@ -228,9 +229,9 @@ internal sealed class RouterSession : ISessionHandler
         this.backend = backend;
     }
 
-    public SessionReply Call(Request request)
+    public SessionReply Call(Request request, ICancelToken token)
     {
-        RoutingResult result = RequestRouter.Route(request, backend);
+        RoutingResult result = RequestRouter.Route(request, backend, token);
         return new SessionReply(result.Response, result.Close);
     }
 

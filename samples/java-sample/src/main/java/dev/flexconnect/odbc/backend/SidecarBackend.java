@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.model.CancelToken;
 import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
@@ -12,6 +13,13 @@ import java.util.List;
 
 /** The implementer surface for the versioned sidecar protocol. */
 public interface SidecarBackend {
+    /**
+     * Install the token the backend observes between scanned rows for the
+     * next request. A backend that cannot interrupt ignores it.
+     */
+    default void setCancel(CancelToken cancel) {
+    }
+
     OperationResponse allocEnv();
 
     OperationResponse freeEnv();
