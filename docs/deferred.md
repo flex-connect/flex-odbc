@@ -3827,7 +3827,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `scripts/test.ps1` runs the base lifecycle through the DLL plus the library
   golden waves for all three samples; the `rust-sample`, `csharp-sample`, and
   `java-sample` CI jobs run the base lifecycle and both golden waves in DLL
-  mode against each server. The `grpc-conformance` and `grpc-mtls-conformance`
+  mode against each server. The full request matrix is explicit: the C# and
+  Java router tests walk every protocol-v1 body, and the server suites mirror
+  the Rust SDK's 64 MiB bound, TLS-only listener, token/mTLS auth, cancel, and
+  bounded idle-close cases. The `grpc-conformance` and `grpc-mtls-conformance`
   jobs keep the in-process Rust tiers and the cross-language mutual-TLS cases
   green; the matrix exercises a configured client CA with no bearer token, a
   rejected handshake for a missing or untrusted client certificate, and a

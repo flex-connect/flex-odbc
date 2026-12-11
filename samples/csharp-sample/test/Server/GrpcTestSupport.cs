@@ -46,7 +46,8 @@ internal static class GrpcTestSupport
         GrpcBoundServer bound,
         TestPki pki,
         bool withClientCertificate = false,
-        X509Certificate2? clientCertificate = null)
+        X509Certificate2? clientCertificate = null,
+        int? maxSendMessageSize = null)
     {
         var handler = new SocketsHttpHandler();
         X509Certificate2 ca = pki.CaCertificate;
@@ -61,7 +62,11 @@ internal static class GrpcTestSupport
         }
         GrpcChannel channel = GrpcChannel.ForAddress(
             $"https://{bound.LocalAddress}",
-            new GrpcChannelOptions { HttpHandler = handler });
+            new GrpcChannelOptions
+            {
+                HttpHandler = handler,
+                MaxSendMessageSize = maxSendMessageSize,
+            });
         return new TestConnection(channel, handler);
     }
 

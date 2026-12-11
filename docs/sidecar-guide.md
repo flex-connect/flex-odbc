@@ -589,7 +589,14 @@ target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll `
 ```
 
 `--replay` plus `--queries` is the golden suite. It runs against the mock in
-`test-harness/tests` and unchanged against the Rust, C#, and Java samples.
+`test-harness/tests` and unchanged against the Rust, C#, and Java samples. The
+full request matrix (every protocol-v1 body, connect/disconnect, statement
+lifecycle, fetch, catalog/`get_info`/`describe_param`, auth, cancel, the 64 MiB
+bound, and the bounded idle close) is exercised in both samples' test suites
+(`dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --nologo` and
+`mvn -B -f samples\java-sample\pom.xml verify`) and through this tier in
+`scripts/test.ps1` and the `csharp-sample`/`java-sample` CI jobs; the contract
+is `docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`.
 
 The SDK conformance fixture is `flex-odbc-mock-sidecar.exe`, built by
 `cargo build -p flex-odbc-test-harness`. It is the mock, not a starting point.

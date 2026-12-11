@@ -511,8 +511,8 @@ Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002, landed over gRPC), idle channel reuse and shutdown (#22),
 ODBCINST.INI configuration (#3), Linux/unixODBC (#4), ODBC asynchronous
 execution (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`, `SQLCompleteAsync`),
-and the remaining gRPC work (C#/Java full conformance matrix and
-authorization policy; ADR 0007, ADR 0008; see `docs/deferred.md`).
+and the remaining gRPC work (authorization policy; ADR 0007, ADR 0008; see
+`docs/deferred.md`).
 The setup dialog and connect prompting are implemented per ADR 0005 and
 `docs/setup-dialog-plan.md`.
 
@@ -522,7 +522,7 @@ The setup dialog and connect prompting are implemented per ADR 0005 and
 | Idle channel reuse and shutdown | #22 (open) |
 | Unix reaping | #4 |
 | ODBC async execution | future ADR; out of scope in #1 |
-| gRPC transport and server SDKs | ADR 0007, ADR 0008; gRPC-only transport and the Rust SDK landed (Phase 7); C#/Java full matrix and authorization policy remain in `docs/deferred.md` |
+| gRPC transport and server SDKs | ADR 0007, ADR 0008; gRPC-only transport, the Rust SDK, and the full C#/Java conformance matrix landed (Phase 7); authorization policy remains in `docs/deferred.md` |
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
 | Setup dialog and `SQLDriverConnect` prompting | ADR 0005; `docs/setup-dialog-plan.md` |

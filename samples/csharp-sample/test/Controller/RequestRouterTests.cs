@@ -468,4 +468,286 @@ public class RequestRouterTests
         Assert.Equal(10UL, result.Response.DescribeParam.Parameter.ColumnSize);
         Assert.Equal(1, result.Response.DescribeParam.Parameter.Nullable);
     }
+
+    [Fact]
+    public void DispatchesEveryProtocolV1Body()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+        Assert.True(backend.Prepare(
+            connectionId,
+            12,
+            "select customer_id from customers where customer_id = ?").Success);
+
+        var cases = new (string Name, Request Request, Response.BodyOneofCase Body, bool Close)[]
+        {
+            ("hello", new Request { Hello = new HelloRequest() },
+                Response.BodyOneofCase.Hello, false),
+            ("alloc_env", new Request { AllocEnv = new AllocEnvRequest() },
+                Response.BodyOneofCase.Operation, false),
+            ("set_env_attr", new Request
+                {
+                    SetEnvAttr = new SetEnvAttrRequest { Attribute = 200, Value = 3 },
+                }, Response.BodyOneofCase.Operation, false),
+            ("alloc_connect", new Request { AllocConnect = new AllocConnectRequest() },
+                Response.BodyOneofCase.Operation, false),
+            ("connect", new Request
+                {
+                    Connect = new ConnectRequest
+                    {
+                        ConnectionId = connectionId,
+                        ConnectionString = "DSN=mock",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("auth_config", new Request { AuthConfig = new AuthConfigRequest() },
+                Response.BodyOneofCase.AuthConfig, false),
+            ("refresh_auth", new Request
+                {
+                    RefreshAuth = new RefreshAuthRequest
+                    {
+                        ConnectionId = connectionId,
+                        Auth = new OAuth2Auth
+                        {
+                            AccessToken = "refreshed",
+                            TokenType = "Bearer",
+                        },
+                    },
+                }, Response.BodyOneofCase.RefreshAuth, false),
+            ("get_info", new Request
+                {
+                    GetInfo = new GetInfoRequest
+                    {
+                        ConnectionId = connectionId,
+                        InfoType = 17,
+                    },
+                }, Response.BodyOneofCase.GetInfo, false),
+            ("get_tables", new Request
+                {
+                    GetTables = new GetTablesRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 2,
+                        Table = "c%",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_columns", new Request
+                {
+                    GetColumns = new GetColumnsRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 3,
+                        Table = "customers",
+                        Column = "%e%",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_primary_keys", new Request
+                {
+                    GetPrimaryKeys = new GetPrimaryKeysRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 4,
+                        Table = "customers",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_foreign_keys", new Request
+                {
+                    GetForeignKeys = new GetForeignKeysRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 5,
+                        FkTable = "orders",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_statistics", new Request
+                {
+                    GetStatistics = new GetStatisticsRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 6,
+                        Table = "customers",
+                        Unique = 1,
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_special_columns", new Request
+                {
+                    GetSpecialColumns = new GetSpecialColumnsRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 7,
+                        Table = "customers",
+                        IdentifierType = 1,
+                        Scope = 0,
+                        Nullable = 1,
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_procedures", new Request
+                {
+                    GetProcedures = new GetProceduresRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 8,
+                        Proc = "%",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_procedure_columns", new Request
+                {
+                    GetProcedureColumns = new GetProcedureColumnsRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 9,
+                        Proc = "%",
+                        Column = "%",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_table_privileges", new Request
+                {
+                    GetTablePrivileges = new GetTablePrivilegesRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 10,
+                        Table = "customers",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("get_column_privileges", new Request
+                {
+                    GetColumnPrivileges = new GetColumnPrivilegesRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 11,
+                        Table = "customers",
+                        Column = "%",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("prepare", new Request
+                {
+                    Prepare = new PrepareRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 12,
+                        Query = "select customer_id from customers where customer_id = ?",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("execute", new Request
+                {
+                    Execute = new ExecuteRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 12,
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("exec_direct", new Request
+                {
+                    ExecDirect = new ExecDirectRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 13,
+                        Query = "select customer_id from customers order by customer_id",
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("fetch", new Request
+                {
+                    Fetch = new FetchRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 13,
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("free_stmt", new Request
+                {
+                    FreeStmt = new FreeStmtRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 13,
+                    },
+                }, Response.BodyOneofCase.Operation, false),
+            ("describe_param", new Request
+                {
+                    DescribeParam = new DescribeParamRequest
+                    {
+                        ConnectionId = connectionId,
+                        StatementId = 12,
+                        ParameterNumber = 1,
+                    },
+                }, Response.BodyOneofCase.DescribeParam, false),
+            ("disconnect", new Request
+                {
+                    Disconnect = new DisconnectRequest { ConnectionId = connectionId },
+                }, Response.BodyOneofCase.Operation, false),
+            ("free_connect", new Request
+                {
+                    FreeConnect = new FreeConnectRequest { ConnectionId = connectionId },
+                }, Response.BodyOneofCase.Operation, false),
+            ("free_env", new Request { FreeEnv = new FreeEnvRequest() },
+                Response.BodyOneofCase.Operation, true),
+            ("cancel", new Request
+                {
+                    Cancel = new CancelRequest { TargetRequestId = 999 },
+                }, Response.BodyOneofCase.Cancel, false),
+        };
+
+        ulong requestId = 1;
+        foreach (var testCase in cases)
+        {
+            Request request = testCase.Request;
+            request.ProtocolVersion = 1;
+            request.RequestId = requestId;
+
+            RoutingResult result;
+            try
+            {
+                result = RequestRouter.Route(request, backend);
+            }
+            catch (Exception error)
+            {
+                Assert.Fail($"{testCase.Name} panicked: {error.Message}");
+                return;
+            }
+
+            Assert.Equal(testCase.Body, result.Response.BodyCase);
+            Assert.Equal(requestId, result.Response.RequestId);
+            Assert.Equal(1u, result.Response.ProtocolVersion);
+            Assert.Equal(testCase.Close, result.Close);
+            Assert.False(
+                result.Response.BodyCase == Response.BodyOneofCase.Operation
+                    && result.Response.Operation.SqlState == "08001",
+                $"{testCase.Name} returned the generic 08001 reply");
+            requestId++;
+        }
+
+        // The router never sees a real cancel (the gRPC layer intercepts it),
+        // so its cancel branch is the HYC00 refusal.
+        Response cancel = RequestRouter.Route(
+            new Request
+            {
+                ProtocolVersion = 1,
+                RequestId = requestId,
+                Cancel = new CancelRequest { TargetRequestId = 999 },
+            },
+            backend).Response;
+        Assert.False(cancel.Cancel.Accepted);
+        Assert.False(cancel.Cancel.Success);
+        Assert.Equal("HYC00", cancel.Cancel.SqlState);
+
+        RoutingResult empty = RequestRouter.Route(
+            new Request { ProtocolVersion = 1, RequestId = requestId + 1 },
+            backend);
+        Assert.True(empty.Close);
+        Assert.Equal(Response.BodyOneofCase.Operation, empty.Response.BodyCase);
+        Assert.False(empty.Response.Operation.Success);
+        Assert.Equal("08001", empty.Response.Operation.SqlState);
+
+        RoutingResult wrongVersion = RequestRouter.Route(
+            new Request
+            {
+                ProtocolVersion = 2,
+                RequestId = requestId + 2,
+                Hello = new HelloRequest(),
+            },
+            backend);
+        Assert.True(wrongVersion.Close);
+        Assert.Equal(Response.BodyOneofCase.Operation, wrongVersion.Response.BodyCase);
+        Assert.False(wrongVersion.Response.Operation.Success);
+        Assert.Equal("08001", wrongVersion.Response.Operation.SqlState);
+    }
 }

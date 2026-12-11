@@ -5,7 +5,9 @@ using System.Threading.Tasks;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Server;
 using Grpc.Core;
+using Grpc.Net.Client;
 using Xunit;
+using ProtoSidecar = FlexConnect.Odbc.Proto.Sidecar;
 
 namespace FlexOdbc.Sidecar.CSharp.Tests;
 
@@ -295,6 +297,99 @@ public sealed class GrpcServerTests
         });
         Assert.Equal(8443, defaults.Bind.Port);
         Assert.Equal(300000, defaults.IdleTimeoutMs);
+    }
+
+    [Fact]
+    public async Task OversizeRequestIsRejectedBeforeDispatch()
+    {
+        // Pin the literal so lowering the constant cannot make this pass.
+        Assert.Equal(64 * 1024 * 1024, GrpcLimits.MaxMessageSize);
+        using TestPki pki = TestPki.Generate();
+        var factory = new TestSessionFactory();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(
+            bound, pki, maxSendMessageSize: GrpcLimits.MaxMessageSize + 1024);
+        var client = connection.Client;
+
+        var oversize = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 1,
+            Connect = new ConnectRequest
+            {
+                ConnectionId = 0,
+                ConnectionString = new string('x', GrpcLimits.MaxMessageSize + 1),
+            },
+        };
+
+        RpcException error = await Assert.ThrowsAsync<RpcException>(
+            () => GrpcTestSupport.Call(
+                client,
+                oversize,
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(10)));
+        Assert.True(
+            error.StatusCode == StatusCode.ResourceExhausted
+                || error.StatusCode == StatusCode.OutOfRange,
+            $"unexpected status: {error.StatusCode}");
+        Assert.Equal(0, factory.Metrics.Calls);
+    }
+
+    [Fact]
+    public async Task PlaintextClientCannotReachTheListener()
+    {
+        using TestPki pki = TestPki.Generate();
+        var factory = new TestSessionFactory();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(pki, GrpcTestSupport.Token),
+            factory);
+
+        using GrpcChannel plaintext = GrpcChannel.ForAddress(
+            $"http://{bound.LocalAddress}");
+        var client = new ProtoSidecar.SidecarClient(plaintext);
+
+        await Assert.ThrowsAsync<RpcException>(
+            () => GrpcTestSupport.Call(
+                client,
+                GrpcTestSupport.Hello(1),
+                GrpcTestSupport.Token,
+                TimeSpan.FromSeconds(2)));
+        Assert.Equal(0, factory.Metrics.Calls);
+
+        // Positive control: the same bound serves TLS, so the failure above is
+        // the plaintext channel, not a broken address.
+        using TestConnection tls = GrpcTestSupport.Connect(bound, pki);
+        await GrpcTestSupport.Call(
+            tls.Client, GrpcTestSupport.Hello(2), GrpcTestSupport.Token);
+        Assert.Equal(1, factory.Metrics.Calls);
+    }
+
+    [Fact]
+    public async Task IdleChannelIsClosedAndCleanedUpOnce()
+    {
+        using TestPki pki = TestPki.Generate();
+        var factory = new TestSessionFactory();
+        using GrpcBoundServer bound = GrpcBoundServer.Bind(
+            GrpcTestSupport.Config(
+                pki,
+                GrpcTestSupport.Token,
+                idle: TimeSpan.FromMilliseconds(200)),
+            factory);
+        using TestConnection connection = GrpcTestSupport.Connect(bound, pki);
+        var client = connection.Client;
+
+        await GrpcTestSupport.Call(
+            client, GrpcTestSupport.Hello(1), GrpcTestSupport.Token);
+        await GrpcTestSupport.WaitFor(
+            () => bound.LiveConnections == 1,
+            "the channel is live");
+        await GrpcTestSupport.WaitFor(
+            () => bound.LiveConnections == 0,
+            "the idle channel is closed");
+        Assert.Equal(1, factory.Metrics.Creates);
+        Assert.Equal(1, factory.Metrics.Closes);
     }
 }
 

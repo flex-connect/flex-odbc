@@ -6,6 +6,8 @@ import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
+import dev.flexconnect.odbc.proto.ConnectRequest;
+import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
 import dev.flexconnect.odbc.proto.SidecarGrpc;
 import dev.flexconnect.odbc.server.GrpcConfig.AuthToken;
@@ -13,6 +15,7 @@ import dev.flexconnect.odbc.server.GrpcConfig.GrpcConfigException;
 import dev.flexconnect.odbc.server.GrpcConfig.GrpcServerConfig;
 import dev.flexconnect.odbc.server.GrpcConfig.TlsIdentity;
 import dev.flexconnect.odbc.server.GrpcOptions.GrpcUsageException;
+import io.grpc.ManagedChannel;
 import io.grpc.Status;
 import io.grpc.StatusRuntimeException;
 import java.nio.charset.StandardCharsets;
@@ -287,5 +290,99 @@ final class GrpcServerTest {
         });
         assertEquals(8443, defaults.bind().getPort());
         assertEquals(300_000L, defaults.idleTimeoutMs());
+    }
+
+    @Test
+    void oversizeRequestIsRejectedBeforeDispatch() throws Exception {
+        // Pin the literal so lowering the constant cannot make this pass.
+        assertEquals(64 * 1024 * 1024, GrpcConfig.MAX_MESSAGE_SIZE);
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory();
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                Request oversize = Request.newBuilder()
+                    .setProtocolVersion(1)
+                    .setRequestId(1)
+                    .setConnect(ConnectRequest.newBuilder()
+                        .setConnectionId(0)
+                        .setConnectionString(
+                            "x".repeat(GrpcConfig.MAX_MESSAGE_SIZE + 1)))
+                    .build();
+
+                // grpc-java imposes no outbound message-size cap on a client,
+                // so the request reaches the server's 64 MiB inbound bound.
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN)
+                    .withDeadlineAfter(10, TimeUnit.SECONDS);
+                StatusRuntimeException error = assertThrows(
+                    StatusRuntimeException.class,
+                    () -> client.call(oversize));
+                assertTrue(
+                    error.getStatus().getCode() == Status.Code.RESOURCE_EXHAUSTED
+                        || error.getStatus().getCode() == Status.Code.OUT_OF_RANGE,
+                    "unexpected status: " + error.getStatus());
+                assertEquals(0, factory.metrics.calls.get());
+            }
+        }
+    }
+
+    @Test
+    void plaintextClientCannotReachTheListener() throws Exception {
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory();
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN), factory)) {
+                ManagedChannel plaintext = GrpcTestSupport.plaintextChannel(bound);
+                try {
+                    SidecarGrpc.SidecarBlockingStub client = SidecarGrpc
+                        .newBlockingStub(plaintext)
+                        .withDeadlineAfter(2, TimeUnit.SECONDS);
+                    assertThrows(StatusRuntimeException.class,
+                        () -> client.call(GrpcTestSupport.hello(1)));
+                    assertEquals(0, factory.metrics.calls.get());
+                } finally {
+                    plaintext.shutdownNow();
+                    plaintext.awaitTermination(2, TimeUnit.SECONDS);
+                }
+
+                // Positive control: the same bound serves TLS, so the failure
+                // above is the plaintext channel, not a broken address.
+                try (GrpcTestSupport.TestChannel tls =
+                        GrpcTestSupport.channel(bound, pki)) {
+                    tls.stub(TOKEN).call(GrpcTestSupport.hello(2));
+                    assertEquals(1, factory.metrics.calls.get());
+                }
+            }
+        }
+    }
+
+    @Test
+    void idleChannelIsClosedAndCleanedUpOnce() throws Exception {
+        try (GrpcTestSupport.TestPki pki = new GrpcTestSupport.TestPki()) {
+            GrpcTestSupport.TestSessionFactory factory =
+                new GrpcTestSupport.TestSessionFactory();
+            try (GrpcServer.BoundServer bound = GrpcServer.bind(
+                    GrpcTestSupport.config(pki, TOKEN, 200L), factory);
+                    GrpcTestSupport.TestChannel channel =
+                        GrpcTestSupport.channel(bound, pki)) {
+                SidecarGrpc.SidecarBlockingStub client = channel.stub(TOKEN);
+                client.call(GrpcTestSupport.hello(1));
+                GrpcTestSupport.waitFor(
+                    () -> bound.liveConnections() == 1,
+                    "the channel is live");
+                // Netty rounds the idle timeout up to a whole second and adds
+                // its one-second graceful-shutdown window before the
+                // transport terminates.
+                GrpcTestSupport.waitFor(
+                    () -> bound.liveConnections() == 0,
+                    "the idle channel is closed",
+                    3);
+                assertEquals(1, factory.metrics.creates.get());
+                assertEquals(1, factory.metrics.closes.get());
+            }
+        }
     }
 }

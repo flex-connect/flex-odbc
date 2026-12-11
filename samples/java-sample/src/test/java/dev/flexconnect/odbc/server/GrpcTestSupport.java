@@ -62,6 +62,16 @@ final class GrpcTestSupport {
             0L);
     }
 
+    static GrpcServerConfig config(TestPki pki, String token, long idleTimeoutMs) {
+        return new GrpcServerConfig(
+            new InetSocketAddress("127.0.0.1", 0),
+            new TlsIdentity(pki.certPem, pki.keyPem, null),
+            token == null
+                ? null
+                : AuthToken.fromFirstLine(token.getBytes(StandardCharsets.UTF_8)),
+            idleTimeoutMs);
+    }
+
     static TestChannel channel(GrpcServer.BoundServer bound, TestPki pki)
             throws Exception {
         return channel(bound, pki, null);
@@ -82,6 +92,14 @@ final class GrpcTestSupport {
             .overrideAuthority("localhost")
             .build();
         return new TestChannel(channel, ssl);
+    }
+
+    /** An h2c channel with no TLS context against the TLS listener. */
+    static ManagedChannel plaintextChannel(GrpcServer.BoundServer bound) {
+        return NettyChannelBuilder
+            .forAddress("127.0.0.1", bound.port())
+            .usePlaintext()
+            .build();
     }
 
     static Request hello(long requestId) {
@@ -121,7 +139,12 @@ final class GrpcTestSupport {
 
     static void waitFor(BooleanSupplier condition, String message)
             throws InterruptedException {
-        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(2);
+        waitFor(condition, message, 2);
+    }
+
+    static void waitFor(BooleanSupplier condition, String message, long seconds)
+            throws InterruptedException {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds);
         while (!condition.getAsBoolean() && System.nanoTime() < deadline) {
             Thread.sleep(10);
         }
