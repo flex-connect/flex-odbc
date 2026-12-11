@@ -68,13 +68,13 @@ same commit that completes a phase.
 - `SQLRowCount` is host-local and returns the count cached at execute. A
   searched DML reports its count in `OperationResponse.affected_rows` (field 9,
   added for this task): `SQLExecDirect` and `SQLExecute` cache that value, and
-  an explicit `0` accompanies the `SQL_NO_DATA` reply for a zero-row DML. The
-  fallback rules stay for replies without a count: `0` for an empty initial
-  result page and for a prepared non-query, `-1` for a non-empty SELECT and a
-  directly executed non-query. The count is `HY010` outside the executed state
-  and fixed across fetches. A prepared searched DML under `SET NOCOUNT ON` has
-  no count on the wire and caches the prepared non-query fallback `0` where the
-  reference expects `-1`; recorded in `docs/deferred.md`.
+  an explicit `0` accompanies the `SQL_NO_DATA` reply for a zero-row DML. A DML
+  whose count the backend suppressed (`SET NOCOUNT ON`) sets
+  `affected_rows_unavailable` (field 10) and caches `-1` on both execution
+  paths. The fallback rules stay for replies that carry neither signal: `0` for
+  an empty initial result page and for a prepared non-query, `-1` for a
+  non-empty SELECT and a directly executed non-query. The count is `HY010`
+  outside the executed state and fixed across fetches.
 - `SQLBindCol` is host-local: bindings live on the statement's
   ARD, a null target unbinds, column 0 is `07006` and out-of-range columns are
   `07009`, and `SQLFetch` writes the bound buffers with the SQLGetData

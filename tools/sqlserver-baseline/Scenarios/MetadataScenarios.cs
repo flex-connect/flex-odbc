@@ -701,6 +701,17 @@ internal static partial class Scenarios
             context.ExecDirect(stmt, UpdateCustomersSelfAssign, match: ["return"]);
             context.RowCount(stmt, out _, ["return", "result"]);
         }),
+        new("row_count_after_execute_update_nocount", 1, "flex", "portable", context =>
+        {
+            // The prepared form of the NOCOUNT probe: SQLExecute of a prepared
+            // searched UPDATE with the count suppressed must still cache -1,
+            // not the page-less prepared fallback 0.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, NonQuerySql, role: "setup");
+            context.Prepare(stmt, UpdateCustomersSelfAssign);
+            context.Execute(stmt, match: ["return", "sql_state"]);
+            context.RowCount(stmt, out _, ["return", "result"]);
+        }),
     ];
 
     private static void NumericAttributes(

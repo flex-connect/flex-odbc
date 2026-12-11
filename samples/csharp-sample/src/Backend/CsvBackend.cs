@@ -296,7 +296,7 @@ public sealed class CsvBackend : ISidecarBackend
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             return nocount.Contains(connectionId)
-                ? ResponseFactory.Success(connectionId)
+                ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.SuccessWithAffectedRows(connectionId, selected.AffectedRows ?? 0);
         }
         if (selected.Kind == QueryKind.NoRowsAffected)
@@ -383,7 +383,7 @@ public sealed class CsvBackend : ISidecarBackend
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             return nocount.Contains(connectionId)
-                ? ResponseFactory.Success(connectionId)
+                ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.SuccessWithAffectedRows(connectionId, spec.AffectedRows ?? 0);
         }
         if (spec.Kind == QueryKind.NoRowsAffected)

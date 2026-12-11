@@ -2374,6 +2374,7 @@ fn operation_with_status(
             page,
             status: status as i32,
             affected_rows: None,
+            affected_rows_unavailable: None,
         }),
     )
 }
@@ -2391,6 +2392,27 @@ fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u
             page: None,
             status: OperationStatus::Success as i32,
             affected_rows: Some(affected_rows),
+            affected_rows_unavailable: None,
+        }),
+    )
+}
+
+/// A searched DML whose affected-row count the backend suppressed (for
+/// example `SET NOCOUNT ON`): the count is unavailable, so the host caches
+/// `-1` rather than a page-based fallback.
+fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> Response {
+    response(
+        request_id,
+        response::Body::Operation(OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: None,
+            page: None,
+            status: OperationStatus::Success as i32,
+            affected_rows: None,
+            affected_rows_unavailable: Some(true),
         }),
     )
 }
@@ -2400,8 +2422,8 @@ fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u
 enum DmlReply {
     /// The statement affected this many rows.
     Affected(u64),
-    /// The statement is a non-query with no affected-row count (DDL, or a DML
-    /// under `SET NOCOUNT ON`).
+    /// The statement is a non-query with no affected-row count (DDL, whose
+    /// count does not apply).
     NoCount,
     /// The statement matched no rows: `NO_DATA` with no diagnostic.
     NoData,
@@ -2425,7 +2447,8 @@ fn dml_reply(normalized: &str) -> Option<DmlReply> {
 }
 
 /// Build the reply for a modeled searched DML. `SET NOCOUNT ON` suppresses the
-/// count, so an affected DML becomes an ordinary non-query (`-1` at the host).
+/// count, so an affected DML replies with `affected_rows_unavailable` (`-1` at
+/// the host) instead of a count.
 fn dml_operation(request_id: u64, connection_id: u64, reply: &DmlReply, nocount: bool) -> Response {
     match reply {
         DmlReply::NoData => operation_with_status(
@@ -2439,7 +2462,7 @@ fn dml_operation(request_id: u64, connection_id: u64, reply: &DmlReply, nocount:
         ),
         DmlReply::NoCount => operation(request_id, true, "", "", connection_id, None),
         DmlReply::Affected(_) if nocount => {
-            operation(request_id, true, "", "", connection_id, None)
+            affected_rows_unavailable_operation(request_id, connection_id)
         }
         DmlReply::Affected(rows) => affected_rows_operation(request_id, connection_id, *rows),
     }
@@ -2476,6 +2499,7 @@ fn result_operation(
             page: Some(page),
             status: OperationStatus::Success as i32,
             affected_rows: None,
+            affected_rows_unavailable: None,
         }),
     )
 }
@@ -2570,6 +2594,7 @@ fn exec_direct_response(
                 page: None,
                 status: OperationStatus::SuccessWithInfo as i32,
                 affected_rows: Some(2),
+                affected_rows_unavailable: None,
             }),
         )
     } else if mode == "exec-affected-rows-overflow" {
@@ -2974,6 +2999,7 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
             page: None,
             status: OperationStatus::Success as i32,
             affected_rows: None,
+            affected_rows_unavailable: None,
         }),
     )
 }

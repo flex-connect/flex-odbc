@@ -63,6 +63,21 @@ public static class ResponseFactory
         };
     }
 
+    /// <summary>
+    /// A searched DML success whose affected-row count the backend suppressed
+    /// (for example under <c>SET NOCOUNT ON</c>): the count is unavailable.
+    /// </summary>
+    public static OperationResponse SuccessWithUnavailableAffectedRows(ulong connectionId)
+    {
+        return new OperationResponse
+        {
+            Success = true,
+            ConnectionId = connectionId,
+            Status = OperationStatus.Success,
+            AffectedRowsUnavailable = true,
+        };
+    }
+
     /// <summary>A searched DML that matched no rows: no diagnostic, no payload.</summary>
     public static OperationResponse NoData(ulong connectionId)
     {

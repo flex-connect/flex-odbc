@@ -3837,6 +3837,7 @@ mod tests {
                 "row_count_after_execute_empty_result",
                 "row_count_after_execute_non_query",
                 "row_count_after_execute_update",
+                "row_count_after_execute_update_nocount",
                 "row_count_after_failed_execute",
                 "row_count_after_free_stmt_close",
                 "row_count_after_insert",
