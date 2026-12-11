@@ -28,8 +28,8 @@ use crate::odbc::convert::types::{
     SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER,
     SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
     SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
-    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_known_c_type,
-    is_known_sql_type,
+    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size,
+    is_known_c_type, is_known_sql_type,
 };
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
@@ -429,7 +429,7 @@ impl DescriptorRecord {
                             return Some(SQLLEN::from(binding.target_type));
                         }
                         SQL_DESC_OCTET_LENGTH => {
-                            let size = c_type_size(binding.target_type)
+                            let size = descriptor_c_type_size(binding.target_type)
                                 .map_or(binding.buffer_length, |size| size as SQLLEN);
                             return Some(size);
                         }
@@ -444,7 +444,7 @@ impl DescriptorRecord {
                             return Some(SQLLEN::from(parameter.value_type));
                         }
                         SQL_DESC_OCTET_LENGTH => {
-                            let size = c_type_size(parameter.value_type)
+                            let size = descriptor_c_type_size(parameter.value_type)
                                 .map_or(parameter.buffer_length, |size| size as SQLLEN);
                             return Some(size);
                         }
@@ -1162,7 +1162,7 @@ impl Descriptor {
             let fixed = if ipd {
                 fixed_sql_type_size(type_code)
             } else {
-                c_type_size(type_code).map(|size| size as SQLLEN)
+                descriptor_c_type_size(type_code).map(|size| size as SQLLEN)
             };
             if fixed.is_some_and(|size| size != length) {
                 return Err(DescriptorSetError::InconsistentData);
@@ -1186,11 +1186,11 @@ impl Descriptor {
         }
         match self.kind {
             Some(DescriptorKind::Ard) => record.binding.map(|binding| {
-                c_type_size(binding.target_type)
+                descriptor_c_type_size(binding.target_type)
                     .map_or(binding.buffer_length, |size| size as SQLLEN)
             }),
             Some(DescriptorKind::Apd) => record.parameter.map(|parameter| {
-                c_type_size(parameter.value_type)
+                descriptor_c_type_size(parameter.value_type)
                     .map_or(parameter.buffer_length, |size| size as SQLLEN)
             }),
             None | Some(DescriptorKind::Ird) | Some(DescriptorKind::Ipd) => None,

@@ -10,9 +10,10 @@ use flex_odbc_proto::{Cell, Column, TimestampValue, Value, value};
 
 use super::ConvertError;
 use super::types::{
-    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_CHAR, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER,
-    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TINYINT,
-    SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_CHAR, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID,
+    SQL_INTEGER, SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT,
+    SQL_TINYINT, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR,
+    SQL_WVARCHAR,
 };
 
 /// One decoded, validated cell value.
@@ -125,8 +126,11 @@ impl SqlValue {
                     | SQL_WLONGVARCHAR
             ),
             Self::Timestamp(_) => type_code == SQL_TYPE_TIMESTAMP,
-            Self::Binary(_) => {
-                matches!(type_code, SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY)
+            Self::Binary(bytes) => {
+                matches!(
+                    type_code,
+                    SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY | SQL_GUID
+                ) && (type_code != SQL_GUID || bytes.len() == 16)
             }
         };
 
@@ -363,6 +367,22 @@ mod tests {
             Ok(SqlValue::Binary(vec![1, 2]))
         );
         assert!(value_from_cell(&column(12, 0), &cell(value::Kind::Binary(vec![1]))).is_err());
+    }
+
+    #[test]
+    fn decodes_a_guid_cell_only_at_sixteen_bytes() {
+        let bytes = vec![
+            0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0, 0xc0, 0x4f, 0xc9, 0x64,
+            0xff,
+        ];
+        assert_eq!(
+            value_from_cell(&column(-11, 0), &cell(value::Kind::Binary(bytes.clone()))),
+            Ok(SqlValue::Binary(bytes))
+        );
+        assert!(
+            value_from_cell(&column(-11, 0), &cell(value::Kind::Binary(vec![1]))).is_err(),
+            "a GUID cell must be 16 bytes"
+        );
     }
 
     #[test]

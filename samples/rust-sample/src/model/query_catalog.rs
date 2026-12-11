@@ -26,6 +26,17 @@ pub enum QueryKind {
     CreatedAtValues,
     Countries,
     CustomerMetadata,
+    BinaryValue,
+    GuidValue,
+    NumericText,
+    InvalidNumericText,
+    DateText,
+    TimeText,
+    TimestampText,
+    InvalidTemporalText,
+    IntervalOverflowText,
+    IntervalInvalidText,
+    IntervalLiterals,
 }
 
 impl QueryKind {
@@ -188,11 +199,60 @@ impl QueryCatalog {
                 kind: QueryKind::CustomerMetadata,
                 schema: customer_metadata_result(),
             },
+            "select cast(0x0001ff as varbinary(3)) as bin_value" => QuerySpec {
+                kind: QueryKind::BinaryValue,
+                schema: binary_result(),
+            },
+            "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value" => {
+                QuerySpec {
+                    kind: QueryKind::GuidValue,
+                    schema: guid_result(),
+                }
+            }
+            "select cast('1234.56' as varchar(20)) as num_text" => QuerySpec {
+                kind: QueryKind::NumericText,
+                schema: text_result("num_text", 20),
+            },
+            "select cast('12x' as varchar(20)) as num_text" => QuerySpec {
+                kind: QueryKind::InvalidNumericText,
+                schema: text_result("num_text", 20),
+            },
+            "select cast('2023-01-15' as varchar(20)) as date_text" => QuerySpec {
+                kind: QueryKind::DateText,
+                schema: text_result("date_text", 20),
+            },
+            "select cast('10:30:00' as varchar(20)) as time_text" => QuerySpec {
+                kind: QueryKind::TimeText,
+                schema: text_result("time_text", 20),
+            },
+            "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text" => QuerySpec {
+                kind: QueryKind::TimestampText,
+                schema: text_result("ts_text", 30),
+            },
+            "select cast('2023-13-45' as varchar(20)) as bad_text" => QuerySpec {
+                kind: QueryKind::InvalidTemporalText,
+                schema: text_result("bad_text", 20),
+            },
+            "select 'interval ''163'' year' as iv_text" => QuerySpec {
+                kind: QueryKind::IntervalOverflowText,
+                schema: text_result("iv_text", 22),
+            },
+            "select 'interval ''abc'' year' as iv_text" => QuerySpec {
+                kind: QueryKind::IntervalInvalidText,
+                schema: text_result("iv_text", 22),
+            },
+            _ if query == INTERVAL_LITERALS_SQL => QuerySpec {
+                kind: QueryKind::IntervalLiterals,
+                schema: interval_literals_result(),
+            },
             _ => return None,
         };
         Some(spec)
     }
 }
+
+/// The thirteen interval literals the capture reads as one row.
+const INTERVAL_LITERALS_SQL: &str = "select 'interval ''63'' year' as c1, 'interval ''11'' month' as c2, 'interval ''63'' day' as c3, 'interval ''12'' hour' as c4, 'interval ''39'' minute' as c5, 'interval ''59.163'' second(3)' as c6, 'interval ''63-11'' year to month' as c7, 'interval ''63 12'' day to hour' as c8, 'interval ''63 12:39'' day to minute' as c9, 'interval ''63 12:39:59.163'' day to second(3)' as c10, 'interval ''12:39'' hour to minute' as c11, 'interval ''12:39:59.163'' hour to second(3)' as c12, 'interval ''39:59.163'' minute to second(3)' as c13";
 
 fn customer_id_result() -> ResultSchema {
     ResultSchema::new(vec![ColumnSpec::new("customer_id", 4, 10, 0, false)])
@@ -274,4 +334,27 @@ fn customer_metadata_result() -> ResultSchema {
         ColumnSpec::new("active", -7, 1, 0, false),
         ColumnSpec::new("rating", 6, 53, 0, false),
     ])
+}
+
+fn binary_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("bin_value", -2, 3, 0, false)])
+}
+
+fn guid_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("guid_value", -11, 36, 0, false)])
+}
+
+fn text_result(name: &str, column_size: u64) -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new(name, 12, column_size, 0, false)])
+}
+
+fn interval_literals_result() -> ResultSchema {
+    let sizes = [22, 24, 21, 22, 24, 30, 32, 30, 33, 42, 33, 39, 37];
+    ResultSchema::new(
+        sizes
+            .iter()
+            .enumerate()
+            .map(|(index, size)| ColumnSpec::new(&format!("c{}", index + 1), 12, *size, 0, false))
+            .collect(),
+    )
 }

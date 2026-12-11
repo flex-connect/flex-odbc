@@ -7,9 +7,10 @@
 //! no numeric conversion is `07006`.
 
 use super::types::{
-    SQL_C_BIT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
-    SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT,
+    SQL_C_BIT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT,
+    SQL_C_STINYINT, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT,
 };
+use super::value::SqlValue;
 use super::{Conversion, ConvertError, SQL_STATE_FRACTIONAL_TRUNCATION, TargetData};
 
 /// The inclusive integer range of a fixed integer C target.
@@ -222,6 +223,221 @@ fn bit_from_number(value: f64) -> Result<Conversion, ConvertError> {
         vec![truncated],
         Some(SQL_STATE_FRACTIONAL_TRUNCATION),
     ))
+}
+
+/// Convert a SQL value to `SQL_NUMERIC_STRUCT`: precision, signed scale, sign,
+/// and a 16-byte little-endian scaled integer. `SQLGetData` supplies no target
+/// scale, so the scale is 0 and a source fraction truncates with `01S07`.
+pub fn to_numeric_struct(value: &SqlValue) -> Result<Conversion, ConvertError> {
+    match value {
+        SqlValue::Null => Err(ConvertError::protocol(
+            "a NULL value has no numeric structure".to_owned(),
+        )),
+        SqlValue::Integer(integer) => Ok(numeric_struct(
+            i128::from(*integer).unsigned_abs(),
+            *integer < 0,
+            None,
+        )),
+        SqlValue::Decimal { unscaled, scale } => {
+            let divisor = 10_i128.pow(*scale as u32);
+            let value = i128::from(*unscaled);
+            let whole = value / divisor;
+            let warning = (value % divisor != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
+            Ok(numeric_struct(whole.unsigned_abs(), value < 0, warning))
+        }
+        SqlValue::Double(double) => {
+            let truncated = double.trunc();
+            if !truncated.is_finite() || truncated.abs() > u128::MAX as f64 {
+                return Err(range_error(double));
+            }
+            let warning = (truncated != *double).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
+            Ok(numeric_struct(
+                truncated.abs() as u128,
+                truncated < 0.0,
+                warning,
+            ))
+        }
+        SqlValue::Bit(bit) => Ok(numeric_struct(u128::from(*bit), false, None)),
+        SqlValue::Text(text) => text_to_fixed(text, SQL_C_NUMERIC),
+        SqlValue::Timestamp(_) | SqlValue::Binary(_) => Err(ConvertError::restricted(
+            "SQL data to SQL_C_NUMERIC is not defined",
+        )),
+    }
+}
+
+fn numeric_struct(magnitude: u128, negative: bool, warning: Option<&'static str>) -> Conversion {
+    let precision = digit_count(magnitude);
+    let mut bytes = vec![0_u8; 19];
+    bytes[0] = precision;
+    // The target scale is 0; byte 1 is the signed scale.
+    bytes[2] = u8::from(!negative);
+    bytes[3..19].copy_from_slice(&magnitude.to_le_bytes());
+    fixed(bytes, warning)
+}
+
+fn digit_count(mut value: u128) -> u8 {
+    let mut digits = 1_u8;
+    while value >= 10 {
+        value /= 10;
+        digits += 1;
+    }
+    digits
+}
+
+/// Convert character numeric text to an exact or approximate numeric target.
+/// Invalid text is `22018`; whole-part loss is `22003`; a discarded fraction is
+/// `01S07`.
+pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
+    let trimmed = text.trim();
+    if !plausible_number(trimmed) {
+        return Err(invalid_number(text));
+    }
+    if matches!(target, SQL_C_FLOAT | SQL_C_DOUBLE) {
+        let value: f64 = trimmed.parse().map_err(|_| invalid_number(text))?;
+        if !value.is_finite() {
+            return Err(invalid_number(text));
+        }
+        return double_to_fixed(value, target);
+    }
+    let (unscaled, scale) = parse_exact_decimal(trimmed).map_err(|error| match error {
+        DecimalParseError::Syntax => invalid_number(text),
+        DecimalParseError::Range => range_error(text),
+    })?;
+    if target == SQL_C_NUMERIC {
+        let value = i128::from(unscaled);
+        let divisor = 10_i128.pow(scale as u32);
+        let warning = (value % divisor != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
+        return Ok(numeric_struct(
+            (value / divisor).unsigned_abs(),
+            value < 0,
+            warning,
+        ));
+    }
+    decimal_to_fixed(unscaled, scale, target)
+}
+
+fn invalid_number(text: &str) -> ConvertError {
+    ConvertError::invalid_character(format!(
+        "Invalid character value for cast specification: {text:?} is not a numeric literal"
+    ))
+}
+
+/// A conservative numeric-literal shape check. The exact parser and the `f64`
+/// parser below reject anything else, but this keeps `inf`/`NaN` out.
+fn plausible_number(text: &str) -> bool {
+    !text.is_empty()
+        && text.bytes().any(|byte| byte.is_ascii_digit())
+        && text
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || matches!(byte, b'+' | b'-' | b'.' | b'e' | b'E'))
+}
+
+enum DecimalParseError {
+    Syntax,
+    Range,
+}
+
+/// Parse a numeric literal into `unscaled * 10^-scale`. Fraction digits beyond
+/// 18 are truncated toward zero; an integer magnitude that does not fit `i64`
+/// is `Range`.
+fn parse_exact_decimal(text: &str) -> Result<(i64, i32), DecimalParseError> {
+    let mut chars = text.chars().peekable();
+    let negative = match chars.peek() {
+        Some('-') => {
+            chars.next();
+            true
+        }
+        Some('+') => {
+            chars.next();
+            false
+        }
+        _ => false,
+    };
+
+    let mut digits = String::new();
+    let mut fraction_digits: i32 = 0;
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    while let Some(&character) = chars.peek() {
+        if character.is_ascii_digit() {
+            chars.next();
+            digits.push(character);
+            seen_digit = true;
+            if seen_dot {
+                fraction_digits += 1;
+            }
+        } else if character == '.' && !seen_dot {
+            chars.next();
+            seen_dot = true;
+        } else {
+            break;
+        }
+    }
+    if !seen_digit {
+        return Err(DecimalParseError::Syntax);
+    }
+
+    let mut exponent: i32 = 0;
+    if matches!(chars.peek(), Some('e') | Some('E')) {
+        chars.next();
+        let exponent_negative = match chars.peek() {
+            Some('-') => {
+                chars.next();
+                true
+            }
+            Some('+') => {
+                chars.next();
+                false
+            }
+            _ => false,
+        };
+        let mut exponent_text = String::new();
+        while let Some(&character) = chars.peek() {
+            if !character.is_ascii_digit() {
+                return Err(DecimalParseError::Syntax);
+            }
+            exponent_text.push(character);
+            chars.next();
+        }
+        if exponent_text.is_empty() {
+            return Err(DecimalParseError::Syntax);
+        }
+        exponent = exponent_text
+            .parse()
+            .map_err(|_| DecimalParseError::Range)?;
+        if exponent_negative {
+            exponent = -exponent;
+        }
+    }
+    if chars.next().is_some() {
+        return Err(DecimalParseError::Syntax);
+    }
+
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Ok((0, 0));
+    }
+    let mut magnitude: i128 = significant.parse().map_err(|_| DecimalParseError::Range)?;
+    let mut scale = i64::from(fraction_digits) - i64::from(exponent);
+    if scale > 18 {
+        let divisor = 10_i128
+            .checked_pow(u32::try_from(scale - 18).map_err(|_| DecimalParseError::Range)?)
+            .ok_or(DecimalParseError::Range)?;
+        magnitude /= divisor;
+        scale = 18;
+    }
+    while scale < 0 {
+        magnitude = magnitude.checked_mul(10).ok_or(DecimalParseError::Range)?;
+        scale += 1;
+    }
+    if magnitude > i128::from(i64::MAX) {
+        return Err(DecimalParseError::Range);
+    }
+    let mut unscaled = magnitude as i64;
+    if negative {
+        unscaled = -unscaled;
+    }
+    Ok((unscaled, scale as i32))
 }
 
 #[cfg(test)]
@@ -459,5 +675,86 @@ mod tests {
             assert_eq!(double_to_fixed(1.0, target).unwrap_err().sql_state, "07006");
             assert_eq!(bit_to_fixed(true, target).unwrap_err().sql_state, "07006");
         }
+    }
+
+    #[test]
+    fn character_numeric_text_parses_to_each_target() {
+        assert_eq!(
+            bytes(text_to_fixed("1234.56", SQL_C_DOUBLE).unwrap()),
+            1234.56_f64.to_le_bytes()
+        );
+        let conversion = text_to_fixed("1234.56", SQL_C_SLONG).unwrap();
+        assert_eq!(conversion.warning, Some("01S07"));
+        assert_eq!(bytes(conversion), 1234_i32.to_le_bytes());
+        assert_eq!(
+            text_to_fixed("1234.56", SQL_C_STINYINT)
+                .unwrap_err()
+                .sql_state,
+            "22003"
+        );
+        assert_eq!(
+            text_to_fixed("12x", SQL_C_SLONG).unwrap_err().sql_state,
+            "22018"
+        );
+        assert_eq!(
+            text_to_fixed("", SQL_C_SLONG).unwrap_err().sql_state,
+            "22018"
+        );
+    }
+
+    #[test]
+    fn character_numeric_text_handles_signs_and_exponents() {
+        assert_eq!(
+            bytes(text_to_fixed(" -42 ", SQL_C_SLONG).unwrap()),
+            (-42_i32).to_le_bytes()
+        );
+        assert_eq!(
+            bytes(text_to_fixed("1.5e2", SQL_C_SLONG).unwrap()),
+            150_i32.to_le_bytes()
+        );
+        assert_eq!(
+            bytes(text_to_fixed("1e3", SQL_C_DOUBLE).unwrap()),
+            1000.0_f64.to_le_bytes()
+        );
+    }
+
+    #[test]
+    fn decimal_to_numeric_struct_matches_the_capture() {
+        let conversion = to_numeric_struct(&SqlValue::Decimal {
+            unscaled: 500_000,
+            scale: 2,
+        })
+        .unwrap();
+        assert_eq!(conversion.warning, None);
+        let encoded = bytes(conversion);
+        assert_eq!(encoded.len(), 19);
+        assert_eq!(encoded[1], 0);
+        assert_eq!(encoded[2], 1);
+        assert_eq!(
+            encoded[3..].to_vec(),
+            vec![0x88, 0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+
+        let conversion = to_numeric_struct(&SqlValue::Decimal {
+            unscaled: 250_050,
+            scale: 2,
+        })
+        .unwrap();
+        assert_eq!(conversion.warning, Some("01S07"));
+        let encoded = bytes(conversion);
+        assert_eq!(
+            encoded[3..].to_vec(),
+            vec![0xc4, 0x09, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]
+        );
+    }
+
+    #[test]
+    fn numeric_struct_carries_the_sign() {
+        let encoded = bytes(to_numeric_struct(&SqlValue::Integer(-7)).unwrap());
+        assert_eq!(encoded[2], 0);
+        assert_eq!(encoded[3], 7);
+        let encoded = bytes(to_numeric_struct(&SqlValue::Bit(true)).unwrap());
+        assert_eq!(encoded[2], 1);
+        assert_eq!(encoded[3], 1);
     }
 }

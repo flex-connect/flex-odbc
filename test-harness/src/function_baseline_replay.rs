@@ -501,10 +501,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQLSRV32 compares quoted cursor names case-insensitively (3C000); the host follows the reference's case-sensitive quoted-identifier rule (docs/deferred.md)",
     ),
     (
-        "get_data_default_targets",
-        "SQL_C_DEFAULT conversion not implemented yet: the host rejects it with HYC00 until the SQL-to-C matrix lands (docs/test-specs/phase-2/sql-get-data-c-data-types.md)",
-    ),
-    (
         "get_data_default_wvarchar_deviation",
         "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI 'Alice'); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
     ),
@@ -513,52 +509,8 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture deviation: SQLSRV32 resolves SQL_UNIQUEIDENTIFIER's default C type to SQL_C_CHAR (36-character text); the reference default is SQL_C_GUID, which the host follows (docs/deferred.md)",
     ),
     (
-        "get_data_numeric_target",
-        "SQL_C_NUMERIC/SQL_NUMERIC_STRUCT conversion not implemented yet: the host rejects it with HYC00 until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_binary_target",
-        "SQL_C_BINARY conversion not implemented yet: the host rejects it with HYC00 until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_binary_to_character",
-        "BINARY source to character rendering not implemented yet: the host rejects it until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_guid_target",
-        "SQL_C_GUID, GUID-to-character, and GUID-to-binary conversion not implemented yet: the host rejects them until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_interval_targets",
-        "SQL_C_INTERVAL_* and SQL_INTERVAL_STRUCT conversion not implemented yet: the host rejects them with HYC00 until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_interval_overflow",
-        "character-to-interval parsing and its 22018 range check not implemented yet: the host rejects the interval target until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_interval_invalid",
-        "character-to-interval parsing and its 22018 error not implemented yet: the host rejects the interval target until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_char_to_numeric",
-        "character-to-numeric parsing not implemented yet: the host rejects the pair until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_char_to_numeric_invalid",
-        "character-to-numeric parsing and its 22018 error not implemented yet: the host rejects the pair until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_char_to_temporal",
-        "character-to-temporal parsing not implemented yet: the host rejects the pair until the SQL-to-C matrix lands",
-    ),
-    (
-        "get_data_char_to_temporal_invalid",
-        "character-to-temporal parsing and its 22007 error not implemented yet: the host rejects the pair until the SQL-to-C matrix lands",
-    ),
-    (
         "get_data_null_new_targets",
-        "NULL data for a known-but-deferred target: the host validates the C target before the NULL cell and returns HYC00; it replays green once the SQL-to-C matrix lands",
+        "known capture deviation: SQLSRV32 returns 07006 for SQL_C_GUID on a NULL INTEGER column; the reference handles NULL data before any conversion, so the host sets SQL_NULL_DATA and returns SQL_SUCCESS for every target (docs/deferred.md)",
     ),
     (
         "get_data_read_state_column_switch",
@@ -569,40 +521,8 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture deviation: SQLSRV32 continues a character part read across SQL_C_CHAR -> SQL_C_WCHAR ('ice'); the host restarts per (column, target) as the reference's part-read state requires (docs/deferred.md)",
     ),
     (
-        "bind_col_default_target",
-        "SQL_C_DEFAULT fetch conversion not implemented yet: the host rejects it with HYC00 until the SQL-to-C matrix lands",
-    ),
-    (
         "bind_col_default_wvarchar_deviation",
         "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI text); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
-    ),
-    (
-        "bind_col_numeric_target",
-        "SQL_C_NUMERIC/SQL_NUMERIC_STRUCT fetch conversion not implemented yet: the host rejects it with HYC00 until the SQL-to-C matrix lands",
-    ),
-    (
-        "bind_col_binary_target",
-        "SQL_C_BINARY fetch conversion not implemented yet: the host rejects it with HYC00 until the SQL-to-C matrix lands",
-    ),
-    (
-        "bind_col_binary_to_char",
-        "BINARY source to character rendering not implemented yet: the host rejects it until the SQL-to-C matrix lands",
-    ),
-    (
-        "bind_col_guid_target",
-        "SQL_C_GUID/SQLGUID fetch conversion not implemented yet: the host rejects it with HYC00 until the SQL-to-C matrix lands",
-    ),
-    (
-        "bind_col_interval_targets",
-        "SQL_C_INTERVAL_* and SQL_INTERVAL_STRUCT fetch conversion not implemented yet: the host rejects them with HYC00 until the SQL-to-C matrix lands",
-    ),
-    (
-        "bind_col_char_to_numeric",
-        "character-to-numeric parsing not implemented yet: the host rejects the pair until the SQL-to-C matrix lands",
-    ),
-    (
-        "bind_col_char_to_temporal",
-        "character-to-temporal parsing not implemented yet: the host rejects the pair until the SQL-to-C matrix lands",
     ),
 ];
 
@@ -3630,7 +3550,7 @@ mod tests {
                             scenario.name, step.id
                         )
                     });
-                if let Err(error) = target_type_code(&target_type) {
+                if let Err(error) = target_type_code(target_type) {
                     panic!("{} / {}: {error}", scenario.name, step.id);
                 }
             }
@@ -3703,16 +3623,24 @@ mod tests {
                 "bind_col_across_close_cursor",
                 "bind_col_across_free_stmt_close",
                 "bind_col_after_disconnect",
+                "bind_col_binary_target",
+                "bind_col_binary_to_char",
                 "bind_col_bit_target",
                 "bind_col_char_target",
+                "bind_col_char_to_numeric",
+                "bind_col_char_to_temporal",
                 "bind_col_char_truncation",
                 "bind_col_decimal_to_char",
+                "bind_col_default_target",
                 "bind_col_deferred_c_types",
                 "bind_col_double_target",
+                "bind_col_guid_target",
                 "bind_col_integer_target",
+                "bind_col_interval_targets",
                 "bind_col_null_new_targets",
                 "bind_col_null_value",
                 "bind_col_null_value_no_indicator",
+                "bind_col_numeric_target",
                 "bind_col_rebind",
                 "bind_col_timestamp_target",
                 "bind_col_two_columns",
@@ -3894,19 +3822,31 @@ mod tests {
                 "get_cursor_name_zero_buffer_length",
                 "get_data_after_prepare",
                 "get_data_before_fetch",
+                "get_data_binary_target",
+                "get_data_binary_to_character",
                 "get_data_bit_targets",
                 "get_data_buffer_length_zero",
                 "get_data_by_column",
+                "get_data_char_to_numeric",
+                "get_data_char_to_numeric_invalid",
+                "get_data_char_to_temporal",
+                "get_data_char_to_temporal_invalid",
                 "get_data_decimal_targets",
+                "get_data_default_targets",
                 "get_data_double_targets",
                 "get_data_executed_no_result",
+                "get_data_guid_target",
                 "get_data_integer_targets",
+                "get_data_interval_invalid",
+                "get_data_interval_overflow",
+                "get_data_interval_targets",
                 "get_data_invalid_column",
                 "get_data_no_data_after_read",
                 "get_data_null_indicator",
                 "get_data_null_repeated",
                 "get_data_null_targets",
                 "get_data_null_value",
+                "get_data_numeric_target",
                 "get_data_read_state_fixed",
                 "get_data_timestamp_targets",
                 "get_data_truncation",

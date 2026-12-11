@@ -1,20 +1,33 @@
-//! SQL-to-C target dispatch for `SQLGetData`.
+//! SQL-to-C target dispatch for `SQLGetData` and the bound fetch.
 //!
 //! Target classification precedes conversion: an identifier that is not a
-//! known C type is `HY003`, a known-but-deferred target is `HYC00`, and an
-//! implemented target with no conversion for the source family is `07006`.
-//! Character targets apply the ODBC buffer-length rules here (whole-digit
-//! loss for numeric sources is `22003`); the entrypoint owns part-read offsets
-//! and the `01004` truncation warning.
+//! known C type is `HY003`, `SQL_C_DEFAULT` resolves to the column's default C
+//! type, and an implemented target with no conversion for the source family is
+//! `07006`. Character targets apply the ODBC buffer-length rules here
+//! (whole-digit loss for numeric sources is `22003`); the entrypoint owns
+//! part-read offsets and the `01004` truncation warning.
 
 use flex_odbc_proto::Column;
 
 use super::ConvertError;
+use super::guid;
+use super::interval;
 use super::numeric;
 use super::temporal;
 use super::text::{self, CharacterSource};
 use super::types::{
-    SQL_C_CHAR, SQL_C_WCHAR, c_type_size, is_character_c_type, is_deferred_c_type, is_known_c_type,
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT,
+    SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID, SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR,
+    SQL_C_INTERVAL_DAY_TO_MINUTE, SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR,
+    SQL_C_INTERVAL_HOUR_TO_MINUTE, SQL_C_INTERVAL_HOUR_TO_SECOND, SQL_C_INTERVAL_MINUTE,
+    SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_SECOND,
+    SQL_C_INTERVAL_YEAR, SQL_C_INTERVAL_YEAR_TO_MONTH, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG,
+    SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP,
+    SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_GUID, SQL_INTEGER,
+    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
+    SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
+    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, c_type_size, is_character_c_type,
+    is_known_c_type,
 };
 use super::value::SqlValue;
 
@@ -23,6 +36,9 @@ use super::value::SqlValue;
 pub enum TargetData {
     /// A fixed-size C target; the bytes are native little-endian.
     Fixed(Vec<u8>),
+    /// A variable-length binary target; the entrypoint applies `BufferLength`
+    /// and reports the full available length in the indicator.
+    Binary(Vec<u8>),
     /// ANSI character text; the entrypoint encodes it in the active code page.
     Char(String),
     /// Wide character text; the entrypoint encodes UTF-16LE.
@@ -40,7 +56,8 @@ pub struct Conversion {
 /// Convert a decoded SQL value to the C target the application requested.
 ///
 /// `buffer_length` is the caller's `BufferLength` in bytes. It is ignored for
-/// fixed-size targets and used for the numeric-to-character range rules.
+/// fixed-size targets and used for the numeric-to-character range rules and the
+/// binary target's length.
 pub fn convert(
     value: &SqlValue,
     column: &Column,
@@ -50,41 +67,169 @@ pub fn convert(
     if !is_known_c_type(target_type) {
         return Err(ConvertError::invalid_target(target_type));
     }
-    if is_deferred_c_type(target_type) {
-        return Err(ConvertError::unsupported(format!(
-            "Optional feature not implemented: C type {target_type} is not supported"
-        )));
+    let target = if target_type == SQL_C_DEFAULT {
+        default_c_type(column.type_code).ok_or_else(|| {
+            ConvertError::unsupported(format!(
+                "Optional feature not implemented: SQL type {} has no default C type",
+                column.type_code
+            ))
+        })?
+    } else {
+        target_type
+    };
+
+    if is_character_c_type(target) {
+        return convert_character(value, column, target, buffer_length);
     }
 
-    if is_character_c_type(target_type) {
-        return convert_character(value, column, target_type, buffer_length);
+    match target {
+        SQL_C_BINARY => convert_binary(value, column),
+        SQL_C_NUMERIC => numeric::to_numeric_struct(value),
+        SQL_C_GUID => convert_guid(value, column),
+        _ if interval::interval_type(target).is_some() => convert_interval(value, target),
+        _ => {
+            // Every remaining known target is fixed-size; `c_type_size` is the
+            // guard that this assumption still holds as targets are added.
+            debug_assert!(c_type_size(target).is_some());
+            convert_fixed(value, target)
+        }
     }
-
-    // Every remaining known target is fixed-size; `c_type_size` is the guard
-    // that this assumption still holds as targets are added.
-    debug_assert!(c_type_size(target_type).is_some());
-    convert_fixed(value, target_type)
 }
 
-fn convert_fixed(value: &SqlValue, target_type: i16) -> Result<Conversion, ConvertError> {
+/// The appendix's default C type for a concise SQL type, or `None` when the
+/// type has no default.
+fn default_c_type(type_code: i32) -> Option<i16> {
+    let type_code = i16::try_from(type_code).ok()?;
+    Some(match type_code {
+        SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR | SQL_NUMERIC | SQL_DECIMAL => SQL_C_CHAR,
+        SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR => SQL_C_WCHAR,
+        SQL_INTEGER => SQL_C_SLONG,
+        SQL_SMALLINT => SQL_C_SSHORT,
+        SQL_TINYINT => SQL_C_STINYINT,
+        SQL_BIGINT => SQL_C_SBIGINT,
+        SQL_REAL => SQL_C_FLOAT,
+        SQL_FLOAT | SQL_DOUBLE => SQL_C_DOUBLE,
+        SQL_BIT => SQL_C_BIT,
+        SQL_BINARY | SQL_VARBINARY | SQL_LONGVARBINARY => SQL_C_BINARY,
+        SQL_TYPE_DATE | SQL_DATE => SQL_C_TYPE_DATE,
+        SQL_TYPE_TIME | SQL_TIME => SQL_C_TYPE_TIME,
+        SQL_TYPE_TIMESTAMP | SQL_TIMESTAMP => SQL_C_TYPE_TIMESTAMP,
+        SQL_GUID => SQL_C_GUID,
+        SQL_C_INTERVAL_YEAR => SQL_C_INTERVAL_YEAR,
+        SQL_C_INTERVAL_MONTH => SQL_C_INTERVAL_MONTH,
+        SQL_C_INTERVAL_DAY => SQL_C_INTERVAL_DAY,
+        SQL_C_INTERVAL_HOUR => SQL_C_INTERVAL_HOUR,
+        SQL_C_INTERVAL_MINUTE => SQL_C_INTERVAL_MINUTE,
+        SQL_C_INTERVAL_SECOND => SQL_C_INTERVAL_SECOND,
+        SQL_C_INTERVAL_YEAR_TO_MONTH => SQL_C_INTERVAL_YEAR_TO_MONTH,
+        SQL_C_INTERVAL_DAY_TO_HOUR => SQL_C_INTERVAL_DAY_TO_HOUR,
+        SQL_C_INTERVAL_DAY_TO_MINUTE => SQL_C_INTERVAL_DAY_TO_MINUTE,
+        SQL_C_INTERVAL_DAY_TO_SECOND => SQL_C_INTERVAL_DAY_TO_SECOND,
+        SQL_C_INTERVAL_HOUR_TO_MINUTE => SQL_C_INTERVAL_HOUR_TO_MINUTE,
+        SQL_C_INTERVAL_HOUR_TO_SECOND => SQL_C_INTERVAL_HOUR_TO_SECOND,
+        SQL_C_INTERVAL_MINUTE_TO_SECOND => SQL_C_INTERVAL_MINUTE_TO_SECOND,
+        _ => return None,
+    })
+}
+
+/// Binary targets: raw binary data, or a GUID column's `SQLGUID` bytes.
+fn convert_binary(value: &SqlValue, column: &Column) -> Result<Conversion, ConvertError> {
+    let SqlValue::Binary(bytes) = value else {
+        return Err(ConvertError::restricted(format!(
+            "SQL data to SQL_C_BINARY has no defined conversion from {}",
+            source_name(value)
+        )));
+    };
+    if column.type_code == i32::from(SQL_GUID) {
+        let guid = guid::sqlguid_bytes(bytes)
+            .ok_or_else(|| ConvertError::protocol("a GUID value is not 16 bytes".to_owned()))?;
+        return Ok(Conversion {
+            data: TargetData::Binary(guid.to_vec()),
+            warning: None,
+        });
+    }
+    Ok(Conversion {
+        data: TargetData::Binary(bytes.clone()),
+        warning: None,
+    })
+}
+
+/// `SQL_C_GUID`: only a GUID column has the 16-byte `SQLGUID` form.
+fn convert_guid(value: &SqlValue, column: &Column) -> Result<Conversion, ConvertError> {
+    let SqlValue::Binary(bytes) = value else {
+        return Err(ConvertError::restricted(format!(
+            "SQL data to SQL_C_GUID has no defined conversion from {}",
+            source_name(value)
+        )));
+    };
+    if column.type_code != i32::from(SQL_GUID) {
+        return Err(ConvertError::restricted(
+            "SQL data to SQL_C_GUID has no defined conversion from a binary column",
+        ));
+    }
+    let guid = guid::sqlguid_bytes(bytes)
+        .ok_or_else(|| ConvertError::protocol("a GUID value is not 16 bytes".to_owned()))?;
+    Ok(Conversion {
+        data: TargetData::Fixed(guid.to_vec()),
+        warning: None,
+    })
+}
+
+/// Interval targets: only a character interval literal converts.
+fn convert_interval(value: &SqlValue, target: i16) -> Result<Conversion, ConvertError> {
+    let SqlValue::Text(text) = value else {
+        return Err(ConvertError::restricted(format!(
+            "SQL data to an interval C type has no defined conversion from {}",
+            source_name(value)
+        )));
+    };
+    interval::text_to_fixed(text, target)
+}
+
+fn source_name(value: &SqlValue) -> &'static str {
+    match value {
+        SqlValue::Null => "NULL",
+        SqlValue::Integer(_) => "an integer",
+        SqlValue::Decimal { .. } => "a decimal",
+        SqlValue::Double(_) => "an approximate number",
+        SqlValue::Bit(_) => "a bit",
+        SqlValue::Text(_) => "character data",
+        SqlValue::Timestamp(_) => "a timestamp",
+        SqlValue::Binary(_) => "binary data",
+    }
+}
+
+fn convert_fixed(value: &SqlValue, target: i16) -> Result<Conversion, ConvertError> {
     match value {
         SqlValue::Null => Err(ConvertError::protocol(
             "a NULL value has no fixed C form".to_owned(),
         )),
-        SqlValue::Integer(integer) => numeric::integer_to_fixed(*integer, target_type),
+        SqlValue::Integer(integer) => numeric::integer_to_fixed(*integer, target),
         SqlValue::Decimal { unscaled, scale } => {
-            numeric::decimal_to_fixed(*unscaled, *scale, target_type)
+            numeric::decimal_to_fixed(*unscaled, *scale, target)
         }
-        SqlValue::Double(double) => numeric::double_to_fixed(*double, target_type),
-        SqlValue::Bit(bit) => numeric::bit_to_fixed(*bit, target_type),
-        SqlValue::Timestamp(timestamp) => temporal::timestamp_to_fixed(timestamp, target_type),
-        // Character-to-numeric and character-to-temporal conversions are
-        // deferred, and binary has no C target in this slice.
-        SqlValue::Text(_) | SqlValue::Binary(_) => Err(ConvertError::restricted(format!(
-            "Restricted data type attribute violation: C type {target_type} has no \
+        SqlValue::Double(double) => numeric::double_to_fixed(*double, target),
+        SqlValue::Bit(bit) => numeric::bit_to_fixed(*bit, target),
+        SqlValue::Timestamp(timestamp) => temporal::timestamp_to_fixed(timestamp, target),
+        SqlValue::Text(text) => {
+            if is_temporal_c_type(target) {
+                temporal::text_to_fixed(text, target)
+            } else {
+                numeric::text_to_fixed(text, target)
+            }
+        }
+        SqlValue::Binary(_) => Err(ConvertError::restricted(format!(
+            "Restricted data type attribute violation: C type {target} has no \
              conversion from the source SQL type"
         ))),
     }
+}
+
+fn is_temporal_c_type(target: i16) -> bool {
+    matches!(
+        target,
+        SQL_C_TYPE_DATE | SQL_C_TYPE_TIME | SQL_C_TYPE_TIMESTAMP
+    )
 }
 
 fn convert_character(
@@ -141,9 +286,9 @@ mod tests {
     use super::*;
     use crate::odbc::convert::SqlValue;
     use crate::odbc::convert::types::{
-        SQL_C_BINARY, SQL_C_BIT, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
+        SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
         SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SLONG,
-        SQL_C_TYPE_TIMESTAMP,
+        SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIMESTAMP,
     };
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
@@ -181,18 +326,131 @@ mod tests {
     }
 
     #[test]
-    fn deferred_targets_are_hyc00() {
-        for target in [
+    fn default_target_resolves_from_the_sql_type() {
+        let integer = convert(&SqlValue::Integer(1), &column(4, 0), SQL_C_DEFAULT, 64).unwrap();
+        assert_eq!(
+            integer.data,
+            TargetData::Fixed(1_i32.to_le_bytes().to_vec())
+        );
+
+        let decimal = convert(
+            &SqlValue::Decimal {
+                unscaled: 500_000,
+                scale: 2,
+            },
+            &column(3, 2),
             SQL_C_DEFAULT,
+            64,
+        )
+        .unwrap();
+        assert_eq!(text(decimal), "5000.00");
+
+        let binary = convert(
+            &SqlValue::Binary(vec![0, 1, 0xff]),
+            &column(-2, 0),
+            SQL_C_DEFAULT,
+            64,
+        )
+        .unwrap();
+        assert_eq!(binary.data, TargetData::Binary(vec![0, 1, 0xff]));
+
+        let timestamp = convert(
+            &SqlValue::Timestamp(timestamp()),
+            &column(93, 3),
+            SQL_C_DEFAULT,
+            64,
+        )
+        .unwrap();
+        assert!(matches!(timestamp.data, TargetData::Fixed(ref bytes) if bytes.len() == 16));
+    }
+
+    #[test]
+    fn default_target_of_an_unknown_sql_type_is_hyc00() {
+        let error =
+            convert(&SqlValue::Integer(1), &column(1234, 0), SQL_C_DEFAULT, 64).unwrap_err();
+        assert_eq!(error.sql_state, "HYC00");
+    }
+
+    #[test]
+    fn new_targets_with_no_defined_source_are_07006() {
+        for target in [
             SQL_C_NUMERIC,
             SQL_C_BINARY,
             SQL_C_GUID,
             SQL_C_INTERVAL_YEAR,
             SQL_C_INTERVAL_MINUTE_TO_SECOND,
         ] {
-            let error = convert(&SqlValue::Integer(1), &column(4, 0), target, 64).unwrap_err();
-            assert_eq!(error.sql_state, "HYC00", "target {target}");
+            // A timestamp has no conversion to any of these targets.
+            let error = convert(
+                &SqlValue::Timestamp(timestamp()),
+                &column(93, 3),
+                target,
+                64,
+            )
+            .unwrap_err();
+            assert_eq!(error.sql_state, "07006", "target {target}");
         }
+    }
+
+    #[test]
+    fn guid_column_converts_to_guid_and_binary() {
+        let canonical = SqlValue::Binary(vec![
+            0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ]);
+        let expected = vec![
+            0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ];
+        let guid = convert(&canonical, &column(-11, 0), SQL_C_GUID, 0).unwrap();
+        assert_eq!(guid.data, TargetData::Fixed(expected.clone()));
+        let binary = convert(&canonical, &column(-11, 0), SQL_C_BINARY, 16).unwrap();
+        assert_eq!(binary.data, TargetData::Binary(expected));
+        assert_eq!(
+            text(convert(&canonical, &column(-11, 0), SQL_C_CHAR, 40).unwrap()),
+            "6F9619FF-8B86-D011-B42D-00C04FC964FF"
+        );
+        // A binary column is not a GUID.
+        assert_eq!(
+            convert(&canonical, &column(-2, 0), SQL_C_GUID, 0)
+                .unwrap_err()
+                .sql_state,
+            "07006"
+        );
+    }
+
+    #[test]
+    fn binary_column_renders_hex_to_character() {
+        let binary = SqlValue::Binary(vec![0, 1, 0xff]);
+        assert_eq!(
+            text(convert(&binary, &column(-2, 0), SQL_C_CHAR, 16).unwrap()),
+            "0001FF"
+        );
+        assert_eq!(
+            convert(&binary, &column(-2, 0), SQL_C_SLONG, 64)
+                .unwrap_err()
+                .sql_state,
+            "07006"
+        );
+    }
+
+    #[test]
+    fn interval_targets_parse_character_literals() {
+        let value = SqlValue::Text("INTERVAL '63' YEAR".to_owned());
+        let conversion = convert(&value, &column(12, 0), SQL_C_INTERVAL_YEAR, 0).unwrap();
+        assert_eq!(
+            conversion.data,
+            TargetData::Fixed(vec![
+                0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x3f, 0x00, 0x00, 0x00, 0x00, 0x00,
+                0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00
+            ])
+        );
+        assert_eq!(
+            convert(&value, &column(12, 0), SQL_C_INTERVAL_MONTH, 0)
+                .unwrap_err()
+                .sql_state,
+            "22018"
+        );
     }
 
     #[test]
@@ -301,21 +559,28 @@ mod tests {
     }
 
     #[test]
-    fn character_source_converts_to_character_only() {
+    fn character_source_converts_to_character_and_parses_typed_targets() {
         let value = SqlValue::Text("US".to_owned());
         assert_eq!(
             text(convert(&value, &column(12, 0), SQL_C_WCHAR, 64).unwrap()),
             "US"
         );
-        for target in [SQL_C_SLONG, SQL_C_DOUBLE, SQL_C_TYPE_TIMESTAMP] {
+        // Character data has no numeric or temporal form: invalid text.
+        for target in [SQL_C_SLONG, SQL_C_DOUBLE] {
             assert_eq!(
                 convert(&value, &column(12, 0), target, 64)
                     .unwrap_err()
                     .sql_state,
-                "07006",
+                "22018",
                 "target {target}"
             );
         }
+        assert_eq!(
+            convert(&value, &column(12, 0), SQL_C_TYPE_TIMESTAMP, 64)
+                .unwrap_err()
+                .sql_state,
+            "22007"
+        );
     }
 
     #[test]
@@ -333,14 +598,41 @@ mod tests {
     }
 
     #[test]
-    fn binary_has_no_conversion_in_this_slice() {
-        for target in [SQL_C_CHAR, SQL_C_SLONG] {
-            assert_eq!(
-                convert(&SqlValue::Binary(vec![1]), &column(-3, 0), target, 64)
-                    .unwrap_err()
-                    .sql_state,
-                "07006"
-            );
-        }
+    fn character_numeric_and_temporal_text_dispatch_by_target() {
+        let numeric = SqlValue::Text("1234.56".to_owned());
+        assert_eq!(
+            convert(&numeric, &column(12, 0), SQL_C_SLONG, 0)
+                .unwrap()
+                .warning,
+            Some("01S07")
+        );
+        assert_eq!(
+            convert(&numeric, &column(12, 0), SQL_C_STINYINT, 0)
+                .unwrap_err()
+                .sql_state,
+            "22003"
+        );
+        assert_eq!(
+            convert(&numeric, &column(12, 0), SQL_C_DOUBLE, 0)
+                .unwrap()
+                .data,
+            TargetData::Fixed(1234.56_f64.to_le_bytes().to_vec())
+        );
+
+        let date = SqlValue::Text("2023-01-15".to_owned());
+        assert_eq!(
+            convert(&date, &column(12, 0), SQL_C_TYPE_DATE, 0)
+                .unwrap()
+                .data,
+            TargetData::Fixed(vec![0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00])
+        );
+        assert_eq!(
+            convert(&date, &column(12, 0), SQL_C_TYPE_TIMESTAMP, 0)
+                .unwrap()
+                .data,
+            TargetData::Fixed(vec![
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ])
+        );
     }
 }

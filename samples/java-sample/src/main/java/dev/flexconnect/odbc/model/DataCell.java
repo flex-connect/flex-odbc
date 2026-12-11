@@ -23,6 +23,9 @@ public sealed interface DataCell {
     record TimestampCell(TimestampValue value) implements DataCell {
     }
 
+    record BinaryCell(byte[] value) implements DataCell {
+    }
+
     DataCell NULL = new NullCell();
 
     static DataCell integer(long value) {
@@ -47,5 +50,9 @@ public sealed interface DataCell {
 
     static DataCell timestamp(TimestampValue value) {
         return new TimestampCell(value);
+    }
+
+    static DataCell binary(byte[] value) {
+        return new BinaryCell(value);
     }
 }

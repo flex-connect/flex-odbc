@@ -154,19 +154,24 @@ same commit that completes a phase.
   advances and returns `SQL_SUCCESS`, and the end of the result set returns
   `SQL_NO_DATA` and stays there. A `FetchRequest` is sent only when the page
   reports `has_more`.
-- `SQLGetData` reads an unbound column of the current fetched row from the
-  buffered `Page`. The ANSI entrypoint converts the typed wire value to
+- `SQLGetData` reads a column of the current fetched row from the buffered
+  `Page`, and the same SQL-to-C matrix backs the bound fetch. The ANSI
+  entrypoint converts the typed wire value to the full target matrix:
+  `SQL_C_DEFAULT` (the appendix default for the column's concise SQL type),
   `SQL_C_CHAR`, `SQL_C_WCHAR`, the integer family, `SQL_C_FLOAT`/`SQL_C_DOUBLE`,
-  `SQL_C_BIT`, and `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP` (see
-  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`). Fixed targets ignore
-  `BufferLength`; character targets part-read in bytes and return `01004` with
-  the remaining length; conversion failures use `HY003`, `HYC00`, `07006`,
-  `22003`, and `01S07`. NULL cells return `SQL_NULL_DATA`, and a consumed
-  column returns `SQL_NO_DATA`. A never-executed or prepared-not-executed
-  statement is `HY010`; an executed statement with no result set, or with no
-  fetched row, is `24000`; column numbers outside the result are `07009`. `SQL_C_DEFAULT`/`SQL_C_NUMERIC`/`SQL_C_BINARY`/GUID/
-  interval targets and character-to-numeric/temporal conversions remain pending
-  for the fetch surface.
+  `SQL_C_BIT`, `SQL_C_TYPE_DATE`/`TIME`/`TIMESTAMP`,
+  `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`, `SQL_C_BINARY`, `SQL_C_GUID`/`SQLGUID`,
+  and every `SQL_C_INTERVAL_*`/`SQL_INTERVAL_STRUCT` (see
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`). Character numeric
+  and temporal text parses into the matching typed target; binary and GUID
+  sources render as uppercase hexadecimal and canonical GUID text. Fixed
+  targets ignore `BufferLength`; character and binary targets part-read and
+  return `01004` with the remaining length; conversion failures use `HY003`,
+  `07006`, `22018`, `22007`, `22003`, and `01S07`. NULL cells return
+  `SQL_NULL_DATA`, and a consumed column returns `SQL_NO_DATA`. A
+  never-executed or prepared-not-executed statement is `HY010`; an executed
+  statement with no result set, or with no fetched row, is `24000`; column
+  numbers outside the result are `07009`.
 - The real data path landed: the Rust, C#, and Java samples are CSV-backed,
   load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`, page results
   in two-row pages, and answer the fixture queries. The harness `--queries`

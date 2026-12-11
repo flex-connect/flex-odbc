@@ -26,6 +26,17 @@ public enum QueryKind
     CreatedAtValues,
     Countries,
     CustomerMetadata,
+    BinaryValue,
+    GuidValue,
+    NumericText,
+    InvalidNumericText,
+    DateText,
+    TimeText,
+    TimestampText,
+    InvalidTemporalText,
+    IntervalOverflowText,
+    IntervalInvalidText,
+    IntervalLiterals,
 }
 
 /// <summary>A matched query's kind and result descriptor.</summary>
@@ -131,6 +142,28 @@ public static class QueryCatalog
                 return new QuerySpec(QueryKind.Countries, CountryResult());
             case "select created_at, active, rating from customers order by customer_id":
                 return new QuerySpec(QueryKind.CustomerMetadata, CustomerMetadataResult());
+            case "select cast(0x0001ff as varbinary(3)) as bin_value":
+                return new QuerySpec(QueryKind.BinaryValue, BinaryResult());
+            case "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value":
+                return new QuerySpec(QueryKind.GuidValue, GuidResult());
+            case "select cast('1234.56' as varchar(20)) as num_text":
+                return new QuerySpec(QueryKind.NumericText, TextResult("num_text", 20));
+            case "select cast('12x' as varchar(20)) as num_text":
+                return new QuerySpec(QueryKind.InvalidNumericText, TextResult("num_text", 20));
+            case "select cast('2023-01-15' as varchar(20)) as date_text":
+                return new QuerySpec(QueryKind.DateText, TextResult("date_text", 20));
+            case "select cast('10:30:00' as varchar(20)) as time_text":
+                return new QuerySpec(QueryKind.TimeText, TextResult("time_text", 20));
+            case "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text":
+                return new QuerySpec(QueryKind.TimestampText, TextResult("ts_text", 30));
+            case "select cast('2023-13-45' as varchar(20)) as bad_text":
+                return new QuerySpec(QueryKind.InvalidTemporalText, TextResult("bad_text", 20));
+            case "select 'interval ''163'' year' as iv_text":
+                return new QuerySpec(QueryKind.IntervalOverflowText, TextResult("iv_text", 22));
+            case "select 'interval ''abc'' year' as iv_text":
+                return new QuerySpec(QueryKind.IntervalInvalidText, TextResult("iv_text", 22));
+            case IntervalLiteralsSql:
+                return new QuerySpec(QueryKind.IntervalLiterals, IntervalLiteralsResult());
             default:
                 return null;
         }
@@ -231,4 +264,39 @@ public static class QueryCatalog
             new ColumnSpec("active", -7, 1, 0, false),
             new ColumnSpec("rating", 6, 53, 0, false));
     }
+
+    private static ResultSchema BinaryResult()
+    {
+        return ResultWith(new ColumnSpec("bin_value", -2, 3, 0, false));
+    }
+
+    private static ResultSchema GuidResult()
+    {
+        return ResultWith(new ColumnSpec("guid_value", -11, 36, 0, false));
+    }
+
+    private static ResultSchema TextResult(string name, ulong columnSize)
+    {
+        return ResultWith(new ColumnSpec(name, 12, columnSize, 0, false));
+    }
+
+    private static ResultSchema IntervalLiteralsResult()
+    {
+        ulong[] sizes = { 22, 24, 21, 22, 24, 30, 32, 30, 33, 42, 33, 39, 37 };
+        var columns = new ColumnSpec[sizes.Length];
+        for (int index = 0; index < sizes.Length; index++)
+        {
+            columns[index] = new ColumnSpec(
+                "c" + (index + 1).ToString(System.Globalization.CultureInfo.InvariantCulture),
+                12,
+                sizes[index],
+                0,
+                false);
+        }
+        return ResultWith(columns);
+    }
+
+    /// <summary>The thirteen interval literals the capture reads as one row.</summary>
+    private const string IntervalLiteralsSql =
+        "select 'interval ''63'' year' as c1, 'interval ''11'' month' as c2, 'interval ''63'' day' as c3, 'interval ''12'' hour' as c4, 'interval ''39'' minute' as c5, 'interval ''59.163'' second(3)' as c6, 'interval ''63-11'' year to month' as c7, 'interval ''63 12'' day to hour' as c8, 'interval ''63 12:39'' day to minute' as c9, 'interval ''63 12:39:59.163'' day to second(3)' as c10, 'interval ''12:39'' hour to minute' as c11, 'interval ''12:39:59.163'' hour to second(3)' as c12, 'interval ''39:59.163'' minute to second(3)' as c13";
 }

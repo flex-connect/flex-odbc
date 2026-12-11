@@ -27,7 +27,7 @@ message Value {
         bool bit = 4;                    // SQL_BIT
         string text = 5;                 // character SQL types, UTF-8
         TimestampValue timestamp = 6;    // SQL_TYPE_TIMESTAMP components
-        bytes binary = 7;                // binary family (conversion deferred)
+        bytes binary = 7;                // binary family (SQL_BINARY/VARBINARY/LONGVARBINARY/GUID)
     }
 }
 

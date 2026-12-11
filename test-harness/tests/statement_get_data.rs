@@ -4,13 +4,14 @@
 //! value before fetch, NULL cell, consumed column) replay through the golden
 //! suite. This file keeps the host-defined output semantics the capture does
 //! not match: indicator/text part reads, zero-length buffers, target-type and
-//! length validation, the C target-type matrix, and statement invalidation
+//! length validation, the full C target-type matrix, and statement invalidation
 //! after a disconnect.
 
 use flex_odbc::odbc::convert::types::{
-    SQL_C_BIT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
-    SQL_C_TYPE_DATE, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT,
-    SQL_C_UTINYINT, SQL_C_WCHAR,
+    SQL_C_BINARY, SQL_C_BIT, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
+    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
+    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG,
+    SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
 };
 use flex_odbc_test_harness::*;
 
@@ -25,6 +26,18 @@ const COUNTRY_QUERY: &[u8] = b"select country from customers order by customer_i
 const CREATED_AT_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
 const NULL_QUERY: &[u8] = b"select cast(null as int) as nullable_value\0";
 const NO_RESULT_QUERY: &[u8] = b"set nocount on\0";
+const BINARY_QUERY: &[u8] = b"select cast(0x0001ff as varbinary(3)) as bin_value\0";
+const GUID_QUERY: &[u8] =
+    b"select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value\0";
+const NUM_TEXT_QUERY: &[u8] = b"select cast('1234.56' as varchar(20)) as num_text\0";
+const BAD_NUM_TEXT_QUERY: &[u8] = b"select cast('12x' as varchar(20)) as num_text\0";
+const DATE_TEXT_QUERY: &[u8] = b"select cast('2023-01-15' as varchar(20)) as date_text\0";
+const TIME_TEXT_QUERY: &[u8] = b"select cast('10:30:00' as varchar(20)) as time_text\0";
+const TS_TEXT_QUERY: &[u8] = b"select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text\0";
+const BAD_TS_TEXT_QUERY: &[u8] = b"select cast('2023-13-45' as varchar(20)) as bad_text\0";
+const INTERVAL_QUERY: &[u8] = b"select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13\0";
+const INTERVAL_OVERFLOW_QUERY: &[u8] = b"select 'INTERVAL ''163'' YEAR' as iv_text\0";
+const INTERVAL_INVALID_QUERY: &[u8] = b"select 'INTERVAL ''abc'' YEAR' as iv_text\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -55,6 +68,14 @@ fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
+/// Decode a lowercase or uppercase hex string into bytes.
+fn hex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
+}
+
 #[test]
 fn statement_get_data() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
@@ -76,11 +97,11 @@ fn statement_get_data() {
     execute(stmt, CUSTOMER_QUERY);
     assert_eq!(fetch(stmt), SQL_SUCCESS);
 
-    // An unknown C identifier is HY003; a known-but-deferred target is HYC00.
+    // An unknown C identifier is HY003. Every reference-defined target converts,
+    // so the HYC00 path is reachable only through an unknown SQL_C_DEFAULT
+    // column type.
     assert_eq!(get_data(stmt, 1, 4, 64).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY003", "unknown target");
-    assert_eq!(get_data(stmt, 1, 99, 64).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "SQL_C_DEFAULT is deferred");
 
     // A negative buffer length is a length error, not truncation.
     assert_eq!(get_data(stmt, 1, SQL_C_CHAR, -1).0, SQL_ERROR);
@@ -275,6 +296,131 @@ fn statement_get_data() {
     let (return_code, _, _) = get_data_bytes(stmt, 1, SQL_C_SLONG, 0);
     assert_eq!(return_code, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07006", "timestamp to integer");
+
+    // SQL_C_DEFAULT resolves from the column's concise SQL type: INTEGER is
+    // SLONG and DECIMAL is character text.
+    positioned(stmt, CUSTOMER_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_DEFAULT, 64);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 4));
+    assert_eq!(&bytes[..4], 1_i32.to_le_bytes());
+    positioned(stmt, DECIMAL_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_DEFAULT, 64);
+    assert_eq!(
+        (return_code, text.as_deref()),
+        (SQL_SUCCESS, Some("5000.00"))
+    );
+    assert_eq!(indicator, Some(7));
+
+    // SQL_DECIMAL 5000.00 -> SQL_NUMERIC_STRUCT: precision 4, scale 0, sign 1,
+    // 16-byte little-endian magnitude 5000. The fractional part is discarded
+    // with 01S07.
+    positioned(stmt, DECIMAL_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_NUMERIC, 0);
+    assert_eq!(return_code, SQL_SUCCESS);
+    assert_eq!(indicator, 19);
+    assert_eq!(bytes, hex("04000188130000000000000000000000000000"));
+
+    // SQL_BINARY part reads: 2 of 3 bytes with the remaining length, then the
+    // last byte. Character rendering is uppercase hexadecimal; a numeric
+    // target is undefined (07006).
+    positioned(stmt, BINARY_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 2);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "binary part read");
+    assert_eq!((indicator, bytes), (3, vec![0x00, 0x01]));
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 8);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 1));
+    assert_eq!(&bytes[..1], [0xff]);
+    positioned(stmt, BINARY_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, text.as_deref()),
+        (SQL_SUCCESS, Some("0001FF"))
+    );
+    assert_eq!(indicator, Some(6));
+    positioned(stmt, BINARY_QUERY);
+    assert_eq!(get_data_bytes(stmt, 1, SQL_C_SLONG, 0).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07006", "binary to integer");
+
+    // SQL_GUID -> SQLGUID (the first 10 wire bytes reordered), SQL_C_BINARY,
+    // character text, and the SQL_C_DEFAULT resolution.
+    positioned(stmt, GUID_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_GUID, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
+    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
+    positioned(stmt, GUID_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 16);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
+    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
+    positioned(stmt, GUID_QUERY);
+    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
+    assert_eq!(
+        (return_code, text.as_deref()),
+        (SQL_SUCCESS, Some("6F9619FF-8B86-D011-B42D-00C04FC964FF"))
+    );
+    assert_eq!(indicator, Some(36));
+    positioned(stmt, GUID_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_DEFAULT, 16);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
+    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
+
+    // Character numeric text parses into the typed targets.
+    positioned(stmt, NUM_TEXT_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_DOUBLE, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 8));
+    assert_eq!(bytes, 1234.56_f64.to_le_bytes());
+    positioned(stmt, NUM_TEXT_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_SLONG, 0);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S07", "text fraction");
+    assert_eq!((indicator, bytes), (4, 1234_i32.to_le_bytes().to_vec()));
+    positioned(stmt, NUM_TEXT_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_NUMERIC, 0);
+    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S07", "text numeric fraction");
+    assert_eq!(indicator, 19);
+    assert_eq!(bytes, hex("040001d2040000000000000000000000000000"));
+    positioned(stmt, BAD_NUM_TEXT_QUERY);
+    assert_eq!(get_data_bytes(stmt, 1, SQL_C_SLONG, 0).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "invalid numeric text");
+
+    // Character temporal text parses into the date/time/timestamp structs.
+    positioned(stmt, DATE_TEXT_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_TYPE_DATE, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 6));
+    assert_eq!(bytes, hex("e70701000f00"));
+    positioned(stmt, TIME_TEXT_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_TYPE_TIME, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 6));
+    assert_eq!(bytes, hex("0a001e000000"));
+    positioned(stmt, TS_TEXT_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_TYPE_TIMESTAMP, 0);
+    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
+    assert_eq!(bytes, hex("e70701000f000a001e00000000000000"));
+    positioned(stmt, BAD_TS_TEXT_QUERY);
+    assert_eq!(get_data_bytes(stmt, 1, SQL_C_TYPE_DATE, 0).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22007", "invalid temporal text");
+
+    // Interval text converts to SQL_INTERVAL_STRUCT; overflow and invalid text
+    // are 22018.
+    positioned(stmt, INTERVAL_QUERY);
+    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0);
+    assert_eq!(
+        (return_code, indicator),
+        (SQL_SUCCESS, 28),
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        bytes,
+        hex("01000000000000003f00000000000000000000000000000000000000")
+    );
+    positioned(stmt, INTERVAL_OVERFLOW_QUERY);
+    assert_eq!(get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "interval overflow");
+    positioned(stmt, INTERVAL_INVALID_QUERY);
+    assert_eq!(get_data_bytes(stmt, 1, SQL_C_INTERVAL_YEAR, 0).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "invalid interval text");
 
     // NULL: the indicator is SQL_NULL_DATA for fixed and character targets.
     // The first read consumes the column, so reading the same column and

@@ -10,6 +10,7 @@ pub enum DataCell {
     Bit(bool),
     Text(String),
     Timestamp(Timestamp),
+    Binary(Vec<u8>),
 }
 
 impl DataCell {
@@ -35,6 +36,10 @@ impl DataCell {
 
     pub fn timestamp(value: Timestamp) -> Self {
         Self::Timestamp(value)
+    }
+
+    pub fn binary(value: impl Into<Vec<u8>>) -> Self {
+        Self::Binary(value.into())
     }
 }
 

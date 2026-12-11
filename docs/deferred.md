@@ -2351,7 +2351,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   Spec: `docs/test-specs/phase-5/sql-array-binding.md`.
 - Needed: none.
 
-### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — open
+### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
 - Observed: `bind_col_deferred_c_types` shows SQL Server accepts
   `SQL_C_DEFAULT`, `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, and
@@ -2360,9 +2360,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: [SQLBindCol
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
   and the C data-type appendices.
-- Needed: capture the fetch conversions (and the required buffer layouts, for
-  example `SQL_NUMERIC_STRUCT` and interval structs) when those C targets land;
-  the current scenarios pin only that the bind itself succeeds.
+- Resolved (2026-12-11): the remaining SQL-to-C targets landed, so the bound
+  fetch now converts `SQL_C_DEFAULT` (the appendix default for the column's
+  type), `SQL_C_BINARY`, `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`, `SQL_C_GUID`,
+  every `SQL_C_INTERVAL_*`/`SQL_INTERVAL_STRUCT`, character-to-numeric and
+  character-to-temporal parsing, and numeric/temporal/binary/GUID-to-character
+  rendering through the shared conversion matrix. The fetch conversions are
+  captured by the `bind_col_*` scenarios in
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`.
 
 ### 2026-12-02 — Bound SQL_C_CHAR truncation indicator is a SQL Server source length — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
@@ -2893,6 +2898,21 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   capability; the host follows the reference.
 - Needed: `PENDING_REPLAY` with the deviation reason; do not drop
   `SQL_GD_ANY_ORDER` to match the capture.
+
+### 2026-12-11 — SQLSRV32 rejects a GUID target on a NULL column — open (deviation)
+- Found by: coder, implementing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_null_new_targets` reads a NULL INTEGER column with
+  `SQL_C_GUID`; SQLSRV32 returns `SQL_ERROR`/`07006`, validating the
+  target/source pair before the NULL check. The same scenario's
+  `SQL_C_BINARY`, `SQL_C_NUMERIC`, and `SQL_C_INTERVAL_YEAR` reads return
+  `SQL_SUCCESS` with `SQL_NULL_DATA`.
+- Expected: [SQLGetData
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData", which handles NULL data first: the driver
+  sets `*StrLen_or_IndPtr` to `SQL_NULL_DATA` and returns `SQL_SUCCESS` for
+  every target. The host follows the reference.
+- Needed: the scenario is `PENDING_REPLAY` with the deviation reason; do not
+  validate the target/source pair before the NULL check.
 
 ## SQLFreeStmt (Phase 0)
 
