@@ -1,15 +1,30 @@
 package dev.flexconnect.odbc.controller;
 
 import dev.flexconnect.odbc.backend.CsvBackend;
+import dev.flexconnect.odbc.proto.AllocConnectRequest;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
+import dev.flexconnect.odbc.proto.AuthConfigRequest;
+import dev.flexconnect.odbc.proto.CancelRequest;
 import dev.flexconnect.odbc.proto.Cell;
+import dev.flexconnect.odbc.proto.ConnectRequest;
 import dev.flexconnect.odbc.proto.DescribeParamRequest;
+import dev.flexconnect.odbc.proto.DisconnectRequest;
 import dev.flexconnect.odbc.proto.ExecDirectRequest;
 import dev.flexconnect.odbc.proto.ExecuteRequest;
 import dev.flexconnect.odbc.proto.FetchRequest;
+import dev.flexconnect.odbc.proto.FreeConnectRequest;
 import dev.flexconnect.odbc.proto.FreeEnvRequest;
+import dev.flexconnect.odbc.proto.FreeStmtRequest;
+import dev.flexconnect.odbc.proto.GetColumnPrivilegesRequest;
 import dev.flexconnect.odbc.proto.GetColumnsRequest;
+import dev.flexconnect.odbc.proto.GetForeignKeysRequest;
 import dev.flexconnect.odbc.proto.GetInfoRequest;
+import dev.flexconnect.odbc.proto.GetPrimaryKeysRequest;
+import dev.flexconnect.odbc.proto.GetProcedureColumnsRequest;
+import dev.flexconnect.odbc.proto.GetProceduresRequest;
+import dev.flexconnect.odbc.proto.GetSpecialColumnsRequest;
+import dev.flexconnect.odbc.proto.GetStatisticsRequest;
+import dev.flexconnect.odbc.proto.GetTablePrivilegesRequest;
 import dev.flexconnect.odbc.proto.GetTablesRequest;
 import dev.flexconnect.odbc.proto.HelloRequest;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
@@ -18,8 +33,10 @@ import dev.flexconnect.odbc.proto.RefreshAuthRequest;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.Request;
 import dev.flexconnect.odbc.proto.Response;
+import dev.flexconnect.odbc.proto.SetEnvAttrRequest;
 import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -396,5 +413,298 @@ class RequestRouterTest {
         assertEquals(12, result.response().getDescribeParam().getParameter().getDataType());
         assertEquals(10L, result.response().getDescribeParam().getParameter().getColumnSize());
         assertEquals(1, result.response().getDescribeParam().getParameter().getNullable());
+    }
+
+    @Test
+    void dispatchesEveryProtocolV1Body() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
+        assertTrue(backend.prepare(
+            connectionId,
+            12,
+            "select customer_id from customers where customer_id = ?").getSuccess());
+
+        List<DispatchCase> cases = List.of(
+            new DispatchCase("hello",
+                Request.newBuilder()
+                    .setHello(HelloRequest.newBuilder()
+                        .setMinVersion(1)
+                        .setMaxVersion(1)
+                        .setSupportsCancel(true))
+                    .build(),
+                Response.BodyCase.HELLO, false),
+            new DispatchCase("alloc_env",
+                Request.newBuilder()
+                    .setAllocEnv(AllocEnvRequest.getDefaultInstance())
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("set_env_attr",
+                Request.newBuilder()
+                    .setSetEnvAttr(SetEnvAttrRequest.newBuilder()
+                        .setAttribute(200)
+                        .setValue(3))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("alloc_connect",
+                Request.newBuilder()
+                    .setAllocConnect(AllocConnectRequest.getDefaultInstance())
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("connect",
+                Request.newBuilder()
+                    .setConnect(ConnectRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setConnectionString("DSN=mock"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("auth_config",
+                Request.newBuilder()
+                    .setAuthConfig(AuthConfigRequest.getDefaultInstance())
+                    .build(),
+                Response.BodyCase.AUTH_CONFIG, false),
+            new DispatchCase("refresh_auth",
+                Request.newBuilder()
+                    .setRefreshAuth(RefreshAuthRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setAuth(OAuth2Auth.newBuilder()
+                            .setAccessToken("refreshed")
+                            .setTokenType("Bearer")))
+                    .build(),
+                Response.BodyCase.REFRESH_AUTH, false),
+            new DispatchCase("get_info",
+                Request.newBuilder()
+                    .setGetInfo(GetInfoRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setInfoType(17))
+                    .build(),
+                Response.BodyCase.GET_INFO, false),
+            new DispatchCase("get_tables",
+                Request.newBuilder()
+                    .setGetTables(GetTablesRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(2)
+                        .setTable("c%"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_columns",
+                Request.newBuilder()
+                    .setGetColumns(GetColumnsRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(3)
+                        .setTable("customers")
+                        .setColumn("%e%"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_primary_keys",
+                Request.newBuilder()
+                    .setGetPrimaryKeys(GetPrimaryKeysRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(4)
+                        .setTable("customers"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_foreign_keys",
+                Request.newBuilder()
+                    .setGetForeignKeys(GetForeignKeysRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(5)
+                        .setFkTable("orders"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_statistics",
+                Request.newBuilder()
+                    .setGetStatistics(GetStatisticsRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(6)
+                        .setTable("customers")
+                        .setUnique(1))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_special_columns",
+                Request.newBuilder()
+                    .setGetSpecialColumns(GetSpecialColumnsRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(7)
+                        .setTable("customers")
+                        .setIdentifierType(1)
+                        .setScope(0)
+                        .setNullable(1))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_procedures",
+                Request.newBuilder()
+                    .setGetProcedures(GetProceduresRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(8)
+                        .setProc("%"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_procedure_columns",
+                Request.newBuilder()
+                    .setGetProcedureColumns(GetProcedureColumnsRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(9)
+                        .setProc("%")
+                        .setColumn("%"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_table_privileges",
+                Request.newBuilder()
+                    .setGetTablePrivileges(GetTablePrivilegesRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(10)
+                        .setTable("customers"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("get_column_privileges",
+                Request.newBuilder()
+                    .setGetColumnPrivileges(GetColumnPrivilegesRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(11)
+                        .setTable("customers")
+                        .setColumn("%"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("prepare",
+                Request.newBuilder()
+                    .setPrepare(PrepareRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(12)
+                        .setQuery(
+                            "select customer_id from customers where customer_id = ?"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("execute",
+                Request.newBuilder()
+                    .setExecute(ExecuteRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(12))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("exec_direct",
+                Request.newBuilder()
+                    .setExecDirect(ExecDirectRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(13)
+                        .setQuery(
+                            "select customer_id from customers order by customer_id"))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("fetch",
+                Request.newBuilder()
+                    .setFetch(FetchRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(13))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("free_stmt",
+                Request.newBuilder()
+                    .setFreeStmt(FreeStmtRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(13))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("describe_param",
+                Request.newBuilder()
+                    .setDescribeParam(DescribeParamRequest.newBuilder()
+                        .setConnectionId(connectionId)
+                        .setStatementId(12)
+                        .setParameterNumber(1))
+                    .build(),
+                Response.BodyCase.DESCRIBE_PARAM, false),
+            new DispatchCase("disconnect",
+                Request.newBuilder()
+                    .setDisconnect(DisconnectRequest.newBuilder()
+                        .setConnectionId(connectionId))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("free_connect",
+                Request.newBuilder()
+                    .setFreeConnect(FreeConnectRequest.newBuilder()
+                        .setConnectionId(connectionId))
+                    .build(),
+                Response.BodyCase.OPERATION, false),
+            new DispatchCase("free_env",
+                Request.newBuilder()
+                    .setFreeEnv(FreeEnvRequest.getDefaultInstance())
+                    .build(),
+                Response.BodyCase.OPERATION, true),
+            new DispatchCase("cancel",
+                Request.newBuilder()
+                    .setCancel(CancelRequest.newBuilder()
+                        .setTargetRequestId(999))
+                    .build(),
+                Response.BodyCase.CANCEL, false));
+
+        long requestId = 1;
+        for (DispatchCase dispatch : cases) {
+            Request request = dispatch.request().toBuilder()
+                .setProtocolVersion(1)
+                .setRequestId(requestId)
+                .build();
+            RoutingResult result;
+            try {
+                result = RequestRouter.route(request, backend);
+            } catch (RuntimeException ex) {
+                throw new AssertionError(dispatch.name() + " panicked", ex);
+            }
+
+            assertEquals(dispatch.body(), result.response().getBodyCase(),
+                dispatch.name());
+            assertEquals(requestId, result.response().getRequestId(),
+                dispatch.name());
+            assertEquals(1, result.response().getProtocolVersion(),
+                dispatch.name());
+            assertEquals(dispatch.close(), result.close(), dispatch.name());
+            assertFalse(
+                result.response().getBodyCase() == Response.BodyCase.OPERATION
+                    && "08001".equals(
+                        result.response().getOperation().getSqlState()),
+                dispatch.name() + " returned the generic 08001 reply");
+            requestId++;
+        }
+
+        // The router never sees a real cancel (the gRPC layer intercepts it),
+        // so its cancel branch is the HYC00 refusal.
+        Response cancel = RequestRouter.route(
+            Request.newBuilder()
+                .setProtocolVersion(1)
+                .setRequestId(requestId)
+                .setCancel(CancelRequest.newBuilder().setTargetRequestId(999))
+                .build(),
+            backend).response();
+        assertFalse(cancel.getCancel().getAccepted());
+        assertFalse(cancel.getCancel().getSuccess());
+        assertEquals("HYC00", cancel.getCancel().getSqlState());
+
+        RoutingResult empty = RequestRouter.route(
+            Request.newBuilder()
+                .setProtocolVersion(1)
+                .setRequestId(requestId + 1)
+                .build(),
+            backend);
+        assertTrue(empty.close());
+        assertEquals(Response.BodyCase.OPERATION, empty.response().getBodyCase());
+        assertFalse(empty.response().getOperation().getSuccess());
+        assertEquals("08001", empty.response().getOperation().getSqlState());
+
+        RoutingResult wrongVersion = RequestRouter.route(
+            Request.newBuilder()
+                .setProtocolVersion(2)
+                .setRequestId(requestId + 2)
+                .setHello(HelloRequest.getDefaultInstance())
+                .build(),
+            backend);
+        assertTrue(wrongVersion.close());
+        assertEquals(Response.BodyCase.OPERATION,
+            wrongVersion.response().getBodyCase());
+        assertFalse(wrongVersion.response().getOperation().getSuccess());
+        assertEquals("08001",
+            wrongVersion.response().getOperation().getSqlState());
+    }
+
+    private record DispatchCase(
+        String name, Request request, Response.BodyCase body, boolean close) {
     }
 }

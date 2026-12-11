@@ -116,6 +116,30 @@ deviations); the row does not claim those as verified.
 | `SQLSetStmtAttrW` | Behaviorally identical to `SQLSetStmtAttr`: every accepted statement attribute is integer or pointer, so `StringLength` is ignored and the same host-owned gates (`24000`/`HY011`), forwarded sidecar policy (`01S02`/`HY024`/`HYC00`/`HY092`), and reply mapping apply. Reference-derived; no capture exists | ABI `wide_attributes_through_the_dll` |
 | `SQLGetStmtAttrW` | Behaviorally identical to `SQLGetStmtAttr`: integer output at the ANSI width, `BufferLength`/`StringLengthPtr` unused, `SQL_ATTR_ROW_NUMBER` live with the positioned-row `SQL_SUCCESS` and `SQL_ERROR`/`24000` states, and the same host-owned and forwarded `HY092`/`HYC00` map. Reference-derived; no capture exists | ABI `wide_attributes_through_the_dll` |
 
+## Cross-language server matrix
+
+The rows above cover the host exports. The server side is exercised in three
+implementations — the Rust SDK (`crates/flex-odbc-server`), the C# sample, and
+the Java sample — over the same v1 envelope and the same
+`function-baselines.json`/`query-baselines.json` oracles. The contract is
+`docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`.
+
+| Request family | Rust reference | C# | Java |
+|---|---|---|---|
+| every protocol-v1 body dispatched; absent body/non-v1 `08001` and close | `samples/rust-sample/src/controller/mod.rs` tests; harness replay | `DispatchesEveryProtocolV1Body` | `dispatchesEveryProtocolV1Body` |
+| connect/disconnect, statement lifecycle, fetch, catalog/`get_info`/`describe_param` | harness `--sidecar` lifecycle + replay + queries | harness `--sidecar` lifecycle + replay + queries | harness `--sidecar` lifecycle + replay + queries |
+| token and mutual-TLS auth before dispatch | `missing_or_wrong_token_is_unauthenticated`, `mutual_tls_is_required_when_a_client_ca_is_configured` | `MissingOrWrongTokenIsUnauthenticated`, `MutualTlsRequiresATrustedClientCertificate` | `missingOrWrongTokenIsUnauthenticated`, `mutualTlsRequiresATrustedClientCertificate` |
+| out-of-band cancel with `HY008` | `cancel_wins_and_the_original_call_reports_hy008` (SDK), `statement_cancel_*` | `CancelWinsAndReportsHy008` | `cancelWinsAndReportsHy008` |
+| 64 MiB inbound bound before dispatch | `oversize_request_is_rejected_before_dispatch` | `OversizeRequestIsRejectedBeforeDispatch` | `oversizeRequestIsRejectedBeforeDispatch` |
+| TLS only (no plaintext listener) | `plaintext_client_cannot_reach_the_listener` | `PlaintextClientCannotReachTheListener` | `plaintextClientCannotReachTheListener` |
+| bounded idle close, cleanup exactly once | `idle_channel_is_closed_and_cleaned_up` | `IdleChannelIsClosedAndCleanedUpOnce` | `idleChannelIsClosedAndCleanedUpOnce` |
+
+The Rust sample's blocking `CsvBackend` is not interruptible; the SDK answers a
+cancelled call with `HY008` and discards the late result (recorded in
+`docs/deferred.md`). The routers' own `cancel` branch is the `HYC00` refusal for
+a transport that does not intercept it; the gRPC layer intercepts a real cancel
+before dispatch.
+
 ## Reference cross-check
 
 The rules were derived function by function from the Microsoft ODBC

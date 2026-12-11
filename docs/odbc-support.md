@@ -161,7 +161,7 @@ character argument.
 |---|---|---|
 | gRPC over TLS client | Supported (mandatory) | The only transport, built into the default driver with no feature gate. One channel per environment; the version-1 `Request`/`Response` envelope over the unary `Sidecar.Call` RPC. Requires `ProtocolType=protobuf` and `TransportEndpoint=https://host[:port]`, plus mutual TLS (remote) or a loopback client certificate/token (`ODBCINST.INI`; ADR 0007, ADR 0008). |
 | gRPC server SDK, Rust | Supported | The reference server SDK and end-to-end conformance. |
-| gRPC server SDK, C# and Java | Supported | Minimal handshake/`alloc_env`/`free_env` path with the shared token auth, cancel, cleanup, and bounds behavior; a full cross-language conformance matrix is pending. |
+| gRPC server SDK, C# and Java | Supported | The full protocol-v1 request matrix: handshake/`alloc_env`/`free_env`, connect/disconnect, statement lifecycle, fetch, catalog and `get_info`/`describe_param`, `auth_config`/`refresh_auth`, and out-of-band cancel, with token and mutual-TLS auth, the 64 MiB bound, and the bounded idle close. The harness runs the lifecycle, function-replay, and query tiers against both sample servers with the shared oracles; the C# and Java suites assert every request body and the bounds/auth/cancel behavior. |
 
 The SDK conformance, function-replay, query, and cross-implementation harness
 tiers all run over TLS gRPC.
