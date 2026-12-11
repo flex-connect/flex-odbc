@@ -259,7 +259,7 @@ attribute is character-valued). The sidecar owns the policy below.
 | Attribute (id) | Set | Get |
 |---|---|---|
 | `SQL_ATTR_NOSCAN` (2) | `SQL_NOSCAN_OFF`/`ON` stored; any other value `HY024` | the stored value |
-| `SQL_ATTR_USE_BOOKMARKS` (12) | `SQL_UB_OFF` stored; `SQL_UB_ON` `HYC00`; any other value `HY024` | `SQL_UB_OFF` |
+| `SQL_ATTR_USE_BOOKMARKS` (12) | `SQL_UB_OFF` stored; the defined bookmarks-on values `SQL_UB_ON` (1, with the ODBC 2.x alias `SQL_UB_FIXED`, also 1) and `SQL_UB_VARIABLE` (2) are `HYC00`; any undefined value (for example 99) is `HY024` | `SQL_UB_OFF` |
 | `SQL_ATTR_ASYNC_ENABLE` (4) | `SQL_ASYNC_ENABLE_OFF` stored; `SQL_ASYNC_ENABLE_ON` `HYC00`; any other value `HY024` | `SQL_ASYNC_ENABLE_OFF` |
 | `SQL_ATTR_KEYSET_SIZE` (8) | 0 stored; a positive value `SQL_SUCCESS_WITH_INFO`/`01S02` substituted with 0; a negative value `HY024` | 0 (the substituted value) |
 | `SQL_ATTR_ENABLE_AUTO_IPD` (15) | 0 stored; 1 `HYC00`; any other value `HY024` | 0 |
@@ -455,13 +455,13 @@ them; they are `none`/`portable` (host-defined) and none is pending.
 | `set_stmt_attr_app_row_desc_implicit_apd` | The statement's own implicit APD passed as `SQL_ATTR_APP_ROW_DESC` is `HY017`. | none / dm (reference-only) | SDK + ABI |
 | `free_desc_dissociates_app_descriptors` | `SQLFreeHandle(SQL_HANDLE_DESC)` dissociates and both attributes revert. | flex / portable (golden) | replay |
 | `stmt_attr_forwarded_noscan_round_trip` | `NOSCAN` off/on is stored and read back through the sidecar; the report lists `request set_attribute` and `request get_attribute`. | none / portable | SDK + ABI |
-| `stmt_attr_forwarded_use_bookmarks_on` | `USE_BOOKMARKS` `SQL_UB_ON` is `HYC00`; `SQL_UB_OFF` stores and reads back 0. | none / portable | SDK + ABI |
+| `stmt_attr_forwarded_use_bookmarks_on` | `USE_BOOKMARKS` `SQL_UB_ON`, `SQL_UB_FIXED`, and `SQL_UB_VARIABLE` are `HYC00`; `SQL_UB_OFF` stores and reads back 0; an undefined value (99) is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_async_enable_on` | `ASYNC_ENABLE` on is `HYC00`; off stores and reads back 0. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_keyset_size_positive` | A positive keyset size is `SQL_SUCCESS_WITH_INFO`/`01S02` and reads back 0; a negative value is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_enable_auto_ipd_on` | `ENABLE_AUTO_IPD` 1 is `HYC00`; 0 stores and reads back 0. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_unsupported` | `METADATA_ID`, `MAX_LENGTH`, and `SIMULATE_CURSOR` are `HYC00` on set and get. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_param_bookmark` | The eight parameter-array/bookmark-pointer attributes are `HYC00` on set and get. | none / portable | SDK + ABI |
-| `stmt_attr_forwarded_invalid_discrete` | An out-of-set value for `NOSCAN`, `USE_BOOKMARKS`, `ASYNC_ENABLE`, `KEYSET_SIZE`, or `ENABLE_AUTO_IPD` is `HY024`. | none / portable | SDK + ABI |
+| `stmt_attr_forwarded_invalid_discrete` | An out-of-set value for `NOSCAN`, `USE_BOOKMARKS` (an undefined value such as 99), `ASYNC_ENABLE`, `KEYSET_SIZE`, or `ENABLE_AUTO_IPD` is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_unknown` | An unknown identifier is `HY092` on set and get. | none / portable | SDK + ABI |
 | `stmt_attr_host_owned_sends_no_frame` | A `MAX_ROWS` set/get and a `QUERY_TIMEOUT` set/get add no report line. | none / portable | SDK |
 | `stmt_attr_sidecar_failure_set` | With `MOCK_SIDECAR_MODE=set-attribute-fail`, a host-legal `NOSCAN` on set returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
@@ -486,8 +486,9 @@ them; they are `none`/`portable` (host-defined) and none is pending.
 | `SQLGetDescField(reverted ARD/APD, SQL_DESC_ARRAY_SIZE)` | `SQL_SUCCESS` | — | return, result = 1 |
 | `SQLSetStmtAttr(NOSCAN, ON)` | `SQL_SUCCESS` | — | return; report has `request set_attribute` |
 | `SQLGetStmtAttr(NOSCAN)` | `SQL_SUCCESS` | — | return, value 1; report has `request get_attribute` |
-| `SQLSetStmtAttr(USE_BOOKMARKS, ON)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLSetStmtAttr(USE_BOOKMARKS, SQL_UB_ON / SQL_UB_FIXED / SQL_UB_VARIABLE)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLGetStmtAttr(USE_BOOKMARKS)` after `SQL_UB_OFF` | `SQL_SUCCESS` | — | return, value 0 |
+| `SQLSetStmtAttr(USE_BOOKMARKS, 99)` (undefined value) | `SQL_ERROR` | `HY024` | return, sql_state |
 | `SQLSetStmtAttr(ASYNC_ENABLE, ON)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLGetStmtAttr(ASYNC_ENABLE)` | `SQL_SUCCESS` | — | return, value 0 |
 | `SQLSetStmtAttr(KEYSET_SIZE, 5)` | `SQL_SUCCESS_WITH_INFO` | `01S02` | return, sql_state |
@@ -568,8 +569,9 @@ them; they are `none`/`portable` (host-defined) and none is pending.
   the `01S02` cursor substitutions, the `24000`/`HY011` sequencing gates, and
   every host-owned error path in the table.
 - `test-harness/tests/statement_attributes.rs::statement_attributes_forwarded`
-  (new) — the forwarded policy table: `NOSCAN` round-trip; `USE_BOOKMARKS` and
-  `ASYNC_ENABLE` on `HYC00`; positive `KEYSET_SIZE` `01S02` and reads back 0;
+  (new) — the forwarded policy table: `NOSCAN` round-trip; `USE_BOOKMARKS`
+  `ON`/`FIXED`/`VARIABLE` `HYC00`; `ASYNC_ENABLE` on `HYC00`; positive
+  `KEYSET_SIZE` `01S02` and reads back 0;
   `ENABLE_AUTO_IPD` 1 `HYC00`; `METADATA_ID`/`MAX_LENGTH`/`SIMULATE_CURSOR`
   `HYC00` on set and get; the eight parameter-array/bookmark-pointer attributes
   `HYC00` on set and get; invalid discrete values `HY024`; unknown `HY092` on

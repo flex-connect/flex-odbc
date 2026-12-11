@@ -700,15 +700,17 @@ Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs`):
   `HYC00`; `HY000` from the firewall. Not produced: `01000`, `08003`,
   `08S01`, `HY001`, `HY010`, `HY013`, `HY114`, `HY117`, `HYT01`, `IM001`.
 - **`SQLSetStmtAttrW`:** `01S02`, `24000`, `HY011`, `HY024`, `HYC00`, `HY092`,
-  `08S01` (a forwarded call's transport failure), `HY000` (a malformed reply or
+  `08S01` (a forwarded call's transport failure), `HYT01` (a forwarded call's
+  missed `SQL_ATTR_QUERY_TIMEOUT` deadline), `HY000` (a malformed reply or
   the panic firewall). `HY009`/`HY090` are unreachable (no accepted character
   attribute). Not produced: `HY001`, `HY010`, `HY013`, `HY017`, `HY117`,
-  `HYT01`, `IM001`, `S1118`.
+  `IM001`, `S1118`.
 - **`SQLGetStmtAttrW`:** `24000` (`SQL_ATTR_ROW_NUMBER` with no positioned row),
-  `HYC00`, `HY092`, `08S01` (a forwarded call's transport failure), `HY000` (a
+  `HYC00`, `HY092`, `08S01` (a forwarded call's transport failure), `HYT01`
+  (a forwarded call's missed `SQL_ATTR_QUERY_TIMEOUT` deadline), `HY000` (a
   malformed reply or the firewall). `01004`/`HY090`/`HY109` are unreachable
   (all accepted attributes are integer and no row can be deleted). Not
-  produced: `01000`, `HY001`, `HY010`, `HY013`, `HY117`, `HYT01`, `IM001`.
+  produced: `01000`, `HY001`, `HY010`, `HY013`, `HY117`, `IM001`.
 - **Return code only:** `SQL_INVALID_HANDLE` on every export (null,
   wrong-type, stale/freed; a disconnected statement for the statement forms),
   with no diagnostic. `SQL_STILL_EXECUTING` is never returned (no async).
