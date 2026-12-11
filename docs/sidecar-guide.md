@@ -274,15 +274,17 @@ policy and never logged.
 `set_attribute`, `get_attribute`, and `refresh_auth`. Lifecycle, teardown, and
 control entries are always dispatched so a deny cannot strand a session:
 `hello`, `alloc_env`, `free_env`, `alloc_connect`, `set_env_attr`,
-`disconnect`, `free_connect`, `free_stmt`, `auth_config`, and `cancel`.
+`disconnect`, `free_connect`, `free_stmt`, `free_cursor`, `auth_config`, and
+`cancel`.
 
 **Denial.** A deny answers the request's ordinary reply shape with
 `success = false`, `sql_state = "42000"`, and the fixed message `Request denied
-by the server authorization policy`. The policy's reason is audit-only and
-never crosses the wire. `42000` is the ODBC access-violation state; `28000`
-stays reserved for credential rejection because the host treats it as an OAuth2
-access-token rejection. The host forwards `42000` unchanged, so there is no
-proto field, capability bit, or host change.
+by the server authorization policy` (`RefreshAuthResponse` for `refresh_auth`,
+without a `status` field). The policy's reason is audit-only and never crosses
+the wire. `42000` is the ODBC access-violation state; `28000` stays reserved for
+credential rejection because the host treats it as an OAuth2 access-token
+rejection. The host forwards `42000` unchanged, so there is no proto field,
+capability bit, or host change.
 
 **Audit.** With a policy configured, the server SDK writes one stderr line per
 decision (allow and deny) with the language prefix, in this field order:

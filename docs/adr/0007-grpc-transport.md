@@ -325,11 +325,12 @@ authentication and before the application session sees the request.
   `refresh_auth`. Session lifecycle, teardown, and control entries are always
   dispatched so a deny can never strand a session: `hello`, `alloc_env`,
   `free_env`, `alloc_connect`, `set_env_attr`, `disconnect`, `free_connect`,
-  `free_stmt`, `auth_config`, and `cancel`.
+  `free_stmt`, `free_cursor`, `auth_config`, and `cancel`.
 - **Denial.** A deny synthesizes the request's ordinary reply shape
-  (`OperationResponse`, `GetInfoResponse`, `DescribeParamResponse`, or
-  `AttributeResponse`) with `success = false`, `status = ERROR` where the
-  message has one, `sql_state = "42000"`, and a fixed message
+  (`OperationResponse`, `GetInfoResponse`, `DescribeParamResponse`,
+  `AttributeResponse`, or `RefreshAuthResponse` for `refresh_auth`) with
+  `success = false`, `status = ERROR` where the message has one,
+  `sql_state = "42000"`, and a fixed message
   (`Request denied by the server authorization policy`). The policy's reason is
   audit-only and never crosses the wire. `42000` is the ODBC "syntax error or
   access violation" state. `28000` is not used: it is the credential and
