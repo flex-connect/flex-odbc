@@ -25,7 +25,7 @@ push, or merge.
 - Run `.\scripts\gate.ps1` once, not once per finding. It skips the Rust gate
   for a documentation-only diff and otherwise runs fmt, clippy, and
   `test.ps1 -Parallel`; pass `-Sequential` to confirm a parallel failure. Use
-  PowerShell on Windows (see `CLAUDE.md`). The architect decides worktree
-  isolation (roadmap D5).
+  PowerShell on Windows (see `CLAUDE.md`). Review the task worktree and branch
+  the architect provides (roadmap D5).
 - Report in 40 lines or fewer. List findings only as severity, `file:line`,
   and a one-line fix. If every check passes, one line: `pass`.

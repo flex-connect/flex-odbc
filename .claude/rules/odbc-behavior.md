@@ -100,8 +100,8 @@ defines no wide form (`SQLSetDescRec`).
   PAGE_SIZE`, and the current APD bindings as `repeated Parameter`; a bound C
   value that cannot be converted to its SQL type fails before the round trip:
   `HYC00` for a conversion this driver does not implement yet (data-at-execution,
-  character-to-timestamp, character- or approximate-to-decimal), `07006` for a
-  pair with no defined conversion, `22018` for a non-numeric literal, `22001` for
+  the date/time SQL targets, approximate-to-decimal, and binary values), `07006`
+  for a pair with no defined conversion, `22018` for a non-numeric literal, `22001` for
   fractional or whole-digit truncation of character data (including data longer
   than the bound `ColumnSize`), `22003` for an out-of-range numeric value, `07S01`
   for `SQL_DEFAULT_PARAM`, and `HY090` for an invalid length. An approximate
@@ -262,17 +262,20 @@ defines no wide form (`SQLSetDescRec`).
   null `CharacterAttributePtr` or a zero `BufferLength` writes no text but still
   reports the byte count.
 - `SQLRowCount` is host-local and reads the count cached by the last successful
-  execute; it sends nothing to the sidecar. The count is fixed when the result is
-  installed: `0` when the initial result page is empty (a zero-row SELECT),
-  `-1` for a non-empty SELECT, `-1` for a successful direct non-query, and `0`
-  for a prepared non-query executed by `SQLExecute`. A prepared but not
+  execute; it sends nothing to the sidecar. The count is fixed when the result
+  is installed: a searched DML caches `OperationResponse.affected_rows` (an
+  explicit `0` accompanies the `SQL_NO_DATA` reply for a zero-row DML); a reply
+  without a count uses `0` when the initial result page is empty (a zero-row
+  SELECT), `-1` for a non-empty SELECT, `-1` for a successful direct non-query,
+  and `0` for a prepared non-query executed by `SQLExecute`. A prepared searched
+  DML whose reply omits the count therefore caches `0` where the reference
+  expects `-1` (recorded deviation, `docs/deferred.md`). A prepared but not
   executed statement, a never-executed or failed execute, and a statement whose
   executed cursor was closed with `SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`,
   is `SQL_ERROR`/`HY010`; a stale
   handle or disconnected connection is `SQL_INVALID_HANDLE`. Later fetches do
   not change the cached count. A null `RowCountPtr` is guarded, never
-  dereferenced. Searched-DML counts wait for the `OperationResponse` status
-  shape.
+  dereferenced.
 - `SQLBindCol` is host-local ARD state and sends nothing to the sidecar; the
   next `SQLFetch` writes the binding (column-wise, single-row only). A null
   `TargetValuePtr` unbinds and succeeds even when the column was not bound;
@@ -406,7 +409,7 @@ defines no wide form (`SQLSetDescRec`).
   not exist (no wide form is needed for this function).
 - `SQLGetInfo` is connection-scoped. `SQL_DRIVER_NAME` (`"flex_odbc.dll"`),
   `SQL_DRIVER_VER` (the crate version in `##.##.####` form),
-  `SQL_DRIVER_ODBC_VER` (`"03.52"`), `SQL_MAX_CONCURRENT_ACTIVITIES` and its
+  `SQL_DRIVER_ODBC_VER` (`"03.50"`), `SQL_MAX_CONCURRENT_ACTIVITIES` and its
   ODBC 2.0 alias `SQL_ACTIVE_STATEMENTS` (both InfoType 1, `SQLUSMALLINT` 1),
   and `SQL_GETDATA_EXTENSIONS` (`SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER`,
   `SQLUINTEGER` 3) are host-local; `SQL_DBMS_NAME` and `SQL_DBMS_VER` are
@@ -417,7 +420,10 @@ defines no wide form (`SQLSetDescRec`).
   `SQL_ROW_UPDATES`, the forward-only and static cursor attribute pairs, the
   keyset/dynamic attribute pairs, and
   `SQL_CURSOR_COMMIT_BEHAVIOR`/`SQL_CURSOR_ROLLBACK_BEHAVIOR`
-  (`SQL_CB_PRESERVE`). Every other InfoType is `SQL_ERROR`/`HYC00`. An open
+  (`SQL_CB_PRESERVE`). Every other ODBC 3.5-defined InfoType returns the
+  reference default at its named width; ODBC-reserved-undefined values
+  (0-999 and 10000-19999) are `HY096`, and an unsupported driver-specific
+  value is `HYC00`. An open
   connection is required for sidecar-forwarded and cursor values (`08003`
   before connect or after disconnect; a stale token is `SQL_INVALID_HANDLE`);
   host-owned values are available on an
@@ -590,9 +596,16 @@ defines no wide form (`SQLSetDescRec`).
   handle of any other type is `SQL_ERROR`/`HY092`; a null, freed, or
   `HandleType`-mismatched token is `SQL_INVALID_HANDLE`. Cursor and prepared
   state are preserved, and the call sends nothing to the sidecar.
-- `SQLSetEnvAttr`: only `SQL_ATTR_ODBC_VERSION` (ODBC 2/3), set before
-  connections are allocated; unknown attribute → `HY092`, bad value → `HY024`,
-  too late → `HY010`.
+- `SQLSetEnvAttr` / `SQLGetEnvAttr` are host-local. `SQL_ATTR_ODBC_VERSION`
+  (`SQL_OV_ODBC2`/`SQL_OV_ODBC3`) is set before connections are allocated (a
+  later set is `HY010`; an unknown version is `HY024`), and the getter
+  defaults to `SQL_OV_ODBC3`. `SQL_ATTR_OUTPUT_NTS` accepts `SQL_TRUE` at any
+  time with no request or stored state, `SQL_FALSE` is `HYC00`, and any other
+  value is `HY024`; the getter always reports the fixed `SQL_TRUE`.
+  `SQL_ATTR_CP_MATCH` is `HYC00` on the getter and `HY092` on the setter
+  (Driver-Manager-owned; the setter treats it as an unknown attribute). Any
+  other attribute id is `HY092`. Integer output ignores `BufferLength` and
+  `StringLengthPtr`, and a null `ValuePtr` succeeds.
 - Diagnostics are per handle: record numbers start at 1 (`SQLGetDiagRec` with
   `rec < 1` is `SQL_ERROR`), SQLSTATE is 5 bytes, truncation returns
   `SQL_SUCCESS_WITH_INFO` (with `01004` where a diagnostic is expected), and

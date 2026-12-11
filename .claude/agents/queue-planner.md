@@ -53,7 +53,8 @@ implement, commit, build, or run tests.
   is not `pending` keeps its recorded `queue`; add new tasks; never resurrect
   a `done` task and never delete a `blocked` one.
 - Order tasks so every `depends_on` is satisfied by an earlier entry.
-  Sequential work is the default; do not invent parallel worktrees.
+- Order tasks for sequential execution within a lane; the runner's two lane
+  worktrees are the only parallelism.
 - Do not invent expectations, SQLSTATEs, or scope. If the roadmap leaves a
   function ambiguous, put the question in `notes` and still emit the task.
 - Do not commit the queue; it is local, git-ignored scheduler state.

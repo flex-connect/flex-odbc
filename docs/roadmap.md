@@ -281,12 +281,12 @@ Any review fix starts a new commit, so it gets a fresh full gate before
 **D4 — deferred findings** are recorded in `docs/deferred.md` in the phase PR.
 The driver files them as GitHub issues only in a batch the user approves.
 
-**D5 — worktree isolation is an architect decision made at spawn time.** A
-subagent cannot choose its own isolation. Sequential tester → coder → reviewer
-share the main tree: there is no `--test-threads=1` or `target/` contention
-while agents do not overlap. The architect spawns an agent with worktree
-isolation only when agents would build or test in parallel, or when isolated
-verification of the committed tree is wanted.
+**D5 — every agent works in its own worktree on its own branch.** The primary
+checkout is never used for agent work. Sequential tester → coder → reviewer
+share the task's worktree and branch because they hand off commits in order;
+agents running at the same time get disjoint worktrees and branches. The
+branch and worktree are deleted once the PR merges. Queue-runner tasks always
+run in their dedicated `.worktrees\lane<N>` worktrees.
 
 Same-tree parallelism stays rejected for two pairs, even though the gate now
 overlaps the PR with review:
@@ -663,7 +663,7 @@ scrollable fetch, and wide entrypoints.
 - **Sequencing and consultation.** The tester and coder are sequential for the
   same function: the fixture is the coder's contract and precedes
   implementation (D2). Parallel work is limited to independent functions on
-  architect-chosen worktree isolation with disjoint shared files, and read-only
+  disjoint worktrees with disjoint shared files, and read-only
   reviewer fan-out; same-tree builds, the harness's process-global environment
   variables, and the SQL Server capture/test share make parallel runs flaky
   (D5). Keep the tester resumable as a consultant: the coder routes questions
@@ -795,8 +795,9 @@ The architect triages the reviewer's findings, applies or defers fixes
   suite replays every explicit `PENDING_REPLAY` entry and requires it to
   still fail — a green entry is stale and must be removed in the same commit
   as the implementation or deviation fix that made it green.
-- Worktree isolation is an architect decision at spawn time (D5); sequential
-  agents share the main tree. Reviewers do not edit.
+- Every agent works in its own worktree on its own branch (D5); sequential
+  agents on one task share that task's worktree, and the branch and worktree
+  are deleted once the PR merges. Reviewers do not edit.
 - Queue runs use one fresh process per task
   (`.\scripts\queue-runner.ps1`, state under `target/queue/`). The queue
   checkpoints each stage, so a timeout or kill resumes at that stage; a
