@@ -1598,6 +1598,83 @@ fn connect_cancel_during_a_stalled_token_exchange_is_hy008_on_the_dbc() {
     drop(sidecar);
 }
 
+/// A device-code connect whose token poll stalls is the same host-side
+/// acquisition cancel: `HY008` on the DBC and no discovery re-fetch, even
+/// though the token endpoint came from discovery (F7).
+#[test]
+fn connect_cancel_during_a_stalled_device_poll_is_hy008_without_a_refetch() {
+    let _seams = begin();
+    let _browser = browser();
+    let _presenter = install_scripted_device_code_presenter(ScriptedDeviceCodePresenter::new());
+    let _clock = install_scripted_device_code_clock(ScriptedDeviceCodeClock::new());
+    let transport = install_scripted_transport(ScriptedTransport::new().token(TokenMode::Stalled));
+    let sidecar = fixture("auth-record");
+    let unique = "device-stalled-cancel";
+    let text = format!(
+        "OAuth2Flow=device_code;\
+         OAuth2ClientId=client-{unique};\
+         OAuth2DeviceAuthorizationEndpoint=https://device-{unique}.invalid/device;\
+         OAuth2DiscoveryUrl=https://issuer-{unique}.invalid/oidc-config;\
+         OAuth2Scope=scope-{unique};\
+         OAuth2HttpTimeoutMs=5000"
+    );
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let dbc_token = dbc as usize;
+    let started = Instant::now();
+    let connect_thread =
+        std::thread::spawn(move || connect(dbc_token as SQLHDBC, SQL_DRIVER_COMPLETE, &text));
+
+    // Wait until the stalled device-grant token poll is on the wire; the
+    // device authorization POST carries no `grant_type`.
+    let deadline = Instant::now() + WAIT;
+    while !transport.requests().iter().any(|request| {
+        request.field("grant_type") == Some("urn:ietf:params:oauth:grant-type:device_code")
+    }) {
+        assert!(
+            Instant::now() < deadline,
+            "the stalled device token poll never started"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        cancel_handle(SQL_HANDLE_DBC, dbc),
+        SQL_SUCCESS,
+        "the host-side connect cancel is accepted"
+    );
+    assert_eq!(
+        connect_thread.join().expect("the connect thread finishes"),
+        SQL_ERROR,
+        "the canceled connect fails"
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "the cancel aborts the stalled device poll within the bound, took {:?}",
+        started.elapsed()
+    );
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "HY008",
+        "cancel during the stalled device token poll",
+    );
+    let discoveries = transport.discovery_requests();
+    assert_eq!(
+        discoveries.len(),
+        1,
+        "a canceled device poll runs no discovery re-fetch: {discoveries:?}"
+    );
+    assert_eq!(
+        count(&sidecar.reported(), "request connect"),
+        0,
+        "the canceled connect sends no connect frame"
+    );
+
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
 #[test]
 fn stalled_token_exchange_is_28000_after_one_deadline() {
     let _seams = begin();

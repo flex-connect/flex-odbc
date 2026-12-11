@@ -1016,17 +1016,20 @@ pub(crate) fn acquire_oauth2(
                     // device-authorization request is not a token request.
                     let authorization =
                         device::request_authorization(config, transport, device_endpoint)?;
-                    let token = device::poll(
-                        config,
-                        transport,
-                        &token_endpoint,
-                        &authorization,
-                        device::DeviceRunner {
-                            presenter: device_seams.presenter,
-                            clock: device_seams.clock,
-                            browser: device_seams.browser,
-                            cancel: seams.cancel,
-                        },
+                    let token = cancelled_acquisition(
+                        cancel,
+                        device::poll(
+                            config,
+                            transport,
+                            &token_endpoint,
+                            &authorization,
+                            device::DeviceRunner {
+                                presenter: device_seams.presenter,
+                                clock: device_seams.clock,
+                                browser: device_seams.browser,
+                                cancel: seams.cancel,
+                            },
+                        ),
                     );
                     refetch.guard(token_discovered, token)
                 }
