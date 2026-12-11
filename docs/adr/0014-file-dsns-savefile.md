@@ -7,8 +7,8 @@
 - **Related:** ADR 0005 (DSN and setup dialog), ADR 0013 (protected credential
   storage), ADR 0009 (data-source authentication), ADR 0007 (gRPC transport
   and registry-only discovery)
-- **Amends:** ADR 0005 §2, §7, §8, §12, and Follow-ups. No other decision
-  changes.
+- **Amends:** ADR 0005 §2, §7, §8, §12, Alternatives considered, and
+  Follow-ups. No other decision changes.
 - **Wire impact:** none. No proto field, no capability bit, no
   `PROTOCOL_VERSION` change, and no new configuration source the host reads.
 
@@ -35,8 +35,9 @@ installer DLL, not to the driver:
 - `SAVEFILE` names a `.dsn` in which the Driver Manager saves the attribute
   values of the present successful connection. It must accompany `DRIVER`,
   `FILEDSN`, or both, or the Driver Manager returns `SQL_SUCCESS_WITH_INFO` /
-  `01S09`. On `SQL_SUCCESS` the Driver Manager writes the connection
-  information the driver returned in `OutConnectionString` to the `.dsn`.
+  `01S09`, and it must appear before `DRIVER` or the result is undefined. On
+  `SQL_SUCCESS` the Driver Manager writes the connection information the
+  driver returned in `OutConnectionString` to the `.dsn`.
 - The `.dsn` `[ODBC]` section requires `DRIVER` for a shareable file DSN; a
   `DSN`-only file is an unshareable file DSN that points at a user or system
   DSN. `UID` and non-secret driver keywords are optional. The reference states
@@ -49,11 +50,12 @@ installer DLL, not to the driver:
 Today the host has no `FILEDSN` or `SAVEFILE` handling: the connection-string
 parser keeps unknown keywords, the string is forwarded to the sidecar, and
 `OutConnectionString` echoes the input (or the DSN-merged completion). The echo
-redacts the OAuth2 secret keywords but not `PWD`, and `PWD` is deliberately
-echoed when the application supplied it (ADR 0005 §7). The reference does not
-say the Driver Manager strips `SAVEFILE` from the driver's string (it does say
-it eliminates `FILEDSN`), so a `SAVEFILE` write would persist whatever secret
-the host echoed. That is the one security question this ADR must answer.
+redacts `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` but
+not `PWD`, `ApiKey`, or the bearer `AccessToken`; `PWD` is deliberately echoed
+when the application supplied it (ADR 0005 §7). The reference does not say the
+Driver Manager strips `SAVEFILE` from the driver's string (it does say it
+eliminates `FILEDSN`), so a `SAVEFILE` write would persist whatever secret the
+host echoed. That is the one security question this ADR must answer.
 
 ## Decision
 
@@ -105,7 +107,8 @@ UID=optional-user-id
   file is an unshareable file DSN that points at a user or system DSN.
 - `UID` and non-secret driver keywords are allowed. `PWD`,
   `OAuth2ClientSecret`, `OAuth2AccessToken`, `OAuth2RefreshToken`, `ApiKey`,
-  and every keyword the setup schema marks `secret` are never written.
+  `AccessToken`, and every keyword the setup schema marks `secret` are never
+  written.
 - There is no `[flex-odbc]` section, no setup schema or provider path, and no
   registry scope inside the file. flex-odbc does not author the file; the
   format above is the contract a Driver Manager or installer DLL follows.
@@ -117,8 +120,8 @@ driver returns in `OutConnectionString`; the driver writes no file. To keep
 secret material out of it, when the incoming connection string contains
 `SAVEFILE` the host omits the secret-valued keywords from
 `OutConnectionString`: `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
-`OAuth2RefreshToken`, `ApiKey`, and any connection keyword the resolved
-driver's setup schema marks `secret`. Reading that schema for the echo is a
+`OAuth2RefreshToken`, `ApiKey`, `AccessToken`, and any connection keyword the
+resolved driver's setup schema marks `secret`. Reading that schema for the echo is a
 driver-key registry read with no sidecar spawn, and it is not part of DSN
 resolution (ADR 0005 §6). If the schema cannot be read, the host still omits
 the reserved secret keys; an unreadable schema never relaxes the omission.
@@ -161,8 +164,8 @@ This ADR neither adds nor removes a `ConfigDriver` export.
 
 - File DSNs and `SAVEFILE` work through the Driver Manager without adding a
   driver entrypoint, an installer export, a file parser, or a file-based
-  discovery path; the 55-export driver table and the setup DLL's two exports
-  are unchanged.
+  discovery path; the driver export table and the setup DLL's two exports are
+  unchanged.
 - Registry-only driver discovery and no-persisted-secret stay intact, and the
   `SAVEFILE` rule closes the one path by which the Driver Manager could have
   written a secret the host echoed.

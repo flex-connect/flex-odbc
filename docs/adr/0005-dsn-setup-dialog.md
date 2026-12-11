@@ -5,8 +5,8 @@
   dialog Test button plus the opt-in DM smoke (phase 4) are implemented.
   Amended 2026-12-08: §5's DSN Add name is read-only when the request supplies
   a DSN, per the `ConfigDSN` reference. Amended 2026-12-11: §2, §7, §8, §12,
-  and Follow-ups point to ADR 0013 (save-password) and ADR 0014 (file DSNs and
-  `SAVEFILE`); no other decision changes.
+  Alternatives considered, and Follow-ups point to ADR 0013 (save-password)
+  and ADR 0014 (file DSNs and `SAVEFILE`); no other decision changes.
 - **Date:** 2026-12-05
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
@@ -179,9 +179,9 @@ semicolons, and `SQL_NTS` lengths.
 - `UID`/`PWD` are returned in `OutConnectionString` only when supplied or
   entered; they are never synthesized and never persisted. When the input
   carries `SAVEFILE`, the secret-valued keywords (`PWD`, the OAuth2
-  secret/token keywords, `ApiKey`, and any schema property marked `secret`)
-  are omitted from `OutConnectionString` so the Driver Manager cannot write
-  them into the `.dsn` (ADR 0014 decision 5).
+  secret/token keywords, `ApiKey`, `AccessToken`, and any schema property
+  marked `secret`) are omitted from `OutConnectionString` so the Driver
+  Manager cannot write them into the `.dsn` (ADR 0014 decision 5).
 
 ### 8. Persistence and scope
 

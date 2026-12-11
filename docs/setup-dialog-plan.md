@@ -210,7 +210,8 @@ the DSN from HKCU then HKLM, merge (explicit values win), forward.
   create/read/write. flex-odbc reads and writes no `.dsn` and adds no export.
 - Save-password and any secret persistence — out of scope per ADR 0013. When
   `SAVEFILE` is present the host omits secret keywords from
-  `OutConnectionString` (ADR 0014 decision 5).
+  `OutConnectionString` (ADR 0014 decision 5; the omission is pending
+  implementation, tracked in `docs/deferred.md`).
 - Async prompting, 32-bit, Linux/unixODBC.
 
 ## Files (anticipated)

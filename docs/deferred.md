@@ -1580,15 +1580,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-11 — SAVEFILE secret omission is decided but not implemented — open
 - Found by: architect, while writing ADR 0014
 - Observed: the host has no `SAVEFILE` special case. `OutConnectionString`
-  echoes an application `PWD` (ADR 0005 §7) and redacts only the OAuth2 secret
-  keywords, so a Driver Manager that writes `OutConnectionString` on
-  `SAVEFILE` would persist the password in a plaintext `.dsn`.
+  echoes an application `PWD` (ADR 0005 §7) and redacts only
+  `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret`;
+  `PWD`, `ApiKey`, and the bearer `AccessToken` are echoed, so a Driver
+  Manager that writes `OutConnectionString` on `SAVEFILE` would persist the
+  password in a plaintext `.dsn`.
 - Expected: ADR 0014 decision 5 — when the incoming connection string carries
   `SAVEFILE`, omit `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
-  `OAuth2RefreshToken`, `ApiKey`, and any connection keyword the setup schema
-  marks `secret` from `OutConnectionString`; leave non-secret keywords so the
-  file remains a usable file data source. The non-`SAVEFILE` echo stays as it
-  is.
+  `OAuth2RefreshToken`, `ApiKey`, `AccessToken`, and any connection keyword
+  the setup schema marks `secret` from `OutConnectionString`; leave non-secret
+  keywords so the file remains a usable file data source. The non-`SAVEFILE`
+  echo stays as it is.
 - Needed: implement the omission in the `SQLDriverConnect` echo path, add an
   SDK conformance case (and update the phase-8 auth-wire spec), and keep the
   default gate DM-free.
