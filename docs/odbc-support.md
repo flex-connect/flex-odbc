@@ -39,7 +39,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLDisconnect` | Supported | Closes the connection and invalidates its statements and explicit descriptors; the session stays up. A `SQL_ATTR_CONNECTION_TIMEOUT` expiry posts `HYT01` and leaves the connection active: the DBC stays connected and its statements and explicit descriptors survive so the application can retry. A genuine link failure is `08S01` and a server-reported failure `HY000`. |
 | `SQLEndTran` | Partial | Autocommit-only no-op. `SQL_COMMIT`/`SQL_ROLLBACK` succeed but there is no transaction support; no wire message. |
 | `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |
-| `SQLGetDiagField`, `SQLGetDiagFieldW` | Supported | `NUMBER`, `RETURNCODE`, `SQLSTATE`, `NATIVE`, and `MESSAGE_TEXT`. The wide form's `BufferLength`/`StringLengthPtr` count bytes. |
+| `SQLGetDiagField`, `SQLGetDiagFieldW` | Supported | `NUMBER`, `RETURNCODE`, `SQLSTATE`, `NATIVE`, `MESSAGE_TEXT`, and the `SQL_DIAG_CURSOR_ROW_COUNT` header field (a static cursor's exact effective count; `-1` for a forward-only cursor, before execute, and after close). The wide form's `BufferLength`/`StringLengthPtr` count bytes. |
 
 ## Execute, fetch, and data retrieval
 
@@ -77,7 +77,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, `SQL_GETDATA_EXTENSIONS`, and the cursor surface (`SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, the cursor-attribute bitmasks, and the commit/rollback behaviors) are host values gated by the connected sidecar's static-cursor capability; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Every other ODBC 3.5-defined InfoType returns the reference default at its named width; ODBC-reserved-undefined values are `HY096` and unsupported driver-specific values are `HYC00`. |
+| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, `SQL_GETDATA_EXTENSIONS`, and the cursor surface (`SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, the cursor-attribute bitmasks including `SQL_CA2_CRC_EXACT` on the static pair, and the commit/rollback behaviors) are host values gated by the connected sidecar's static-cursor capability; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Every other ODBC 3.5-defined InfoType returns the reference default at its named width; ODBC-reserved-undefined values are `HY096` and unsupported driver-specific values are `HYC00`. |
 | `SQLGetFunctions` | Supported | Reports the DLL's supported surface, including the Driver Manager's `SQLDataSources`/`SQLDrivers`; individual, ODBC 3.x bitmap, and ODBC 2.x array forms. |
 | `SQLGetTypeInfo`, `SQLGetTypeInfoW` | Supported | The 19 reference columns and seven basic types (`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`, `SQL_INTEGER`, `SQL_DOUBLE`, `SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP`). `SQLGetTypeInfoW` has no character argument; read text through `SQL_C_WCHAR`. |
 | `SQLTables`, `SQLTablesW` | Supported | Sidecar-backed; four filters forwarded verbatim; five reference columns. |

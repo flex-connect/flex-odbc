@@ -854,6 +854,12 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "sql_special_columns_after_disconnect",
     "fetch_executed_no_result",
     "get_data_executed_no_result",
+    "diag_cursor_row_count_static_exec_direct",
+    "diag_cursor_row_count_static_execute",
+    "diag_cursor_row_count_forward_only",
+    "diag_cursor_row_count_before_execute",
+    "diag_cursor_row_count_after_close",
+    "get_info_cursor_attributes2_crc_bits",
 ];
 
 #[derive(Debug, Deserialize)]

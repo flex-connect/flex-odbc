@@ -146,7 +146,7 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
             0
         }),
         SQL_STATIC_CURSOR_ATTRIBUTES2 => InfoValue::Integer(if static_supported {
-            cursor_attributes2
+            cursor_attributes2 | SQL_CA2_CRC_EXACT
         } else {
             0
         }),
@@ -273,6 +273,33 @@ fn forward(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, InfoE
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cursor_attribute_masks_gate_the_crc_bits_on_static_support() {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        let connection = handles::get_dbc(dbc).expect("dbc");
+        // A host-only environment advertises no static cursor, so the
+        // forward-only pair keeps both CRC bits clear and the static pair is 0.
+        assert_eq!(
+            cursor_value(&connection, SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2),
+            Some(InfoValue::Integer(
+                SQL_CA2_READ_ONLY_CONCURRENCY | SQL_CA2_MAX_ROWS_SELECT | SQL_CA2_MAX_ROWS_CATALOG
+            ))
+        );
+        assert_eq!(
+            cursor_value(&connection, SQL_STATIC_CURSOR_ATTRIBUTES2),
+            Some(InfoValue::Integer(0))
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
 
     #[test]
     fn driver_version_uses_the_odbc_field_widths() {

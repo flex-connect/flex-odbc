@@ -4286,7 +4286,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   existing attributes follow in a later fix.
 
 
-### 2026-12-07 — `SQL_DIAG_CURSOR_ROW_COUNT` and the CRC bits are not implemented — open
+### 2026-12-07 — `SQL_DIAG_CURSOR_ROW_COUNT` and the CRC bits are not implemented — resolved
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
 - Observed: a static snapshot knows its exact row count (`row_count`), but
   `SQL_DIAG_CURSOR_ROW_COUNT` is not exposed and `SQL_CA2_CRC_EXACT` is not
@@ -4294,8 +4294,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: [SQLGetInfo
   SQL_CA2_CRC_EXACT](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
   and [SQLGetDiagField](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17).
-- Needed: expose the cursor row count through the diagnostic field and set the
-  matching bit; until then both CRC bits stay `0`.
+- Resolved (2026-12-11, task `9-sql-diag-cursor-row-count`): `SQLGetDiagField`/
+  `SQLGetDiagFieldW` answer the `SQL_DIAG_CURSOR_ROW_COUNT` header field from the
+  open static cursor's effective count (clamped by `SQL_ATTR_MAX_ROWS`), with
+  the captured driver-defined `-1` for a forward-only cursor, before execute,
+  and after close; `SQL_STATIC_CURSOR_ATTRIBUTES2` sets `SQL_CA2_CRC_EXACT`
+  when the sidecar advertises a static cursor. Conformance coverage is in
+  `statement_diag_cursor_row_count.rs`; the spec is
+  `docs/test-specs/phase-9/sql-fetch-scroll.md`.
 
 ### 2026-12-07 — Per-row diagnostic ordering beyond `01S01` is bounded — open
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)

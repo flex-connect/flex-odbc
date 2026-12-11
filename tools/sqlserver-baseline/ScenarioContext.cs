@@ -5625,6 +5625,68 @@ internal sealed class ScenarioContext
         }
     }
 
+    /// <summary>
+    /// Read <c>SQL_DIAG_CURSOR_ROW_COUNT</c>, an SQLLEN header field. The
+    /// reference ignores <c>RecNumber</c> and <c>BufferLength</c> for a header
+    /// field; the call records the requested <paramref name="recNumber"/> so
+    /// the replay can reproduce it, and the value only when the call succeeds.
+    /// </summary>
+    internal short GetDiagCursorRowCount(
+        short handleType,
+        IntPtr handle,
+        short recNumber = 0,
+        string[]? match = null)
+    {
+        IntPtr buffer = Marshal.AllocHGlobal(sizeof(long));
+        try
+        {
+            Marshal.WriteInt64(buffer, 0);
+            short stringLength = 0;
+            bool succeeded = false;
+            short rc = Run(
+                "diag_cursor_row_count",
+                "SQLGetDiagField",
+                Args(
+                    ("handleType", HandleTypeName(handleType)),
+                    ("identifier", "SQL_DIAG_CURSOR_ROW_COUNT"),
+                    ("recNumber", (int)recNumber),
+                    ("bufferLength", sizeof(long))),
+                "assert",
+                match ?? ["return", "result"],
+                () =>
+                {
+                    short code = Odbc.SQLGetDiagField(
+                        handleType,
+                        handle,
+                        recNumber,
+                        Odbc.SQL_DIAG_CURSOR_ROW_COUNT,
+                        buffer,
+                        sizeof(long),
+                        out stringLength);
+                    succeeded = Succeeded(code);
+                    return code;
+                },
+                handleType,
+                handle,
+                step =>
+                {
+                    if (!succeeded)
+                    {
+                        return;
+                    }
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["value"] = Marshal.ReadInt64(buffer),
+                    };
+                });
+            return rc;
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(buffer);
+        }
+    }
+
     /// <summary>Release anything the scenario did not free, without recording steps.</summary>
     internal void Cleanup()
     {

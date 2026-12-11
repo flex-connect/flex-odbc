@@ -420,15 +420,17 @@ trip), like the other host-owned information types.
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1` | `SQL_CA1_NEXT` |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` | `SQL_CA2_READ_ONLY_CONCURRENCY \| SQL_CA2_MAX_ROWS_SELECT \| SQL_CA2_MAX_ROWS_CATALOG` |
 | `SQL_STATIC_CURSOR_ATTRIBUTES1` | `0L` without static support; otherwise `SQL_CA1_NEXT \| SQL_CA1_ABSOLUTE \| SQL_CA1_RELATIVE` |
-| `SQL_STATIC_CURSOR_ATTRIBUTES2` | `0L` without static support; otherwise `SQL_CA2_READ_ONLY_CONCURRENCY \| SQL_CA2_MAX_ROWS_SELECT \| SQL_CA2_MAX_ROWS_CATALOG` |
+| `SQL_STATIC_CURSOR_ATTRIBUTES2` | `0L` without static support; otherwise `SQL_CA2_READ_ONLY_CONCURRENCY \| SQL_CA2_MAX_ROWS_SELECT \| SQL_CA2_MAX_ROWS_CATALOG \| SQL_CA2_CRC_EXACT` |
 | `SQL_KEYSET_CURSOR_ATTRIBUTES1`, `SQL_KEYSET_CURSOR_ATTRIBUTES2` | `0L` |
 | `SQL_DYNAMIC_CURSOR_ATTRIBUTES1`, `SQL_DYNAMIC_CURSOR_ATTRIBUTES2` | `0L` |
 | `SQL_CURSOR_COMMIT_BEHAVIOR` | `SQL_CB_PRESERVE` (`SQLEndTran` is an autocommit no-op; the cursor survives) |
 | `SQL_CURSOR_ROLLBACK_BEHAVIOR` | `SQL_CB_PRESERVE` |
 
 No lock, position, positioned-update/delete, select-for-update, bulk, bookmark,
-sensitivity, CRC, or simulate bits are set: those capabilities are not
-implemented. `SQL_CA1_ABSOLUTE` covers `FIRST`/`LAST`/`ABSOLUTE`;
+sensitivity, or simulate bits are set: those capabilities are not implemented.
+The static cursor sets `SQL_CA2_CRC_EXACT` because its snapshot knows the exact
+row count; `SQL_CA2_CRC_APPROXIMATE` stays clear everywhere.
+`SQL_CA1_ABSOLUTE` covers `FIRST`/`LAST`/`ABSOLUTE`;
 `SQL_CA1_RELATIVE` covers `PRIOR`/`RELATIVE`. The reference's fallback rule for
 an inapplicable information type is `0L` for a bitmask, so an unsupported
 cursor type reports `0L` rather than `HYC00`.
@@ -484,8 +486,6 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
   Driver Manager maps `SQLSetStmtOption` to `SQLSetStmtAttr`, which accepts the
   `SQL_ROWSET_SIZE` alias for `SQL_ATTR_ROW_ARRAY_SIZE`.
 - Sensitive/updatable cursor semantics and `SQL_ATTR_SIMULATE_CURSOR`.
-- `SQL_DIAG_CURSOR_ROW_COUNT` and the `SQL_CA2_CRC_*` bits, even though a
-  static snapshot knows its exact row count.
 
 ### 11. Roadmap amendment
 

@@ -616,6 +616,20 @@ impl Statement {
         Some(self.row_count.load(Ordering::Acquire))
     }
 
+    /// The `SQL_DIAG_CURSOR_ROW_COUNT` header field: an open static cursor's
+    /// exact effective count (the snapshot `row_count` clamped by
+    /// `SQL_ATTR_MAX_ROWS`), or the driver-defined unknown value for a
+    /// forward-only cursor, a statement before execute, and a closed cursor.
+    pub fn cursor_row_count(&self) -> SQLLEN {
+        let result = lock(&self.result);
+        match result.as_ref() {
+            Some(result_set) if result_set.cursor_type == CursorType::Static => {
+                SQLLEN::try_from(result_set.cursor.last_result_row).unwrap_or(SQLLEN::MAX)
+            }
+            _ => UNKNOWN_ROW_COUNT,
+        }
+    }
+
     /// Record a successful prepare: the query text and the columns the prepare
     /// reply installed. Preparing replaces the statement, so any prior
     /// execution state is cleared.
@@ -883,7 +897,10 @@ fn duplicates_cursor_name(existing: &str, candidate: &str) -> bool {
 mod tests {
     use std::sync::Arc;
 
-    use super::{Connection, MAX_CURSOR_NAME_LENGTH, Statement, UNKNOWN_ROW_COUNT};
+    use super::{
+        Connection, CursorType, MAX_CURSOR_NAME_LENGTH, ResultSet, Statement, UNKNOWN_ROW_COUNT,
+        lock,
+    };
 
     #[test]
     fn a_new_statement_is_unexecuted() {
@@ -891,6 +908,33 @@ mod tests {
 
         assert_eq!(statement.num_result_cols(), None);
         assert_eq!(statement.row_count(), None);
+    }
+
+    #[test]
+    fn the_cursor_row_count_is_the_static_snapshot_clamped_by_max_rows() {
+        let statement = Statement::new(1, 2);
+        assert_eq!(statement.cursor_row_count(), UNKNOWN_ROW_COUNT);
+
+        let static_page = || flex_odbc_proto::Page {
+            rows: Vec::new(),
+            row_count: 6,
+            first_row: 0,
+            has_more: false,
+        };
+        *lock(&statement.result) = Some(
+            ResultSet::with_cursor(Default::default(), static_page(), 0, CursorType::Static)
+                .expect("a static page"),
+        );
+        assert_eq!(statement.cursor_row_count(), 6);
+
+        *lock(&statement.result) = Some(
+            ResultSet::with_cursor(Default::default(), static_page(), 3, CursorType::Static)
+                .expect("a static page"),
+        );
+        assert_eq!(statement.cursor_row_count(), 3);
+
+        *lock(&statement.result) = Some(ResultSet::new(Default::default(), static_page()));
+        assert_eq!(statement.cursor_row_count(), UNKNOWN_ROW_COUNT);
     }
 
     #[test]

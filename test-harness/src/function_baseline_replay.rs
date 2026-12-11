@@ -2334,6 +2334,17 @@ fn execute_step(
                         result: Some(serde_json::json!({ "count": count })),
                     })
                 }
+                "SQL_DIAG_CURSOR_ROW_COUNT" => {
+                    let (return_code, value) =
+                        driver.get_diag_cursor_row_count(handle_type, handle);
+                    Ok(ActualOutcome {
+                        return_code,
+                        sql_state: None,
+                        native_error: None,
+                        message: None,
+                        result: Some(serde_json::json!({ "value": value })),
+                    })
+                }
                 other => Err(format!("unsupported diagnostic identifier '{other}'")),
             }
         }
@@ -3562,6 +3573,11 @@ mod tests {
                 "describe_col_size",
                 "describe_col_timestamp",
                 "describe_col_type",
+                "diag_cursor_row_count_after_close",
+                "diag_cursor_row_count_before_execute",
+                "diag_cursor_row_count_forward_only",
+                "diag_cursor_row_count_static_exec_direct",
+                "diag_cursor_row_count_static_execute",
                 "disconnect_when_closed",
                 "disconnect_with_live_desc",
                 "disconnect_with_live_statement",
@@ -3753,6 +3769,7 @@ mod tests {
                 "get_functions_unsupported",
                 "get_info_active_statements",
                 "get_info_buffer_length_zero",
+                "get_info_cursor_attributes2_crc_bits",
                 "get_info_cursor_attributes_forward_static",
                 "get_info_cursor_attributes_keyset_dynamic",
                 "get_info_cursor_behavior",
