@@ -419,14 +419,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
     ),
     (
-        "set_desc_rec_datetime_subtype_timestamp",
-        "known capture/host deviation: SQLSRV32 reports SQL_DESC_CONCISE_TYPE 93 and SQL_DESC_DATETIME_INTERVAL_CODE 3 for Type SQL_DATETIME + SubType SQL_CODE_TIMESTAMP; the host has no SubType model and reports the concise type 9 / HY091 (docs/deferred.md)",
-    ),
-    (
-        "set_desc_rec_interval_subtype",
-        "known capture/host deviation: SQLSRV32 reports SQL_DESC_CONCISE_TYPE 101 and SQL_DESC_DATETIME_INTERVAL_CODE 1 for Type SQL_INTERVAL + SubType SQL_CODE_YEAR; the host has no interval/SubType model and reports the concise type 10 / HY091 (docs/deferred.md)",
-    ),
-    (
         "set_desc_rec_implicit_ard_bookmark_rec_number",
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated ARD with bookmarks off; the host has no bookmark record model and returns 07009 (docs/deferred.md)",
     ),
@@ -4126,11 +4118,13 @@ mod tests {
                 "set_desc_field_w_numeric_ignores_buffer_length",
                 "set_desc_field_w_read_only_alloc_type",
                 "set_desc_rec_ard_null_data_ptr_unbinds",
+                "set_desc_rec_datetime_subtype_timestamp",
                 "set_desc_rec_explicit_count_growth",
                 "set_desc_rec_explicit_fixed_length_consistent",
                 "set_desc_rec_explicit_numeric_precision_scale",
                 "set_desc_rec_explicit_record_round_trip",
                 "set_desc_rec_implicit_ard_round_trip",
+                "set_desc_rec_interval_subtype",
                 "set_desc_rec_ipd_bookmark_rec_number",
                 "set_desc_rec_ird_handle",
                 "set_desc_rec_negative_rec_number",

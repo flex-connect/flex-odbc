@@ -3704,6 +3704,30 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and on an explicitly allocated application descriptor). The precision/scale
   and datetime/interval-code consistency bullets also remain deferred. Both
   models are later slices; no expectation changes here.
+- Resolved for SubType (task `5-sql-set-desc-rec-subtype`, implementation
+  commit `aaa28e3`): `SQLSetDescRec` stores `SubType` as
+  `SQL_DESC_DATETIME_INTERVAL_CODE` when `Type` is `SQL_DATETIME` or
+  `SQL_INTERVAL`, derives `SQL_DESC_CONCISE_TYPE` from the pair
+  (date/time/timestamp 91/92/93, interval codes 1-13 to 101-113), and the
+  record reads `SQL_DESC_TYPE` as `SQL_DATETIME` (9) or `SQL_INTERVAL` (10).
+  `set_desc_rec_datetime_subtype_timestamp` and
+  `set_desc_rec_interval_subtype` became golden; the two captures match the
+  host. The bookmark-record model and the invalid
+  datetime/interval-code `HY021` consistency bullet remain deferred.
+- Follow-up (reviewer nit, task `5-sql-set-desc-rec-subtype`):
+  `Descriptor::datetime_interval_code` returns a stored override before
+  checking the record type, so a record previously written as `SQL_DATETIME`
+  or `SQL_INTERVAL` and then rewritten with a non-datetime type still reports
+  the old `SubTypePtr`/`SQL_DESC_DATETIME_INTERVAL_CODE`. The reference does
+  not say whether `SQLSetDescRec` clears the field on that transition and no
+  capture covers it, so the behavior is unchanged here; decide and test it in a
+  later slice.
+- Follow-up (pre-existing, task `5-sql-set-desc-rec-subtype` review): on an
+  IPD, `SQLSetDescRec` with the verbose `SQL_DATETIME` type and `Length` 16
+  still fails the `HY021` fixed-size check because the check reads the
+  `SQL_DATETIME` code as `SQL_DATE` rather than the derived concise type, so a
+  verbose datetime parameter record cannot pass. This slice preserves the
+  existing `HY021` gates; fix it with the consistency-check follow-up.
 
 ## SQLGetDescRec (Phase 5)
 
