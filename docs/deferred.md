@@ -1530,7 +1530,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the opt-in DM tier (`6-dm-harness-*`) records the observed DM
   behavior; the direct-FFI contract is the oracle until then.
 - Needed: run `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on
-  a provisioned runner (the required `ABI tests` job runs it on code-bearing
+  a provisioned runner (the `ABI tests` job runs it on code-bearing
   pull requests, and the `dm-tier` gate depends on that job)
   and copy the four observed chains — shape, entrypoint, each record's
   state/native/message, classification, and teardown — into this entry, then
@@ -1538,7 +1538,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   state consistently. Do not change the direct-FFI states to match an
   unverified DM substitution. The local session that added the case could not
   run the DM script (script/registry execution requires approval), so the
-  first `dm-tier` CI run is the observation.
+  first code-bearing `ABI tests` run is the observation.
 - Updated (2026-12-11, task `6-dm-config-failure-provisioned-run`): the
   provisioned run is still unavailable to the queue architect session. It is
   medium-integrity with no HKLM driver registration, and script execution and

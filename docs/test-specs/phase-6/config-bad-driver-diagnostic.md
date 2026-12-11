@@ -642,8 +642,8 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
   remove exactly what it created in the existing `finally` (including
   `-VerifyCleanup`). The healthy invocation keeps the override unset.
   `scripts/test.ps1` stays hermetic and
-  DM-free. Running the observations by default keeps the required
-  `dm-tier` CI job green without a workflow edit.
+  DM-free. Running the observations by default keeps the
+  `dm-tier` gate green without a workflow edit.
 - `docs/deferred.md`: update the existing 2026-12-06 "The DM path for a
   config-failure diagnostic is untested" entry (do not add a duplicate) with
   the observed chains: date, command, shape, entrypoint, each record's
@@ -651,7 +651,7 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
   record order/state is recorded output, not a frozen host expectation, and
   that the direct-FFI `IM002`/`IM001` contract is unchanged. If the provisioned
   run is unavailable locally, record the exact command and leave the entry
-  open for the `dm-tier` confirmation.
+  open for the `ABI tests` confirmation.
 - No changes to `sdk/`, `proto/`, `samples/`, `tools/sqlserver-baseline/`,
   `test-data/expected/`, `REQUIRED_SCENARIOS`, `PENDING_REPLAY`, or any
   direct-FFI expectation.
@@ -686,7 +686,7 @@ above are required so `scripts/test-dm.ps1` can apply its `-RequireRun`
 The harness mode and the script provisioning landed in `2606dca`. The local
 session that added them could not execute `scripts/test-dm.ps1` (script and
 registry execution require approval), so no chain is recorded here yet. The
-required CI `ABI tests` job runs
+CI `ABI tests` job runs
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` on every
 code-bearing pull request (the `dm-tier` gate depends on that job) and prints
 the four chains; copy them into the 2026-12-06 `docs/deferred.md` entry when
@@ -697,7 +697,7 @@ dm-substituted classification are recorded output, not a frozen expectation.
 
 The first provisioned run (PR #249, task `6-dm-config-failure-diagnostic`)
 showed an empty DBC diagnostic chain, so the harness now falls back to the ENV
-chain and accepts an empty chain on both handles as `unobserved` (`32792eb`).
+chain and accepts an empty chain on both handles as `unobserved` (`a25a99f0`).
 The queue architect session that owns
 `6-dm-config-failure-provisioned-run` still cannot execute
 `scripts/test-dm.ps1`: it is medium-integrity with no HKLM driver key, and
