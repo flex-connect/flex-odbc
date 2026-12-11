@@ -168,14 +168,14 @@ clear-on-drop pattern; registry tests keep the throwaway
 - `env.rs::grpc_with_ipc_mode_allocates_host_only_im001` - (c) `SQLAllocHandle(ENV)` on a gRPC config with `ipc.mode=pipe` returns `SQL_SUCCESS` with a host-only env and a stored `IM001` whose message names `grpc`/"not implemented", not `ipc.mode`.
 - `config.rs::registry_ipc_mode_is_ignored` - (d) a `TestKey` with `SidecarCommand`/`ProtocolType` plus `IpcMode` written as a DWORD loads as pipe with no `RegistryType` error; a string `IpcMode=socket` has no effect.
 - `config.rs::registry_ipc_mode_alone_is_not_a_connection_config` - a `TestKey` with only `IpcMode` (no file) yields `ConfigError::NotFound` (`IM002`), pinning the `has_any_value` change; with a complete file it falls through and loads.
-- `exports.rs::config_unsupported_protocol_surfaces_im001_on_connect` - (e) repurpose the former `config_unsupported_transport_surfaces_im001_on_connect`: write `implementation.cmd=sidecar.exe\nprotocol.type=carrier-pigeon\n`, then assert the host-only DBC's connect returns `SQL_ERROR` and `SQLGetDiagRec(DBC, 1)` is `IM001` naming `protocol.type`.
+- `sdk/abi-tests/tests/connect.rs::config_unsupported_protocol_surfaces_im001_on_connect` - (e) repurpose the former `config_unsupported_transport_surfaces_im001_on_connect`: write `implementation.cmd=sidecar.exe\nprotocol.type=carrier-pigeon\n`, then assert the host-only DBC's connect returns `SQL_ERROR` and `SQLGetDiagRec(DBC, 1)` is `IM001` naming `protocol.type`.
 
 ### Compile fallout and fixture updates
 
 - Every config test asserting `config.ipc_mode` or setting `REGISTRY_IPC_MODE` drops that assertion/line; this includes `parses_the_minimal_format`, `trims_and_skips_comments_and_blank_lines`, `splits_on_the_first_equals_only`, `last_duplicate_wins`, `registry_values_take_precedence_over_driver_properties`, `flex_odbc_config_still_wins_and_is_strict`, `partial_registry_falls_through_to_driver_properties`, `load_for_driver_reads_sidecar_and_setup_from_the_resolved_key`, `registry_only_complete_entry_has_no_failure`, and `registry_setup_values_win_over_the_property_file`.
 - `config.rs::invalid_transport_values_are_carried_through_unchanged` keeps `protocol_type=carrier-pigeon` carried through and now asserts `IpcMode=socket` is ignored rather than carried.
 - `sdk/src/setup/engine.rs::config_with` and `test-harness/tests/setup_provider.rs::config_with` drop the `ipc_mode` field from their `DriverConfig` literals; setup values are unchanged.
-- Fixture property strings may keep `ipc.mode=pipe` (ignored-key regression): `test-harness/src/lib.rs`, `test-harness/tests/setup_config_dsn.rs`, `test-harness/tests/setup_connection_tester.rs`, `setup/src/config_dsn.rs`, `sdk/src/odbc/ffi/connection.rs`, `sdk/abi-tests/tests/auth_abi.rs`, and the many `sdk/abi-tests/tests/exports.rs` fixtures. They need no change beyond the (e) test.
+- Fixture property strings may keep `ipc.mode=pipe` (ignored-key regression): `test-harness/src/lib.rs`, `test-harness/tests/setup_config_dsn.rs`, `test-harness/tests/setup_connection_tester.rs`, `setup/src/config_dsn.rs`, `sdk/src/odbc/ffi/connection.rs`, `sdk/abi-tests/tests/auth_abi.rs`, and the many fixtures across `sdk/abi-tests/tests/`. They need no change beyond the (e) test.
 
 ## Expected outcomes
 

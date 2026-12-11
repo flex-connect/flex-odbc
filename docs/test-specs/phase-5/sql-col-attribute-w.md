@@ -442,7 +442,7 @@ helper must not change: `SQLDescribeColW` and `SQLGetDiagRecW` depend on it.
 No `ScenarioDefinition` is added: the function is host-local, the sidecar sees
 no request, and no SQL Server capture exists for the wide entrypoint. Each row
 is a host/ABI test scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::col_attribute_w_through_the_dll`.
+`sdk/abi-tests/tests/statement.rs::col_attribute_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -512,7 +512,7 @@ customer_id`.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::col_attribute_w_through_the_dll`
+### `sdk/abi-tests/tests/statement.rs::col_attribute_w_through_the_dll`
 
 Mirror `describe_col_w_through_the_dll` (line 2169) and
 `col_attribute_through_the_dll` (line 2999): the same `CONFIG_ENV_LOCK`,
@@ -615,7 +615,7 @@ choice; the behavior above is the contract.
 - `test-harness/tests/statement_col_attribute.rs::statement_col_attribute` (the
   full validation order, `HY010`/`07005`/`07009`/`HY090`/`HY091`, null buffer
   and null outputs, truncation).
-- `sdk/abi-tests/tests/exports.rs::col_attribute_through_the_dll` (the same
+- `sdk/abi-tests/tests/statement.rs::col_attribute_through_the_dll` (the same
   assertions through the DLL; ANSI length 11).
 - `sdk/src/odbc/descriptor.rs` unit tests
   (`integer_attributes_match_the_capture`, `varchar_is_unsigned_and_searchable`,

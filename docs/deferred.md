@@ -4058,7 +4058,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `sdk/abi-tests/exported-symbols.txt` and the actual-table comparison. No code
   change.
 
-### 2026-12-10 — Phase 5 specs still name the deleted `sdk/abi-tests/tests/exports.rs` — open
+### 2026-12-10 — Phase 5 specs still name the deleted `sdk/abi-tests/tests/exports.rs` — resolved
 - Found by: reviewer, during the `5-spec-exported-sweep` docs sweep
 - Observed: the phase-4/phase-5 specs still name
   `sdk/abi-tests/tests/exports.rs::<test>` for per-function ABI tests. The ABI
@@ -4068,6 +4068,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   two catalog test paths it touched; the per-test references remain.
 - Expected: specs name the domain test file that owns each test.
 - Needed: a docs-only path sweep when those specs are next touched. No code
+  change.
+- Resolved: `5-docs-abi-test-paths` (`feat/docs-abi-test-paths`). Every
+  `exports.rs` reference in the phase-2/4/5 specs now names the domain file that
+  owns the test (`connect.rs`, `statement.rs`, `catalog.rs`, `diagnostics.rs`,
+  or `auth_abi.rs`); the shared `wide`/`diagnostic_state` helpers name
+  `common/mod.rs`; the renamed `unusable_config` fixture helper names
+  `DriverConfigFixture::unusable()`. The one verbatim queue quote in
+  `export-check-bidirectional.md` is historical and stays as written. No code
   change.
 
 ## Test environment cleanup (F10)

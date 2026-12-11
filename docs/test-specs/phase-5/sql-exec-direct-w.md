@@ -324,15 +324,15 @@ this spec adds no reader test and no reader behavior.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::exec_direct_w_through_the_dll`
+### `sdk/abi-tests/tests/statement.rs::exec_direct_w_through_the_dll`
 
 Mirror `driver_connect_w_through_the_dll` (same `CONFIG_ENV_LOCK`, temporary
 `driver.properties`, mock sidecar, env/attr/DBC/STMT allocation and cleanup).
 Add:
 
 - `type ExecDirectWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i32) -> SqlReturn;`
-- reuse `wide(text)` (`exports.rs:4042`) and `diagnostic_state`
-  (`exports.rs:4054`); load `SQLNumResultCols`, `SQLDescribeCol`, `SQLFetch`,
+- reuse `wide(text)` (`common/mod.rs::wide`) and `diagnostic_state`
+  (`common/mod.rs::diagnostic_state`); load `SQLNumResultCols`, `SQLDescribeCol`, `SQLFetch`,
   and `SQLGetData` with their existing aliases.
 
 Before allocating the environment, set `MOCK_SIDECAR_REPORT` to a temp file and
@@ -414,7 +414,7 @@ through the architect as a new fixture commit.
   `-5` -> `HY090`; explicit length 8 sends only the prefix (the `FAIL` beyond
   it is not seen); `SQL_NTS` sees `FAIL` -> `HY000`; a 40,000 length is
   accepted; null/bogus/disconnected handles -> `SQL_INVALID_HANDLE`.
-- `sdk/abi-tests/tests/exports.rs::allocates_sets_env_attr_and_frees_through_the_dll`
+- `sdk/abi-tests/tests/connect.rs::allocates_sets_env_attr_and_frees_through_the_dll`
   (lines 450-488): `SQLExecDirect` `SQL_NTS` -> `SQL_SUCCESS`, six rows,
   `SQLGetData` `1\0`, then `SQL_NO_DATA`; a null handle is
   `SQL_INVALID_HANDLE`.

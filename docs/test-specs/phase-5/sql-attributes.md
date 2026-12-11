@@ -328,10 +328,10 @@ because the attribute has no default.
   text including truncation, `SQL_NO_DATA` before it is set, the `24000`
   pending-result-set gate, and a null output pointer, `SQL_ATTR_CONNECTION_DEAD`
   across disconnect, and the error paths.
-- `sdk/abi-tests/tests/exports.rs::attributes_through_the_dll` — the same
+- `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll` — the same
   behavior through the real DLL and C ABI, including that the four entrypoints
   are exported.
-- `sdk/abi-tests/tests/exports.rs::{set_stmt_attr_row_bind_type_through_the_dll, set_stmt_attr_row_bind_offset_ptr_through_the_dll, fetch_applies_bind_offset_through_the_dll}` — the two attributes and the fetch address arithmetic through the DLL and the C ABI.
+- `sdk/abi-tests/tests/statement.rs::{set_stmt_attr_row_bind_type_through_the_dll, set_stmt_attr_row_bind_offset_ptr_through_the_dll, fetch_applies_bind_offset_through_the_dll}` — the two attributes and the fetch address arithmetic through the DLL and the C ABI.
 - `test-harness/tests/statement_attributes.rs` — the explicit application-descriptor
   assignment: round-trip and revert, `HY017` for the statement's other implicit
   descriptor and for the read-only IMP attributes, `HY024` for a descriptor on
@@ -340,7 +340,7 @@ because the attribute has no default.
   `SQL_RESET_PARAMS`, and the execute/fetch reads), shared-descriptor
   visibility across two statements, and `SQLFreeHandle(SQL_HANDLE_DESC)`
   dissociation.
-- `sdk/abi-tests/tests/exports.rs` — the assignment, read-back, and revert
+- `sdk/abi-tests/tests/statement.rs` — the assignment, read-back, and revert
   through the real DLL and the C ABI.
 - `sdk/src/odbc/attributes.rs` unit tests pin the tables and the output widths.
 - `test-harness/tests/connection_get_functions.rs` reports the four functions as

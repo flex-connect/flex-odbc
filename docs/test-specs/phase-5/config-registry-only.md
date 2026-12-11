@@ -536,26 +536,26 @@ Add:
   that contract; do not preserve them in the registry-only migration. The
   surviving static-credential tests use `AccessToken` and `ApiKey` literals.
 
-### `sdk/abi-tests/tests/exports.rs`
+### `sdk/abi-tests/tests/connect.rs` and `sdk/abi-tests/tests/auth_abi.rs`
 
 - Replace `ConfigOverride` and `CONFIG_ENV_LOCK` with `DriverConfigFixture`
   (which serializes `FLEX_ODBC_ODBCINST_ROOT`); `with_mock` writes
   `SidecarCommand`/`ProtocolType` (and `IpcTimeoutMs` where used) through it.
 - Migrate every inline `driver.properties` write (about forty tests) to the
   fixture mechanically; no assertion changes.
-- `exports.rs::cancel_handle_interrupts_a_hung_connect_through_the_dll` - the
+- `sdk/abi-tests/tests/auth_abi.rs::cancel_handle_interrupts_a_hung_connect_through_the_dll` - the
   `ipc.timeout.ms=5000` value becomes `IpcTimeoutMs=5000`.
-- `exports.rs::config_missing_file_surfaces_im002_on_connect` - empty fixture
+- `sdk/abi-tests/tests/connect.rs::config_missing_file_surfaces_im002_on_connect` - empty fixture
   base instead of a missing file; the `IM002` assertion stays.
-- `exports.rs::config_invalid_property_surfaces_im001_on_connect` - fixture with
+- `sdk/abi-tests/tests/connect.rs::config_invalid_property_surfaces_im001_on_connect` - fixture with
   `SidecarCommand` only; the `IM001`/`protocol.type` assertion stays.
-- `exports.rs::config_unsupported_protocol_surfaces_im001_on_connect` - fixture
+- `sdk/abi-tests/tests/connect.rs::config_unsupported_protocol_surfaces_im001_on_connect` - fixture
   with `ProtocolType=carrier-pigeon`.
-- `exports.rs::config_missing_file_surfaces_im002_through_wide_diag`,
+- `sdk/abi-tests/tests/connect.rs::config_missing_file_surfaces_im002_through_wide_diag`,
   `config_invalid_property_surfaces_im001_through_wide_diag`,
   `config_failure_precedes_empty_connection_string`,
   `config_failed_handles_free_without_a_sidecar` - fixture-only changes.
-- `exports.rs::unusable_config` (helper) - writes a `SidecarCommand`-only
+- `DriverConfigFixture::unusable()` (helper) - writes a `SidecarCommand`-only
   fixture instead of a file.
 
 ### `sdk/abi-tests/tests/auth_abi.rs`

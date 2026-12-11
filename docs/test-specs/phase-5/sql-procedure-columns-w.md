@@ -531,7 +531,7 @@ No `ScenarioDefinition` is added: the sidecar channel already exists and is
 captured through ANSI `SQLProcedureColumns` (`sql_procedure_columns_*`), and no
 SQL Server capture exists for the wide entrypoint. Each row is a host/ABI test
 scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::procedure_columns_w_through_the_dll` (plus
+`sdk/abi-tests/tests/catalog.rs::procedure_columns_w_through_the_dll` (plus
 `exports_all_entrypoints` for the export surface).
 
 | Scenario | What it proves | Replay / portability | Test |
@@ -601,7 +601,7 @@ character columns and `SQL_C_SLONG` for the numeric columns); NULL cells report
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::procedure_columns_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::procedure_columns_w_through_the_dll`
 
 Mirror `procedure_columns_through_the_dll` (line 10417) and the wide-filter
 shape of `procedures_w_through_the_dll` (line 10844): the same
@@ -741,7 +741,7 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs::procedure_columns_through_the_dll` (line
+- `sdk/abi-tests/tests/catalog.rs::procedure_columns_through_the_dll` (line
   10417: the nineteen-column catalog, both sample rows, the literal catalog
   versus the schema/procedure/column patterns, the `HY090` negative length, the
   open-cursor `24000` gate, prepared-state clearing, and the invalid handles).

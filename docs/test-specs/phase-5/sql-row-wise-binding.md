@@ -692,7 +692,7 @@ exists. "Stored/read" is the asserted value.
 | SQLFetch | row-wise truncated char, offset 8 | SQL_SUCCESS_WITH_INFO | 01004 | `data+8` holds the truncated text |
 | SQLFetch | non-null offset, no bindings | SQL_SUCCESS | — | offset not dereferenced |
 
-## ABI test plan (sdk/abi-tests/tests/exports.rs)
+## ABI test plan (sdk/abi-tests/tests/statement.rs)
 
 All tests use the mock sidecar and the existing fixture harness, like
 `attributes_through_the_dll`. Assertions:
@@ -831,7 +831,7 @@ deviation from a capture; the reference is the only oracle.
 ## Replay plan
 
 - `DriverApi` methods needed: none new for the baseline replay. The new
-  coverage lives in `sdk/abi-tests/tests/exports.rs` and unit tests under
+  coverage lives in `sdk/abi-tests/tests/statement.rs` and unit tests under
   `sdk/src/odbc/`.
 - Replay test location and scenario filter: none; no baseline scenario is
   added. Do not run the baseline capture tool for this task.

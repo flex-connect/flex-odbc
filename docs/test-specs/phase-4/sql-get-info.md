@@ -585,7 +585,7 @@ Values recorded for reference only (never matched):
   scenarios. No `result` field is matched.
 - **Host tests added by this fixture (not replay).**
   `test-harness/tests/connection_get_info.rs` pins the exact ANSI `"03.50"`
-  bytes and `StringLengthPtr` 5; `sdk/abi-tests/tests/exports.rs` pins the exact
+  bytes and `StringLengthPtr` 5; `sdk/abi-tests/tests/connect.rs` pins the exact
   wide `"03.50"` (10 bytes); `sdk/src/odbc/info.rs` and
   `sdk/src/odbc/ffi/env.rs` unit tests follow; `test-harness/src/dm.rs` asserts
   the exact `"03.50"` through `odbc32.dll`.
@@ -638,7 +638,7 @@ capture cannot portably assert:
 - The DM-required pre-connect answer and the exact value are pinned in
   `test-harness/tests/connection_get_info.rs` (exact `"03.50"` bytes and
   `StringLengthPtr` 5), `test-harness/src/dm.rs` (exact `"03.50"` through
-  `odbc32.dll`), and `sdk/abi-tests/tests/exports.rs` (exact wide `"03.50"`).
+  `odbc32.dll`), and `sdk/abi-tests/tests/connect.rs` (exact wide `"03.50"`).
   `sdk/src/odbc/info.rs` and `sdk/src/odbc/ffi/env.rs` unit tests follow.
 - The coder also registers `DriverODBCVer "03.50"` in `scripts/build-sdk.ps1`
   so the installed driver key mirrors the host value.

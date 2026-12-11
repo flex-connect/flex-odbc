@@ -147,7 +147,7 @@ does not define its contents.
   function baseline is added; the behavior is host-defined.
 - Replay test location and scenario filter: `test-harness/tests/statement_attributes.rs`
   (SDK conformance, direct FFI) for all seven scenarios; the same states for the
-  ANSI entrypoint in `sdk/abi-tests/tests/exports.rs::attributes_through_the_dll`,
+  ANSI entrypoint in `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll`,
   whose fetched-past-end assertion currently expects `SQL_SUCCESS`/2 and becomes
   `SQL_ERROR`/`24000`. No `--replay` scenario filter changes.
 - `PENDING_REPLAY` entries this spec adds or removes: none. The golden

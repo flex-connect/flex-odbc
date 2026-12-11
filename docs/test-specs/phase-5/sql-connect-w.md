@@ -300,15 +300,15 @@ table and the pinned flex/portable set do not change.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::connect_w_through_the_dll`
+### `sdk/abi-tests/tests/connect.rs::connect_w_through_the_dll`
 
 Mirror `allocates_sets_env_attr_and_frees_through_the_dll` (same
 `CONFIG_ENV_LOCK`, temporary `driver.properties`, mock sidecar, env/attr/DBC
 allocation and cleanup). Add:
 
 - `type ConnectWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16, *mut u16, i16, *mut u16, i16) -> SqlReturn;`
-- reuse the existing `wide(text)` helper (`exports.rs:3682`) and
-  `diagnostic_state` (`exports.rs:3694`).
+- reuse the existing `wide(text)` helper (`common/mod.rs::wide`) and
+  `diagnostic_state` (`common/mod.rs::diagnostic_state`).
 
 `SQLConnectW` has no output buffer, so the decoded/built connection string is
 asserted through the mock's existing report channel: set
@@ -362,7 +362,7 @@ route the change through the architect as a new fixture commit.
 - `test-harness/src/lib.rs::run_ok_path` (lines 2628-2654): `SQLConnect` with
   server `mock`, user `user`, auth `secret` succeeds; an empty server is
   `SQL_ERROR`/`IM002`.
-- `sdk/abi-tests/tests/exports.rs::driver_connect_w_through_the_dll`: the
+- `sdk/abi-tests/tests/connect.rs::driver_connect_w_through_the_dll`: the
   direct-FFI wide test pattern (`wide`, `diagnostic_state`, disconnect between
   successful calls, null and freed handle cases).
 - The SDK `DriverApi::connect` helper and `SqlConnectFn` show the call shape;

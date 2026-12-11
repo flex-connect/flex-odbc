@@ -376,7 +376,7 @@ the reference does not define behavior across a surrogate boundary.
 
 ### Scenarios
 
-One line per scenario, in `sdk/abi-tests/tests/exports.rs`:
+One line per scenario, in `sdk/abi-tests/tests/statement.rs`:
 
 - `get_data_wchar_pair_part_read` — `"ab😀cd"` (six units, 12 bytes) with
   `BufferLength` 8 across three calls; proves the boundary backs off the high
@@ -558,7 +558,7 @@ return, so the driver-specific text format does not block replay.
 The three pair-safety scenarios are ABI-tier tests, not `ScenarioDefinition`
 captures: they add no `tools/sqlserver-baseline/Scenarios/` entry, no
 `REQUIRED_SCENARIOS` name, no baseline/CSV change, and no `PENDING_REPLAY`
-entry. They run in `sdk/abi-tests/tests/exports.rs` against the mock query and
+entry. They run in `sdk/abi-tests/tests/statement.rs` against the mock query and
 are the fixture the coder implements with the behavior.
 
 | Scenario | Classification | Before the change | After the slice |

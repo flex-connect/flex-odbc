@@ -35,7 +35,7 @@ is unchanged. The test of record is the direct-FFI ABI test
 **Delivery boundary (D18 exception).** All four exports land in one PR, like
 Phase 3's three parameter functions. They share this one spec and one surface,
 and any intermediate state leaves an ANSI/wide pair half-done and touches the
-same shared files (`connection.rs`, `statement.rs`, `common.rs`, `exports.rs`,
+same shared files (`connection.rs`, `statement.rs`, `common.rs`,
 and the four counts) twice. The architect decided this; it is recorded here so
 the reviewer does not split the block.
 
@@ -525,7 +525,7 @@ Confirmed by the architect; the tables below assume this:
 
 `sqlucode.h` declares all four with `SQLPOINTER rgbValue` and
 `SQLINTEGER cbValue`/`cbValueMax`, exactly the ANSI extern-"system" ABI
-(`sdk/abi-tests/tests/exports.rs` `SetAttrFn`/`GetAttrFn` already match).
+(`sdk/abi-tests/tests/statement.rs` `SetAttrFn`/`GetAttrFn` already match).
 The width lives in the pointed-to value, so the ABI test resolves each symbol
 with the existing aliases; no new alias is needed.
 
@@ -703,7 +703,7 @@ Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs` lines 2489-2533):
 No `ScenarioDefinition` is added: the attributes are host-local and the
 existing ANSI capture set already covers the attribute surface. Each row is a
 host/ABI scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::wide_attributes_through_the_dll` unless
+`sdk/abi-tests/tests/statement.rs::wide_attributes_through_the_dll` unless
 noted.
 
 | Scenario | What it proves | Replay / portability | Test step |
@@ -784,7 +784,7 @@ counts, per decision 1.
 
 ## Test plan
 
-### One clearly sectioned test: `sdk/abi-tests/tests/exports.rs::wide_attributes_through_the_dll`
+### One clearly sectioned test: `sdk/abi-tests/tests/statement.rs::wide_attributes_through_the_dll`
 
 One test, not four. The four exports share the same `CONFIG_ENV_LOCK` +
 temporary `driver.properties` + `mock_sidecar_path()` + `library()` setup, and
@@ -872,7 +872,7 @@ through the architect.
   `24000`, error paths).
 - `test-harness/tests/statement_attributes.rs` (defaults, read-backs,
   `01S02`, `24000`/`HY011`, error paths).
-- `sdk/abi-tests/tests/exports.rs::attributes_through_the_dll`.
+- `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll`.
 - `test-harness/tests/connection_get_functions.rs` (ids supported; `set_bits`
   38).
 

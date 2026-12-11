@@ -484,7 +484,7 @@ No `ScenarioDefinition` is added: the sidecar channel already exists and is
 captured through ANSI `SQLStatistics` (`sql_statistics_*`), and no SQL Server
 capture exists for the wide entrypoint. Each row is a host/ABI test scenario,
 classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::statistics_w_through_the_dll`.
+`sdk/abi-tests/tests/catalog.rs::statistics_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -554,7 +554,7 @@ report `SQL_NULL_DATA`.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::statistics_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::statistics_w_through_the_dll`
 
 Mirror `statistics_through_the_dll` (line 9552) and
 `primary_keys_w_through_the_dll` (line 9961): the same `CONFIG_ENV_LOCK`,
@@ -699,7 +699,7 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs::statistics_through_the_dll` (line 9552: the
+- `sdk/abi-tests/tests/catalog.rs::statistics_through_the_dll` (line 9552: the
   13-column catalog, the `customers` table statistic and `PK_customers` index,
   the `SQL_INDEX_UNIQUE` form, the literal `c%` probe, the required-`TableName`
   `HY009`, the negative-length `HY090`, the open-cursor `24000` gate,

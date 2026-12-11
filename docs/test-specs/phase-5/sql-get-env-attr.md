@@ -345,7 +345,7 @@ sidecar; the getter and the `SQL_ATTR_OUTPUT_NTS` setter never do.
   `test-harness/tests/environment_attributes.rs` (SDK conformance, direct FFI)
   covers all nineteen scenarios, using the harness FFI the way
   `connection_attributes.rs` and `statement_attributes.rs` do. The same states
-  run through the real DLL and C ABI in `sdk/abi-tests/tests/exports.rs`
+  run through the real DLL and C ABI in `sdk/abi-tests/tests/connect.rs`
   (extend `allocates_sets_env_attr_and_frees_through_the_dll` or add an
   `environment_attributes_through_the_dll` test). No `--replay` scenario filter
   changes.

@@ -465,7 +465,7 @@ No `ScenarioDefinition` is added: the sidecar channel already exists and is
 captured through ANSI `SQLTablePrivileges` (`sql_table_privileges_*`), and no
 SQL Server capture exists for the wide entrypoint. Each row is a host/ABI test
 scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::table_privileges_w_through_the_dll` (plus
+`sdk/abi-tests/tests/catalog.rs::table_privileges_w_through_the_dll` (plus
 `exports_all_entrypoints` for the export surface).
 
 | Scenario | What it proves | Replay / portability | Test |
@@ -528,7 +528,7 @@ PRIVILEGE and IS_GRANTABLE (`SQL_VARCHAR`). Rows are read with ANSI `SQLGetData`
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::table_privileges_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::table_privileges_w_through_the_dll`
 
 Mirror `table_privileges_through_the_dll` (line 10431) and the wide-filter shape
 of `procedure_columns_w_through_the_dll` (line 11182): the same
@@ -665,7 +665,7 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs::table_privileges_through_the_dll` (line
+- `sdk/abi-tests/tests/catalog.rs::table_privileges_through_the_dll` (line
   10431: the seven-column catalog, the unfiltered ten-row sample, the literal
   catalog versus the schema/table patterns, the `HY090` negative length, the
   open-cursor `24000` gate, prepared-state clearing, and the invalid handles).
