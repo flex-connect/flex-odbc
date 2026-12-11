@@ -3662,7 +3662,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## IPC and concurrency (cross-cutting)
 
-### 2026-12-09 — `SQLDisconnect` connection-timeout expiry posts `08S01`, not the reference's `HYT01` — open
+### 2026-12-09 — `SQLDisconnect` connection-timeout expiry posts `08S01`, not the reference's `HYT01` — resolved
 - Found by: architect, while landing `arch-f1-teardown-deadline` (Phase 7,
   architecture finding F1)
 - Observed: `SQLDisconnect` keeps DBC `SQL_ATTR_CONNECTION_TIMEOUT` (0 = no
@@ -3677,6 +3677,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   deliberately pins today's `08S01` so a change stays visible.
 - Needed: a separate change with its own test update; it alters a user-visible
   SQLSTATE and is outside F1's deadline-source fix.
+- Resolution: `SQLDisconnect` now posts `HYT01` on an `IpcError::Timeout` and
+  leaves the connection active — the DBC stays connected and its statements and
+  explicit descriptors survive so the application can retry. `08S01` remains
+  for a genuine link failure and `HY000` for a server-reported failure. The
+  Phase 7 teardown-deadline fixture pins the rule
+  (`test-harness/tests/teardown_deadline.rs`,
+  `docs/test-specs/phase-7/teardown-deadline.md`).
 
 ### 2026-12-09 — `dropped_channel_fails_fast` can observe `Aborted` instead of `Closed` — resolved (2026-12-10, task `7-dropped-channel-fails-fast`)
 - Found by: odbc-reviewer, while reviewing `arch-f3-server-panic` (Phase 7)

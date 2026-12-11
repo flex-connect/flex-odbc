@@ -746,6 +746,21 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
                 SQL_ERROR
             }
             Err(error) => {
+                // A connection-timeout expiry posts the reference's `HYT01`
+                // and leaves the connection active, so the host keeps the DBC
+                // connected, the refresh context, and the statements and
+                // descriptors for a later retry. The transport already applied
+                // the timeout's fate.
+                if matches!(error, crate::error::IpcError::Timeout { .. }) {
+                    return handle_request_failure(
+                        &dbc.diags,
+                        &env,
+                        &error,
+                        "HYT01",
+                        "08S01",
+                        "Sidecar communication failed during disconnect",
+                    );
+                }
                 dbc.diags.set(
                     if error.is_server_failure() {
                         "HY000"
