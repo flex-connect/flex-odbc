@@ -895,6 +895,10 @@ struct Session {
     static_snapshots: HashMap<(u64, u64), StaticSnapshot>,
     /// The SQL text a successful `prepare` stored, keyed by statement.
     prepared: HashMap<(u64, u64), String>,
+    /// The original text of a successful `exec_direct`, keyed by statement,
+    /// before parameter substitution. It answers `describe_param` while the
+    /// cursor is live and is cleared like the prepared text.
+    direct_executed: HashMap<(u64, u64), String>,
     /// The one statement on a connection that currently has results pending.
     /// SQL_MAX_CONCURRENT_ACTIVITIES is 1, so a second statement's cursor
     /// operation is busy until this one is freed.
@@ -1021,6 +1025,7 @@ impl Session {
             catalog_cursors: HashMap::new(),
             static_snapshots: HashMap::new(),
             prepared: HashMap::new(),
+            direct_executed: HashMap::new(),
             active_statement: HashMap::new(),
             late_reject: None,
             reject_remaining: 0,
@@ -1064,6 +1069,12 @@ impl Session {
     fn clear_prepared_connection(&mut self, connection_id: u64) {
         self.prepared
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
+    }
+
+    /// Drop every retained direct-execute text on one connection.
+    fn clear_direct_executed_connection(&mut self, connection_id: u64) {
+        self.direct_executed
+            .retain(|(executed_connection, _), _| *executed_connection != connection_id);
     }
 
     /// Drop every catalog cursor on one connection.
@@ -3931,6 +3942,7 @@ impl MockState {
                         Some(connected) => {
                             *connected = false;
                             session.clear_prepared_connection(disconnect.connection_id);
+                            session.clear_direct_executed_connection(disconnect.connection_id);
                             session.clear_catalog_cursors_connection(disconnect.connection_id);
                             session.clear_static_snapshots_connection(disconnect.connection_id);
                             session.clear_active_connection(disconnect.connection_id);
@@ -3954,6 +3966,7 @@ impl MockState {
                     .pending_fetch
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
                 session.clear_prepared_connection(free.connection_id);
+                session.clear_direct_executed_connection(free.connection_id);
                 session.clear_catalog_cursors_connection(free.connection_id);
                 session.clear_static_snapshots_connection(free.connection_id);
                 session.clear_active_connection(free.connection_id);
@@ -4598,7 +4611,27 @@ impl MockState {
                         operation(request_id, false, state, &message, exec.connection_id, None)
                     }
                     Ok(query) => {
-                        exec_direct_response(&mut session, request_id, &exec, &query, &mode)
+                        // A new direct execution replaces the statement's
+                        // prepared and retained text; only a successful reply
+                        // retains the original query (before substitution).
+                        session
+                            .prepared
+                            .remove(&(exec.connection_id, exec.statement_id));
+                        session
+                            .direct_executed
+                            .remove(&(exec.connection_id, exec.statement_id));
+                        let reply =
+                            exec_direct_response(&mut session, request_id, &exec, &query, &mode);
+                        if matches!(
+                            reply.body.as_ref(),
+                            Some(response::Body::Operation(operation)) if operation.success
+                        ) {
+                            session.direct_executed.insert(
+                                (exec.connection_id, exec.statement_id),
+                                exec.query.clone(),
+                            );
+                        }
+                        reply
                     }
                 },
             },
@@ -4774,9 +4807,16 @@ impl MockState {
                 } else if let Some(query) = session
                     .prepared
                     .get(&(describe.connection_id, describe.statement_id))
+                    .or_else(|| {
+                        session
+                            .direct_executed
+                            .get(&(describe.connection_id, describe.statement_id))
+                    })
                 {
                     // The mock parses markers so the host's SQLDescribeParam
-                    // path is exercised without a real data source.
+                    // path is exercised without a real data source. The
+                    // prepared text wins; otherwise the retained direct
+                    // execute text answers while its cursor is live.
                     let count = parameter_marker_count(query) as u32;
                     if describe.parameter_number == 0 || describe.parameter_number > count {
                         describe_param_failure(request_id, "07009", "invalid parameter number")
@@ -4799,6 +4839,9 @@ impl MockState {
                     .remove(&(free.connection_id, free.statement_id));
                 session
                     .prepared
+                    .remove(&(free.connection_id, free.statement_id));
+                session
+                    .direct_executed
                     .remove(&(free.connection_id, free.statement_id));
                 session.deactivate(free.connection_id, free.statement_id);
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {

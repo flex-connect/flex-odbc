@@ -54,6 +54,9 @@ public final class CsvBackend implements SidecarBackend {
     private final Map<Long, Boolean> connections = new HashMap<>();
     private final Map<Key, RowCursor> cursors = new HashMap<>();
     private final Map<Key, String> prepared = new HashMap<>();
+    // The original text of a successful direct execute, before parameter
+    // substitution, kept while its cursor is live for describeParam.
+    private final Map<Key, String> directExecuted = new HashMap<>();
     // The one statement on a connection with results pending
     // (SQL_MAX_CONCURRENT_ACTIVITIES is 1).
     private final Map<Long, Long> activeStatement = new HashMap<>();
@@ -87,6 +90,7 @@ public final class CsvBackend implements SidecarBackend {
         connections.clear();
         cursors.clear();
         prepared.clear();
+        directExecuted.clear();
         activeStatement.clear();
         nocount.clear();
         HeldToken.clearAll(tokens);
@@ -185,6 +189,7 @@ public final class CsvBackend implements SidecarBackend {
             connections.put(connectionId, Boolean.FALSE);
             dropCursors(connectionId);
             dropPrepared(connectionId);
+            dropDirectExecuted(connectionId);
             activeStatement.remove(connectionId);
             nocount.remove(connectionId);
             dropToken(connectionId);
@@ -198,6 +203,7 @@ public final class CsvBackend implements SidecarBackend {
         connections.remove(connectionId);
         dropCursors(connectionId);
         dropPrepared(connectionId);
+        dropDirectExecuted(connectionId);
         activeStatement.remove(connectionId);
         nocount.remove(connectionId);
         dropToken(connectionId);
@@ -233,6 +239,7 @@ public final class CsvBackend implements SidecarBackend {
     public OperationResponse freeStmt(long connectionId, long statementId) {
         cursors.remove(new Key(connectionId, statementId));
         prepared.remove(new Key(connectionId, statementId));
+        directExecuted.remove(new Key(connectionId, statementId));
         deactivate(connectionId, statementId);
         return ResponseFactory.success(connectionId);
     }
@@ -266,6 +273,9 @@ public final class CsvBackend implements SidecarBackend {
         }
         String query = prepared.get(new Key(connectionId, statementId));
         if (query == null) {
+            query = directExecuted.get(new Key(connectionId, statementId));
+        }
+        if (query == null) {
             return ResponseFactory.describeParamFailure("HY010", "statement is not prepared");
         }
         int markers = parameterMarkerCount(query);
@@ -289,6 +299,8 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        prepared.remove(new Key(connectionId, statementId));
+        directExecuted.remove(new Key(connectionId, statementId));
         String substituted;
         try {
             substituted = ParameterSubstitution.substitute(query, parameters);
@@ -305,6 +317,7 @@ public final class CsvBackend implements SidecarBackend {
         if (selected.kind() == QueryCatalog.Kind.AFFECTED_ROWS) {
             cursors.remove(new Key(connectionId, statementId));
             deactivate(connectionId, statementId);
+            directExecuted.put(new Key(connectionId, statementId), query);
             return nocount.contains(connectionId)
                 ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.successWithAffectedRows(
@@ -323,6 +336,7 @@ public final class CsvBackend implements SidecarBackend {
             if (normalized.equals("set nocount on")) {
                 nocount.add(connectionId);
             }
+            directExecuted.put(new Key(connectionId, statementId), query);
             return ResponseFactory.success(connectionId);
         }
         if (isBusy(connectionId, statementId)) {
@@ -340,6 +354,7 @@ public final class CsvBackend implements SidecarBackend {
             ? cursor.takeStaticPage(maxRows, 0, cursor.rowCount())
             : cursor.takePage(maxRows);
         cursors.put(new Key(connectionId, statementId), cursor);
+        directExecuted.put(new Key(connectionId, statementId), query);
         return ResponseFactory.success(
             connectionId,
             ResultProjection.toResult(selection.schema()),
@@ -772,6 +787,10 @@ public final class CsvBackend implements SidecarBackend {
 
     private void dropPrepared(long connectionId) {
         prepared.keySet().removeIf(key -> key.connection() == connectionId);
+    }
+
+    private void dropDirectExecuted(long connectionId) {
+        directExecuted.keySet().removeIf(key -> key.connection() == connectionId);
     }
 
     private record Key(long connection, long statement) {

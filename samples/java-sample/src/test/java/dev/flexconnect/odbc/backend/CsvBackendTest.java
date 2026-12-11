@@ -571,6 +571,38 @@ class CsvBackendTest {
     }
 
     @Test
+    void describeParamAnswersAfterASuccessfulDirectExecute() {
+        Connected fixture = connected();
+        // A prior prepare on the same statement must not answer the describe:
+        // its two markers would otherwise make parameter 2 valid.
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers where customer_id = ? and name = ?").getSuccess());
+        OperationResponse executed = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where customer_id = ?",
+            List.of(integerParameter(2)),
+            0);
+        assertTrue(executed.getSuccess(), executed.getSqlState());
+
+        DescribeParamResponse first =
+            fixture.backend().describeParam(fixture.connectionId(), 1, 1);
+        assertTrue(first.getSuccess());
+        assertEquals(10L, first.getParameter().getColumnSize());
+        // The retained text is the original query, so its single marker
+        // answers parameter 1 and a number past it is 07009.
+        assertEquals(
+            "07009", fixture.backend().describeParam(fixture.connectionId(), 1, 2).getSqlState());
+
+        // Freeing the statement drops the retained direct-execute text.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
+        assertEquals(
+            "HY010", fixture.backend().describeParam(fixture.connectionId(), 1, 1).getSqlState());
+    }
+
+    @Test
     void executeRunsThePreparedQuery() {
         Connected fixture = connected();
         assertTrue(fixture.backend().prepare(
@@ -639,12 +671,12 @@ class CsvBackendTest {
     }
 
     @Test
-    void executeClearsTheCatalogCursorForANonQuery() {
+    void execDirectClearsThePreparedStatement() {
         Connected fixture = connected();
         assertTrue(fixture.backend().prepare(
             fixture.connectionId(), 1, "set nocount on").getSuccess());
-        // A direct execution after prepare installs a query cursor while the
-        // prepared statement stays in place.
+        // A direct execution replaces the prepared state, so a later execute
+        // is HY010 even though a direct cursor is open.
         assertTrue(fixture.backend().execDirect(
             fixture.connectionId(),
             1,
@@ -653,9 +685,8 @@ class CsvBackendTest {
         assertFalse(fixture.backend().fetch(
             fixture.connectionId(), 1, 0).getPage().getRowsList().isEmpty());
 
-        assertTrue(fixture.backend().execute(fixture.connectionId(), 1, 0).getSuccess());
-        assertTrue(fixture.backend().fetch(
-            fixture.connectionId(), 1, 0).getPage().getRowsList().isEmpty());
+        assertEquals(
+            "HY010", fixture.backend().execute(fixture.connectionId(), 1, 0).getSqlState());
     }
 
     @Test

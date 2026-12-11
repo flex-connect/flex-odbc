@@ -31,6 +31,9 @@ pub struct CsvBackend {
     evaluator: QueryEvaluator,
     cursors: HashMap<(u64, u64), RowCursor>,
     prepared: HashMap<(u64, u64), String>,
+    /// The original text of a successful `exec_direct`, before parameter
+    /// substitution, kept while its cursor is live for `describe_param`.
+    direct_executed: HashMap<(u64, u64), String>,
     /// The one statement on a connection with results pending (the sample
     /// reports SQL_MAX_CONCURRENT_ACTIVITIES 1).
     active_statement: HashMap<u64, u64>,
@@ -58,6 +61,7 @@ impl CsvBackend {
             evaluator: QueryEvaluator::new(data),
             cursors: HashMap::new(),
             prepared: HashMap::new(),
+            direct_executed: HashMap::new(),
             active_statement: HashMap::new(),
             nocount: HashSet::new(),
             tokens: HashMap::new(),
@@ -231,6 +235,8 @@ impl Backend for CsvBackend {
                     .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
                 self.prepared
                     .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
+                self.direct_executed
+                    .retain(|(executed_connection, _), _| *executed_connection != connection_id);
                 self.clear_active_connection(connection_id);
                 self.nocount.remove(&connection_id);
                 self.tokens.remove(&connection_id);
@@ -246,6 +252,8 @@ impl Backend for CsvBackend {
             .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
         self.prepared
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
+        self.direct_executed
+            .retain(|(executed_connection, _), _| *executed_connection != connection_id);
         self.clear_active_connection(connection_id);
         self.nocount.remove(&connection_id);
         self.tokens.remove(&connection_id);
@@ -306,7 +314,11 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::describe_param_failure("08003", "connection not open");
         }
-        let Some(query) = self.prepared.get(&(connection_id, statement_id)) else {
+        let Some(query) = self
+            .prepared
+            .get(&(connection_id, statement_id))
+            .or_else(|| self.direct_executed.get(&(connection_id, statement_id)))
+        else {
             return ResponseFactory::describe_param_failure("HY010", "statement is not prepared");
         };
         let markers = parameter_marker_count(query);
@@ -332,6 +344,9 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
+        let original_query = query;
+        self.prepared.remove(&(connection_id, statement_id));
+        self.direct_executed.remove(&(connection_id, statement_id));
         let query = match substitute_parameters(query, parameters) {
             Ok(query) => query,
             Err(error) => return ResponseFactory::failure(error.sql_state, &error.message),
@@ -347,6 +362,8 @@ impl Backend for CsvBackend {
             QueryKind::AffectedRows(rows) => {
                 self.cursors.remove(&(connection_id, statement_id));
                 self.deactivate(connection_id, statement_id);
+                self.direct_executed
+                    .insert((connection_id, statement_id), original_query.to_owned());
                 return if self.nocount.contains(&connection_id) {
                     ResponseFactory::success_with_unavailable_affected_rows(connection_id)
                 } else {
@@ -368,6 +385,8 @@ impl Backend for CsvBackend {
             if normalized == "set nocount on" {
                 self.nocount.insert(connection_id);
             }
+            self.direct_executed
+                .insert((connection_id, statement_id), original_query.to_owned());
             return ResponseFactory::success(connection_id);
         }
         if self.is_busy(connection_id, statement_id) {
@@ -388,6 +407,8 @@ impl Backend for CsvBackend {
             cursor.take_page(max_rows)
         };
         self.cursors.insert((connection_id, statement_id), cursor);
+        self.direct_executed
+            .insert((connection_id, statement_id), original_query.to_owned());
         ResponseFactory::success_with_result(
             connection_id,
             ResultProjection::result(&selection.schema),
@@ -773,6 +794,7 @@ impl Backend for CsvBackend {
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
         self.cursors.remove(&(connection_id, statement_id));
         self.prepared.remove(&(connection_id, statement_id));
+        self.direct_executed.remove(&(connection_id, statement_id));
         self.deactivate(connection_id, statement_id);
         ResponseFactory::success(connection_id)
     }
@@ -1463,6 +1485,41 @@ mod tests {
     }
 
     #[test]
+    fn describe_param_answers_after_a_successful_direct_execute() {
+        let (mut backend, id) = connected();
+        // A prior prepare on the same statement must not answer the describe:
+        // its two markers would otherwise make parameter 2 valid.
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id from customers where customer_id = ? and name = ?",
+                )
+                .success
+        );
+        let executed = backend.exec_direct(
+            id,
+            1,
+            "select name from customers where customer_id = ?",
+            &[integer_parameter(2)],
+            0,
+        );
+        assert!(executed.success, "execute: {}", executed.sql_state);
+
+        let first = backend.describe_param(id, 1, 1);
+        assert!(first.success);
+        assert_eq!(first.parameter.expect("parameter").column_size, 10);
+        // The retained text is the original query, so its single marker
+        // answers parameter 1 and a number past it is 07009.
+        assert_eq!(backend.describe_param(id, 1, 2).sql_state, "07009");
+
+        // Freeing the statement drops the retained direct-execute text.
+        assert!(backend.free_stmt(id, 1).success);
+        assert_eq!(backend.describe_param(id, 1, 1).sql_state, "HY010");
+    }
+
+    #[test]
     fn execute_runs_the_prepared_query() {
         let (mut backend, id) = connected();
         assert!(
@@ -1548,11 +1605,11 @@ mod tests {
     }
 
     #[test]
-    fn execute_clears_the_catalog_cursor_for_a_non_query() {
+    fn exec_direct_clears_the_prepared_statement() {
         let (mut backend, id) = connected();
         assert!(backend.prepare(id, 1, "set nocount on").success);
-        // A direct execution after prepare installs a query cursor while the
-        // prepared statement stays in place.
+        // A direct execution replaces the prepared state, so a later execute
+        // is HY010 even though a direct cursor is open.
         assert!(
             backend
                 .exec_direct(
@@ -1566,8 +1623,7 @@ mod tests {
         );
         assert!(!backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
 
-        assert!(backend.execute(id, 1, &[], 0).success);
-        assert!(backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
+        assert_eq!(backend.execute(id, 1, &[], 0).sql_state, "HY010");
     }
 
     #[test]

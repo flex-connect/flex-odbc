@@ -18,6 +18,9 @@ public sealed class CsvBackend : ISidecarBackend
     private readonly Dictionary<ulong, bool> connections = new();
     private readonly Dictionary<(ulong Connection, ulong Statement), RowCursor> cursors = new();
     private readonly Dictionary<(ulong Connection, ulong Statement), string> prepared = new();
+    // The original text of a successful direct execute, before parameter
+    // substitution, kept while its cursor is live for DescribeParam.
+    private readonly Dictionary<(ulong Connection, ulong Statement), string> directExecuted = new();
     // The one statement on a connection with results pending
     // (SQL_MAX_CONCURRENT_ACTIVITIES is 1).
     private readonly Dictionary<ulong, ulong> activeStatement = new();
@@ -54,6 +57,7 @@ public sealed class CsvBackend : ISidecarBackend
         connections.Clear();
         cursors.Clear();
         prepared.Clear();
+        directExecuted.Clear();
         activeStatement.Clear();
         RefreshAuthRules.ClearAll(tokens);
         return ResponseFactory.Success();
@@ -165,6 +169,7 @@ public sealed class CsvBackend : ISidecarBackend
             connections[connectionId] = false;
             DropCursors(connectionId);
             DropPrepared(connectionId);
+            DropDirectExecuted(connectionId);
             activeStatement.Remove(connectionId);
             nocount.Remove(connectionId);
             DropToken(connectionId);
@@ -178,6 +183,7 @@ public sealed class CsvBackend : ISidecarBackend
         connections.Remove(connectionId);
         DropCursors(connectionId);
         DropPrepared(connectionId);
+        DropDirectExecuted(connectionId);
         activeStatement.Remove(connectionId);
         nocount.Remove(connectionId);
         DropToken(connectionId);
@@ -209,6 +215,7 @@ public sealed class CsvBackend : ISidecarBackend
     {
         cursors.Remove((connectionId, statementId));
         prepared.Remove((connectionId, statementId));
+        directExecuted.Remove((connectionId, statementId));
         Deactivate(connectionId, statementId);
         return ResponseFactory.Success(connectionId);
     }
@@ -246,7 +253,9 @@ public sealed class CsvBackend : ISidecarBackend
         {
             return ResponseFactory.DescribeParamFailure("08003", "connection not open");
         }
-        if (!prepared.TryGetValue((connectionId, statementId), out string? query))
+        string? query;
+        if (!prepared.TryGetValue((connectionId, statementId), out query)
+            && !directExecuted.TryGetValue((connectionId, statementId), out query))
         {
             return ResponseFactory.DescribeParamFailure("HY010", "statement is not prepared");
         }
@@ -275,6 +284,8 @@ public sealed class CsvBackend : ISidecarBackend
         }
 
         string substituted;
+        prepared.Remove((connectionId, statementId));
+        directExecuted.Remove((connectionId, statementId));
         try
         {
             substituted = ParameterSubstitution.Substitute(query, parameters);
@@ -295,6 +306,7 @@ public sealed class CsvBackend : ISidecarBackend
         {
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
+            directExecuted[(connectionId, statementId)] = query;
             return nocount.Contains(connectionId)
                 ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
                 : ResponseFactory.SuccessWithAffectedRows(connectionId, selected.AffectedRows ?? 0);
@@ -315,6 +327,7 @@ public sealed class CsvBackend : ISidecarBackend
             {
                 nocount.Add(connectionId);
             }
+            directExecuted[(connectionId, statementId)] = query;
             return ResponseFactory.Success(connectionId);
         }
         if (IsBusy(connectionId, statementId))
@@ -335,6 +348,7 @@ public sealed class CsvBackend : ISidecarBackend
             ? cursor.TakeStaticPage(maxRows, 0, (ulong)cursor.RowCount)
             : cursor.TakePage(maxRows);
         cursors[(connectionId, statementId)] = cursor;
+        directExecuted[(connectionId, statementId)] = query;
         return ResponseFactory.Success(
             connectionId,
             ResultProjection.ToResult(selection.Schema),
@@ -829,6 +843,14 @@ public sealed class CsvBackend : ISidecarBackend
         foreach (var key in prepared.Keys.Where(key => key.Connection == connectionId).ToList())
         {
             prepared.Remove(key);
+        }
+    }
+
+    private void DropDirectExecuted(ulong connectionId)
+    {
+        foreach (var key in directExecuted.Keys.Where(key => key.Connection == connectionId).ToList())
+        {
+            directExecuted.Remove(key);
         }
     }
 }

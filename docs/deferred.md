@@ -2190,7 +2190,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `System.Data.Odbc` exposes no parameter metadata before execution. Value
   substitution at execute now matches the mock (see the resolved entry above).
 
-### 2026-12-03 — SQLDescribeParam after SQLExecDirect is HY010 — open
+### 2026-12-03 — SQLDescribeParam after SQLExecDirect is HY010 — resolved
 - Found by: architect, while wiring the sidecar-backed describe
 - Observed: the host accepts `SQLDescribeParam` only after a successful
   `SQLPrepare`; a directly executed statement is `SQL_ERROR`/`HY010`. The
@@ -2200,8 +2200,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17)
   lists `HY010` for a call "before calling SQLPrepare or SQLExecDirect", so
   describing a directly executed statement is permitted.
-- Needed: keep the executed text (and its statement identity) on the statement
-  and let the request name it; do this with the parameter-execution work.
+- Resolution: a successful `SQLExecDirect` retains its original query text on
+  the statement while the cursor is live, and `SQLDescribeParam` is permitted
+  when the statement is prepared or has that retained text. Closing the cursor
+  (`SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`), preparing, or a failed execute
+  clears it, restoring `HY010`; prepared-statement behavior is unchanged. The
+  mock and the three CSV samples retain the same text and clear it on statement
+  free and disconnect. `statement_bind_parameter` covers the three direct
+  execute scenarios.
 
 ### 2026-12-02 — SQLBindParameter requires StrLen_or_IndPtr for input parameters — open
 - Found by: tester, while writing the Phase 3 spec

@@ -178,6 +178,9 @@ fn exec_direct(
 
     let static_cursor = static_cursor_requested(&env, stmt);
     let row_limit = stmt.attributes.max_rows();
+    // Retain the original text (before parameter substitution on the sidecar)
+    // so `SQLDescribeParam` can parse its markers while the cursor is live.
+    let direct_query = query.clone();
     let request = request::Body::ExecDirect(ExecDirectRequest {
         connection_id: dbc.connection_id,
         statement_id: statement_id as u64,
@@ -227,6 +230,7 @@ fn exec_direct(
             // The statement is now in the executed state even when it
             // produced no result set.
             stmt.mark_executed(row_count);
+            stmt.mark_direct_executed(direct_query);
             return_code
         }
         Ok(response::Body::Operation(operation)) => {
@@ -240,6 +244,7 @@ fn exec_direct(
                     return SQL_ERROR;
                 };
                 stmt.mark_executed(row_count);
+                stmt.mark_direct_executed(direct_query);
                 stmt.diags.record_return(SQL_NO_DATA);
                 return SQL_NO_DATA;
             }
@@ -1009,12 +1014,14 @@ pub unsafe extern "system" fn SQLNumParams(
 /// Report one parameter's SQL type, size, decimal digits, and nullability.
 ///
 /// The values come from a `describe_param` request: the sidecar parses the
-/// prepared statement's parameter markers and answers with one parameter's
-/// metadata. The mock sidecar implements that parsing; the samples answer
-/// `HYC00` until they do. A statement that has not completed a successful
-/// prepare is `SQL_ERROR`/`HY010`; a parameter number below 1 is `07009` and a
-/// number the sidecar does not report is mapped from its reply. A stale handle
-/// or disconnected connection is `SQL_INVALID_HANDLE`, and null output pointers
+/// statement's parameter markers and answers with one parameter's metadata.
+/// The mock sidecar implements that parsing; the samples answer `HYC00` until
+/// they do. A statement that has neither completed a successful prepare nor
+/// retained a successful direct execute (before any prepare/execute, after its
+/// direct cursor is closed, or after a failed direct execute) is
+/// `SQL_ERROR`/`HY010`; a parameter number below 1 is `07009` and a number the
+/// sidecar does not report is mapped from its reply. A stale handle or
+/// disconnected connection is `SQL_INVALID_HANDLE`, and null output pointers
 /// are guarded.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLDescribeParam(
@@ -1040,11 +1047,11 @@ pub unsafe extern "system" fn SQLDescribeParam(
         }
         stmt.diags.clear();
 
-        if !stmt.is_prepared() {
+        if !stmt.can_describe() {
             stmt.diags.set(
                 "HY010",
                 0,
-                "Function sequence error: the statement has not been prepared",
+                "Function sequence error: the statement has not been prepared or executed",
             );
             return SQL_ERROR;
         }
