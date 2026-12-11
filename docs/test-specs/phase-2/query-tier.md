@@ -585,6 +585,9 @@ PR):
 - `docs/deferred.md` “2026-12-01 — Query tier and CSV backend are the next
   Phase 2 work — open”: the query tier drives `query_cases()`/`compare_rows`
   against the samples, and the samples read the fixture CSVs.
+- `docs/deferred.md` “2026-12-01 — C# OdbcBackend ExecDirect uses placeholder
+  column metadata — open”: task 2-csharp-odbc-backend-metadata maps the reader
+  schema and typed cells per “OdbcBackend metadata contract (`--odbc`)” above.
 
 Not resolved:
 
