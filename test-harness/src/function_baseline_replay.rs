@@ -524,6 +524,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "bind_col_default_wvarchar_deviation",
         "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI text); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
     ),
+    (
+        "copy_desc_ard_to_apd_executes_parameter",
+        "the copied ARD binding is not yet an executable parameter: SQLExecute sends 0 parameters for 1 marker (07002); the implementation commit materializes the copied record and moves this to the golden array (docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -636,6 +640,7 @@ struct ReplayState {
     desc: SQLHDESC,
     dst: SQLHDESC,
     ard: SQLHDESC,
+    ard2: SQLHDESC,
     apd: SQLHDESC,
     ird: SQLHDESC,
     ipd: SQLHDESC,
@@ -654,6 +659,7 @@ impl ReplayState {
             "desc" | "src" => Ok(self.desc),
             "dst" => Ok(self.dst),
             "ard" => Ok(self.ard),
+            "ard2" => Ok(self.ard2),
             "apd" => Ok(self.apd),
             "ird" => Ok(self.ird),
             "ipd" => Ok(self.ipd),
@@ -722,6 +728,7 @@ impl ReplayState {
     fn remember_descriptor(&mut self, name: &str, descriptor: SQLHDESC) -> Result<(), String> {
         let slot = match name {
             "ard" => &mut self.ard,
+            "ard2" => &mut self.ard2,
             "apd" => &mut self.apd,
             "ird" => &mut self.ird,
             "ipd" => &mut self.ipd,
@@ -1055,8 +1062,8 @@ fn execute_step(
             })
         }
         "SQLFetch" => {
-            expect_arg(step, "handle", "stmt")?;
-            let (return_code, bindings) = driver.fetch_bound(state.stmt);
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let (return_code, bindings) = driver.fetch_bound(handle);
             // Bound buffers are only meaningful after a successful fetch;
             // `fetch_bound` already withholds them on other returns. A fetch
             // with no retained binding records `result: null`, matching the
@@ -1065,7 +1072,7 @@ fn execute_step(
                 && !bindings.is_empty())
             .then(|| bound_result(&bindings));
             let sql_state = if return_code != SQL_SUCCESS {
-                resolve_sql_state(driver, SQL_HANDLE_STMT, state.stmt, pick)
+                resolve_sql_state(driver, SQL_HANDLE_STMT, handle, pick)
             } else {
                 None
             };

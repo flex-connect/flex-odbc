@@ -71,6 +71,28 @@ Descriptor handles can be copied across connections even if the connections are 
 
 When **SQLCopyDesc** is called with a *SourceDescHandle* on one driver and a *TargetDescHandle* on another driver, the error queue of the *SourceDescHandle* is cleared. This occurs because **SQLCopyDesc** in this case is implemented by calls to **SQLGetDescField** and **SQLSetDescField**.
 
+### Copying Rows Between Tables
+
+Verbatim, and relevant because it defines execution after an ARD-to-APD copy:
+
+An application may copy data from one table to another without copying the data at the application level. To do this, the application binds the same data buffers and descriptor information to a statement that fetches the data and the statement that inserts the data into a copy. This can be accomplished either by sharing an application descriptor (binding an explicitly allocated descriptor as both the ARD to one statement and the APD in another) or by using **SQLCopyDesc** to copy the bindings between the ARD and the APD of the two statements. If the statements are on different connections, **SQLCopyDesc** must be used. In addition, **SQLCopyDesc** has to be called to copy the bindings between the IRD and the IPD of the two statements. When copying across statements on the same connection, the SQL_ACTIVE_STATEMENTS information type returned by the driver for a call to **SQLGetInfo** must be greater than 1 for this operation to succeed. (This is not the case when copying across connections.)
+
+Excerpt from the page's Code Example (the copy/execute steps; `hstmt0` fetches, `hstmt1` inserts):
+
+```cpp
+SQLCopyDesc(hArd0, hApd1);
+SQLCopyDesc(hIrd0, hIpd1);
+...
+SQLPrepare(hstmt1, "INSERT INTO PARTS_COPY VALUES (?, ?, ?)", SQL_NTS);
+...
+SQLExecute(hstmt1);
+```
+
+The page therefore defines the use case (a copied ARD binding is used by
+`SQLExecute`), but it does not define how the copied record's fields materialize
+into executable parameter state. The host rule below fills that gap and is
+driver-defined; the capture is the oracle for what SQL Server accepts.
+
 ### Companion rules
 
 - The reference defines no `SQLCopyDescW`: the function takes only two handle arguments, so there is no wide form (D18, one function per branch).
@@ -101,6 +123,30 @@ are undefined. The copy reuses `Descriptor::check_data_ptr_record` from the
 - **Not copied.** `SQL_DESC_ALLOC_TYPE` is still excluded, as the reference
   requires.
 
+## Host rule: a copied record becomes an executable parameter binding
+
+Architect-settled, recorded verbatim. The copy of an executable binding is
+driver-defined because the reference page describes the row-to-parameter use
+case but not how a copied record materializes as a parameter.
+
+- Copying into an APD target (the implicit APD or an explicit descriptor
+  associated as SQL_ATTR_APP_PARAM_DESC): each copied record that presents both
+  SQL_DESC_DATA_PTR and SQL_DESC_INDICATOR_PTR (both non-null) becomes an
+  executable SQL_PARAM_INPUT parameter binding. Its C-side fields come from the
+  copied record: SQL_DESC_CONCISE_TYPE (C type), SQL_DESC_DATA_PTR,
+  SQL_DESC_OCTET_LENGTH (buffer length), SQL_DESC_INDICATOR_PTR.
+- The SQL-side fields are the IPD state, which a copy to the APD does not
+  touch: when the target APD record already had a parameter binding
+  (SQLBindParameter ran before the copy), its parameter SQL type, parameter
+  kind, ColumnSize, and DecimalDigits are retained; otherwise they default to
+  the copied effective SQL_DESC_TYPE (the source record's type),
+  SQL_PARAM_INPUT, 0, and 0.
+- A record with no DATA_PTR or no INDICATOR_PTR materializes nothing (it stays
+  field state; no consistency check runs for it, per the existing no-DATA_PTR
+  rule). The HY016/HY007/HY021 gates are unchanged and precede
+  materialization. No wire change: execution already sends `repeated
+  Parameter`.
+
 ## Scenarios
 
 - `copy_desc_explicit_to_explicit_round_trip` - header and record 1 fields copied from one explicit descriptor to another overwrite the pre-set target values; the target keeps SQL_DESC_ALLOC_TYPE SQL_DESC_ALLOC_USER (2).
@@ -118,6 +164,7 @@ are undefined. The copy reuses `Descriptor::check_data_ptr_record` from the
 - `copy_desc_stale_target` - a freed descriptor handle used as the target is SQL_INVALID_HANDLE (Driver Manager).
 - `copy_desc_apd_to_ipd_data_ptr_inconsistent` - an APD record with `SQL_C_SLONG` (-16), `OCTET_LENGTH` 4, and `DATA_PTR` is valid as a C record but not as an IPD SQL record; the capture accepts the copy and copies the fields, while the reference's target check returns HY021 (conflict 7).
 - `copy_desc_apd_to_ipd_data_ptr_consistent` - the same cross-kind copy with `SQL_C_BIT` (-7, also `SQL_BIT`) and `OCTET_LENGTH` 1 is valid in both roles and passes the target check without over-triggering.
+- `copy_desc_ard_to_apd_executes_parameter` - the reference's row-to-parameter use case: stmt2's ARD fetches customer ids into its buffers (third fetch value 3), the copy to stmt1's APD makes that buffer the executable input, and `SQLExecute` + `SQLGetData` return `Carol` rather than the pre-copy `SQLBindParameter` value 1.
 
 ## Expected outcomes
 `result` is compared exactly by `step_matches`: `{"value": n}`, `{"set": bool}`, `{"text": "...", "stringLength": n}`, `{"handle": "non-null"|"null"}`. Every captured `SQLCopyDesc` step matches `return` and `sql_state`; a success step's `sql_state` is null (no diagnostic), and error steps assert the reported `sql_state` and read no target field.
@@ -149,13 +196,18 @@ are undefined. The copy reuses `Descriptor::check_data_ptr_record` from the
 | `copy_desc_stale_target`: SQLCopyDesc(src, stale) | SQL_INVALID_HANDLE | - | return, sql_state (null) |
 | `copy_desc_apd_to_ipd_data_ptr_inconsistent`: SET APD rec 1 CONCISE_TYPE -16, OCTET_LENGTH 4, DATA_PTR buffer; SQLCopyDesc(apd, ipd); GET IPD rec 1 CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS (x7, capture) | - | return (x3); return, sql_state (null); return, result; -16, -16, 4 |
 | `copy_desc_apd_to_ipd_data_ptr_consistent`: SET APD rec 1 CONCISE_TYPE -7, OCTET_LENGTH 1, DATA_PTR buffer; SQLCopyDesc(apd, ipd); GET IPD rec 1 CONCISE_TYPE, TYPE, OCTET_LENGTH | SQL_SUCCESS (x7) | - | return (x3); return, sql_state (null); return, result; -7, -7, 1 |
+| `copy_desc_ard_to_apd_executes_parameter`: SQLBindCol(stmt2, 1, SQL_C_SLONG) | SQL_SUCCESS | - | return |
+| `copy_desc_ard_to_apd_executes_parameter`: SQLFetch(stmt2) x3 | SQL_SUCCESS (x3) | - | return, result; hex `01000000`, `02000000`, `03000000`; indicator 4 |
+| `copy_desc_ard_to_apd_executes_parameter`: SQLCopyDesc(ard2, apd) | SQL_SUCCESS | - | return, sql_state (null) |
+| `copy_desc_ard_to_apd_executes_parameter`: SQLExecute(stmt) | SQL_SUCCESS | - | return, sql_state (null) |
+| `copy_desc_ard_to_apd_executes_parameter`: SQLGetData(stmt, 1, SQL_C_CHAR) | SQL_SUCCESS | - | return, result; text "Carol", indicator 5 |
 
 The APD-to-IPD mismatch row records the capture (`SQL_SUCCESS`); the host rule
 returns `SQL_ERROR`/`HY021` (conflict 7), so after implementation the scenario
 is the documented deviation and moves to `PENDING_REPLAY`. The consistent row
 and every pre-existing row match the reference.
 
-Setup (non-asserted) steps: allocate ENV/DBC/STM/extra STM; connect; SQLAllocHandle(DESC) for the explicit source/target; SQLSetDescField to seed the explicit source, the APD record, and pre-set the target; SQLBindCol; SQLBindParameter; SQLPrepare / SQLExecDirect; the owning statement's SQLGetStmtAttr descriptor reads; SQLFreeHandle(DESC) for the stale probes. Setup return codes are skipped by `step_matches`; the `SQLSetDescField` calls that build the APD records are asserted `SQL_SUCCESS` because their writes are individually consistent.
+Setup (non-asserted) steps: allocate ENV/DBC/STM/extra STM; connect; SQLAllocHandle(DESC) for the explicit source/target; SQLSetDescField to seed the explicit source, the APD record, and pre-set the target; SQLBindCol; SQLBindParameter; SQLPrepare / SQLExecDirect; the owning statement's SQLGetStmtAttr descriptor reads; SQLFreeHandle(DESC) for the stale probes. Setup return codes are skipped by `step_matches`; the `SQLSetDescField` calls that build the APD records are asserted `SQL_SUCCESS` because their writes are individually consistent. `copy_desc_ard_to_apd_executes_parameter` also makes its SQLExecDirect (stmt2), SQLCloseCursor(stmt2), SQLPrepare (stmt), SQLBindParameter (seeded with value 1), the two SQLGetStmtAttr descriptor reads, and the post-execute SQLFetch (stmt) setup steps; the three SQLFetch (stmt2) calls, the SQLBindCol, the SQLCopyDesc, the SQLExecute, and the SQLGetData are asserted.
 
 ## Replay plan
 - `DriverApi` methods needed in `test-harness/src/lib.rs`:
@@ -163,16 +215,20 @@ Setup (non-asserted) steps: allocate ENV/DBC/STM/extra STM; connect; SQLAllocHan
 - Replay runner mapping in `test-harness/src/function_baseline_replay.rs`:
   - `SQLCopyDesc` is already in `SUPPORTED_CALLS`; the two new scenarios need no new `DriverApi` method.
   - The `SQLCopyDesc` arm resolves `args.source` and `args.target` through the existing `handle()` names. The new scenarios use the already-known `apd` and `ipd` names, call `copy_desc`, and read diagnostics from `SQL_HANDLE_DESC` on the target. The `stale` source/target scenarios are `portability: dm` and are never replayed, so their freed handle names need no runner state.
+  - `copy_desc_ard_to_apd_executes_parameter` adds one new handle name, **`ard2`** (the stmt2 ARD output of the `SQLGetStmtAttr` step): `ReplayState` gains an `ard2` field, `handle()` resolves `"ard2"`, and `remember_descriptor` stores the `"ard2"` output. The `SQLFetch` arm now resolves the step's `handle` argument instead of hard-coding `state.stmt`, because the three asserted fetches run on `stmt2`.
 - Replay test location and scenario filter: `test-harness/tests/function_baseline_replay.rs::function_baselines_replay_against_the_mock` (mock sidecar) plus the in-module tests `every_flex_portable_scenario_is_replayed_or_pending`, `pending_entries_name_real_flex_portable_scenarios`, and `replayable_scenarios_are_the_expected_set`. Run `cargo test -p flex-odbc-test-harness -- --test-threads=1`.
-- `PENDING_REPLAY` entries this fixture commit adds or removes: **none**. Both new scenarios replay green against the mock and join the sorted golden array in `replayable_scenarios_are_the_expected_set`. In the implementation commit, `copy_desc_apd_to_ipd_data_ptr_inconsistent` must move from that golden array to an explicit `PENDING_REPLAY` entry with the conflict-7 reason (the capture is `SQL_SUCCESS`; the host returns `HY021`). `copy_desc_apd_to_ipd_data_ptr_consistent` stays in the golden array.
+- `PENDING_REPLAY` entries this fixture commit adds or removes: **adds `copy_desc_ard_to_apd_executes_parameter`** with the reason "the copied ARD binding is not yet an executable parameter: SQLExecute sends 0 parameters for 1 marker (07002); the implementation commit materializes the copied record and moves this to the golden array". The two previously added scenarios (`copy_desc_apd_to_ipd_data_ptr_inconsistent` and `copy_desc_apd_to_ipd_data_ptr_consistent`) keep their fixture-commit classification. In the implementation commit, `copy_desc_ard_to_apd_executes_parameter` must leave `PENDING_REPLAY` and join the sorted golden array in `replayable_scenarios_are_the_expected_set`, and `copy_desc_apd_to_ipd_data_ptr_inconsistent` must move from that golden array to an explicit `PENDING_REPLAY` entry with the conflict-7 reason (the capture is `SQL_SUCCESS`; the host returns `HY021`). `copy_desc_apd_to_ipd_data_ptr_consistent` stays in the golden array.
 - Assertions: `step_matches` (exact `result` JSON, exact return code, exact SQLSTATE when matched). Never drop a `match` field to make a deviation pass.
 - Per-scenario outcome:
   - golden/green now (10): the pre-existing 8 flex/portable (`copy_desc_explicit_to_explicit_round_trip`, `copy_desc_ard_to_apd`, `copy_desc_ird_to_ipd_after_execute`, `copy_desc_ard_to_explicit_descriptor`, `copy_desc_source_ird_before_prepare`, `copy_desc_source_ird_after_prepare`, `copy_desc_source_ipd_before_prepare`, `copy_desc_target_ird`) plus `copy_desc_apd_to_ipd_data_ptr_inconsistent` (green now because the host has no copy check; the implementation commit moves it to `PENDING_REPLAY`) and `copy_desc_apd_to_ipd_data_ptr_consistent`.
+  - pending at this fixture commit (1): `copy_desc_ard_to_apd_executes_parameter` is in `PENDING_REPLAY` because `SQLExecute` sends 0 parameters for its one marker (`07002`); the implementation commit moves it to the golden array.
   - never replayed (`portability: dm`, reference-only): `copy_desc_null_source`, `copy_desc_null_target`, `copy_desc_wrong_handle_type`, `copy_desc_stale_source`, `copy_desc_stale_target`.
 
 ## Conflicts / pending
-All 15 captured scenarios are recorded below. Fourteen match the reference
-digest; one cross-kind mismatch is the documented capture deviation (item 7).
+All 16 captured scenarios are recorded below. Fifteen match the reference
+digest; one cross-kind mismatch is the documented capture deviation (item 7),
+and item 8 records a capture-shape adjustment plus the driver-defined
+execution mapping.
 
 1. `copy_desc_source_ird_before_prepare` - SQL_ERROR/HY007, as the Returns/Comments require for an IRD whose statement was not prepared or executed. The SQLSTATE diagnostic comes from the Driver Manager; only `return` and `sql_state` are matched.
 2. `copy_desc_target_ird` - SQL_ERROR/HY016, as the *TargetDescHandle* rule requires. The aborted call reads no target field.
@@ -181,4 +237,5 @@ digest; one cross-kind mismatch is the documented capture deviation (item 7).
 5. `SQL_DESC_ALLOC_TYPE` is not copied: the target explicit descriptor still reports SQL_DESC_ALLOC_USER (2) after the copy, matching "All fields ... except SQL_DESC_ALLOC_TYPE ... are copied".
 6. ANSI only - the reference defines no wide form; `SQLCopyDesc` takes only two handles, so there is no `SQLCopyDescW` and no W scenario (D18).
 7. `copy_desc_apd_to_ipd_data_ptr_inconsistent` (`SQL_DESC_DATA_PTR` target consistency check) - **resolved, follow the reference; capture is the documented deviation.** The reference says copying `SQL_DESC_DATA_PTR` performs a consistency check on the target descriptor, returns `SQL_ERROR`/`HY021` on a mismatch, and immediately aborts the copy. The target's kind decides the rule: an IRD target is already `HY016`, an explicitly allocated application descriptor uses the C-type rule, and an IPD requires a valid SQL type and a matching fixed length. Copying an APD record with `SQL_C_SLONG` (-16, 4-byte fixed, `OCTET_LENGTH` 4, `DATA_PTR` set) into an IPD is therefore inconsistent on the target because -16 is not a valid SQL type. SQLSRV32 accepts the copy with `SQL_SUCCESS` and leaves the IPD with `CONCISE_TYPE`/`TYPE` -16 and `OCTET_LENGTH` 4; the host returns `HY021` and aborts. The scenario is in the golden array in the fixture commit (the host has no copy check yet) and moves to explicit `PENDING_REPLAY` in the implementation commit. The clean positive is `copy_desc_apd_to_ipd_data_ptr_consistent`: `SQL_C_BIT` (-7, also `SQL_BIT`) with `OCTET_LENGTH` 1 is valid in both roles, so the target check passes. The target IRD `HY016` and source IRD `HY007` gates precede the check, and `SQL_DESC_ALLOC_TYPE` is still not copied. Recorded in `docs/deferred.md`.
+8. `copy_desc_ard_to_apd_executes_parameter` - **capture outcome and shape.** The reference's *Copying Rows Between Tables* section and code example do define the row-to-parameter use case (copy an ARD binding to an APD, then `SQLExecute`), but not how the copied record becomes executable parameter state; that mapping is driver-defined and follows the host rule above. Captured: `SQLCopyDesc(ard2, apd)` = `SQL_SUCCESS`, `SQLExecute(stmt)` = `SQL_SUCCESS`, and `SQLGetData(stmt, 1, SQL_C_CHAR)` = `SQL_SUCCESS`/`"Carol"` (indicator 5) after the third stmt2 fetch wrote `03000000` with indicator 4. The pre-copy `SQLBindParameter` buffer held 1, so the result proves the copied buffer drove execution. Two capture-shape adjustments were needed and are recorded, not hidden: (a) SQLSRV32 has one active statement per connection (no MARS) and returned `HY000` "Connection is busy with results for another hstmt" when `SQLExecute` ran with stmt2's cursor still open, so the captured shape closes stmt2's cursor first (`SQLCloseCursor`, which leaves the ARD binding and fetched buffer intact); (b) `SQLGetData` needs a positioned row, so a `SQLFetch(stmt)` precedes it. Both are setup steps. At this fixture commit the host does not materialize the copied binding, so replay fails at `SQLExecute` (0 parameters for 1 marker, `07002`) and the scenario is an explicit `PENDING_REPLAY` entry; the implementation commit moves it to the golden array.
 

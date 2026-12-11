@@ -5189,13 +5189,23 @@ internal sealed class ScenarioContext
         short parameterType,
         nuint columnSize,
         short decimalDigits,
-        string[]? match = null)
+        string[]? match = null,
+        string role = "assert",
+        int? initialValue = null)
     {
         int valueSize = Odbc.CTypeSize(valueType);
         IntPtr data = AllocateZeroed(valueSize);
         allocations.Add(data);
         IntPtr indicator = AllocateZeroed(IntPtr.Size);
         allocations.Add(indicator);
+        if (initialValue is int initial)
+        {
+            // Seed a SQL_C_SLONG parameter buffer and report its length, so a
+            // later copy from another descriptor's binding is distinguishable
+            // from the value bound here.
+            Marshal.WriteInt32(data, initial);
+            Marshal.WriteIntPtr(indicator, (IntPtr)valueSize);
+        }
         return Run(
             "bind_parameter",
             "SQLBindParameter",
@@ -5209,7 +5219,7 @@ internal sealed class ScenarioContext
                 ("decimalDigits", (int)decimalDigits),
                 ("value", "buffer"),
                 ("indicator", "buffer")),
-            "assert",
+            role,
             match ?? ["return"],
             () => Odbc.SQLBindParameter(
                 statement,
@@ -5232,14 +5242,19 @@ internal sealed class ScenarioContext
     /// column order. The buffers are undefined on a failed fetch, so the
     /// result is recorded only for SQL_SUCCESS / SQL_SUCCESS_WITH_INFO.
     /// </summary>
-    internal short Fetch(IntPtr statement, string? id = null, string[]? match = null)
+    internal short Fetch(
+        IntPtr statement,
+        string? id = null,
+        string[]? match = null,
+        string role = "assert",
+        string handle = "stmt")
     {
         short returnCode = Odbc.SQL_SUCCESS;
         return Run(
             id ?? "fetch",
             "SQLFetch",
-            Args(("handle", "stmt")),
-            "assert",
+            Args(("handle", handle)),
+            role,
             match ?? ["return"],
             () => returnCode = Odbc.SQLFetch(statement),
             Odbc.SQL_HANDLE_STMT,

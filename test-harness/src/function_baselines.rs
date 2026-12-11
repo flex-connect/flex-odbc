@@ -398,6 +398,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "copy_desc_stale_target",
     "copy_desc_apd_to_ipd_data_ptr_inconsistent",
     "copy_desc_apd_to_ipd_data_ptr_consistent",
+    "copy_desc_ard_to_apd_executes_parameter",
     "get_desc_rec_ird_after_prepare",
     "get_desc_rec_ird_after_execute",
     "get_desc_rec_ird_datetime_subtype",
