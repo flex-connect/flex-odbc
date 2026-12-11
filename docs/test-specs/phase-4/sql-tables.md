@@ -241,6 +241,79 @@ Captured values recorded for reference only (never matched):
 - **ANSI only.** The result set is read through the ANSI entrypoints; wide
   (`SQL...W`) forms are Phase 5.
 
+## Malformed reply (host hardening)
+
+The backend owns the catalog, so the host must validate the reply shape before
+installing it. This section is a **host protocol invariant**, not a SQL Server
+behavior: it adds no baseline scenario and needs no capture. The reference
+defines no SQLSTATE for a malformed backend message; its general-error `HY000`
+covers the host's decision, and the diagnostic text describes the cause. It
+pins the fix for the open `docs/deferred.md` item "Catalog reply hardening and
+fetch-continuation coverage".
+
+### Reference digest (verbatim)
+
+From [SQLTables function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqltables-function?view=sql-server-ver17):
+
+- **Returns.** SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+- **Diagnostics — `HY000`:**
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| `HY000` | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+
+The rest of that diagnostics table is summarized under "Reference-derived
+rules"; no listed state describes a backend reply shape, so the reply-shape
+rule is host-owned.
+
+### Rules
+
+- A reply with status `SUCCESS` or `SUCCESS_WITH_INFO` and **no `Result`**
+  (column metadata) is `SQL_ERROR`/`HY000` with a diagnostic; it must **not** be
+  installed as a zero-column cursor.
+- The call discards the statement's prior query/result state before the
+  request, so the statement is left **idle** after the error; a following
+  `SQLFetch` or `SQLNumResultCols` is `SQL_ERROR`/`HY010`, and a prior prepared
+  state is not restored.
+- A successful reply carrying a `Result` but **no `Page`** is a valid empty
+  first page: the cursor opens with the `Result` columns and zero rows
+  (unchanged).
+- A well-formed successful reply (`Result` + `Page`) is unchanged.
+- An `ERROR` status keeps the existing reply mapping; only a *successful*
+  status with no `Result` is the malformed case.
+- The same rule applies to every sidecar-backed catalog handler that installs
+  `OperationResponse.result`: `get_tables`, `get_columns`, `get_primary_keys`,
+  `get_foreign_keys`, `get_statistics`, `get_special_columns`,
+  `get_procedures`, `get_procedure_columns`, `get_table_privileges`, and
+  `get_column_privileges`.
+
+### Host conformance cases
+
+One line per case. These live in the SDK conformance tier against the mock,
+not in the function-baseline replay fixture; the mock needs a mode that answers
+the catalog request with a successful operation that omits `Result` (the coder
+names the knob).
+
+- `tables_success_without_result_is_hy000` — `SUCCESS` reply with no `Result`: `SQLTables` is `SQL_ERROR`, `SQLGetDiagRec` reports `HY000`, and no zero-column cursor opens.
+- `tables_success_with_info_without_result_is_hy000` — the same with status `SUCCESS_WITH_INFO`: still `SQL_ERROR`/`HY000`, not `SQL_SUCCESS_WITH_INFO`.
+- `tables_malformed_reply_leaves_statement_idle` — after the malformed success, `SQLFetch` and `SQLNumResultCols` are each `SQL_ERROR`/`HY010`.
+- `tables_malformed_reply_from_prepared_state` — prepare a SELECT, then receive the malformed success: `SQLExecute`, `SQLFetch`, and `SQLNumResultCols` are each `SQL_ERROR`/`HY010` (the prior state is not restored).
+- `tables_result_without_page_is_empty_cursor` — `SUCCESS` with the five-column `Result` and no `Page`: `SQL_SUCCESS`, `SQLNumResultCols` 5, `SQLFetch` `SQL_NO_DATA`.
+- `tables_well_formed_reply_unchanged` — the existing `statement_tables` success path stays green.
+
+| Case | Reply | Expected return | SQLSTATE | After |
+|---|---|---|---|---|
+| `tables_success_without_result_is_hy000` | `SUCCESS`, no `Result` | `SQL_ERROR` | `HY000` | no cursor; diagnostic posted |
+| `tables_success_with_info_without_result_is_hy000` | `SUCCESS_WITH_INFO`, no `Result` | `SQL_ERROR` | `HY000` | no cursor; diagnostic posted |
+| `tables_malformed_reply_leaves_statement_idle` | `SUCCESS`, no `Result`, then `SQLFetch`/`SQLNumResultCols` | `SQL_ERROR` | `HY010` | statement idle |
+| `tables_malformed_reply_from_prepared_state` | prepared, then `SUCCESS`, no `Result`, then `SQLExecute`/`SQLFetch`/`SQLNumResultCols` | `SQL_ERROR` | `HY010` | prepared state not restored |
+| `tables_result_without_page_is_empty_cursor` | `SUCCESS`, `Result`, no `Page` | `SQL_SUCCESS` | — | cursor open, 5 columns, 0 rows; `SQLFetch` `SQL_NO_DATA` |
+| `tables_well_formed_reply_unchanged` | `SUCCESS`, `Result` + `Page` | `SQL_SUCCESS` | — | unchanged |
+
+Replay / portability: host-only `flex` / `portable` behavior exercised by the
+SDK conformance tier; no baseline scenario, no `PENDING_REPLAY` entry, and no
+golden-list change.
+
 ## Replay plan
 
 - **`DriverApi` surface.** Add a `tables(statement, catalog, schema, table,

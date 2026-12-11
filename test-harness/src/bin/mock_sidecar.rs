@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
 //! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
@@ -56,7 +56,12 @@
 //!   query with a text cell where an integer is expected so the host's
 //!   type-mismatch `HY000` path runs, `columns-batches` returns more
 //!   `SQLColumns` rows than one page holds so the host's catalog `fetch`
-//!   continuation is exercised, `wrong-request-id` echoes a different id,
+//!   continuation is exercised, `tables-no-result` and `columns-no-result`
+//!   answer the named catalog request with a successful operation that omits
+//!   `Result` (the `-with-info` variants use `SUCCESS_WITH_INFO`), which the
+//!   host rejects as malformed `HY000`; `tables-no-page` and `columns-no-page`
+//!   carry a `Result` but omit the first `Page`, so the host opens an empty
+//!   cursor, `wrong-request-id` echoes a different id,
 //!   `no-response-body` sends an envelope with no body, `alloc-env-fail`
 //!   rejects `alloc_env`, and `get-info-fail` rejects every `get_info`
 //!   request, `get-info-malformed` returns a successful reply with no
@@ -3033,6 +3038,44 @@ fn result_operation(
     )
 }
 
+/// A successful catalog reply that omits the `Result` metadata, which the host
+/// must reject as malformed (`HY000`) instead of opening a zero-column cursor.
+/// `with_info` makes the reply a `SUCCESS_WITH_INFO` warning.
+fn catalog_no_result(request_id: u64, connection_id: u64, with_info: bool) -> Response {
+    let (status, sql_state, error_message) = if with_info {
+        (
+            OperationStatus::SuccessWithInfo,
+            "01000",
+            "mock catalog warning without a result",
+        )
+    } else {
+        (OperationStatus::Success, "", "")
+    };
+    operation_with_status(
+        request_id,
+        status,
+        sql_state,
+        error_message,
+        connection_id,
+        None,
+        None,
+    )
+}
+
+/// A successful catalog reply with column metadata but no first page, which the
+/// host installs as an empty cursor.
+fn catalog_no_page(request_id: u64, connection_id: u64, result: ResultMeta) -> Response {
+    operation_with_status(
+        request_id,
+        OperationStatus::Success,
+        "",
+        "",
+        connection_id,
+        Some(result),
+        None,
+    )
+}
+
 /// The result metadata a known golden query returns, or `None` when the mock
 /// does not model the SQL. A prepared unknown statement still succeeds, with
 /// no metadata, to mirror deferred server-side validation.
@@ -5193,6 +5236,18 @@ impl MockState {
                             None,
                         )
                     }
+                    Some(true)
+                        if mode == "tables-no-result" || mode == "tables-no-result-with-info" =>
+                    {
+                        catalog_no_result(
+                            request_id,
+                            tables.connection_id,
+                            mode == "tables-no-result-with-info",
+                        )
+                    }
+                    Some(true) if mode == "tables-no-page" => {
+                        catalog_no_page(request_id, tables.connection_id, tables_result())
+                    }
                     Some(true) if session.is_busy(tables.connection_id, tables.statement_id) => {
                         busy_operation(request_id, tables.connection_id)
                     }
@@ -5246,6 +5301,18 @@ impl MockState {
                             columns.connection_id,
                             None,
                         )
+                    }
+                    Some(true)
+                        if mode == "columns-no-result" || mode == "columns-no-result-with-info" =>
+                    {
+                        catalog_no_result(
+                            request_id,
+                            columns.connection_id,
+                            mode == "columns-no-result-with-info",
+                        )
+                    }
+                    Some(true) if mode == "columns-no-page" => {
+                        catalog_no_page(request_id, columns.connection_id, columns_result())
                     }
                     Some(true) if session.is_busy(columns.connection_id, columns.statement_id) => {
                         busy_operation(request_id, columns.connection_id)
