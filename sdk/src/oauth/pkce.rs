@@ -31,7 +31,7 @@ impl CodeVerifier {
     /// Generate a verifier: 32 CSPRNG bytes as base64url, 43 characters.
     pub(crate) fn generate() -> Result<Self, AuthError> {
         let mut bytes = [0_u8; 32];
-        getrandom::getrandom(&mut bytes)
+        getrandom::fill(&mut bytes)
             .map_err(|_| AuthError::protocol("the CSPRNG could not produce a PKCE verifier"))?;
         Ok(Self {
             value: Secret::new(URL_SAFE_NO_PAD.encode(bytes)),
@@ -68,7 +68,7 @@ impl Drop for CodeVerifier {
 /// Generate a single-use CSPRNG `state`.
 pub(crate) fn generate_state() -> Result<String, AuthError> {
     let mut bytes = [0_u8; 32];
-    getrandom::getrandom(&mut bytes)
+    getrandom::fill(&mut bytes)
         .map_err(|_| AuthError::protocol("the CSPRNG could not produce a state value"))?;
     Ok(URL_SAFE_NO_PAD.encode(bytes))
 }
