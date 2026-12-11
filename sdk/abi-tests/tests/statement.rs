@@ -11693,11 +11693,20 @@ fn get_data_c_targets_through_the_dll() {
     let country = b"select country from customers order by customer_id\0";
     let created_at = b"select created_at from customers order by customer_id\0";
     let nullable = b"select cast(null as int) as nullable_value\0";
+    let binary = b"select cast(0x0001ff as varbinary(3)) as bin_value\0";
+    let guid =
+        b"select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value\0";
+    let num_text = b"select cast('1234.56' as varchar(20)) as num_text\0";
+    let bad_num_text = b"select cast('12x' as varchar(20)) as num_text\0";
+    let date_text = b"select cast('2023-01-15' as varchar(20)) as date_text\0";
+    let time_text = b"select cast('10:30:00' as varchar(20)) as time_text\0";
+    let interval = b"select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13\0";
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
     let mut stmt: SqlHandle = std::ptr::null_mut();
     let mut value = [0u8; 16];
+    let mut big = [0u8; 40];
     let mut indicator: isize = 0;
 
     // SAFETY: the driver owns whatever it allocates and we free it below.
@@ -11943,7 +11952,8 @@ fn get_data_c_targets_through_the_dll() {
         );
         assert_eq!(indicator, SQL_NULL_DATA);
 
-        // An unknown C identifier is HY003 and a deferred one is HYC00.
+        // An unknown C identifier is HY003; SQL_C_DEFAULT resolves from the
+        // column's concise SQL type (INTEGER -> SLONG).
         positioned(*exec_direct, *fetch, stmt, customer);
         assert_eq!(
             get_data(stmt, 1, 4, value.as_mut_ptr().cast(), 64, &mut indicator,),
@@ -11963,11 +11973,200 @@ fn get_data_c_targets_through_the_dll() {
                 64,
                 &mut indicator,
             ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &value[..4]), (4, &1_i32.to_le_bytes()[..]));
+
+        // SQL_DECIMAL -> SQL_NUMERIC_STRUCT.
+        positioned(*exec_direct, *fetch, stmt, decimal);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_NUMERIC,
+                big.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 19);
+        assert_eq!(
+            &big[..19],
+            &[
+                0x04, 0x00, 0x01, 0x88, 0x13, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ][..]
+        );
+
+        // SQL_BINARY part reads and character rendering.
+        positioned(*exec_direct, *fetch, stmt, binary);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_BINARY,
+                big.as_mut_ptr().cast(),
+                2,
+                &mut indicator,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01004"
+        );
+        assert_eq!((indicator, &big[..2]), (3, &[0x00, 0x01][..]));
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_BINARY,
+                big.as_mut_ptr().cast(),
+                8,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &big[..1]), (1, &[0xff][..]));
+        positioned(*exec_direct, *fetch, stmt, binary);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                big.as_mut_ptr().cast(),
+                64,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!((indicator, &big[..6]), (6, &b"0001FF"[..]));
+
+        // SQL_GUID -> SQLGUID and character text.
+        positioned(*exec_direct, *fetch, stmt, guid);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_GUID,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 16);
+        assert_eq!(
+            &value[..16],
+            &[
+                0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+                0x64, 0xff
+            ][..]
+        );
+        positioned(*exec_direct, *fetch, stmt, guid);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_CHAR,
+                big.as_mut_ptr().cast(),
+                64,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            (indicator, &big[..36]),
+            (36, &b"6F9619FF-8B86-D011-B42D-00C04FC964FF"[..])
+        );
+
+        // Character numeric and temporal text parse into the typed targets.
+        positioned(*exec_direct, *fetch, stmt, num_text);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_SLONG,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"01S07"
+        );
+        assert_eq!((indicator, &value[..4]), (4, &1234_i32.to_le_bytes()[..]));
+        positioned(*exec_direct, *fetch, stmt, bad_num_text);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_SLONG,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
             SQL_ERROR
         );
         assert_eq!(
             &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            b"HYC00"
+            b"22018"
+        );
+        positioned(*exec_direct, *fetch, stmt, date_text);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_TYPE_DATE,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            (indicator, &value[..6]),
+            (6, &[0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00][..])
+        );
+        positioned(*exec_direct, *fetch, stmt, time_text);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_TYPE_TIME,
+                value.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            (indicator, &value[..6]),
+            (6, &[0x0a, 0x00, 0x1e, 0x00, 0x00, 0x00][..])
+        );
+
+        // Interval text -> SQL_INTERVAL_STRUCT.
+        positioned(*exec_direct, *fetch, stmt, interval);
+        assert_eq!(
+            get_data(
+                stmt,
+                1,
+                SQL_C_INTERVAL_YEAR,
+                big.as_mut_ptr().cast(),
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(indicator, 28);
+        assert_eq!(
+            &big[..28],
+            &[
+                0x01, 0x00, 0x00, 0x00, 0, 0, 0, 0, 0x3f, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+                0, 0, 0, 0, 0
+            ][..]
         );
 
         // SQLDisconnect invalidates live statement handles, so free the

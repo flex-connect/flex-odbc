@@ -52,6 +52,44 @@ impl QueryEvaluator {
                 self.single_customer_column(|customer| DataCell::text(customer.country.clone()))
             }
             QueryKind::CustomerMetadata => self.customer_metadata_rows(),
+            QueryKind::BinaryValue => {
+                vec![typed_row(vec![DataCell::binary([0x00, 0x01, 0xff])])]
+            }
+            QueryKind::GuidValue => vec![typed_row(vec![DataCell::binary(GUID_BYTES)])],
+            QueryKind::NumericText => vec![typed_row(vec![DataCell::text("1234.56")])],
+            QueryKind::InvalidNumericText => vec![typed_row(vec![DataCell::text("12x")])],
+            QueryKind::DateText => vec![typed_row(vec![DataCell::text("2023-01-15")])],
+            QueryKind::TimeText => vec![typed_row(vec![DataCell::text("10:30:00")])],
+            QueryKind::TimestampText => {
+                vec![typed_row(vec![DataCell::text("2023-01-15 10:30:00")])]
+            }
+            QueryKind::InvalidTemporalText => vec![typed_row(vec![DataCell::text("2023-13-45")])],
+            QueryKind::IntervalOverflowText => {
+                vec![typed_row(vec![DataCell::text("INTERVAL '163' YEAR")])]
+            }
+            QueryKind::IntervalInvalidText => {
+                vec![typed_row(vec![DataCell::text("INTERVAL 'abc' YEAR")])]
+            }
+            QueryKind::IntervalLiterals => vec![typed_row(
+                [
+                    "INTERVAL '63' YEAR",
+                    "INTERVAL '11' MONTH",
+                    "INTERVAL '63' DAY",
+                    "INTERVAL '12' HOUR",
+                    "INTERVAL '39' MINUTE",
+                    "INTERVAL '59.163' SECOND(3)",
+                    "INTERVAL '63-11' YEAR TO MONTH",
+                    "INTERVAL '63 12' DAY TO HOUR",
+                    "INTERVAL '63 12:39' DAY TO MINUTE",
+                    "INTERVAL '63 12:39:59.163' DAY TO SECOND(3)",
+                    "INTERVAL '12:39' HOUR TO MINUTE",
+                    "INTERVAL '12:39:59.163' HOUR TO SECOND(3)",
+                    "INTERVAL '39:59.163' MINUTE TO SECOND(3)",
+                ]
+                .into_iter()
+                .map(DataCell::text)
+                .collect(),
+            )],
         };
         QuerySelection {
             schema: spec.schema.clone(),
@@ -194,3 +232,8 @@ impl QueryEvaluator {
 fn typed_row(cells: Vec<DataCell>) -> DataRow {
     DataRow::new(cells)
 }
+
+/// The canonical 16 GUID bytes the fixture's `uniqueidentifier` literal names.
+const GUID_BYTES: [u8; 16] = [
+    0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9, 0x64, 0xff,
+];

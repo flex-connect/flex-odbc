@@ -16,9 +16,13 @@
 
 use flex_odbc::odbc::convert::types::{
     SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
-    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
-    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG,
-    SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
+    SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR, SQL_C_INTERVAL_DAY_TO_MINUTE,
+    SQL_C_INTERVAL_DAY_TO_SECOND, SQL_C_INTERVAL_HOUR, SQL_C_INTERVAL_HOUR_TO_MINUTE,
+    SQL_C_INTERVAL_HOUR_TO_SECOND, SQL_C_INTERVAL_MINUTE, SQL_C_INTERVAL_MINUTE_TO_SECOND,
+    SQL_C_INTERVAL_MONTH, SQL_C_INTERVAL_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_INTERVAL_YEAR_TO_MONTH,
+    SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TYPE_DATE,
+    SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT,
+    SQL_C_UTINYINT, SQL_C_WCHAR,
 };
 
 use crate::function_baselines::{ActualOutcome, BaselineDocument, Scenario, Step, step_matches};
@@ -254,6 +258,23 @@ const KNOWN_TARGET_TYPES: &[&str] = &[
     "SQL_C_TYPE_DATE",
     "SQL_C_TYPE_TIME",
     "SQL_C_TYPE_TIMESTAMP",
+    "SQL_C_DEFAULT",
+    "SQL_C_BINARY",
+    "SQL_C_NUMERIC",
+    "SQL_C_GUID",
+    "SQL_C_INTERVAL_YEAR",
+    "SQL_C_INTERVAL_MONTH",
+    "SQL_C_INTERVAL_DAY",
+    "SQL_C_INTERVAL_HOUR",
+    "SQL_C_INTERVAL_MINUTE",
+    "SQL_C_INTERVAL_SECOND",
+    "SQL_C_INTERVAL_YEAR_TO_MONTH",
+    "SQL_C_INTERVAL_DAY_TO_HOUR",
+    "SQL_C_INTERVAL_DAY_TO_MINUTE",
+    "SQL_C_INTERVAL_DAY_TO_SECOND",
+    "SQL_C_INTERVAL_HOUR_TO_MINUTE",
+    "SQL_C_INTERVAL_HOUR_TO_SECOND",
+    "SQL_C_INTERVAL_MINUTE_TO_SECOND",
 ];
 
 /// Flex/portable scenarios that cannot replay yet, with the reason the
@@ -478,6 +499,30 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "set_cursor_name_w_quoted_case_variant",
         "known capture/host deviation: SQLSRV32 compares quoted cursor names case-insensitively (3C000); the host follows the reference's case-sensitive quoted-identifier rule (docs/deferred.md)",
+    ),
+    (
+        "get_data_default_wvarchar_deviation",
+        "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI 'Alice'); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
+    ),
+    (
+        "get_data_default_guid_deviation",
+        "known capture deviation: SQLSRV32 resolves SQL_UNIQUEIDENTIFIER's default C type to SQL_C_CHAR (36-character text); the reference default is SQL_C_GUID, which the host follows (docs/deferred.md)",
+    ),
+    (
+        "get_data_null_new_targets",
+        "known capture deviation: SQLSRV32 returns 07006 for SQL_C_GUID on a NULL INTEGER column; the reference handles NULL data before any conversion, so the host sets SQL_NULL_DATA and returns SQL_SUCCESS for every target (docs/deferred.md)",
+    ),
+    (
+        "get_data_read_state_column_switch",
+        "known capture deviation: SQLSRV32 returns 07009 when returning to an earlier column (it does not advertise SQL_GD_ANY_ORDER); the host advertises SQL_GD_ANY_ORDER and follows the reference's column-switch reset (docs/deferred.md)",
+    ),
+    (
+        "get_data_read_state_character_targets",
+        "known capture deviation: SQLSRV32 continues a character part read across SQL_C_CHAR -> SQL_C_WCHAR ('ice'); the host restarts per (column, target) as the reference's part-read state requires (docs/deferred.md)",
+    ),
+    (
+        "bind_col_default_wvarchar_deviation",
+        "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI text); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
     ),
 ];
 
@@ -2587,7 +2632,34 @@ fn target_type_code(name: &str) -> Result<SQLSMALLINT, String> {
         "SQL_C_TYPE_DATE" => Ok(SQL_C_TYPE_DATE),
         "SQL_C_TYPE_TIME" => Ok(SQL_C_TYPE_TIME),
         "SQL_C_TYPE_TIMESTAMP" => Ok(SQL_C_TYPE_TIMESTAMP),
-        other => Err(format!("unknown SQLGetData target type '{other}'")),
+        "SQL_C_DEFAULT" => Ok(SQL_C_DEFAULT),
+        "SQL_C_BINARY" => Ok(SQL_C_BINARY),
+        "SQL_C_NUMERIC" => Ok(SQL_C_NUMERIC),
+        "SQL_C_GUID" => Ok(SQL_C_GUID),
+        "SQL_C_INTERVAL_YEAR" => Ok(SQL_C_INTERVAL_YEAR),
+        "SQL_C_INTERVAL_MONTH" => Ok(SQL_C_INTERVAL_MONTH),
+        "SQL_C_INTERVAL_DAY" => Ok(SQL_C_INTERVAL_DAY),
+        "SQL_C_INTERVAL_HOUR" => Ok(SQL_C_INTERVAL_HOUR),
+        "SQL_C_INTERVAL_MINUTE" => Ok(SQL_C_INTERVAL_MINUTE),
+        "SQL_C_INTERVAL_SECOND" => Ok(SQL_C_INTERVAL_SECOND),
+        "SQL_C_INTERVAL_YEAR_TO_MONTH" => Ok(SQL_C_INTERVAL_YEAR_TO_MONTH),
+        "SQL_C_INTERVAL_DAY_TO_HOUR" => Ok(SQL_C_INTERVAL_DAY_TO_HOUR),
+        "SQL_C_INTERVAL_DAY_TO_MINUTE" => Ok(SQL_C_INTERVAL_DAY_TO_MINUTE),
+        "SQL_C_INTERVAL_DAY_TO_SECOND" => Ok(SQL_C_INTERVAL_DAY_TO_SECOND),
+        "SQL_C_INTERVAL_HOUR_TO_MINUTE" => Ok(SQL_C_INTERVAL_HOUR_TO_MINUTE),
+        "SQL_C_INTERVAL_HOUR_TO_SECOND" => Ok(SQL_C_INTERVAL_HOUR_TO_SECOND),
+        "SQL_C_INTERVAL_MINUTE_TO_SECOND" => Ok(SQL_C_INTERVAL_MINUTE_TO_SECOND),
+        other => {
+            // An unknown C identifier is captured as a bare numeric `SQL_C(n)`
+            // so its error path can replay.
+            let number = other
+                .strip_prefix("SQL_C(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("unknown SQLGetData target type '{other}'"))?;
+            number
+                .parse::<SQLSMALLINT>()
+                .map_err(|_| format!("SQLGetData target type '{other}' is outside SQLSMALLINT"))
+        }
     }
 }
 
@@ -2617,6 +2689,18 @@ fn bind_target_type_code(name: &str) -> Result<SQLSMALLINT, String> {
         "SQL_C_NUMERIC" => SQL_C_NUMERIC,
         "SQL_C_GUID" => SQL_C_GUID,
         "SQL_C_INTERVAL_YEAR" => SQL_C_INTERVAL_YEAR,
+        "SQL_C_INTERVAL_MONTH" => SQL_C_INTERVAL_MONTH,
+        "SQL_C_INTERVAL_DAY" => SQL_C_INTERVAL_DAY,
+        "SQL_C_INTERVAL_HOUR" => SQL_C_INTERVAL_HOUR,
+        "SQL_C_INTERVAL_MINUTE" => SQL_C_INTERVAL_MINUTE,
+        "SQL_C_INTERVAL_SECOND" => SQL_C_INTERVAL_SECOND,
+        "SQL_C_INTERVAL_YEAR_TO_MONTH" => SQL_C_INTERVAL_YEAR_TO_MONTH,
+        "SQL_C_INTERVAL_DAY_TO_HOUR" => SQL_C_INTERVAL_DAY_TO_HOUR,
+        "SQL_C_INTERVAL_DAY_TO_MINUTE" => SQL_C_INTERVAL_DAY_TO_MINUTE,
+        "SQL_C_INTERVAL_DAY_TO_SECOND" => SQL_C_INTERVAL_DAY_TO_SECOND,
+        "SQL_C_INTERVAL_HOUR_TO_MINUTE" => SQL_C_INTERVAL_HOUR_TO_MINUTE,
+        "SQL_C_INTERVAL_HOUR_TO_SECOND" => SQL_C_INTERVAL_HOUR_TO_SECOND,
+        "SQL_C_INTERVAL_MINUTE_TO_SECOND" => SQL_C_INTERVAL_MINUTE_TO_SECOND,
         other => {
             let number = other
                 .strip_prefix("SQL_C(")
@@ -2794,6 +2878,16 @@ fn bound_value_result(binding: &BoundValue) -> serde_json::Value {
             "text".to_owned(),
             serde_json::json!(decode_target_text(binding.target_type, &binding.bytes)),
         );
+    } else if matches!(binding.target_type, SQL_C_BINARY | SQL_C_DEFAULT) {
+        // Binary and default targets have no fixed C type: the indicator is
+        // the byte count the driver made available, bounded by the buffer.
+        let available = available_bytes(binding.bytes.len(), binding.indicator.unwrap_or(0));
+        object.insert(
+            "hex".to_owned(),
+            serde_json::json!(hex_bytes(&binding.bytes[..available])),
+        );
+    } else if binding.target_type == SQL_C_NUMERIC {
+        insert_numeric_fields(&mut object, &binding.bytes);
     } else {
         object.insert(
             "hex".to_owned(),
@@ -2801,6 +2895,29 @@ fn bound_value_result(binding: &BoundValue) -> serde_json::Value {
         );
     }
     serde_json::Value::Object(object)
+}
+
+/// The leading bytes a binary or default target made available: the
+/// non-negative indicator, bounded by the allocation.
+fn available_bytes(allocation: usize, indicator: SQLLEN) -> usize {
+    if indicator <= 0 {
+        return 0;
+    }
+    usize::try_from(indicator)
+        .unwrap_or(usize::MAX)
+        .min(allocation)
+}
+
+/// Record the reference-defined fields of `SQL_NUMERIC_STRUCT`: the signed
+/// scale, the sign (1 positive, 0 negative), and the 16-byte little-endian
+/// scaled integer. The precision byte is driver-defined and omitted.
+fn insert_numeric_fields(object: &mut serde_json::Map<String, serde_json::Value>, bytes: &[u8]) {
+    let scale = bytes.get(1).map_or(0, |byte| i8::from_ne_bytes([*byte]));
+    let sign = bytes.get(2).copied().unwrap_or(0);
+    let val = bytes.get(3..19).unwrap_or(&[]);
+    object.insert("scale".to_owned(), serde_json::json!(scale));
+    object.insert("sign".to_owned(), serde_json::json!(sign));
+    object.insert("val".to_owned(), serde_json::json!(hex_bytes(val)));
 }
 
 /// Build the captured `result` shape: character targets report text, fixed
@@ -2819,6 +2936,18 @@ fn get_data_result(target_type: SQLSMALLINT, indicator: SQLLEN, bytes: &[u8]) ->
             "indicator": indicator,
             "text": decode_target_text(target_type, bytes),
         })
+    } else if matches!(target_type, SQL_C_BINARY | SQL_C_DEFAULT) {
+        // The indicator is the byte count the driver made available this call.
+        let available = available_bytes(bytes.len(), indicator);
+        serde_json::json!({
+            "indicator": indicator,
+            "hex": hex_bytes(&bytes[..available]),
+        })
+    } else if target_type == SQL_C_NUMERIC {
+        let mut object = serde_json::Map::new();
+        object.insert("indicator".to_owned(), serde_json::json!(indicator));
+        insert_numeric_fields(&mut object, bytes);
+        serde_json::Value::Object(object)
     } else {
         serde_json::json!({
             "indicator": indicator,
@@ -3421,12 +3550,9 @@ mod tests {
                             scenario.name, step.id
                         )
                     });
-                assert!(
-                    KNOWN_TARGET_TYPES.contains(&target_type),
-                    "{} / {}: unknown SQLGetData target type '{target_type}'",
-                    scenario.name,
-                    step.id
-                );
+                if let Err(error) = target_type_code(target_type) {
+                    panic!("{} / {}: {error}", scenario.name, step.id);
+                }
             }
         }
     }
@@ -3497,14 +3623,24 @@ mod tests {
                 "bind_col_across_close_cursor",
                 "bind_col_across_free_stmt_close",
                 "bind_col_after_disconnect",
+                "bind_col_binary_target",
+                "bind_col_binary_to_char",
                 "bind_col_bit_target",
                 "bind_col_char_target",
+                "bind_col_char_to_numeric",
+                "bind_col_char_to_temporal",
                 "bind_col_char_truncation",
+                "bind_col_decimal_to_char",
+                "bind_col_default_target",
                 "bind_col_deferred_c_types",
                 "bind_col_double_target",
+                "bind_col_guid_target",
                 "bind_col_integer_target",
+                "bind_col_interval_targets",
+                "bind_col_null_new_targets",
                 "bind_col_null_value",
                 "bind_col_null_value_no_indicator",
+                "bind_col_numeric_target",
                 "bind_col_rebind",
                 "bind_col_timestamp_target",
                 "bind_col_two_columns",
@@ -3686,19 +3822,32 @@ mod tests {
                 "get_cursor_name_zero_buffer_length",
                 "get_data_after_prepare",
                 "get_data_before_fetch",
+                "get_data_binary_target",
+                "get_data_binary_to_character",
                 "get_data_bit_targets",
                 "get_data_buffer_length_zero",
                 "get_data_by_column",
+                "get_data_char_to_numeric",
+                "get_data_char_to_numeric_invalid",
+                "get_data_char_to_temporal",
+                "get_data_char_to_temporal_invalid",
                 "get_data_decimal_targets",
+                "get_data_default_targets",
                 "get_data_double_targets",
                 "get_data_executed_no_result",
+                "get_data_guid_target",
                 "get_data_integer_targets",
+                "get_data_interval_invalid",
+                "get_data_interval_overflow",
+                "get_data_interval_targets",
                 "get_data_invalid_column",
                 "get_data_no_data_after_read",
                 "get_data_null_indicator",
                 "get_data_null_repeated",
                 "get_data_null_targets",
                 "get_data_null_value",
+                "get_data_numeric_target",
+                "get_data_read_state_fixed",
                 "get_data_timestamp_targets",
                 "get_data_truncation",
                 "get_data_varchar_to_wchar",

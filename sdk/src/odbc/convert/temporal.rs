@@ -11,6 +11,7 @@
 use flex_odbc_proto::TimestampValue;
 
 use super::types::{SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP};
+use super::value::valid_timestamp;
 use super::{Conversion, ConvertError, SQL_STATE_FRACTIONAL_TRUNCATION, TargetData};
 
 fn fixed(bytes: Vec<u8>, warning: Option<&'static str>) -> Conversion {
@@ -66,6 +67,94 @@ pub fn timestamp_to_fixed(
             "SQL timestamp to C type {target} has no defined conversion"
         ))),
     }
+}
+
+/// Convert character date/time/timestamp text to a date, time, or timestamp
+/// structure. Unparsable or out-of-range text is `22007`.
+pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
+    let timestamp = parse_timestamp_text(text.trim()).ok_or_else(|| {
+        ConvertError::invalid_datetime(format!(
+            "Invalid datetime value: {text:?} is not a valid date/time/timestamp literal"
+        ))
+    })?;
+    match target {
+        SQL_C_TYPE_DATE | SQL_C_TYPE_TIME | SQL_C_TYPE_TIMESTAMP => {
+            timestamp_to_fixed(&timestamp, target)
+        }
+        _ => Err(ConvertError::restricted(format!(
+            "SQL character data to C type {target} has no defined conversion"
+        ))),
+    }
+}
+
+fn parse_timestamp_text(text: &str) -> Option<TimestampValue> {
+    let (date_part, time_part) = match text.split_once(' ') {
+        Some((date, time)) => (date, Some(time)),
+        None if text.contains(':') => ("1970-01-01", Some(text)),
+        None => (text, None),
+    };
+    let (year, month, day) = parse_date(date_part)?;
+    let (hour, minute, second, nanosecond) = match time_part {
+        Some(time) => parse_time(time)?,
+        None => (0, 0, 0, 0),
+    };
+    let timestamp = TimestampValue {
+        year,
+        month,
+        day,
+        hour,
+        minute,
+        second,
+        nanosecond,
+    };
+    valid_timestamp(&timestamp).then_some(timestamp)
+}
+
+fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
+    let mut parts = text.split('-');
+    let year = parse_digits(parts.next()?, 4)?;
+    let month = parse_digits(parts.next()?, 2)?;
+    let day = parse_digits(parts.next()?, 2)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((i32::try_from(year).ok()?, month, day))
+}
+
+fn parse_time(text: &str) -> Option<(u32, u32, u32, u32)> {
+    let mut parts = text.split(':');
+    let hour = parse_digits(parts.next()?, 2)?;
+    let minute = parse_digits(parts.next()?, 2)?;
+    let second = parts.next()?;
+    if parts.next().is_some() {
+        return None;
+    }
+    let (second, fraction) = match second.split_once('.') {
+        Some((second, fraction)) => (second, Some(fraction)),
+        None => (second, None),
+    };
+    let second = parse_digits(second, 2)?;
+    let nanosecond = match fraction {
+        Some(fraction) => {
+            if fraction.is_empty()
+                || fraction.len() > 9
+                || !fraction.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            format!("{fraction:0<9}").parse().ok()?
+        }
+        None => 0,
+    };
+    Some((hour, minute, second, nanosecond))
+}
+
+fn parse_digits(text: &str, max_digits: usize) -> Option<u32> {
+    if text.is_empty() || text.len() > max_digits || !text.bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return None;
+    }
+    text.parse().ok()
 }
 
 #[cfg(test)]
@@ -146,6 +235,44 @@ mod tests {
                     .unwrap_err()
                     .sql_state,
                 "07006"
+            );
+        }
+    }
+
+    #[test]
+    fn character_text_parses_to_each_structure() {
+        assert_eq!(
+            bytes(text_to_fixed("2023-01-15", SQL_C_TYPE_DATE).unwrap()),
+            [0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00]
+        );
+        assert_eq!(
+            bytes(text_to_fixed("10:30:00", SQL_C_TYPE_TIME).unwrap()),
+            [10, 0, 30, 0, 0, 0]
+        );
+        assert_eq!(
+            bytes(text_to_fixed("2023-01-15 10:30:00", SQL_C_TYPE_TIMESTAMP).unwrap()),
+            [
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0x0a, 0x00, 0x1e, 0x00, 0, 0, 0, 0, 0, 0
+            ]
+        );
+
+        let conversion = text_to_fixed("2023-01-15 10:30:00", SQL_C_TYPE_DATE).unwrap();
+        assert_eq!(conversion.warning, Some("01S07"));
+        assert_eq!(bytes(conversion), [0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00]);
+    }
+
+    #[test]
+    fn invalid_character_datetime_text_is_22007() {
+        for (text, target) in [
+            ("2023-13-45", SQL_C_TYPE_TIMESTAMP),
+            ("2023-02-29", SQL_C_TYPE_DATE),
+            ("25:00:00", SQL_C_TYPE_TIME),
+            ("not a date", SQL_C_TYPE_TIMESTAMP),
+        ] {
+            assert_eq!(
+                text_to_fixed(text, target).unwrap_err().sql_state,
+                "22007",
+                "{text}"
             );
         }
     }

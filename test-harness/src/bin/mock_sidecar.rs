@@ -126,6 +126,10 @@ const SQL_VARCHAR: i32 = 12;
 const SQL_BIT: i32 = -7;
 const SQL_NULLABLE: i32 = 1;
 const SQL_DOUBLE: i32 = 8;
+const SQL_BINARY: i32 = -2;
+/// SQL_GUID. The wire has no GUID variant, so a GUID cell carries the canonical
+/// 16 bytes as the binary family.
+const SQL_GUID: i32 = -11;
 
 /// The sample catalog's tables, in the reference's `TABLE_TYPE`, `TABLE_CAT`,
 /// `TABLE_SCHEM`, `TABLE_NAME` order. The mock has no catalog or schema, so
@@ -806,6 +810,242 @@ const REPLAY_CASES: &[GoldenCase] = &[
             nullable: false,
         }],
         rows: &[],
+    },
+    // New source families for the remaining SQL-to-C targets. A binary or GUID
+    // cell carries the canonical bytes; the character cells carry the numeric,
+    // temporal, and interval text the conversion parses.
+    GoldenCase {
+        sql: "select cast(0x0001ff as varbinary(3)) as bin_value",
+        columns: &[GoldenColumn {
+            name: "bin_value",
+            type_code: SQL_BINARY,
+            column_size: 3,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["0001ff"]],
+    },
+    GoldenCase {
+        sql: "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value",
+        columns: &[GoldenColumn {
+            name: "guid_value",
+            type_code: SQL_GUID,
+            column_size: 36,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["6f9619ff8b86d011b42d00c04fc964ff"]],
+    },
+    GoldenCase {
+        sql: "select cast('1234.56' as varchar(20)) as num_text",
+        columns: &[GoldenColumn {
+            name: "num_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["1234.56"]],
+    },
+    GoldenCase {
+        sql: "select cast('12x' as varchar(20)) as num_text",
+        columns: &[GoldenColumn {
+            name: "num_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["12x"]],
+    },
+    GoldenCase {
+        sql: "select cast('2023-01-15' as varchar(20)) as date_text",
+        columns: &[GoldenColumn {
+            name: "date_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["2023-01-15"]],
+    },
+    GoldenCase {
+        sql: "select cast('10:30:00' as varchar(20)) as time_text",
+        columns: &[GoldenColumn {
+            name: "time_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["10:30:00"]],
+    },
+    GoldenCase {
+        sql: "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text",
+        columns: &[GoldenColumn {
+            name: "ts_text",
+            type_code: SQL_VARCHAR,
+            column_size: 30,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["2023-01-15 10:30:00"]],
+    },
+    GoldenCase {
+        sql: "select cast('2023-13-45' as varchar(20)) as bad_text",
+        columns: &[GoldenColumn {
+            name: "bad_text",
+            type_code: SQL_VARCHAR,
+            column_size: 20,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["2023-13-45"]],
+    },
+    GoldenCase {
+        sql: "select 'INTERVAL ''163'' YEAR' as iv_text",
+        columns: &[GoldenColumn {
+            name: "iv_text",
+            type_code: SQL_VARCHAR,
+            column_size: 22,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["INTERVAL '163' YEAR"]],
+    },
+    GoldenCase {
+        sql: "select 'INTERVAL ''abc'' YEAR' as iv_text",
+        columns: &[GoldenColumn {
+            name: "iv_text",
+            type_code: SQL_VARCHAR,
+            column_size: 22,
+            decimal_digits: 0,
+            nullable: false,
+        }],
+        rows: &[&["INTERVAL 'abc' YEAR"]],
+    },
+    GoldenCase {
+        sql: "select 'INTERVAL ''63'' YEAR' as c1, \
+              'INTERVAL ''11'' MONTH' as c2, \
+              'INTERVAL ''63'' DAY' as c3, \
+              'INTERVAL ''12'' HOUR' as c4, \
+              'INTERVAL ''39'' MINUTE' as c5, \
+              'INTERVAL ''59.163'' SECOND(3)' as c6, \
+              'INTERVAL ''63-11'' YEAR TO MONTH' as c7, \
+              'INTERVAL ''63 12'' DAY TO HOUR' as c8, \
+              'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, \
+              'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, \
+              'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, \
+              'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, \
+              'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13",
+        columns: &[
+            GoldenColumn {
+                name: "c1",
+                type_code: SQL_VARCHAR,
+                column_size: 22,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c2",
+                type_code: SQL_VARCHAR,
+                column_size: 24,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c3",
+                type_code: SQL_VARCHAR,
+                column_size: 21,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c4",
+                type_code: SQL_VARCHAR,
+                column_size: 22,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c5",
+                type_code: SQL_VARCHAR,
+                column_size: 24,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c6",
+                type_code: SQL_VARCHAR,
+                column_size: 30,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c7",
+                type_code: SQL_VARCHAR,
+                column_size: 32,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c8",
+                type_code: SQL_VARCHAR,
+                column_size: 30,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c9",
+                type_code: SQL_VARCHAR,
+                column_size: 33,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c10",
+                type_code: SQL_VARCHAR,
+                column_size: 42,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c11",
+                type_code: SQL_VARCHAR,
+                column_size: 33,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c12",
+                type_code: SQL_VARCHAR,
+                column_size: 39,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "c13",
+                type_code: SQL_VARCHAR,
+                column_size: 37,
+                decimal_digits: 0,
+                nullable: false,
+            },
+        ],
+        rows: &[&[
+            "INTERVAL '63' YEAR",
+            "INTERVAL '11' MONTH",
+            "INTERVAL '63' DAY",
+            "INTERVAL '12' HOUR",
+            "INTERVAL '39' MINUTE",
+            "INTERVAL '59.163' SECOND(3)",
+            "INTERVAL '63-11' YEAR TO MONTH",
+            "INTERVAL '63 12' DAY TO HOUR",
+            "INTERVAL '63 12:39' DAY TO MINUTE",
+            "INTERVAL '63 12:39:59.163' DAY TO SECOND(3)",
+            "INTERVAL '12:39' HOUR TO MINUTE",
+            "INTERVAL '12:39:59.163' HOUR TO SECOND(3)",
+            "INTERVAL '39:59.163' MINUTE TO SECOND(3)",
+        ]],
     },
 ];
 
@@ -2240,12 +2480,30 @@ fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
         ),
         SQL_BIT => value::Kind::Bit(matches!(text.to_ascii_lowercase().as_str(), "true" | "1")),
         SQL_TYPE_TIMESTAMP => value::Kind::Timestamp(parse_timestamp(text)),
+        SQL_BINARY | SQL_GUID => value::Kind::Binary(parse_hex_bytes(text)),
         _ => value::Kind::Text(text.to_owned()),
     };
     Cell {
         null: false,
         value: Some(Value { kind: Some(kind) }),
     }
+}
+
+/// Decode a lowercase hex literal into the raw bytes a binary or GUID cell
+/// carries. A GUID is the canonical 16 bytes (the host reorders them into the
+/// SQLGUID layout); a binary value is the byte string itself.
+fn parse_hex_bytes(text: &str) -> Vec<u8> {
+    assert!(
+        text.len() % 2 == 0,
+        "hex literal {text:?} must have an even number of digits"
+    );
+    (0..text.len())
+        .step_by(2)
+        .map(|index| {
+            u8::from_str_radix(&text[index..index + 2], 16)
+                .unwrap_or_else(|error| panic!("invalid hex literal {text:?}: {error}"))
+        })
+        .collect()
 }
 
 fn parse_decimal_unscaled(text: &str, scale: i32) -> i64 {

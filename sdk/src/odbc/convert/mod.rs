@@ -3,8 +3,11 @@
 //! The wire carries a typed `Cell`; this module turns it into [`SqlValue`],
 //! validating it against the column's SQL type, and converts it to the C
 //! target the application requests. The canonical matrix lives in `to_c.rs`
-//! with the per-family helpers in `numeric.rs`, `temporal.rs`, and `text.rs`.
+//! with the per-family helpers in `numeric.rs`, `temporal.rs`, `text.rs`,
+//! `guid.rs`, and `interval.rs`.
 
+pub mod guid;
+pub mod interval;
 pub mod numeric;
 pub mod parameter;
 pub mod temporal;

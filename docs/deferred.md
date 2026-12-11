@@ -2361,7 +2361,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   Spec: `docs/test-specs/phase-5/sql-array-binding.md`.
 - Needed: none.
 
-### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — open
+### 2026-12-02 — SQLBindCol deferred C targets are captured only at bind time — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
 - Observed: `bind_col_deferred_c_types` shows SQL Server accepts
   `SQL_C_DEFAULT`, `SQL_C_BINARY`, `SQL_C_NUMERIC`, `SQL_C_GUID`, and
@@ -2370,9 +2370,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: [SQLBindCol
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
   and the C data-type appendices.
-- Needed: capture the fetch conversions (and the required buffer layouts, for
-  example `SQL_NUMERIC_STRUCT` and interval structs) when those C targets land;
-  the current scenarios pin only that the bind itself succeeds.
+- Resolved (2026-12-11): the remaining SQL-to-C targets landed, so the bound
+  fetch now converts `SQL_C_DEFAULT` (the appendix default for the column's
+  type), `SQL_C_BINARY`, `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`, `SQL_C_GUID`,
+  every `SQL_C_INTERVAL_*`/`SQL_INTERVAL_STRUCT`, character-to-numeric and
+  character-to-temporal parsing, and numeric/temporal/binary/GUID-to-character
+  rendering through the shared conversion matrix. The fetch conversions are
+  captured by the `bind_col_*` scenarios in
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`.
 
 ### 2026-12-02 — Bound SQL_C_CHAR truncation indicator is a SQL Server source length — resolved
 - Found by: tester, while capturing `SQLBindCol` (Phase 2)
@@ -2853,6 +2858,132 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `docs/test-specs/phase-2/sql-get-data.md` and deterministic unit tests with a
   synthetic lead-byte predicate. `SQL_C_WCHAR` pair safety and the one-shot
   bound-column truncation are unchanged. No baseline or replay change.
+
+### 2026-12-11 — SQL_C_DEFAULT for SQL_WVARCHAR: reference SQL_C_WCHAR vs capture SQL_C_CHAR — open (deviation)
+- Found by: tester, while capturing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_default_wvarchar_deviation` reads a `SQL_WVARCHAR` column
+  with `SQL_C_DEFAULT` and SQLSRV32 returns ANSI `"Alice"` (indicator 5);
+  `bind_col_default_wvarchar_deviation` binds the same and the bound buffer
+  holds ANSI bytes. The default C data type appendix maps `SQL_WVARCHAR` to
+  `SQL_C_WCHAR`.
+- Expected: [Default C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/default-c-data-types?view=sql-server-ver17),
+  which the host follows (wide text).
+- Needed: the two scenarios are `PENDING_REPLAY` with the deviation reason; the
+  host expectation is the reference's wide result. Resolve by capturing a
+  driver that follows the appendix, or keep the deviation permanently.
+
+### 2026-12-11 — SQL_C_DEFAULT for SQL_UNIQUEIDENTIFIER: reference SQL_C_GUID vs capture SQL_C_CHAR — open (deviation)
+- Found by: tester, while capturing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_default_guid_deviation` reads a `uniqueidentifier`
+  column with `SQL_C_DEFAULT`; SQLSRV32 returns the 36-character text form
+  (`6F9619FF-8B86-D011-B42D-00C04FC964FF`, indicator 36). The default C data
+  type appendix maps `SQL_GUID` to `SQL_C_GUID`.
+- Expected: [Default C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/default-c-data-types?view=sql-server-ver17),
+  which the host follows (16-byte `SQLGUID`).
+- Needed: the scenario is `PENDING_REPLAY` with the deviation reason; the host
+  expectation is the reference's `SQL_C_GUID` result.
+
+### 2026-12-11 — SQLSRV32 continues a character part read across C targets — open (deviation)
+- Found by: tester, while capturing the SQLGetData read state (Phase 2)
+- Observed: `get_data_read_state_character_targets` reads `"Alice"` as
+  `SQL_C_CHAR` in a 4-byte buffer (`"Al"`, indicator 8), then reads the same
+  column as `SQL_C_WCHAR`; SQLSRV32 continues the part and returns `"ice"`
+  (indicator 6). The host restarts the part read for a different target, so the
+  second call returns the wide text from the beginning.
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData", which keys the unread part by the call's
+  `TargetType`; the host's per-(column, target) restart follows it.
+- Needed: `PENDING_REPLAY` with the deviation reason; do not adopt the SQL
+  Server continuation as the host expectation.
+
+### 2026-12-11 — SQLSRV32 rejects returning to an earlier column with 07009 — open (deviation)
+- Found by: tester, while capturing the SQLGetData read state (Phase 2)
+- Observed: `get_data_read_state_column_switch` reads column 1, then column 2,
+  then column 1 again; SQLSRV32 returns `SQL_ERROR`/`07009` on the return to
+  column 1. It does not advertise `SQL_GD_ANY_ORDER`. The host advertises
+  `SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER` and, per the reference, switching
+  columns resets the read so the earlier column starts again.
+- Expected: [SQLGetData reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData" and the `SQL_GD_ANY_ORDER` `SQLGetInfo`
+  capability; the host follows the reference.
+- Needed: `PENDING_REPLAY` with the deviation reason; do not drop
+  `SQL_GD_ANY_ORDER` to match the capture.
+
+### 2026-12-11 — SQLSRV32 rejects a GUID target on a NULL column — open (deviation)
+- Found by: coder, implementing the remaining SQL-to-C targets (Phase 2)
+- Observed: `get_data_null_new_targets` reads a NULL INTEGER column with
+  `SQL_C_GUID`; SQLSRV32 returns `SQL_ERROR`/`07006`, validating the
+  target/source pair before the NULL check. The same scenario's
+  `SQL_C_BINARY`, `SQL_C_NUMERIC`, and `SQL_C_INTERVAL_YEAR` reads return
+  `SQL_SUCCESS` with `SQL_NULL_DATA`.
+- Expected: [SQLGetData
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  "Retrieving Data with SQLGetData", which handles NULL data first: the driver
+  sets `*StrLen_or_IndPtr` to `SQL_NULL_DATA` and returns `SQL_SUCCESS` for
+  every target. The host follows the reference.
+- Needed: the scenario is `PENDING_REPLAY` with the deviation reason; do not
+  validate the target/source pair before the NULL check.
+
+### 2026-12-11 — GUID source truncation returns 01004 instead of 22003 — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `to_c.rs` converts a GUID source to `SQL_C_CHAR`/`SQL_C_WCHAR` with
+  right truncation (`01004`) when `BufferLength < 37`, and to `SQL_C_BINARY`
+  with `01004` when `BufferLength < 16`.
+- Expected: the [SQL to C: GUID](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-guid?view=sql-server-ver17)
+  table requires `22003` and leaves the target undefined when the full form
+  does not fit.
+- Needed: a GUID-specific buffer rule returning `22003`; no captured scenario
+  exercises a short buffer.
+
+### 2026-12-11 — SQL_C_BINARY accepts only the binary source family — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `SQL_C_BINARY` converts only a `SqlValue::Binary` source; a
+  character or exact-numeric source is `07006`.
+- Expected: the SQL-to-C Character and Numeric tables define character and
+  exact-numeric to `SQL_C_BINARY`; the host should convert them or return
+  `HYC00` for a reference-defined conversion it does not implement.
+- Needed: convert those sources to raw bytes, or return `HYC00`; no captured
+  scenario exercises the pair.
+
+### 2026-12-11 — Exact numeric to a single-field interval C type is 07006 — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: an exact numeric source to a single-field `SQL_C_INTERVAL_*` target
+  returns `07006`.
+- Expected: the SQL-to-C Numeric table defines the conversion with `22015` for
+  leading-field loss and `01S07` for fractional truncation.
+- Needed: implement the conversion; no captured scenario exercises it.
+
+### 2026-12-11 — Mismatched date/time text to a temporal struct succeeds with defaults — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: time-only text to `SQL_C_TYPE_DATE` and date-only text to
+  `SQL_C_TYPE_TIME` succeed with default fields; time-only text to
+  `SQL_C_TYPE_TIMESTAMP` uses 1970-01-01 for the date.
+- Expected: the SQL-to-C Character table requires `22018` for a value that is
+  not a valid literal of the target, and its timestamp footnote uses the
+  current date for a time-only value.
+- Needed: reject the mismatched values with `22018` and use the current date;
+  no captured scenario exercises them.
+
+### 2026-12-11 — Character to SQL_C_NUMERIC rejects more than 19 digits — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `numeric.rs` parses the character magnitude through `i64` and
+  returns `22003` above 19 digits, though `SQL_NUMERIC_STRUCT`'s 16-byte
+  magnitude holds up to 38 digits.
+- Expected: the [SQL to C: Numeric](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17)
+  table converts the full precision of the target.
+- Needed: parse the numeric-struct magnitude into `u128`; no captured scenario
+  exercises more than 19 digits.
+
+### 2026-12-11 — Invalid datetime text: SQLGetData 22007 vs SQL-to-C Character 22018 — open (reference conflict)
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: the SQLGetData SQLSTATE table's `22007` covers a character column
+  returned to a date/time/timestamp structure with an invalid value; the SQL
+  to C: Character appendix names `22018` for the same case. The spec and the
+  host use `22007`.
+- Expected: the two reference pages conflict; `22007` is the SQLGetData-specific
+  answer and is kept.
+- Needed: record the conflict in the spec's Conflicts / pending section; no
+  behavior change unless the reference is clarified.
 
 ## SQLFreeStmt (Phase 0)
 

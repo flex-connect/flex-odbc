@@ -11,8 +11,9 @@
 
 use flex_odbc_proto::{Cell, TimestampValue};
 
-use super::ConvertError;
+use super::types::SQL_GUID;
 use super::value::SqlValue;
+use super::{ConvertError, guid};
 
 /// Converted-character SQLSTATE categories that shape the buffer-length rules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -123,10 +124,25 @@ pub fn render_character_text(
             render_timestamp_text(timestamp, column.decimal_digits)?,
             CharacterSource::Timestamp,
         )),
-        SqlValue::Binary(_) => Err(ConvertError::restricted(
-            "SQL_C_CHAR conversion for binary data is not implemented",
-        )),
+        SqlValue::Binary(bytes) => {
+            if column.type_code == i32::from(SQL_GUID) {
+                let text = guid::render_text(bytes).ok_or_else(|| {
+                    ConvertError::protocol("a GUID value is not 16 bytes".to_owned())
+                })?;
+                return Ok((text, CharacterSource::Character));
+            }
+            Ok((render_hex(bytes), CharacterSource::Character))
+        }
     }
+}
+
+/// Uppercase hexadecimal text, two characters per byte.
+fn render_hex(bytes: &[u8]) -> String {
+    let mut text = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        text.push_str(&format!("{byte:02X}"));
+    }
+    text
 }
 
 /// The canonical timestamp text: `YYYY-MM-DD HH:MM:SS` followed by a dot and
@@ -326,6 +342,36 @@ mod tests {
 
         let null = render_sql_c_char(&SqlValue::Null);
         assert_eq!(null.expect_err("null").sql_state, "HY000");
+    }
+
+    #[test]
+    fn binary_renders_uppercase_hex_and_guid_renders_canonical_text() {
+        use super::render_character_text;
+        use crate::odbc::convert::text::CharacterSource;
+
+        let binary_column = flex_odbc_proto::Column {
+            name: "b".to_owned(),
+            type_code: i32::from(crate::odbc::convert::types::SQL_BINARY),
+            ..Default::default()
+        };
+        let (text, source) =
+            render_character_text(&SqlValue::Binary(vec![0x00, 0x01, 0xff]), &binary_column)
+                .unwrap();
+        assert_eq!(text, "0001FF");
+        assert_eq!(source, CharacterSource::Character);
+
+        let guid_column = flex_odbc_proto::Column {
+            name: "g".to_owned(),
+            type_code: i32::from(crate::odbc::convert::types::SQL_GUID),
+            ..Default::default()
+        };
+        let canonical = [
+            0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ];
+        let (text, _) =
+            render_character_text(&SqlValue::Binary(canonical.to_vec()), &guid_column).unwrap();
+        assert_eq!(text, "6F9619FF-8B86-D011-B42D-00C04FC964FF");
     }
 
     #[test]

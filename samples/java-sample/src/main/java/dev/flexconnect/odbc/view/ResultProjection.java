@@ -69,6 +69,9 @@ public final class ResultProjection {
         if (cell instanceof DataCell.TextCell text) {
             return value.setText(text.value()).build();
         }
+        if (cell instanceof DataCell.BinaryCell binary) {
+            return value.setBinary(com.google.protobuf.ByteString.copyFrom(binary.value())).build();
+        }
         if (cell instanceof DataCell.TimestampCell timestamp) {
             TimestampValue model = timestamp.value();
             return value.setTimestamp(

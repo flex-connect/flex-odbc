@@ -10,7 +10,7 @@ use flex_odbc_proto::{Column, Page, Result as ResultMeta, Row};
 use crate::odbc::SQLSMALLINT;
 use crate::odbc::convert::TargetData;
 use crate::odbc::convert::text::ansi_part_boundary;
-use crate::odbc::convert::types::{c_type_size, is_deferred_c_type, is_known_c_type};
+use crate::odbc::convert::types::{c_type_size, is_known_c_type};
 use crate::odbc::convert::{
     SQL_STATE_FRACTIONAL_TRUNCATION, SQL_STATE_STRING_TRUNCATION, SqlValue, convert,
     value_from_cell,
@@ -700,14 +700,6 @@ impl ResultSet {
             );
             return SQL_ERROR;
         }
-        if is_deferred_c_type(target_type) {
-            diags.set(
-                "HYC00",
-                0,
-                format!("Optional feature not implemented: C type {target_type} is not supported"),
-            );
-            return SQL_ERROR;
-        }
         if buffer_length < 0 {
             diags.set("HY090", 0, "Invalid string or buffer length");
             return SQL_ERROR;
@@ -816,6 +808,22 @@ impl ResultSet {
                     return SQL_SUCCESS_WITH_INFO;
                 }
                 SQL_SUCCESS
+            }
+            TargetData::Binary(bytes) => {
+                // SAFETY: the caller guarantees the binary target is writable
+                // for `buffer_length` bytes.
+                unsafe {
+                    write_binary(
+                        &mut self.cursor,
+                        diags,
+                        target_value,
+                        buffer_length,
+                        length_or_indicator,
+                        bytes,
+                        conversion.warning,
+                        fresh,
+                    )
+                }
             }
             TargetData::Char(text) => {
                 // SAFETY: the caller guarantees the character target is writable
@@ -976,6 +984,32 @@ impl ResultSet {
                             "Conversion warning"
                         };
                         diags.push(warning, 0, message);
+                        outcome = RowOutcome::SuccessWithInfo;
+                    }
+                }
+                TargetData::Binary(bytes) => {
+                    let capacity = usize::try_from(binding.buffer_length.max(0)).unwrap_or(0);
+                    let copied = capacity.min(bytes.len());
+                    if copied > 0 {
+                        // SAFETY: the caller guarantees `BufferLength` writable
+                        // bytes for a binary target, and `copied <= capacity`.
+                        unsafe {
+                            std::ptr::copy_nonoverlapping(bytes.as_ptr(), target_value, copied);
+                        }
+                    }
+                    if indicator != 0 {
+                        // SAFETY: as above, for the writable indicator. A bind
+                        // offset may leave it unaligned.
+                        unsafe {
+                            (indicator as *mut SQLLEN).write_unaligned(bytes.len() as SQLLEN)
+                        };
+                    }
+                    if copied < bytes.len() {
+                        diags.push(
+                            SQL_STATE_STRING_TRUNCATION,
+                            0,
+                            "String data, right truncated",
+                        );
                         outcome = RowOutcome::SuccessWithInfo;
                     }
                 }
@@ -1320,6 +1354,76 @@ unsafe fn write_character(
         return SQL_SUCCESS_WITH_INFO;
     }
     if remaining > capacity_bytes || buffer_length < unit as SQLLEN {
+        diags.push(
+            SQL_STATE_STRING_TRUNCATION,
+            0,
+            "String data, right truncated",
+        );
+        return SQL_SUCCESS_WITH_INFO;
+    }
+    SQL_SUCCESS
+}
+
+/// Copy the next part of a `SQL_C_BINARY` value and report its indicator,
+/// truncation warning, and consumption.
+///
+/// A binary target copies at most `BufferLength` bytes with no NUL terminator.
+/// The indicator is the number of bytes available at the start of the call;
+/// `01004` marks a call that returned fewer than that.
+#[allow(clippy::too_many_arguments)]
+unsafe fn write_binary(
+    cursor: &mut Cursor,
+    diags: &DiagSink,
+    target_value: SQLPOINTER,
+    buffer_length: SQLLEN,
+    length_or_indicator: *mut SQLLEN,
+    bytes: Vec<u8>,
+    warning: Option<&'static str>,
+    fresh: bool,
+) -> SQLRETURN {
+    let Some(state) = cursor.read_state.as_mut() else {
+        diags.set("HY000", 0, "Internal error: no SQLGetData read state");
+        return SQL_ERROR;
+    };
+    if state.offset > bytes.len() {
+        state.offset = bytes.len();
+    }
+    if !fresh && state.offset >= bytes.len() {
+        state.consumed = true;
+        diags.record_return(SQL_NO_DATA);
+        return SQL_NO_DATA;
+    }
+
+    let offset = state.offset;
+    let remaining = bytes.len() - offset;
+    let capacity = usize::try_from(buffer_length.max(0)).unwrap_or(0);
+    let copied = capacity.min(remaining);
+    if copied > 0 {
+        // SAFETY: the caller guarantees the target buffer is writable for
+        // `buffer_length` bytes, and `copied <= buffer_length`.
+        unsafe {
+            std::ptr::copy_nonoverlapping(
+                bytes.as_ptr().add(offset),
+                target_value as *mut u8,
+                copied,
+            );
+        }
+    }
+    state.offset += copied;
+    if copied == remaining {
+        state.consumed = true;
+    }
+
+    if !length_or_indicator.is_null() {
+        // SAFETY: as above.
+        unsafe { *length_or_indicator = remaining as SQLLEN };
+    }
+
+    if let Some(warning) = warning {
+        diags.push(warning, 0, "Fractional truncation");
+        return SQL_SUCCESS_WITH_INFO;
+    }
+    if copied < remaining {
         diags.push(
             SQL_STATE_STRING_TRUNCATION,
             0,

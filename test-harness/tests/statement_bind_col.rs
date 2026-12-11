@@ -10,7 +10,8 @@ use std::ffi::c_void;
 
 use flex_odbc::odbc::convert::types::{
     SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_GUID,
-    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME,
+    SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
 };
 use flex_odbc_test_harness::*;
 
@@ -18,11 +19,21 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const NAME_QUERY: &[u8] = b"select name from customers order by customer_id\0";
+const DECIMAL_QUERY: &[u8] = b"select credit_limit from customers order by customer_id\0";
 const RATING_QUERY: &[u8] = b"select rating from customers order by customer_id\0";
 const ACTIVE_QUERY: &[u8] = b"select active from customers order by customer_id\0";
 const CREATED_AT_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
 const TWO_COLUMN_QUERY: &[u8] = b"select customer_id, name from customers order by customer_id\0";
 const NULL_QUERY: &[u8] = b"select cast(null as int) as nullable_value\0";
+const BINARY_QUERY: &[u8] = b"select cast(0x0001ff as varbinary(3)) as bin_value\0";
+const GUID_QUERY: &[u8] =
+    b"select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value\0";
+const NUM_TEXT_QUERY: &[u8] = b"select cast('1234.56' as varchar(20)) as num_text\0";
+const BAD_NUM_TEXT_QUERY: &[u8] = b"select cast('12x' as varchar(20)) as num_text\0";
+const DATE_TEXT_QUERY: &[u8] = b"select cast('2023-01-15' as varchar(20)) as date_text\0";
+const TIME_TEXT_QUERY: &[u8] = b"select cast('10:30:00' as varchar(20)) as time_text\0";
+const BAD_TS_TEXT_QUERY: &[u8] = b"select cast('2023-13-45' as varchar(20)) as bad_text\0";
+const INTERVAL_QUERY: &[u8] = b"select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -65,6 +76,14 @@ fn bind(
 
 fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
+}
+
+/// Decode a lowercase or uppercase hex string into bytes.
+fn hex(text: &str) -> Vec<u8> {
+    text.as_bytes()
+        .chunks_exact(2)
+        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+        .collect()
 }
 
 #[test]
@@ -159,6 +178,161 @@ fn statement_bind_col() {
             "target {target_type}"
         );
     }
+
+    // --- The remaining target families ------------------------------------
+    // SQL_C_DEFAULT resolves from the column's concise SQL type; the numeric,
+    // GUID, interval, binary, and character-parsed targets convert through the
+    // same matrix as SQLGetData.
+    for (query, target_type, buffer_length, expected) in [
+        (
+            CUSTOMER_QUERY,
+            SQL_C_DEFAULT,
+            64,
+            1_i32.to_le_bytes().to_vec(),
+        ),
+        (DECIMAL_QUERY, SQL_C_DEFAULT, 64, b"5000.00".to_vec()),
+        (
+            DECIMAL_QUERY,
+            SQL_C_NUMERIC,
+            0,
+            hex("04000188130000000000000000000000000000"),
+        ),
+        (
+            GUID_QUERY,
+            SQL_C_GUID,
+            0,
+            hex("ff19966f868b11d0b42d00c04fc964ff"),
+        ),
+        (
+            GUID_QUERY,
+            SQL_C_BINARY,
+            16,
+            hex("ff19966f868b11d0b42d00c04fc964ff"),
+        ),
+        (
+            GUID_QUERY,
+            SQL_C_DEFAULT,
+            16,
+            hex("ff19966f868b11d0b42d00c04fc964ff"),
+        ),
+        (BINARY_QUERY, SQL_C_BINARY, 16, hex("0001ff")),
+        (BINARY_QUERY, SQL_C_CHAR, 64, b"0001FF".to_vec()),
+        (
+            GUID_QUERY,
+            SQL_C_CHAR,
+            64,
+            b"6F9619FF-8B86-D011-B42D-00C04FC964FF".to_vec(),
+        ),
+        (
+            INTERVAL_QUERY,
+            SQL_C_INTERVAL_YEAR,
+            0,
+            hex("01000000000000003f00000000000000000000000000000000000000"),
+        ),
+        (
+            NUM_TEXT_QUERY,
+            SQL_C_DOUBLE,
+            0,
+            1234.56_f64.to_le_bytes().to_vec(),
+        ),
+        (DATE_TEXT_QUERY, SQL_C_TYPE_DATE, 0, hex("e70701000f00")),
+        (TIME_TEXT_QUERY, SQL_C_TYPE_TIME, 0, hex("0a001e000000")),
+    ] {
+        reexecute(stmt, query);
+        data = [0xAAu8; 64];
+        indicator = 0;
+        assert_eq!(
+            bind(
+                stmt,
+                1,
+                target_type,
+                data.as_mut_ptr().cast(),
+                buffer_length,
+                &mut indicator,
+            ),
+            SQL_SUCCESS,
+            "bind target {target_type}"
+        );
+        assert_eq!(fetch(stmt), SQL_SUCCESS, "fetch target {target_type}");
+        assert_eq!(
+            (indicator, &data[..expected.len()]),
+            (expected.len() as SQLLEN, expected.as_slice()),
+            "target {target_type}"
+        );
+    }
+
+    // Character numeric text into an integer target warns 01S07.
+    reexecute(stmt, NUM_TEXT_QUERY);
+    data = [0xAAu8; 64];
+    indicator = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            data.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S07", "bound text fraction");
+    assert_eq!(
+        (indicator, &data[..4]),
+        (4, 1234_i32.to_le_bytes().as_slice())
+    );
+
+    // A bound SQL_C_BINARY buffer reports the full length and warns 01004 when
+    // the buffer is too small.
+    reexecute(stmt, BINARY_QUERY);
+    let mut short = [0xAAu8; 2];
+    indicator = 0;
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_BINARY,
+            short.as_mut_ptr().cast(),
+            short.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_SUCCESS_WITH_INFO);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "bound binary truncation");
+    assert_eq!((indicator, &short), (3, &[0x00, 0x01]));
+
+    // Invalid character numeric and temporal text fails the bound fetch.
+    reexecute(stmt, BAD_NUM_TEXT_QUERY);
+    data = [0xAAu8; 64];
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_SLONG,
+            data.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22018", "bound invalid numeric");
+    reexecute(stmt, BAD_TS_TEXT_QUERY);
+    assert_eq!(
+        bind(
+            stmt,
+            1,
+            SQL_C_TYPE_DATE,
+            data.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(fetch(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "22007", "bound invalid temporal");
 
     // --- Two columns in one fetch -----------------------------------------
     reexecute(stmt, TWO_COLUMN_QUERY);
@@ -427,8 +601,7 @@ fn statement_bind_col() {
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07009", "out of range");
 
-    // Unknown and deferred C targets: 9999 is HY003; the deferred targets
-    // bind successfully against the INTEGER column.
+    // Unknown C targets are HY003; every reference-defined target binds.
     reexecute(stmt, CUSTOMER_QUERY);
     assert_eq!(
         bind(
@@ -459,7 +632,7 @@ fn statement_bind_col() {
                 &mut indicator,
             ),
             SQL_SUCCESS,
-            "deferred target {target_type}"
+            "target {target_type}"
         );
     }
 
