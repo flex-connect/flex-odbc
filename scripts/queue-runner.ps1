@@ -86,17 +86,27 @@ the gate result without hand-editing the queue. Do not hand-edit `tasks.json`.
 
 Pass the same absolute `-QueuePath` from every lane worktree. It selects the
 shared queue file, its `tasks.json.lock`, and its `logs/` directory; a relative
-path would resolve inside each worktree's own `target/`. Start both lanes
-concurrently from the primary checkout, one in each PowerShell window:
+path would resolve inside each worktree's own `target/`. The runner may be
+launched from either checkout (lane N is resolved from the primary checkout via
+`git rev-parse --git-common-dir`), but an omitted `-QueuePath` defaults to the
+queue beside the script, which in a lane worktree is that worktree's own
+`target/`. Always pass the absolute primary-checkout path so both lanes and
+every `-Checkpoint` see one queue.
 
-    .\scripts\queue-runner.ps1 -QueueNumber 1 -QueuePath '.\target\queue\tasks.json'
-    .\scripts\queue-runner.ps1 -QueueNumber 2 -QueuePath '.\target\queue\tasks.json'
+Start the lanes with `scripts/start-lanes.ps1`, the supported method: one
+standalone `pwsh` or Windows Terminal window per lane from the primary
+checkout, outside VS Code and the Claude Code session.
 
-The runner may be launched from either checkout (lane N is resolved from the
-primary checkout via `git rev-parse --git-common-dir`), but an omitted
-`-QueuePath` defaults to the queue beside the script, which in a lane worktree
-is that worktree's own `target/`. Always pass the absolute primary-checkout
-path so both lanes and every `-Checkpoint` see one queue.
+    .\scripts\start-lanes.ps1
+
+Do not start a lane as a Claude Code background shell: the harness tracks it,
+and its memory-pressure reaper can stop the runner and the in-flight `claude -p`
+architect with it, leaving the task claimed. Start Claude Code itself with
+`CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1` if the reaper fires anyway. A
+claim orphaned by a killed architect needs no hand-edit: every lane iteration's
+`Reset-StaleClaims` resets it once the runner PID in `claimed_by_pid` is gone
+(or after `lease_minutes`), returning the task to `pending`; a task left
+`blocked` is retried with `-Unblock <id>`.
 
 Delivery waits for CI in two sequential budgets: first for a queued check run
 to register, then a fresh budget for it to finish. Each is
