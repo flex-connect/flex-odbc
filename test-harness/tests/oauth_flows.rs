@@ -1397,6 +1397,13 @@ fn refresh_token_is_never_in_the_mock_report_or_diagnostics() {
         !connection_diagnostics.contains(refresh),
         "{connection_diagnostics}"
     );
+    let tail = sidecar.stderr_tail();
+    assert!(
+        tail.contains("grpc listening on"),
+        "the stderr capture is live: {tail:?}"
+    );
+    assert!(!tail.contains(access), "{tail}");
+    assert!(!tail.contains(refresh), "{tail}");
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     free_pair(env, dbc);

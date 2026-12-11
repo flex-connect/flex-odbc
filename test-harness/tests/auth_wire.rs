@@ -416,6 +416,12 @@ fn secrets_never_appear_in_the_mock_report_or_diagnostics() {
         let diags = diagnostics(SQL_HANDLE_DBC, dbc);
         assert!(!diags.contains(SENTINEL), "{diags}");
         assert!(!sidecar.reported().contains(SENTINEL));
+        let tail = sidecar.stderr_tail();
+        assert!(
+            tail.contains("grpc listening on"),
+            "the stderr capture is live: {tail:?}"
+        );
+        assert!(!tail.contains(SENTINEL), "{tail}");
         free(env, dbc);
     }
 
@@ -437,6 +443,12 @@ fn secrets_never_appear_in_the_mock_report_or_diagnostics() {
             "{}",
             sidecar.reported()
         );
+        let tail = sidecar.stderr_tail();
+        assert!(
+            tail.contains("grpc listening on"),
+            "the stderr capture is live: {tail:?}"
+        );
+        assert!(!tail.contains(SENTINEL), "{tail}");
         free(env, dbc);
     }
 }

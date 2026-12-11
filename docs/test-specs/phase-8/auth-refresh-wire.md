@@ -312,8 +312,10 @@ later call attempts one refresh again.
   only.
 - The mock report records `request refresh_auth` (and the fact of a replacement)
   but never the token value. A unique sentinel access token must not appear in
-  `MOCK_SIDECAR_REPORT`, the mock's stderr, `SQLGetDiagRec` text, or
-  `OAuth2Config`'s `Debug`.
+  `MOCK_SIDECAR_REPORT`, the sidecar stderr tail captured through the test
+  harness's new bounded accessor (a bounded tail, so a chatty sidecar cannot
+  exhaust the test process; any occurrence fails the assertion),
+  `SQLGetDiagRec` text, or `OAuth2Config`'s `Debug`.
 - The sidecar zeroizes the replaced token, and the host zeroizes its
   intermediate copies (existing `Secret<T>` rules).
 
@@ -403,7 +405,7 @@ need no real token endpoint:
 | `refresh_rejection_is_28000` | `auth-refresh-reject`: the original operation is `28000`, no retry. |
 | `malformed_refresh_reply_is_hy000` | `auth-refresh-malformed`: `HY000`. |
 | `refresh_hang_is_08s01_and_reaps_the_sidecar` | `auth-refresh-hang`: `08S01`, child reaped. |
-| `refresh_token_is_never_in_the_mock_report_or_diagnostics` | A sentinel token is absent from the report, stderr, and `SQLGetDiagRec`. |
+| `refresh_token_is_never_in_the_mock_report_or_diagnostics` | A sentinel access token and refresh token are absent from the mock report, `SQLGetDiagRec` text on the statement and connection, and the sidecar stderr tail captured through the test harness's new bounded accessor. The capture is a bounded tail, so a chatty sidecar cannot exhaust the test process; any occurrence of either sentinel anywhere in the captured tail fails the assertion. |
 | `cancel_during_refresh_is_hy008` | `auth-refresh-cancel`: a connection cancel inside the refresh window returns `HY008` and the retry does not run. |
 | `cancel_during_stalled_token_exchange_is_hy008_and_sends_no_refresh` | A `ScriptedTransport` whose token `POST` never replies: `execute` triggers a `28000` rejection, then `SQLCancelHandle(SQL_HANDLE_DBC, dbc)` from another thread returns `SQL_SUCCESS` with no DBC diagnostic; the original operation is `SQL_ERROR`/`HY008` within 2 s, and the mock sidecar report contains no `request refresh_auth` line. |
 | `stalled_token_exchange_is_28000_after_one_deadline` | The same stalled token `POST` with no cancel and a small configured `OAuth2HttpTimeoutMs`: the original operation surfaces `28000` after roughly one deadline (bounded at 2 s), and no `refresh_auth` frame is in the mock report. |

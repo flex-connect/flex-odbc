@@ -983,7 +983,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   remaining test-only accessor gap is recorded in the 2026-12-10 entry below.
 - Needed: none for the host; see the new entry.
 
-### 2026-12-10 — Auth sentinel stderr assertions lack a harness accessor — open
+### 2026-12-10 — Auth sentinel stderr assertions lack a harness accessor — resolved (2026-12-11, task `8-auth-sentinel-stderr-accessor`)
 - Found by: odbc-device-code reviewer (lane-1 deviation), folded in by task
   `8-auth-docs-reconcile`
 - Observed: the frozen phase-8 specs name sidecar stderr as an observable for
@@ -996,6 +996,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the sentinel absent from stderr, asserted by the frozen cases.
 - Needed: add a test-harness stderr-capture accessor (or a mock-side redirect)
   in a test-infrastructure change; no production change.
+- Resolved: `GrpcForwarder` now appends every child's stderr to one shared
+  bounded tail (`STDERR_TAIL_CAP`, 64 KiB, oldest whole lines evicted), exposed
+  as `stderr_tail()` through `DriverConfigFixture` and `SidecarConfig`. The
+  three frozen cases assert the sentinel absent from the captured tail and
+  keep their report and diagnostic assertions; a `grpc listening on` positive
+  control proves the capture is live. Test infrastructure only.
 
 ## Setup engine
 

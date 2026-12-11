@@ -200,6 +200,13 @@ impl SidecarConfig {
     pub fn reported(&self) -> String {
         std::fs::read_to_string(&self.report).unwrap_or_default()
     }
+
+    /// The bounded stderr tail captured from every sidecar child this fixture
+    /// spawned. The tail includes a child's `grpc listening on` line, so a
+    /// test can prove the capture is live before asserting an absence.
+    pub fn stderr_tail(&self) -> String {
+        self._config.stderr_tail().unwrap_or_default()
+    }
 }
 
 /// How much of the mock's behavior a scenario can observe.

@@ -13,7 +13,10 @@ pub use driver_config::{
 #[cfg(windows)]
 mod grpc_fixture;
 #[cfg(windows)]
-pub use grpc_fixture::{GrpcCommandServer, GrpcForwarder, split_command_line};
+pub use grpc_fixture::{
+    GrpcCommandServer, GrpcForwarder, STDERR_TAIL_CAP, StderrTail, read_capped_line,
+    split_command_line,
+};
 
 #[cfg(windows)]
 mod test_trust;
