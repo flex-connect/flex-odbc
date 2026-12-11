@@ -1,16 +1,23 @@
 name: Scorecard
 
 # Supply-chain posture for the public repository. It is not a pull-request gate:
-# it runs weekly and whenever branch protection changes, publishes the score to
-# the public OpenSSF API that backs the README badge, and uploads the SARIF to
-# code scanning.
+# it runs on pushes to main, weekly, and whenever branch protection changes,
+# publishes the score to the public OpenSSF API that backs the README badge, and
+# uploads the SARIF to code scanning.
 on:
   branch_protection_rule:
+  push:
+    branches: [main]
   schedule:
     - cron: "23 5 * * 1"
+  workflow_dispatch:
 
 permissions:
   contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   analysis:
@@ -27,7 +34,9 @@ jobs:
           persist-credentials: false
 
       - name: Run Scorecard
-        uses: ossf/scorecard-action@v2
+        # ossf/scorecard-action publishes no floating v2 tag, so pin the
+        # release tag that the Actions allowlist pattern resolves.
+        uses: ossf/scorecard-action@v2.4.3
         with:
           results_file: results.sarif
           results_format: sarif
