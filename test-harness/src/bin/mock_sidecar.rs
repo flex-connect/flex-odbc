@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
 //! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
@@ -69,7 +69,12 @@
 //!   batch that has more rows, then answers the follow-up fetch with a
 //!   successful operation that carries no page; `die-after-prepare` exits
 //!   after the successful prepare reply so the following `execute` fails
-//!   on the transport
+//!   on the transport, and `die-after-execute` does the same after a
+//!   successful execute reply so the following `more_results` fails on the
+//!   transport; `more-results-fail` rejects every `more_results` with
+//!   `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`, `more-results-wrong-body`
+//!   answers it with an unrelated body, and `more-results-empty` answers it
+//!   with a successful operation carrying no result, page, or count
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
@@ -5909,16 +5914,22 @@ impl MockState {
                                     execute.connection_id,
                                     None,
                                 ),
-                                Ok(query) => execute_prepared(
-                                    &mut session,
-                                    request_id,
-                                    execute.connection_id,
-                                    execute.statement_id,
-                                    &query,
-                                    execute.static_cursor,
-                                    execute.row_limit,
-                                    execute.max_rows,
-                                ),
+                                Ok(query) => {
+                                    let reply = execute_prepared(
+                                        &mut session,
+                                        request_id,
+                                        execute.connection_id,
+                                        execute.statement_id,
+                                        &query,
+                                        execute.static_cursor,
+                                        execute.row_limit,
+                                        execute.max_rows,
+                                    );
+                                    if mode == "die-after-execute" {
+                                        die_after = true;
+                                    }
+                                    reply
+                                }
                             },
                             None => operation(
                                 request_id,
@@ -6105,6 +6116,24 @@ impl MockState {
                         more.connection_id,
                         None,
                     ),
+                    Some(true) if mode == "more-results-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock more_results failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            more.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) if mode == "more-results-wrong-body" => unexpected_body(request_id),
+                    Some(true) if mode == "more-results-empty" => {
+                        operation(request_id, true, "", "", more.connection_id, None)
+                    }
                     Some(true) => {
                         let key = (more.connection_id, more.statement_id);
                         report_line(&format!(

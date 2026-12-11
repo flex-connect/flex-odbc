@@ -174,10 +174,12 @@ Host mapping per the architect's plan: `SQLMoreResults` sends
 the reply. A result-set reply carries `Result` plus the first bounded `Page`;
 a row-count-only reply carries `affected_rows` / `affected_rows_unavailable`
 with no `Result`/`Page`; `OperationStatus NO_DATA` means no more results. The
-host discards the current set when it advances. A transport failure is
-`SQL_ERROR`/`08S01`; a sidecar rejection is mapped through `OperationResponse`.
-The reference lists neither `08S01` nor `HYT00`, matching the other
-statement operations' cross-process mapping.
+host discards the current set when it advances. A sidecar rejection is mapped
+through `OperationResponse`. The reference lists `08S01` (communication link
+failure) and `HYT01` (connection timeout); neither cross-process path is
+observable in a SQL Server capture, so the driver maps a transport failure to
+`SQL_ERROR`/`08S01` and a missed query deadline to `HYT00`, matching the other
+statement operations.
 
 ## Scenarios
 
@@ -354,10 +356,10 @@ Per-scenario outcome:
   intermediate DML row counts are available to `SQL_BATCH_ROW_COUNT`; the
   capture reports the single `UPDATE` individually (`SQL_SUCCESS`, count 3),
   and the fixture pins it. The mock/sidecar must reproduce that for replay.
-- **No timeout/cancel scenario.** The reference lists no `08S01` or `HYT00` for
-  `SQLMoreResults`; the driver's cross-process mapping is `08S01` for a
-  transport failure and `HYT00` for a missed deadline. No SQL Server capture can
-  observe either, so none is invented; the timeout/cancel tests remain pending
-  on #1 (ADR 0002, Definition of Done item 10).
+- **No timeout/cancel scenario.** The reference lists `08S01` and `HYT01`; the
+  driver's cross-process mapping is `08S01` for a transport failure and `HYT00`
+  for a missed query deadline. No SQL Server capture can observe either, so
+  none is invented; the timeout/cancel tests remain pending on #1 (ADR 0002,
+  Definition of Done item 10).
 - **No static-cursor batch scenarios.** Scoped out per the architect; the
   forward-only default batch behavior is what all fifteen scenarios exercise.

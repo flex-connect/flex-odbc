@@ -863,6 +863,7 @@ fn more_results(
     statement_id: usize,
 ) -> SQLRETURN {
     if !stmt.is_executed() {
+        stmt.diags.record_return(SQL_NO_DATA);
         return SQL_NO_DATA;
     }
     let Some(env) = handles::get_env(dbc.env) else {
@@ -2927,6 +2928,7 @@ pub unsafe extern "system" fn SQLRowCount(
                 // SAFETY: the caller supplies a writable SQLLEN output buffer.
                 unsafe { *row_count_ptr = 0 };
             }
+            stmt.diags.record_return(SQL_NO_DATA);
             return SQL_NO_DATA;
         }
         if !row_count_ptr.is_null() {

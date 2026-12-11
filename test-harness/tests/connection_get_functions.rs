@@ -151,7 +151,7 @@ fn connection_get_functions() {
             "SQL_FUNC_EXISTS failed for {supported}"
         );
     }
-    // The whole bitmap pins the host surface: the supported ids of the 88
+    // The whole bitmap pins the host surface: the supported ids of the 89
     // exported symbols (the wide symbols share their ANSI ids), plus the two
     // Driver Manager functions SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
