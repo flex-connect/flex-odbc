@@ -328,7 +328,7 @@ No `ScenarioDefinition` is added: the ANSI `get_type_info_*` captures already
 cover the call's shape, the wide form is host-local with no new server
 behavior, and CI has no SQL Server. Each row is a host/ABI test scenario,
 classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::get_type_info_w_through_the_dll` (ABI step in
+`sdk/abi-tests/tests/catalog.rs::get_type_info_w_through_the_dll` (ABI step in
 the last column).
 
 | Scenario | What it proves | Replay / portability | Test |
@@ -381,7 +381,7 @@ proved.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::get_type_info_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::get_type_info_w_through_the_dll`
 
 Mirror `get_type_info_through_the_dll` (line 5664) for the assertions and the
 setup/cleanup of `tables_w_through_the_dll` (line 6067) for handle lifetime.
@@ -480,7 +480,7 @@ new helper, the fixture is frozen: stop and route it through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs::get_type_info_through_the_dll` (the
+- `sdk/abi-tests/tests/catalog.rs::get_type_info_through_the_dll` (the
   19-column catalog, the seven rows, the first-row `nvarchar`, the basic type,
   the valid-unsupported empty result, `HY004`, the open-cursor gate, and the
   invalid handles through the DLL).

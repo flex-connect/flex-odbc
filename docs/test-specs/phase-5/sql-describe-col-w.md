@@ -342,7 +342,7 @@ and one WCHAR per character); a non-ASCII name differs only in encoding.
 No `ScenarioDefinition` is added: the function is host-local, the sidecar sees
 no request, and no SQL Server capture exists for the wide entrypoint. Each row
 is a host/ABI test scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::describe_col_w_through_the_dll`.
+`sdk/abi-tests/tests/statement.rs::describe_col_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -400,7 +400,7 @@ query is `select credit_limit from customers order by customer_id`.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::describe_col_w_through_the_dll`
+### `sdk/abi-tests/tests/statement.rs::describe_col_w_through_the_dll`
 
 Mirror `describe_col_through_the_dll` (lines 1959-2155) and
 `exec_direct_w_through_the_dll`: the same `CONFIG_ENV_LOCK`, temporary
@@ -486,7 +486,7 @@ stop and route the change through the architect.
 - `test-harness/tests/statement_describe_col.rs::statement_describe_col` (the
   full validation order, `HY010`/`07005`/`07009`/`HY090`/`01004`, null name and
   null outputs, stale and disconnected handles).
-- `sdk/abi-tests/tests/exports.rs::describe_col_through_the_dll` (the same
+- `sdk/abi-tests/tests/statement.rs::describe_col_through_the_dll` (the same
   assertions through the DLL, and the two-column/credit-limit metadata).
 - Captured replay scenarios (unchanged): `describe_col_identity`,
   `describe_col_name`, `describe_col_type`, `describe_col_size`,

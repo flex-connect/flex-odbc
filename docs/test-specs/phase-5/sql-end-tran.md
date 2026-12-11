@@ -251,7 +251,7 @@ No `ScenarioDefinition` is added. Each row is a host/ABI scenario; `replay` is
 `none` for every row because none enters the captured replay set, and
 `portability` is `portable` except the invalid-handle rows, which are `dm`
 (reference-only: the Driver Manager gates them for DM callers). All rows are
-exercised in `sdk/abi-tests/tests/exports.rs::end_tran_through_the_dll` unless
+exercised in `sdk/abi-tests/tests/connect.rs::end_tran_through_the_dll` unless
 noted.
 
 | Scenario | What it proves | Replay / portability | Test step |
@@ -361,7 +361,7 @@ Sentinel: no path returns `SQL_SUCCESS_WITH_INFO`, `SQL_STILL_EXECUTING`,
   comment "82 exported symbols over 53 supported ids" -> "83 exported symbols
   over 54 supported ids"; add 1005 to the supported-id checks. **`represented`
   stays 39** (see Conflicts).
-- `sdk/abi-tests/tests/exports.rs`: add `EndTranFn`, the `SQL_API_SQLENDTRAN`
+- `sdk/abi-tests/tests/connect.rs`: add `EndTranFn`, the `SQL_API_SQLENDTRAN`
   constant, and `end_tran_through_the_dll`; optionally assert 1005 in
   `get_functions_through_the_dll`.
 - `scripts/test.ps1`: **no edit needed.** It reads
@@ -383,7 +383,7 @@ Sentinel: no path returns `SQL_SUCCESS_WITH_INFO`, `SQL_STILL_EXECUTING`,
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::end_tran_through_the_dll`
+### `sdk/abi-tests/tests/connect.rs::end_tran_through_the_dll`
 
 One sectioned test, under `CONFIG_ENV_LOCK` + `EnvGuard` like the other
 direct-FFI tests. Resolve `SQLAllocHandle`, `SQLFreeHandle`, `SQLSetEnvAttr`,
@@ -396,7 +396,7 @@ direct-FFI tests. Resolve `SQLAllocHandle`, `SQLFreeHandle`, `SQLSetEnvAttr`,
    `exports_match_the_checked_in_list`, and `export_list_is_well_formed` tests
    cover the new symbol; also assert the `library.get(b"SQLEndTran\0")`
    resolution.
-2. **Config-failed ENV.** With `FLEX_ODBC_CONFIG` on `unusable_config`
+2. **Config-failed ENV.** With `DriverConfigFixture::unusable()`
    (reuse `config_failed_handles`), `SQLEndTran(SQL_HANDLE_ENV, env, SQL_COMMIT)`
    -> `SQL_SUCCESS`; also the allocated DBC under it is unconnected ->
    `08003`. Free the DBC and ENV.

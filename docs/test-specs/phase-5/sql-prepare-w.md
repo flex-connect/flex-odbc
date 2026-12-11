@@ -356,14 +356,14 @@ this spec adds no reader test and no reader behavior.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::prepare_w_through_the_dll`
+### `sdk/abi-tests/tests/statement.rs::prepare_w_through_the_dll`
 
 Mirror `exec_direct_w_through_the_dll` (same `CONFIG_ENV_LOCK`, temporary
 `driver.properties`, mock sidecar, env/attr/DBC/STMT allocation and cleanup) and
 the ANSI `prepare_through_the_dll` assertions. Add:
 
 - `type PrepareWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i32) -> SqlReturn;`
-- reuse `wide(text)` (`exports.rs:4389`), `diagnostic_state` (`exports.rs:4401`),
+- reuse `wide(text)` (`common/mod.rs::wide`), `diagnostic_state` (`common/mod.rs::diagnostic_state`),
   and the existing `NumResultColsFn`, `DescribeColFn`, `FetchFn`, `GetDataFn`,
   `CloseCursorFn`, `RowCountFn`, `ExecuteFn`, and `BindColFn` aliases.
 
@@ -459,7 +459,7 @@ through the architect as a new fixture commit.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs::prepare_through_the_dll` (lines 3178-3317):
+- `sdk/abi-tests/tests/statement.rs::prepare_through_the_dll` (lines 3178-3317):
   null text `HY009`; `-5` `HY090`; a two-column prepare installs 2 IRD columns;
   `set nocount on` reports 0; `SQLExecDirect` over the statement then prepare is
   `24000`; `SQLCloseCursor` makes it preparable; null handle and disconnect are

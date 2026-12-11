@@ -411,7 +411,7 @@ sidecar path (`SQL_DBMS_NAME`/`SQL_DBMS_VER`) already exists and is captured
 through ANSI `SQLGetInfo`, and no SQL Server capture exists for the wide
 entrypoint. Each row is a host/ABI test scenario, classified for replay. All
 rows are exercised in
-`sdk/abi-tests/tests/exports.rs::get_info_w_through_the_dll`.
+`sdk/abi-tests/tests/connect.rs::get_info_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -477,7 +477,7 @@ connects with `DSN=mock`; the mock's DBMS values are `"Microsoft SQL Server"`
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::get_info_w_through_the_dll`
+### `sdk/abi-tests/tests/connect.rs::get_info_w_through_the_dll`
 
 Mirror `get_info_through_the_dll` (line 4297): the same `CONFIG_ENV_LOCK`,
 temporary `driver.properties`, `mock_sidecar_path()`, `library()`, and
@@ -582,7 +582,7 @@ None required. The byte-counted writer is already covered by
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs::get_info_through_the_dll` (the same host
+- `sdk/abi-tests/tests/connect.rs::get_info_through_the_dll` (the same host
   values, sidecar values, numeric widths, truncation, zero length, null pointer,
   `HYC00`, `HY090`, `08003`, and invalid handle).
 - `sdk/src/odbc/info.rs` unit tests (the value table and numeric widths).

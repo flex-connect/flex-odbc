@@ -480,7 +480,7 @@ No `ScenarioDefinition` is added: the sidecar channel already exists and is
 captured through ANSI `SQLForeignKeys` (`sql_foreign_keys_*`), and no SQL Server
 capture exists for the wide entrypoint. Each row is a host/ABI test scenario,
 classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::foreign_keys_w_through_the_dll`.
+`sdk/abi-tests/tests/catalog.rs::foreign_keys_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -556,7 +556,7 @@ report `SQL_NULL_DATA`.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::foreign_keys_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::foreign_keys_w_through_the_dll`
 
 Mirror `primary_keys_w_through_the_dll` (line 9376) and
 `columns_w_through_the_dll`: the same `CONFIG_ENV_LOCK`, temporary

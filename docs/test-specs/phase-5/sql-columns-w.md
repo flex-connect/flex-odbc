@@ -423,7 +423,7 @@ No `ScenarioDefinition` is added: the sidecar channel already exists and is
 captured through ANSI `SQLColumns` (`sql_columns_*`), and no SQL Server capture
 exists for the wide entrypoint. Each row is a host/ABI test scenario, classified
 for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::columns_w_through_the_dll`.
+`sdk/abi-tests/tests/catalog.rs::columns_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -484,7 +484,7 @@ with ANSI `SQLGetData` (`SQL_C_CHAR` for text, `SQL_C_SLONG` for DATA_TYPE).
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::columns_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::columns_w_through_the_dll`
 
 Mirror `tables_w_through_the_dll` (line 6067) and `columns_through_the_dll`
 (line 6941): the same `CONFIG_ENV_LOCK`, temporary `driver.properties`,
@@ -616,7 +616,7 @@ through the architect.
   clearing, `columns-fail`, stale and disconnected handles) and
   `statement_columns_fetches_more_than_one_page` (the catalog `fetch`
   continuation).
-- `sdk/abi-tests/tests/exports.rs::columns_through_the_dll` (the 18-column
+- `sdk/abi-tests/tests/catalog.rs::columns_through_the_dll` (the 18-column
   catalog, table and table+column filters, open-cursor gate, empty result, and
   invalid handles through the DLL).
 - Captured replay scenarios (unchanged): `sql_columns_all`, `sql_columns_table`,

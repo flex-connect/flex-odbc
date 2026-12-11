@@ -417,7 +417,7 @@ No `ScenarioDefinition` is added: the sidecar channel already exists and is
 captured through ANSI `SQLPrimaryKeys` (`sql_primary_keys_*`), and no SQL Server
 capture exists for the wide entrypoint. Each row is a host/ABI test scenario,
 classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::primary_keys_w_through_the_dll`.
+`sdk/abi-tests/tests/catalog.rs::primary_keys_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -481,7 +481,7 @@ NULL cells report `SQL_NULL_DATA`.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::primary_keys_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::primary_keys_w_through_the_dll`
 
 Mirror `primary_keys_through_the_dll` (line 7912) and
 `columns_w_through_the_dll`: the same `CONFIG_ENV_LOCK`, temporary
@@ -618,7 +618,7 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs::primary_keys_through_the_dll` (line 7912:
+- `sdk/abi-tests/tests/catalog.rs::primary_keys_through_the_dll` (line 7912:
   the six-column catalog, the `customers`/`orders` key rows, the literal `c%`
   probe, no match, the required-`TableName` `HY009`, the negative-length
   `HY090`, the open-cursor `24000` gate, prepared-state clearing, the

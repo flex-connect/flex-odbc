@@ -116,7 +116,7 @@ missing function is more honest than a PASS that did not execute it.
 
 This is a **new block**, not a continuation of the catalog sweep. It needs the
 user's go-ahead because it touches the attribute surface, and it should follow
-`SQLGetTypeInfoW` and `SQLColumnsW` (both touch `exports.rs` and the export
+`SQLGetTypeInfoW` and `SQLColumnsW` (both touch `catalog.rs` and the export
 counts). One PR for all four exports is defensible — they share one spec and
 cannot land independently without leaving the wide surface half-done — and that
 is the same delivery-boundary exception D18 already grants Phase 3's three

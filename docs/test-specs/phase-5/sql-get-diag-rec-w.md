@@ -304,7 +304,7 @@ must match.
 No `ScenarioDefinition` is added: diagnostics are host-local, the sidecar emits
 the same records, and no SQL Server capture exists for the wide entrypoint. Each
 row is a host test scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::get_diag_rec_w_through_the_dll`.
+`sdk/abi-tests/tests/diagnostics.rs::get_diag_rec_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -356,7 +356,7 @@ the call.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::get_diag_rec_w_through_the_dll`
+### `sdk/abi-tests/tests/diagnostics.rs::get_diag_rec_w_through_the_dll`
 
 Mirror `get_diag_rec_w`'s ANSI neighbors and `exec_direct_w_through_the_dll`:
 the same `CONFIG_ENV_LOCK`, temporary `driver.properties`, mock sidecar, and
@@ -434,10 +434,10 @@ stop and route the change through the architect.
 
 - `sdk/src/odbc/ffi/diagnostics.rs::diag_rec_rejects_record_zero` (record 0 ->
   `SQL_ERROR`) and `diag_field_reads_number_state_and_message`.
-- `sdk/abi-tests/tests/exports.rs::allocates_sets_env_attr_and_frees_through_the_dll`
+- `sdk/abi-tests/tests/connect.rs::allocates_sets_env_attr_and_frees_through_the_dll`
   (the `HY024` ENV record and the `08003` DBC record read by ANSI, plus
   `diagnostic_state`).
-- `sdk/abi-tests/tests/exports.rs::exec_direct_w_through_the_dll` (the `HY009`,
+- `sdk/abi-tests/tests/statement.rs::exec_direct_w_through_the_dll` (the `HY009`,
   `HY092`, and `42S02` records this test reads through the W form) and
   `driver_connect_w_through_the_dll` (the output-buffer/truncation pattern).
 - `test-harness/tests/process_lifecycle.rs` (record 2 `SQL_NO_DATA`, record 0

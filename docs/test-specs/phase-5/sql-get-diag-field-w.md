@@ -560,7 +560,7 @@ No `ScenarioDefinition` is added: diagnostics are host-local, the sidecar emits
 the same records, and no SQL Server capture exists for the wide entrypoint. Each
 row is a host test scenario, classified for replay. The `get_diag_field_w_*` rows
 are exercised in
-`sdk/abi-tests/tests/exports.rs::get_diag_field_w_through_the_dll`; the eight
+`sdk/abi-tests/tests/diagnostics.rs::get_diag_field_w_through_the_dll`; the eight
 F2 rows are exercised in the entrypoint test named in the last column.
 
 | Scenario | What it proves | Replay / portability | Test |
@@ -650,7 +650,7 @@ sidecar `42S02` record from `select 1 FAIL` with `MOCK_SIDECAR_MESSAGE=ab😀cd`
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::get_diag_field_w_through_the_dll`
+### `sdk/abi-tests/tests/diagnostics.rs::get_diag_field_w_through_the_dll`
 
 Mirror `get_diag_rec_w_through_the_dll` (line 6139): the same
 `CONFIG_ENV_LOCK`, temporary `driver.properties`, `mock_sidecar_path()`,
@@ -830,11 +830,11 @@ change. No new helper is expected.
 - `sdk/src/odbc/ffi/diagnostics.rs::diag_field_reads_number_state_and_message`
   (the `SQL_DIAG_NUMBER`/`SQL_DIAG_SQLSTATE`/`SQL_DIAG_MESSAGE_TEXT` values, the
   5-byte ANSI state, truncation, and the negative-length `SQL_ERROR`).
-- `sdk/abi-tests/tests/exports.rs::get_diag_rec_w_through_the_dll` (the same
+- `sdk/abi-tests/tests/diagnostics.rs::get_diag_rec_w_through_the_dll` (the same
   records, mock environment variables, wide text comparisons, and cleanup).
-- `sdk/abi-tests/tests/exports.rs::allocates_sets_env_attr_and_frees_through_the_dll`
+- `sdk/abi-tests/tests/connect.rs::allocates_sets_env_attr_and_frees_through_the_dll`
   (the `HY024` ENV record and the `08003` DBC record) and
-  `exec_direct_w_through_the_dll` (the `42S02` sidecar record).
+  `sdk/abi-tests/tests/statement.rs::exec_direct_w_through_the_dll` (the `42S02` sidecar record).
 
 ## Replay plan
 
@@ -916,7 +916,7 @@ change. No new helper is expected.
   records `SQL_SUCCESS_WITH_INFO`. Use it at the six sites in
   `sdk/src/odbc/ffi/connection.rs` (`SQLNativeSql`, `SQLNativeSqlW`) and
   `sdk/src/odbc/ffi/statement.rs` (`SQLGetCursorName`, `SQLGetCursorNameW`,
-  `get_desc_field`, `get_desc_rec`). In `sdk/abi-tests/tests/exports.rs`, resolve
+  `get_desc_field`, `get_desc_rec`). In `sdk/abi-tests/tests/statement.rs`, resolve
   `b"SQLGetDiagField\0"` as `GetDiagFieldFn` in the eight named tests and add
   the `SQL_DIAG_RETURNCODE` assertion after each truncation case (see the F2
   test-plan section). No new export, no protocol change, no baseline.

@@ -395,7 +395,7 @@ No `ScenarioDefinition` is added: the sidecar channel already exists and is
 captured through ANSI `SQLTables` (`sql_tables_*`), and no SQL Server capture
 exists for the wide entrypoint. Each row is a host/ABI test scenario, classified
 for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::tables_w_through_the_dll`.
+`sdk/abi-tests/tests/catalog.rs::tables_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -455,7 +455,7 @@ The five columns are TABLE_CAT, TABLE_SCHEM, TABLE_NAME, TABLE_TYPE, REMARKS.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::tables_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::tables_w_through_the_dll`
 
 Mirror `tables_through_the_dll` (line 5833): the same `CONFIG_ENV_LOCK`,
 temporary `driver.properties`, `mock_sidecar_path()`, `library()`, and cleanup.
@@ -575,7 +575,7 @@ and route it through the architect.
   null vs empty, negative length `HY090`, metadata, open cursor `24000`,
   prepared-state clearing, `tables-fail`, `08S01`, stale and disconnected
   handles).
-- `sdk/abi-tests/tests/exports.rs::tables_through_the_dll` (the five-column
+- `sdk/abi-tests/tests/catalog.rs::tables_through_the_dll` (the five-column
   catalog, the wildcard filter, the open-cursor gate, the empty result, and the
   invalid handles through the DLL).
 - Captured replay scenarios (unchanged): `sql_tables_all`, `sql_tables_exact`,

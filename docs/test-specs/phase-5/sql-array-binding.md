@@ -804,7 +804,7 @@ exists. "Stored/observed" is the asserted value.
 | SQLGetData | ARRAY_SIZE back to 1, row positioned | SQL_SUCCESS | — | reads the current row (first row of the last rowset) |
 | SQLGetInfo(GETDATA_EXTENSIONS) | — | SQL_SUCCESS | — | 3 (ANY_COLUMN\|ANY_ORDER); SQL_GD_BLOCK not advertised |
 
-## ABI test plan (`sdk/abi-tests/tests/exports.rs`)
+## ABI test plan (`sdk/abi-tests/tests/statement.rs`)
 
 All tests use the mock sidecar and the existing fixture harness, like
 `fetch_applies_bind_offset_through_the_dll`.
@@ -968,13 +968,13 @@ All tests use the mock sidecar and the existing fixture harness, like
   row.
 - `test-harness/tests/connection_get_info.rs` — **no change**:
   `SQL_GETDATA_EXTENSIONS` stays 3.
-- `sdk/abi-tests/tests/exports.rs`
+- `sdk/abi-tests/tests/statement.rs`
   - `wide_attributes_through_the_dll` (line 20608): lines 21146-21172 currently
     expect a null `ValuePtr` to be `HY024` (unchanged) and set 2 to be
     `SQL_SUCCESS_WITH_INFO`/`01S02` with get 1; set 2 becomes `SQL_SUCCESS`
     with get 2.
-  - `get_diag_field_w_through_the_dll` (line 22125): the warning-only
-    assertion at lines 22493-22500 uses `SQL_ATTR_ROW_ARRAY_SIZE = 2` as a
+  - `get_diag_field_w_through_the_dll` (in `sdk/abi-tests/tests/diagnostics.rs`): the warning-only
+    assertion uses `SQL_ATTR_ROW_ARRAY_SIZE = 2` as a
     substituted warning vehicle; switch it to a still-substituted attribute
     (for example `SQL_ATTR_CURSOR_TYPE` static) or assert the new success.
   - `attributes_through_the_dll` (line 19408): the single-row row-number
@@ -1007,7 +1007,7 @@ deviation from a capture; the reference is the only oracle.
 ## Replay plan
 
 - `DriverApi` methods needed: none new for the baseline replay. The new
-  coverage lives in `sdk/abi-tests/tests/exports.rs`, the unit tests under
+  coverage lives in `sdk/abi-tests/tests/statement.rs`, the unit tests under
   `sdk/src/odbc/`, and `test-harness/tests/statement_fetch.rs`.
 - Replay test location and scenario filter: none; no baseline scenario is
   added. Do not run the baseline capture tool for this task.
@@ -1078,6 +1078,6 @@ deviation from a capture; the reference is the only oracle.
 ## Testing
 
 The coder adds the ABI, unit, and harness tests with the implementation, in the
-same change set: the new `sdk/abi-tests/tests/exports.rs` tests named above, the
+same change set: the new `sdk/abi-tests/tests/statement.rs` tests named above, the
 `sdk/src/odbc/` unit tests, and the extended harness tests. This fixture adds no
 baseline scenario; no capture command is run.

@@ -35,7 +35,7 @@ captured rows are SQL-Server-specific. No `ScenarioDefinition` is added and
 `docs/test-specs/phase-5/sql-special-columns.md` (the landed ANSI behavior this
 form mirrors), `docs/test-specs/phase-5/sql-statistics-w.md` (the closest wide
 catalog spec and the spec shape), and the landed ANSI test of record
-`sdk/abi-tests/tests/exports.rs::special_columns_through_the_dll`.
+`sdk/abi-tests/tests/catalog.rs::special_columns_through_the_dll`.
 
 The target is `SQLSpecialColumnsW` only (D18). The ANSI `SQLSpecialColumns` is
 landed on `main` (PR #237, commit `a9ccc71`; `sdk/src/odbc/ffi/statement.rs`,
@@ -538,7 +538,7 @@ No `ScenarioDefinition` is added: the sidecar channel already exists and is
 captured through ANSI `SQLSpecialColumns` (`sql_special_columns_*`), and no SQL
 Server capture exists for the wide entrypoint. Each row is a host/ABI test
 scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/exports.rs::special_columns_w_through_the_dll`.
+`sdk/abi-tests/tests/catalog.rs::special_columns_w_through_the_dll`.
 
 | Scenario | What it proves | Replay / portability | Test |
 |---|---|---|---|
@@ -615,7 +615,7 @@ report `SQL_NULL_DATA`.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::special_columns_w_through_the_dll`
+### `sdk/abi-tests/tests/catalog.rs::special_columns_w_through_the_dll`
 
 Mirror `special_columns_through_the_dll` (line 10540) and
 `statistics_w_through_the_dll` (line 16361): the same
@@ -765,7 +765,7 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/exports.rs::special_columns_through_the_dll` (line
+- `sdk/abi-tests/tests/catalog.rs::special_columns_through_the_dll` (line
   10540: the eight-column catalog, the `customers`/`orders` primary keys, the
   `SQL_ROWVER` empty cursor, the missing-table empty cursor, `HY097`, `HY009`,
   `HY090`, the open-cursor `24000` gate, prepared-state clearing, the
@@ -897,7 +897,7 @@ this PR corrects them while adding the wide form.
   list (lines 117-128) and to the catalog paragraph (lines 139-148), and add
   `special_columns_catalog*` to the sample model list (line 145-148). The ABI
   test row says 60 (line 227) but the tree already has 89 `#[test]` functions
-  in `exports.rs`; correct it to 90 after the wide test.
+  across the ABI test files; correct it to 90 after the wide test.
 - `docs/roadmap.md`: "The DLL exports 84 entrypoints" -> 86 (line 11); Phase 5
   ledger line (line 774) — add `SQLSpecialColumns` and `SQLSpecialColumnsW` to
   the landed ANSI/wide lists.

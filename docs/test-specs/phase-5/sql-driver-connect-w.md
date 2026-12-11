@@ -291,7 +291,7 @@ table and the pinned flex/portable set do not change.
 
 ## Test plan
 
-### `sdk/abi-tests/tests/exports.rs::driver_connect_w_through_the_dll`
+### `sdk/abi-tests/tests/connect.rs::driver_connect_w_through_the_dll`
 
 Mirror `allocates_sets_env_attr_and_frees_through_the_dll` (same
 `CONFIG_ENV_LOCK`, temporary `driver.properties`, mock sidecar, env/attr/DBC
@@ -350,7 +350,7 @@ Mirror the ANSI tests by name and shape:
   literal input and echo, second connection, reconnect `08002`, truncation
   `01004`, non-ASCII round trip, empty string `08001`, `SQLConnect` empty DSN
   `IM002`.
-- `sdk/abi-tests/tests/exports.rs::allocates_sets_env_attr_and_frees_through_the_dll`:
+- `sdk/abi-tests/tests/connect.rs::allocates_sets_env_attr_and_frees_through_the_dll`:
   the ANSI `SQLDriverConnect` call with `-3` (`SQL_NTS`), 128-byte output, and
   `SQL_SUCCESS`.
 - Replay scenarios in `tools/sqlserver-baseline/Scenarios/ConnectionScenarios.cs`:

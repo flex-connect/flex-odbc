@@ -4067,7 +4067,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `sdk/abi-tests/exported-symbols.txt` and the actual-table comparison. No code
   change.
 
-### 2026-12-10 — Phase 5 specs still name the deleted `sdk/abi-tests/tests/exports.rs` — open
+### 2026-12-10 — Phase 5 specs still name the deleted `sdk/abi-tests/tests/exports.rs` — resolved
 - Found by: reviewer, during the `5-spec-exported-sweep` docs sweep
 - Observed: the phase-4/phase-5 specs still name
   `sdk/abi-tests/tests/exports.rs::<test>` for per-function ABI tests. The ABI
@@ -4078,6 +4078,31 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: specs name the domain test file that owns each test.
 - Needed: a docs-only path sweep when those specs are next touched. No code
   change.
+- Resolved: `5-docs-abi-test-paths` (`feat/docs-abi-test-paths`). Every
+  `exports.rs` reference in the phase-2/4/5 specs now names the domain file that
+  owns the test (`connect.rs`, `statement.rs`, `catalog.rs`, `diagnostics.rs`,
+  or `auth_abi.rs`); the shared `wide`/`diagnostic_state` helpers name
+  `common/mod.rs`; the renamed `unusable_config` fixture helper names
+  `DriverConfigFixture::unusable()`. The one verbatim queue quote in
+  `export-check-bidirectional.md` is historical and stays as written. No code
+  change.
+
+### 2026-12-10 — Stale ABI line numbers and out-of-scope spec paths remain — open
+- Found by: reviewer, during `5-docs-abi-test-paths`
+- Observed: the phase-2/4/5 path sweep repointed every `exports.rs` reference
+  at its owning domain file, but test-plan line numbers taken from the deleted
+  file remain (for example `docs/test-specs/phase-5/sql-array-binding.md:972`,
+  `sql-col-attribute-w.md:526`, `sql-column-privileges-w.md:603`,
+  `sql-columns-w.md:496`, `sql-describe-col-w.md:412`,
+  `sql-foreign-keys-w.md:568`), and the phase-6/phase-7 specs still name
+  `sdk/abi-tests/tests/exports.rs` (`phase-6/config-bad-driver-diagnostic.md:245`;
+  `phase-7/grpc-only-slice2-deadlines.md`, `grpc-only-slice3-fixtures.md`,
+  `grpc-only-slice4-flip.md`, `sqlcancel-statement.md`). Those files were
+  outside this task's phase-2/4/5 scope.
+- Expected: line references name the current file's line or drop the number,
+  and every spec names the owning domain file.
+- Needed: a docs-only follow-up when the phase-6/phase-7 specs are next
+  touched. No code change.
 
 ## Test environment cleanup (F10)
 
