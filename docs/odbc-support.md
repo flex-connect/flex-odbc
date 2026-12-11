@@ -200,4 +200,8 @@ driver.
 
 Also out of scope: asynchronous execution (`SQL_ATTR_ASYNC_ENABLE` accepts only
 the off value), `SQL_ATTR_METADATA_ID`, and the ODBC 3.8 streamed parameter
-kinds.
+kinds. Credential persistence is out of scope too: there is no save-password,
+no DSN secret persistence, no encrypted client-secret or Credential Manager
+store, and no passphrase-protected transport private key. Secrets are supplied
+per connect and the DSN and registry store none (ADR 0013; ADR 0005 §8;
+ADR 0008 decision 10).

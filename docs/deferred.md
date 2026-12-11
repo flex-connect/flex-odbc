@@ -771,7 +771,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `2026-12-09 — Windows integrated and certificate authentication contract
   proposed` entry.
 
-### 2026-12-08 — Encrypted client secrets and protected credential storage are deferred — open
+### 2026-12-08 — Encrypted client secrets and protected credential storage are deferred — resolved (2026-12-11, task `8-oauth-encrypted-secrets-adr`)
 - Found by: architect, while completing the Phase 8 docs pass
 - Observed: `OAuth2ClientSecret` and the token values are held behind `Secret`
   and zeroized, but there is no encrypted-at-rest client-secret store and no
@@ -783,10 +783,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   decision 10 keeps unencrypted PEM files, no passphrase source, and no
   certificate-store selection, with issuance and rotation owned by deployment
   tooling.
-- Expected: ADR 0009 decision 10; a client-secret store needs a storage design
-  and a threat model.
-- Needed: choose a client-secret store only if a target requires one; the
-  token-cache store is decided in decision 6.
+- Expected: ADR 0013 decides the storage surfaces stay out of scope in v1,
+  reaffirms ADR 0005 §8 (no secret in a DSN or the registry) and ADR 0008
+  decision 10 (unencrypted PEM, no passphrase source), and fixes the threat
+  model and the constraints a future protected store must satisfy. ADR 0009
+  decision 10 now points at it.
+- Needed: none for v1. A named consumer that needs unattended connect without a
+  per-connect secret must open a new ADR that explicitly revises ADR 0005 §8
+  and ADR 0013 decision 1; the token-cache store remains decision 6.
 
 ### 2026-12-07 — OAuth2 HTTP proxy and custom CA configuration were deferred — resolved (2026-12-09, task `8-oauth-system-trust-contract`)
 - Found by: architect, while writing ADR 0009
