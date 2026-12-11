@@ -43,7 +43,7 @@ C# (`samples/csharp-sample`):
 internal enum AuthMethod { BearerToken, MutualTls, BearerTokenAndMutualTls }
 internal sealed record RequestContext(AuthMethod Method, string Principal,
     string Operation, ulong? ConnectionId, ulong? StatementId, string? ConnectionString);
-internal sealed record Decision(bool Allow, string? Reason) {
+internal sealed record Decision(bool Allowed, string? Reason) { // dispatch reads decision.Allowed
     public static Decision Allow(); public static Decision Deny(string reason); }
 internal interface IAuthorizationPolicy { Decision Decide(RequestContext context); }
 // GrpcServerConfig gains: IAuthorizationPolicy? Policy; string Principal = "sidecar";
@@ -56,7 +56,7 @@ public enum AuthMethod { BEARER_TOKEN, MUTUAL_TLS, BEARER_TOKEN_AND_MUTUAL_TLS;
     public String wireName(); } // bearer_token | mutual_tls | bearer_token+mutual_tls
 public record RequestContext(AuthMethod method, String principal, String operation,
     Long connectionId, Long statementId, String connectionString) {}
-public record Decision(boolean allow, String reason) {
+public record Decision(boolean allowed, String reason) { // dispatch reads decision.allowed()
     public static Decision allow(); public static Decision deny(String reason); }
 public interface AuthorizationPolicy { Decision decide(RequestContext context); }
 // GrpcServerConfig gains: AuthorizationPolicy policy; String principal (default "sidecar");
