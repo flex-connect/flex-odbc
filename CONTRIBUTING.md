@@ -8,10 +8,10 @@ We welcome contributions from the community! Please follow these guidelines when
 
 ## Reporting Issues
 
-Use GitHub issues for bug reports, questions, and feature requests; the issue
-form asks which one it is. Check the [roadmap](./docs/roadmap.md) and
-[deferred log](./docs/deferred.md) first — they record what is implemented,
-planned, and deliberately deferred.
+Use the GitHub issue forms to report a bug, ask a question, or request a
+feature; each form collects the details that make the report actionable. Check
+the [roadmap](./docs/roadmap.md) and [deferred log](./docs/deferred.md) first —
+they record what is implemented, planned, and deliberately deferred.
 
 Issues are the intake and discussion surface. Durable decisions and scheduled
 work live in the repository: a design decision belongs in `docs/adr/`, planned
