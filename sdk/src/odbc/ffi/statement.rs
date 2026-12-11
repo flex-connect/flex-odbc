@@ -2739,9 +2739,9 @@ fn narrow(value: i32) -> SQLSMALLINT {
 /// field except `SQL_DESC_COUNT`, which reports 0 and succeeds. `SQL_DESC_COUNT`
 /// ignores `ColumnNumber`; for other fields column 0 (bookmarks off) and numbers
 /// past the result columns are `SQL_ERROR`/`07009`. An unknown field identifier
-/// is `SQL_ERROR`/`HY091` and a negative `BufferLength` is
-/// `SQL_ERROR`/`HY090`. The unused output pointer and length arguments are
-/// ignored.
+/// is `SQL_ERROR`/`HY091`, and a negative `BufferLength` on a character field is
+/// `SQL_ERROR`/`HY090` (a numeric field ignores the character arguments). The
+/// unused output pointer and length arguments are ignored.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLColAttribute(
     statement_handle: SQLHSTMT,
@@ -2815,11 +2815,12 @@ pub unsafe extern "system" fn SQLColAttributeW(
 /// (`SQL_INVALID_HANDLE`), cleared diagnostics, prepared-or-executed state
 /// (`HY010`), the `SQL_DESC_COUNT` header field, non-query (`07005`) before the
 /// column index, column 0 or past the count (`07009`), an unknown field
-/// (`HY091`), then the buffer length (`HY090`) and the output. The ANSI form
-/// counts character bytes and rejects every negative `BufferLength`; the wide
-/// form writes UTF-16LE, counts bytes, and rejects a negative or odd
-/// `BufferLength` only for a character field, ignoring the character arguments
-/// for a numeric field. A `SQL_SUCCESS_WITH_INFO` output posts `01004`.
+/// (`HY091`), then the buffer length (`HY090`) and the output. Both forms
+/// ignore the character arguments for a numeric field. The ANSI form counts
+/// character bytes and rejects a negative `BufferLength` only for a character
+/// field; the wide form writes UTF-16LE, counts bytes, and also rejects an odd
+/// `BufferLength` for a character field. A `SQL_SUCCESS_WITH_INFO` output posts
+/// `01004`.
 #[allow(clippy::too_many_arguments)]
 unsafe fn col_attribute(
     statement_handle: SQLHSTMT,
@@ -2900,16 +2901,10 @@ unsafe fn col_attribute(
         return SQL_ERROR;
     }
 
-    if wide {
-        // A numeric field ignores the character arguments, including an odd
-        // or negative BufferLength. A character field's byte length must be
-        // non-negative and even.
-        if numeric.is_none() && (buffer_length < 0 || buffer_length % 2 != 0) {
-            stmt.diags
-                .set("HY090", 0, "Invalid string or buffer length");
-            return SQL_ERROR;
-        }
-    } else if buffer_length < 0 {
+    // A numeric field ignores the character arguments, including the
+    // BufferLength. A character field's byte length must be non-negative and,
+    // for the wide form, even.
+    if numeric.is_none() && (buffer_length < 0 || (wide && buffer_length % 2 != 0)) {
         stmt.diags
             .set("HY090", 0, "Invalid string or buffer length");
         return SQL_ERROR;

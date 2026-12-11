@@ -2616,8 +2616,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   captures the Driver Manager's `SQL_ERROR`/`HY090`, and
   `col_attribute_null_numeric_output` captures `SQL_SUCCESS` for the
   reference-undefined null pointer. Both are `flex` / `dm`, reference-only, and
-  never replay; the specs record the captures and the unchanged direct-FFI
-  contract. No behavior change.
+  never replay; the specs record the captures. The exercise also exposed an
+  ANSI-only deviation: `SQLColAttribute` rejected a negative `BufferLength` on a
+  numeric field, which the reference ignores. The ANSI branch now matches the
+  wide form (reject only for a character field), pinned by
+  `test-harness/tests/statement_col_attribute.rs` and
+  `sdk/abi-tests/tests/statement.rs`. The character-field `HY090` path is
+  unchanged.
 
 ### 2026-12-02 — SQLColAttribute for an unnamed expression is not captured — resolved
 - Found by: coder, while implementing `SQLColAttribute` (Phase 1)

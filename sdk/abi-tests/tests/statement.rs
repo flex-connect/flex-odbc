@@ -1766,6 +1766,21 @@ fn col_attribute_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(value, 4);
+        // Numeric fields ignore the character arguments, so a negative buffer
+        // length there succeeds.
+        assert_eq!(
+            col_attribute(
+                stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                -1,
+                std::ptr::null_mut(),
+                &mut value,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(value, 4);
         assert_eq!(
             col_attribute(
                 stmt,

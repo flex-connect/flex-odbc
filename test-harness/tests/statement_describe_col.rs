@@ -7,7 +7,7 @@
 //! out-of-range columns are `07009`, an unexecuted or closed statement is
 //! `HY010`, a successful non-query is `07005`, a negative buffer is `HY090`, a
 //! stale or disconnected statement is `SQL_INVALID_HANDLE`, and null output
-//! pointers are not dereferenced.
+//! pointers are not dereferenced (each one may be null on its own).
 
 use flex_odbc_test_harness::*;
 
@@ -134,6 +134,96 @@ fn statement_describe_col() {
         )
     };
     assert_eq!(null_outputs, SQL_SUCCESS);
+
+    // Each output pointer may instead be null on its own; the host guards it
+    // and still succeeds for the remaining outputs.
+    let mut column_name = [0u8; 256];
+    let mut name_length: SQLSMALLINT = 0;
+    let mut data_type: SQLSMALLINT = 0;
+    let mut column_size: SQLULEN = 0;
+    let mut decimal_digits: SQLSMALLINT = 0;
+    let mut nullable: SQLSMALLINT = 0;
+    // SAFETY: the statement is live; each call leaves one output null and
+    // passes valid pointers for the rest, and the driver must not write
+    // through the null.
+    unsafe {
+        // Null NameLengthPtr.
+        assert_eq!(
+            SQLDescribeCol(
+                stmt,
+                1,
+                column_name.as_mut_ptr().cast(),
+                column_name.len() as SQLSMALLINT,
+                std::ptr::null_mut(),
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        // Null DataTypePtr.
+        assert_eq!(
+            SQLDescribeCol(
+                stmt,
+                1,
+                column_name.as_mut_ptr().cast(),
+                column_name.len() as SQLSMALLINT,
+                &mut name_length,
+                std::ptr::null_mut(),
+                &mut column_size,
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        // Null ColumnSizePtr.
+        assert_eq!(
+            SQLDescribeCol(
+                stmt,
+                1,
+                column_name.as_mut_ptr().cast(),
+                column_name.len() as SQLSMALLINT,
+                &mut name_length,
+                &mut data_type,
+                std::ptr::null_mut(),
+                &mut decimal_digits,
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        // Null DecimalDigitsPtr.
+        assert_eq!(
+            SQLDescribeCol(
+                stmt,
+                1,
+                column_name.as_mut_ptr().cast(),
+                column_name.len() as SQLSMALLINT,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                std::ptr::null_mut(),
+                &mut nullable,
+            ),
+            SQL_SUCCESS
+        );
+        // Null NullablePtr.
+        assert_eq!(
+            SQLDescribeCol(
+                stmt,
+                1,
+                column_name.as_mut_ptr().cast(),
+                column_name.len() as SQLSMALLINT,
+                &mut name_length,
+                &mut data_type,
+                &mut column_size,
+                &mut decimal_digits,
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+    }
+    assert_eq!(&column_name[..12], b"customer_id\0");
 
     // A successful non-query has no result set: 07005 before the index check.
     execute(stmt, NON_QUERY);

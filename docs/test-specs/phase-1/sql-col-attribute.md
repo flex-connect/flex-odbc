@@ -421,10 +421,11 @@ sidecar and holds no object lock across I/O.
      `col_attribute_null_numeric_output`). A null `CharacterAttributePtr`
      writes no text but still sets `StringLengthPtr`; a null `StringLengthPtr`
      is guarded. The direct-FFI contract is pinned by
-     `test-harness/tests/statement_col_attribute.rs` (negative buffer `HY090`;
-     null character/string-length and null numeric outputs succeed) and
-     `sdk/abi-tests/tests/statement.rs` (the wide form's null numeric output
-     with `BufferLength` -1 succeeds).
+     `test-harness/tests/statement_col_attribute.rs` (character-field negative
+     buffer `HY090`; numeric-field negative buffer succeeds; null
+     character/string-length and null numeric outputs succeed) and
+     `sdk/abi-tests/tests/statement.rs` (ANSI and wide numeric-field negative
+     buffers succeed; the wide null numeric output succeeds).
 - **Character conversion and truncation:** the ANSI entrypoint writes the field
   in the active code page (`platform::encode_ansi`), at most `BufferLength` bytes
   including the NUL. `StringLengthPtr` is the untruncated ANSI byte count. When
@@ -487,9 +488,11 @@ sidecar and holds no object lock across I/O.
   policy like `col_attribute_null_handle`; they never replay and add no
   `PENDING_REPLAY` entry, so the golden pin is unchanged. The direct-FFI
   contract is pinned by `test-harness/tests/statement_col_attribute.rs`
-  (`negative buffer` -> `HY090`; null character/string-length and null numeric
-  outputs succeed) and `sdk/abi-tests/tests/statement.rs` (the wide form's null
-  numeric output with `BufferLength` -1 succeeds). `SQLGetData`'s null-target
+  (character-field negative buffer -> `HY090`; numeric-field negative buffer
+  succeeds; null character/string-length and null numeric outputs succeed) and
+  `sdk/abi-tests/tests/statement.rs` (ANSI and wide numeric-field negative
+  buffers succeed; the wide null numeric output succeeds). `SQLGetData`'s
+  null-target
   and negative-length paths stay reference-only in
   `docs/test-specs/phase-2/sql-get-data.md` (`get_data_null_target`,
   `get_data_null_target_zero_length`, and the negative-`BufferLength` path).
@@ -573,8 +576,9 @@ Per-scenario outcome:
   reference-undefined; the Windows Driver Manager tolerates it and returns
   `SQL_SUCCESS`. Both paths are captured (`col_attribute_negative_buffer_length`,
   `col_attribute_null_numeric_output`), classified `flex` / `dm`, and never
-  replay. The host's direct-FFI contract is unchanged: a negative
-  `BufferLength` on a character field is `HY090`, and a null output pointer
+  replay. The host's direct-FFI contract: a negative `BufferLength` on a
+  character field is `HY090`, a numeric field ignores it (the reference's rule;
+  the ANSI and wide forms now match), and a null output pointer
   (`NumericAttributePtr`, `StringLengthPtr`) is guarded, never dereferenced.
   Pinned by `test-harness/tests/statement_col_attribute.rs` and
   `sdk/abi-tests/tests/statement.rs`. An unsupported field identifier that the
