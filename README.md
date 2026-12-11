@@ -9,6 +9,7 @@ The host layer is written in Rust: safe handle management, bounded message decod
 [![Status](https://img.shields.io/badge/Status-Development-orange.svg)]()
 [![CI](https://github.com/flex-connect/flex-odbc/actions/workflows/ci.yml/badge.svg)](https://github.com/flex-connect/flex-odbc/actions/workflows/ci.yml)
 [![OpenSSF Scorecard](https://api.securityscorecards.dev/projects/github.com/flex-connect/flex-odbc/badge)](https://securityscorecards.dev/viewer/?uri=github.com/flex-connect/flex-odbc)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18024/badge)](https://www.bestpractices.dev/projects/18024)
 
 ---
 
