@@ -277,16 +277,16 @@ function Invoke-HarnessMatrix {
     $java = $SampleCommands[2]
 
     $jobs = @(
-        @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--replay', '--queries', '--sidecar', $csharp) },
-        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--sidecar', $java) },
-        @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--sidecar', $rust) },
+        @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters', '--sidecar', $csharp) },
+        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters', '--sidecar', $java) },
+        @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters', '--sidecar', $rust) },
         @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $csharp) },
         @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $java) },
         @{ Name = 'lifecycle-rust';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $rust) },
         @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--sidecar', $rust) },
-        @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--replay', '--queries', '--sidecar', $rust) },
+        @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--replay', '--queries', '--parameters', '--sidecar', $rust) },
         @{ Name = 'in-process-lifecycle'; FilePath = $harness; Args = @('--library') },
-        @{ Name = 'in-process-replay';    FilePath = $harness; Args = @('--library', '--replay', '--queries') }
+        @{ Name = 'in-process-replay';    FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') }
     )
     $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
 }
@@ -540,16 +540,16 @@ try {
                 }
             }
 
-            Write-Host "Running the function replay and query tier against all samples..." -ForegroundColor Cyan
+            Write-Host "Running the function replay, query, and parameter tiers against all samples..." -ForegroundColor Cyan
             foreach ($Sample in $SampleCommands) {
-                cargo run -q -p flex-odbc-test-harness -- --library --replay --queries --sidecar $Sample
+                cargo run -q -p flex-odbc-test-harness -- --library --replay --queries --parameters --sidecar $Sample
                 if ($LASTEXITCODE -ne 0) {
                     throw "Harness replay/query tier failed for $Sample"
                 }
             }
 
-            Write-Host "Running the replay and query tier through the DLL against the Rust sample..." -ForegroundColor Cyan
-            cargo run -q -p flex-odbc-test-harness -- --dll $TestDll --replay --queries --sidecar "`"$Sidecar`""
+            Write-Host "Running the replay, query, and parameter tiers through the DLL against the Rust sample..." -ForegroundColor Cyan
+            cargo run -q -p flex-odbc-test-harness -- --dll $TestDll --replay --queries --parameters --sidecar "`"$Sidecar`""
             if ($LASTEXITCODE -ne 0) {
                 throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
             }
@@ -559,9 +559,9 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "In-process lifecycle failed with exit code $LASTEXITCODE"
             }
-            cargo run -q -p flex-odbc-test-harness -- --library --replay --queries
+            cargo run -q -p flex-odbc-test-harness -- --library --replay --queries --parameters
             if ($LASTEXITCODE -ne 0) {
-                throw "In-process replay/query tier failed with exit code $LASTEXITCODE"
+                throw "In-process replay/query/parameter tier failed with exit code $LASTEXITCODE"
             }
         }
         Complete-Stage 'replay-queries' $replayTimer

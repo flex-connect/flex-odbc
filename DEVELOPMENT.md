@@ -359,6 +359,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed replies, request-id/body faults, and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
+| SDK conformance | `test-harness/tests/parameter_baseline_replay.rs` | 1 | Hand-authored bound-value cases replayed against the mock |
 | SDK conformance | `test-harness/tests/setup_provider.rs` | 12 | Provider discovery, spawn/deadline/oversize, per-invocation tree reaping, and response classification against the stub provider |
 | SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
 | SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 37 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
@@ -402,7 +403,7 @@ workspace suite (always `--test-threads=1`, since `GrpcConfig` mutates
 listener on loopback with minted PKI and either a CSV session that routes
 through the Rust sample's unchanged `RequestRouter` or a stub session with
 delay, block, mismatched-id, wrong-body, and oversize faults, then drives the
-same `DriverApi` lifecycle, query, and function-replay tiers. The
+same `DriverApi` lifecycle, query, function-replay, and parameter tiers. The
 `test-harness/tests/cli_usage.rs` case asserts the retired `--grpc` flag is
 rejected as an unknown argument.
 
@@ -416,8 +417,8 @@ parsing. The tests mint their TLS material at run time; no private key is
 checked in. Mutual TLS is implemented (client CA required when configured) but
 its end-to-end handshake path is not part of this minimal run; see
 `docs/deferred.md`. The minimal handshake path is the cross-language
-conformance bar for these SDKs; the full lifecycle, query, and function-replay
-matrix stays on the Rust in-process tier above.
+conformance bar for these SDKs; the full lifecycle, query, function-replay,
+and parameter matrix stays on the Rust in-process tier above.
 
 The setup tiers are added by ADR 0005: unit tests under `sdk/src/setup_engine/**`
 (schema, DSN registry, merge/normalize, provider contract, the engine's mode
@@ -536,6 +537,16 @@ so the CSV-backed samples read `test-data/customers.csv` and
 `orders.csv` without manual environment setup. The same cases run in
 `test-harness/tests` against the mock, whose hard-coded rows mirror the JSON;
 drift fails that test.
+
+The `--parameters` tier (`test-harness/src/parameter_baseline_replay.rs`) binds
+each `test-data/expected/parameter-baselines.json` case's typed values with
+`SQLBindParameter(SQL_PARAM_INPUT)`, executes with `SQLExecDirect`, and reuses
+the query tier's fetch/`SQLGetData` loop and row comparison. The fixture is
+hand-authored, not a SQL Server capture: its `customer_lookup_carol` and
+`customer_lookup_frank` cases target the parameterized customer lookup the mock
+and every CSV sample substitute, and the expected names come from the captured
+`customer_types` case. The same cases run in `test-harness/tests` against the
+mock and with `--parameters` against each sidecar.
 
 The client simulator (`tools/client-simulator`) is a separate workspace
 member. `extract` turns a Windows DM `SQL.LOG` into a compact,

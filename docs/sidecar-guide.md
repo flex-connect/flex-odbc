@@ -633,7 +633,7 @@ sidecar command once as a gRPC server.
 
 ```text
 flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
-                       [--sidecar <command>]...
+                       [--parameters] [--sidecar <command>]...
 ```
 
 - `--library` drives the SDK library linked into the harness.
@@ -651,10 +651,13 @@ flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
   CSV server.
 - `--replay` runs the captured function-baseline scenarios. `--queries` runs
   the execute, fetch, and `SQLGetData` tier and compares the rows with
-  `test-data/expected/query-baselines.json`. The two combine.
+  `test-data/expected/query-baselines.json`. `--parameters` binds each
+  `test-data/expected/parameter-baselines.json` case's values with
+  `SQLBindParameter`, executes, fetches, and compares the rows with the same
+  rules. The three combine.
 - `--dm` runs an opt-in tier through the Windows Driver Manager against an
   already-registered driver and DSN. It cannot be combined with `--library`,
-  `--dll`, `--sidecar`, `--replay`, or `--queries`.
+  `--dll`, `--sidecar`, `--replay`, `--queries`, or `--parameters`.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every sidecar it
 starts. The CSV samples load their fixtures lazily, once per accepted channel;
@@ -667,11 +670,12 @@ cargo build --release -p flex-odbc
 cargo build -p flex-odbc-rust-sample
 cargo build -p flex-odbc-test-harness
 target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll `
-  --replay --queries --sidecar "target\debug\rust-sidecar.exe"
+  --replay --queries --parameters --sidecar "target\debug\rust-sidecar.exe"
 ```
 
-`--replay` plus `--queries` is the golden suite. It runs against the mock in
-`test-harness/tests` and unchanged against the Rust, C#, and Java samples. The
+`--replay`, `--queries`, and `--parameters` are the golden suite. It runs
+against the mock in `test-harness/tests` and unchanged against the Rust, C#,
+and Java samples. The
 full request matrix (every protocol-v1 body, connect/disconnect, statement
 lifecycle, fetch, catalog/`get_info`/`describe_param`, auth, cancel, the 64 MiB
 bound, and the bounded idle close) is exercised in both samples' test suites

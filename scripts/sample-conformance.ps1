@@ -207,5 +207,5 @@ $sidecar = New-SidecarCommandLine -Prefix $SidecarPrefix -Path $path
 $exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar
 if ($exitCode -ne 0) { throw 'base conformance failed' }
 
-$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs @('--replay', '--queries')
-if ($exitCode -ne 0) { throw 'replay/query conformance failed' }
+$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs @('--replay', '--queries', '--parameters')
+if ($exitCode -ne 0) { throw 'replay/query/parameter conformance failed' }
