@@ -4149,14 +4149,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   that ignores the token keeps today's observable behavior.
 
 - **A second in-flight data request blocks on the server handler lock instead
-  of returning `HY010` (2026-12-09).** ADR 0002 §5 says a second data request
-  is `HY010` and does not close the session; `crates/flex-odbc-server/src/service.rs:58-62`
-  rejects only a duplicate `request_id`, and `crates/flex-odbc-server/src/session.rs:117`
-  then waits on the handler mutex while the first call runs. The host serializes
-  data requests per environment, so this is currently unreachable from this
-  driver, but a third-party client or a future concurrent host would stall. A
-  low-severity follow-up from the architecture audit (`7-code-map-evaluation`),
-  in the shared server crate rather than the host.
+  of returning `HY010` (2026-12-09) — resolved (2026-12-11, task
+  `7-server-second-request-hy010`).** ADR 0002 §5 says a second data request
+  is `HY010` and does not close the session; the server used to reject only a
+  duplicate `request_id` and then wait on the handler mutex while the first
+  call ran. The shared `flex_odbc_server` session now rejects a second data
+  request while one is in flight with `HY010` in the second request's own
+  reply shape, leaves the first call running, and keeps the session open; a
+  server-crate concurrency test pins it with a blocked first handler. The host
+  still serializes data requests per environment, so this remains unreachable
+  from this driver. A low-severity follow-up from the architecture audit
+  (`7-code-map-evaluation`), in the shared server crate rather than the host.
 - **A client certificate/private-key mismatch is detected only at the TLS
   handshake (`7-grpc-client-auth`, 2026-12-07) — resolved by
   `7-grpc-auth-material-hardening`.** The plan builder now compares the leaf

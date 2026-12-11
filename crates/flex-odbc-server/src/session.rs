@@ -85,6 +85,17 @@ pub(crate) struct SessionSlot {
 struct InFlightCall {
     signal: tokio::sync::oneshot::Sender<()>,
     token: CancelToken,
+    /// Whether this call counts toward the one-data-request-in-flight rule.
+    /// A hello is a handshake, not a data operation, so it is exempt.
+    data: bool,
+}
+
+/// Why a call could not begin.
+pub(crate) enum BeginCallError {
+    /// The same request id is already in flight.
+    DuplicateId,
+    /// A data request is already in flight; only one may run per session.
+    Busy,
 }
 
 impl SessionSlot {
@@ -116,25 +127,31 @@ impl SessionSlot {
 
     /// Register an in-flight request id with its cancellation signal and token.
     /// The returned guard removes the entry when it is dropped. A duplicate
-    /// in-flight id is rejected instead of overwriting the earlier entry.
+    /// in-flight id is rejected instead of overwriting the earlier entry, and a
+    /// second data request is rejected while another data request is in flight.
     pub(crate) fn begin_call(
         &self,
         request_id: u64,
-    ) -> Option<(InFlightGuard<'_>, CancelSignal, CancelToken)> {
+        data: bool,
+    ) -> Result<(InFlightGuard<'_>, CancelSignal, CancelToken), BeginCallError> {
         let (sender, receiver) = tokio::sync::oneshot::channel();
         let token = CancelToken::default();
         let mut in_flight = lock(&self.in_flight);
         if in_flight.contains_key(&request_id) {
-            return None;
+            return Err(BeginCallError::DuplicateId);
+        }
+        if data && in_flight.values().any(|call| call.data) {
+            return Err(BeginCallError::Busy);
         }
         in_flight.insert(
             request_id,
             InFlightCall {
                 signal: sender,
                 token: token.clone(),
+                data,
             },
         );
-        Some((
+        Ok((
             InFlightGuard {
                 slot: self,
                 request_id,

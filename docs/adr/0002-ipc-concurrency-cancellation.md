@@ -326,7 +326,10 @@ in #22. The Windows Job Object
   (slice 1 deadline; slice 2a protocol/exports; slice 2b mock worker and an
   end-to-end test). The gRPC server SDK advertises `supports_cancel=true` and
   the three samples implement the server contract; a backend whose handler
-  cannot be interrupted answers `HY008` and discards the late result.
+  cannot be interrupted answers `HY008` and discards the late result. The
+  server also holds one data request in flight per session: a second one is
+  answered `HY010` in its own reply shape without closing the session or
+  interrupting the first.
 - Sidecar reuse and idle shutdown: **obsolete** (the pipe process was removed
   by ADR 0007 decision 6; #22 is closed as option C).
 - ODBC asynchronous execution: not scheduled; out of scope in #1.

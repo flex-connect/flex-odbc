@@ -678,6 +678,88 @@ fn duplicate_in_flight_request_id_is_rejected() {
 }
 
 #[test]
+fn second_data_request_while_one_is_in_flight_is_hy010() {
+    let pki = TestPki::generate();
+    let metrics = Arc::new(Metrics::default());
+    let gate = Gate::new();
+    let bound = bind(
+        config(&pki, Some(TOKEN), Duration::ZERO),
+        Factory::with_gate(&metrics, Mode::BlockOperations, &gate),
+    )
+    .expect("bind");
+
+    with_server(&bound, |addr| {
+        client_runtime().block_on(async {
+            let mut client = connect(addr, &pki, false).await;
+            call(&mut client, hello(1), Some(TOKEN))
+                .await
+                .expect("hello");
+
+            // One genuine data operation (a prepare) is in flight, blocked in
+            // the handler on the gate.
+            let (started_tx, started_rx) = std::sync::mpsc::channel();
+            gate.watch(started_tx);
+            let mut worker = client.clone();
+            let first = tokio::spawn(async move {
+                call(&mut worker, prepare_request(2, 1, 1), Some(TOKEN)).await
+            });
+            started_rx
+                .recv_timeout(WAIT)
+                .expect("the first handler call did not start");
+
+            // A second data request with its own request id must answer `HY010`
+            // promptly, not queue behind the first. Time-bound it so the
+            // pre-fix code (which waits on the handler mutex) reports a failure
+            // instead of hanging.
+            let second = tokio::time::timeout(
+                WAIT,
+                call(&mut client, prepare_request(3, 1, 1), Some(TOKEN)),
+            )
+            .await;
+            let calls_while_gated = metrics.calls.load(Ordering::SeqCst);
+
+            // Release the gate and join the first call before recording any
+            // contract failure, so a red run still returns instead of leaving
+            // the handler blocked.
+            gate.release();
+            let first = first
+                .await
+                .expect("the first call task")
+                .expect("the first call still answers");
+            assert!(
+                operation(&first).success,
+                "the first call completes normally after the gate releases"
+            );
+
+            let second = second.expect("the second data request must not block behind the first");
+            let second = second.expect("the second data request answers");
+            let second = operation(&second);
+            assert!(
+                !second.success,
+                "a second in-flight data request is rejected"
+            );
+            assert_eq!(second.sql_state, "HY010");
+            assert_eq!(
+                calls_while_gated, 2,
+                "the rejected request must not reach the handler"
+            );
+
+            let third = tokio::time::timeout(
+                WAIT,
+                call(&mut client, prepare_request(4, 1, 1), Some(TOKEN)),
+            )
+            .await
+            .expect("the session stays usable after a rejected second request")
+            .expect("the third data request answers");
+            assert!(operation(&third).success);
+
+            drop(client);
+            wait_live(&bound, 0).await;
+        });
+    });
+}
+
+#[test]
 fn client_cancellation_removes_the_in_flight_entry() {
     let pki = TestPki::generate();
     let metrics = Arc::new(Metrics::default());
