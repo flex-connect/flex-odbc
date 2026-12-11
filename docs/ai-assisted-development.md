@@ -61,7 +61,7 @@ exists to make the model's work checkable.
 
 ## 3. Who does what
 
-The project defines seven agents in `.claude/agents/`. Each has a narrow tool
+The project defines nine agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary.
 
 | Role | Responsibility | May it edit implementation? |
@@ -233,12 +233,14 @@ baselines are: a race or a malformed record costs more than the convenience.
 The quality gate is one command:
 
 ```powershell
-.\scripts\test.ps1
+.\scripts\gate.ps1
 ```
 
-It builds the release DLL, the mock sidecar, and the samples, runs the suite
-and the golden `--replay` / `--queries` tiers, and checks the export table.
-Individual tiers during iteration are documented in `CLAUDE.md`.
+It runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+-- -D warnings`, and `.\scripts\test.ps1`, which builds the release DLL, the
+mock sidecar, and the samples, runs the suite and the golden `--replay` /
+`--queries` tiers, and checks the export table. Individual tiers during
+iteration are documented in `CLAUDE.md`.
 
 ## 8. Safety rails
 
@@ -335,7 +337,7 @@ Rust or a test. It is the system around the model:
   explicit tool surfaces, and enforced handoffs (tester to coder to reviewer to
   a non-model delivery step) for an 89-entrypoint native ODBC driver with 30
   wide forms and three sidecar implementations (Rust, C#, Java).
-- **Built a durable, deterministic scheduler** (about 3,300 lines of
+- **Built a durable, deterministic scheduler** (about 3,900 lines of
   PowerShell) with two worktree lanes, dependency-aware selection, locked
   state transitions, leases, stage and task timeouts, bounded retries, CI
   waiting, conflict repair, and blocked-task triage.
@@ -353,8 +355,8 @@ Rust or a test. It is the system around the model:
   agent permissions, no self-merge, no hand-edited baselines or queue state,
   no credential or captured-data leakage, and no permission laundering between
   agents.
-- **Documented the operating model** in `CLAUDE.md`, ten ADRs, path-scoped
-  rules, two project skills, and this guide, so the workflow is reproducible by
-  someone other than its author.
+- **Documented the operating model** in `CLAUDE.md`, eleven ADRs, path-scoped
+  rules, four project skills, and this guide, so the workflow is reproducible
+  by someone other than its author.
 
 *Last updated: 2026-12-09.*

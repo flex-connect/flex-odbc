@@ -95,7 +95,7 @@ driver behavior to resolve an item silently.
 - Expected: one PR per finding through the normal roles; no rewrite.
 - Needed: nothing; all five fix PRs and this closeout doc pass landed.
 
-### 2026-12-10 — `.claude/rules/wire-protocol.md` does not describe `refresh_auth` — open
+### 2026-12-10 — `.claude/rules/wire-protocol.md` does not describe `refresh_auth` — resolved (2026-12-11, document audit D26)
 - Found by: architecture-evaluator, while auditing task
   `7-architecture-audit-refresh`
 - Observed: the v1 envelope carries `RefreshAuthRequest refresh_auth = 37` and
@@ -107,21 +107,25 @@ driver behavior to resolve an item silently.
   (`docs/test-specs/phase-8/auth-refresh-wire.md`).
 - Needed: an interactive session outside the queue; the queue brief forbids
   writes under `.claude/`.
+- Resolved (2026-12-11, document audit D26): the rule now lists
+  `refresh_auth = 37`, `Response.refresh_auth = 15`, and
+  `supports_auth_refresh`, and states that the host sends `refresh_auth` only
+  when both peers advertised it.
 
 ### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — open
 - Found by: architect, task `8-auth-docs-reconcile`
 - Observed: the path-scoped rule names `ConnectRequest.auth = 3`,
-  `auth_config = 35`, and the material/config capability bits, but not
-  `supports_auth_refresh` or `Request.refresh_auth = 37` /
-  `Response.refresh_auth = 15` (already recorded above). It also does not state
+  `auth_config = 35`, and the material/config capability bits, and it now
+  carries `supports_auth_refresh`, `Request.refresh_auth = 37`, and
+  `Response.refresh_auth = 15` (D26, 2026-12-11). It does not state
   that the auth material carries only bare values (`ApiKey` with an optional
   `ApiKeyName`, `AccessToken`, and literal `OAuth2AccessToken`/
   `OAuth2RefreshToken`), that the sidecar owns API-key placement, or that
   `ApiKeyAuth` has no `location` field and `ApiKeyLocation` is removed.
 - Expected: the rule matches `proto/auth.proto` and `proto/driver.proto`.
 - Needed: an interactive session outside the queue; the queue brief forbids
-  writes under `.claude/`. The auth-entry update remains blocked by the
-  `.claude/` write guard, exactly like the `refresh_auth` entry above.
+  writes under `.claude/`. The refresh entries are fixed; the bare-value update
+  remains blocked by the `.claude/` write guard.
 
 ### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — open
 - Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
@@ -137,7 +141,7 @@ driver behavior to resolve an item silently.
 - Needed: correct the frozen spec's type name when it is next touched; no code
   change.
 
-### 2026-12-10 — `docs/sidecar-guide.md` still describes the removed `-TlsCa` registration — open
+### 2026-12-10 — `docs/sidecar-guide.md` still describes the removed `-TlsCa` registration — resolved (2026-12-11, document audit D34)
 - Found by: `odbc-reviewer`, task `8-auth-docs-reconcile`
 - Observed: `docs/sidecar-guide.md` (the registration section, the paragraph
   after the driver-key example) still says the queued `7-grpc-system-trust`
@@ -149,6 +153,9 @@ driver behavior to resolve an item silently.
   trust source, matching `BUILD.md`.
 - Needed: update that paragraph in `docs/sidecar-guide.md`, which is outside
   this task's declared `touches`; no code change.
+- Resolved (2026-12-11, document audit D34): the paragraph now states that
+  `scripts\build-sdk.ps1 -Register` takes the endpoint and credential without
+  `-TlsCa`, and that the driver reads no `TransportTlsCa` value.
 
 ### 2026-12-09 — gRPC system trust only; follow-ups for the removed CA key — resolved (2026-12-10, tasks `7-grpc-system-trust`, `8-auth-docs-reconcile`)
 - Found by: architect, task `7-grpc-system-trust-adr`
@@ -613,7 +620,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   sidecar discovery precedence, the non-https `IM001` (naming
   `OAuth2DiscoveryUrl`), a full sidecar provider config, and echo redaction.
 
-### 2026-12-09 — Sidecar-supplied OAuth2 token-response field names — contract frozen; implementation pending — open
+### 2026-12-09 — Sidecar-supplied OAuth2 token-response field names — contract frozen; implemented — resolved
 - Found by: architect, task `8-oauth-token-response-fields-contract`
 - Observed: the host parses token responses with the fixed RFC 6749 names
   (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`) and a
@@ -633,9 +640,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `expires_in` keeps `expires_at = 0`; a missing `refresh_token` keeps the
   fresh/interactive fallback. No wire version bump; `PROTOCOL_VERSION` stays 1;
   the fields are gated by `supports_auth_config`.
-- Needed: the lane-1 task `8-oauth-token-response-fields` implements the proto
-  message, merge and validation, parsing, expiry computation, mock modes, and
-  tests; no further design work.
+- Resolved (2026-12-11, task `8-oauth-token-response-fields`): the proto message
+  (`proto/auth.proto` field 9, `expiry_mode = 6`), the host merge and validation
+  (`sdk/src/oauth/config.rs`), and the SDK conformance cases
+  (`test-harness/tests/oauth_flows.rs:2849,2946`) landed. No further design
+  work.
 
 ### 2026-12-07 — Vendor OAuth2 presets are not built into the host — open
 - Found by: architect, while writing ADR 0009

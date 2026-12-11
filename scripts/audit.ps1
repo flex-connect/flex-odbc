@@ -10,8 +10,9 @@ prior finding ID is still present. On a timeout, a nonzero exit, or a lost
 finding, it restores the snapshot and fails, so a repeated or scheduled run
 cannot overwrite an unresolved finding.
 
-The wrapper never commits or pushes. Review the deliverable and the doc edits
-before handing them off.
+The wrapper never pushes. It requires a clean working tree, then commits the
+tracked deliverable and the docs the audit edited on the current branch after
+the guard passes. Review the commit before handing it off.
 
 .PARAMETER Kind
 `document` writes `docs/architecture/doc-code-audit.md` with `D` finding IDs.
@@ -88,7 +89,8 @@ ID and status. Never delete, renumber, or reuse an ID. Add this run's new
 findings with the next unused IDs. If the existing deliverable cannot be parsed,
 stop and report; do not overwrite it.
 $queueLine
-Do not commit or push. This wrapper snapshots the deliverable and runs
+Do not commit or push; this wrapper runs the guard and commits the deliverable
+and doc edits when it passes. It snapshots the deliverable and runs
 scripts/check-audit-deliverable.ps1 after you finish; a lost prior finding
 restores the snapshot and fails the run.
 "@
@@ -96,6 +98,11 @@ restores the snapshot and fails the run.
 if ($WhatIfPreference) {
     Write-Host $brief
     exit 0
+}
+
+$preStatus = @(& git -C $script:RepoRoot status --porcelain)
+if ($preStatus.Count -gt 0) {
+    throw "the working tree is dirty; run the audit from a clean worktree or commit/stash first"
 }
 
 $historyDir = Join-Path $script:RepoRoot 'target\audit\history'
@@ -153,6 +160,18 @@ if ($hadDeliverable) {
 if ($LASTEXITCODE -ne 0) {
     Restore-Deliverable
     throw ("{0} audit lost a prior finding; the deliverable was restored. Log: {1}" -f $auditKind, $script:LogPath)
+}
+
+$postStatus = @(& git -C $script:RepoRoot status --porcelain)
+if ($postStatus.Count -gt 0) {
+    & git -C $script:RepoRoot add -A
+    if ($LASTEXITCODE -ne 0) { throw 'git add failed after the audit' }
+    $message = '{0} audit {1}: update deliverable and docs' -f $auditKind, (Get-Date -Format 'yyyy-MM-dd')
+    & git -C $script:RepoRoot commit -m $message
+    if ($LASTEXITCODE -ne 0) { throw 'git commit failed after the audit' }
+    Write-RunnerLog ("committed {0} changed path(s): {1}" -f $postStatus.Count, $message)
+} else {
+    Write-RunnerLog 'the audit produced no working-tree changes'
 }
 
 Write-RunnerLog ("==> {0} audit finished in {1}" -f $auditKind, $timer.Elapsed.ToString('hh\:mm\:ss'))

@@ -309,53 +309,71 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 601 | One module, including private items |
-| Unit | `setup/src/**` (crate `flex-odbc-setup`) | 19 | Attribute grammar, scope resolution |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 869 | One module, including private items |
+| Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
 | Unit | `samples/rust-sample/src/**` | 140 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 100 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
+| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 101 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 14 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 15 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
 | SDK conformance | `test-harness/tests/process_lifecycle.rs` | 1 | Multi-connection process lifecycle, mock fault modes, 2.x wrappers |
 | SDK conformance | `test-harness/tests/connection_get_info.rs` | 1 | Host-defined information values, buffers, failure modes, and invalidation |
-| SDK conformance | `test-harness/tests/connection_attributes.rs` | 1 | Host-local connection attributes, live-value gates, and invalidation |
+| SDK conformance | `test-harness/tests/connection_attributes.rs` | 7 | Host-local and sidecar-forwarded connection attributes, live-value gates, and invalidation |
 | SDK conformance | `test-harness/tests/connection_get_functions.rs` | 1 | Host supported-function table, both array shapes, and direct-FFI state errors |
+| SDK conformance | `test-harness/tests/environment_attributes.rs` | 10 | Environment version, output NTS, and `SQL_ATTR_CP_MATCH` on both entrypoints |
+| SDK conformance | `test-harness/tests/cancel.rs` | 9 | `SQLCancel`/`SQLCancelHandle` during execute, fetch, and prepare against the mock |
 | SDK conformance | `test-harness/tests/auth_wire.rs` | 18 | Capability negotiation, family inference on the wire, the bare-value surface and removed-key `IM001`, the auth-config exchange/merge, legacy fallback, and secret redaction against the mock's `auth-*` modes |
-| SDK conformance | `test-harness/tests/oauth_flows.rs` | 59 | OAuth2 config/presets, discovery (issuer, explicit, sidecar) and its TTL, PKCE and device-code token flows, the in-memory and DPAPI cache tiers, reactive refresh, interactive consent and custom schemes, the proxy policy, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser`/`DeviceCodePresenter` |
+| SDK conformance | `test-harness/tests/oauth_flows.rs` | 65 | OAuth2 config/presets, discovery (issuer, explicit, sidecar) and its TTL, PKCE and device-code token flows, the in-memory and DPAPI cache tiers, reactive refresh, interactive consent and custom schemes, the proxy policy, connect merge, and SQLSTATE mapping through `ScriptedTransport`/`ScriptedBrowser`/`DeviceCodePresenter` |
+| SDK conformance | `test-harness/tests/oauth_device_code.rs` | 13 | Device-authorization grant: polling, expiry, cancellation, and presenter failures |
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_close_cursor_release.rs` | 5 | `free_cursor` release from both close paths, the no-request no-cursor paths, failure mapping, and prepared re-execution |
-| SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
+| SDK conformance | `test-harness/tests/statement_prepare.rs` | 1 | `SQLPrepare` host validation and sidecar failure mapping |
+| SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 3 | Host input validation, sidecar errors, and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_execute.rs` | 1 | Prepared and cursor gates, re-execution, row count, and failure mapping |
-| SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
-| SDK conformance | `test-harness/tests/statement_get_data.rs` | 2 | Host-defined indicator/text translation and validation, plus a malformed-cell `HY000` |
+| SDK conformance | `test-harness/tests/statement_fetch.rs` | 7 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
+| SDK conformance | `test-harness/tests/statement_extended_fetch.rs` | 3 | `SQLExtendedFetch` rowset batches, status arrays, and `SQL_ATTR_ROW_*` handling |
+| SDK conformance | `test-harness/tests/statement_static_cursor.rs` | 3 | Static-cursor attributes, `SQLFetchScroll` orientations, and `SQLGetInfo` cursor values |
+| SDK conformance | `test-harness/tests/statement_get_data.rs` | 4 | Host-defined indicator/text translation and validation, plus a malformed-cell `HY000` |
 | SDK conformance | `test-harness/tests/statement_bind_col.rs` | 1 | Column-wise binding, bound fetch buffers, unbind/rebind, and lifetime |
-| SDK conformance | `test-harness/tests/statement_bind_parameter.rs` | 7 | Host-local binding rules, `SQLNumParams`, and `SQLDescribeParam` |
+| SDK conformance | `test-harness/tests/statement_bind_parameter.rs` | 11 | Host-local binding rules, `SQLNumParams`, and `SQLDescribeParam` |
 | SDK conformance | `test-harness/tests/statement_parameter_execution.rs` | 5 | Bound values sent with execute, C-to-SQL conversion, and mock substitution |
-| SDK conformance | `test-harness/tests/statement_attributes.rs` | 1 | Host-local statement attributes, substitution, and cursor gates |
+| SDK conformance | `test-harness/tests/statement_parameter_conversions.rs` | 10 | C-to-SQL parameter conversion and rejection for character and decimal values |
+| SDK conformance | `test-harness/tests/statement_attributes.rs` | 14 | Host-local and sidecar-forwarded statement attributes, substitution, and cursor gates |
 | SDK conformance | `test-harness/tests/statement_num_result_cols.rs` | 1 | Host-local count, execution state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_describe_col.rs` | 1 | Host-local descriptor values, truncation, state, and invalidation |
 | SDK conformance | `test-harness/tests/statement_col_attribute.rs` | 1 | Host-local descriptor fields, count, truncation, state, and invalidation |
-| SDK conformance | `test-harness/tests/statement_row_count.rs` | 1 | Host-local cached row count, execution state, and invalidation |
+| SDK conformance | `test-harness/tests/statement_row_count.rs` | 4 | Host-local cached row count, execution state, and invalidation |
+| SDK conformance | `test-harness/tests/statement_diag_cursor_row_count.rs` | 8 | `SQL_DIAG_CURSOR_ROW_COUNT` and the exact `SQL_CA2_CRC_EXACT` bit through the host |
 | SDK conformance | `test-harness/tests/statement_get_type_info.rs` | 1 | Host-local basic-type catalog, columns/attributes, and state errors |
 | SDK conformance | `test-harness/tests/statement_tables.rs` | 1 | Sidecar-backed catalog columns/rows, filter semantics, cursor state, and failure modes |
 | SDK conformance | `test-harness/tests/statement_columns.rs` | 2 | Sidecar-backed column catalog, filters/metadata, cursor state, failure modes, and multi-page continuation |
 | SDK conformance | `test-harness/tests/statement_procedure_columns.rs` | 1 | Sidecar-backed procedure-column catalog, filters/metadata, cursor state, and failure modes |
+| SDK conformance | `test-harness/tests/statement_procedures.rs` | 1 | `SQLProcedures` catalog filters, columns, and failure modes |
+| SDK conformance | `test-harness/tests/statement_column_privileges.rs` | 1 | `SQLColumnPrivileges` catalog filters, columns, and failure modes |
+| SDK conformance | `test-harness/tests/statement_foreign_keys.rs` | 1 | `SQLForeignKeys` primary/foreign key modes, columns, and failure modes |
+| SDK conformance | `test-harness/tests/statement_statistics.rs` | 1 | `SQLStatistics` catalog filters, columns, and failure modes |
+| SDK conformance | `test-harness/tests/statement_table_privileges.rs` | 1 | `SQLTablePrivileges` catalog filters, columns, and failure modes |
 | SDK conformance | `test-harness/tests/transport_failures.rs` | 1 | Handshake, malformed replies, request-id/body faults, and mid-session transport failures |
 | SDK conformance | `test-harness/tests/function_baseline_replay.rs` | 2 | Captured function baselines replayed against the mock |
 | SDK conformance | `test-harness/tests/query_baseline_replay.rs` | 1 | Captured query cases replayed against the mock |
 | SDK conformance | `test-harness/tests/setup_provider.rs` | 12 | Provider discovery, spawn/deadline/oversize, per-invocation tree reaping, and response classification against the stub provider |
 | SDK conformance | `test-harness/tests/setup_engine.rs` | 10 | Mode matrix, completion/validation, provider retry, add-only rename, and registry persistence through the engine |
-| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 35 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
+| SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 37 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
 | SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |
-| SDK conformance | `test-harness/tests/dm_cli.rs` | 5 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
-| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 15 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and CLI usage |
+| SDK conformance | `test-harness/tests/dm_cli.rs` | 9 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
+| SDK conformance | `test-harness/tests/connection_driver_connect_prompt.rs` | 55 | `SQLDriverConnect` prompting: completion modes, DSN resolution, and scripted dialogs |
+| SDK conformance | `test-harness/tests/ipc_deadline.rs` | 5 | Per-request deadlines: login/query/connection timeout expiry and session fate |
+| SDK conformance | `test-harness/tests/teardown_deadline.rs` | 4 | The fixed teardown deadline bounds `free_stmt`, `free_connect`, and disconnect notifications |
+| SDK conformance | `test-harness/tests/grpc_fixture.rs` | 9 | The gRPC mock-sidecar fixture: lifecycle, listening line, token/CA gate, and SQLSTATE switches |
+| SDK conformance | `test-harness/tests/test_isolation.rs` | 1 | The `ODBC.INI`/driver-key fixture restores its registry root |
+| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 20 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and CLI usage |
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 33 | Trace parsing, fixture building, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 104 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 99 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
+| C# sample | `samples/csharp-sample/test` | 130 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 123 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 89 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
@@ -843,9 +861,9 @@ mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, in
 .\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel; docs-only skips the Rust gate, but the audit-ledger guard still runs
 .\scripts\gate.ps1 -Security                                   # the gate plus cargo deny check (needs cargo-deny)
 .\scripts\test.ps1 -Parallel                                   # same gate, throttled parallel test and harness processes
-.\scripts\audit.ps1 -Kind document                             # cumulative doc-vs-code audit; adds accepted code findings to the queue
+.\scripts\audit.ps1 -Kind document                             # cumulative doc-vs-code audit; commits the result, adds accepted code findings to the queue
 .\scripts\audit.ps1 -Kind document -NoQueue                    # same, but print the -AddTask commands instead
-.\scripts\audit.ps1 -Kind architecture                         # cumulative architecture audit
+.\scripts\audit.ps1 -Kind architecture                         # cumulative architecture audit; commits the result
 .\scripts\audit.ps1 -Kind document -WhatIf                     # print the brief; run nothing
 .\scripts\check-audit-deliverable.ps1 -SelfTest                # guard self-test (no git, no network)
 cargo install cargo-deny --locked --version 0.22.3             # once per machine for the security scan
@@ -986,17 +1004,19 @@ process on every machine:
 - `.claude/settings.json` — shared `allow`/`deny` permissions (read-only git,
   cargo, dotnet, mvn, `scripts/*.ps1`, the Microsoft ODBC reference host).
 - `.claude/agents/*.md` — the tester, coder, and reviewer roles from
-  `docs/roadmap.md`, each with its tool list and a `model` alias, plus the
-  task-queue architect and planner.
-- `.claude/rules/` and `.claude/skills/` — path-scoped rules, the test
-  authoring skill, and the two multi-stage audits.
+  `docs/roadmap.md`, the task-queue architect and planner, and the
+  code-cartographer, architecture-evaluator, document-cartographer, and
+  document-evaluator roles, each with its tool list and a `model` alias.
+- `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
+  authoring, architecture-audit, document-audit, and CodeQL-triage skills.
 - `.claude/skills/architecture-audit/` and `.claude/skills/document-audit/` —
   each spawns a cartographer/evaluator pair, reconciles at most two
   counter-rounds, and writes a cumulative deliverable
   (`docs/architecture/agreed-findings.md` with `F` IDs,
   `docs/architecture/doc-code-audit.md` with `D` IDs). `scripts/audit.ps1
-  -Kind architecture|document` runs one locally with a snapshot/restore guard
-  and queues accepted code findings by default (`-NoQueue` prints them);
+  -Kind architecture|document` runs one locally with a snapshot/restore guard,
+  commits the deliverable and doc edits when the guard passes, and queues
+  accepted code findings by default (`-NoQueue` prints them);
   `scripts/check-audit-deliverable.ps1` is the deterministic guard, and
   `gate.ps1` runs it before the docs-only early return.
 - `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:

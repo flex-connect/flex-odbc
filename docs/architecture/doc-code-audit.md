@@ -223,7 +223,7 @@ export-surface gate on 2026-12-10.
 | D10 | `DEVELOPMENT.md:937-944` | 4-byte framing, spawn at `SQLAllocEnv`, `ipc.timeout.ms` cancel frame | gRPC-only code; `sdk/src/session.rs:26-29` | fixed in the 2026-12-09 docs closeout |
 | D11 | `CLAUDE.md:13-15,94,210-221` | "length-prefixed protobuf on stdin/stdout"; only `pipe` implemented; spawn/kill/reap at ENV alloc/free | `sdk/src/ipc/mod.rs:1-4`; `sdk/src/config.rs:400-414`; `sdk/src/sidecar.rs:42,51` | fixed in this PR (`CLAUDE.md`) |
 | D12 | `docs/grpc-deployment.md:4,14,19-31,50-54,262,275-278` | default build is pipe-only; enable with `--features grpc`; `SidecarCommand`/`IpcTimeoutMs`/`TransportType=pipe` | gRPC-only code; no feature | fixed in the 2026-12-09 docs closeout |
-| D13 | `docs/architecture/agreed-findings.md:3,35-58,146` | pipe-era evidence (`frame.rs`, `supervisor.rs`), "remote transport … not an `ipc.mode`" | those files are gone; the document is explicitly a 2026-12-05 snapshot at `390d45d` | historical; superseded by the 2026-12-09 re-run in the same file |
+| D13 | `docs/architecture/agreed-findings.md:3,35-58,146` | pipe-era evidence (`frame.rs`, `supervisor.rs`), "remote transport … not an `ipc.mode`" | those files are gone; the document is explicitly a 2026-12-05 snapshot at `390d45d` | fixed 2026-12-11: `agreed-findings.md:3-8` is a 2026-12-10 re-run; no pipe-era text remains |
 | D14 | `docs/architecture/grpc-runtime-spike.md:3-12` | "no implementation is committed" | implementation is committed; the document is a dated spike | historical; no change |
 | D15 | `.claude/rules/wire-protocol.md:18,64-66,76-77,88-91` | 4-byte framing, process spawn/reap, `ipc.timeout.ms`, pipe writer | gRPC-only code | fixed in this PR (`.claude/rules/wire-protocol.md`) |
 | D16 | `.claude/rules/odbc-behavior.md:34,59-61,163,268-269,403-404,453,492` | sixteen wide entrypoints; cancel kills the sidecar; descriptor access not implemented; row-wise/array binding deferred; 55 exports; "Only `SQLForeignKeys` remains"; `SQLPrimaryKeysW` is Phase 5 | 30 wide, 88 exports; descriptor and row-wise/array exports/code landed; `SQLForeignKeys` and `SQLPrimaryKeysW` are exported; a missed deadline keeps the session | fixed in this PR (`.claude/rules/odbc-behavior.md`) |
@@ -233,7 +233,7 @@ export-surface gate on 2026-12-10.
 | D20 | `docs/roadmap.md:486-496` | remote/gRPC transport queued; read timeouts/cancel "landed" with sample hooks deferred to gRPC | gRPC is the only transport; cancellation exported | fixed in the 2026-12-09 docs closeout |
 | D21 | `docs/deferred.md:3038-3044,3114-3118,3140-3143` | says every spawned sidecar is in a Job Object and #22's follow-up is open; says a default build has no gRPC transport and needs the `grpc` feature; says `SQLFreeHandle(ENV)` kills/reaps the child; says fetch is "when implemented" | the sidecar process is gone (`sdk/src/sidecar.rs:42,51`); tonic is always built (`scripts/test.ps1:119-121`); fetch is implemented (`sdk/src/odbc/ffi/statement.rs:1600`) | fixed in the 2026-12-09 docs closeout (the affected bullets were rewritten) |
 | D22 | `docs/queue-lanes.md`, `docs/queue-progress.md` | scheduler mechanics only | no transport or driver-behavior claim contradicts the code | current |
-| D23 | `docs/architecture/code-map.md`, `docs/architecture/design-review.md` | listed as audit inputs | both are untracked and absent from this checkout (`git ls-files` gives no output) | not audited |
+| D23 | `docs/architecture/code-map.md`, `docs/architecture/design-review.md` | listed as audit inputs | both are untracked and absent from this checkout (`git ls-files` gives no output) | not-reproduced 2026-12-11: both now exist on disk but remain untracked/ignored; still not audited |
 
 ## Changes in this PR
 
@@ -259,3 +259,130 @@ export-surface gate on 2026-12-10.
 No new ambiguity needed a `docs/deferred.md` entry: every drift item has a
 direct code contradiction. The stale `docs/deferred.md` transport bullets in
 D21 belong to the same slice-5 pass.
+
+---
+
+# Documentation-versus-code audit — round 2 (2026-12-11)
+
+Base: `main` @ `2dd69eb`, working tree clean; rebased onto `56f00171` for the
+PR, where the test-count table (D31) was regenerated and D35 was reconciled
+with the newer `SQL_CA2_CRC_EXACT` text. Inputs:
+`docs/architecture/doc-map.md` (416 claims, C1–C416) and
+`docs/architecture/doc-review.md` (Stage 2). Scope: the current-facing
+documents in the cartographer's scope, including ADR 0011 (Proposed) and the
+documents round 1 did not audit in depth (`docs/conformance-matrix.md`,
+`docs/odbc-support.md`, `docs/odbcinst-config-plan.md`,
+`docs/ai-assisted-development.md`, `docs/sidecar-guide.md`). Docs only; no
+driver, wire, sample, or test code was changed.
+
+Counts: **0 carried open, 0 closed this run, 19 new, 0 disputed** — 17
+doc-behind, 2 ambiguous, 0 code issues. All 23 prior findings were re-verified:
+20 fixed, D14 historical, D22 current, D23 not-reproduced (the two snapshots
+now exist on disk but remain untracked and not audited). The counter-round
+accepted 18 of 19 new findings; D38 was reclassified from doc-behind to
+ambiguous by agreement of both agents. No high or medium finding was withdrawn
+or left disputed, and no code finding was accepted, so no task was queued.
+
+## Doc updates applied
+
+| ID | Doc file:line | Stale claim | Code evidence | Fix applied |
+|---|---|---|---|---|
+| D24 | `README.md:46-51` | secrets come from a file, an environment variable, or a literal | `sdk/src/odbc/auth.rs:303-314` (`REMOVED_KEYS`); `BUILD.md:152-162` | states literal connection-string values; the removed file/env/placement keys are `IM001` |
+| D25 | `docs/sidecar-guide.md:154-165,256-284` | "all four" capabilities; the operation table omits `refresh_auth` | `proto/driver.proto:53-55,71,83,93`; `sdk/src/odbc/ffi/env.rs:164-183` | "all five"; added `supports_auth_refresh` and `refresh_auth` rows with the 37/15 ids |
+| D26 | `.claude/rules/wire-protocol.md:25-36,70-76` | envelope and capability lists omit `refresh_auth`/`supports_auth_refresh` | `proto/driver.proto:53-55,71,83,93` | added `refresh_auth = 37`, `Response.refresh_auth = 15`, and `supports_auth_refresh`; states the both-peers gate |
+| D27 | `.claude/rules/odbc-behavior.md:264-278` | `SQLRowCount` rule omits `affected_rows_unavailable` | `proto/driver.proto:130`; `sdk/src/odbc/ffi/statement.rs:114-138` | added the `-1`/`UNKNOWN_ROW_COUNT` path |
+| D28 | `.claude/rules/odbc-behavior.md:605-606` | `SQL_ATTR_CP_MATCH` setter returns `HY092` | `sdk/src/odbc/ffi/env.rs:348-357` | getter and setter are both `HYC00` |
+| D29 | `docs/deferred.md:572-594`; `docs/adr/0009-data-source-auth.md:1021,1366-1381,1400-1401` | token-response fields "implementation pending"/"not yet landed" | `proto/auth.proto:104-121`; `sdk/src/oauth/config.rs:10,61-111`; `test-harness/tests/oauth_flows.rs:2849,2946` | status changed to implemented/landed with evidence |
+| D30 | `BUILD.md:75-76` | the driver key is the fixed constant `flex-odbc` | `sdk/src/config.rs:29-30,134-135,224-300` | key follows `lpszDriver`/`DRIVER`/the DSN's `Driver=`, with `flex-odbc` as fallback |
+| D31 | `DEVELOPMENT.md:310-357` | stale test counts and a missing-file list | measured at `56f00171` during the PR rebase | table regenerated (869/22/140, 130 C#, 123 Java); omitted files added, including `statement_close_cursor_release` and `statement_diag_cursor_row_count` |
+| D32 | `docs/sidecar-guide.md:445-446` | `SQLDisconnect` reports `08S01` for any request error | `sdk/src/odbc/ffi/connection.rs:729-772` | reply status, `HYT01`, and `08S01` only for non-server transport failure |
+| D33 | `docs/sidecar-guide.md:372-380,423-425` | `OperationResponse` omits `affected_rows_unavailable` | `proto/driver.proto:130`; `statement.rs:124-127` | field added and the `-1` outcome stated |
+| D34 | `docs/sidecar-guide.md:537-540` | `-Register` still requires `-TlsCa` | `scripts/build-sdk.ps1:8-44` | states the current registration surface and system trust |
+| D35 | `docs/odbc-support.md:80` | `SQL_GETDATA_EXTENSIONS` is cursor-gated | `sdk/src/odbc/info.rs:227` | host-local; only the cursor surface is capability-gated |
+| D36 | `docs/grpc-deployment.md:396-399` | the wire rule still describes the pipe wire | `.claude/rules/wire-protocol.md:18-24` | stale follow-up bullet deleted (D26 fixed the remaining omission) |
+| D37 | `docs/ai-assisted-development.md:64,233-241,338,356-357` | seven agents, `test.ps1` as the gate, 3,300 lines, ten ADRs, two skills | `.claude/agents` (9), `.claude/skills` (4), `docs/adr` (11), `scripts/gate.ps1` | counts and the gate command corrected |
+| D39 | `docs/odbcinst-config-plan.md:11-12,36-39` | spawns the sidecar; pre-gRPC key set; fixed driver name | no process spawn; `sdk/src/config.rs:224-300` | superseded note added and the three passages corrected |
+| D40 | `docs/roadmap.md:11-24` | the 88-entrypoint list omits three catalog families and a `W` marker | `sdk/abi-tests/exported-symbols.txt:70-85` | added `SQLSpecialColumns(W)`, `SQLTablePrivileges(W)`, `SQLColumnPrivileges(W)`, and `SQLProcedureColumns(W)` |
+| D42 | `DEVELOPMENT.md:975-980` | stale `.claude/` agent and skill list | `.claude/agents` (9), `.claude/skills` (4) | lists the cartographer/evaluator agents and the four skills |
+
+`docs/deferred.md` was also updated to close the two entries this round fixed
+(the wire-rule `refresh_auth` item and the sidecar-guide `-TlsCa` item). The
+bare-value half of the second wire-rule entry remains open.
+
+## Code issues (accepted)
+
+None. No code-deviation finding survived verification; the two ambiguous
+findings below are questions, not accepted code issues.
+
+## Ambiguous — human decision required
+
+### D38 — is `REG_EXPAND_SZ` part of the driver-key contract?
+
+- **Document:** `BUILD.md:84` and `DEVELOPMENT.md:66-67` say every value is
+  `REG_SZ`; ADR 0007 decision 1a (`docs/adr/0007-grpc-transport.md:82,119`)
+  says `REG_SZ`.
+- **Code:** `sdk/src/platform.rs:832-858` accepts and expands `REG_EXPAND_SZ`;
+  `docs/sidecar-guide.md:473-519` documents both.
+- **Question:** Is `REG_EXPAND_SZ` part of the supported driver-key contract
+  (then ADR 0007 decision 1a and BUILD/DEVELOPMENT must say so), or is `REG_SZ`
+  the contract and `sdk/src/platform.rs:832-858` the defect?
+- **Status:** both agents agreed on `ambiguous`; no document edit was applied.
+
+### D41 — does ADR 0003 require a distinct `Query` type?
+
+- **Document:** `docs/adr/0003-odbc-object-model.md:66-89` (decision 2) names a
+  `Query` object that owns the SQL text and the Direct/Prepared/Executed
+  lifecycle; `CLAUDE.md:259-264` repeats the claim.
+- **Code:** there is no `Query` type in `sdk/src`; `Statement` holds the
+  prepared state (`sdk/src/odbc/handles/statement.rs:391,405-412,603-706`).
+  `ResultSet`, `Cursor`, and `Descriptor` exist.
+- **Question:** Does ADR 0003 decision 2 require a distinct `Query` type, or is
+  the prepared/executed state on `Statement` an acceptable implementation? If a
+  type is required, the smallest fix is to extract the query state into a
+  `Query` owned by `Statement`; if not, mark the ADR wording as design intent.
+- **Status:** both agents agreed on `ambiguous`; no document edit was applied.
+
+## Withdrawn (low, with evidence)
+
+None. No finding was withdrawn.
+
+## Rejected / historical
+
+- D14 remains historical: `docs/architecture/grpc-runtime-spike.md:3-5` is an
+  explicitly dated 2026-12-07 spike; no action.
+- No finding was rejected.
+
+## Not audited
+
+The dated snapshots and frozen artifacts listed in round 1 stay out of scope:
+`docs/architecture/grpc-runtime-spike.md`, `docs/claude-code-token-tuning*.md`,
+`docs/security-review.md`, `docs/ipc-spine-fixes-plan.md`,
+`docs/setup-dialog-plan.md`, `docs/architecture/agreed-findings.md`,
+`docs/test-specs/**`, `test-data/**`, and `tools/sqlserver-baseline/**`.
+`docs/architecture/code-map.md` and `design-review.md` remain untracked and
+ignored (D23).
+
+## Suggested order
+
+1. **D38 and D41** — human decisions; they gate any follow-up.
+2. **D24 and D25** — high-severity user-facing contracts; fixed this round,
+   verify in review.
+3. **D26–D34, D39** — medium and low drift; fixed this round.
+4. **D35–D37, D40, D42** — low counts, wording, and file lists; fixed this
+   round.
+
+## Changes in this round
+
+- Applied the 17 accepted doc-behind fixes across `README.md`, `BUILD.md`,
+  `DEVELOPMENT.md`, `docs/adr/0009-data-source-auth.md`,
+  `docs/ai-assisted-development.md`, `docs/deferred.md`,
+  `docs/grpc-deployment.md`, `docs/odbc-support.md`,
+  `docs/odbcinst-config-plan.md`, `docs/roadmap.md`,
+  `docs/sidecar-guide.md`, `.claude/rules/odbc-behavior.md`, and
+  `.claude/rules/wire-protocol.md`.
+- Re-verified D1–D23; D13 is now fixed and D23 is not-reproduced (both
+  snapshots exist on disk but remain untracked).
+- Updated both audit skills and `scripts/audit.ps1` so an audit commits its
+  tracked deliverable and doc edits after a passing guard (workflow change
+  requested alongside this round).
+- Changed no source code, test, spec, baseline, or configuration.

@@ -20,7 +20,8 @@ same commit that completes a phase.
   `SQLSetConnectAttr(W)`, `SQLGetConnectAttr(W)`, descriptor field/record access
   (`SQLGetDescField(W)`, `SQLSetDescField(W)`, `SQLGetDescRec(W)`,
   `SQLSetDescRec`, `SQLCopyDesc`), `SQLStatistics(W)`, `SQLProcedures(W)`,
-  `SQLProcedureColumns`, `SQLNativeSql(W)`, cancellation, and
+  `SQLProcedureColumns(W)`, `SQLTablePrivileges(W)`, `SQLColumnPrivileges(W)`,
+  `SQLSpecialColumns(W)`, `SQLNativeSql(W)`, cancellation, and
   diagnostics (`sdk/abi-tests/tests/`, `scripts/test.ps1`).
 - `SQLPrepare` (ANSI) sends `prepare` with the query and installs the IRD from
   `OperationResponse.result`; it opens no cursor and caches no row count. An

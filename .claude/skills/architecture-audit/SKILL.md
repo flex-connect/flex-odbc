@@ -71,7 +71,11 @@ is architect work, not an agent output).
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by structural impact.
-6. Change no source code. Each accepted finding maps to one reviewable PR
+6. Commit `docs/architecture/agreed-findings.md` on the current audit branch,
+   with a message naming the round and the finding range; do not push. When run
+   through `scripts/audit.ps1`, leave the change uncommitted: the wrapper runs
+   the guard first and commits it only when the guard passes.
+7. Change no source code. Each accepted finding maps to one reviewable PR
    through the normal roles, not to a rewrite in this task.
 
 ## Cumulative deliverable (repeated and scheduled runs)
@@ -102,6 +106,8 @@ it. After the write, run
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind architecture`, which snapshots the
 deliverable, runs the audit, and restores the snapshot when the guard fails.
+When the guard passes, the wrapper commits the deliverable on the current
+branch; it never pushes.
 
 ## Guardrails
 
@@ -110,7 +116,8 @@ deliverable, runs the audit, and restores the snapshot when the guard fails.
   decides. The dispute is recorded in the deliverable and reminded to the user
   in the report. It never blocks the task or its queue lane: the deliverable
   ships with the **Disputed** section and the user resolves it afterward.
-- Do not commit or push the two snapshots; only `agreed-findings.md` is tracked.
+- Commit `agreed-findings.md` at the end of the audit (Stage 3 step 6); never
+  commit the two snapshots, and never push.
 - `.claude/` writes are guarded in queue tasks. If the audit needs an agent
   definition updated, record it in `docs/deferred.md` and leave the edit to an
   interactive session.

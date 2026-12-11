@@ -264,7 +264,10 @@ defines no wide form (`SQLSetDescRec`).
 - `SQLRowCount` is host-local and reads the count cached by the last successful
   execute; it sends nothing to the sidecar. The count is fixed when the result
   is installed: a searched DML caches `OperationResponse.affected_rows` (an
-  explicit `0` accompanies the `SQL_NO_DATA` reply for a zero-row DML); a reply
+  explicit `0` accompanies the `SQL_NO_DATA` reply for a zero-row DML); a
+  searched DML whose count the backend cannot report sets
+  `OperationResponse.affected_rows_unavailable`, and the host caches `-1`
+  (`UNKNOWN_ROW_COUNT`) instead of the page fallback; a reply
   without a count uses `0` when the initial result page is empty (a zero-row
   SELECT), `-1` for a non-empty SELECT, `-1` for a successful direct non-query,
   and `0` for a prepared non-query executed by `SQLExecute`. A prepared searched
@@ -602,8 +605,9 @@ defines no wide form (`SQLSetDescRec`).
   defaults to `SQL_OV_ODBC3`. `SQL_ATTR_OUTPUT_NTS` accepts `SQL_TRUE` at any
   time with no request or stored state, `SQL_FALSE` is `HYC00`, and any other
   value is `HY024`; the getter always reports the fixed `SQL_TRUE`.
-  `SQL_ATTR_CP_MATCH` is `HYC00` on the getter and `HY092` on the setter
-  (Driver-Manager-owned; the setter treats it as an unknown attribute). Any
+  `SQL_ATTR_CP_MATCH` is `HYC00` on both the getter and the setter
+  (Driver-Manager-owned; the id is matched before the value and stores no
+  state). Any
   other attribute id is `HY092`. Integer output ignores `BufferLength` and
   `StringLengthPtr`, and a null `ValuePtr` succeeds.
 - Diagnostics are per handle: record numbers start at 1 (`SQLGetDiagRec` with

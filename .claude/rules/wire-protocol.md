@@ -28,12 +28,14 @@ paths:
   `get_primary_keys = 27`, `get_foreign_keys = 28`, `get_statistics = 29`,
   `get_procedures = 31`, `get_procedure_columns = 32`,
   `get_table_privileges = 33`, `get_column_privileges = 34`,
-  `auth_config = 35`, `get_special_columns = 36`, the statement
+  `auth_config = 35`, `get_special_columns = 36`, `refresh_auth = 37`, the
+  statement
   entries `prepare = 18`, `execute = 19`, `exec_direct = 20`, `fetch = 21`, and
   `free_stmt = 22`, and the out-of-band `cancel = 30` control entry. The host
   sends every envelope entry today: the lifecycle
   entries, `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`, `connect`,
-  `disconnect`, `get_info`, the catalog requests, and `describe_param`.
+  `disconnect`, `get_info`, the catalog requests, `describe_param`, and the auth
+  exchange (`auth_config`, `refresh_auth`).
   The catalog requests (`GetTablesRequest` through
   `GetSpecialColumnsRequest`) carry their filter strings as
   proto3 `optional` fields, so presence distinguishes the application's null
@@ -53,7 +55,8 @@ paths:
   numbers; a sidecar that counts markers may reject a count mismatch with
   `07002`. The response
   carries `hello = 10`, `operation = 11`, `get_info = 12`,
-  `describe_param = 13`, `auth_config = 14`, and `cancel = 30`.
+  `describe_param = 13`, `auth_config = 14`, `refresh_auth = 15`, and
+  `cancel = 30`.
   `OperationResponse.result` carries `Result`/`Column`
   metadata and `OperationResponse.page` carries a bounded `Page`/`Row`/`Cell`
   batch with `has_more`. A `Cell` is `{ null = 1; reserved 2, 3; value = 4 }`:
@@ -68,11 +71,13 @@ paths:
   in `sdk/src/odbc/mod.rs`), and a page is requested only when the buffered one
   reports `has_more`.
 - Authentication material crosses the wire only by capability: the hello
-  exchange negotiates `supports_auth_material` and `supports_auth_config`
-  (alongside `supports_cancel` and `supports_static_cursor`), the host sends
-  `ConnectRequest.auth = 3` only when the sidecar advertised material support,
-  and it sends `auth_config = 35` only when the sidecar advertised config
-  support. A sidecar that advertises neither never receives the exchange or the
+  exchange negotiates `supports_auth_material`, `supports_auth_config`, and
+  `supports_auth_refresh` (alongside `supports_cancel` and
+  `supports_static_cursor`), the host sends `ConnectRequest.auth = 3` only when
+  the sidecar advertised material support, it sends `auth_config = 35` only
+  when the sidecar advertised config support, and it sends `refresh_auth = 37`
+  only when both peers advertised `supports_auth_refresh`. A sidecar that
+  advertises none of them never receives the exchange, the refresh, or the
   material.
 - Scrollable cursors are additive: `PrepareRequest`/`ExecDirectRequest` carry
   `static_cursor` and `row_limit`, `FetchRequest` carries `start_row`, and
