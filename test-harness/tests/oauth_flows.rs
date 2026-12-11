@@ -1451,6 +1451,136 @@ fn cancel_during_refresh_is_hy008() {
     drop(sidecar);
 }
 
+/// A connection with a pre-acquired access token and a refresh token, so a
+/// mid-session rejection runs the refresh grant but connect makes no token
+/// request.
+fn stalled_refresh_connection(unique: &str, timeout_ms: u64) -> String {
+    format!(
+        "OAuth2AccessToken=stalled-access-{unique};\
+         OAuth2RefreshToken=stalled-refresh-{unique};\
+         OAuth2ClientId=stalled-{unique};\
+         OAuth2TokenEndpoint=https://token-{unique}.invalid/token;\
+         OAuth2Scope=scope-{unique};\
+         OAuth2HttpTimeoutMs={timeout_ms}"
+    )
+}
+
+#[test]
+fn cancel_during_stalled_token_exchange_is_hy008_and_sends_no_refresh() {
+    let _seams = begin();
+    let transport = install_scripted_transport(ScriptedTransport::new().token(TokenMode::Stalled));
+    let sidecar = fixture("auth-refresh");
+    let text = stalled_refresh_connection("stalled-cancel", 5000);
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        transport.token_requests().is_empty(),
+        "the pre-acquired token skips the connect-time grant"
+    );
+
+    let stmt = statement(dbc);
+    let stmt_token = stmt as usize;
+    let started = Instant::now();
+    let exec_thread = std::thread::spawn(move || exec(stmt_token as SQLHSTMT));
+
+    // Wait until the stalled refresh POST is on the wire.
+    let deadline = Instant::now() + WAIT;
+    while transport.token_requests().is_empty() {
+        assert!(
+            Instant::now() < deadline,
+            "the stalled token POST never started"
+        );
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert_eq!(
+        cancel_handle(SQL_HANDLE_DBC, dbc),
+        SQL_SUCCESS,
+        "the host-side acquisition cancel is accepted"
+    );
+    assert_eq!(
+        exec_thread.join().expect("the exec_direct thread finishes"),
+        SQL_ERROR,
+        "the canceled operation fails"
+    );
+    assert!(
+        started.elapsed() < WAIT,
+        "the cancel wins within the bound, took {:?}",
+        started.elapsed()
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY008",
+        "cancel during the stalled token exchange",
+    );
+    let connection_diagnostics = diagnostics(SQL_HANDLE_DBC, dbc);
+    assert!(
+        connection_diagnostics.starts_with("no diagnostic record"),
+        "the another-thread cancel posts no DBC diagnostic: {connection_diagnostics}"
+    );
+    let report = sidecar.reported();
+    assert_eq!(
+        count(&report, "request refresh_auth"),
+        0,
+        "no refresh_auth frame follows the cancel: {report}"
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
+#[test]
+fn stalled_token_exchange_is_28000_after_one_deadline() {
+    let _seams = begin();
+    let transport = install_scripted_transport(ScriptedTransport::new().token(TokenMode::Stalled));
+    let sidecar = fixture("auth-refresh");
+    let text = stalled_refresh_connection("stalled-deadline", 400);
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    assert_eq!(
+        connect(dbc, SQL_DRIVER_NOPROMPT, &text),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+
+    let stmt = statement(dbc);
+    let started = Instant::now();
+    assert_eq!(exec(stmt), SQL_ERROR);
+    let elapsed = started.elapsed();
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "28000", "a stalled token exchange");
+    assert!(
+        elapsed >= Duration::from_millis(300) && elapsed < WAIT,
+        "one configured deadline bounds the exchange, took {elapsed:?}"
+    );
+    let requests = transport.token_requests();
+    assert_eq!(requests.len(), 1, "one mid-session acquisition");
+    assert_eq!(
+        requests[0].timeout,
+        Duration::from_millis(400),
+        "the exchange carries the one configured deadline"
+    );
+    let report = sidecar.reported();
+    assert_eq!(
+        count(&report, "request refresh_auth"),
+        0,
+        "a timed-out acquisition sends no refresh_auth frame: {report}"
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    free_pair(env, dbc);
+    drop(sidecar);
+}
+
 #[test]
 fn refresh_closed_connection_is_08003() {
     let _seams = begin();

@@ -14,7 +14,7 @@ use serde_json::{Map, Value};
 use zeroize::Zeroizing;
 
 use crate::oauth::config::{ClientAuth, ExpiryMode, OAuth2Config, TokenResponseFields};
-use crate::oauth::http::{FormRequest, HttpResponse, HttpTransport};
+use crate::oauth::http::{ExchangeCancel, FormRequest, HttpResponse, HttpTransport};
 use crate::odbc::auth::AuthError;
 use crate::secret::Secret;
 
@@ -144,18 +144,27 @@ fn apply_client_auth(
 
 /// Send a token request and parse the response through the effective field
 /// map.
+///
+/// `timeout` is one whole-exchange deadline: the transport bounds resolution,
+/// connection, send, and receive together, not each phase separately (F7).
+/// `cancel` is the host-side cancellation window the blocking request
+/// observes; a signalled window aborts the request instead of waiting for the
+/// deadline.
 pub(crate) fn exchange(
     transport: &dyn HttpTransport,
     request: &FormRequest,
     timeout: Duration,
     fields: &TokenResponseFields,
+    cancel: Option<&dyn ExchangeCancel>,
 ) -> Result<AccessToken, AuthError> {
-    let response = transport.post_form(request, timeout).map_err(|error| {
-        AuthError::transport(format!(
-            "the OAuth2 token request failed: {}",
-            error.message
-        ))
-    })?;
+    let response = transport
+        .post_form_with_cancel(request, timeout, cancel)
+        .map_err(|error| {
+            AuthError::transport(format!(
+                "the OAuth2 token request failed: {}",
+                error.message
+            ))
+        })?;
     parse_token_response(&response, fields)
 }
 
@@ -378,6 +387,7 @@ mod tests {
             &request,
             Duration::from_secs(5),
             &TokenResponseFields::default(),
+            None,
         )
         .expect("exchange");
         assert_eq!(token.access_token.expose(), "access");
@@ -472,7 +482,7 @@ mod tests {
         ];
         for request in requests {
             let transport = FakeTransport::responding(200, body);
-            let token = exchange(&transport, &request, Duration::from_secs(5), &fields)
+            let token = exchange(&transport, &request, Duration::from_secs(5), &fields, None)
                 .expect("renamed response");
             assert_eq!(token.access_token.expose(), "access");
             assert_eq!(token.token_type, "Bearer");
@@ -494,7 +504,7 @@ mod tests {
         );
         let request =
             client_credentials_request(&config, "https://issuer/token").expect("client request");
-        let error = exchange(&transport, &request, Duration::from_secs(5), &fields)
+        let error = exchange(&transport, &request, Duration::from_secs(5), &fields, None)
             .expect_err("standard names are ignored");
         assert_eq!(error.sql_state, "HY000");
     }

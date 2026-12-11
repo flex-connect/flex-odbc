@@ -47,6 +47,13 @@ pub unsafe extern "system" fn SQLCancel(statement_handle: SQLHSTMT) -> SQLRETURN
 /// `connect` uses the out-of-band path above. While a connect is in progress
 /// the cancel neither clears nor appends the DBC's diagnostic records (ADR 0009
 /// decision 11).
+///
+/// A connected DBC's mid-session OAuth2 acquisition is a second host-side
+/// window (F7). With no sidecar request in flight, the cancel signals that
+/// window, returns `SQL_SUCCESS`, and touches no DBC diagnostic; the original
+/// operation returns `SQL_ERROR`/`HY008` and sends no `refresh_auth` frame or
+/// retry (ADR 0009 decision 6). Once the refresh or retry frame is in flight,
+/// the ordinary connection-cancel rules above apply.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCancelHandle(
     handle_type: SQLSMALLINT,
@@ -88,6 +95,18 @@ pub unsafe extern "system" fn SQLCancelHandle(
                     | CancelOutcome::Transport => SQL_ERROR,
                 }
             } else {
+                // A host-side OAuth2 acquisition has no sidecar request in
+                // flight, so the cancel signals that window instead of writing
+                // a frame. It returns `SQL_SUCCESS` and touches no DBC
+                // diagnostic: the original operation owns the `HY008` record
+                // (F7; ADR 0009 decisions 6 and 11).
+                if matches!(outcome, CancelOutcome::NoOperation)
+                    && dbc
+                        .refresh_context()
+                        .is_some_and(|context| context.signal_host_work())
+                {
+                    return SQL_SUCCESS;
+                }
                 dbc.diags.clear();
                 finish(outcome, &dbc.diags)
             }

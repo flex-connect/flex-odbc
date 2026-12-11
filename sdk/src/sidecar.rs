@@ -245,8 +245,18 @@ impl Sidecar {
             return Ok(first);
         }
 
+        // The host-side acquisition window spans the token exchange and the
+        // `refresh_auth` frame, so a DBC cancel that arrives anywhere before
+        // the retry is observed. It needs no sidecar frame and no
+        // `supports_cancel` bit; the original operation owns the `HY008`
+        // record (F7; ADR 0009 decisions 6 and 11).
+        let window = context.begin_host_work();
+
         let refreshed = match auth::refresh_oauth2(context) {
             Ok(token) => token,
+            Err(error) if error.sql_state == auth::STATE_TIMEOUT => {
+                return Ok(failure_body(&body, "HY008", "Operation canceled"));
+            }
             Err(error) => {
                 return Ok(failure_body(
                     &body,
@@ -255,6 +265,10 @@ impl Sidecar {
                 ));
             }
         };
+        // (b) The POST returned: a cancel before the frame suppresses it.
+        if context.host_work_cancelled() {
+            return Ok(failure_body(&body, "HY008", "Operation canceled"));
+        }
 
         let refresh_id = next_request_id.fetch_add(1, Ordering::Relaxed);
         let refresh_body = request::Body::RefreshAuth(RefreshAuthRequest {
@@ -288,6 +302,14 @@ impl Sidecar {
 
         match reply {
             RefreshReply::Accepted => {
+                // (c) After the frame: a cancel before the retry suppresses
+                // it. Close the host-side window first; the retry itself is
+                // the connection's in-flight request, targeted by the existing
+                // sidecar cancel path.
+                if context.host_work_cancelled() {
+                    return Ok(failure_body(&body, "HY008", "Operation canceled"));
+                }
+                drop(window);
                 let retry_id = next_request_id.fetch_add(1, Ordering::Relaxed);
                 match self.request_as(
                     retry_id,
@@ -1315,6 +1337,96 @@ mod tests {
         });
         assert_eq!(operation_state(&body), "HY008");
         assert_eq!(frames, 2, "a canceled refresh is not retried");
+    }
+
+    #[test]
+    fn cancel_between_the_token_post_and_the_refresh_frame_sends_no_frame_and_returns_hy008() {
+        let _ = http::take_scripted_transport();
+        let context = Arc::new(refresh_context(
+            "post-cancel",
+            "post-cancel-access",
+            Some("post-cancel-refresh"),
+        ));
+        let signal = Arc::clone(&context);
+        let _ = http::install_scripted_transport(ScriptedTransport::new().after_token_post(
+            move || {
+                assert!(
+                    signal.signal_host_work(),
+                    "the acquisition window is open after the POST"
+                );
+            },
+        ));
+        let _guard = TransportGuard;
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let body = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let handle = scope.spawn(move || {
+                let first = requests.recv().expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                assert!(
+                    requests.recv_timeout(Duration::from_millis(300)).is_err(),
+                    "a cancel after the POST suppresses the refresh_auth frame"
+                );
+            });
+            let body = sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("the cancel is surfaced");
+            handle.join().expect("responder");
+            body
+        });
+        assert_eq!(operation_state(&body), "HY008");
+    }
+
+    #[test]
+    fn cancel_between_the_refresh_frame_and_the_retry_suppresses_the_retry_and_returns_hy008() {
+        let _guard = scripted(TokenMode::Success);
+        let context = Arc::new(refresh_context(
+            "retry-cancel",
+            "retry-cancel-access",
+            Some("retry-cancel-refresh"),
+        ));
+        let (sidecar, requests) = test_sidecar(Arc::new(AtomicUsize::new(0)));
+        sidecar.set_supports_auth_refresh(true);
+        let next = AtomicU64::new(1);
+        let body = std::thread::scope(|scope| {
+            let session = Arc::clone(&sidecar.session);
+            let signal = Arc::clone(&context);
+            let handle = scope.spawn(move || {
+                let first = requests.recv().expect("original");
+                session.dispatch(operation_reply(first.request_id, false, "28000"));
+                let refresh = requests.recv().expect("refresh_auth");
+                // A DBC cancel wins after the frame and before the retry.
+                assert!(
+                    signal.signal_host_work(),
+                    "the acquisition window spans the refresh frame"
+                );
+                session.dispatch(refresh_reply(refresh.request_id, true, ""));
+                assert!(
+                    requests.recv_timeout(Duration::from_millis(300)).is_err(),
+                    "a cancel after the frame suppresses the retry"
+                );
+            });
+            let body = sidecar
+                .request_with_refresh(
+                    &next,
+                    7,
+                    exec_body(),
+                    Some(Duration::from_secs(2)),
+                    Some(&context),
+                )
+                .expect("the cancel is surfaced");
+            handle.join().expect("responder");
+            body
+        });
+        assert_eq!(operation_state(&body), "HY008");
     }
 
     #[test]

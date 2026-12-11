@@ -18,7 +18,9 @@ use std::ffi::c_void;
 use std::fmt;
 use std::mem::size_of;
 use std::ptr;
-use std::time::Duration;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::GetLastError;
 use windows_sys::Win32::Networking::WinHttp::{
@@ -29,7 +31,7 @@ use windows_sys::Win32::Networking::WinHttp::{
     WinHttpSendRequest, WinHttpSetOption, WinHttpSetTimeouts,
 };
 
-use crate::oauth::http::{HttpPolicy, ProxyPolicy};
+use crate::oauth::http::{ExchangeCancel, HttpPolicy, ProxyPolicy};
 
 /// The largest response body the helper buffers.
 const MAX_BODY: usize = 1024 * 1024;
@@ -69,10 +71,19 @@ impl HttpsError {
     }
 }
 
+/// The polling interval a watchdog uses to observe a host-side cancel window.
+const CANCEL_POLL: Duration = Duration::from_millis(10);
+
 /// Perform one blocking HTTPS request under `policy`.
 ///
 /// `method` is the HTTP verb, `headers` are request headers, and `body` is the
 /// optional payload. Only `https` URLs are accepted.
+///
+/// `timeout` is one whole-exchange deadline: a watchdog closes the request
+/// handle when it passes, so resolution, connection, send, and receive cannot
+/// each consume the value and sum to roughly four times it. `cancel` is the
+/// host-side cancellation window the same watchdog observes; a signalled
+/// window closes the request as well (F7).
 pub(crate) fn https_request(
     method: &str,
     url: &str,
@@ -80,7 +91,9 @@ pub(crate) fn https_request(
     body: Option<&[u8]>,
     policy: &HttpPolicy,
     timeout: Duration,
+    cancel: Option<&dyn ExchangeCancel>,
 ) -> Result<HttpsResponse, HttpsError> {
+    let deadline = Instant::now() + timeout;
     let access_type = match &policy.proxy {
         ProxyPolicy::System => WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY,
         ProxyPolicy::None | ProxyPolicy::Explicit { .. } => WINHTTP_ACCESS_TYPE_NO_PROXY,
@@ -122,9 +135,7 @@ pub(crate) fn https_request(
         }
     }
 
-    let millis = timeout_ms(timeout);
-    // SAFETY: `session` is a live session handle.
-    unsafe { WinHttpSetTimeouts(session.raw(), millis, millis, millis, millis) };
+    set_remaining_timeouts(session.raw(), deadline);
 
     let host = wide(&parsed.host);
     // SAFETY: `session` is live and `host` is NUL-terminated.
@@ -173,60 +184,163 @@ pub(crate) fn https_request(
         Some(bytes) => (bytes.as_ptr() as *const c_void, bytes.len() as u32),
         None => (ptr::null(), 0),
     };
-    // SAFETY: the request is live; the body pointer is valid for
-    // `body_length` bytes; the header string is NUL-terminated.
-    let sent = unsafe {
-        WinHttpSendRequest(
-            request.raw(),
-            header_pointer,
-            header_length,
-            body_pointer,
-            body_length,
-            body_length,
-            0,
-        )
-    };
-    if sent == 0 {
-        return Err(last_error("sending the request"));
-    }
+    let request_handle = request.shared();
+    let (stop_tx, stop_rx) = mpsc::channel::<()>();
+    // The watchdog is scoped to this call: it borrows the cancellation
+    // window and is always joined before the request handle closes, so a late
+    // close can never race the next operation.
+    let result = std::thread::scope(|scope| {
+        let watchdog_request = Arc::clone(&request_handle);
+        scope.spawn(move || watchdog(watchdog_request, deadline, cancel, stop_rx));
+        // SAFETY: the request is live; the body pointer is valid for
+        // `body_length` bytes; the header string is NUL-terminated.
+        let sent = unsafe {
+            WinHttpSendRequest(
+                request.raw(),
+                header_pointer,
+                header_length,
+                body_pointer,
+                body_length,
+                body_length,
+                0,
+            )
+        };
+        if sent == 0 {
+            let _ = stop_tx.send(());
+            return Err(last_error("sending the request"));
+        }
 
-    // SAFETY: the request is live.
-    let received = unsafe { WinHttpReceiveResponse(request.raw(), ptr::null_mut()) };
-    if received == 0 {
-        return Err(last_error("receiving the response"));
-    }
+        set_remaining_timeouts(session.raw(), deadline);
+        // SAFETY: the request is live.
+        let received = unsafe { WinHttpReceiveResponse(request.raw(), ptr::null_mut()) };
+        if received == 0 {
+            let _ = stop_tx.send(());
+            return Err(last_error("receiving the response"));
+        }
 
-    let status = query_status(request.raw())?;
-    let body = read_body(request.raw())?;
-    Ok(HttpsResponse {
-        status,
-        headers: Vec::new(),
-        body,
-    })
+        let status = query_status(request.raw())?;
+        set_remaining_timeouts(session.raw(), deadline);
+        let body = read_body(request.raw())?;
+        let _ = stop_tx.send(());
+        Ok(HttpsResponse {
+            status,
+            headers: Vec::new(),
+            body,
+        })
+    });
+    if request_handle.aborted() {
+        return Err(HttpsError::new(
+            "the request exceeded its whole-exchange deadline or was canceled",
+        ));
+    }
+    result
 }
 
-/// A WinHTTP handle closed exactly once.
-struct Handle(*mut c_void);
+/// Run one watchdog until the main thread finishes, the deadline passes, or
+/// the host-side cancel window is signalled. Closing the request handle is the
+/// documented way to abort a synchronous WinHTTP call.
+fn watchdog(
+    request: Arc<AbortableRequest>,
+    deadline: Instant,
+    cancel: Option<&dyn ExchangeCancel>,
+    stop: mpsc::Receiver<()>,
+) {
+    loop {
+        let now = Instant::now();
+        if now >= deadline {
+            request.abort();
+            return;
+        }
+        let slice = (deadline - now).min(CANCEL_POLL);
+        match stop.recv_timeout(slice) {
+            Ok(()) | Err(mpsc::RecvTimeoutError::Disconnected) => return,
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if cancel.is_some_and(|window| window.is_cancelled()) {
+                    request.abort();
+                    return;
+                }
+            }
+        }
+    }
+}
+
+/// Re-arm the four WinHTTP phase timeouts to the time left in the one
+/// whole-exchange deadline, so no phase can outlive it even before the
+/// watchdog fires.
+fn set_remaining_timeouts(session: *mut c_void, deadline: Instant) {
+    let remaining = deadline.saturating_duration_since(Instant::now());
+    let millis = timeout_ms(remaining.max(Duration::from_millis(1)));
+    // SAFETY: `session` is a live session handle.
+    unsafe { WinHttpSetTimeouts(session, millis, millis, millis, millis) };
+}
+
+/// A WinHTTP handle closed exactly once, possibly by a watchdog thread.
+struct Handle(Arc<AbortableRequest>);
+
+/// A raw WinHTTP handle shared with the abort watchdog.
+struct AbortableRequest {
+    raw: *mut c_void,
+    closed: AtomicBool,
+    aborted: AtomicBool,
+}
+
+// SAFETY: `raw` is an opaque WinHTTP handle. WinHTTP documents closing a
+// request handle from another thread as the way to cancel a synchronous call,
+// and the `closed` swap below makes the close happen exactly once.
+unsafe impl Send for AbortableRequest {}
+// SAFETY: `AbortableRequest` holds no thread-affine state; the handle is only
+// used by the exactly-once close and the watchdog's abort, so sharing the
+// reference across the two threads is sound.
+unsafe impl Sync for AbortableRequest {}
+
+impl AbortableRequest {
+    /// Close the handle unless it is already closed.
+    fn close(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            // SAFETY: the handle is live until this first close.
+            unsafe { WinHttpCloseHandle(self.raw) };
+        }
+    }
+
+    /// Close the handle on behalf of the watchdog, recording the abort.
+    fn abort(&self) {
+        if !self.closed.swap(true, Ordering::SeqCst) {
+            self.aborted.store(true, Ordering::SeqCst);
+            // SAFETY: the handle is live until this first close.
+            unsafe { WinHttpCloseHandle(self.raw) };
+        }
+    }
+
+    fn aborted(&self) -> bool {
+        self.aborted.load(Ordering::SeqCst)
+    }
+}
 
 impl Handle {
     fn new(raw: *mut c_void, action: &str) -> Result<Self, HttpsError> {
         if raw.is_null() {
             Err(last_error(action))
         } else {
-            Ok(Self(raw))
+            Ok(Self(Arc::new(AbortableRequest {
+                raw,
+                closed: AtomicBool::new(false),
+                aborted: AtomicBool::new(false),
+            })))
         }
     }
 
     fn raw(&self) -> *mut c_void {
-        self.0
+        self.0.raw
+    }
+
+    fn shared(&self) -> Arc<AbortableRequest> {
+        Arc::clone(&self.0)
     }
 }
 
 impl Drop for Handle {
     fn drop(&mut self) {
-        // SAFETY: the handle was produced by a WinHttp* call and is closed once
-        // here; the session owns no other outstanding references.
-        unsafe { WinHttpCloseHandle(self.0) };
+        self.0.close();
     }
 }
 
@@ -364,4 +478,146 @@ fn parse_port(port: &str) -> Result<u16, HttpsError> {
         return Err(HttpsError::new("the endpoint has an invalid port"));
     }
     Ok(port)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::{Read, Write};
+    use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Instant;
+
+    use super::*;
+    use crate::oauth::http::TlsPolicy;
+
+    /// A scripted host-side cancel window.
+    struct Window(AtomicBool);
+
+    impl ExchangeCancel for Window {
+        fn is_cancelled(&self) -> bool {
+            self.0.load(Ordering::SeqCst)
+        }
+
+        fn wait_timeout(&self, _: Duration) -> bool {
+            self.is_cancelled()
+        }
+    }
+
+    /// A loopback "proxy" that never answers the CONNECT, or answers after
+    /// `answer_after` and then never answers the TLS handshake. Either way the
+    /// client blocks inside WinHTTP with no real network or TLS.
+    fn stalling_proxy(answer_after: Option<Duration>) -> (u16, std::thread::JoinHandle<()>) {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind the loopback proxy");
+        let port = listener.local_addr().expect("proxy address").port();
+        let server = std::thread::spawn(move || {
+            let Ok((mut stream, _)) = listener.accept() else {
+                return;
+            };
+            let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
+            let mut buffer = [0_u8; 4096];
+            let _ = stream.read(&mut buffer);
+            if let Some(delay) = answer_after {
+                std::thread::sleep(delay);
+                let _ = stream.write_all(b"HTTP/1.1 200 Connection established\r\n\r\n");
+                // Consume the TLS client hello and never reply.
+                let _ = stream.read(&mut buffer);
+            }
+            // Hold the connection until the client aborts.
+            let mut sink = [0_u8; 1024];
+            while let Ok(read) = stream.read(&mut sink) {
+                if read == 0 {
+                    break;
+                }
+            }
+        });
+        (port, server)
+    }
+
+    fn policy(port: u16) -> HttpPolicy {
+        HttpPolicy {
+            tls: TlsPolicy::System,
+            proxy: ProxyPolicy::Explicit {
+                host: "127.0.0.1".to_owned(),
+                port,
+            },
+        }
+    }
+
+    #[test]
+    fn one_configured_deadline_bounds_the_host_side_exchange() {
+        // A stalled exchange returns at roughly one configured deadline, not
+        // four per-phase bounds.
+        let (port, server) = stalling_proxy(None);
+        let started = Instant::now();
+        let error = https_request(
+            "POST",
+            "https://token.flex-odbc.test/token",
+            &[],
+            Some(b"grant_type=refresh_token"),
+            &policy(port),
+            Duration::from_millis(500),
+            None,
+        )
+        .expect_err("a stalled exchange has no response");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(400) && elapsed < Duration::from_millis(1500),
+            "one deadline bounds the exchange, took {elapsed:?}"
+        );
+        assert!(error.message.contains("deadline"), "{}", error.message);
+        drop(server);
+
+        // A proxy that answers CONNECT inside the deadline and then stalls the
+        // TLS handshake would consume two phase bounds at HEAD. The one
+        // deadline closes the request before their sum.
+        let (port, server) = stalling_proxy(Some(Duration::from_millis(600)));
+        let started = Instant::now();
+        let error = https_request(
+            "POST",
+            "https://token.flex-odbc.test/token",
+            &[],
+            Some(b"grant_type=refresh_token"),
+            &policy(port),
+            Duration::from_millis(800),
+            None,
+        )
+        .expect_err("the TLS handshake stalls");
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed >= Duration::from_millis(700) && elapsed < Duration::from_millis(1200),
+            "phase bounds cannot sum past the one deadline, took {elapsed:?}"
+        );
+        assert!(error.message.contains("deadline"), "{}", error.message);
+        drop(server);
+
+        // A signalled host-side window aborts the blocking request long before
+        // a large configured deadline.
+        let (port, server) = stalling_proxy(None);
+        let window = Window(AtomicBool::new(false));
+        let started = Instant::now();
+        let error = std::thread::scope(|scope| {
+            let flag = &window.0;
+            scope.spawn(move || {
+                std::thread::sleep(Duration::from_millis(50));
+                flag.store(true, Ordering::SeqCst);
+            });
+            https_request(
+                "POST",
+                "https://token.flex-odbc.test/token",
+                &[],
+                Some(b"grant_type=refresh_token"),
+                &policy(port),
+                Duration::from_secs(30),
+                Some(&window),
+            )
+            .expect_err("a canceled exchange has no response")
+        });
+        let elapsed = started.elapsed();
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "a cancel aborts the blocking request, took {elapsed:?}"
+        );
+        assert!(error.message.contains("canceled"), "{}", error.message);
+        drop(server);
+    }
 }
