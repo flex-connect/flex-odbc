@@ -54,7 +54,12 @@ driver behavior to resolve an item silently.
     the uncalled `OAuth2Config::is_confidential`.
   - F10 (low): `scripts/test-dm.ps1` `SetupSmoke` leaks
     `HKCU:\SOFTWARE\ODBC\ODBC.INI` and duplicates the lifecycle
-    provision/cleanup path.
+    provision/cleanup path. Resolved by PR #399: `New-DmProvisioning`/
+    `Remove-DmProvisioning` are the one tracked path for both functions, and
+    cleanup removes `$IniRoot` and every parent the run created. This branch
+    (`fix/test-dm-registry-leak`) adds the automated, unprivileged `-SelfTest`
+    of that HKCU path
+    (`docs/test-specs/phase-6/test-dm-provisioning-selftest.md`).
   - F11 (low): `.github/workflows/ci.yml` copies the stage block into two jobs
     and the cross-implementation step into three.
 - Expected: one PR per finding through the normal roles; no rewrite.
