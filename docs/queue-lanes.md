@@ -392,6 +392,30 @@ default triage pass then decides whether the branch can be replayed:
   runner re-polls checks. An exhausted or failed repair records the reason and
   blocks the task.
 
+Delivery also tolerates a reviewed tip that was rewritten after the early PR
+push. The architect amends the implementation commit when a review fix lands,
+so the local reviewed tip can be ahead of and behind `origin/<branch>` at the
+same time. The delivery push is the fast path; when it is rejected the runner
+fetches and classifies the divergence:
+
+- local behind `origin/<branch>`: the lane fast-forwards with
+  `git pull --ff-only origin <branch>` and retries the push;
+- rewritten tip: every commit that exists only on the remote branch must have
+  a local counterpart with the same parents and subject, the signature of an
+  amended commit. The runner replays the local commits onto `origin/main`,
+  verifies every reviewed subject survives, and force-pushes with the fetched
+  remote tip as an explicit lease;
+- any remote-only commit without that counterpart: the runner never forces and
+  the delivery fails naming the commit it would drop.
+
+The signature recognizes a tip amend. A rebase that rewrites several commits'
+parents, or a `gh pr update-branch` merge commit, has no local counterpart and
+is classified as a divergence, which fails safe rather than forcing.
+
+A replay that conflicts with `origin/main` is aborted and the amended tip is
+force-pushed unchanged, so the conflict-repair path above integrates main.
+Each replacement records a `tip-replayed` delivery event.
+
 The `queue-planner.ps1` skeleton writes `check_wait_minutes = 15` and
 `conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
 There is no per-run CLI override; change the queue settings instead. The

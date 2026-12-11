@@ -154,12 +154,26 @@ failed repair, never a plain push. Repair is bounded by
 failed repair blocks the task immediately, regardless of remaining attempts,
 and the triage pass decides what happens next.
 
+Delivery also tolerates a reviewed tip rewritten after the early PR push. The
+architect amends the implementation commit when a review fix lands, so the
+local reviewed tip can be ahead of and behind `origin/<branch>` at once. A
+plain push stays the fast path; when it is rejected the runner fetches and
+classifies the divergence: a local branch behind its remote ref is
+fast-forwarded; a rewritten tip (every remote-only commit has a local
+counterpart with the same parents and subject) is replayed onto `origin/main`
+and force-pushed with the fetched remote tip as the lease; any remote-only
+commit without that counterpart is never dropped and fails the delivery. A
+replay that conflicts with `origin/main` is abandoned and the amended tip is
+pushed unchanged, leaving main integration to conflict repair. Every
+replacement records a `tip-replayed` event.
+
 `-SelfTestCheckWait` runs the eleven check-wait self-tests (no queue file or
 network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
-`-SelfTestRepair` runs the repair-replay self-tests against a throwaway repo
-under `%TEMP%`, including a remote-only commit ahead of the local branch,
+`-SelfTestRepair` runs the repair-replay and delivery-push self-tests against a
+throwaway repo under `%TEMP%`, including a remote-only commit ahead of the
+local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
 `-SelfTestTooling` covers the diagram, attempt-summary, delivery-checks
 classification, conflict-path, conflict-state, task-branch-gate, and
 replay-subject-gate helpers.
@@ -1755,6 +1769,197 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     return $summary
 }
 
+# The identity a commit keeps across an amend: its parent set and subject. An
+# amend changes only the tree and the commit id, so a remote-only commit with a
+# local counterpart under this key is an earlier version of reviewed work, not
+# a commit the local branch would drop.
+function Get-CommitRewriteKey([string]$Commit) {
+    if (-not $Commit) { return '' }
+    $line = @(& git -C $script:RepoRoot show -s --format='%P%x09%s' $Commit 2>$null | Select-Object -First 1)
+    ([string]$line).Trim()
+}
+
+# Classify a rejected delivery push against the fetched origin/<branch>.
+# `amended` means every remote-only commit has a local counterpart with the
+# same parents and subject (the signature of a reviewed tip rewritten after the
+# early PR push). `diverged` means at least one remote-only commit has no such
+# counterpart and must never be forced over.
+function Get-DeliveryPushState([string]$Branch) {
+    $localTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/heads/$Branch" 2>$null) | Select-Object -First 1)).Trim()
+    if (-not $localTip) {
+        return [pscustomobject]@{ Kind = 'missing-local'; LocalTip = ''; RemoteTip = ''; LocalOnly = @(); RemoteOnly = @(); Unmatched = @() }
+    }
+    $remoteTip = ([string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/remotes/origin/$Branch" 2>$null) | Select-Object -First 1)).Trim()
+
+    $state = {
+        param([string]$Kind)
+        [pscustomobject]@{
+            Kind = $Kind; LocalTip = $localTip; RemoteTip = $remoteTip
+            LocalOnly = @(); RemoteOnly = @(); Unmatched = @()
+        }
+    }
+    if (-not $remoteTip) { return (& $state 'new') }
+    if ($localTip -eq $remoteTip) { return (& $state 'up-to-date') }
+    & git -C $script:RepoRoot merge-base --is-ancestor $localTip $remoteTip 2>$null
+    if ($LASTEXITCODE -eq 0) { return (& $state 'behind') }
+    & git -C $script:RepoRoot merge-base --is-ancestor $remoteTip $localTip 2>$null
+    if ($LASTEXITCODE -eq 0) { return (& $state 'ahead') }
+
+    $localOnly = @(& git -C $script:RepoRoot rev-list "$remoteTip..$localTip" 2>$null | Where-Object { $_ })
+    $remoteOnly = @(& git -C $script:RepoRoot rev-list "$localTip..$remoteTip" 2>$null | Where-Object { $_ })
+    $localKeys = @($localOnly | ForEach-Object { Get-CommitRewriteKey ([string]$_) })
+    $remoteKeys = @($remoteOnly | ForEach-Object { Get-CommitRewriteKey ([string]$_) })
+    # An unreadable signature is not a match: fail closed.
+    $unmatched = @($remoteKeys | Where-Object { -not $_ -or ($localKeys -notcontains $_) })
+    $kind = if ($remoteOnly.Count -gt 0 -and $unmatched.Count -eq 0) { 'amended' } else { 'diverged' }
+    [pscustomobject]@{
+        Kind = $kind; LocalTip = $localTip; RemoteTip = $remoteTip
+        LocalOnly = $localOnly; RemoteOnly = $remoteOnly; Unmatched = $unmatched
+    }
+}
+
+function Invoke-PlainDeliveryPush([string]$Branch) {
+    $output = @(& git -C $script:RepoRoot push -u origin $Branch 2>&1)
+    [pscustomobject]@{
+        Ok = ($LASTEXITCODE -eq 0)
+        Error = ((@($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+    }
+}
+
+function Push-BranchWithLease([string]$Branch, [string]$LeaseTip) {
+    $lease = 'refs/heads/{0}:{1}' -f $Branch, $LeaseTip
+    $output = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $Branch 2>&1)
+    [pscustomobject]@{
+        Ok = ($LASTEXITCODE -eq 0)
+        Error = ((@($output | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+    }
+}
+
+# Replace a pushed tip that a review fix amended locally. The local-only
+# commits are replayed onto origin/main and pushed under a lease on the fetched
+# remote tip; the lease tip and the replay source are deliberately separate.
+# If the replay conflicts with origin/main, the amended tip itself is pushed
+# unchanged so the conflict-repair path can integrate main without dropping
+# the reviewed work.
+function Invoke-AmendedTipReplay([string]$Branch, $State) {
+    $reviewedTip = [string]$State.LocalTip
+    $leaseTip = [string]$State.RemoteTip
+    $reviewedSubjects = @(Get-BranchCommitSubjects $Branch)
+    $commits = @(& git -C $script:RepoRoot rev-list --reverse "origin/main..$reviewedTip" 2>$null | Where-Object { $_ })
+    if ($commits.Count -eq 0) {
+        return [pscustomobject]@{ Ok = $false; Message = ("the amended tip {0} has no commits over origin/main to replay" -f $reviewedTip) }
+    }
+
+    $checkout = @(& git -C $script:RepoRoot checkout -B $Branch origin/main 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        $checkoutError = ((@($checkout | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        return [pscustomobject]@{ Ok = $false; Message = ("could not reset {0} to origin/main for the replay: {1}" -f $Branch, $checkoutError) }
+    }
+
+    foreach ($commit in $commits) {
+        $pick = @(& git -C $script:RepoRoot cherry-pick $commit 2>&1)
+        if ($LASTEXITCODE -eq 0) { continue }
+        $pickError = ((@($pick | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        # Only an unresolved index conflict may fall back to pushing the
+        # amended tip. A missing identity, a signing failure, or a hook is a
+        # real replay error and must report itself.
+        $unmerged = @(& git -C $script:RepoRoot diff --name-only --diff-filter=U 2>$null | Where-Object { $_ })
+        & git -C $script:RepoRoot cherry-pick --abort 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { & git -C $script:RepoRoot cherry-pick --quit 2>$null | Out-Null }
+        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            return [pscustomobject]@{ Ok = $false; Message = ("the amended tip could not be restored after a failed replay: {0}" -f $pickError) }
+        }
+        if ($unmerged.Count -eq 0) {
+            return [pscustomobject]@{ Ok = $false; Message = ("replaying {0} onto origin/main failed: {1}" -f $commit, $pickError) }
+        }
+        $restore = Push-BranchWithLease $Branch $leaseTip
+        if (-not $restore.Ok) {
+            return [pscustomobject]@{ Ok = $false; Message = ("the reviewed tip conflicts with origin/main during replay and the fallback push failed: {0}" -f $restore.Error) }
+        }
+        return [pscustomobject]@{
+            Ok = $true
+            Detail = ("replaced the amended pushed tip {0}; the replay onto origin/main conflicts, so conflict repair will integrate main" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
+        }
+    }
+
+    $replayedSubjects = @(Get-BranchCommitSubjects $Branch)
+    $missing = @(Get-MissingReplaySubjects -Reviewed $reviewedSubjects -Replayed $replayedSubjects)
+    if ($missing.Count -gt 0) {
+        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
+        return [pscustomobject]@{ Ok = $false; Message = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
+    }
+
+    $push = Push-BranchWithLease $Branch $leaseTip
+    if (-not $push.Ok) {
+        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
+        return [pscustomobject]@{ Ok = $false; Message = ('push failed (lease {0}): {1}' -f $leaseTip, $push.Error) }
+    }
+    [pscustomobject]@{
+        Ok = $true
+        Detail = ("replayed the reviewed commits onto origin/main and replaced the amended pushed tip {0}" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
+    }
+}
+
+# Push the reviewed branch, tolerating a pushed tip that a review fix rewrote
+# after the early PR submission. A fast-forward or an up-to-date branch is
+# retried; a local branch behind its remote ref is fast-forwarded; an amended
+# tip is replayed. A genuine divergence is returned as a failure so no
+# remote-only commit is ever dropped.
+function Sync-DeliveryBranch([string]$Branch) {
+    $first = Invoke-PlainDeliveryPush $Branch
+    if ($first.Ok) { return [pscustomobject]@{ Ok = $true; Detail = '' } }
+
+    $fetchOutput = @(& git -C $script:RepoRoot fetch --quiet origin 2>&1)
+    if ($LASTEXITCODE -ne 0) {
+        $fetchError = ((@($fetchOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed: {1}; git fetch origin failed: {2}" -f $Branch, $first.Error, $fetchError) }
+    }
+
+    $state = Get-DeliveryPushState $Branch
+    switch ($state.Kind) {
+        'up-to-date' { return [pscustomobject]@{ Ok = $true; Detail = '' } }
+        'new' {
+            $retry = Invoke-PlainDeliveryPush $Branch
+            if ($retry.Ok) { return [pscustomobject]@{ Ok = $true; Detail = '' } }
+            return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed: {1}" -f $Branch, $retry.Error) }
+        }
+        'ahead' {
+            $retry = Invoke-PlainDeliveryPush $Branch
+            if ($retry.Ok) { return [pscustomobject]@{ Ok = $true; Detail = '' } }
+            return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed: {1}" -f $Branch, $retry.Error) }
+        }
+        'behind' {
+            $current = ([string](& git -C $script:RepoRoot rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+            if ($current -ne $Branch) {
+                return [pscustomobject]@{ Ok = $false; Message = ("refusing to fast-forward {0}: HEAD is '{1}'" -f $Branch, $current) }
+            }
+            $pull = @(& git -C $script:RepoRoot pull --ff-only origin $Branch 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                $pullError = ((@($pull | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+                return [pscustomobject]@{ Ok = $false; Message = ("the local branch is behind origin/{0} and cannot fast-forward: {1}" -f $Branch, $pullError) }
+            }
+            $retry = Invoke-PlainDeliveryPush $Branch
+            if (-not $retry.Ok) {
+                return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed after fast-forward: {1}" -f $Branch, $retry.Error) }
+            }
+            return [pscustomobject]@{ Ok = $true; Detail = ("fast-forwarded {0} to origin/{0}" -f $Branch) }
+        }
+        'amended' {
+            $replay = Invoke-AmendedTipReplay $Branch $state
+            if ($replay.Ok) { return [pscustomobject]@{ Ok = $true; Detail = $replay.Detail } }
+            return [pscustomobject]@{ Ok = $false; Message = $replay.Message }
+        }
+        default {
+            $remote = @($state.RemoteOnly | ForEach-Object { ([string]$_).Substring(0, [Math]::Min(12, ([string]$_).Length)) })
+            return [pscustomobject]@{
+                Ok = $false
+                Message = ("git push {0} was rejected and the branch has diverged: origin/{0} carries commit(s) the local branch does not ({1}); refusing to force-push" -f $Branch, ($remote -join ', '))
+            }
+        }
+    }
+}
+
 function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -2008,8 +2213,11 @@ function Invoke-Delivery([string]$TaskId) {
                 }
             }
 
-            git push -u origin $branch
-            if ($LASTEXITCODE -ne 0) { throw "git push $branch failed" }
+            $push = Sync-DeliveryBranch $branch
+            if (-not $push.Ok) { throw $push.Message }
+            if ($push.Detail) {
+                Add-DeliveryProgress $TaskId 'tip-replayed' $push.Detail
+            }
 
             if (-not $prNumber) {
                 $existing = gh pr list --head $branch --state open --json number --jq '.[0].number' 2>$null
@@ -3027,6 +3235,10 @@ function Invoke-RepairSelfTests {
         & git --git-dir $remote symbolic-ref HEAD refs/heads/main
         & git init --quiet $repo
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git init failed'
+        # The replay cherry-picks without -c, so the throwaway repo carries its
+        # own identity instead of depending on the host's global config.
+        & git -C $repo config user.name test
+        & git -C $repo config user.email test@example.com
         New-RpCommit $repo 'README.md' 'test' 'init'
         & git -C $repo remote add origin $remote
         & git -C $repo push --quiet -u origin HEAD:main
@@ -3076,6 +3288,105 @@ function Invoke-RepairSelfTests {
         Assert-RpEqual $missing.Count 0 'repair-replay' 'the replay carries every reviewed subject'
         Assert-RpTrue ($replayed -contains 'remote-only replay') 'repair-replay' 'the remote-only commit survives the replay'
         Write-Host 'PASS repair-replay'
+
+        # A reviewed tip amended after the early PR push: the pushed commit is
+        # replaced by a replay that keeps every reviewed subject.
+        & git -C $repo checkout -q -B fix/amend origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git checkout -B fix/amend failed'
+        New-RpCommit $repo 'fixture.txt' 'fixture' 'fixture change'
+        New-RpCommit $repo 'impl.txt' 'impl-v1' 'implementation change'
+        & git -C $repo push --quiet -u origin fix/amend
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git push fix/amend failed'
+        $pushedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        # Advance main so a fallback push of the un-integrated amended tip
+        # cannot satisfy the replay assertion.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'main-only.txt' 'main' 'main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git push main advance failed'
+        & git -C $repo fetch --quiet origin
+        $advancedMain = ((& git -C $repo rev-parse origin/main) | Select-Object -First 1).Trim()
+        Set-Content -LiteralPath (Join-Path $repo 'impl.txt') -Value 'impl-v2' -Encoding utf8
+        & git -C $repo add impl.txt
+        & git -C $repo -c user.name=test -c user.email=test@example.com commit -q --amend --no-edit
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git commit --amend failed'
+        $amendedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($pushedTip -ne $amendedTip) 'delivery-amend' 'the amend changes the tip'
+        & git -C $repo fetch --quiet origin
+
+        $amendState = Get-DeliveryPushState 'fix/amend'
+        Assert-RpEqual $amendState.Kind 'amended' 'delivery-amend' 'the rewritten reviewed tip is classified as amended'
+        Assert-RpEqual $amendState.RemoteTip $pushedTip 'delivery-amend' 'the lease is the fetched remote tip'
+        Assert-RpEqual $amendState.LocalTip $amendedTip 'delivery-amend' 'the local tip is the amended tip'
+
+        $amendSync = Sync-DeliveryBranch 'fix/amend'
+        Assert-RpTrue ([bool]$amendSync.Ok) 'delivery-amend' ("the amended tip is delivered (reason: {0})" -f $amendSync.Message)
+        Assert-RpTrue ($amendSync.Detail -match 'replayed the reviewed commits onto origin/main') 'delivery-amend' 'the successful replay is reported, not the fallback'
+        $newRemote = ((& git -C $repo rev-parse origin/fix/amend) | Select-Object -First 1).Trim()
+        Assert-RpTrue ($newRemote -ne $pushedTip) 'delivery-amend' 'the pushed commit is replaced'
+        $content = @(& git -C $repo show 'origin/fix/amend:impl.txt' 2>$null)
+        Assert-RpTrue (($content -join "`n") -match 'impl-v2') 'delivery-amend' 'the reviewed amend content survives the replacement'
+        & git -C $repo merge-base --is-ancestor $advancedMain origin/fix/amend
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'the replayed tip contains the advanced origin/main'
+        $deliveredSubjects = @(Get-BranchCommitSubjects 'fix/amend')
+        Assert-RpTrue ($deliveredSubjects -contains 'fixture change') 'delivery-amend' 'the fixture subject survives'
+        Assert-RpTrue ($deliveredSubjects -contains 'implementation change') 'delivery-amend' 'the implementation subject survives'
+        Write-Host 'PASS delivery-amend'
+
+        # A remote-only commit with no local counterpart must never be forced
+        # over: the delivery fails and leaves the remote tip alone.
+        & git -C $repo checkout -q -B fix/div origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-diverge' 'git checkout -B fix/div failed'
+        New-RpCommit $repo 'local.txt' 'local' 'local work'
+        & git -C $repo push --quiet -u origin fix/div
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-diverge' 'git push fix/div failed'
+        New-RpCommit $repo 'local2.txt' 'local2' 'local work 2'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B fix/div origin/fix/div
+        New-RpCommit $other 'remote.txt' 'remote' 'remote work'
+        & git -C $other push --quiet origin fix/div
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-diverge' 'git push remote work failed'
+        $divRemote = ((& git -C $other rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo fetch --quiet origin
+
+        $divState = Get-DeliveryPushState 'fix/div'
+        Assert-RpEqual $divState.Kind 'diverged' 'delivery-diverge' 'unmatched remote work is not an amend'
+        $divSync = Sync-DeliveryBranch 'fix/div'
+        Assert-RpTrue (-not $divSync.Ok) 'delivery-diverge' 'the delivery refuses to force over remote-only work'
+        $divAfter = ((& git -C $repo rev-parse origin/fix/div) | Select-Object -First 1).Trim()
+        Assert-RpEqual $divAfter $divRemote 'delivery-diverge' 'the remote tip is unchanged'
+        Write-Host 'PASS delivery-diverge'
+
+        # A stale lease is a failed push, never an overwrite.
+        $staleLease = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        $leaseResult = Push-BranchWithLease 'fix/div' $staleLease
+        Assert-RpTrue (-not $leaseResult.Ok) 'delivery-lease' 'a stale lease fails instead of overwriting'
+        $leaseAfter = ((& git -C $repo rev-parse origin/fix/div) | Select-Object -First 1).Trim()
+        Assert-RpEqual $leaseAfter $divRemote 'delivery-lease' 'the failed lease leaves the remote tip alone'
+        Write-Host 'PASS delivery-lease'
+
+        # A local branch behind its remote ref is fast-forwarded, not rewritten.
+        & git -C $repo checkout -q -B fix/behind origin/main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-behind' 'git checkout -B fix/behind failed'
+        New-RpCommit $repo 'behind.txt' 'one' 'behind change'
+        & git -C $repo push --quiet -u origin fix/behind
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-behind' 'git push fix/behind failed'
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q -B fix/behind origin/fix/behind
+        New-RpCommit $other 'behind2.txt' 'two' 'remote ahead'
+        & git -C $other push --quiet origin fix/behind
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-behind' 'git push remote ahead failed'
+        $aheadTip = ((& git -C $other rev-parse HEAD) | Select-Object -First 1).Trim()
+        & git -C $repo fetch --quiet origin
+
+        $behindState = Get-DeliveryPushState 'fix/behind'
+        Assert-RpEqual $behindState.Kind 'behind' 'delivery-behind' 'the local branch is behind its remote ref'
+        $behindSync = Sync-DeliveryBranch 'fix/behind'
+        Assert-RpTrue ([bool]$behindSync.Ok) 'delivery-behind' ("the local branch fast-forwards (reason: {0})" -f $behindSync.Message)
+        $behindLocal = ((& git -C $repo rev-parse fix/behind) | Select-Object -First 1).Trim()
+        Assert-RpEqual $behindLocal $aheadTip 'delivery-behind' 'the local branch matches the remote tip'
+        Write-Host 'PASS delivery-behind'
     } finally {
         $script:RepoRoot = $savedRoot
         if (Test-Path -LiteralPath $temp) {

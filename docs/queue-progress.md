@@ -48,6 +48,7 @@ Every entry is one object:
 | `checks-passed` | runner | every PR check completed successfully |
 | `checks-failed` | runner | a check completed with a failure, or checks were still pending at the hard cap; `detail` names them |
 | `branch-updated` | runner | a required check context never reported (a branch cut before a CI job rename); `detail` names it and the runner updates the PR branch |
+| `tip-replayed` | runner | the delivery push was rejected because the reviewed tip was behind or rewritten after the early PR push; `detail` says whether it was fast-forwarded, replayed onto `origin/main`, or left to conflict repair |
 | `triage` | runner | a read-only triage verdict or retry-budget outcome; `detail` starts with `triage <action>` (or `triage retry budget exhausted`) |
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage |
 | `merged` | runner | the squash merge succeeded |
@@ -110,7 +111,8 @@ Do not hand-edit `tasks.json`.
 - Delivery appends and prints `pr-submitted`, `pr-conflict` or `pr-repair` when
   a conflicting PR is detected or repaired, `checks-passed` or `checks-failed`
   (with the failing or pending check names), `branch-updated` when a required
-  check context never reported, and `merged`. A repair replays
+  check context never reported, `tip-replayed` when the delivery push was not a
+  fast-forward, and `merged`. A repair replays
   from the recorded remote branch tip, never the local tip, so a commit that
   exists only on the remote branch survives the leased force-push; the replay
   must still contain every subject recorded from that remote tip.
