@@ -458,6 +458,10 @@ created.
 present after that cleanup. `-SetupSmoke` keeps the interactive
 `SystemRoot\System32\odbcad32.exe` Test-button flow unchanged; it rejects the
 32-bit SysWOW64 administrator and verifies that no DSN was left behind.
+`-SelfTest` runs an unprivileged self-test of the HKCU provisioning/cleanup
+path against a throwaway `HKCU\SOFTWARE\FlexOdbcTests` root and asserts the
+pre-run registry state is restored; it never writes `HKLM`, launches
+`odbcad32.exe`, or touches the real `ODBC.INI` tree.
 The `abi-test` job runs `.\scripts\build-sdk.ps1` and then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` at the end on a
 GitHub-hosted `windows-latest` runner; the E2E job runs the same script with
@@ -848,6 +852,7 @@ cargo +nightly fuzz run config                                 # fuzz the ODBCIN
 .\scripts\test-dm.ps1 -Provision                               # create the missing HKLM driver and HKCU DSN (elevated), run, clean up
 .\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the DM sequence CI's abi job runs at the end
 .\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (local only)
+.\scripts\test-dm.ps1 -SelfTest                                # unprivileged HKCU provisioning/cleanup self-test
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
 

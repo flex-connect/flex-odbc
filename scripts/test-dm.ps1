@@ -25,6 +25,7 @@
 #   .\scripts\test-dm.ps1 -RequireRun     # a skip or a harness SKIP/no-PASS is a failure
 #   .\scripts\test-dm.ps1 -VerifyCleanup  # assert this invocation left nothing behind
 #   .\scripts\test-dm.ps1 -SetupSmoke     # interactive odbcad32 Test-button smoke
+#   .\scripts\test-dm.ps1 -SelfTest       # unprivileged self-test of the HKCU provisioning/cleanup path
 #
 # -Provision requires mandatory TLS. It mints a self-signed leaf for
 # `localhost`/`127.0.0.1`, a private key, and a random token; starts the Rust
@@ -50,6 +51,7 @@
 # seam, so this smoke needs a server certificate the Windows system store
 # already trusts; -Provision's minted self-signed certificate cannot be used.
 param(
+    [switch]$SelfTest,
     [switch]$Provision,
     [switch]$RequireRun,
     [switch]$VerifyCleanup,
@@ -791,9 +793,286 @@ function Invoke-SetupSmoke {
     }
 }
 
+# Capture a registry key and its subtree (values, value kinds, and data) so the
+# self-test can assert the real ODBC trees are state-for-state unchanged. Only
+# the paths the caller names are enumerated.
+function Get-RegistrySnapshot {
+    param([string]$Path)
+    if (-not (Test-Path $Path)) {
+        return [pscustomobject]@{ Exists = $false; Values = @(); Children = @{} }
+    }
+
+    $item = Get-Item -LiteralPath $Path
+    $values = @()
+    foreach ($name in @($item.GetValueNames())) {
+        $data = $item.GetValue($name)
+        if ($null -eq $data) {
+            $text = "<null>"
+        }
+        elseif ($data -is [byte[]]) {
+            $text = ($data | ForEach-Object { $_.ToString("X2") }) -join ""
+        }
+        elseif ($data -is [array]) {
+            $text = $data -join ([char]0x1F)
+        }
+        else {
+            $text = [string]$data
+        }
+        $values += [pscustomobject]@{
+            Name = $name
+            Kind = $item.GetValueKind($name).ToString()
+            Data = $text
+        }
+    }
+
+    $children = @{}
+    foreach ($child in @(Get-ChildItem -LiteralPath $Path)) {
+        $children[$child.PSChildName] = Get-RegistrySnapshot -Path $child.PSPath
+    }
+
+    return [pscustomobject]@{ Exists = $true; Values = @($values); Children = $children }
+}
+
+# Flatten a snapshot to a canonical, order-insensitive string for equality.
+function Get-RegistryStateText {
+    param($Snapshot)
+    if (-not $Snapshot.Exists) {
+        return "<absent>"
+    }
+
+    $parts = @()
+    foreach ($value in @($Snapshot.Values | Sort-Object -Property Name)) {
+        $parts += ("value|{0}|{1}|{2}" -f $value.Name, $value.Kind, $value.Data)
+    }
+    foreach ($name in @($Snapshot.Children.Keys | Sort-Object)) {
+        $parts += ("key|{0}|{1}" -f $name, (Get-RegistryStateText -Snapshot $Snapshot.Children[$name]))
+    }
+    return $parts -join "`n"
+}
+
+# Unprivileged self-test of the HKCU provisioning/cleanup path used by
+# -SetupSmoke -Provision. It exercises New-DmProvisioning -EnsureIniRoot /
+# Remove-DmProvisioning against a unique throwaway root, never the real HKCU
+# ODBC.INI tree or HKLM, and asserts the real trees are unchanged.
+function Invoke-DmSelfTest {
+    $results = [System.Collections.Generic.List[object]]::new()
+    $selfTestBase = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest"
+    $flexTestsKey = "HKCU:\SOFTWARE\FlexOdbcTests"
+    $baseExistedBefore = Test-Path $selfTestBase
+    $flexTestsExistedBefore = Test-Path $flexTestsKey
+    $runIds = [System.Collections.Generic.List[string]]::new()
+
+    # Case (d) baseline: the real registry roots the self-test must not touch.
+    $collateralRoots = @($IniRoot, $DriverKey, $DriverListKey)
+    $collateralBefore = @{}
+    foreach ($path in $collateralRoots) {
+        $collateralBefore[$path] = Get-RegistrySnapshot -Path $path
+    }
+    $odbcExistedBefore = Test-Path "HKCU:\SOFTWARE\ODBC"
+
+    $freshState = $null
+    $freshSnapshot = $null
+    $freshTracked = @()
+
+    try {
+        # (a) fresh: an absent throwaway root is created and then fully removed.
+        $runId = [guid]::NewGuid().ToString("N")
+        $runIds.Add($runId)
+        $runKey = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest\$runId"
+        $root = Join-Path $runKey "ODBC.INI"
+        $parents = @($runKey, $selfTestBase, $flexTestsKey)
+        $tracked = @($root) + $parents
+        try {
+            if ((Test-Path $root) -or (Test-Path $runKey) -or (Test-Path $selfTestBase)) {
+                throw "the throwaway tree already exists before provisioning"
+            }
+            $snapshot = @{}
+            foreach ($key in $tracked) {
+                $snapshot[$key] = Test-Path $key
+            }
+
+            $state = New-DmProvisioning -EnsureIniRoot -IniRootPath $root -ParentKeys $parents
+
+            if (-not (Test-Path $root)) {
+                throw "provisioning did not create the throwaway root"
+            }
+            foreach ($key in $tracked) {
+                if (-not $snapshot[$key] -and -not (Test-Path $key)) {
+                    throw "provisioning did not create the absent tracked key $key"
+                }
+            }
+            if (-not $state.CreatedIniRoot) {
+                throw "CreatedIniRoot is false"
+            }
+            foreach ($flag in @("CreatedSourcesKey", "CreatedSourcesValue", "CreatedDsnKey",
+                    "CreatedDriverKey", "CreatedDriverListKey", "CreatedDriverListValue")) {
+                if ($state.$flag) {
+                    throw "$flag is true"
+                }
+            }
+            $rootItem = Get-Item -LiteralPath $root
+            if (@($rootItem.GetValueNames()).Count -ne 0) {
+                throw "the throwaway root has values"
+            }
+            if (@(Get-ChildItem -LiteralPath $root).Count -ne 0) {
+                throw "the throwaway root has child keys"
+            }
+
+            Remove-DmProvisioning -State $state
+            foreach ($key in $tracked) {
+                if ((Test-Path $key) -ne $snapshot[$key]) {
+                    throw "cleanup did not restore the tracked key $key"
+                }
+            }
+
+            $freshState = $state
+            $freshSnapshot = $snapshot
+            $freshTracked = $tracked
+            $results.Add([pscustomobject]@{ Name = "fresh"; Detail = $null })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "fresh"; Detail = $_.Exception.Message })
+        }
+
+        # (b) pre-existing: an existing root and Sentinel value survive intact.
+        $runId = [guid]::NewGuid().ToString("N")
+        $runIds.Add($runId)
+        $runKey = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest\$runId"
+        $root = Join-Path $runKey "ODBC.INI"
+        $parents = @($runKey, $selfTestBase, $flexTestsKey)
+        try {
+            New-Item -Path $root -Force | Out-Null
+            New-ItemProperty -Path $root -Name "Sentinel" -Value "keep" -PropertyType String -Force | Out-Null
+
+            $state = New-DmProvisioning -EnsureIniRoot -IniRootPath $root -ParentKeys $parents
+
+            if (-not (Test-Path $root)) {
+                throw "provisioning removed the pre-existing root"
+            }
+            if (-not (Test-Path $runKey)) {
+                throw "provisioning removed the pre-existing parent key"
+            }
+            if ((Get-ItemProperty -LiteralPath $root).Sentinel -ne "keep") {
+                throw "provisioning modified the Sentinel value"
+            }
+            foreach ($flag in @("CreatedIniRoot", "CreatedSourcesKey", "CreatedSourcesValue",
+                    "CreatedDsnKey", "CreatedDriverKey", "CreatedDriverListKey", "CreatedDriverListValue")) {
+                if ($state.$flag) {
+                    throw "$flag is true for a pre-existing key"
+                }
+            }
+
+            Remove-DmProvisioning -State $state
+
+            if (-not (Test-Path $root)) {
+                throw "cleanup removed the pre-existing root"
+            }
+            if (-not (Test-Path $runKey)) {
+                throw "cleanup removed the pre-existing parent key"
+            }
+            if ((Get-ItemProperty -LiteralPath $root).Sentinel -ne "keep") {
+                throw "cleanup modified the Sentinel value"
+            }
+
+            $results.Add([pscustomobject]@{ Name = "pre-existing"; Detail = $null })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "pre-existing"; Detail = $_.Exception.Message })
+        }
+        finally {
+            Remove-Item -Path $runKey -Recurse -Force -ErrorAction SilentlyContinue
+        }
+
+        # (c) idempotent: a second cleanup after case (a) is a no-op.
+        try {
+            if ($null -eq $freshState) {
+                throw "case (a) did not produce provisioning state"
+            }
+            $cleanupError = $null
+            try {
+                Remove-DmProvisioning -State $freshState
+            }
+            catch {
+                $cleanupError = $_
+            }
+            if ($null -ne $cleanupError) {
+                throw "the second cleanup threw: $($cleanupError.Exception.Message)"
+            }
+            foreach ($key in $freshTracked) {
+                if ((Test-Path $key) -ne $freshSnapshot[$key]) {
+                    throw "the second cleanup changed the tracked key $key"
+                }
+            }
+            $results.Add([pscustomobject]@{ Name = "idempotent"; Detail = $null })
+        }
+        catch {
+            $results.Add([pscustomobject]@{ Name = "idempotent"; Detail = $_.Exception.Message })
+        }
+    }
+    finally {
+        # Backstop: a failed case cannot leak its throwaway tree.
+        foreach ($runId in $runIds) {
+            $runKey = "HKCU:\SOFTWARE\FlexOdbcTests\TestDmSelfTest\$runId"
+            if (Test-Path $runKey) {
+                Remove-Item -Path $runKey -Recurse -Force -ErrorAction SilentlyContinue
+            }
+        }
+        if (-not $baseExistedBefore -and (Test-Path $selfTestBase)) {
+            # Non-recursive: a key another process populated meanwhile survives.
+            Remove-Item -Path $selfTestBase -Force -ErrorAction SilentlyContinue
+        }
+        if (-not $flexTestsExistedBefore -and (Test-Path $flexTestsKey)) {
+            Remove-Item -Path $flexTestsKey -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    # (d) no collateral: compare after the finally removed the throwaway tree.
+    try {
+        foreach ($path in $collateralRoots) {
+            $before = Get-RegistryStateText -Snapshot $collateralBefore[$path]
+            $after = Get-RegistryStateText -Snapshot (Get-RegistrySnapshot -Path $path)
+            if ($before -ne $after) {
+                throw "the real registry root $path changed"
+            }
+        }
+        if (-not (Test-Path "HKCU:\SOFTWARE")) {
+            throw "HKCU:\SOFTWARE disappeared"
+        }
+        if ((Test-Path "HKCU:\SOFTWARE\ODBC") -ne $odbcExistedBefore) {
+            throw "HKCU:\SOFTWARE\ODBC existence changed"
+        }
+        $results.Add([pscustomobject]@{ Name = "no collateral"; Detail = $null })
+    }
+    catch {
+        $results.Add([pscustomobject]@{ Name = "no collateral"; Detail = $_.Exception.Message })
+    }
+
+    $failed = 0
+    foreach ($result in $results) {
+        if ($null -eq $result.Detail) {
+            Write-Output ("self-test {0}: pass" -f $result.Name)
+        }
+        else {
+            Write-Output ("self-test {0}: fail - {1}" -f $result.Name, $result.Detail)
+            $failed++
+        }
+    }
+    if ($failed -gt 0) {
+        Write-Output ("self-test: {0} failed" -f $failed)
+        exit 1
+    }
+    Write-Output ("self-test: {0} passed" -f $results.Count)
+    exit 0
+}
+
 # Run a tier only when the script is executed, not when a test dot-sources it
 # to exercise the provisioning helpers directly.
 if ($MyInvocation.InvocationName -ne '.') {
+    if ($SelfTest) {
+        Invoke-DmSelfTest
+        exit 0
+    }
+
     if ($SetupSmoke) {
         Invoke-SetupSmoke
         exit 0
