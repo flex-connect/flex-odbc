@@ -231,10 +231,10 @@ hand-edit:
   its attempts are used up;
 - a recycled PID delays that until `lease_minutes` has elapsed from
   `claimed_at`;
-- `-Status` shows the claimed task and its owner. Restarting the lane with
-  `scripts/start-lanes.ps1`, or waiting for an already-running lane's
-  30-second idle poll, applies the reset; a task left `blocked` is retried
-  with `-Unblock <id>`.
+- `-Status` shows the claimed task with its lane, attempt count, and last
+  error. Restarting the lane with `scripts/start-lanes.ps1`, or waiting for an
+  already-running lane's 30-second idle poll, applies the reset; a task left
+  `blocked` is retried with `-Unblock <id>`.
 
 ## Commands
 
