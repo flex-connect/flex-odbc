@@ -373,7 +373,7 @@ The test tiers are:
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 33 | Trace parsing, fixture building, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 142 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
+| C# sample | `samples/csharp-sample/test` | 155 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 135 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 89 exports to the SQLSTATEs and

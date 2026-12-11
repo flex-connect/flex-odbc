@@ -264,7 +264,7 @@ D21 belong to the same slice-5 pass.
 
 # Documentation-versus-code audit — round 2 (2026-12-11)
 
-Base: `main` @ `2dd69eb`, working tree clean; rebased onto `e0226de2` for the
+Base: `main` @ `2dd69eb`, working tree clean; replayed onto `e021e7fd` for the
 PR, where the test-count table (D31) was regenerated, D35 was reconciled with
 the newer `SQL_CA2_CRC_EXACT` text, and the residual `.claude/rules` drift
 found on the newer base (D43–D45) was added and fixed. Inputs:
@@ -297,7 +297,7 @@ accepted, so no task was queued.
 | D28 | `.claude/rules/odbc-behavior.md:605-606` | `SQL_ATTR_CP_MATCH` setter returns `HY092` | `sdk/src/odbc/ffi/env.rs:348-357` | getter and setter are both `HYC00` |
 | D29 | `docs/deferred.md:572-594`; `docs/adr/0009-data-source-auth.md:1021,1366-1381,1400-1401` | token-response fields "implementation pending"/"not yet landed" | `proto/auth.proto:104-121`; `sdk/src/oauth/config.rs:10,61-111`; `test-harness/tests/oauth_flows.rs:2849,2946` | status changed to implemented/landed with evidence |
 | D30 | `BUILD.md:75-76` | the driver key is the fixed constant `flex-odbc` | `sdk/src/config.rs:29-30,134-135,224-300` | key follows `lpszDriver`/`DRIVER`/the DSN's `Driver=`, with `flex-odbc` as fallback |
-| D31 | `DEVELOPMENT.md:310-376` | stale test counts and a missing-file list | measured at `e0226de2` during the PR rebase | table regenerated (871/22/140, ABI 102, 142 C#, 135 Java); omitted files added, including `statement_close_cursor_release`, `statement_diag_cursor_row_count`, and `statement_more_results` |
+| D31 | `DEVELOPMENT.md:310-376` | stale test counts and a missing-file list | measured at `e021e7fd` during the PR replay | table regenerated (871/22/140, ABI 102, 155 C#, 135 Java); omitted files added, including `statement_close_cursor_release`, `statement_diag_cursor_row_count`, and `statement_more_results` |
 | D32 | `docs/sidecar-guide.md:445-446` | `SQLDisconnect` reports `08S01` for any request error | `sdk/src/odbc/ffi/connection.rs:729-772` | reply status, `HYT01`, and `08S01` only for non-server transport failure |
 | D33 | `docs/sidecar-guide.md:372-380,423-425` | `OperationResponse` omits `affected_rows_unavailable` | `proto/driver.proto:130`; `statement.rs:124-127` | field added and the `-1` outcome stated |
 | D34 | `docs/sidecar-guide.md:537-540` | `-Register` still requires `-TlsCa` | `scripts/build-sdk.ps1:8-44` | states the current registration surface and system trust |
