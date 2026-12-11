@@ -37,7 +37,12 @@ driver behavior to resolve an item silently.
   - F7 (medium): the host-side OAuth2 token POST runs synchronously on the
     application thread, a DBC cancel cannot reach the pre-frame window, and
     `WinHttpSetTimeouts` applies four per-phase bounds rather than one deadline
-    (ADR 0009 decisions 6 and 11; phase-8 refresh spec).
+    (ADR 0009 decisions 6 and 11; phase-8 refresh spec). Resolved by PR #402
+    (`fix/oauth2-cancel-deadline` scope): the acquisition carries the DBC
+    host-work cancel window, the WinHTTP exchange aborts on cancel or one
+    `OAuth2HttpTimeoutMs` whole-request deadline, and a cancel synthesizes
+    `HY008` on the original operation with no `refresh_auth` frame and no
+    retry.
   - F8 (low): process-global `TokenCache` entries/flights and
     `DiscoveryCache.entries` grow without eviction while the persistent tier
     caps at 64.
