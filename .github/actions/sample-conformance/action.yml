@@ -1,0 +1,21 @@
+name: Sample conformance
+description: Run the cross-implementation host tiers over gRPC against one sample sidecar.
+
+inputs:
+  sidecar-prefix:
+    description: Optional command prefix for the sample sidecar.
+    required: false
+    default: ''
+  sidecar-path:
+    description: Path to the sample sidecar executable or jar.
+    required: true
+
+runs:
+  using: composite
+  steps:
+    - name: Cross-implementation host tiers over gRPC
+      shell: pwsh
+      env:
+        SIDECAR_PREFIX: ${{ inputs.sidecar-prefix }}
+        SIDECAR_PATH: ${{ inputs.sidecar-path }}
+      run: .\scripts\sample-conformance.ps1 -SidecarPrefix $env:SIDECAR_PREFIX -SidecarPath $env:SIDECAR_PATH
