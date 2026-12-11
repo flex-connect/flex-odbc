@@ -4098,6 +4098,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## IPC and concurrency (cross-cutting)
 
+### 2026-12-11 — C# listener setup leaks TLS material when a pre-start step throws — open
+- Found by: odbc-reviewer, while reviewing `7-grpc-server-chain-loading` (Phase 7)
+- Observed: `samples/csharp-sample/src/Server/GrpcServer.cs` `Bind` creates the
+  leaf certificate, the intermediate chain, and the client-CA collection
+  before the only catch, which wraps `app.StartAsync()`. A throw from
+  `LoadClientCa`, `builder.Build()`, or `MapGrpcService` leaks those
+  certificates; the intermediate chain joins a pre-existing window.
+- Expected: every `X509Certificate2` the listener owns is disposed on every
+  failure path before startup succeeds.
+- Needed: widen the try/catch to cover material creation through startup, or
+  hold the material in a disposable that owns all three collections. A small
+  separate fix with no observable behavior change.
+
 ### 2026-12-09 — `SQLDisconnect` connection-timeout expiry posts `08S01`, not the reference's `HYT01` — resolved
 - Found by: architect, while landing `arch-f1-teardown-deadline` (Phase 7,
   architecture finding F1)
