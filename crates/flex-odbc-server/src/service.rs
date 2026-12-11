@@ -15,7 +15,7 @@ use crate::AuthToken;
 use crate::authorization::{
     AuthMethod, AuthorizationPolicy, format_audit_line, governed_operation, request_context,
 };
-use crate::session::{CallOutcome, SessionSlot};
+use crate::session::{BeginCallError, CallOutcome, SessionSlot};
 
 /// The protocol version the server answers with when it synthesizes a reply.
 const PROTOCOL_VERSION: u32 = 1;
@@ -76,20 +76,30 @@ impl SidecarService {
         let request_id = request.request_id;
         let is_hello = matches!(request.body, Some(request::Body::Hello(_)));
         let shape = reply_shape(&request);
-
         if let (Some(operation), Some(policy)) = (governed_operation(&request), &self.policy) {
             let context = request_context(self.method, &self.principal, operation, &request);
             let decision = crate::authorization::decide(policy.as_ref(), &context);
             eprintln!("{}", format_audit_line(&decision, &context));
             if !decision.is_allow() {
-                return Ok(denied_response(request_id, shape));
+                return Ok(error_response(request_id, shape, "42000", DENIED_MESSAGE));
             }
         }
 
-        let Some((guard, signal, token)) = self.slot.begin_call(request_id) else {
-            return Err(Status::failed_precondition(
-                "the request id is already in flight",
-            ));
+        let (guard, signal, token) = match self.slot.begin_call(request_id, !is_hello) {
+            Ok(call) => call,
+            Err(BeginCallError::DuplicateId) => {
+                return Err(Status::failed_precondition(
+                    "the request id is already in flight",
+                ));
+            }
+            Err(BeginCallError::Busy) => {
+                return Ok(error_response(
+                    request_id,
+                    shape,
+                    "HY010",
+                    "another data request is already in flight",
+                ));
+            }
         };
         self.slot.touch();
 
@@ -109,7 +119,12 @@ impl SidecarService {
         self.slot.touch();
 
         match outcome {
-            None => Ok(cancelled_response(request_id, shape)),
+            None => Ok(error_response(
+                request_id,
+                shape,
+                "HY008",
+                "the operation was cancelled",
+            )),
             Some(Ok(CallOutcome::Reply(reply))) => {
                 let mut response = reply.response;
                 if is_hello {
@@ -189,79 +204,46 @@ fn reply_shape(request: &Request) -> ReplyShape {
     }
 }
 
-/// The reply shape for a call whose cancellation won the race.
-fn cancelled_response(request_id: u64, shape: ReplyShape) -> Response {
+/// The reply shape for a call the server rejects before it reaches the
+/// handler: a cancellation that won the race, a policy denial, or a second
+/// data request while one is in flight.
+fn error_response(
+    request_id: u64,
+    shape: ReplyShape,
+    sql_state: &str,
+    error_message: &str,
+) -> Response {
+    let sql_state = sql_state.to_owned();
+    let error_message = error_message.to_owned();
     let body = match shape {
         ReplyShape::GetInfo => response::Body::GetInfo(GetInfoResponse {
             success: false,
-            sql_state: "HY008".to_owned(),
-            error_message: "the operation was cancelled".to_owned(),
+            sql_state,
+            error_message,
             value: None,
         }),
         ReplyShape::DescribeParam => response::Body::DescribeParam(DescribeParamResponse {
             success: false,
-            sql_state: "HY008".to_owned(),
-            error_message: "the operation was cancelled".to_owned(),
+            sql_state,
+            error_message,
             parameter: None,
         }),
         ReplyShape::Attribute => response::Body::Attribute(AttributeResponse {
             success: false,
-            sql_state: "HY008".to_owned(),
-            error_message: "the operation was cancelled".to_owned(),
+            sql_state,
+            error_message,
             status: OperationStatus::Error as i32,
             value: None,
         }),
         ReplyShape::RefreshAuth => response::Body::RefreshAuth(RefreshAuthResponse {
             success: false,
-            sql_state: "HY008".to_owned(),
-            error_message: "the operation was cancelled".to_owned(),
+            sql_state,
+            error_message,
         }),
         ReplyShape::Operation => response::Body::Operation(OperationResponse {
             success: false,
-            sql_state: "HY008".to_owned(),
-            error_message: "the operation was cancelled".to_owned(),
-            status: OperationStatus::Error as i32,
-            ..OperationResponse::default()
-        }),
-    };
-    Response {
-        protocol_version: PROTOCOL_VERSION,
-        request_id,
-        body: Some(body),
-    }
-}
-
-/// The ordinary reply shape for a policy denial (ADR 0007 §4a).
-fn denied_response(request_id: u64, shape: ReplyShape) -> Response {
-    let body = match shape {
-        ReplyShape::GetInfo => response::Body::GetInfo(GetInfoResponse {
-            success: false,
-            sql_state: "42000".to_owned(),
-            error_message: DENIED_MESSAGE.to_owned(),
-            value: None,
-        }),
-        ReplyShape::DescribeParam => response::Body::DescribeParam(DescribeParamResponse {
-            success: false,
-            sql_state: "42000".to_owned(),
-            error_message: DENIED_MESSAGE.to_owned(),
-            parameter: None,
-        }),
-        ReplyShape::Attribute => response::Body::Attribute(AttributeResponse {
-            success: false,
-            sql_state: "42000".to_owned(),
-            error_message: DENIED_MESSAGE.to_owned(),
-            status: OperationStatus::Error as i32,
-            value: None,
-        }),
-        ReplyShape::RefreshAuth => response::Body::RefreshAuth(RefreshAuthResponse {
-            success: false,
-            sql_state: "42000".to_owned(),
-            error_message: DENIED_MESSAGE.to_owned(),
-        }),
-        ReplyShape::Operation => response::Body::Operation(OperationResponse {
-            success: false,
-            sql_state: "42000".to_owned(),
-            error_message: DENIED_MESSAGE.to_owned(),
+            sql_state,
+            error_message,
             status: OperationStatus::Error as i32,
             ..OperationResponse::default()
         }),
