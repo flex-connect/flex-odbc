@@ -463,6 +463,8 @@ pub const SQL_C_DEFAULT: i16 = 99;
 pub const SQL_C_BINARY: i16 = -2;
 pub const SQL_C_GUID: i16 = -11;
 pub const SQL_C_INTERVAL_YEAR: i16 = 101;
+pub const SQL_DATETIME: i16 = 9;
+pub const SQL_INTERVAL: i16 = 10;
 pub const SQL_NULL_DATA: isize = -1;
 pub const SQL_NTS_LEN: i16 = -3;
 pub const SQL_DRIVER_NOPROMPT: u16 = 0;
@@ -490,6 +492,7 @@ pub const SQL_NO_NULLS: i16 = 0;
 pub const SQL_NULLABLE: i16 = 1;
 
 pub const SQL_DESC_CONCISE_TYPE: u16 = 2;
+pub const SQL_DESC_DATETIME_INTERVAL_CODE: u16 = 1007;
 pub const SQL_DESC_COUNT: u16 = 1001;
 pub const SQL_DESC_NAME: u16 = 1011;
 pub const SQL_DESC_TYPE: u16 = 1002;

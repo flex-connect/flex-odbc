@@ -10432,6 +10432,8 @@ fn set_desc_rec_through_the_dll() {
         unsafe { library.get(b"SQLSetDescRec\0") }.expect("SQLSetDescRec");
     let get_desc_field: Symbol<'_, GetDescFieldFn> =
         unsafe { library.get(b"SQLGetDescField\0") }.expect("SQLGetDescField");
+    let get_desc_rec: Symbol<'_, GetDescRecFn> =
+        unsafe { library.get(b"SQLGetDescRec\0") }.expect("SQLGetDescRec");
 
     let mut env: SqlHandle = std::ptr::null_mut();
     let mut dbc: SqlHandle = std::ptr::null_mut();
@@ -10551,6 +10553,80 @@ fn set_desc_rec_through_the_dll() {
         assert_eq!(numeric(desc, 1, SQL_DESC_OCTET_LENGTH), (SQL_SUCCESS, 16));
         assert_eq!(numeric(desc, 1, SQL_DESC_PRECISION), (SQL_SUCCESS, 10));
         assert_eq!(numeric(desc, 1, SQL_DESC_SCALE), (SQL_SUCCESS, 2));
+
+        // A verbose SQL_DATETIME Type stores SubType as
+        // SQL_DESC_DATETIME_INTERVAL_CODE and derives SQL_TYPE_TIMESTAMP.
+        assert_eq!(
+            set_desc_rec(
+                desc,
+                1,
+                SQL_DATETIME,
+                3,
+                16,
+                0,
+                0,
+                data_ptr,
+                octet_length_ptr,
+                indicator_ptr,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(numeric(desc, 1, SQL_DESC_TYPE), (SQL_SUCCESS, 9));
+        assert_eq!(numeric(desc, 1, SQL_DESC_CONCISE_TYPE), (SQL_SUCCESS, 93));
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 3)
+        );
+        assert_eq!(numeric(desc, 1, SQL_DESC_OCTET_LENGTH), (SQL_SUCCESS, 16));
+
+        // SQL_DATETIME + SubType SQL_CODE_TIMESTAMP reads back the same type,
+        // subtype, and octet length through SQLGetDescRec.
+        let mut rec_type: i16 = 0;
+        let mut rec_sub: i16 = 0;
+        let mut rec_length: isize = 0;
+        assert_eq!(
+            get_desc_rec(
+                desc,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                &mut rec_type,
+                &mut rec_sub,
+                &mut rec_length,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(rec_type, SQL_DATETIME);
+        assert_eq!(rec_sub, 3);
+        assert_eq!(rec_length, 16);
+
+        // SQL_INTERVAL + SubType SQL_CODE_YEAR derives SQL_INTERVAL_YEAR.
+        assert_eq!(
+            set_desc_rec(
+                desc,
+                1,
+                SQL_INTERVAL,
+                1,
+                4,
+                0,
+                0,
+                data_ptr,
+                octet_length_ptr,
+                indicator_ptr,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(numeric(desc, 1, SQL_DESC_TYPE), (SQL_SUCCESS, 10));
+        assert_eq!(numeric(desc, 1, SQL_DESC_CONCISE_TYPE), (SQL_SUCCESS, 101));
+        assert_eq!(
+            numeric(desc, 1, SQL_DESC_DATETIME_INTERVAL_CODE),
+            (SQL_SUCCESS, 1)
+        );
+        assert_eq!(numeric(desc, 1, SQL_DESC_OCTET_LENGTH), (SQL_SUCCESS, 4));
 
         // A null DataPtr releases the record and shrinks the count.
         assert_eq!(

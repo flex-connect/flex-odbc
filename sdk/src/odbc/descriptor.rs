@@ -26,10 +26,10 @@ use flex_odbc_proto::Column;
 use crate::odbc::convert::types::{
     SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_CHAR, SQL_CODE_DATE, SQL_CODE_TIME,
     SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER,
-    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME,
-    SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY,
-    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size,
-    is_known_c_type, is_known_sql_type,
+    SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_LONGVARBINARY, SQL_LONGVARCHAR,
+    SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE,
+    SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR,
+    SQL_WVARCHAR, descriptor_c_type_size, is_known_c_type, is_known_sql_type,
 };
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
@@ -59,6 +59,43 @@ pub const MAX_IDENTIFIER_LEN: SQLINTEGER = 128;
 /// as 10, the same value as the ODBC 2.x concise `SQL_TIME`. The driver's C
 /// type table names neither, so the consistency check handles it locally.
 const SQL_INTERVAL_TYPE_CODE: SQLSMALLINT = 10;
+
+/// The concise `SQL_DESC_CONCISE_TYPE` a verbose datetime or interval
+/// `SQL_DESC_TYPE` derives from its `SQL_DESC_DATETIME_INTERVAL_CODE`.
+/// `SQLSetDescRec` receives the verbose type and the code separately. Any other
+/// type, or a code the verbose type does not map, keeps the type unchanged.
+fn concise_type_for_subtype(type_code: SQLSMALLINT, sub_type: SQLSMALLINT) -> SQLSMALLINT {
+    match type_code {
+        SQL_DATETIME => match sub_type {
+            SQL_CODE_DATE => SQL_TYPE_DATE,
+            SQL_CODE_TIME => SQL_TYPE_TIME,
+            SQL_CODE_TIMESTAMP => SQL_TYPE_TIMESTAMP,
+            _ => type_code,
+        },
+        SQL_INTERVAL_TYPE_CODE => match sub_type {
+            1..=13 => SQL_INTERVAL_YEAR + (sub_type - 1),
+            _ => type_code,
+        },
+        _ => type_code,
+    }
+}
+
+/// Whether a concise type is one of the thirteen SQL interval types.
+fn is_interval_type(type_code: SQLSMALLINT) -> bool {
+    (SQL_INTERVAL_YEAR..=SQL_INTERVAL_MINUTE_TO_SECOND).contains(&type_code)
+}
+
+/// The verbose `SQL_DESC_TYPE` a concise type reports: the datetime family reads
+/// as `SQL_DATETIME` and the interval types read as `SQL_INTERVAL`.
+fn verbose_type(type_code: SQLSMALLINT) -> SQLSMALLINT {
+    if ColumnFamily::of(type_code) == ColumnFamily::DateTime {
+        SQL_DATETIME
+    } else if is_interval_type(type_code) {
+        SQL_INTERVAL_TYPE_CODE
+    } else {
+        type_code
+    }
+}
 
 /// `SQL_NAMED`: the `SQL_DESC_UNNAMED` value that says the field has a name.
 /// An IPD record accepts only `SQL_UNNAMED` (1) from an application.
@@ -263,14 +300,9 @@ impl DescriptorRecord {
         let family = ColumnFamily::of(type_code);
         Some(match field {
             SQL_DESC_CONCISE_TYPE => SQLLEN::from(type_code),
-            // Date, time, and timestamp report the SQL_DATETIME family.
-            SQL_DESC_TYPE => {
-                if family == ColumnFamily::DateTime {
-                    SQLLEN::from(SQL_DATETIME)
-                } else {
-                    SQLLEN::from(type_code)
-                }
-            }
+            // Date, time, and timestamp report the SQL_DATETIME family and the
+            // interval types report SQL_INTERVAL.
+            SQL_DESC_TYPE => SQLLEN::from(verbose_type(type_code)),
             SQL_DESC_NULLABLE => {
                 if self.column.nullable {
                     SQLLEN::from(SQL_NULLABLE)
@@ -371,15 +403,11 @@ impl DescriptorRecord {
         // binding-derived and column-derived values.
         if matches!(field, SQL_DESC_CONCISE_TYPE | SQL_DESC_TYPE) {
             if let Some(type_code) = self.overrides.concise_type {
-                return Some(
-                    if field == SQL_DESC_TYPE
-                        && ColumnFamily::of(type_code) == ColumnFamily::DateTime
-                    {
-                        SQLLEN::from(SQL_DATETIME)
-                    } else {
-                        SQLLEN::from(type_code)
-                    },
-                );
+                return Some(SQLLEN::from(if field == SQL_DESC_TYPE {
+                    verbose_type(type_code)
+                } else {
+                    type_code
+                }));
             }
         }
         if field == SQL_DESC_OCTET_LENGTH {
@@ -748,20 +776,19 @@ impl Descriptor {
         }
     }
 
-    /// `SQLGetDescRec`'s `TypePtr`: `SQL_DATETIME` for a datetime record, the
-    /// effective concise type otherwise, and `SQL_C_DEFAULT` when nothing set it.
+    /// `SQLGetDescRec`'s `TypePtr`: `SQL_DATETIME` for a datetime record,
+    /// `SQL_INTERVAL` for an interval record, the effective concise type
+    /// otherwise, and `SQL_C_DEFAULT` when nothing set it.
     fn desc_rec_type(&self, record: &DescriptorRecord) -> SQLSMALLINT {
         match self.effective_type(record) {
-            Some(type_code) if ColumnFamily::of(type_code) == ColumnFamily::DateTime => {
-                SQL_DATETIME
-            }
-            Some(type_code) => type_code,
+            Some(type_code) => verbose_type(type_code),
             None => SQL_C_DEFAULT,
         }
     }
 
     /// `SQLGetDescRec`'s `SubTypePtr`: the stored override, the `SQL_CODE_*`
-    /// value for a datetime record, and 0 for every other type.
+    /// value derived from a datetime or interval concise type, and 0 for every
+    /// other type.
     fn datetime_interval_code(&self, record: &DescriptorRecord) -> SQLSMALLINT {
         if let Some(code) = record.overrides.datetime_interval_code {
             return code.clamp(
@@ -769,13 +796,14 @@ impl Descriptor {
                 SQLLEN::from(SQLSMALLINT::MAX),
             ) as SQLSMALLINT;
         }
-        if self.desc_rec_type(record) != SQL_DATETIME {
-            return 0;
-        }
         match self.effective_type(record) {
             Some(SQL_TYPE_DATE) => SQL_CODE_DATE,
             Some(SQL_TYPE_TIME) => SQL_CODE_TIME,
-            _ => SQL_CODE_TIMESTAMP,
+            Some(SQL_TYPE_TIMESTAMP) => SQL_CODE_TIMESTAMP,
+            Some(type_code) if is_interval_type(type_code) => {
+                (type_code - SQL_INTERVAL_YEAR + 1) as SQLSMALLINT
+            }
+            _ => 0,
         }
     }
 
@@ -1535,22 +1563,25 @@ impl Descriptor {
     /// `SQLSetDescRec`: write one record's binding fields in a single call.
     ///
     /// The call sets `SQL_DESC_TYPE`/`SQL_DESC_CONCISE_TYPE`,
-    /// `SQL_DESC_OCTET_LENGTH`, `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and the
-    /// data, octet-length, and indicator pointers; a record past the count
-    /// grows `SQL_DESC_COUNT` to it. The incoming `Type` and `Length` are the
-    /// declared values for the `SQL_DESC_DATA_PTR` consistency check, which runs
-    /// on an ARD, APD, explicitly allocated descriptor, or IPD before anything
-    /// is written. A null `DataPtr` releases the record on an ARD or an
-    /// explicitly allocated descriptor, so the count shrinks; on an APD it
-    /// records a null pointer instead (the reference unbinds only an ARD
-    /// column), and on an IPD the pointer is not stored. A negative record and
-    /// record 0 are `07009`; an IRD is `HY016`.
+    /// `SQL_DESC_DATETIME_INTERVAL_CODE`, `SQL_DESC_OCTET_LENGTH`,
+    /// `SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and the data, octet-length, and
+    /// indicator pointers; a record past the count grows `SQL_DESC_COUNT` to
+    /// it. For a `SQL_DATETIME` or `SQL_INTERVAL` `Type`, `SubType` becomes
+    /// `SQL_DESC_DATETIME_INTERVAL_CODE` and the concise type is derived from
+    /// the pair; any other type ignores `SubType`. The incoming `Type` and
+    /// `Length` are the declared values for the `SQL_DESC_DATA_PTR` consistency
+    /// check, which runs on an ARD, APD, explicitly allocated descriptor, or
+    /// IPD before anything is written. A null `DataPtr` releases the record on
+    /// an ARD or an explicitly allocated descriptor, so the count shrinks; on
+    /// an APD it records a null pointer instead (the reference unbinds only an
+    /// ARD column), and on an IPD the pointer is not stored. A negative record
+    /// and record 0 are `07009`; an IRD is `HY016`.
     #[allow(clippy::too_many_arguments)]
     pub fn set_desc_rec(
         &self,
         rec_number: i32,
         type_code: SQLSMALLINT,
-        _sub_type: SQLSMALLINT,
+        sub_type: SQLSMALLINT,
         length: SQLLEN,
         precision: SQLSMALLINT,
         scale: SQLSMALLINT,
@@ -1567,10 +1598,14 @@ impl Descriptor {
             self.unbind_record(index);
             return Ok(());
         }
+        let concise_type = concise_type_for_subtype(type_code, sub_type);
         let mut records = lock(&self.records);
         grow_records(&mut records, index);
         let record = &mut records[index];
-        record.overrides.concise_type = Some(type_code);
+        record.overrides.concise_type = Some(concise_type);
+        if matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE) {
+            record.overrides.datetime_interval_code = Some(SQLLEN::from(sub_type));
+        }
         record.overrides.octet_length = Some(length);
         record.overrides.precision = Some(SQLLEN::from(precision));
         record.overrides.scale = Some(SQLLEN::from(scale));
@@ -1843,7 +1878,7 @@ mod tests {
     use super::{
         ColumnBinding, Descriptor, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
         DescriptorSetError, MAX_IDENTIFIER_LEN, ParameterBinding, SQL_INTERVAL_TYPE_CODE,
-        set_field_value_kind,
+        SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP, set_field_value_kind,
     };
     use crate::odbc::convert::types::{
         SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG, SQL_CODE_DATE, SQL_CODE_TIME,
@@ -3579,6 +3614,96 @@ mod tests {
                 Some(3)
             ),
             Ok(())
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_stores_and_derives_datetime_and_interval_subtypes() {
+        let descriptor = Descriptor::explicit(3);
+        descriptor
+            .set_desc_rec(1, SQL_DATETIME, 3, 16, 0, 0, Some(1), Some(2), Some(3))
+            .expect("datetime record");
+        descriptor
+            .set_desc_rec(
+                2,
+                SQL_INTERVAL_TYPE_CODE,
+                1,
+                4,
+                0,
+                0,
+                Some(1),
+                Some(2),
+                Some(3),
+            )
+            .expect("interval record");
+
+        let datetime = descriptor.record(1).expect("datetime record");
+        assert_eq!(
+            datetime.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_TYPE_TIMESTAMP))
+        );
+        assert_eq!(
+            datetime.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            datetime.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIMESTAMP))
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&datetime, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_DATETIME))
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&datetime, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(SQLLEN::from(SQL_CODE_TIMESTAMP))
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&datetime, SQL_DESC_OCTET_LENGTH),
+            Some(16)
+        );
+
+        let interval = descriptor.record(2).expect("interval record");
+        assert_eq!(
+            interval.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_YEAR))
+        );
+        assert_eq!(
+            interval.descriptor_numeric(None, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_TYPE_CODE))
+        );
+        assert_eq!(
+            interval.descriptor_numeric(None, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(1)
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&interval, SQL_DESC_TYPE),
+            Some(SQLLEN::from(SQL_INTERVAL_TYPE_CODE))
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&interval, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(1)
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&interval, SQL_DESC_OCTET_LENGTH),
+            Some(4)
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_ignores_subtype_for_a_non_datetime_type() {
+        let descriptor = Descriptor::explicit(3);
+        descriptor
+            .set_desc_rec(1, SQL_C_CHAR, 3, 32, 0, 0, Some(1), Some(2), Some(3))
+            .expect("character record");
+        let record = descriptor.record(1).expect("record 1");
+        assert_eq!(
+            record.descriptor_numeric(None, SQL_DESC_CONCISE_TYPE),
+            Some(SQLLEN::from(SQL_C_CHAR))
+        );
+        assert_eq!(
+            descriptor.desc_rec_numeric(&record, SQL_DESC_DATETIME_INTERVAL_CODE),
+            Some(0)
         );
     }
 
