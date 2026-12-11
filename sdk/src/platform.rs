@@ -1643,12 +1643,13 @@ pub(crate) mod device_prompt {
     use std::sync::{Arc, Mutex};
     use std::thread;
 
-    use windows_sys::Win32::Foundation::{BOOL, HWND, LPARAM};
+    use windows_sys::Win32::Foundation::{HWND, LPARAM};
     use windows_sys::Win32::System::Threading::GetCurrentThreadId;
     use windows_sys::Win32::UI::WindowsAndMessaging::{
         EnumThreadWindows, MB_ICONINFORMATION, MB_OK, MB_SETFOREGROUND, MessageBoxW, PostMessageW,
         WM_CLOSE,
     };
+    use windows_sys::core::BOOL;
 
     use crate::error::PlatformError;
 

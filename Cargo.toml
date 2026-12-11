@@ -40,7 +40,7 @@ thiserror = "2"
 tokio = "1.54"
 tokio-stream = "0.1"
 tokio-util = "0.7"
-windows-sys = "0.59"
+windows-sys = "0.61"
 libloading = "0.8"
 tempfile = "3"
 serde = { version = "1", features = ["derive"] }
@@ -49,7 +49,7 @@ zeroize = "1"
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 rustls-pki-types = "1"
 sha2 = "0.11"
-getrandom = "0.2"
+getrandom = "0.4"
 base64 = "0.23"
 
 [profile.release]
