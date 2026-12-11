@@ -53,8 +53,9 @@ shape**: server trust (the Windows system store), client certificate and key,
 server-name override, bearer token sources, endpoint scheme rules,
 local-versus-remote defaults, the authentication-to-SQLSTATE mapping, and how
 a per-request abort unblocks the host receive. Server-side
-listener configuration, authorization policy, and audit shipping stay deferred
-(decision 9); credential provisioning and rotation are settled by decision 10.
+listener configuration and remote audit shipping stay deferred (decision 9);
+the authorization decision point is settled in ADR 0007 §4a. Credential
+provisioning and rotation are settled by decision 10.
 
 ## Decisions
 
@@ -428,7 +429,8 @@ patch.
 | TLS handshake and auth before dispatch | client side | server side | no |
 | Map failures to SQLSTATEs | `IM001`/`08001`/`08S01` | rejects; never logs secrets | no |
 | Reload, refresh, reconnect | never | new listener config on restart | orchestrates restart and reallocation |
-| Authorization policy, audit shipping | out of scope | sidecar-owned | out of scope |
+| Authorization policy | out of scope (never authorizes) | sidecar-owned (ADR 0007 §4a) | out of scope |
+| Remote audit-log shipping | out of scope | sidecar-owned | out of scope |
 
 The host never fetches, enrolls, renews, or stores a credential beyond the
 lifetime of the environment. Deployment tooling does not run inside the host
@@ -637,7 +639,13 @@ Rejected alternatives are in the next section.
   unconditionally, the conformance fixture uses the feature-gated
   `test-trust-roots` seam, and the deployment guide, `BUILD.md`,
   `DEVELOPMENT.md`, and the sample READMEs describe the current surface.
-- **Queued:** authorization policy and audit shipping. Credential issuance,
-  token and certificate distribution, and rotation ordering are deployment
-  tooling outside this repository (decision 10); the host contract for them is
-  settled.
+- **Authorization decision point, landed (`7-grpc-authorization-policy`).**
+  Decision 9's first item is implemented as ADR 0007 §4a: the server SDKs
+  decide each governed request over the authenticated listener identity and
+  request context, deny with SQLSTATE `42000`, and audit the decision to
+  stderr without secrets. The host still never authorizes, and no wire field,
+  capability bit, or SQLSTATE changed. Remote audit-log shipping remains
+  operator-owned, and per-certificate caller identity is not adopted in v1.
+- **Queued:** credential issuance, token and certificate distribution, and
+  rotation ordering are deployment tooling outside this repository (decision
+  10); the host contract for them is settled.

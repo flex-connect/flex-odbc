@@ -1008,7 +1008,8 @@ implementation, and each remains a v1 limitation:
   lane-1 task `8-auth-cancel-connect` landed it; the consent and
   token-acquisition wait is now wakeable.
 - Authorization policy (which principal may use which DSN) and audit logging;
-  these are sidecar-owned.
+  these are sidecar-owned. The gRPC authorization decision point landed per
+  ADR 0007 §4a; remote audit-log shipping remains operator-owned.
 - Custom-scheme redirect URIs are no longer deferred as a design: decision 12
   freezes the private-use URI scheme grammar, the per-user HKCU registration at
   DSN setup, the one-shot named-pipe callback, the fail-closed behavior when
@@ -1399,7 +1400,8 @@ Windows Credential Manager, OAuth2 proxy authentication, external PEM trust
 roots (the Windows system store is the only source), an `https://` proxy,
 sidecar-supplied token-response field names (contract frozen in decisions 4 and
 6; the lane-1 task `8-oauth-token-response-fields` is not yet landed), and
-sidecar-owned authorization policy and audit. The device authorization grant,
+sidecar-owned authorization policy (landed for gRPC per ADR 0007 §4a) and
+remote audit shipping. The device authorization grant,
 cancel-during-connect, reactive mid-session refresh, the persistent protected
 cache, the bare-value surface, sidecar-driven discovery, the discovery-metadata
 TTL, and custom-scheme redirects are implemented.

@@ -35,6 +35,7 @@ failure SQLSTATEs.
 | Configuration | Reads the `ODBCINST.INI` driver key, resolves DSNs and connection strings | Receives the final connection string plus optional auth material |
 | Data-source auth | Infers the credential family, carries bare credential values, runs OAuth2 and PKCE | Validates received material, applies the API-key name/placement, or parses the string when no material is sent |
 | Transport auth | TLS client, optional client certificate, bearer token metadata | TLS listener, optional mutual TLS, bearer token check |
+| Authorization | Never authorizes; forwards the sidecar's denial SQLSTATE | Decides each governed request (ADR 0007 §4a), denies with `42000`, audits to stderr |
 | Data transport | One channel per environment, request ids, deadlines, paging policy, cancel scheduling | gRPC service, one application session per channel |
 | Result conversion | Converts typed cells to the application's C targets | Produces typed cells that match each column's SQL type family |
 | Database work | None | Connections, cursors, query execution, catalog semantics, SQLSTATEs |
@@ -772,6 +773,10 @@ points for a Rust server.
   an equivalent out-of-band path.
 - Honor the configured TLS listener and bearer token. There is no anonymous or
   plaintext mode; require a client CA or a token.
+- Decide each governed request after authentication through the server SDK's
+  authorization hook (section 5a). Deny with `42000` in the ordinary reply
+  shape, keep lifecycle, teardown, and cancel exempt, and audit the decision
+  without a token, credential, or connection string. The host never authorizes.
 - Register the server's `TransportEndpoint` and `ProtocolType=protobuf` in the
   driver key, with the client identity or token the host will present. The
   server certificate must chain to the Windows system store.

@@ -545,6 +545,14 @@ substitute a private default.
   `RequestRouter`/backend and expose the same TLS/token flag surface as the
   Rust sample. A minimal handshake/`alloc_env`/`free_env` conformance run per
   language is in each sample's test suite.
+- **Authorization decision point, landed
+  (`7-grpc-authorization-policy`):** the Rust, C#, and Java server SDKs expose
+  the §4a policy hook over the listener identity and request context, deny a
+  governed request with SQLSTATE `42000` in its ordinary reply shape, and
+  render a fixed, sanitized stderr audit line per decision. Lifecycle,
+  teardown, and cancel entries stay exempt; there is no proto field, capability
+  bit, or host change. The contract and cases are in
+  `docs/test-specs/phase-7/authorization-policy.md`.
 - **Deployment guide, documented (`7-grpc-deployment-docs`):**
   [docs/grpc-deployment.md](../grpc-deployment.md) is the operator reference:
   the gRPC-only build, property keys, loopback mTLS/token and remote mTLS
