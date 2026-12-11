@@ -281,9 +281,11 @@ Merge rules:
 - If the application supplied an explicit family and the sidecar does not list
   it, or lists a different `required`, the sidecar rejects the connect with
   `SQL_ERROR`/`28000`; the host does not silently switch families.
-- Exchange transport failure is `08001`. `success = false` is surfaced on the
-  DBC with its own `sql_state` and no `connect` is sent. A malformed reply is
-  `HY000`.
+- A genuine exchange transport failure (a channel, TLS, or protocol failure
+  the host observes instead of a deadline expiry) is `08001`; expiry of the
+  exchange's `SQL_ATTR_LOGIN_TIMEOUT` deadline is `HYT00`. `success = false`
+  is surfaced on the DBC with its own `sql_state` and no `connect` is sent. A
+  malformed reply is `HY000`.
 - The exchange is advisory for acquisition and authoritative for the sidecar's
   acceptance: the sidecar still validates the material it receives on
   `connect`.
@@ -414,7 +416,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `removed_bearer_token_key_reports_im001_via_diag_rec` | A connection string with `BearerToken` is `SQL_ERROR`/`IM001` naming `AccessToken`; no `connect` is sent. |
 | `sidecar_rejection_reports_28000_via_diag_rec` | Mock `auth-reject`: `SQL_ERROR`/`28000`. |
 | `auth_config_success_false_reports_its_sqlstate_via_diag_rec` | Mock `auth-config-fail`: `SQL_ERROR` with the reply's state. |
-| `auth_config_transport_failure_reports_08001_via_diag_rec` | Mock `auth-config-hang`: `SQL_ERROR`/`08001`. |
+| `auth_config_expiry_reports_hyt00_via_diag_rec` | Mock `auth-config-hang` past `SQL_ATTR_LOGIN_TIMEOUT`: `SQL_ERROR`/`HYT00`. |
 | `malformed_auth_config_reply_reports_hy000_via_diag_rec` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
 | `legacy_sidecar_still_connects_with_uid_pwd` | Mock `auth-none`; UID/PWD connects through the legacy path. |
 | `out_connection_string_redacts_oauth2_secrets_via_dll` | `SQLDriverConnect` with the three OAuth2 secrets returns an output string with each replaced by `***`. |
@@ -436,7 +438,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `auth_config_success_false_posts_no_connect` | The report has no `request connect`. |
 | `empty_methods_list_uses_host_inference` | Mock `auth-config-empty`; UID/PWD connects Basic. |
 | `explicit_family_is_not_switched_on_a_sidecar_mismatch` | The report shows the application's family; the connect is rejected `28000`. |
-| `auth_config_transport_failure_is_08001` | Mock `auth-config-hang`: `SQL_ERROR`/`08001`. |
+| `auth_config_expiry_is_hyt00` | Mock `auth-config-hang` past `SQL_ATTR_LOGIN_TIMEOUT`: `SQL_ERROR`/`HYT00`. |
 | `malformed_auth_config_reply_is_hy000` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
 | `secrets_never_appear_in_the_mock_report_or_diagnostics` | A sentinel token is absent from the report, sidecar stderr, and every diagnostic. |
 | `out_connection_string_echoes_application_pwd_and_adds_no_secret` | An application `PWD` is echoed; an acquired secret is not added. |
@@ -453,7 +455,8 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | Sidecar rejects the material at connect | `28000` |
 | `AuthConfigResponse.success = false` | the reply's `sql_state` |
 | Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
-| Auth-config exchange transport failure | `08001` |
+| Auth-config exchange transport failure (channel, TLS, or protocol failure observed instead of a deadline expiry) | `08001` |
+| Auth-config exchange login-timeout expiry (`SQL_ATTR_LOGIN_TIMEOUT`) | `HYT00` |
 | Data source rejects Basic, UID-only, anonymous, bearer, or API-key material | `28000` |
 | Token rejected by the data source after connect | `28000` on that call |
 
