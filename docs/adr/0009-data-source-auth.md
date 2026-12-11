@@ -971,12 +971,15 @@ implementation, and each remains a v1 limitation:
 - Vendor OAuth2 presets in the host. v1 provider metadata comes from the
   sidecar's auth-config or explicit keys.
 - Save-password, DSN secret persistence, and encrypted client-secret or
-  Credential Manager storage. The persistent protected token cache is no
-  longer deferred as a design: decision 6 (**Persistent cache (protected
-  store)**) freezes the DPAPI per-user file, its payload, partition-key
-  validation, the 30-day and 64-entry eviction, `invalid_grant` deletion, and
-  the in-memory fallback, and the lane-1 task `8-oauth-protected-cache`
-  landed that store. The host still never persists a client secret.
+  Credential Manager storage. [ADR 0013](0013-protected-credential-storage.md)
+  decides these stay out of scope in v1 and fixes the constraints a future
+  protected store must satisfy; this ADR's no-persisted-secret rule is
+  reaffirmed, not relaxed. The persistent protected token cache is no longer
+  deferred as a design: decision 6 (**Persistent cache (protected store)**)
+  freezes the DPAPI per-user file, its payload, partition-key validation, the
+  30-day and 64-entry eviction, `invalid_grant` deletion, and the in-memory
+  fallback, and the lane-1 task `8-oauth-protected-cache` landed that store.
+  The host still never persists a client secret.
 - A proactive mid-session token refresh near expiry. Mid-session refresh is no
   longer deferred as a design: decision 6 (**Mid-session refresh (reactive)**)
   freezes the reactive rejected-token path, the `refresh_auth` request/reply,
@@ -1405,7 +1408,8 @@ presets, save-password and DSN secret persistence, proactive mid-session token
 refresh near expiry, JWT-bearer/token-exchange/DPoP grants, Windows integrated
 and certificate data-source authentication (contract proposed in ADR 0011),
 encrypted client secrets and the
-Windows Credential Manager, OAuth2 proxy authentication, external PEM trust
+Windows Credential Manager (ADR 0013 keeps both out of v1), OAuth2 proxy
+authentication, external PEM trust
 roots (the Windows system store is the only source), an `https://` proxy,
 sidecar-supplied token-response field names (contract frozen in decisions 4 and
 6; the lane-1 task `8-oauth-token-response-fields` is landed), and

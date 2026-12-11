@@ -771,7 +771,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `2026-12-09 — Windows integrated and certificate authentication contract
   proposed` entry.
 
-### 2026-12-08 — Encrypted client secrets and protected credential storage are deferred — open
+### 2026-12-08 — Encrypted client secrets and protected credential storage are deferred — resolved (2026-12-11, task `8-oauth-encrypted-secrets-adr`)
 - Found by: architect, while completing the Phase 8 docs pass
 - Observed: `OAuth2ClientSecret` and the token values are held behind `Secret`
   and zeroized, but there is no encrypted-at-rest client-secret store and no
@@ -783,10 +783,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   decision 10 keeps unencrypted PEM files, no passphrase source, and no
   certificate-store selection, with issuance and rotation owned by deployment
   tooling.
-- Expected: ADR 0009 decision 10; a client-secret store needs a storage design
-  and a threat model.
-- Needed: choose a client-secret store only if a target requires one; the
-  token-cache store is decided in decision 6.
+- Expected: ADR 0013 decides the storage surfaces stay out of scope in v1,
+  reaffirms ADR 0005 §8 (no secret in a DSN or the registry) and ADR 0008
+  decision 10 (unencrypted PEM, no passphrase source), and fixes the threat
+  model and the constraints a future protected store must satisfy. ADR 0009
+  decision 10 now points at it.
+- Needed: none for v1. A named consumer that needs unattended connect without a
+  per-connect secret must open a new ADR that explicitly revises ADR 0005 §8
+  and ADR 0013 decision 1; the token-cache store remains decision 6.
 
 ### 2026-12-07 — OAuth2 HTTP proxy and custom CA configuration were deferred — resolved (2026-12-09, task `8-oauth-system-trust-contract`)
 - Found by: architect, while writing ADR 0009
@@ -1592,13 +1596,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: design a probe request and a host-side service for out-of-process
   providers in a later ADR; out of scope for the v1 setup dialog.
 
-### 2026-12-05 — ConfigDriver, file DSNs, and save-password are out of v1 — open
+### 2026-12-05 — ConfigDriver, file DSNs, and save-password are out of v1 — open (save-password resolved 2026-12-11 by ADR 0013)
 - Found by: architect, while designing the setup dialog
 - Observed: v1 covers `ConfigDSN`/`ConfigDSNW` add/configure/remove and
   `SQLDriverConnect` prompting only.
 - Expected: driver installation, `FILEDSN`/`SAVEFILE`/file DSNs, and secret
-  persistence are separate surfaces.
-- Needed: decide each in its own ADR after the v1 setup dialog lands.
+  persistence are separate surfaces. ADR 0013 now decides secret persistence
+  stays out of scope in v1: no save-password, no DSN secret, and no protected
+  credential store.
+- Needed: decide `ConfigDriver` and file DSNs in their own ADRs after the v1
+  setup dialog lands. Save-password needs no further design unless a named
+  consumer appears (ADR 0013 decision 4).
 
 ### 2026-12-04 — DSN-level ODBC.INI overrides are deferred — resolved
 - Found by: coder, while implementing driver-level ODBCINST.INI discovery
