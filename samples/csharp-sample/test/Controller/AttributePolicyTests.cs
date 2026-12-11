@@ -136,7 +136,7 @@ public class AttributePolicyTests
     }
 
     [Fact]
-    public void NonStatementScopeIsRejected()
+    public void UnspecifiedScopeIsRejected()
     {
         CsvBackend backend = FixtureData.Backend();
         var request = new Request
@@ -145,7 +145,7 @@ public class AttributePolicyTests
             RequestId = 23,
             SetAttribute = new SetAttributeRequest
             {
-                Scope = AttributeScope.Connection,
+                Scope = AttributeScope.Unspecified,
                 ConnectionId = 1,
                 StatementId = 1,
                 Attribute = SqlAttrNoscan,

@@ -278,6 +278,27 @@ public static class ResponseFactory
         return reply;
     }
 
+    /// <summary>A successful <c>attribute</c> reply carrying a character value.</summary>
+    public static AttributeResponse AttributeTextSuccess(string text)
+    {
+        return new AttributeResponse
+        {
+            Success = true,
+            Status = OperationStatus.Success,
+            Text = text,
+        };
+    }
+
+    /// <summary>An <c>attribute</c> reply reporting that the attribute holds no value.</summary>
+    public static AttributeResponse AttributeNoData()
+    {
+        return new AttributeResponse
+        {
+            Success = false,
+            Status = OperationStatus.NoData,
+        };
+    }
+
     /// <summary>A successful <c>attribute</c> reply that substituted a value (01S02).</summary>
     public static AttributeResponse AttributeWarning(ulong value)
     {

@@ -36,6 +36,19 @@ public interface ISidecarBackend
         ulong? integer);
     /// <summary>Read one forwarded statement attribute by its raw identifier.</summary>
     AttributeResponse GetAttribute(ulong connectionId, ulong statementId, int attribute);
+    /// <summary>
+    /// Store one forwarded connection attribute by its raw ODBC identifier and
+    /// value; the backend owns the per-connection store and policy. Exactly one
+    /// of <paramref name="integer"/> and <paramref name="text"/> is set; both
+    /// null is the null ValuePtr.
+    /// </summary>
+    AttributeResponse SetConnectionAttribute(
+        ulong connectionId,
+        int attribute,
+        ulong? integer,
+        string? text);
+    /// <summary>Read one forwarded connection attribute by its raw identifier.</summary>
+    AttributeResponse GetConnectionAttribute(ulong connectionId, int attribute);
     OperationResponse Prepare(ulong connectionId, ulong statementId, string query);
     DescribeParamResponse DescribeParam(
         ulong connectionId,

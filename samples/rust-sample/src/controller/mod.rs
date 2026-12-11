@@ -312,6 +312,13 @@ impl RequestRouter {
                         set.attribute,
                         set.value,
                     )
+                } else if set.scope == AttributeScope::Connection as i32 {
+                    ConnectionHandler::set_attribute(
+                        backend,
+                        set.connection_id,
+                        set.attribute,
+                        set.value,
+                    )
                 } else {
                     ResponseFactory::attribute_failure("HY092", "unsupported attribute scope")
                 };
@@ -328,6 +335,8 @@ impl RequestRouter {
                         get.statement_id,
                         get.attribute,
                     )
+                } else if get.scope == AttributeScope::Connection as i32 {
+                    ConnectionHandler::get_attribute(backend, get.connection_id, get.attribute)
                 } else {
                     ResponseFactory::attribute_failure("HY092", "unsupported attribute scope")
                 };

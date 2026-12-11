@@ -3,10 +3,9 @@
 //! `SQLSetStmtAttr`/`SQLGetStmtAttr` and `SQLSetConnectAttr`/
 //! `SQLGetConnectAttr` split the attribute set ([ADR
 //! 0012](../../../docs/adr/0012-attribute-passthrough.md)). The host answers
-//! the attributes its own machinery needs ([`StatementAttributes`] and the
-//! statement descriptor headers) locally; every other statement attribute is
-//! forwarded to the sidecar. The connection attributes stay host-local in this
-//! slice.
+//! the attributes its own machinery needs ([`StatementAttributes`], the
+//! statement descriptor headers, and the connection gates/deadline mirror)
+//! locally; every other attribute is forwarded to the sidecar.
 //!
 //! The tables below are the host-owned policy:
 //!
@@ -22,20 +21,12 @@
 //! with behavior: the cursor returns at most the row limit per result set and
 //! each fetch consumes up to the array size rows.
 
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::odbc::descriptor::Descriptor;
 use crate::odbc::result_set::CursorType;
 use crate::odbc::*;
-
-// The disconnect-behavior values are `SQLUSMALLINT` constants; patterns need
-// their `isize` forms.
-const DISCONNECT_NOPROMPT: isize = SQL_DRIVER_NOPROMPT as isize;
-const DISCONNECT_COMPLETE: isize = SQL_DRIVER_COMPLETE as isize;
-const DISCONNECT_PROMPT: isize = SQL_DRIVER_PROMPT as isize;
-const DISCONNECT_COMPLETE_REQUIRED: isize = SQL_DRIVER_COMPLETE_REQUIRED as isize;
 
 impl AttributeError {
     /// The SQLSTATE the reference assigns to this failure.
@@ -499,25 +490,23 @@ fn seconds_deadline(seconds: isize) -> Option<Duration> {
     (seconds > 0).then(|| Duration::from_secs(u64::try_from(seconds).unwrap_or(u64::MAX)))
 }
 
-/// The connection attributes the host can honor or report.
+/// The connection-scope host state.
+///
+/// Every connection attribute except `SQL_ATTR_CONNECTION_DEAD` and the
+/// character `SQL_ATTR_CURRENT_CATALOG` ABI is forwarded to the sidecar, which
+/// owns the per-connection store and policy (ADR 0012). The host keeps only
+/// the deadlines its own requests derive from a successful forwarded
+/// `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` set.
 pub struct ConnectionAttributes {
-    access_mode: AtomicIsize,
     login_timeout: AtomicIsize,
-    packet_size: AtomicIsize,
     connection_timeout: AtomicIsize,
-    quiet_mode: AtomicUsize,
-    current_catalog: Mutex<Option<String>>,
 }
 
 impl ConnectionAttributes {
     pub fn new() -> Self {
         Self {
-            access_mode: AtomicIsize::new(SQL_MODE_READ_WRITE),
             login_timeout: AtomicIsize::new(0),
-            packet_size: AtomicIsize::new(0),
             connection_timeout: AtomicIsize::new(0),
-            quiet_mode: AtomicUsize::new(0),
-            current_catalog: Mutex::new(None),
         }
     }
 
@@ -533,153 +522,16 @@ impl ConnectionAttributes {
         seconds_deadline(self.connection_timeout.load(Ordering::Acquire))
     }
 
-    /// Record one integer-valued attribute.
-    pub fn set_integer(&self, attribute: SQLINTEGER, value: isize) -> Result<(), AttributeError> {
+    /// Record the deadline a successfully forwarded timeout set names. The
+    /// mirror changes only when the sidecar accepted the set; every other
+    /// identifier leaves it unchanged.
+    pub fn record_timeout(&self, attribute: SQLINTEGER, seconds: isize) {
         match attribute {
-            SQL_ATTR_ACCESS_MODE => match value {
-                SQL_MODE_READ_WRITE | SQL_MODE_READ_ONLY => {
-                    self.access_mode.store(value, Ordering::Release);
-                    Ok(())
-                }
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_ACCESS_MODE does not accept {value}"
-                ))),
-            },
-            // Login and connection timeouts bound their requests; packet size
-            // and quiet mode are recorded for the application to read back.
-            SQL_ATTR_LOGIN_TIMEOUT => {
-                if value < 0 {
-                    return Err(AttributeError::InvalidValue(
-                        "SQL_ATTR_LOGIN_TIMEOUT must not be negative".to_owned(),
-                    ));
-                }
-                self.login_timeout.store(value, Ordering::Release);
-                Ok(())
-            }
-            SQL_ATTR_PACKET_SIZE => {
-                if value < 0 {
-                    return Err(AttributeError::InvalidValue(
-                        "SQL_ATTR_PACKET_SIZE must not be negative".to_owned(),
-                    ));
-                }
-                self.packet_size.store(value, Ordering::Release);
-                Ok(())
-            }
+            SQL_ATTR_LOGIN_TIMEOUT => self.login_timeout.store(seconds, Ordering::Release),
             SQL_ATTR_CONNECTION_TIMEOUT => {
-                if value < 0 {
-                    return Err(AttributeError::InvalidValue(
-                        "SQL_ATTR_CONNECTION_TIMEOUT must not be negative".to_owned(),
-                    ));
-                }
-                self.connection_timeout.store(value, Ordering::Release);
-                Ok(())
+                self.connection_timeout.store(seconds, Ordering::Release)
             }
-            SQL_ATTR_QUIET_MODE => {
-                self.quiet_mode.store(value as usize, Ordering::Release);
-                Ok(())
-            }
-            SQL_ATTR_CURRENT_CATALOG => Err(AttributeError::Unsupported(
-                "setting the current catalog is not implemented",
-            )),
-            SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
-                "metadata identifiers are not implemented",
-            )),
-            SQL_ATTR_AUTOCOMMIT => match value {
-                SQL_AUTOCOMMIT_ON => Ok(()),
-                SQL_AUTOCOMMIT_OFF => Err(AttributeError::Unsupported(
-                    "transaction support is not implemented",
-                )),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_AUTOCOMMIT does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_TXN_ISOLATION => match value {
-                SQL_TXN_READ_COMMITTED => Ok(()),
-                SQL_TXN_READ_UNCOMMITTED | SQL_TXN_REPEATABLE_READ | SQL_TXN_SERIALIZABLE => Err(
-                    AttributeError::Unsupported("transaction isolation levels are not implemented"),
-                ),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_TXN_ISOLATION does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_ASYNC_ENABLE => match value {
-                SQL_ASYNC_ENABLE_OFF => Ok(()),
-                SQL_ASYNC_ENABLE_ON => Err(AttributeError::Unsupported(
-                    "asynchronous execution is not implemented",
-                )),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_ASYNC_ENABLE does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_DISCONNECT_BEHAVIOR => match value {
-                DISCONNECT_NOPROMPT => Ok(()),
-                DISCONNECT_COMPLETE | DISCONNECT_PROMPT | DISCONNECT_COMPLETE_REQUIRED => Err(
-                    AttributeError::Unsupported("disconnect prompting is not implemented"),
-                ),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_DISCONNECT_BEHAVIOR does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_TRACE
-            | SQL_ATTR_TRACEFILE
-            | SQL_ATTR_TRANSLATE_LIB
-            | SQL_ATTR_TRANSLATE_OPTION
-            | SQL_ATTR_ODBC_CURSORS
-            | SQL_ATTR_ENLIST_IN_DTC
-            | SQL_ATTR_ENLIST_IN_XA => Err(AttributeError::Unsupported(
-                "this attribute is managed by the Driver Manager or the environment",
-            )),
-            SQL_ATTR_AUTO_IPD | SQL_ATTR_CONNECTION_DEAD => {
-                Err(AttributeError::ReadOnly("the attribute is read-only"))
-            }
-            _ => Err(AttributeError::Unknown(attribute)),
-        }
-    }
-
-    /// Record the current catalog. The fixture backend exposes no catalog
-    /// hierarchy, so this is an informational string.
-    pub fn set_catalog(&self, catalog: String) -> Result<(), AttributeError> {
-        *lock(&self.current_catalog) = Some(catalog);
-        Ok(())
-    }
-
-    /// The recorded current catalog, or `None` when it was never set. The
-    /// reference returns `SQL_NO_DATA` from `SQLGetConnectAttr` in that case.
-    pub fn catalog(&self) -> Option<String> {
-        lock(&self.current_catalog).clone()
-    }
-
-    /// Read one attribute. `SQL_ATTR_CONNECTION_DEAD` is answered by the
-    /// connection, not here, because it depends on the connection state.
-    pub fn get(&self, attribute: SQLINTEGER) -> Result<AttributeValue, AttributeError> {
-        let integer = |value: isize| Ok(AttributeValue::Integer(value));
-        match attribute {
-            SQL_ATTR_ACCESS_MODE => integer(self.access_mode.load(Ordering::Acquire)),
-            SQL_ATTR_LOGIN_TIMEOUT => integer(self.login_timeout.load(Ordering::Acquire)),
-            SQL_ATTR_PACKET_SIZE => integer(self.packet_size.load(Ordering::Acquire)),
-            SQL_ATTR_CONNECTION_TIMEOUT => integer(self.connection_timeout.load(Ordering::Acquire)),
-            SQL_ATTR_QUIET_MODE => integer(self.quiet_mode.load(Ordering::Acquire) as isize),
-            SQL_ATTR_CURRENT_CATALOG => {
-                Ok(AttributeValue::Text(self.catalog().unwrap_or_default()))
-            }
-            SQL_ATTR_AUTOCOMMIT => integer(SQL_AUTOCOMMIT_ON),
-            SQL_ATTR_TXN_ISOLATION => integer(SQL_TXN_READ_COMMITTED),
-            SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
-            SQL_ATTR_DISCONNECT_BEHAVIOR => integer(SQL_DRIVER_NOPROMPT as isize),
-            SQL_ATTR_AUTO_IPD => integer(0),
-            SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
-                "metadata identifiers are not implemented",
-            )),
-            SQL_ATTR_TRACE
-            | SQL_ATTR_TRACEFILE
-            | SQL_ATTR_TRANSLATE_LIB
-            | SQL_ATTR_TRANSLATE_OPTION
-            | SQL_ATTR_ODBC_CURSORS
-            | SQL_ATTR_ENLIST_IN_DTC
-            | SQL_ATTR_ENLIST_IN_XA => Err(AttributeError::Unsupported(
-                "this attribute is managed by the Driver Manager or the environment",
-            )),
-            _ => Err(AttributeError::Unknown(attribute)),
+            _ => {}
         }
     }
 }
@@ -688,12 +540,6 @@ impl Default for ConnectionAttributes {
     fn default() -> Self {
         Self::new()
     }
-}
-
-fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex
-        .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
 }
 
 #[cfg(test)]
@@ -1026,98 +872,33 @@ mod tests {
     }
 
     #[test]
-    fn connection_defaults_and_stored_values_round_trip() {
+    fn connection_deadline_mirror_records_successful_timeout_sets() {
         let attributes = ConnectionAttributes::new();
+        assert_eq!(attributes.login_timeout(), None);
+        assert_eq!(attributes.connection_timeout(), None);
+
+        attributes.record_timeout(SQL_ATTR_LOGIN_TIMEOUT, 30);
+        assert_eq!(attributes.login_timeout(), Some(Duration::from_secs(30)));
+        attributes.record_timeout(SQL_ATTR_CONNECTION_TIMEOUT, 15);
         assert_eq!(
-            attributes.get(SQL_ATTR_ACCESS_MODE),
-            Ok(AttributeValue::Integer(SQL_MODE_READ_WRITE))
+            attributes.connection_timeout(),
+            Some(Duration::from_secs(15))
         );
-        assert_eq!(
-            attributes.set_integer(SQL_ATTR_ACCESS_MODE, SQL_MODE_READ_ONLY),
-            Ok(())
-        );
-        assert_eq!(
-            attributes.get(SQL_ATTR_ACCESS_MODE),
-            Ok(AttributeValue::Integer(SQL_MODE_READ_ONLY))
-        );
-        assert_eq!(attributes.set_integer(SQL_ATTR_LOGIN_TIMEOUT, 30), Ok(()));
-        assert_eq!(
-            attributes.get(SQL_ATTR_LOGIN_TIMEOUT),
-            Ok(AttributeValue::Integer(30))
-        );
-        assert_eq!(attributes.set_integer(SQL_ATTR_QUIET_MODE, 0x1234), Ok(()));
-        assert_eq!(
-            attributes.get(SQL_ATTR_QUIET_MODE),
-            Ok(AttributeValue::Integer(0x1234))
-        );
-        assert_eq!(attributes.set_catalog("sales".to_owned()), Ok(()));
-        assert_eq!(
-            attributes.get(SQL_ATTR_CURRENT_CATALOG),
-            Ok(AttributeValue::Text("sales".to_owned()))
-        );
+
+        // 0 means no deadline.
+        attributes.record_timeout(SQL_ATTR_CONNECTION_TIMEOUT, 0);
+        assert_eq!(attributes.connection_timeout(), None);
     }
 
     #[test]
-    fn connection_catalog_is_unset_until_recorded() {
+    fn connection_deadline_mirror_ignores_other_attributes() {
         let attributes = ConnectionAttributes::new();
-        assert_eq!(attributes.catalog(), None);
-        assert_eq!(
-            attributes.get(SQL_ATTR_CURRENT_CATALOG),
-            Ok(AttributeValue::Text(String::new()))
-        );
-    }
+        attributes.record_timeout(SQL_ATTR_LOGIN_TIMEOUT, 30);
 
-    #[test]
-    fn connection_refuses_unsupported_behavior() {
-        let attributes = ConnectionAttributes::new();
-        assert_eq!(
-            attributes.set_integer(SQL_ATTR_AUTOCOMMIT, SQL_AUTOCOMMIT_OFF),
-            Err(AttributeError::Unsupported(
-                "transaction support is not implemented"
-            ))
-        );
-        assert_eq!(
-            attributes.set_integer(SQL_ATTR_TXN_ISOLATION, SQL_TXN_SERIALIZABLE),
-            Err(AttributeError::Unsupported(
-                "transaction isolation levels are not implemented"
-            ))
-        );
-        assert_eq!(
-            attributes.set_integer(SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
-            Err(AttributeError::Unsupported(
-                "asynchronous execution is not implemented"
-            ))
-        );
-        assert_eq!(
-            attributes.set_integer(SQL_ATTR_DISCONNECT_BEHAVIOR, SQL_DRIVER_PROMPT as isize),
-            Err(AttributeError::Unsupported(
-                "disconnect prompting is not implemented"
-            ))
-        );
-        assert_eq!(
-            attributes.get(SQL_ATTR_AUTO_IPD),
-            Ok(AttributeValue::Integer(0))
-        );
-        assert_eq!(
-            attributes.set_integer(SQL_ATTR_AUTO_IPD, 0),
-            Err(AttributeError::ReadOnly("the attribute is read-only"))
-        );
-        assert_eq!(
-            attributes.set_integer(SQL_ATTR_METADATA_ID, 1),
-            Err(AttributeError::Unsupported(
-                "metadata identifiers are not implemented"
-            ))
-        );
-        assert_eq!(
-            attributes.get(SQL_ATTR_METADATA_ID),
-            Err(AttributeError::Unsupported(
-                "metadata identifiers are not implemented"
-            ))
-        );
-        assert_eq!(
-            attributes.set_integer(9999, 0),
-            Err(AttributeError::Unknown(9999))
-        );
+        // A non-timeout set leaves the mirror unchanged.
+        attributes.record_timeout(SQL_ATTR_ACCESS_MODE, 1);
+        assert_eq!(attributes.login_timeout(), Some(Duration::from_secs(30)));
+        assert_eq!(attributes.connection_timeout(), None);
     }
 
     #[test]

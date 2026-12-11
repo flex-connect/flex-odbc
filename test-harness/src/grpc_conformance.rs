@@ -19,7 +19,9 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use flex_odbc::ipc::trust_roots::TrustRootsGuard;
-use flex_odbc_proto::{HelloResponse, OperationResponse, Request, Response, request, response};
+use flex_odbc_proto::{
+    AttributeResponse, HelloResponse, OperationResponse, Request, Response, request, response,
+};
 use flex_odbc_rust_sample::{Backend, CsvBackend, RequestRouter};
 use flex_odbc_server::{
     AuthToken, BoundServer, MAX_MESSAGE_SIZE, ServerConfig, ServerError, SessionFactory,
@@ -327,6 +329,7 @@ pub enum StubCall {
     ExecDirect,
     Execute,
     Fetch,
+    SetAttribute,
     FreeEnv,
 }
 
@@ -342,6 +345,7 @@ impl StubCall {
             Some(request::Body::ExecDirect(_)) => Self::ExecDirect,
             Some(request::Body::Execute(_)) => Self::Execute,
             Some(request::Body::Fetch(_)) => Self::Fetch,
+            Some(request::Body::SetAttribute(_)) => Self::SetAttribute,
             Some(request::Body::FreeEnv(_)) => Self::FreeEnv,
             _ => return None,
         })
@@ -559,6 +563,10 @@ impl SessionHandler for StubSession {
                     ..Default::default()
                 }),
             },
+            Some(StubCall::SetAttribute) => response::Body::Attribute(AttributeResponse {
+                success: true,
+                ..Default::default()
+            }),
             _ => response::Body::Operation(OperationResponse {
                 success: true,
                 ..Default::default()

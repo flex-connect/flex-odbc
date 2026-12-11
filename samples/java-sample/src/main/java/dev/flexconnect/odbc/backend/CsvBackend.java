@@ -70,6 +70,39 @@ public final class CsvBackend implements SidecarBackend {
     private static final int SQL_ATTR_ROW_OPERATION_PTR = 24;
     private static final int SQL_ATTR_METADATA_ID = 10014;
 
+    // The forwarded connection attribute identifiers and discrete values the
+    // sample policy recognizes (ADR 0012 decision 3).
+    private static final int SQL_ATTR_ACCESS_MODE = 101;
+    private static final int SQL_ATTR_AUTOCOMMIT = 102;
+    private static final int SQL_ATTR_LOGIN_TIMEOUT = 103;
+    private static final int SQL_ATTR_TRACE = 104;
+    private static final int SQL_ATTR_TRACEFILE = 105;
+    private static final int SQL_ATTR_TRANSLATE_LIB = 106;
+    private static final int SQL_ATTR_TRANSLATE_OPTION = 107;
+    private static final int SQL_ATTR_TXN_ISOLATION = 108;
+    private static final int SQL_ATTR_CURRENT_CATALOG = 109;
+    private static final int SQL_ATTR_ODBC_CURSORS = 110;
+    private static final int SQL_ATTR_QUIET_MODE = 111;
+    private static final int SQL_ATTR_PACKET_SIZE = 112;
+    private static final int SQL_ATTR_CONNECTION_TIMEOUT = 113;
+    private static final int SQL_ATTR_DISCONNECT_BEHAVIOR = 114;
+    private static final int SQL_ATTR_ENLIST_IN_DTC = 1207;
+    private static final int SQL_ATTR_ENLIST_IN_XA = 1208;
+    private static final int SQL_ATTR_AUTO_IPD = 10001;
+
+    private static final long SQL_MODE_READ_WRITE = 0;
+    private static final long SQL_MODE_READ_ONLY = 1;
+    private static final long SQL_AUTOCOMMIT_OFF = 0;
+    private static final long SQL_AUTOCOMMIT_ON = 1;
+    private static final long SQL_TXN_READ_UNCOMMITTED = 1;
+    private static final long SQL_TXN_READ_COMMITTED = 2;
+    private static final long SQL_TXN_REPEATABLE_READ = 4;
+    private static final long SQL_TXN_SERIALIZABLE = 8;
+    private static final long SQL_DRIVER_NOPROMPT = 0;
+    private static final long SQL_DRIVER_COMPLETE = 1;
+    private static final long SQL_DRIVER_PROMPT = 2;
+    private static final long SQL_DRIVER_COMPLETE_REQUIRED = 3;
+
     private static final long SQL_NOSCAN_OFF = 0;
     private static final long SQL_NOSCAN_ON = 1;
     private static final long SQL_ASYNC_ENABLE_OFF = 0;
@@ -95,7 +128,16 @@ public final class CsvBackend implements SidecarBackend {
     // Forwarded statement attribute values stored by the sample policy, keyed
     // by statement and raw SQL_ATTR_* identifier.
     private final Map<Key, Map<Integer, Long>> statementAttributes = new HashMap<>();
+    // Forwarded connection attribute values, created with the connection and
+    // cleared by freeConnect; it survives connect and disconnect.
+    private final Map<Long, ConnectionAttributeStore> connectionAttributes = new HashMap<>();
     private long nextConnectionId = 1;
+
+    /** The per-connection forwarded attribute store. */
+    private static final class ConnectionAttributeStore {
+        private final Map<Integer, Long> integers = new HashMap<>();
+        private String catalog;
+    }
 
     private CsvBackend(SampleData data) {
         this.evaluator = new QueryEvaluator(data);
@@ -125,6 +167,7 @@ public final class CsvBackend implements SidecarBackend {
         activeStatement.clear();
         nocount.clear();
         statementAttributes.clear();
+        connectionAttributes.clear();
         HeldToken.clearAll(tokens);
         return ResponseFactory.success(0);
     }
@@ -145,6 +188,7 @@ public final class CsvBackend implements SidecarBackend {
         long connectionId = nextConnectionId;
         nextConnectionId++;
         connections.put(connectionId, Boolean.FALSE);
+        connectionAttributes.put(connectionId, new ConnectionAttributeStore());
         return ResponseFactory.success(connectionId);
     }
 
@@ -240,6 +284,7 @@ public final class CsvBackend implements SidecarBackend {
         dropStatementAttributes(connectionId);
         activeStatement.remove(connectionId);
         nocount.remove(connectionId);
+        connectionAttributes.remove(connectionId);
         dropToken(connectionId);
         return ResponseFactory.success(connectionId);
     }
@@ -302,6 +347,25 @@ public final class CsvBackend implements SidecarBackend {
         Map<Integer, Long> store = statementAttributes.getOrDefault(
                 new Key(connectionId, statementId), Map.of());
         return getAttributePolicy(store, attribute);
+    }
+
+    @Override
+    public AttributeResponse setConnectionAttribute(
+            long connectionId, int attribute, Long integer, String text) {
+        ConnectionAttributeStore store = connectionAttributes.get(connectionId);
+        if (store == null) {
+            return ResponseFactory.attributeFailure("HY000", "unknown connection id");
+        }
+        return setConnectionAttributePolicy(store, attribute, integer, text);
+    }
+
+    @Override
+    public AttributeResponse getConnectionAttribute(long connectionId, int attribute) {
+        ConnectionAttributeStore store = connectionAttributes.get(connectionId);
+        if (store == null) {
+            return ResponseFactory.attributeFailure("HY000", "unknown connection id");
+        }
+        return getConnectionAttributePolicy(store, attribute);
     }
 
     @Override
@@ -967,6 +1031,155 @@ public final class CsvBackend implements SidecarBackend {
                 return ResponseFactory.attributeFailure(
                         "HYC00",
                         "parameter arrays and bookmark pointers are not implemented");
+            default:
+                return ResponseFactory.attributeFailure(
+                        "HY092", "invalid attribute/option identifier");
+        }
+    }
+
+    /** Apply the forwarded set policy to one stored connection attribute. */
+    private static AttributeResponse setConnectionAttributePolicy(
+            ConnectionAttributeStore store, int attribute, Long integer, String text) {
+        if (attribute == SQL_ATTR_CURRENT_CATALOG) {
+            if (text != null) {
+                store.catalog = text;
+                return ResponseFactory.attributeSuccess(null);
+            }
+            return integer != null
+                    ? ResponseFactory.attributeFailure("HY024", "invalid attribute value")
+                    : ResponseFactory.attributeFailure("HY009", "Invalid use of null pointer");
+        }
+        if (integer == null) {
+            return ResponseFactory.attributeFailure("HY024", "invalid attribute value");
+        }
+        long value = integer;
+        switch (attribute) {
+            case SQL_ATTR_ACCESS_MODE:
+                if (value == SQL_MODE_READ_WRITE || value == SQL_MODE_READ_ONLY) {
+                    store.integers.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return ResponseFactory.attributeFailure(
+                        "HY024", "invalid SQL_ATTR_ACCESS_MODE value");
+            case SQL_ATTR_AUTOCOMMIT:
+                if (value == SQL_AUTOCOMMIT_ON) {
+                    store.integers.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return value == SQL_AUTOCOMMIT_OFF
+                        ? ResponseFactory.attributeFailure(
+                            "HYC00", "transaction support is not implemented")
+                        : ResponseFactory.attributeFailure(
+                            "HY024", "invalid SQL_ATTR_AUTOCOMMIT value");
+            case SQL_ATTR_LOGIN_TIMEOUT:
+            case SQL_ATTR_CONNECTION_TIMEOUT:
+            case SQL_ATTR_PACKET_SIZE:
+                if (value < 0) {
+                    return ResponseFactory.attributeFailure(
+                            "HY024", "the attribute must not be negative");
+                }
+                store.integers.put(attribute, value);
+                return ResponseFactory.attributeSuccess(null);
+            case SQL_ATTR_QUIET_MODE:
+                store.integers.put(attribute, value);
+                return ResponseFactory.attributeSuccess(null);
+            case SQL_ATTR_TXN_ISOLATION:
+                if (value == SQL_TXN_READ_COMMITTED) {
+                    store.integers.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return value == SQL_TXN_READ_UNCOMMITTED
+                                || value == SQL_TXN_REPEATABLE_READ
+                                || value == SQL_TXN_SERIALIZABLE
+                        ? ResponseFactory.attributeFailure(
+                            "HYC00", "transaction isolation levels are not implemented")
+                        : ResponseFactory.attributeFailure(
+                            "HY024", "invalid SQL_ATTR_TXN_ISOLATION value");
+            case SQL_ATTR_ASYNC_ENABLE:
+                if (value == SQL_ASYNC_ENABLE_OFF) {
+                    store.integers.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return value == SQL_ASYNC_ENABLE_ON
+                        ? ResponseFactory.attributeFailure(
+                            "HYC00", "asynchronous execution is not implemented")
+                        : ResponseFactory.attributeFailure(
+                            "HY024", "invalid SQL_ATTR_ASYNC_ENABLE value");
+            case SQL_ATTR_DISCONNECT_BEHAVIOR:
+                if (value == SQL_DRIVER_NOPROMPT) {
+                    store.integers.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return value == SQL_DRIVER_COMPLETE
+                                || value == SQL_DRIVER_PROMPT
+                                || value == SQL_DRIVER_COMPLETE_REQUIRED
+                        ? ResponseFactory.attributeFailure(
+                            "HYC00", "disconnect prompting is not implemented")
+                        : ResponseFactory.attributeFailure(
+                            "HY024", "invalid SQL_ATTR_DISCONNECT_BEHAVIOR value");
+            case SQL_ATTR_AUTO_IPD:
+                return ResponseFactory.attributeFailure(
+                        "HY092",
+                        "invalid attribute/option identifier: the attribute is read-only");
+            case SQL_ATTR_METADATA_ID:
+                return ResponseFactory.attributeFailure(
+                        "HYC00", "metadata identifiers are not implemented");
+            case SQL_ATTR_TRACE:
+            case SQL_ATTR_TRACEFILE:
+            case SQL_ATTR_TRANSLATE_LIB:
+            case SQL_ATTR_TRANSLATE_OPTION:
+            case SQL_ATTR_ODBC_CURSORS:
+            case SQL_ATTR_ENLIST_IN_DTC:
+            case SQL_ATTR_ENLIST_IN_XA:
+                return ResponseFactory.attributeFailure(
+                        "HYC00",
+                        "this attribute is managed by the Driver Manager or the environment");
+            default:
+                return ResponseFactory.attributeFailure(
+                        "HY092", "invalid attribute/option identifier");
+        }
+    }
+
+    /** Apply the forwarded get policy to one stored connection attribute. */
+    private static AttributeResponse getConnectionAttributePolicy(
+            ConnectionAttributeStore store, int attribute) {
+        switch (attribute) {
+            case SQL_ATTR_ACCESS_MODE:
+                return ResponseFactory.attributeSuccess(
+                        store.integers.getOrDefault(attribute, SQL_MODE_READ_WRITE));
+            case SQL_ATTR_LOGIN_TIMEOUT:
+            case SQL_ATTR_CONNECTION_TIMEOUT:
+            case SQL_ATTR_PACKET_SIZE:
+            case SQL_ATTR_QUIET_MODE:
+                return ResponseFactory.attributeSuccess(
+                        store.integers.getOrDefault(attribute, 0L));
+            case SQL_ATTR_CURRENT_CATALOG:
+                return store.catalog != null
+                        ? ResponseFactory.attributeTextSuccess(store.catalog)
+                        : ResponseFactory.attributeNoData();
+            case SQL_ATTR_AUTOCOMMIT:
+                return ResponseFactory.attributeSuccess(SQL_AUTOCOMMIT_ON);
+            case SQL_ATTR_TXN_ISOLATION:
+                return ResponseFactory.attributeSuccess(SQL_TXN_READ_COMMITTED);
+            case SQL_ATTR_ASYNC_ENABLE:
+                return ResponseFactory.attributeSuccess(SQL_ASYNC_ENABLE_OFF);
+            case SQL_ATTR_DISCONNECT_BEHAVIOR:
+                return ResponseFactory.attributeSuccess(SQL_DRIVER_NOPROMPT);
+            case SQL_ATTR_AUTO_IPD:
+                return ResponseFactory.attributeSuccess(0L);
+            case SQL_ATTR_METADATA_ID:
+                return ResponseFactory.attributeFailure(
+                        "HYC00", "metadata identifiers are not implemented");
+            case SQL_ATTR_TRACE:
+            case SQL_ATTR_TRACEFILE:
+            case SQL_ATTR_TRANSLATE_LIB:
+            case SQL_ATTR_TRANSLATE_OPTION:
+            case SQL_ATTR_ODBC_CURSORS:
+            case SQL_ATTR_ENLIST_IN_DTC:
+            case SQL_ATTR_ENLIST_IN_XA:
+                return ResponseFactory.attributeFailure(
+                        "HYC00",
+                        "this attribute is managed by the Driver Manager or the environment");
             default:
                 return ResponseFactory.attributeFailure(
                         "HY092", "invalid attribute/option identifier");

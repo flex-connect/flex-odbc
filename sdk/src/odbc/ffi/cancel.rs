@@ -207,8 +207,8 @@ mod tests {
     use flex_odbc_proto::tonic::codegen::async_trait;
     use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
     use flex_odbc_proto::{
-        AuthConfigResponse, AuthMethod, CancelResponse, HelloResponse, OAuth2Provider,
-        OperationResponse, Request, Response, request, response,
+        AttributeResponse, AuthConfigResponse, AuthMethod, CancelResponse, HelloResponse,
+        OAuth2Provider, OperationResponse, Request, Response, request, response,
     };
 
     use super::*;
@@ -459,6 +459,14 @@ mod tests {
                 Some(request::Body::FreeConnect(free)) => {
                     self.record("free_connect", Some(free.connection_id));
                     operation(free.connection_id)
+                }
+                Some(request::Body::SetAttribute(_)) => {
+                    // A forwarded attribute set (the login timeout here) is
+                    // accepted so the host records its deadline mirror.
+                    response::Body::Attribute(AttributeResponse {
+                        success: true,
+                        ..Default::default()
+                    })
                 }
                 Some(request::Body::Cancel(cancel)) => {
                     self.record("cancel", None);

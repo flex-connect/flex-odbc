@@ -33,6 +33,39 @@ public sealed class CsvBackend : ISidecarBackend
     private const int SqlAttrRowOperationPtr = 24;
     private const int SqlAttrMetadataId = 10014;
 
+    // The forwarded connection attribute identifiers and discrete values the
+    // sample policy recognizes (ADR 0012 decision 3).
+    private const int SqlAttrAccessMode = 101;
+    private const int SqlAttrAutocommit = 102;
+    private const int SqlAttrLoginTimeout = 103;
+    private const int SqlAttrTrace = 104;
+    private const int SqlAttrTracefile = 105;
+    private const int SqlAttrTranslateLib = 106;
+    private const int SqlAttrTranslateOption = 107;
+    private const int SqlAttrTxnIsolation = 108;
+    private const int SqlAttrCurrentCatalog = 109;
+    private const int SqlAttrOdbcCursors = 110;
+    private const int SqlAttrQuietMode = 111;
+    private const int SqlAttrPacketSize = 112;
+    private const int SqlAttrConnectionTimeout = 113;
+    private const int SqlAttrDisconnectBehavior = 114;
+    private const int SqlAttrEnlistInDtc = 1207;
+    private const int SqlAttrEnlistInXa = 1208;
+    private const int SqlAttrAutoIpd = 10001;
+
+    private const ulong SqlModeReadWrite = 0;
+    private const ulong SqlModeReadOnly = 1;
+    private const ulong SqlAutocommitOff = 0;
+    private const ulong SqlAutocommitOn = 1;
+    private const ulong SqlTxnReadUncommitted = 1;
+    private const ulong SqlTxnReadCommitted = 2;
+    private const ulong SqlTxnRepeatableRead = 4;
+    private const ulong SqlTxnSerializable = 8;
+    private const ulong SqlDriverNoprompt = 0;
+    private const ulong SqlDriverComplete = 1;
+    private const ulong SqlDriverPrompt = 2;
+    private const ulong SqlDriverCompleteRequired = 3;
+
     private const ulong SqlNoscanOff = 0;
     private const ulong SqlNoscanOn = 1;
     private const ulong SqlAsyncEnableOff = 0;
@@ -59,7 +92,17 @@ public sealed class CsvBackend : ISidecarBackend
     // by statement and raw SQL_ATTR_* identifier.
     private readonly Dictionary<(ulong Connection, ulong Statement), Dictionary<int, ulong>>
         statementAttributes = new();
+    // Forwarded connection attribute values, created with the connection and
+    // cleared by FreeConnect; it survives connect and disconnect.
+    private readonly Dictionary<ulong, ConnectionAttributeStore> connectionAttributes = new();
     private ulong nextConnectionId = 1;
+
+    /// <summary>The per-connection forwarded attribute store.</summary>
+    private sealed class ConnectionAttributeStore
+    {
+        public Dictionary<int, ulong> Integers { get; } = new();
+        public string? Catalog { get; set; }
+    }
 
     private CsvBackend(SampleData data)
     {
@@ -91,6 +134,7 @@ public sealed class CsvBackend : ISidecarBackend
         directExecuted.Clear();
         activeStatement.Clear();
         statementAttributes.Clear();
+        connectionAttributes.Clear();
         RefreshAuthRules.ClearAll(tokens);
         return ResponseFactory.Success();
     }
@@ -112,6 +156,7 @@ public sealed class CsvBackend : ISidecarBackend
     {
         ulong connectionId = nextConnectionId++;
         connections[connectionId] = false;
+        connectionAttributes[connectionId] = new ConnectionAttributeStore();
         return ResponseFactory.Success(connectionId);
     }
 
@@ -218,6 +263,7 @@ public sealed class CsvBackend : ISidecarBackend
         DropPrepared(connectionId);
         DropDirectExecuted(connectionId);
         DropStatementAttributes(connectionId);
+        connectionAttributes.Remove(connectionId);
         activeStatement.Remove(connectionId);
         nocount.Remove(connectionId);
         DropToken(connectionId);
@@ -291,6 +337,28 @@ public sealed class CsvBackend : ISidecarBackend
             store = new Dictionary<int, ulong>();
         }
         return GetAttributePolicy(store, attribute);
+    }
+
+    public AttributeResponse SetConnectionAttribute(
+        ulong connectionId,
+        int attribute,
+        ulong? integer,
+        string? text)
+    {
+        if (!connectionAttributes.TryGetValue(connectionId, out ConnectionAttributeStore? store))
+        {
+            return ResponseFactory.AttributeFailure("HY000", "unknown connection id");
+        }
+        return SetConnectionAttributePolicy(store, attribute, integer, text);
+    }
+
+    public AttributeResponse GetConnectionAttribute(ulong connectionId, int attribute)
+    {
+        if (!connectionAttributes.TryGetValue(connectionId, out ConnectionAttributeStore? store))
+        {
+            return ResponseFactory.AttributeFailure("HY000", "unknown connection id");
+        }
+        return GetConnectionAttributePolicy(store, attribute);
     }
 
     public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
@@ -1074,6 +1142,170 @@ public sealed class CsvBackend : ISidecarBackend
                 return ResponseFactory.AttributeFailure(
                     "HY092",
                     "invalid attribute/option identifier");
+        }
+    }
+
+    private static AttributeResponse SetConnectionAttributePolicy(
+        ConnectionAttributeStore store,
+        int attribute,
+        ulong? integer,
+        string? text)
+    {
+        if (attribute == SqlAttrCurrentCatalog)
+        {
+            if (text is not null)
+            {
+                store.Catalog = text;
+                return ResponseFactory.AttributeSuccess(null);
+            }
+            return integer.HasValue
+                ? ResponseFactory.AttributeFailure("HY024", "invalid attribute value")
+                : ResponseFactory.AttributeFailure("HY009", "Invalid use of null pointer");
+        }
+        if (!integer.HasValue)
+        {
+            return ResponseFactory.AttributeFailure("HY024", "invalid attribute value");
+        }
+        ulong value = integer.Value;
+        switch (attribute)
+        {
+            case SqlAttrAccessMode:
+                if (value == SqlModeReadWrite || value == SqlModeReadOnly)
+                {
+                    store.Integers[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return ResponseFactory.AttributeFailure(
+                    "HY024", "invalid SQL_ATTR_ACCESS_MODE value");
+            case SqlAttrAutocommit:
+                if (value == SqlAutocommitOn)
+                {
+                    store.Integers[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return value == SqlAutocommitOff
+                    ? ResponseFactory.AttributeFailure(
+                        "HYC00", "transaction support is not implemented")
+                    : ResponseFactory.AttributeFailure(
+                        "HY024", "invalid SQL_ATTR_AUTOCOMMIT value");
+            case SqlAttrLoginTimeout:
+            case SqlAttrConnectionTimeout:
+            case SqlAttrPacketSize:
+                if ((long)value < 0)
+                {
+                    return ResponseFactory.AttributeFailure(
+                        "HY024", "the attribute must not be negative");
+                }
+                store.Integers[attribute] = value;
+                return ResponseFactory.AttributeSuccess(null);
+            case SqlAttrQuietMode:
+                store.Integers[attribute] = value;
+                return ResponseFactory.AttributeSuccess(null);
+            case SqlAttrTxnIsolation:
+                if (value == SqlTxnReadCommitted)
+                {
+                    store.Integers[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return value is SqlTxnReadUncommitted or SqlTxnRepeatableRead
+                        or SqlTxnSerializable
+                    ? ResponseFactory.AttributeFailure(
+                        "HYC00", "transaction isolation levels are not implemented")
+                    : ResponseFactory.AttributeFailure(
+                        "HY024", "invalid SQL_ATTR_TXN_ISOLATION value");
+            case SqlAttrAsyncEnable:
+                if (value == SqlAsyncEnableOff)
+                {
+                    store.Integers[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return value == SqlAsyncEnableOn
+                    ? ResponseFactory.AttributeFailure(
+                        "HYC00", "asynchronous execution is not implemented")
+                    : ResponseFactory.AttributeFailure(
+                        "HY024", "invalid SQL_ATTR_ASYNC_ENABLE value");
+            case SqlAttrDisconnectBehavior:
+                if (value == SqlDriverNoprompt)
+                {
+                    store.Integers[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return value is SqlDriverComplete or SqlDriverPrompt
+                        or SqlDriverCompleteRequired
+                    ? ResponseFactory.AttributeFailure(
+                        "HYC00", "disconnect prompting is not implemented")
+                    : ResponseFactory.AttributeFailure(
+                        "HY024", "invalid SQL_ATTR_DISCONNECT_BEHAVIOR value");
+            case SqlAttrAutoIpd:
+                return ResponseFactory.AttributeFailure(
+                    "HY092",
+                    "invalid attribute/option identifier: the attribute is read-only");
+            case SqlAttrMetadataId:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00", "metadata identifiers are not implemented");
+            case SqlAttrTrace:
+            case SqlAttrTracefile:
+            case SqlAttrTranslateLib:
+            case SqlAttrTranslateOption:
+            case SqlAttrOdbcCursors:
+            case SqlAttrEnlistInDtc:
+            case SqlAttrEnlistInXa:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "this attribute is managed by the Driver Manager or the environment");
+            default:
+                return ResponseFactory.AttributeFailure(
+                    "HY092", "invalid attribute/option identifier");
+        }
+    }
+
+    private static AttributeResponse GetConnectionAttributePolicy(
+        ConnectionAttributeStore store,
+        int attribute)
+    {
+        switch (attribute)
+        {
+            case SqlAttrAccessMode:
+                return ResponseFactory.AttributeSuccess(
+                    store.Integers.TryGetValue(attribute, out ulong accessMode)
+                        ? accessMode
+                        : SqlModeReadWrite);
+            case SqlAttrLoginTimeout:
+            case SqlAttrConnectionTimeout:
+            case SqlAttrPacketSize:
+            case SqlAttrQuietMode:
+                return ResponseFactory.AttributeSuccess(
+                    store.Integers.TryGetValue(attribute, out ulong stored) ? stored : 0);
+            case SqlAttrCurrentCatalog:
+                return store.Catalog is null
+                    ? ResponseFactory.AttributeNoData()
+                    : ResponseFactory.AttributeTextSuccess(store.Catalog);
+            case SqlAttrAutocommit:
+                return ResponseFactory.AttributeSuccess(SqlAutocommitOn);
+            case SqlAttrTxnIsolation:
+                return ResponseFactory.AttributeSuccess(SqlTxnReadCommitted);
+            case SqlAttrAsyncEnable:
+                return ResponseFactory.AttributeSuccess(SqlAsyncEnableOff);
+            case SqlAttrDisconnectBehavior:
+                return ResponseFactory.AttributeSuccess(SqlDriverNoprompt);
+            case SqlAttrAutoIpd:
+                return ResponseFactory.AttributeSuccess(0);
+            case SqlAttrMetadataId:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00", "metadata identifiers are not implemented");
+            case SqlAttrTrace:
+            case SqlAttrTracefile:
+            case SqlAttrTranslateLib:
+            case SqlAttrTranslateOption:
+            case SqlAttrOdbcCursors:
+            case SqlAttrEnlistInDtc:
+            case SqlAttrEnlistInXa:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "this attribute is managed by the Driver Manager or the environment");
+            default:
+                return ResponseFactory.AttributeFailure(
+                    "HY092", "invalid attribute/option identifier");
         }
     }
 }

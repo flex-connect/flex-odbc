@@ -3681,7 +3681,59 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply the updates when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change.
 
+### 2026-12-11 — `.claude/rules` still say connection attributes are host-local — open
+- Found by: odbc-tester while freezing the connection attribute pass-through
+  (`5-sql-connect-attr-sidecar-passthrough`), Phase 5
+- Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetConnectAttr`/
+  `SQLGetConnectAttr` bullet says both are host-local and send nothing to the
+  sidecar, and lists every record/read-back and error as host-produced. The
+  landed surface splits them: the host owns only the `SQL_ATTR_CONNECTION_DEAD`
+  report, the pending-result `24000`, the post-connect `SQL_ATTR_PACKET_SIZE`
+  `HY011`, the handle/connection-state gate, the `SQL_ATTR_CURRENT_CATALOG`
+  character ABI, and the `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT`
+  deadline mirror. Every other connection attribute forwards by raw
+  `SQL_ATTR_*` id and value to a per-connection sidecar store, which owns the
+  `HY024`/`HYC00`/`HY092`/`HY009` policy and readback (ANSI and wide).
+  `.claude/rules/wire-protocol.md` still omits `set_attribute = 38`,
+  `get_attribute = 39`, and `attribute = 16`, the same residual as the
+  2026-12-11 statement-attribute entry above; this entry extends that note to
+  the connection scope.
+- Expected: the rule files track the landed surface.
+- Needed: apply the updates when writes under `.claude/` are permitted; the
+  harness's sensitive-file guard denies architect writes. No code change. No
+  earlier connection-attribute entry was open; this records the residual.
+
+### 2026-12-11 — Connection spec overstates cross-implementation harness coverage — open
+- Found by: odbc-reviewer while reviewing
+  `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
+- Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
+  says "Cross-implementation runs cover the connection forms against each
+  sample." The `flex-odbc-test-harness --library` / `--dll` lifecycle does not
+  call `SQLSetConnectAttr`/`SQLGetConnectAttr`; the per-sample policy is covered
+  by the Rust unit tests and the new C# `ConnectionPolicyTests` / Java
+  `ConnectionPolicyTest`, not by the harness tier.
+- Expected: the spec says which tier exercises the connection forms.
+- Needed: reword when the fixture may be edited again, or add a connection
+  attribute round trip to the harness lifecycle as its own change. No
+  implementation defect.
+
+### 2026-12-11 — Connection spec claims a rejected-set deadline-mirror test — open
+- Found by: odbc-reviewer while reviewing
+  `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
+- Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
+  says the `attributes.rs` unit tests pin the deadline mirror "a rejected set
+  leaves it unchanged". The unit tests pin that only
+  `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` update the mirror and that other
+  identifiers leave it unchanged; the rejected-set path is the `connection.rs`
+  success guard, which no test observes (the mirror is not directly
+  observable).
+- Expected: the spec claim matches the test surface.
+- Needed: reword when the fixture may be edited again, or add a host-flow
+  assertion that can observe the mirror. The shipped guard is correct; no
+  implementation defect.
+
 ### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — resolved (2026-12-09 closeout)
+
 - Found by: odbc-tester, while capturing the explicit application-descriptor
   assignment (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr` bullet says the

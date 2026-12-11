@@ -236,6 +236,23 @@ public final class ResponseFactory {
         return reply.build();
     }
 
+    /** A successful {@code attribute} reply carrying a character value. */
+    public static AttributeResponse attributeTextSuccess(String text) {
+        return AttributeResponse.newBuilder()
+            .setSuccess(true)
+            .setStatus(OperationStatus.OPERATION_STATUS_SUCCESS)
+            .setText(text)
+            .build();
+    }
+
+    /** An {@code attribute} reply reporting that the attribute holds no value. */
+    public static AttributeResponse attributeNoData() {
+        return AttributeResponse.newBuilder()
+            .setSuccess(false)
+            .setStatus(OperationStatus.OPERATION_STATUS_NO_DATA)
+            .build();
+    }
+
     /** A successful {@code attribute} reply that substituted a value (01S02). */
     public static AttributeResponse attributeWarning(long value) {
         return AttributeResponse.newBuilder()

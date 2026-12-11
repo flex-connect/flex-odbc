@@ -168,6 +168,28 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
             "statement attributes are not implemented by the ODBC backend");
     }
 
+    /// <summary>
+    /// The ODBC backend does not model connection attributes; the forwarded set
+    /// is optional feature not implemented.
+    /// </summary>
+    public AttributeResponse SetConnectionAttribute(
+        ulong connectionId,
+        int attribute,
+        ulong? integer,
+        string? text)
+    {
+        return ResponseFactory.AttributeFailure(
+            "HYC00",
+            "connection attributes are not implemented by the ODBC backend");
+    }
+
+    public AttributeResponse GetConnectionAttribute(ulong connectionId, int attribute)
+    {
+        return ResponseFactory.AttributeFailure(
+            "HYC00",
+            "connection attributes are not implemented by the ODBC backend");
+    }
+
     public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
     {
         if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)

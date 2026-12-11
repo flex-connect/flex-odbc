@@ -9,9 +9,9 @@
 ## Reference
 
 - [SQLSetConnectAttr function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetconnectattr-function?view=sql-server-ver17)
-  (fetched 2026-12-04)
+  (fetched 2026-12-04; re-verified 2026-12-11)
 - [SQLGetConnectAttr function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetconnectattr-function?view=sql-server-ver17)
-  (fetched 2026-12-04)
+  (fetched 2026-12-04; re-verified 2026-12-11)
 - [SQLSetStmtAttr function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17)
   (fetched 2026-12-04)
 - [SQLGetStmtAttr function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetstmtattr-function?view=sql-server-ver17)
@@ -25,14 +25,17 @@
   values.
 
 This is a **reference-derived spec**. There is no SQL Server capture for any
-wide attribute export and none is needed: the connection attributes are
-host-local (`sdk/src/odbc/attributes.rs`), and the statement attributes follow
-the ADR 0012 split — the host-owned subset is local and the rest forwards to
-the sidecar by raw ODBC identifier/value (`sql-attributes.md`). The attribute
-surface is not server-derived, so the ANSI forms are the behavioral template.
-No `ScenarioDefinition` is added and `test-data/expected/function-baselines.json`
-is unchanged. The test of record is the direct-FFI ABI test
-`wide_attributes_through_the_dll`.
+wide attribute export and none is needed: the connection attributes follow the
+ADR 0012 split like the statement attributes (the host owns only the
+`SQL_ATTR_CONNECTION_DEAD` report, the `24000`/`HY011`/handle gates, the
+catalog character ABI, and the timeout deadline mirror; every other connection
+attribute forwards by raw ODBC identifier/value to a per-connection sidecar
+store, `sql-attributes.md`), and the statement attributes follow the same
+split. The attribute surface is not server-derived, so the ANSI forms are the
+behavioral template. No `ScenarioDefinition` is added and
+`test-data/expected/function-baselines.json` is unchanged. The test of record
+is the direct-FFI ABI test `wide_attributes_through_the_dll`, with the ANSI
+connection coverage in `sdk/abi-tests/tests/connect.rs`.
 
 **Delivery boundary (D18 exception).** All four exports land in one PR, like
 Phase 3's three parameter functions. They share this one spec and one surface,
@@ -542,9 +545,9 @@ factored into a shared unguarded helper (precedent: `tables(...)` serves
 
 ### 4. Only the character-valued path differs; statement forms are behaviorally ANSI
 
-The host's accepted attribute sets (`sdk/src/odbc/attributes.rs`) contain
-exactly one character-valued attribute: `SQL_ATTR_CURRENT_CATALOG`, on the
-connection. Every accepted statement attribute is an integer or pointer
+The accepted connection and statement attribute surface contains exactly one
+character-valued attribute: `SQL_ATTR_CURRENT_CATALOG`, on the connection.
+Every accepted statement attribute is an integer or pointer
 (`MAX_ROWS`, `NOSCAN`, `RETRIEVE_DATA`, `QUERY_TIMEOUT`, `ROW_ARRAY_SIZE`,
 `ROW_BIND_TYPE`, `ROW_BIND_OFFSET_PTR`, `USE_BOOKMARKS`, `ASYNC_ENABLE`,
 `CURSOR_TYPE`,
@@ -570,24 +573,24 @@ Each W symbol shares its ANSI id, exactly as the other wide symbols do.
 
 ### 6. Null pointer vs length and the validation order
 
-Mirror the ANSI host exactly:
+Mirror the ANSI host exactly, now with the connection pass-through split:
 
 - `SQLSetConnectAttrW(CURRENT_CATALOG)`: the pending-result `24000` gate runs
-  before the string read; a null `ValuePtr` is `HY009` regardless of
-  `StringLength`; a non-null pointer with a negative length other than
-  `SQL_NTS` is `HY090`. `SQL_NTS` scans to the first NUL unit; a positive
-  length selects exactly that many bytes/units (no NUL scan, interior NULs
-  preserved).
+  before the string read; a null `ValuePtr` sends the `null` oneof and the
+  sidecar answers `HY009`; a non-null pointer with a negative length other
+  than `SQL_NTS` or an odd byte count is host `HY090` with no frame. `SQL_NTS`
+  scans to the first NUL unit; a positive length selects exactly that many
+  bytes/units (no NUL scan, interior NULs preserved).
 - `SQLSetConnectAttrW(PACKET_SIZE)` after connect is `HY011` before the value
-  check (the ANSI host checks it before `set_integer`), so a negative size
-  after connect is `HY011`, not `HY024`.
-- `SQLGetConnectAttrW(CURRENT_CATALOG)` before it was ever set is
-  `SQL_NO_DATA` before any buffer/length check. The ANSI host returns
-  `SQL_NO_DATA` at line 811, before `write_attribute_output`.
+  check (the host gate), so a negative size after connect is `HY011`, not
+  `HY024`.
+- `SQLGetConnectAttrW(CURRENT_CATALOG)` before it was ever set is the sidecar's
+  `NO_DATA`, mapped to `SQL_NO_DATA` before any buffer/length check and with
+  nothing written.
 - `SQLGetConnectAttrW` validates `BufferLength` before the null-output check
-  (`write_attribute_output`'s Text branch checks `buffer_length < 0` first, at
-  line 105). A null `ValuePtr` with a valid length writes nothing but still
-  sets `StringLengthPtr` (the reference's null-pointer sentence).
+  (`write_attribute_output`'s Text branch checks `buffer_length < 0` first). A
+  null `ValuePtr` with a valid length writes nothing but still sets
+  `StringLengthPtr` (the reference's null-pointer sentence).
 
 ### 7. Odd `StringLength` on the Set character path (reference gap)
 
@@ -600,42 +603,49 @@ architect prefers floor (`n / 2`), record that choice before implementation.
 
 ## Host behavior contract
 
-`SQLSetConnectAttrW` / `SQLGetConnectAttrW` mirror the ANSI entrypoints; only
-the `SQL_ATTR_CURRENT_CATALOG` string is decoded/encoded as UTF-16LE, and (per
-the reference) its length is byte-counted. `SQLSetStmtAttrW` /
-`SQLGetStmtAttrW` are behaviorally identical to ANSI.
+`SQLSetConnectAttrW` / `SQLGetConnectAttrW` mirror the ANSI entrypoints
+(`set_connect_attr` / `get_connect_attr`) and the connection pass-through split
+(`sql-attributes.md`, "Connection attribute scope"): only the
+`SQL_ATTR_CURRENT_CATALOG` string is decoded/encoded as UTF-16LE, and (per the
+reference) its length is byte-counted. Every other connection attribute
+forwards by raw identifier/value. `SQLSetStmtAttrW` / `SQLGetStmtAttrW` are
+behaviorally identical to ANSI.
 
 ### `SQLSetConnectAttrW`
 
 1. **Handle.** `guard_with_handle(SQL_HANDLE_DBC, ...)`; null, wrong-type,
    bogus, freed, or stale -> `SQL_INVALID_HANDLE`, no diagnostic.
 2. **Clear diagnostics** (`dbc.diags.clear()`).
-3. **Pending catalog gate.** `SQL_ATTR_CURRENT_CATALOG` with any live
+3. **Host gates, before any frame.** `SQL_ATTR_CURRENT_CATALOG` with any live
    statement on the connection holding a result -> `SQL_ERROR`/`24000`
-   (before the null/length checks).
-4. **Packet-size gate.** `SQL_ATTR_PACKET_SIZE` while connected ->
-   `SQL_ERROR`/`HY011` (before the value check).
-5. **Current catalog.** Null `ValuePtr` -> `HY009`; otherwise read a wide
-   byte-length pair: `SQL_NTS` scans; any other negative -> `HY090`; an odd
-   non-negative byte count -> `HY090` (decision 7); else
-   `read_wide_string(ptr, string_length / 2)` and store the decoded `String`.
-   Nothing is sent to the sidecar.
-6. **Every other attribute.** `set_integer(attribute, ValuePtr as isize)`;
-   `Unknown` -> `HY092`, `Unsupported` -> `HYC00`, `InvalidValue` -> `HY024`,
-   `ReadOnly` -> `HY092`.
+   (before the null/length checks); `SQL_ATTR_PACKET_SIZE` while connected ->
+   `SQL_ERROR`/`HY011` (before the value check); `SQL_ATTR_CONNECTION_DEAD` ->
+   `SQL_ERROR`/`HY092` (read-only).
+4. **Current catalog.** A null `ValuePtr` sends the `null` oneof (the sidecar
+   answers `HY009`). A non-null pointer with a negative length other than
+   `SQL_NTS`, or an odd non-negative byte count, is `HY090` with nothing
+   recorded and no frame (decision 7). Otherwise
+   `read_wide_string(ptr, string_length / 2)` (`SQL_NTS` still scans) decodes
+   the text and sends `text`.
+5. **Every other attribute.** Send `integer` with `ValuePtr as isize`
+   zero-extended; `StringLength` is ignored. The sidecar owns the
+   `HY092`/`HYC00`/`HY024` policy. On `SQL_SUCCESS` the host updates its
+   `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` deadline mirror; a failure leaves it
+   unchanged. No forwarded value is pre-checked.
 
 ### `SQLGetConnectAttrW`
 
 1. **Handle.** `guard_with_handle(SQL_HANDLE_DBC, ...)`; invalid -> as above.
 2. **Clear diagnostics.**
-3. **CONNECTION_DEAD** -> `SQL_CD_FALSE` while connected, `SQL_CD_TRUE` after
-   disconnect.
-4. **CURRENT_CATALOG with no recorded value** -> `SQL_NO_DATA`, nothing
-   written.
-5. **Other attributes** -> `get(attribute)`; the same `HY092`/`HYC00` map.
-6. **Write output** (byte rule): integer attributes use `value_width`
+3. **CONNECTION_DEAD** is answered locally (no frame): `SQL_CD_FALSE` while
+   connected, `SQL_CD_TRUE` otherwise (an allocated-but-unconnected DBC and
+   after disconnect).
+4. **Every other attribute** forwards a `get_attribute` with connection scope
+   and maps the reply; `NO_DATA` (an unset `CURRENT_CATALOG`) is
+   `SQL_NO_DATA`, nothing written.
+5. **Write output** (byte rule): integer attributes use `value_width`
    (`SQLULEN` / `SQLPOINTER` / `SQLUINTEGER`) and ignore `BufferLength` and
-   `StringLengthPtr`. A text attribute requires a non-negative, **even**
+   `StringLengthPtr`. The catalog requires a non-negative, **even**
    `BufferLength`; negative or odd -> `HY090` with nothing written. Emit
    UTF-16LE with `write_wide_output_string_bytes`: copy at most
    `BufferLength - 2` bytes of whole units, pair-safe, NUL-terminate, set
@@ -689,16 +699,20 @@ Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs`):
 
 ### SQLSTATEs this block can produce
 
-- **`SQLSetConnectAttrW`:** `HY009` (null catalog), `HY090` (negative/odd
-  catalog length), `HY011` (packet size after connect), `24000` (catalog set
-  with a pending result), `HY024`, `HYC00`, `HY092`; `HY000` only from the
-  panic firewall. Not produced: `01S02`, `08S01`, `08002`, `08003`, `25000`,
-  `3D000`, `HY001`, `HY008`, `HY010`, `HY013`, `HY114`, `HY117`, `HY121`,
-  `HYT01`, `IM001`, `IM009`, `IM017`, `IM018`, `S1118`.
-- **`SQLGetConnectAttrW`:** `SQL_NO_DATA` (unset catalog), `01004`
-  (truncation), `HY090` (negative/odd character `BufferLength`), `HY092`,
-  `HYC00`; `HY000` from the firewall. Not produced: `01000`, `08003`,
-  `08S01`, `HY001`, `HY010`, `HY013`, `HY114`, `HY117`, `HYT01`, `IM001`.
+- **`SQLSetConnectAttrW`:** `HY009` (the sidecar's reply to a `null` catalog),
+  `HY090` (negative/odd catalog length, host-side), `HY011` (packet size after
+  connect), `24000` (catalog set with a pending result), and the sidecar's
+  `HY024`/`HYC00`/`HY092`; `08S01` (a transport failure), `HYT01` (a missed
+  connection-timeout deadline), and `HY000` (a malformed reply or the panic
+  firewall). Not produced: `01S02`, `08002`, `08003`, `25000`, `3D000`,
+  `HY001`, `HY008`, `HY010`, `HY013`, `HY114`, `HY117`, `HY121`, `IM001`,
+  `IM009`, `IM017`, `IM018`, `S1118`.
+- **`SQLGetConnectAttrW`:** `SQL_NO_DATA` (the sidecar reports no stored
+  catalog), `01004` (truncation, host-side), `HY090` (negative/odd character
+  `BufferLength`, host-side), and the sidecar's `HY092`/`HYC00`; `08S01` (a
+  transport failure), `HYT01` (a missed connection-timeout deadline), and
+  `HY000` (a malformed reply or the firewall). Not produced: `01000`, `08003`,
+  `HY001`, `HY010`, `HY013`, `HY114`, `HY117`, `IM001`.
 - **`SQLSetStmtAttrW`:** `01S02`, `24000`, `HY011`, `HY024`, `HYC00`, `HY092`,
   `08S01` (a forwarded call's transport failure), `HYT01` (a forwarded call's
   missed `SQL_ATTR_QUERY_TIMEOUT` deadline), `HY000` (a malformed reply or
@@ -717,34 +731,38 @@ Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs`):
 
 ## Scenarios
 
-No `ScenarioDefinition` is added: the connection attributes are host-local and
-the statement attributes follow the ADR 0012 split, so the existing ANSI
-capture set already covers the attribute surface. Each row is a host/ABI
-scenario, classified for replay. All rows are exercised in
-`sdk/abi-tests/tests/statement.rs::wide_attributes_through_the_dll` unless
-noted.
+No `ScenarioDefinition` is added: on the connection side the host owns only
+`SQL_ATTR_CONNECTION_DEAD`, the `24000`/`HY011`/handle gates, the catalog
+character ABI, and the timeout deadline mirror, and every other connection
+attribute forwards to the per-connection sidecar store; the statement
+attributes follow the same ADR 0012 split. The existing ANSI capture set
+already covers the attribute surface. Each row is a host/ABI scenario,
+classified for replay. All rows are exercised in
+`sdk/abi-tests/tests/statement.rs::wide_attributes_through_the_dll` (with the
+ANSI connection coverage in `sdk/abi-tests/tests/connect.rs`) unless noted.
 
 | Scenario | What it proves | Replay / portability | Test step |
 |---|---|---|---|
-| `wide_attr_set_get_integer` | `SQL_ATTR_ACCESS_MODE`, `LOGIN_TIMEOUT`, `CONNECTION_TIMEOUT`, and `QUIET_MODE` round-trip through the W forms with the ANSI widths. | none / portable | 1 |
-| `wide_attr_current_catalog_ascii_bytes` | Set `"catalog"` with `StringLength` 14 (bytes) and read it back as `"catalog"` with length 14, pinning the byte unit. | none / portable | 2 |
-| `wide_attr_current_catalog_non_ascii` | `"数据库"` (3 units, 6 bytes) and `"a😀b"` (4 units, 8 bytes) round-trip exactly. | none / portable | 3 |
-| `wide_attr_catalog_unset` | Reading the catalog before any set is `SQL_NO_DATA` and writes nothing. | none / portable | 4 |
-| `wide_attr_catalog_null_pointer` | A null catalog `ValuePtr` is `HY009`. | none / portable | 5 |
-| `wide_attr_catalog_negative_length` | A non-null catalog with `-5` is `HY090` and records nothing. | none / portable | 5 |
-| `wide_attr_catalog_odd_length` | A non-null catalog with an odd byte `StringLength` is `HY090` (decision 7). | none / portable | 6 |
-| `wide_attr_catalog_truncation_even` | `"abcdef"` with `BufferLength` 6 yields `"ab"`, length 12, `01004`. | none / portable | 7 |
-| `wide_attr_catalog_truncation_pair_safe` | `"a😀b"` with `BufferLength` 6 backs off the split surrogate, yields `"a"`, length 8, `01004`. | none / portable | 8 |
+| `wide_attr_set_get_integer` | `SQL_ATTR_ACCESS_MODE`, `LOGIN_TIMEOUT`, `CONNECTION_TIMEOUT`, and `QUIET_MODE` round-trip through the W forms with the ANSI widths; the report lists `request set_attribute`/`request get_attribute` (connection scope). | none / portable | 1 |
+| `wide_attr_current_catalog_ascii_bytes` | Set `"catalog"` with `StringLength` 14 (bytes) and read it back as `"catalog"` with length 14 through the sidecar, pinning the byte unit. | none / portable | 2 |
+| `wide_attr_current_catalog_non_ascii` | `"数据库"` (3 units, 6 bytes) and `"a😀b"` (4 units, 8 bytes) round-trip exactly through the sidecar. | none / portable | 3 |
+| `wide_attr_catalog_unset` | Reading the catalog before any set is the sidecar's `NO_DATA`, mapped to `SQL_NO_DATA`; nothing is written. | none / portable | 4 |
+| `wide_attr_catalog_null_pointer` | A null catalog `ValuePtr` sends the `null` oneof; the sidecar answers `HY009`. | none / portable | 5 |
+| `wide_attr_catalog_negative_length` | A non-null catalog with `-5` is host `HY090`, records nothing, and sends no frame. | none / portable | 5 |
+| `wide_attr_catalog_odd_length` | A non-null catalog with an odd byte `StringLength` is host `HY090` and sends no frame (decision 7). | none / portable | 6 |
+| `wide_attr_catalog_truncation_even` | `"abcdef"` with `BufferLength` 6 yields `"ab"`, length 12, `01004` (host output). | none / portable | 7 |
+| `wide_attr_catalog_truncation_pair_safe` | `"a😀b"` with `BufferLength` 6 backs off the split surrogate, yields `"a"`, length 8, `01004` (host output). | none / portable | 8 |
 | `wide_attr_catalog_exact_fit` | `"abc"` with `BufferLength` 8 copies all units, `SQL_SUCCESS`, length 6. | none / portable | 9 |
-| `wide_attr_catalog_odd_buffer` | `BufferLength` 5 (odd) is `HY090` and writes nothing. | none / portable | 10 |
+| `wide_attr_catalog_odd_buffer` | `BufferLength` 5 (odd) is host `HY090` and writes nothing. | none / portable | 10 |
 | `wide_attr_catalog_zero_buffer` | `BufferLength` 0 writes no text and still reports length 6. | none / portable | 10 |
 | `wide_attr_catalog_null_output` | A null `ValuePtr` writes no text but reports length 6. | none / portable | 11 |
 | `wide_attr_integer_ignores_buffer` | `SQLGetConnectAttrW(ACCESS_MODE)` with `BufferLength` -7 succeeds and writes the `SQLUINTEGER`; `SQLGetStmtAttrW(MAX_ROWS)` with -7 writes the `SQLULEN`. | none / portable | 12 |
-| `wide_attr_connection_errors` | `HY024` (bad `ACCESS_MODE`), `HYC00` (`METADATA_ID`), `HY092` (unknown, read-only `AUTO_IPD`). | none / portable | 13 |
+| `wide_attr_connection_errors` | The sidecar's `HY024` (bad `ACCESS_MODE`), `HYC00` (`METADATA_ID`, trace/translation), and `HY092` (unknown, read-only `AUTO_IPD`). | none / portable | 13 |
+| `wide_attr_connect_sidecar_failure` | With `MOCK_SIDECAR_MODE=set-attribute-fail`/`get-attribute-fail`, a host-legal connection set/get returns the mock's SQLSTATE and message, proving the host maps the reply instead of pre-checking (connection scope included). | none / portable | 13 |
 | `wide_attr_stmt_set_get` | `SQL_ATTR_MAX_ROWS` 3 round-trips; `ROW_ARRAY_SIZE` 0 is `HY024`, 2 stores and reads back 2; `QUERY_TIMEOUT` 5 stores and reads back 5. | none / portable | 14 |
 | `wide_attr_stmt_errors` | `HYC00` (`METADATA_ID`; forwarded per ADR 0012), `HY092` (unknown, read-only `ROW_NUMBER`). | none / portable | 14 |
-| `wide_attr_cursor_open_gates` | An open cursor makes the four cursor-shaping statement sets `24000` and a catalog set `24000`; the cursor is untouched. | none / portable | 15 |
-| `wide_attr_prepared_gate` | A prepared statement makes the four cursor-shaping sets `HY011`; `PACKET_SIZE` after connect is `HY011`. | none / portable | 16 |
+| `wide_attr_cursor_open_gates` | An open cursor makes the four cursor-shaping statement sets `24000` and a catalog set `24000`; the cursor is untouched; the gated sets send no frame. | none / portable | 15 |
+| `wide_attr_prepared_gate` | A prepared statement makes the four cursor-shaping sets `HY011`; `PACKET_SIZE` after connect is host `HY011` with no frame. | none / portable | 16 |
 | `wide_attr_ansi_parity` | The ASCII catalog round-trip and integer attributes are identical through the ANSI forms. | none / portable | 17 |
 | `wide_attr_get_functions` | `SQLGetFunctions` reports ids 1007, 1014, 1016, 1020 as `SQL_TRUE`; `set_bits` stays 38. | none / portable | 18 |
 | `wide_attr_invalid_handles` | Null, DBC-as-STMT, freed, and (statement forms) post-disconnect handles are `SQL_INVALID_HANDLE`. | none / dm (reference-only; the DM gates invalid handles) | 19 |
@@ -800,6 +818,11 @@ counts, per decision 1.
 | `SQLSetStmtAttrW`/`SQLGetStmtAttrW` | null / DBC-as-STMT / freed / post-disconnect STMT | `SQL_INVALID_HANDLE` | — | no diagnostic |
 | ANSI `SQLSetConnectAttr`/`SQLGetConnectAttr` | same ASCII catalog and integers | same | same | same as the W result |
 | `SQLGetFunctions` | ids 1007, 1014, 1016, 1020 | `SQL_SUCCESS` | — | `SQL_TRUE`; `set_bits` 38 |
+| `SQLGetConnectAttrW` | `ACCESS_MODE` after the forwarded set | `SQL_SUCCESS` | — | report has `request get_attribute` (connection scope) |
+| `SQLSetConnectAttrW`/`SQLGetConnectAttrW` | a forwarded value before connect and after disconnect | `SQL_SUCCESS` | — | the per-connection store persists; no `08003` |
+| `SQLSetConnectAttrW` | mock `set-attribute-fail`, host-legal `ACCESS_MODE` | `SQL_ERROR` | `MOCK_SIDECAR_SQLSTATE` | the mock's message |
+| `SQLGetConnectAttrW` | mock `get-attribute-fail`, `ACCESS_MODE` | `SQL_ERROR` | `MOCK_SIDECAR_SQLSTATE` | the mock's message |
+| `SQLSetConnectAttrW`/`SQLGetConnectAttrW` | the sidecar has exited | `SQL_ERROR` | `08S01` | sidecar shut down |
 
 ## Test plan
 
@@ -852,8 +875,15 @@ Steps:
 12. **Integer ignores BufferLength.** `SQLGetConnectAttrW(ACCESS_MODE, ..., -7)`
     -> `SQL_SUCCESS`, `SQLUINTEGER` 1; `SQLGetStmtAttrW(MAX_ROWS, ..., -7)`
     -> `SQL_SUCCESS`, `SQLULEN` 3.
-13. **Connection errors.** `HY024` (ACCESS_MODE 99), `HYC00`
-    (METADATA_ID), `HY092` (unknown `0x7FFF`, `AUTO_IPD` set).
+13. **Connection policy errors and forwarding.** `HY024` (`ACCESS_MODE` 99),
+    `HYC00` (`METADATA_ID`, a trace id), `HY092` (unknown `0x7FFF`, `AUTO_IPD`
+    set); the report has `request set_attribute`/`request get_attribute` for a
+    connection round-trip. With `MOCK_SIDECAR_MODE=set-attribute-fail` and
+    `get-attribute-fail`, a host-legal `ACCESS_MODE` set/get returns the mock's
+    SQLSTATE and message, proving the form forwards rather than pre-checks
+    (the fault-mode rows are asserted in
+    `test-harness/tests/connection_attributes.rs`; the W and ANSI forms share
+    the mapping path).
 14. **Statement set/get and errors.** `MAX_ROWS` 3 round-trip; `ROW_ARRAY_SIZE`
     0 -> `HY024`; 2 stores and reads back 2; `QUERY_TIMEOUT` 5 stores and reads
     back 5; forwarded `METADATA_ID` 1 -> `HYC00`; unknown -> `HY092`;
@@ -879,17 +909,23 @@ Steps:
 
 ### Unit tests
 
-None required. The existing `write_wide_output_string_bytes` and
-`read_wide_string` tests cover the encoding and pair-safe truncation; the coder
-adds only the byte-to-unit division in the Set path (`StringLength / 2`) and the
-odd-length rejection. Any new helper is beyond this frozen spec; route it
-through the architect.
+The existing `write_wide_output_string_bytes` and `read_wide_string` tests
+cover the encoding and pair-safe truncation. This slice adds the byte-to-unit
+division in the Set path (`StringLength / 2`), the odd-length rejection, and
+the `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` deadline mirror in
+`sdk/src/odbc/attributes.rs` (a successful forwarded set updates it; a
+rejected set leaves it unchanged). Any new helper beyond this frozen spec
+routes through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `test-harness/tests/connection_attributes.rs` (pre/post connect defaults,
-  catalog text and truncation, `SQL_NO_DATA` before set, pending-result
-  `24000`, error paths).
+- `test-harness/tests/connection_attributes.rs` (the host-owned
+  `SQL_ATTR_CONNECTION_DEAD`/`24000`/`HY011`/handle gates, the forwarded
+  connection policy and store, pre/post connect, catalog text and truncation,
+  `SQL_NO_DATA` before set, the report lines, the fault modes, and the
+  transport failure).
+- `sdk/abi-tests/tests/connect.rs::connection_attributes_through_the_dll` (the
+  ANSI connection forms through the DLL).
 - `test-harness/tests/statement_attributes.rs` (defaults, read-backs,
   `01S02`, `24000`/`HY011`, error paths).
 - `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll`.
@@ -898,10 +934,10 @@ through the architect.
 
 ## Replay plan
 
-- `DriverApi` methods needed: none. No baseline scenario is added, so
-  `test-harness/src/lib.rs`, `function_baseline_replay.rs`, `SUPPORTED_CALLS`,
-  and `KNOWN_CALLS` are unchanged; the replay runner keeps driving the ANSI
-  forms only.
+- `DriverApi` methods needed: none. No baseline scenario is added for either
+  scope, so `test-harness/src/lib.rs`, `function_baseline_replay.rs`,
+  `SUPPORTED_CALLS`, `KNOWN_CALLS`, and `REQUIRED_SCENARIOS` are unchanged; the
+  replay runner keeps driving the captured ANSI forms only.
 - Replay test location and scenario filter: unchanged
   (`test-harness/tests/function_baselines.rs`, flex/portable set). The
   `replayable_scenarios_are_the_expected_set` list is unchanged.
@@ -968,11 +1004,28 @@ count):
   `assert_eq!(set_bits, 38)` (line 147). Update the comment (lines 143-144) to
   "the sixteen W symbols share ids 6, 7, 8, 11, 19, 40, 41, 45, 47, 54, 1007,
   1010, 1011, 1014, 1016, and 1020."
-- `.claude/rules/odbc-behavior.md`: add the four to the wide-entrypoint list
-  (twelve -> sixteen) and document the wide attribute rule: only
-  `SQL_ATTR_CURRENT_CATALOG` is character-valued; its Set length and Get
-  `BufferLength`/`StringLengthPtr` are byte counts (reference); the statement
-  forms are behaviorally ANSI.
+- `.claude/rules/odbc-behavior.md`: not part of this slice. Writes under
+  `.claude/` are denied to the implementation roles; the rule-file update
+  (four wide entrypoints, the character-only `SQL_ATTR_CURRENT_CATALOG` byte
+  rule, and the connection pass-through split) is recorded as residual
+  staleness in `docs/deferred.md` (2026-12-11) and applied separately.
+
+For the connection pass-through slice (`5-sql-connect-attr-sidecar-passthrough`,
+no new proto message):
+
+- `sdk/src/odbc/ffi/connection.rs`: the shared Set body forwards every
+  non-host-owned connection id as `SetAttributeRequest` with
+  `ATTRIBUTE_SCOPE_CONNECTION`, `connection_id`, `statement_id = 0`, and the
+  raw `integer`/`text`/`null` value under the mirrored connection-timeout
+  deadline; the shared Get body forwards and maps the reply
+  (`SUCCESS`/`SUCCESS_WITH_INFO`/`NO_DATA`/failure/`HY000`/`08S01`). The
+  `24000`/`HY011`/`HY092` gates, the handle gate, the catalog character ABI,
+  and the deadline mirror stay.
+- `test-harness/src/bin/mock_sidecar.rs`, the Rust/C#/Java sample backends and
+  routers: add the per-connection attribute store and the policy table, clear it
+  on `free_connect`, and route `ATTRIBUTE_SCOPE_CONNECTION` to it. The existing
+  `request set_attribute`/`request get_attribute` report and the
+  `set-attribute-fail`/`get-attribute-fail` modes apply to both scopes.
 
 ## Conflicts / pending
 
@@ -995,11 +1048,17 @@ count):
   `SQL_ERROR`/`24000`. The ANSI conformance test exercises the states; the wide
   ABI test continues to pin only the read-only set rejection.
 - **No SQL Server capture exists** for any wide attribute export, and none is
-  needed: the connection attributes are host-local and the statement
-  attributes follow the ADR 0012 split (host-owned or forwarded by raw
-  identifier/value), so the surface is not server-derived. The capture-based
-  replay set is unchanged; the forwarded policy is proved by the mock's
-  report/fault mode in `sql-attributes.md`.
+  needed: the connection attributes and the statement attributes follow the
+  same ADR 0012 split (host-owned or forwarded by raw identifier/value), so the
+  surface is not server-derived. The capture-based replay set is unchanged; the
+  forwarded policy is proved by the mock's report/fault mode in
+  `sql-attributes.md`, and the connection store is per connection.
+- **Only the catalog is character-valued on the connection form.** The W
+  connection forms forward `text`/`null` for `SQL_ATTR_CURRENT_CATALOG` and
+  `integer` for everything else; the host keeps the byte-counted application
+  length and the output truncation. The forwarded values reach the sidecar as
+  UTF-8/text or a zero-extended integer, so the ANSI and W forms send the same
+  message for every integer attribute.
 - **The statement W forms have no observable width behavior.** No accepted
   statement attribute is character-valued, so their `StringLength` /
   `BufferLength` / `StringLengthPtr` are ignored exactly as ANSI; they cannot

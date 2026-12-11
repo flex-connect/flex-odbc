@@ -1,8 +1,9 @@
 //! Panic firewalls and response handling shared by the entrypoints.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::time::Duration;
 
-use flex_odbc_proto::{AttributeResponse, OperationResponse, OperationStatus};
+use flex_odbc_proto::{AttributeResponse, OperationResponse, OperationStatus, request, response};
 
 use crate::error::IpcError;
 use crate::odbc::attributes::{AttributeValue, value_width};
@@ -171,6 +172,38 @@ pub(super) unsafe fn write_attribute_output(
             }
             return_code
         }
+    }
+}
+
+/// Send one forwarded attribute request under `deadline` and return the reply
+/// (ADR 0012 decisions 5 and 6).
+///
+/// No registry or object lock is held across the round trip; the caller owns
+/// the diagnostics and environment handles.
+pub(super) fn request_attribute(
+    diags: &DiagSink,
+    env: &handles::Environment,
+    body: request::Body,
+    deadline: Option<Duration>,
+) -> Result<AttributeResponse, SQLRETURN> {
+    match env.request(body, deadline) {
+        Ok(response::Body::Attribute(reply)) => Ok(reply),
+        Ok(_) => {
+            diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to an attribute request",
+            );
+            Err(SQL_ERROR)
+        }
+        Err(error) => Err(handle_request_failure(
+            diags,
+            env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        )),
     }
 }
 
