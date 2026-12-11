@@ -141,10 +141,12 @@ impl Environment {
     fn reopen(&self, plan: &GrpcClientPlan) -> Result<Active, IpcError> {
         let deadline = sidecar::env_handshake_deadline();
         let start = self.next_request_id.load(Ordering::Relaxed);
+        // Release the claim on every exit that does not install a channel,
+        // including a panic, so later acquire calls can retry.
+        let claim = ReopenClaim::claimed(&self.channel);
         let sidecar = match Sidecar::connect_grpc(plan) {
             Ok(sidecar) => sidecar,
             Err(error) => {
-                self.channel.reopen_failed();
                 return Err(EstablishFailure::Transport(error.to_string()).into_ipc());
             }
         };
@@ -157,7 +159,10 @@ impl Environment {
                 self.next_request_id.store(next, Ordering::Relaxed);
                 let sidecar = Arc::new(sidecar);
                 match self.channel.finish_reopen(sidecar) {
-                    Some(active) => Ok(active),
+                    Some(active) => {
+                        claim.disarm();
+                        Ok(active)
+                    }
                     // A concurrent stop won the race; the new sidecar was shut
                     // down and no open channel is installed.
                     None => Err(IpcError::Closed),
@@ -165,7 +170,6 @@ impl Environment {
             }
             Err(error) => {
                 sidecar.shutdown();
-                self.channel.reopen_failed();
                 Err(error.into_ipc())
             }
         }
@@ -248,25 +252,52 @@ impl Environment {
         build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
+        self.request_with_connection_then(dbc, build, deadline, |_| {})
+    }
+
+    /// Send one request whose body embeds a connection id, then run `then` on
+    /// its reply while the request slot is still held.
+    ///
+    /// The channel is acquired, and an idle-closed one reopened, before
+    /// `build` reads [`Connection::connection_id`](Connection::connection_id).
+    /// `then` runs only for a reply and before the slot is released, so a
+    /// caller that records state keeping the channel busy cannot race the idle
+    /// thread.
+    pub fn request_with_connection_then(
+        &self,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
+        deadline: Option<Duration>,
+        then: impl FnOnce(&response::Body),
+    ) -> Result<response::Body, IpcError> {
         let active = self.acquire()?;
         let body = build(dbc.connection_id());
         let request_id = self.next_request_id();
-        active.sidecar.request(request_id, body, deadline)
+        let reply = active.sidecar.request(request_id, body, deadline);
+        if let Ok(reply) = &reply {
+            then(reply);
+        }
+        reply
     }
 
     /// Send a teardown notification without reopening an idle-closed channel.
     ///
-    /// A host-only, idle-closed, or dead environment has no session to notify,
-    /// so the call fails fast with [`IpcError::Closed`] and the caller treats
-    /// it as a local no-op.
+    /// The request slot is reserved before `build` reads
+    /// [`Connection::connection_id`](Connection::connection_id), so a body that
+    /// embeds a connection id observes the id of the open channel and never a
+    /// stale one. A host-only, idle-closed, or dead environment has no session
+    /// to notify, so the call fails fast with [`IpcError::Closed`] without
+    /// invoking `build`, and the caller treats it as a local no-op.
     pub fn notify(
         &self,
-        body: request::Body,
+        dbc: &Connection,
+        build: impl FnOnce(u64) -> request::Body,
         deadline: Option<Duration>,
     ) -> Result<response::Body, IpcError> {
         let Some(sidecar) = self.channel.reserve() else {
             return Err(IpcError::Closed);
         };
+        let body = build(dbc.connection_id());
         let active = self.channel.finish_acquired(sidecar);
         let request_id = self.next_request_id();
         active.sidecar.request(request_id, body, deadline)
@@ -380,6 +411,37 @@ impl Drop for Environment {
     /// allocation has no timer and nothing to close).
     fn drop(&mut self) {
         self.shutdown();
+    }
+}
+
+/// Releases an idle-reopen claim on every exit that does not install a channel.
+///
+/// `Channel::reopen_failed` is idempotent: it clears the claim and wakes the
+/// callers waiting on it, so it is safe after an explicit failure path too.
+struct ReopenClaim<'a> {
+    channel: &'a Channel,
+    installed: bool,
+}
+
+impl<'a> ReopenClaim<'a> {
+    fn claimed(channel: &'a Channel) -> Self {
+        Self {
+            channel,
+            installed: false,
+        }
+    }
+
+    /// Mark the channel installed so the claim is left in place.
+    fn disarm(mut self) {
+        self.installed = true;
+    }
+}
+
+impl Drop for ReopenClaim<'_> {
+    fn drop(&mut self) {
+        if !self.installed {
+            self.channel.reopen_failed();
+        }
     }
 }
 

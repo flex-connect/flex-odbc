@@ -716,10 +716,11 @@ pub unsafe extern "system" fn SQLDisconnect(connection_handle: SQLHDBC) -> SQLRE
             return SQL_ERROR;
         };
 
-        let request = request::Body::Disconnect(DisconnectRequest {
-            connection_id: dbc.connection_id(),
-        });
-        match env.notify(request, dbc.attributes.connection_timeout()) {
+        match env.notify(
+            &dbc,
+            |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
+            dbc.attributes.connection_timeout(),
+        ) {
             Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
                 if dbc.connected.swap(false, Ordering::AcqRel) {
                     env.connection_disconnected();
@@ -1142,7 +1143,7 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
         return SQL_ERROR;
     }
 
-    match env.request_with_connection(
+    match env.request_with_connection_then(
         dbc,
         |connection_id| {
             request::Body::Connect(ConnectRequest {
@@ -1152,11 +1153,20 @@ fn connect_forwarded(dbc: &Connection, forwarded: &str, allow_interactive: bool)
             })
         },
         login_deadline,
+        |reply| {
+            // Record the connected state before the request slot is released,
+            // so the idle thread cannot close the channel between a successful
+            // connect and this transition.
+            if let response::Body::Operation(operation) = reply
+                && operation_succeeded(operation)
+            {
+                dbc.connected.store(true, Ordering::Release);
+                env.connection_connected();
+            }
+        },
     ) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            dbc.connected.store(true, Ordering::Release);
             dbc.ever_connected.store(true, Ordering::Release);
-            env.connection_connected();
             if let Some(key) = cache_key {
                 dbc.remember_oauth2_cache_key(key);
             }
@@ -1485,16 +1495,14 @@ pub(super) fn release_connection(dbc: &Connection) {
     if dbc.connected.swap(false, Ordering::AcqRel) {
         env.connection_disconnected();
         let _ = env.notify(
-            request::Body::Disconnect(DisconnectRequest {
-                connection_id: dbc.connection_id(),
-            }),
+            dbc,
+            |connection_id| request::Body::Disconnect(DisconnectRequest { connection_id }),
             teardown_deadline,
         );
     }
     let _ = env.notify(
-        request::Body::FreeConnect(FreeConnectRequest {
-            connection_id: dbc.connection_id(),
-        }),
+        dbc,
+        |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
         teardown_deadline,
     );
 }

@@ -71,10 +71,13 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
         return;
     };
     let _ = env.notify(
-        request::Body::FreeStmt(FreeStmtRequest {
-            connection_id: dbc.connection_id(),
-            statement_id: statement_id as u64,
-        }),
+        &dbc,
+        |connection_id| {
+            request::Body::FreeStmt(FreeStmtRequest {
+                connection_id,
+                statement_id: statement_id as u64,
+            })
+        },
         Some(TEARDOWN_TIMEOUT),
     );
 }
