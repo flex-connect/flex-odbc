@@ -52,5 +52,5 @@ cargo +nightly fuzz run protobuf   # version-1 envelope decode, both directions
 cargo +nightly fuzz run config     # ODBCINST-free config parsers
 ```
 
-The CodeQL workflow is best-effort and manual-only until a maintainer dispatch
-verifies the autobuild; see `docs/deferred.md` for its current status.
+The CodeQL workflow analyzes Rust buildlessly (`build-mode: none`) on pull
+requests, pushes to `main`, and weekly; see `docs/deferred.md`.

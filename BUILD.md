@@ -308,10 +308,9 @@ cargo check --manifest-path fuzz/Cargo.toml          # stable syntax check
 ```
 
 The reviewer checklist for authentication, TLS, token, and parser changes is
-[docs/security-review.md](docs/security-review.md). The Rust CodeQL workflow is
-best-effort and manual-only until a maintainer dispatch verifies the autobuild,
-so it cannot gate a pull request or leave a scheduled red check; see
-`docs/deferred.md`.
+[docs/security-review.md](docs/security-review.md). The Rust CodeQL workflow
+analyzes buildlessly (`build-mode: none`) on pull requests, pushes to `main`,
+and weekly, and uploads its SARIF to code scanning; it is not a required check.
 
 ## Testing a sidecar implementation
 

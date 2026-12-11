@@ -1203,7 +1203,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the `delivery-checks-classification` cases in `-SelfTestTooling`. No
   workflow change was needed.
 
-### 2026-12-10 — Rust CodeQL workflow is manual-only and unverified — open
+### 2026-12-10 — Rust CodeQL workflow is manual-only and unverified — resolved (2026-12-10, PR #404)
 - Found by: odbc-coder, while implementing `7-security-scanning-ci` (Phase 7)
 - Observed: `.github/workflows/codeql.yml` analyzes Rust on `windows-latest` with
   `github/codeql-action` autobuild, but it was added without a workflow run.
@@ -1217,6 +1217,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: dispatch the workflow from a session that can push/publish, read the
   autobuild log, and either fix the build command or remove the workflow. Do
   this before treating CodeQL as coverage. No driver, wire, or baseline change.
+- Resolved (2026-12-10, PR #404): Rust supports only `build-mode: none`, so the
+  workflow analyzes buildlessly and no longer autobuilds. It runs on pull
+  requests, pushes to `main`, and weekly; the PR's own CodeQL check proved the
+  analysis succeeds on `windows-latest`. It stays out of the required checks.
 
 ### 2026-12-10 — Security reviewer checklist is not wired into the reviewer agent — open
 - Found by: odbc-coder, while implementing `7-security-scanning-ci` (Phase 7)
