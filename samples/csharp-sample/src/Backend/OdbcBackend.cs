@@ -17,8 +17,11 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     private const int SqlAttrOdbcVersion = 200;
 
-    private readonly Dictionary<ulong, OdbcConnection?> connections = new();
+    private readonly Dictionary<ulong, IBackendConnection?> connections = new();
     private readonly Dictionary<(ulong Connection, ulong Statement), string> prepared = new();
+    // One buffered forward cursor per executed statement. It retains the open
+    // reader and at most one lookahead row until the reader is exhausted.
+    private readonly Dictionary<(ulong Connection, ulong Statement), BufferedCursor> cursors = new();
     // The access token held per open connection after a refresh. The ODBC
     // backend holds it for later operations without applying it itself.
     private readonly Dictionary<ulong, HeldToken> tokens = new();
@@ -31,6 +34,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     public OperationResponse FreeEnv()
     {
+        DropAllCursors();
         DisposeConnections();
         prepared.Clear();
         RefreshAuthRules.ClearAll(tokens);
@@ -75,8 +79,9 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         {
             var connection = new OdbcConnection(connectionString);
             connection.Open();
+            DropCursors(connectionId);
             connections[connectionId]?.Dispose();
-            connections[connectionId] = connection;
+            connections[connectionId] = new OdbcConnectionSource(connection);
             return ResponseFactory.Success(connectionId);
         }
         catch (OdbcException ex)
@@ -92,9 +97,10 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     public OperationResponse Disconnect(ulong connectionId)
     {
-        if (connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (connections.TryGetValue(connectionId, out IBackendConnection? connection)
             && connection is not null)
         {
+            DropCursors(connectionId);
             connection.Dispose();
             connections[connectionId] = null;
             DropPrepared(connectionId);
@@ -106,7 +112,8 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     public OperationResponse FreeConnect(ulong connectionId)
     {
-        if (connections.Remove(connectionId, out OdbcConnection? connection))
+        DropCursors(connectionId);
+        if (connections.Remove(connectionId, out IBackendConnection? connection))
         {
             connection?.Dispose();
         }
@@ -117,7 +124,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     public RefreshAuthResponse RefreshAuth(ulong connectionId, OAuth2Auth? auth)
     {
-        bool connected = connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        bool connected = connections.TryGetValue(connectionId, out IBackendConnection? connection)
             && connection is not null;
         return RefreshAuthRules.Apply(connected, connectionId, auth, tokens);
     }
@@ -137,16 +144,24 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         return tokens.TryGetValue(connectionId, out HeldToken? token) ? token : null;
     }
 
+    /// <summary>Attach an open connection without a data source; used by tests.</summary>
+    internal void AttachConnectionForTest(ulong connectionId, IBackendConnection connection)
+    {
+        connections[connectionId]?.Dispose();
+        connections[connectionId] = connection;
+    }
+
     public OperationResponse FreeCursor(ulong connectionId, ulong statementId)
     {
-        // The ODBC backend has no cursor model: freeing the statement (or the
-        // next execute) releases its result, so a cursor close is a no-op.
-        _ = statementId;
+        // A cursor close releases the statement's buffered reader and any
+        // retained row while keeping the connection and prepared text.
+        DropCursor((connectionId, statementId));
         return ResponseFactory.Success(connectionId);
     }
 
     public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
     {
+        DropCursor((connectionId, statementId));
         prepared.Remove((connectionId, statementId));
         return ResponseFactory.Success(connectionId);
     }
@@ -200,7 +215,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -216,7 +231,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         ulong statementId,
         uint parameterNumber)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.DescribeParamFailure("08003", "connection not open");
@@ -236,7 +251,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         bool staticCursor = false,
         ulong rowLimit = 0)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -251,6 +266,8 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         {
             return ResponseFactory.Failure(error.SqlState, error.Message);
         }
+        // A new execution replaces any cursor the statement still holds.
+        DropCursor((connectionId, statementId));
         if (string.IsNullOrEmpty(substituted))
         {
             return ResponseFactory.Success(
@@ -261,44 +278,34 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
         try
         {
-            using OdbcCommand command = connection.CreateCommand();
-            command.CommandText = substituted;
-            using OdbcDataReader reader = command.ExecuteReader();
-
-            var columns = new List<ColumnSpec>();
-            for (int i = 0; i < reader.FieldCount; i++)
+            IRowReader reader = connection.Execute(substituted);
+            BufferedCursor? cursor = null;
+            try
             {
-                // Placeholder metadata: report every column as VARCHAR so
-                // the host's SQL_C_CHAR path accepts the text cells until
-                // the reader schema is mapped.
-                columns.Add(new ColumnSpec(reader.GetName(i), 12, 0, 0, true));
+                ResultSchema schema = ReadSchema(reader);
+                cursor = new BufferedCursor(reader);
+                DataPage page = cursor.TakePage(maxRows);
+                if (page.HasMore)
+                {
+                    cursors[(connectionId, statementId)] = cursor;
+                }
+                return ResponseFactory.Success(
+                    connectionId,
+                    ResultProjection.ToResult(schema),
+                    ResultProjection.ToPage(page));
             }
-            var schema = new ResultSchema(columns);
-
-            var rows = new List<DataRow>();
-            bool hasMore = false;
-            if (maxRows == 0)
+            catch
             {
-                while (reader.Read())
+                if (cursor is not null)
                 {
-                    rows.Add(ReadRow(reader));
+                    cursor.Dispose();
                 }
+                else
+                {
+                    reader.Dispose();
+                }
+                throw;
             }
-            else
-            {
-                while ((uint)rows.Count < maxRows && reader.Read())
-                {
-                    rows.Add(ReadRow(reader));
-                }
-                if ((uint)rows.Count >= maxRows && reader.Read())
-                {
-                    hasMore = true;
-                }
-            }
-            return ResponseFactory.Success(
-                connectionId,
-                ResultProjection.ToResult(schema),
-                ResultProjection.ToPage(new DataPage(rows, hasMore)));
         }
         catch (OdbcException ex)
         {
@@ -319,7 +326,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         bool staticCursor = false,
         ulong rowLimit = 0)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -346,16 +353,40 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         uint maxRows,
         ulong startRow = 0)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
         }
-        // The ODBC backend has no cursor state yet; ExecDirect has already
-        // delivered the result page.
-        return ResponseFactory.SuccessWithPage(
-            connectionId,
-            ResultProjection.ToPage(DataPage.Empty));
+        var key = (connectionId, statementId);
+        if (!cursors.TryGetValue(key, out BufferedCursor? cursor))
+        {
+            return ResponseFactory.SuccessWithPage(
+                connectionId,
+                ResultProjection.ToPage(DataPage.Empty));
+        }
+        try
+        {
+            DataPage page = cursor.TakePage(maxRows);
+            if (!page.HasMore)
+            {
+                cursors.Remove(key);
+            }
+            return ResponseFactory.SuccessWithPage(
+                connectionId,
+                ResultProjection.ToPage(page));
+        }
+        catch (OdbcException ex)
+        {
+            DropCursor(key);
+            string sqlState = ex.Errors.Count > 0 ? ex.Errors[0].SQLState : "HY000";
+            return ResponseFactory.Failure(sqlState, ex.Message);
+        }
+        catch (Exception ex)
+        {
+            DropCursor(key);
+            return ResponseFactory.Failure("HY000", ex.Message);
+        }
     }
 
     public OperationResponse MoreResults(
@@ -363,7 +394,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         ulong statementId,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -381,7 +412,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         string? tableType,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -404,7 +435,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         string? column,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -426,7 +457,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         string table,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -450,7 +481,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         ushort reserved,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -475,7 +506,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         ushort nullable,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -497,7 +528,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         string? proc,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -520,7 +551,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         string? column,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -542,7 +573,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         string? table,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -565,7 +596,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         string? column,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -590,7 +621,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         string? fkTable,
         uint maxRows)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.Failure("08003", "connection not open");
@@ -606,7 +637,7 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
 
     public GetInfoResponse GetInfo(ulong connectionId, uint infoType)
     {
-        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+        if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)
         {
             return ResponseFactory.InfoFailure("08003", "connection not open");
@@ -621,28 +652,29 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         };
     }
 
-    private static DataRow ReadRow(OdbcDataReader reader)
+    private static ResultSchema ReadSchema(IRowReader reader)
     {
-        var cells = new List<DataCell>();
+        var columns = new List<ColumnSpec>();
         for (int i = 0; i < reader.FieldCount; i++)
         {
-            object value = reader.GetValue(i);
-            cells.Add(value is DBNull
-                ? DataCell.Null
-                : DataCell.FromText(value.ToString() ?? string.Empty));
+            // Placeholder metadata: report every column as VARCHAR so
+            // the host's SQL_C_CHAR path accepts the text cells until
+            // the reader schema is mapped.
+            columns.Add(new ColumnSpec(reader.GetName(i), 12, 0, 0, true));
         }
-        return new DataRow(cells);
+        return new ResultSchema(columns);
     }
 
     public void Dispose()
     {
+        DropAllCursors();
         DisposeConnections();
         RefreshAuthRules.ClearAll(tokens);
     }
 
     private void DisposeConnections()
     {
-        foreach (OdbcConnection? connection in connections.Values)
+        foreach (IBackendConnection? connection in connections.Values)
         {
             connection?.Dispose();
         }
@@ -655,5 +687,30 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         {
             prepared.Remove(key);
         }
+    }
+
+    private void DropCursor((ulong Connection, ulong Statement) key)
+    {
+        if (cursors.Remove(key, out BufferedCursor? cursor))
+        {
+            cursor.Dispose();
+        }
+    }
+
+    private void DropCursors(ulong connectionId)
+    {
+        foreach (var key in cursors.Keys.Where(key => key.Connection == connectionId).ToList())
+        {
+            DropCursor(key);
+        }
+    }
+
+    private void DropAllCursors()
+    {
+        foreach (BufferedCursor cursor in cursors.Values)
+        {
+            cursor.Dispose();
+        }
+        cursors.Clear();
     }
 }

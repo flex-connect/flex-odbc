@@ -2718,7 +2718,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (field 9) and the `SQLRowCount` caching for searched DML, so the counts no
   longer wait on this item.
 
-### 2026-12-01 — C# OdbcBackend consumes a lookahead row to set has_more — open
+### 2026-12-01 — C# OdbcBackend consumes a lookahead row to set has_more — resolved (2026-12-11, task `2-csharp-odbc-backend-has-more`)
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
 - Observed: the C# sample's `OdbcBackend.ExecDirect` batch path calls
   `OdbcDataReader.Read()` once past the batch to set `HasMore`; that row is
@@ -2731,6 +2731,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: add cursor state (or a buffered lookahead row) in the C# sample
   before the SQLGetData/query-conformance work; the Rust/Java CSV backends
   implement cursor state and are not affected.
+- Resolution: `OdbcBackend` keeps a `BufferedCursor` per
+  `(connection_id, statement_id)`. A page reads at most `maxRows` rows and
+  retains one lookahead row to set `has_more`; `Fetch` delivers that row first
+  and recomputes `has_more` with its own lookahead; the final page disposes the
+  reader. `FreeCursor`, `FreeStmt`, `Disconnect`, `FreeConnect`, `FreeEnv`,
+  `Dispose`, and a replacement execute drop the reader and pending row. The
+  xunit suite covers the page chain and release paths through an internal row
+  source, without a DSN. Contract: `docs/test-specs/phase-2/query-tier.md`
+  (“OdbcBackend cursor contract (`--odbc`)”).
 
 ### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — open
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
