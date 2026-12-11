@@ -284,4 +284,23 @@ internal static class StatementHandler
     {
         return backend.FreeStmt(connectionId, statementId);
     }
+
+    public static AttributeResponse SetAttribute(
+        ISidecarBackend backend,
+        ulong connectionId,
+        ulong statementId,
+        int attribute,
+        ulong? integer)
+    {
+        return backend.SetAttribute(connectionId, statementId, attribute, integer);
+    }
+
+    public static AttributeResponse GetAttribute(
+        ISidecarBackend backend,
+        ulong connectionId,
+        ulong statementId,
+        int attribute)
+    {
+        return backend.GetAttribute(connectionId, statementId, attribute);
+    }
 }

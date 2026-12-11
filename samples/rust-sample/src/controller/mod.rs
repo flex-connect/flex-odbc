@@ -6,7 +6,7 @@ mod connection_handler;
 mod environment_handler;
 mod statement_handler;
 
-use flex_odbc_proto::{Request, Response, request, response};
+use flex_odbc_proto::{AttributeScope, Request, Response, request, response};
 
 use crate::PROTOCOL_VERSION;
 use crate::backend::Backend;
@@ -300,6 +300,39 @@ impl RequestRouter {
                             describe.parameter_number,
                         ),
                     ),
+                    close: false,
+                };
+            }
+            request::Body::SetAttribute(set) => {
+                let reply = if set.scope == AttributeScope::Statement as i32 {
+                    StatementHandler::set_attribute(
+                        backend,
+                        set.connection_id,
+                        set.statement_id,
+                        set.attribute,
+                        set.value,
+                    )
+                } else {
+                    ResponseFactory::attribute_failure("HY092", "unsupported attribute scope")
+                };
+                return RoutingResult {
+                    response: ResponseFactory::attribute_response(request_id, reply),
+                    close: false,
+                };
+            }
+            request::Body::GetAttribute(get) => {
+                let reply = if get.scope == AttributeScope::Statement as i32 {
+                    StatementHandler::get_attribute(
+                        backend,
+                        get.connection_id,
+                        get.statement_id,
+                        get.attribute,
+                    )
+                } else {
+                    ResponseFactory::attribute_failure("HY092", "unsupported attribute scope")
+                };
+                return RoutingResult {
+                    response: ResponseFactory::attribute_response(request_id, reply),
                     close: false,
                 };
             }

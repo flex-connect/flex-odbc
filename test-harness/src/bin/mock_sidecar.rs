@@ -89,17 +89,44 @@ use std::collections::{HashMap, HashSet};
 use std::io::Write;
 
 use flex_odbc_proto::{
-    AuthConfigResponse, AuthMaterial, AuthMethod, CancelResponse, Cell, Column, ConnectRequest,
-    DecimalValue, DescribeParamResponse, ExecDirectRequest, GetInfoResponse, HelloResponse,
-    OAuth2ExpiryMode, OAuth2Provider, OAuth2TokenResponseFields, OperationResponse,
-    OperationStatus, Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse,
-    Request, Response, Result as ResultMeta, Row, TimestampValue, Value, auth_material,
-    get_info_response, request, response, value,
+    AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
+    CancelResponse, Cell, Column, ConnectRequest, DecimalValue, DescribeParamResponse,
+    ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode,
+    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, Page, Parameter,
+    ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
+    Result as ResultMeta, Row, SetAttributeRequest, TimestampValue, Value, attribute_response,
+    auth_material, get_info_response, request, response, set_attribute_request, value,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 const DEMO_ROW_COUNT: usize = 6;
+
+/// The forwarded statement attribute identifiers and the discrete values the
+/// sidecar policy recognizes (ADR 0012 decision 3).
+const SQL_ATTR_NOSCAN: i32 = 2;
+const SQL_ATTR_MAX_LENGTH: i32 = 3;
+const SQL_ATTR_ASYNC_ENABLE: i32 = 4;
+const SQL_ATTR_KEYSET_SIZE: i32 = 8;
+const SQL_ATTR_SIMULATE_CURSOR: i32 = 10;
+const SQL_ATTR_USE_BOOKMARKS: i32 = 12;
+const SQL_ATTR_ENABLE_AUTO_IPD: i32 = 15;
+const SQL_ATTR_FETCH_BOOKMARK_PTR: i32 = 16;
+const SQL_ATTR_PARAM_BIND_OFFSET_PTR: i32 = 17;
+const SQL_ATTR_PARAM_BIND_TYPE: i32 = 18;
+const SQL_ATTR_PARAM_OPERATION_PTR: i32 = 19;
+const SQL_ATTR_PARAM_STATUS_PTR: i32 = 20;
+const SQL_ATTR_PARAMS_PROCESSED_PTR: i32 = 21;
+const SQL_ATTR_PARAMSET_SIZE: i32 = 22;
+const SQL_ATTR_ROW_OPERATION_PTR: i32 = 24;
+const SQL_ATTR_METADATA_ID: i32 = 10014;
+
+const SQL_NOSCAN_OFF: u64 = 0;
+const SQL_NOSCAN_ON: u64 = 1;
+const SQL_ASYNC_ENABLE_OFF: u64 = 0;
+const SQL_ASYNC_ENABLE_ON: u64 = 1;
+const SQL_UB_OFF: u64 = 0;
+const SQL_UB_ON: u64 = 1;
 
 /// Rows the mock-only `many_rows` query returns, for bounded static pages.
 const MANY_ROW_COUNT: usize = 250;
@@ -1114,6 +1141,8 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::AuthConfig(_) => "auth_config",
         request::Body::RefreshAuth(_) => "refresh_auth",
         request::Body::DescribeParam(_) => "describe_param",
+        request::Body::SetAttribute(_) => "set_attribute",
+        request::Body::GetAttribute(_) => "get_attribute",
         request::Body::ExecDirect(_) => "exec_direct",
         request::Body::Prepare(_) => "prepare",
         request::Body::Execute(_) => "execute",
@@ -1151,6 +1180,9 @@ struct Session {
     reject_remaining: u32,
     /// Connections on which `set nocount on` suppresses affected-row counts.
     nocount: HashSet<u64>,
+    /// Forwarded statement attribute values stored by the sidecar policy,
+    /// keyed by statement and raw `SQL_ATTR_*` identifier.
+    statement_attributes: HashMap<(u64, u64), HashMap<i32, u64>>,
 }
 
 /// One static cursor's full materialized rows.
@@ -1270,6 +1302,7 @@ impl Session {
             late_reject: None,
             reject_remaining: 0,
             nocount: HashSet::new(),
+            statement_attributes: HashMap::new(),
         }
     }
 
@@ -1321,6 +1354,12 @@ impl Session {
     fn clear_catalog_cursors_connection(&mut self, connection_id: u64) {
         self.catalog_cursors
             .retain(|(cursor_connection, _), _| *cursor_connection != connection_id);
+    }
+
+    /// Drop every forwarded statement attribute on one connection.
+    fn clear_statement_attributes_connection(&mut self, connection_id: u64) {
+        self.statement_attributes
+            .retain(|(attribute_connection, _), _| *attribute_connection != connection_id);
     }
 
     /// Drop every static snapshot on one connection.
@@ -3331,6 +3370,241 @@ fn describe_param_failure(request_id: u64, sql_state: &str, error_message: &str)
     )
 }
 
+/// The sidecar's forwarded-attribute policy outcome (ADR 0012 decision 3).
+enum AttributeOutcome {
+    /// The set was stored or the get was read; the option carries a get value.
+    Ok(Option<u64>),
+    /// A set whose value was substituted; the call warns `01S02`.
+    Substituted(u64),
+    /// The set or get failed with a SQLSTATE and message.
+    Failed(&'static str, &'static str),
+}
+
+/// Apply the forwarded set policy to one stored statement attribute.
+fn set_attribute_value(
+    store: &mut HashMap<i32, u64>,
+    attribute: i32,
+    value: u64,
+) -> AttributeOutcome {
+    match attribute {
+        SQL_ATTR_NOSCAN => match value {
+            SQL_NOSCAN_OFF | SQL_NOSCAN_ON => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_NOSCAN value"),
+        },
+        SQL_ATTR_USE_BOOKMARKS => match value {
+            SQL_UB_OFF => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            SQL_UB_ON => AttributeOutcome::Failed("HYC00", "bookmarks are not implemented"),
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_USE_BOOKMARKS value"),
+        },
+        SQL_ATTR_ASYNC_ENABLE => match value {
+            SQL_ASYNC_ENABLE_OFF => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            SQL_ASYNC_ENABLE_ON => {
+                AttributeOutcome::Failed("HYC00", "asynchronous execution is not implemented")
+            }
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_ASYNC_ENABLE value"),
+        },
+        SQL_ATTR_KEYSET_SIZE => {
+            let signed = value as i64;
+            if signed < 0 {
+                AttributeOutcome::Failed("HY024", "SQL_ATTR_KEYSET_SIZE must not be negative")
+            } else {
+                // A positive keyset size is substituted with 0 (the only
+                // supported value) and warns `01S02`.
+                store.insert(attribute, 0);
+                if signed == 0 {
+                    AttributeOutcome::Ok(None)
+                } else {
+                    AttributeOutcome::Substituted(0)
+                }
+            }
+        }
+        SQL_ATTR_ENABLE_AUTO_IPD => match value {
+            0 => {
+                store.insert(attribute, value);
+                AttributeOutcome::Ok(None)
+            }
+            1 => AttributeOutcome::Failed("HYC00", "automatic IPD population is not implemented"),
+            _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_ENABLE_AUTO_IPD value"),
+        },
+        SQL_ATTR_METADATA_ID => {
+            AttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
+        }
+        SQL_ATTR_MAX_LENGTH => {
+            AttributeOutcome::Failed("HYC00", "SQL_ATTR_MAX_LENGTH is not implemented")
+        }
+        SQL_ATTR_SIMULATE_CURSOR => {
+            AttributeOutcome::Failed("HYC00", "cursor simulation is not implemented")
+        }
+        SQL_ATTR_FETCH_BOOKMARK_PTR
+        | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+        | SQL_ATTR_PARAM_BIND_TYPE
+        | SQL_ATTR_PARAM_OPERATION_PTR
+        | SQL_ATTR_PARAM_STATUS_PTR
+        | SQL_ATTR_PARAMS_PROCESSED_PTR
+        | SQL_ATTR_PARAMSET_SIZE
+        | SQL_ATTR_ROW_OPERATION_PTR => AttributeOutcome::Failed(
+            "HYC00",
+            "parameter arrays and bookmark pointers are not implemented",
+        ),
+        _ => AttributeOutcome::Failed("HY092", "invalid attribute/option identifier"),
+    }
+}
+
+/// Apply the forwarded get policy to one stored statement attribute.
+fn get_attribute_value(store: &HashMap<i32, u64>, attribute: i32) -> AttributeOutcome {
+    match attribute {
+        SQL_ATTR_NOSCAN => AttributeOutcome::Ok(Some(
+            store.get(&attribute).copied().unwrap_or(SQL_NOSCAN_OFF),
+        )),
+        SQL_ATTR_USE_BOOKMARKS => AttributeOutcome::Ok(Some(SQL_UB_OFF)),
+        SQL_ATTR_ASYNC_ENABLE => AttributeOutcome::Ok(Some(SQL_ASYNC_ENABLE_OFF)),
+        SQL_ATTR_KEYSET_SIZE | SQL_ATTR_ENABLE_AUTO_IPD => AttributeOutcome::Ok(Some(0)),
+        SQL_ATTR_METADATA_ID => {
+            AttributeOutcome::Failed("HYC00", "metadata identifiers are not implemented")
+        }
+        SQL_ATTR_MAX_LENGTH => {
+            AttributeOutcome::Failed("HYC00", "SQL_ATTR_MAX_LENGTH is not implemented")
+        }
+        SQL_ATTR_SIMULATE_CURSOR => {
+            AttributeOutcome::Failed("HYC00", "cursor simulation is not implemented")
+        }
+        SQL_ATTR_FETCH_BOOKMARK_PTR
+        | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+        | SQL_ATTR_PARAM_BIND_TYPE
+        | SQL_ATTR_PARAM_OPERATION_PTR
+        | SQL_ATTR_PARAM_STATUS_PTR
+        | SQL_ATTR_PARAMS_PROCESSED_PTR
+        | SQL_ATTR_PARAMSET_SIZE
+        | SQL_ATTR_ROW_OPERATION_PTR => AttributeOutcome::Failed(
+            "HYC00",
+            "parameter arrays and bookmark pointers are not implemented",
+        ),
+        _ => AttributeOutcome::Failed("HY092", "invalid attribute/option identifier"),
+    }
+}
+
+/// A successful `attribute` reply, carrying a get value when there is one.
+fn attribute_success(request_id: u64, value: Option<u64>) -> Response {
+    response(
+        request_id,
+        response::Body::Attribute(AttributeResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            status: OperationStatus::Success as i32,
+            value: value.map(attribute_response::Value::Integer),
+        }),
+    )
+}
+
+/// A successful `attribute` reply that substituted a value (`01S02`).
+fn attribute_warning(request_id: u64, value: u64) -> Response {
+    response(
+        request_id,
+        response::Body::Attribute(AttributeResponse {
+            success: true,
+            sql_state: "01S02".to_owned(),
+            error_message: "Option value changed: the keyset size is substituted with 0".to_owned(),
+            status: OperationStatus::SuccessWithInfo as i32,
+            value: Some(attribute_response::Value::Integer(value)),
+        }),
+    )
+}
+
+/// A failed `attribute` reply.
+fn attribute_failure(request_id: u64, sql_state: &str, error_message: &str) -> Response {
+    response(
+        request_id,
+        response::Body::Attribute(AttributeResponse {
+            success: false,
+            sql_state: sql_state.to_owned(),
+            error_message: error_message.to_owned(),
+            status: OperationStatus::Error as i32,
+            value: None,
+        }),
+    )
+}
+
+/// Answer one `set_attribute` request under the forwarded policy.
+fn set_attribute_reply(
+    request_id: u64,
+    mode: &str,
+    session: &mut Session,
+    set: SetAttributeRequest,
+) -> Response {
+    if set.scope != AttributeScope::Statement as i32 {
+        return attribute_failure(request_id, "HY092", "unsupported attribute scope");
+    }
+    match session.connections.get(&set.connection_id) {
+        None => return attribute_failure(request_id, "HY000", "unknown connection id"),
+        Some(false) => return attribute_failure(request_id, "08003", "connection not open"),
+        Some(true) => {}
+    }
+    if mode == "set-attribute-fail" {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message = env_var("MOCK_SIDECAR_MESSAGE")
+            .unwrap_or_else(|| "mock set_attribute failure".to_owned());
+        return attribute_failure(request_id, &state, &message);
+    }
+    let value = match set.value {
+        Some(set_attribute_request::Value::Integer(value)) => value,
+        Some(set_attribute_request::Value::Text(_))
+        | Some(set_attribute_request::Value::Null(_))
+        | None => return attribute_failure(request_id, "HY024", "invalid attribute value"),
+    };
+    let store = session
+        .statement_attributes
+        .entry((set.connection_id, set.statement_id))
+        .or_default();
+    match set_attribute_value(store, set.attribute, value) {
+        AttributeOutcome::Ok(_) => attribute_success(request_id, None),
+        AttributeOutcome::Substituted(value) => attribute_warning(request_id, value),
+        AttributeOutcome::Failed(state, message) => attribute_failure(request_id, state, message),
+    }
+}
+
+/// Answer one `get_attribute` request under the forwarded policy.
+fn get_attribute_reply(
+    request_id: u64,
+    mode: &str,
+    session: &Session,
+    get: GetAttributeRequest,
+) -> Response {
+    if get.scope != AttributeScope::Statement as i32 {
+        return attribute_failure(request_id, "HY092", "unsupported attribute scope");
+    }
+    match session.connections.get(&get.connection_id) {
+        None => return attribute_failure(request_id, "HY000", "unknown connection id"),
+        Some(false) => return attribute_failure(request_id, "08003", "connection not open"),
+        Some(true) => {}
+    }
+    if mode == "get-attribute-fail" {
+        let state = env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+        let message = env_var("MOCK_SIDECAR_MESSAGE")
+            .unwrap_or_else(|| "mock get_attribute failure".to_owned());
+        return attribute_failure(request_id, &state, &message);
+    }
+    let store = session
+        .statement_attributes
+        .get(&(get.connection_id, get.statement_id));
+    let empty = HashMap::new();
+    let store = store.unwrap_or(&empty);
+    match get_attribute_value(store, get.attribute) {
+        AttributeOutcome::Ok(value) => attribute_success(request_id, value),
+        AttributeOutcome::Substituted(value) => attribute_warning(request_id, value),
+        AttributeOutcome::Failed(state, message) => attribute_failure(request_id, state, message),
+    }
+}
+
 /// A successful `get_info` reply carrying a character value.
 fn info_text(request_id: u64, text: &str) -> Response {
     response(
@@ -4204,6 +4478,7 @@ impl MockState {
                             session.clear_catalog_cursors_connection(disconnect.connection_id);
                             session.clear_static_snapshots_connection(disconnect.connection_id);
                             session.clear_active_connection(disconnect.connection_id);
+                            session.clear_statement_attributes_connection(disconnect.connection_id);
                             session.nocount.remove(&disconnect.connection_id);
                             operation(request_id, true, "", "", disconnect.connection_id, None)
                         }
@@ -4228,6 +4503,7 @@ impl MockState {
                 session.clear_catalog_cursors_connection(free.connection_id);
                 session.clear_static_snapshots_connection(free.connection_id);
                 session.clear_active_connection(free.connection_id);
+                session.clear_statement_attributes_connection(free.connection_id);
                 session.nocount.remove(&free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
@@ -5085,6 +5361,12 @@ impl MockState {
                     describe_param_failure(request_id, "HY010", "statement is not prepared")
                 }
             }
+            request::Body::SetAttribute(set) => {
+                set_attribute_reply(request_id, &mode, &mut session, set)
+            }
+            request::Body::GetAttribute(get) => {
+                get_attribute_reply(request_id, &mode, &session, get)
+            }
             request::Body::FreeStmt(free) => {
                 session
                     .pending_fetch
@@ -5100,6 +5382,9 @@ impl MockState {
                     .remove(&(free.connection_id, free.statement_id));
                 session
                     .direct_executed
+                    .remove(&(free.connection_id, free.statement_id));
+                session
+                    .statement_attributes
                     .remove(&(free.connection_id, free.statement_id));
                 session.deactivate(free.connection_id, free.statement_id);
                 if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {

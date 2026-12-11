@@ -146,18 +146,19 @@ fn get_diag_rec_w_through_the_dll() {
         );
         assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
 
-        // Step 1: an unknown statement attribute records HY092; the wide read
-        // returns five units plus NUL, the UTF-16 host message, native 0, and
-        // the full unit count.
+        // Step 1: setting a read-only statement attribute records HY092; the
+        // wide read returns five units plus NUL, the UTF-16 host message,
+        // native 0, and the full unit count.
         assert_eq!(
-            set_stmt_attr(stmt, 1234, std::ptr::null_mut(), 0),
+            set_stmt_attr(stmt, SQL_ATTR_ROW_NUMBER, std::ptr::null_mut(), 0),
             SQL_ERROR
         );
-        let hy092 = "Invalid attribute/option identifier: 1234";
+        let hy092 =
+            "Invalid attribute/option identifier: SQL_ATTR_ROW_NUMBER is a read-only attribute";
         let hy092_units: Vec<u16> = hy092.encode_utf16().collect();
         let mut state = [0xFFFFu16; 6];
         let mut native_error: i32 = -1;
-        let mut message = [0u16; 64];
+        let mut message = [0u16; 128];
         let mut length: i16 = -1;
         assert_eq!(
             get_diag_rec_w(
@@ -283,7 +284,7 @@ fn get_diag_rec_w_through_the_dll() {
         // state and (ASCII) message text.
         let mut ansi_state = [0u8; 6];
         let mut ansi_native: i32 = -1;
-        let mut ansi_message = [0u8; 64];
+        let mut ansi_message = [0u8; 128];
         let mut ansi_length: i16 = -1;
         assert_eq!(
             get_diag_rec(
@@ -300,7 +301,7 @@ fn get_diag_rec_w_through_the_dll() {
         );
         let mut wide_state = [0xFFFFu16; 6];
         let mut wide_native: i32 = -1;
-        let mut wide_message = [0u16; 64];
+        let mut wide_message = [0u16; 128];
         let mut wide_length: i16 = -1;
         assert_eq!(
             get_diag_rec_w(
@@ -1079,9 +1080,9 @@ fn get_diag_field_w_through_the_dll() {
             *b"01S02"
         );
 
-        // Step 4: an unknown statement attribute records HY092.
+        // Step 4: setting a read-only statement attribute records HY092.
         assert_eq!(
-            set_stmt_attr(stmt, 1234, std::ptr::null_mut(), 0),
+            set_stmt_attr(stmt, SQL_ATTR_ROW_NUMBER, std::ptr::null_mut(), 0),
             SQL_ERROR
         );
 
@@ -1150,10 +1151,12 @@ fn get_diag_field_w_through_the_dll() {
         );
         assert_eq!(return_code, SQL_ERROR);
 
-        // Step 5: the message reports 82 bytes for 41 units.
-        let hy092 = wide("Invalid attribute/option identifier: 1234");
-        assert_eq!(hy092.len(), 42);
-        let mut message = [0xFFFFu16; 64];
+        // Step 5: the message reports two bytes per UTF-16 unit.
+        let hy092 = wide(
+            "Invalid attribute/option identifier: SQL_ATTR_ROW_NUMBER is a read-only attribute",
+        );
+        let message_units = hy092.len() - 1;
+        let mut message = [0xFFFFu16; 128];
         let mut length: i16 = -7;
         assert_eq!(
             get_diag_field_w(
@@ -1162,13 +1165,13 @@ fn get_diag_field_w_through_the_dll() {
                 1,
                 SQL_DIAG_MESSAGE_TEXT,
                 message.as_mut_ptr().cast(),
-                128,
+                256,
                 &mut length,
             ),
             SQL_SUCCESS
         );
         assert_eq!(&message[..hy092.len()], hy092.as_slice());
-        assert_eq!(length, 82);
+        assert_eq!(length, message_units as i16 * 2);
 
         // Step 6: NATIVE writes the stored integer and ignores BufferLength.
         let mut native_error: i32 = -1;
@@ -1615,11 +1618,15 @@ fn get_diag_field_w_through_the_dll() {
         assert_eq!(length, -7);
 
         // Step 15: ANSI and wide reads of the same HY092 record agree on the
-        // text; the ANSI form reports 5/41 bytes, the wide form 10/82.
+        // text; the ANSI form reports byte counts, the wide form two bytes per
+        // unit.
         assert_eq!(
-            set_stmt_attr(stmt, 1234, std::ptr::null_mut(), 0),
+            set_stmt_attr(stmt, SQL_ATTR_ROW_NUMBER, std::ptr::null_mut(), 0),
             SQL_ERROR
         );
+        let expected_message =
+            "Invalid attribute/option identifier: SQL_ATTR_ROW_NUMBER is a read-only attribute";
+        let expected_bytes = expected_message.len();
         let mut ansi_state = [0u8; 6];
         let mut ansi_length: i16 = -1;
         assert_eq!(
@@ -1637,7 +1644,7 @@ fn get_diag_field_w_through_the_dll() {
         assert_eq!(&ansi_state[..5], b"HY092");
         assert_eq!(ansi_state[5], 0);
         assert_eq!(ansi_length, 5);
-        let mut ansi_message = [0u8; 64];
+        let mut ansi_message = [0u8; 128];
         let mut ansi_message_length: i16 = -1;
         assert_eq!(
             get_diag_field(
@@ -1646,15 +1653,15 @@ fn get_diag_field_w_through_the_dll() {
                 1,
                 SQL_DIAG_MESSAGE_TEXT,
                 ansi_message.as_mut_ptr().cast(),
-                64,
+                128,
                 &mut ansi_message_length,
             ),
             SQL_SUCCESS
         );
-        assert_eq!(ansi_message_length, 41);
+        assert_eq!(ansi_message_length as usize, expected_bytes);
         assert_eq!(
             &ansi_message[..ansi_message_length as usize],
-            b"Invalid attribute/option identifier: 1234"
+            expected_message.as_bytes()
         );
 
         let mut wide_state = [0xFFFFu16; 6];
@@ -1677,7 +1684,7 @@ fn get_diag_field_w_through_the_dll() {
         }
         assert_eq!(wide_state[5], 0);
 
-        let mut wide_message = [0xFFFFu16; 64];
+        let mut wide_message = [0xFFFFu16; 128];
         let mut wide_length: i16 = -1;
         assert_eq!(
             get_diag_field_w(
@@ -1686,12 +1693,12 @@ fn get_diag_field_w_through_the_dll() {
                 1,
                 SQL_DIAG_MESSAGE_TEXT,
                 wide_message.as_mut_ptr().cast(),
-                128,
+                256,
                 &mut wide_length,
             ),
             SQL_SUCCESS
         );
-        assert_eq!(wide_length, 82);
+        assert_eq!(wide_length as usize, expected_bytes * 2);
         let ansi_units: Vec<u16> = ansi_message[..ansi_message_length as usize]
             .iter()
             .map(|byte| u16::from(*byte))

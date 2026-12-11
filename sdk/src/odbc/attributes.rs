@@ -1,21 +1,22 @@
 //! Host-local statement and connection attributes.
 //!
 //! `SQLSetStmtAttr`/`SQLGetStmtAttr` and `SQLSetConnectAttr`/
-//! `SQLGetConnectAttr` are host-local: the values are recorded on the object
-//! and no sidecar frame is sent ([ADR 0003](../../../docs/adr/0003-odbc-object-model.md)).
+//! `SQLGetConnectAttr` split the attribute set ([ADR
+//! 0012](../../../docs/adr/0012-attribute-passthrough.md)). The host answers
+//! the attributes its own machinery needs ([`StatementAttributes`] and the
+//! statement descriptor headers) locally; every other statement attribute is
+//! forwarded to the sidecar. The connection attributes stay host-local in this
+//! slice.
 //!
-//! The tables below are the whole policy:
+//! The tables below are the host-owned policy:
 //!
 //! - an attribute whose behavior the host honors is stored and read back;
 //!   `SQL_ATTR_MAX_ROWS` caps the cursor, and the row bind type, bind offset
 //!   pointer, row array size, row status pointer, and rows-fetched pointer are
 //!   stored in the statement's implicit descriptors;
-//! - an attribute with a fixed value the host already provides reads back that
-//!   value and rejects any other with `HYC00`;
-//! - an attribute that is defined but whose behavior is not implemented is
-//!   `HYC00`;
 //! - a read-only attribute rejects a set and reads back its live value;
-//! - anything else is not an attribute this driver defines (`HY092`).
+//! - a forwarded identifier is [`AttributeError::Unknown`] here, so the FFI
+//!   adapter sends it to the sidecar instead.
 //!
 //! `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_ROW_ARRAY_SIZE` are the stored attributes
 //! with behavior: the cursor returns at most the row limit per result set and
@@ -181,7 +182,6 @@ pub(crate) fn set_rows_fetched_ptr(ird: &Descriptor, pointer: usize) {
 /// The statement attributes the host can honor or report.
 pub struct StatementAttributes {
     max_rows: AtomicUsize,
-    noscan: AtomicIsize,
     retrieve_data: AtomicIsize,
     /// The effective cursor type (forward-only or static). A static request is
     /// stored only when the connected sidecar advertises support (ADR 0010
@@ -205,7 +205,6 @@ impl StatementAttributes {
     pub fn new() -> Self {
         Self {
             max_rows: AtomicUsize::new(0),
-            noscan: AtomicIsize::new(SQL_NOSCAN_OFF),
             retrieve_data: AtomicIsize::new(SQL_RD_ON),
             cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
             requested_cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
@@ -213,6 +212,32 @@ impl StatementAttributes {
             sensitivity: AtomicIsize::new(SQL_SENSITIVITY_UNSPECIFIED),
             query_timeout: AtomicIsize::new(0),
         }
+    }
+
+    /// Whether the host answers this statement attribute locally. Every other
+    /// identifier is forwarded to the sidecar (ADR 0012 decision 3).
+    pub fn owns(attribute: SQLINTEGER) -> bool {
+        matches!(
+            attribute,
+            SQL_ATTR_MAX_ROWS
+                | SQL_ATTR_QUERY_TIMEOUT
+                | SQL_ATTR_RETRIEVE_DATA
+                | SQL_ATTR_CURSOR_TYPE
+                | SQL_ATTR_CURSOR_SCROLLABLE
+                | SQL_ATTR_CURSOR_SENSITIVITY
+                | SQL_ATTR_CONCURRENCY
+                | SQL_ATTR_ROW_BIND_TYPE
+                | SQL_ATTR_ROW_BIND_OFFSET_PTR
+                | SQL_ATTR_ROW_ARRAY_SIZE
+                | SQL_ROWSET_SIZE
+                | SQL_ATTR_ROW_STATUS_PTR
+                | SQL_ATTR_ROWS_FETCHED_PTR
+                | SQL_ATTR_APP_ROW_DESC
+                | SQL_ATTR_APP_PARAM_DESC
+                | SQL_ATTR_IMP_ROW_DESC
+                | SQL_ATTR_IMP_PARAM_DESC
+                | SQL_ATTR_ROW_NUMBER
+        )
     }
 
     /// The `SQL_ATTR_MAX_ROWS` limit; 0 means unlimited.
@@ -299,15 +324,6 @@ impl StatementAttributes {
                 self.max_rows.store(value as usize, Ordering::Release);
                 Ok(AttributeSet::Applied)
             }
-            SQL_ATTR_NOSCAN => match value {
-                SQL_NOSCAN_OFF | SQL_NOSCAN_ON => {
-                    self.noscan.store(value, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_NOSCAN does not accept {value}"
-                ))),
-            },
             SQL_ATTR_RETRIEVE_DATA => match value {
                 SQL_RD_OFF | SQL_RD_ON => {
                     self.retrieve_data.store(value, Ordering::Release);
@@ -329,22 +345,6 @@ impl StatementAttributes {
                 self.query_timeout.store(value, Ordering::Release);
                 Ok(AttributeSet::Applied)
             }
-            SQL_ATTR_USE_BOOKMARKS => match value {
-                SQL_UB_OFF => Ok(AttributeSet::Applied),
-                SQL_UB_ON => Err(AttributeError::Unsupported("bookmarks are not implemented")),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_USE_BOOKMARKS does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_ASYNC_ENABLE => match value {
-                SQL_ASYNC_ENABLE_OFF => Ok(AttributeSet::Applied),
-                SQL_ASYNC_ENABLE_ON => Err(AttributeError::Unsupported(
-                    "asynchronous execution is not implemented",
-                )),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_ASYNC_ENABLE does not accept {value}"
-                ))),
-            },
             SQL_ATTR_CURSOR_TYPE => match value {
                 SQL_CURSOR_FORWARD_ONLY => {
                     self.requested_cursor_type
@@ -451,45 +451,8 @@ impl StatementAttributes {
                     "SQL_ATTR_CURSOR_SENSITIVITY does not accept {value}"
                 ))),
             },
-            SQL_ATTR_KEYSET_SIZE => match value {
-                0 => Ok(AttributeSet::Applied),
-                value if value > 0 => Ok(AttributeSet::Substituted(
-                    "no keyset cursor exists; the keyset size is substituted with 0",
-                )),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_KEYSET_SIZE does not accept {value}"
-                ))),
-            },
-            SQL_ATTR_ENABLE_AUTO_IPD => match value {
-                0 => Ok(AttributeSet::Applied),
-                1 => Err(AttributeError::Unsupported(
-                    "automatic IPD population is not implemented",
-                )),
-                _ => Err(AttributeError::InvalidValue(format!(
-                    "SQL_ATTR_ENABLE_AUTO_IPD does not accept {value}"
-                ))),
-            },
             SQL_ATTR_ROW_NUMBER => Err(AttributeError::ReadOnly(
                 "SQL_ATTR_ROW_NUMBER is a read-only attribute",
-            )),
-            SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
-                "metadata identifiers are not implemented",
-            )),
-            SQL_ATTR_MAX_LENGTH => Err(AttributeError::Unsupported(
-                "SQL_ATTR_MAX_LENGTH is not implemented",
-            )),
-            SQL_ATTR_SIMULATE_CURSOR => Err(AttributeError::Unsupported(
-                "SQL_ATTR_SIMULATE_CURSOR is not implemented",
-            )),
-            SQL_ATTR_FETCH_BOOKMARK_PTR
-            | SQL_ATTR_PARAM_BIND_OFFSET_PTR
-            | SQL_ATTR_PARAM_BIND_TYPE
-            | SQL_ATTR_PARAM_OPERATION_PTR
-            | SQL_ATTR_PARAM_STATUS_PTR
-            | SQL_ATTR_PARAMS_PROCESSED_PTR
-            | SQL_ATTR_PARAMSET_SIZE
-            | SQL_ATTR_ROW_OPERATION_PTR => Err(AttributeError::Unsupported(
-                "parameter arrays and bookmarks are not implemented",
             )),
             SQL_ATTR_APP_ROW_DESC
             | SQL_ATTR_APP_PARAM_DESC
@@ -507,36 +470,12 @@ impl StatementAttributes {
         let integer = |value: isize| Ok(AttributeValue::Integer(value));
         match attribute {
             SQL_ATTR_MAX_ROWS => integer(self.max_rows.load(Ordering::Acquire) as isize),
-            SQL_ATTR_NOSCAN => integer(self.noscan.load(Ordering::Acquire)),
             SQL_ATTR_RETRIEVE_DATA => integer(self.retrieve_data.load(Ordering::Acquire)),
             SQL_ATTR_QUERY_TIMEOUT => integer(self.query_timeout.load(Ordering::Acquire)),
-            SQL_ATTR_USE_BOOKMARKS => integer(SQL_UB_OFF),
-            SQL_ATTR_ASYNC_ENABLE => integer(SQL_ASYNC_ENABLE_OFF),
             SQL_ATTR_CURSOR_TYPE => integer(self.cursor_type.load(Ordering::Acquire)),
             SQL_ATTR_CONCURRENCY => integer(SQL_CONCUR_READ_ONLY),
             SQL_ATTR_CURSOR_SCROLLABLE => integer(self.scrollable.load(Ordering::Acquire)),
             SQL_ATTR_CURSOR_SENSITIVITY => integer(self.sensitivity.load(Ordering::Acquire)),
-            SQL_ATTR_KEYSET_SIZE => integer(0),
-            SQL_ATTR_ENABLE_AUTO_IPD => integer(0),
-            SQL_ATTR_METADATA_ID => Err(AttributeError::Unsupported(
-                "metadata identifiers are not implemented",
-            )),
-            SQL_ATTR_MAX_LENGTH => Err(AttributeError::Unsupported(
-                "SQL_ATTR_MAX_LENGTH is not implemented",
-            )),
-            SQL_ATTR_SIMULATE_CURSOR => Err(AttributeError::Unsupported(
-                "SQL_ATTR_SIMULATE_CURSOR is not implemented",
-            )),
-            SQL_ATTR_FETCH_BOOKMARK_PTR
-            | SQL_ATTR_PARAM_BIND_OFFSET_PTR
-            | SQL_ATTR_PARAM_BIND_TYPE
-            | SQL_ATTR_PARAM_OPERATION_PTR
-            | SQL_ATTR_PARAM_STATUS_PTR
-            | SQL_ATTR_PARAMS_PROCESSED_PTR
-            | SQL_ATTR_PARAMSET_SIZE
-            | SQL_ATTR_ROW_OPERATION_PTR => Err(AttributeError::Unsupported(
-                "parameter arrays and bookmarks are not implemented",
-            )),
             SQL_ATTR_APP_ROW_DESC
             | SQL_ATTR_APP_PARAM_DESC
             | SQL_ATTR_IMP_ROW_DESC
@@ -771,10 +710,6 @@ mod tests {
             Ok(AttributeValue::Integer(0))
         );
         assert_eq!(
-            attributes.get(SQL_ATTR_NOSCAN),
-            Ok(AttributeValue::Integer(SQL_NOSCAN_OFF))
-        );
-        assert_eq!(
             attributes.get(SQL_ATTR_RETRIEVE_DATA),
             Ok(AttributeValue::Integer(SQL_RD_ON))
         );
@@ -849,28 +784,50 @@ mod tests {
     }
 
     #[test]
-    fn statement_unimplemented_attributes_are_rejected() {
+    fn forwarded_attributes_are_not_host_owned() {
         let attributes = StatementAttributes::new();
-        assert_eq!(
-            attributes.set(SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
-            Err(AttributeError::Unsupported("bookmarks are not implemented"))
-        );
-        assert!(matches!(
-            attributes.set(SQL_ATTR_USE_BOOKMARKS, 99),
-            Err(AttributeError::InvalidValue(_))
-        ));
-        assert_eq!(
-            attributes.set(SQL_ATTR_METADATA_ID, 1),
-            Err(AttributeError::Unsupported(
-                "metadata identifiers are not implemented"
-            ))
-        );
-        assert_eq!(
-            attributes.get(SQL_ATTR_METADATA_ID),
-            Err(AttributeError::Unsupported(
-                "metadata identifiers are not implemented"
-            ))
-        );
+        // The forwarded set is not answered locally; the FFI adapter routes it
+        // to the sidecar.
+        for attribute in [
+            SQL_ATTR_NOSCAN,
+            SQL_ATTR_USE_BOOKMARKS,
+            SQL_ATTR_ASYNC_ENABLE,
+            SQL_ATTR_KEYSET_SIZE,
+            SQL_ATTR_ENABLE_AUTO_IPD,
+            SQL_ATTR_METADATA_ID,
+            SQL_ATTR_MAX_LENGTH,
+            SQL_ATTR_SIMULATE_CURSOR,
+            SQL_ATTR_FETCH_BOOKMARK_PTR,
+            SQL_ATTR_PARAMSET_SIZE,
+        ] {
+            assert!(!StatementAttributes::owns(attribute), "{attribute}");
+            assert_eq!(
+                attributes.set(attribute, 0),
+                Err(AttributeError::Unknown(attribute))
+            );
+            assert_eq!(
+                attributes.get(attribute),
+                Err(AttributeError::Unknown(attribute))
+            );
+        }
+        for attribute in [
+            SQL_ATTR_MAX_ROWS,
+            SQL_ATTR_QUERY_TIMEOUT,
+            SQL_ATTR_RETRIEVE_DATA,
+            SQL_ATTR_CURSOR_TYPE,
+            SQL_ATTR_CONCURRENCY,
+            SQL_ATTR_CURSOR_SCROLLABLE,
+            SQL_ATTR_CURSOR_SENSITIVITY,
+            SQL_ATTR_ROW_BIND_TYPE,
+            SQL_ATTR_ROW_ARRAY_SIZE,
+            SQL_ATTR_ROW_STATUS_PTR,
+            SQL_ATTR_ROWS_FETCHED_PTR,
+            SQL_ATTR_APP_ROW_DESC,
+            SQL_ATTR_IMP_PARAM_DESC,
+            SQL_ATTR_ROW_NUMBER,
+        ] {
+            assert!(StatementAttributes::owns(attribute), "{attribute}");
+        }
     }
 
     #[test]
@@ -1002,29 +959,6 @@ mod tests {
     }
 
     #[test]
-    fn positive_keyset_size_is_substituted_with_zero() {
-        let attributes = StatementAttributes::new();
-        assert_eq!(
-            attributes.set(SQL_ATTR_KEYSET_SIZE, 5),
-            Ok(AttributeSet::Substituted(
-                "no keyset cursor exists; the keyset size is substituted with 0"
-            ))
-        );
-        assert_eq!(
-            attributes.get(SQL_ATTR_KEYSET_SIZE),
-            Ok(AttributeValue::Integer(0))
-        );
-        assert_eq!(
-            attributes.set(SQL_ATTR_KEYSET_SIZE, 0),
-            Ok(AttributeSet::Applied)
-        );
-        assert!(matches!(
-            attributes.set(SQL_ATTR_KEYSET_SIZE, -1),
-            Err(AttributeError::InvalidValue(_))
-        ));
-    }
-
-    #[test]
     fn closing_a_cursor_restores_the_requested_cursor_type() {
         let attributes = StatementAttributes::new();
         assert_eq!(
@@ -1071,10 +1005,6 @@ mod tests {
         assert_eq!(
             attributes.get(SQL_ATTR_CONCURRENCY),
             Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
-        );
-        assert_eq!(
-            attributes.set(SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
-            Ok(AttributeSet::Applied)
         );
         assert_eq!(
             attributes.set(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_FORWARD_ONLY),

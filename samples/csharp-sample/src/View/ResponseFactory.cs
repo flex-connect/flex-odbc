@@ -263,6 +263,56 @@ public static class ResponseFactory
         };
     }
 
+    /// <summary>A successful <c>attribute</c> reply, carrying a get value.</summary>
+    public static AttributeResponse AttributeSuccess(ulong? value)
+    {
+        var reply = new AttributeResponse
+        {
+            Success = true,
+            Status = OperationStatus.Success,
+        };
+        if (value.HasValue)
+        {
+            reply.Integer = value.Value;
+        }
+        return reply;
+    }
+
+    /// <summary>A successful <c>attribute</c> reply that substituted a value (01S02).</summary>
+    public static AttributeResponse AttributeWarning(ulong value)
+    {
+        return new AttributeResponse
+        {
+            Success = true,
+            SqlState = "01S02",
+            ErrorMessage = "Option value changed: the keyset size is substituted with 0",
+            Status = OperationStatus.SuccessWithInfo,
+            Integer = value,
+        };
+    }
+
+    /// <summary>A failed <c>attribute</c> reply.</summary>
+    public static AttributeResponse AttributeFailure(string sqlState, string message)
+    {
+        return new AttributeResponse
+        {
+            Success = false,
+            SqlState = sqlState,
+            ErrorMessage = message,
+            Status = OperationStatus.Error,
+        };
+    }
+
+    public static Response Attribute(ulong requestId, AttributeResponse attribute)
+    {
+        return new Response
+        {
+            ProtocolVersion = ProtocolVersion,
+            RequestId = requestId,
+            Attribute = attribute,
+        };
+    }
+
     /// <summary>
     /// A refusal for a <c>CancelRequest</c> that arrived despite the
     /// handshake advertising no support (no worker exists in this sample).

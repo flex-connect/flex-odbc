@@ -3662,6 +3662,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Statement and connection attributes (Phase 5)
 
+### 2026-12-11 — `.claude/rules` still say statement attributes are host-local — open
+- Found by: architect, while landing the ADR 0012 statement-attribute sidecar
+  pass-through (Phase 5)
+- Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr`/`SQLGetStmtAttr`
+  bullet says both are host-local and send nothing to the sidecar, and lists
+  `SQL_ATTR_NOSCAN`, bookmarks, async, keyset size, `SQL_ATTR_METADATA_ID`,
+  `SQL_ATTR_MAX_LENGTH`, `SQL_ATTR_SIMULATE_CURSOR`, and the parameter-array
+  group as host-owned substitutions or `HYC00`. The landed host answers only
+  `SQL_ATTR_MAX_ROWS`, `SQL_ATTR_QUERY_TIMEOUT`, `SQL_ATTR_RETRIEVE_DATA`, the
+  cursor family, the ARD/IRD headers and output pointers, the descriptor
+  attributes, and `SQL_ATTR_ROW_NUMBER` locally, and forwards every other
+  statement attribute by raw id and value; the sidecar owns the forwarded
+  policy. `.claude/rules/wire-protocol.md` omits `set_attribute = 38` /
+  `get_attribute = 39` from its request envelope list and `attribute = 16` from
+  its reply list.
+- Expected: the rule files track the landed surface.
+- Needed: apply the updates when writes under `.claude/` are permitted; the
+  harness's sensitive-file guard denies architect writes. No code change.
+
 ### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — resolved (2026-12-09 closeout)
 - Found by: odbc-tester, while capturing the explicit application-descriptor
   assignment (Phase 5)

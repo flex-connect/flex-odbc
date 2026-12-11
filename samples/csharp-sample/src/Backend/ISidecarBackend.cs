@@ -24,6 +24,18 @@ public interface ISidecarBackend
     OperationResponse FreeConnect(ulong connectionId);
     RefreshAuthResponse RefreshAuth(ulong connectionId, OAuth2Auth? auth);
     OperationResponse FreeStmt(ulong connectionId, ulong statementId);
+    /// <summary>
+    /// Store one forwarded statement attribute by its raw ODBC identifier and
+    /// value; the backend owns the policy (ADR 0012 decision 3). A null
+    /// <paramref name="integer"/> is a non-integer or missing value.
+    /// </summary>
+    AttributeResponse SetAttribute(
+        ulong connectionId,
+        ulong statementId,
+        int attribute,
+        ulong? integer);
+    /// <summary>Read one forwarded statement attribute by its raw identifier.</summary>
+    AttributeResponse GetAttribute(ulong connectionId, ulong statementId, int attribute);
     OperationResponse Prepare(ulong connectionId, ulong statementId, string query);
     DescribeParamResponse DescribeParam(
         ulong connectionId,

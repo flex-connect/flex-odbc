@@ -7,8 +7,8 @@ use flex_odbc_proto::tonic::codegen::async_trait;
 use flex_odbc_proto::tonic::metadata::MetadataMap;
 use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse, Status};
 use flex_odbc_proto::{
-    CancelResponse, DescribeParamResponse, GetInfoResponse, OperationResponse, OperationStatus,
-    Request, Response, request, response,
+    AttributeResponse, CancelResponse, DescribeParamResponse, GetInfoResponse, OperationResponse,
+    OperationStatus, Request, Response, request, response,
 };
 
 use crate::AuthToken;
@@ -141,12 +141,16 @@ enum ReplyShape {
     Operation,
     GetInfo,
     DescribeParam,
+    Attribute,
 }
 
 fn reply_shape(request: &Request) -> ReplyShape {
     match &request.body {
         Some(request::Body::GetInfo(_)) => ReplyShape::GetInfo,
         Some(request::Body::DescribeParam(_)) => ReplyShape::DescribeParam,
+        Some(request::Body::SetAttribute(_)) | Some(request::Body::GetAttribute(_)) => {
+            ReplyShape::Attribute
+        }
         _ => ReplyShape::Operation,
     }
 }
@@ -165,6 +169,13 @@ fn cancelled_response(request_id: u64, shape: ReplyShape) -> Response {
             sql_state: "HY008".to_owned(),
             error_message: "the operation was cancelled".to_owned(),
             parameter: None,
+        }),
+        ReplyShape::Attribute => response::Body::Attribute(AttributeResponse {
+            success: false,
+            sql_state: "HY008".to_owned(),
+            error_message: "the operation was cancelled".to_owned(),
+            status: OperationStatus::Error as i32,
+            value: None,
         }),
         ReplyShape::Operation => response::Body::Operation(OperationResponse {
             success: false,

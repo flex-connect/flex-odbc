@@ -3,8 +3,10 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    Column, DescribeParamRequest, ExecDirectRequest, ExecuteRequest, FetchRequest, FreeStmtRequest,
-    OperationStatus, Page, PrepareRequest, Row, request, response,
+    AttributeResponse, AttributeScope, Column, DescribeParamRequest, ExecDirectRequest,
+    ExecuteRequest, FetchRequest, FreeStmtRequest, GetAttributeRequest, OperationStatus, Page,
+    PrepareRequest, Row, SetAttributeRequest, attribute_response, request, response,
+    set_attribute_request,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
@@ -25,8 +27,9 @@ use crate::odbc::*;
 use crate::platform::encode_ansi;
 
 use super::common::{
-    guard_with_handle, handle_operation, handle_operation_ref, handle_request_failure,
-    operation_status, operation_succeeded, set_attribute_error, write_attribute_output,
+    guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
+    handle_request_failure, operation_status, operation_succeeded, set_attribute_error,
+    write_attribute_output,
 };
 use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
@@ -5806,6 +5809,94 @@ fn set_app_descriptor(
     SQL_SUCCESS
 }
 
+/// Send one forwarded statement attribute request under the statement's
+/// `SQL_ATTR_QUERY_TIMEOUT` deadline and return the reply (ADR 0012 decision 6).
+///
+/// No registry or object lock is held across the round trip; the caller owns
+/// the statement and environment handles.
+fn attribute_reply(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    body: request::Body,
+) -> Result<AttributeResponse, SQLRETURN> {
+    match env.request(body, stmt.attributes.query_timeout()) {
+        Ok(response::Body::Attribute(reply)) => Ok(reply),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to an attribute request",
+            );
+            Err(SQL_ERROR)
+        }
+        Err(error) => Err(handle_request_failure(
+            &stmt.diags,
+            env,
+            &error,
+            "HYT01",
+            "08S01",
+            "Sidecar communication failed",
+        )),
+    }
+}
+
+/// Forward a statement attribute set to the sidecar by its raw identifier and
+/// value (ADR 0012 decision 3); the sidecar owns the policy.
+fn forward_set_attribute(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    connection_id: u64,
+    statement_id: u64,
+    attribute: SQLINTEGER,
+    value_pointer: SQLPOINTER,
+) -> SQLRETURN {
+    let body = request::Body::SetAttribute(SetAttributeRequest {
+        scope: AttributeScope::Statement as i32,
+        connection_id,
+        statement_id,
+        attribute,
+        value: Some(set_attribute_request::Value::Integer(
+            value_pointer as usize as u64,
+        )),
+    });
+    match attribute_reply(stmt, env, body) {
+        Ok(reply) => handle_attribute_reply(&stmt.diags, &reply),
+        Err(code) => code,
+    }
+}
+
+/// Forward a statement attribute get and return the reply's value. A success
+/// reply without a value is malformed and `HY000`.
+fn forward_get_attribute(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    connection_id: u64,
+    statement_id: u64,
+    attribute: SQLINTEGER,
+) -> Result<AttributeValue, SQLRETURN> {
+    let body = request::Body::GetAttribute(GetAttributeRequest {
+        scope: AttributeScope::Statement as i32,
+        connection_id,
+        statement_id,
+        attribute,
+    });
+    let reply = attribute_reply(stmt, env, body)?;
+    match handle_attribute_reply(&stmt.diags, &reply) {
+        SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => match reply.value {
+            Some(attribute_response::Value::Integer(value)) => {
+                Ok(AttributeValue::Integer(value as isize))
+            }
+            Some(attribute_response::Value::Text(text)) => Ok(AttributeValue::Text(text)),
+            Some(attribute_response::Value::Null(_)) | None => {
+                stmt.diags
+                    .set("HY000", 0, "The sidecar returned no attribute value");
+                Err(SQL_ERROR)
+            }
+        },
+        code => Err(code),
+    }
+}
+
 /// Shared body of `SQLSetStmtAttr` / `SQLSetStmtAttrW`.
 unsafe fn set_stmt_attr(
     statement_handle: SQLHSTMT,
@@ -5913,6 +6004,26 @@ unsafe fn set_stmt_attr(
             return SQL_SUCCESS;
         }
         _ => {}
+    }
+
+    // Every remaining identifier is forwarded to the sidecar, which owns its
+    // validation, storage, substitution, and readback (ADR 0012 decision 3).
+    // The host never pre-checks a forwarded value; a rejection is mapped from
+    // the reply.
+    if !attributes::StatementAttributes::owns(attribute) {
+        let Some(env) = handles::get_env(dbc.env) else {
+            stmt.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+        return forward_set_attribute(
+            &stmt,
+            &env,
+            dbc.connection_id,
+            stmt_id as u64,
+            attribute,
+            value_pointer,
+        );
     }
 
     // Every statement attribute this host accepts is an integer (or a
@@ -6047,10 +6158,20 @@ unsafe fn get_stmt_attr(
                 return SQL_ERROR;
             }
         }
-    } else {
+    } else if attributes::StatementAttributes::owns(attribute) {
         match stmt.attributes.get(attribute) {
             Ok(value) => value,
             Err(error) => return set_attribute_error(&stmt.diags, error),
+        }
+    } else {
+        let Some(env) = handles::get_env(dbc.env) else {
+            stmt.diags
+                .set("08001", 0, "The environment is not available");
+            return SQL_ERROR;
+        };
+        match forward_get_attribute(&stmt, &env, dbc.connection_id, stmt_id as u64, attribute) {
+            Ok(value) => value,
+            Err(code) => return code,
         }
     };
     // SAFETY: forwarded from the caller.
