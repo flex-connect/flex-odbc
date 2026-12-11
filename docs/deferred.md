@@ -2876,7 +2876,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-11 — SQLSRV32 continues a character part read across C targets — open (deviation)
 - Found by: tester, while capturing the SQLGetData read state (Phase 2)
 - Observed: `get_data_read_state_character_targets` reads `"Alice"` as
-  `SQL_C_CHAR` in a 4-byte buffer (`"Ali"`, indicator 5), then reads the same
+  `SQL_C_CHAR` in a 4-byte buffer (`"Al"`, indicator 8), then reads the same
   column as `SQL_C_WCHAR`; SQLSRV32 continues the part and returns `"ice"`
   (indicator 6). The host restarts the part read for a different target, so the
   second call returns the wide text from the beginning.
@@ -2913,6 +2913,67 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   every target. The host follows the reference.
 - Needed: the scenario is `PENDING_REPLAY` with the deviation reason; do not
   validate the target/source pair before the NULL check.
+
+### 2026-12-11 — GUID source truncation returns 01004 instead of 22003 — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `to_c.rs` converts a GUID source to `SQL_C_CHAR`/`SQL_C_WCHAR` with
+  right truncation (`01004`) when `BufferLength < 37`, and to `SQL_C_BINARY`
+  with `01004` when `BufferLength < 16`.
+- Expected: the [SQL to C: GUID](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-guid?view=sql-server-ver17)
+  table requires `22003` and leaves the target undefined when the full form
+  does not fit.
+- Needed: a GUID-specific buffer rule returning `22003`; no captured scenario
+  exercises a short buffer.
+
+### 2026-12-11 — SQL_C_BINARY accepts only the binary source family — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `SQL_C_BINARY` converts only a `SqlValue::Binary` source; a
+  character or exact-numeric source is `07006`.
+- Expected: the SQL-to-C Character and Numeric tables define character and
+  exact-numeric to `SQL_C_BINARY`; the host should convert them or return
+  `HYC00` for a reference-defined conversion it does not implement.
+- Needed: convert those sources to raw bytes, or return `HYC00`; no captured
+  scenario exercises the pair.
+
+### 2026-12-11 — Exact numeric to a single-field interval C type is 07006 — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: an exact numeric source to a single-field `SQL_C_INTERVAL_*` target
+  returns `07006`.
+- Expected: the SQL-to-C Numeric table defines the conversion with `22015` for
+  leading-field loss and `01S07` for fractional truncation.
+- Needed: implement the conversion; no captured scenario exercises it.
+
+### 2026-12-11 — Mismatched date/time text to a temporal struct succeeds with defaults — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: time-only text to `SQL_C_TYPE_DATE` and date-only text to
+  `SQL_C_TYPE_TIME` succeed with default fields; time-only text to
+  `SQL_C_TYPE_TIMESTAMP` uses 1970-01-01 for the date.
+- Expected: the SQL-to-C Character table requires `22018` for a value that is
+  not a valid literal of the target, and its timestamp footnote uses the
+  current date for a time-only value.
+- Needed: reject the mismatched values with `22018` and use the current date;
+  no captured scenario exercises them.
+
+### 2026-12-11 — Character to SQL_C_NUMERIC rejects more than 19 digits — open
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: `numeric.rs` parses the character magnitude through `i64` and
+  returns `22003` above 19 digits, though `SQL_NUMERIC_STRUCT`'s 16-byte
+  magnitude holds up to 38 digits.
+- Expected: the [SQL to C: Numeric](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17)
+  table converts the full precision of the target.
+- Needed: parse the numeric-struct magnitude into `u128`; no captured scenario
+  exercises more than 19 digits.
+
+### 2026-12-11 — Invalid datetime text: SQLGetData 22007 vs SQL-to-C Character 22018 — open (reference conflict)
+- Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
+- Observed: the SQLGetData SQLSTATE table's `22007` covers a character column
+  returned to a date/time/timestamp structure with an invalid value; the SQL
+  to C: Character appendix names `22018` for the same case. The spec and the
+  host use `22007`.
+- Expected: the two reference pages conflict; `22007` is the SQLGetData-specific
+  answer and is kept.
+- Needed: record the conflict in the spec's Conflicts / pending section; no
+  behavior change unless the reference is clarified.
 
 ## SQLFreeStmt (Phase 0)
 
