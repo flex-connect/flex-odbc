@@ -292,10 +292,67 @@ is not. The security model is part of the transport, not an optional layer:
   server does not write protocol bytes to stdout.
 
 Explicitly out of this ADR: certificate management UI, token provisioning
-mechanics for a particular deployment, authorization policy language, and
-remote audit-log shipping. ADR 0008 fixes the client-side property keys,
+mechanics for a particular deployment, a policy language, and remote
+audit-log shipping. ADR 0008 fixes the client-side property keys,
 material shapes, endpoint scheme rules, auth-failure SQLSTATEs, and the
 abort/recv guarantee for the model above.
+
+### 4a. Server-side authorization decision point
+
+Authentication answers "may this channel call the sidecar"; authorization
+answers "may this authenticated caller make this request". The host never
+authorizes: it authenticates to the sidecar and forwards the ODBC request. The
+server SDKs expose one decision point in the dispatch path, after transport
+authentication and before the application session sees the request.
+
+- **Identity.** The decision point receives the authenticated identity the
+  listener established: `method` (`bearer_token`, `mutual_tls`, or both) and
+  the listener's configured `principal` (CLI `--principal`, default
+  `sidecar`). A bearer token is a shared secret and a client CA admits any
+  certificate it signed, so v1 identifies the listener's authenticated client
+  population, not an individual caller. Deployments that need per-caller
+  identity run one listener per principal. Per-certificate subject identity is
+  not adopted in v1.
+- **Request context.** The decision point receives the operation name (the
+  frozen `driver.proto` entry name), the connection and statement ids when the
+  request carries them, and, for `connect` only, the raw connection string.
+  The connection string is the data-source context and may contain credentials;
+  it is passed to the in-process policy and never logged. Later calls carry ids
+  because the data source was decided at `connect`.
+- **Governed and exempt requests.** The decision point governs `connect`,
+  `prepare`, `execute`, `exec_direct`, `fetch`, `get_info`, the catalog
+  requests, `describe_param`, `set_attribute`, `get_attribute`, and
+  `refresh_auth`. Session lifecycle, teardown, and control entries are always
+  dispatched so a deny can never strand a session: `hello`, `alloc_env`,
+  `free_env`, `alloc_connect`, `set_env_attr`, `disconnect`, `free_connect`,
+  `free_stmt`, `auth_config`, and `cancel`.
+- **Denial.** A deny synthesizes the request's ordinary reply shape
+  (`OperationResponse`, `GetInfoResponse`, `DescribeParamResponse`, or
+  `AttributeResponse`) with `success = false`, `status = ERROR` where the
+  message has one, `sql_state = "42000"`, and a fixed message
+  (`Request denied by the server authorization policy`). The policy's reason is
+  audit-only and never crosses the wire. `42000` is the ODBC "syntax error or
+  access violation" state. `28000` is not used: it is the credential and
+  authorization-specification rejection, and the host treats it as an OAuth2
+  access-token rejection (cache eviction and refresh), so a policy denial must
+  not reuse it. The denial adds no proto field, no capability bit, and no host
+  change; the host forwards `42000` like any sidecar SQLSTATE.
+- **Audit.** With a policy configured, the server SDK writes one stderr line
+  per decision (allow and deny):
+  `<prefix> authorization decision=<allow|deny> principal=<name>
+  method=<method> operation=<name> connection_id=<id|-> statement_id=<id|->
+  reason=<text|->`, where `<prefix>` is `flex-odbc-server`, `csharp-sidecar`,
+  or `java-sidecar`. It never contains the bearer token, the `authorization`
+  metadata value, PEM or key bytes, the connection string, or any credential
+  value. Principal and reason are sanitized (control characters replaced,
+  length bounded) and the reason is operator-supplied. Without a policy there
+  is no per-call audit line and every governed request is allowed, preserving
+  the pre-authorization behavior.
+- **Policy contract.** A policy is synchronous, in-process, and must be cheap
+  and non-blocking; an external policy decision service is out of scope. The
+  SDK ships no allow-list language, role model, or configuration file.
+
+Remote audit-log shipping remains operator-owned and outside this repository.
 
 ### 5. One environment, one session, one channel
 

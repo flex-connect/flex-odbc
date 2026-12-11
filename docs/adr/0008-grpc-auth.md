@@ -311,8 +311,13 @@ Recorded here and in `docs/deferred.md`-style terms; none is required to
 implement the host client:
 
 - Authorization policy: which authenticated principal may submit SQL or use
-  the sidecar's stored DSN, UID, and PWD.
-- Audit-log shipping.
+  the sidecar's stored DSN, UID, and PWD. Settled in ADR 0007 §4a as a
+  server-SDK decision point over the listener principal and request context;
+  the host still never authorizes.
+- Audit-log shipping. The decision audit is local stderr (ADR 0007 §4a);
+  shipping it to a remote collector remains operator-owned.
+- Per-certificate client identity (the TLS subject) beyond the listener
+  principal is not adopted in v1 (ADR 0007 §4a).
 - Server-side listener and credential configuration keys; the Rust/C#/Java
   server SDK tasks own those.
 - Encrypted private keys, passphrase sources, and a Windows certificate-store

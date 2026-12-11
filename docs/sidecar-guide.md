@@ -248,6 +248,59 @@ redacts `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` in
 diagnostics, trace, `Debug`, recorded HTTP bodies, and the `SQLDriverConnect`
 output string (`***`).
 
+# 5a. Server-side authorization decision point
+
+Authentication and authorization are separate. The transport authenticates the
+channel (TLS mutual auth, bearer token, or both) before dispatch; the server
+SDK then offers one authorization decision point before the application session
+sees a governed request (ADR 0007 §4a). The host never authorizes, and the wire
+protocol does not change.
+
+**Identity.** The policy receives `method` (`bearer_token`, `mutual_tls`, or
+both) and the listener's configured `principal` (`--principal`, default
+`sidecar`). This is the listener's authenticated client population: a bearer
+token is shared and a client CA admits every certificate it signed. Run one
+listener per principal when callers need separate decisions; per-certificate
+subject identity is not part of v1.
+
+**Context.** The policy receives the operation name (the `driver.proto` entry
+name), `connection_id` and `statement_id` when the request carries them, and
+for `connect` only the raw connection string as the data-source context. The
+connection string may contain credentials; it is passed to the in-process
+policy and never logged.
+
+**Governed and exempt.** The policy governs `connect`, `prepare`, `execute`,
+`exec_direct`, `fetch`, `get_info`, every catalog request, `describe_param`,
+`set_attribute`, `get_attribute`, and `refresh_auth`. Lifecycle, teardown, and
+control entries are always dispatched so a deny cannot strand a session:
+`hello`, `alloc_env`, `free_env`, `alloc_connect`, `set_env_attr`,
+`disconnect`, `free_connect`, `free_stmt`, `auth_config`, and `cancel`.
+
+**Denial.** A deny answers the request's ordinary reply shape with
+`success = false`, `sql_state = "42000"`, and the fixed message `Request denied
+by the server authorization policy`. The policy's reason is audit-only and
+never crosses the wire. `42000` is the ODBC access-violation state; `28000`
+stays reserved for credential rejection because the host treats it as an OAuth2
+access-token rejection. The host forwards `42000` unchanged, so there is no
+proto field, capability bit, or host change.
+
+**Audit.** With a policy configured, the server SDK writes one stderr line per
+decision (allow and deny) with the language prefix, in this field order:
+
+```text
+<prefix> authorization decision=<allow|deny> principal=<name> method=<method> operation=<name> connection_id=<id|-> statement_id=<id|-> reason=<text|->
+```
+
+It never contains the bearer token, `authorization` metadata, PEM or key bytes,
+the connection string, or any credential. Principal and reason are sanitized
+(control characters replaced, length bounded). Without a policy there is no
+per-call audit line and every governed request is allowed, preserving the
+pre-authorization behavior. Remote audit-log shipping is operator-owned.
+
+The policy is synchronous and in-process, and must be cheap and non-blocking;
+an external decision service is out of scope. The SDKs ship no policy language,
+role model, or configuration file.
+
 # 6. The request and response contract for every operation
 
 The `oneof body` field selects the operation. An absent body is a protocol
