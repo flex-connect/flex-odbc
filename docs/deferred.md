@@ -694,7 +694,8 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   is rejected (blob size, user-visible entries, roaming) and "no persistence"
   is rejected (it forces consent every process). The
   `FLEX_ODBC_OAUTH_CACHE_ROOT` test/deployment override keeps the gate
-  hermetic. Save-password and DSN secret persistence stay out under ADR 0005.
+  hermetic. Save-password and DSN secret persistence stay out under ADR 0013
+  and ADR 0014.
 - Needed: the lane-1 task `8-oauth-protected-cache` implements the store and
   its seam tests; no further design decision is required.
 - Implemented (2026-12-10, task `8-oauth-protected-cache`): the DPAPI per-user
@@ -1576,6 +1577,22 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   contract, the mapping table, and every host state are unchanged; no
   direct-FFI state is aligned to an unverified DM substitution.
 
+### 2026-12-11 — SAVEFILE secret omission is decided but not implemented — open
+- Found by: architect, while writing ADR 0014
+- Observed: the host has no `SAVEFILE` special case. `OutConnectionString`
+  echoes an application `PWD` (ADR 0005 §7) and redacts only the OAuth2 secret
+  keywords, so a Driver Manager that writes `OutConnectionString` on
+  `SAVEFILE` would persist the password in a plaintext `.dsn`.
+- Expected: ADR 0014 decision 5 — when the incoming connection string carries
+  `SAVEFILE`, omit `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
+  `OAuth2RefreshToken`, `ApiKey`, and any connection keyword the setup schema
+  marks `secret` from `OutConnectionString`; leave non-secret keywords so the
+  file remains a usable file data source. The non-`SAVEFILE` echo stays as it
+  is.
+- Needed: implement the omission in the `SQLDriverConnect` echo path, add an
+  SDK conformance case (and update the phase-8 auth-wire spec), and keep the
+  default gate DM-free.
+
 ### 2026-12-06 — `.claude/rules/odbc-behavior.md` is stale after the config-failure change — resolved (2026-12-09 closeout)
 - Found by: architect, while implementing `6-config-bad-driver-diagnostic`
 - Observed: the connection bullet still says `SQLAllocEnv` fails when the
@@ -1596,17 +1613,21 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: design a probe request and a host-side service for out-of-process
   providers in a later ADR; out of scope for the v1 setup dialog.
 
-### 2026-12-05 — ConfigDriver, file DSNs, and save-password are out of v1 — open (save-password resolved 2026-12-11 by ADR 0013)
+### 2026-12-05 — ConfigDriver, file DSNs, and save-password are out of v1 — resolved except ConfigDriver (save-password: ADR 0013; file DSNs/SAVEFILE: ADR 0014)
 - Found by: architect, while designing the setup dialog
 - Observed: v1 covers `ConfigDSN`/`ConfigDSNW` add/configure/remove and
   `SQLDriverConnect` prompting only.
 - Expected: driver installation, `FILEDSN`/`SAVEFILE`/file DSNs, and secret
-  persistence are separate surfaces. ADR 0013 now decides secret persistence
-  stays out of scope in v1: no save-password, no DSN secret, and no protected
-  credential store.
-- Needed: decide `ConfigDriver` and file DSNs in their own ADRs after the v1
-  setup dialog lands. Save-password needs no further design unless a named
-  consumer appears (ADR 0013 decision 4).
+  persistence are separate surfaces.
+- Resolved (2026-12-11): ADR 0013 decides save-password and every DSN secret
+  store out of scope in v1 (no save-password, no DSN secret, no protected
+  credential store). ADR 0014 decides file DSNs and `SAVEFILE`: the Driver
+  Manager resolves `FILEDSN` and writes the `.dsn` on `SAVEFILE`, `odbccp32`
+  owns file-DSN create/read/write, the host reads and writes no `.dsn`, and
+  `SAVEFILE` keeps secret keywords out of `OutConnectionString`. The
+  `SAVEFILE` omission itself is tracked by the 2026-12-11 entry above.
+- Needed: decide `ConfigDriver` in its own ADR. Save-password needs no further
+  design unless a named consumer appears (ADR 0013 decision 4).
 
 ### 2026-12-04 — DSN-level ODBC.INI overrides are deferred — resolved
 - Found by: coder, while implementing driver-level ODBCINST.INI discovery

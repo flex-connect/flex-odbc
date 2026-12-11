@@ -4,11 +4,14 @@
   dialog paths (phases 1–2), `SQLDriverConnect` prompting (phase 3), and the
   dialog Test button plus the opt-in DM smoke (phase 4) are implemented.
   Amended 2026-12-08: §5's DSN Add name is read-only when the request supplies
-  a DSN, per the `ConfigDSN` reference.
+  a DSN, per the `ConfigDSN` reference. Amended 2026-12-11: §2, §7, §8, §12,
+  and Follow-ups point to ADR 0013 (save-password) and ADR 0014 (file DSNs and
+  `SAVEFILE`); no other decision changes.
 - **Date:** 2026-12-05
 - **Deciders:** project owner
 - **Related:** ADR 0001 (sidecar per environment), ADR 0002 (IPC
-  concurrency/cancellation), ADR 0003 (object model), issue #3,
+  concurrency/cancellation), ADR 0003 (object model), ADR 0013 (protected
+  credential storage), ADR 0014 (file DSNs and `SAVEFILE`), issue #3,
   `docs/setup-dialog-plan.md`, `docs/roadmap.md`, `docs/deferred.md`,
   `docs/architecture/design-review.md`
 - **Wire impact:** none in v1. Database/schema enumeration would add a future
@@ -68,8 +71,11 @@ v1 has two phases:
 
 Out of v1: `ConfigDriver` (driver installation), file DSNs /
 `FILEDSN` / `SAVEFILE`, save-password/secret persistence, asynchronous
-prompting, 32-bit, and Linux. Database/schema enumeration is deferred to a
-future wire probe request.
+prompting, 32-bit, and Linux. ADR 0014 decides file DSNs and `SAVEFILE`: the
+Driver Manager and the installer DLL own the `.dsn`, and the host neither
+reads nor writes one. ADR 0013 decides save-password: no secret is persisted.
+`ConfigDriver` stays deferred to its own ADR. Database/schema enumeration is
+deferred to a future wire probe request.
 
 ### 3. Declarative property schema
 
@@ -171,7 +177,11 @@ semicolons, and `SQL_NTS` lengths.
 - "Incorrect" means schema-invalid, not sidecar-rejected. A sidecar rejection
   returns its error (`08001` or mapped) and does not re-open the dialog.
 - `UID`/`PWD` are returned in `OutConnectionString` only when supplied or
-  entered; they are never synthesized and never persisted.
+  entered; they are never synthesized and never persisted. When the input
+  carries `SAVEFILE`, the secret-valued keywords (`PWD`, the OAuth2
+  secret/token keywords, `ApiKey`, and any schema property marked `secret`)
+  are omitted from `OutConnectionString` so the Driver Manager cannot write
+  them into the `.dsn` (ADR 0014 decision 5).
 
 ### 8. Persistence and scope
 
@@ -189,6 +199,9 @@ Persistence uses our own registry layer with an injectable root, mirroring
   remove both on delete.
 - Confirm overwrite/remove when a window handle is present.
 - Never write `PWD` or any schema property marked `secret`.
+- A file DSN is never written here: the Driver Manager saves a `.dsn` from
+  `OutConnectionString` on `SAVEFILE`, and §7 keeps the secret keywords out of
+  it (ADR 0014). File-DSN create/read/write is `odbccp32`, not this layer.
 
 ### 9. Driver identity and lookup
 
@@ -230,6 +243,8 @@ Recorded in `docs/deferred.md`:
 - Database/schema enumeration: needs a wire probe request and a host-side
   service for out-of-process providers.
 - `ConfigDriver`, file DSNs/`FILEDSN`/`SAVEFILE`, and save-password.
+  `ConfigDriver` remains deferred; ADR 0014 decides file DSNs and `SAVEFILE`,
+  and ADR 0013 decides save-password.
 - The `.claude/rules/odbc-behavior.md` update lands with implementation, not
   with this design.
 
@@ -330,15 +345,18 @@ setup DLL.
 - **Database/schema enumeration in v1.** Rejected: needs a wire probe and a
   provider callback channel; deferred.
 - **File DSNs in v1.** Rejected: separate surface (`.dsn`, `FILEDSN`,
-  `SAVEFILE`).
+  `SAVEFILE`); ADR 0014 decides the Driver Manager owns it and the host reads
+  and writes no `.dsn`.
 
 ## Follow-ups
 
 - Wire probe for database/schema enumeration, and a host-side probe service for
   out-of-process providers.
-- `ConfigDriver` for driver installation.
-- File DSNs: `FILEDSN`, `SAVEFILE`, `.dsn` read/write.
-- Save-password (would need a protected-secret design; not in v1).
+- `ConfigDriver` for driver installation (its own ADR).
+- File DSNs: `FILEDSN`, `SAVEFILE`, `.dsn` read/write — decided by ADR 0014
+  (Driver Manager / `odbccp32` owned; no host surface).
+- Save-password — decided out of scope by ADR 0013; no further design unless a
+  named consumer appears.
 - Update `.claude/rules/odbc-behavior.md` with the implemented prompt behavior
   in the implementation PR.
 - Extend the opt-in DM tier to register the setup DLL and exercise

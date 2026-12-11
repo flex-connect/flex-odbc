@@ -197,11 +197,18 @@ driver.
 | `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
 | `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
 | `SQLColAttributes`, `SQLAllocStmt`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |
+| `SQLCreateDataSource`, `SQLReadFileDSN`, `SQLWriteFileDSN` | Installer-DLL (`odbccp32`) functions, not driver entrypoints. File-DSN create/read/write is not a flex-odbc surface (ADR 0014). |
 
-Also out of scope: asynchronous execution (`SQL_ATTR_ASYNC_ENABLE` accepts only
-the off value), `SQL_ATTR_METADATA_ID`, and the ODBC 3.8 streamed parameter
-kinds. Credential persistence is out of scope too: there is no save-password,
-no DSN secret persistence, no encrypted client-secret or Credential Manager
-store, and no passphrase-protected transport private key. Secrets are supplied
-per connect and the DSN and registry store none (ADR 0013; ADR 0005 §8;
+Also out of scope: file DSNs. The Driver Manager resolves `FILEDSN` and writes
+a `.dsn` on `SAVEFILE`; the host reads and writes no `.dsn`, and a direct-FFI
+`FILEDSN` resolves nothing (supply `DRIVER`/`DSN` instead). When `SAVEFILE` is
+present the host omits secret-valued keywords from `OutConnectionString` so the
+Driver Manager cannot persist one (ADR 0014 decision 5; the omission is
+pending implementation, tracked in `docs/deferred.md`). Asynchronous execution
+(`SQL_ATTR_ASYNC_ENABLE` accepts only the off value), `SQL_ATTR_METADATA_ID`,
+and the ODBC 3.8 streamed parameter kinds are out of scope too. Credential
+persistence is out of scope: there is no save-password, no DSN or `.dsn` secret
+persistence, no encrypted client-secret or Credential Manager store, and no
+passphrase-protected transport private key. Secrets are supplied per connect
+and the DSN, `.dsn`, and registry store none (ADR 0013; ADR 0014; ADR 0005 §8;
 ADR 0008 decision 10).
