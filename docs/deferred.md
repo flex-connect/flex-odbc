@@ -28,7 +28,7 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-10 — Architecture audit refresh accepted findings need fix PRs — open
+### 2026-12-10 — Architecture audit refresh accepted findings need fix PRs — resolved
 - Found by: architect, while running `7-architecture-audit-refresh` (Phase 7)
 - Observed: the refreshed audit against `origin/main` @ `d6904bb` accepted five
   findings; each needs its own reviewable PR and none changes behavior in this
@@ -50,8 +50,12 @@ driver behavior to resolve an item silently.
     store's `MAX_ENTRIES` (64), evicting the stalest entry, and
     `TokenCache::flight` prunes idle flight locks, each bound covered by a
     unit test.
-  - F9 (low): the module-wide `allow(dead_code)` in `sdk/src/oauth/mod.rs` hides
-    the uncalled `OAuth2Config::is_confidential`.
+  - F9 (low): the module-wide `allow(dead_code)` in `sdk/src/oauth/mod.rs`
+    hid the uncalled `OAuth2Config::is_confidential`. Resolved by PR #405 and
+    closed out in #423: the blanket attribute is gone,
+    `OAuth2Config::is_confidential` is deleted, and `TokenCache::new` is
+    cfg-gated to its two real seams (`not(windows)` and `test`) instead of
+    relying on a suppression. No behavior, wire, or baseline change.
   - F10 (low): `scripts/test-dm.ps1` `SetupSmoke` leaks
     `HKCU:\SOFTWARE\ODBC\ODBC.INI` and duplicates the lifecycle
     provision/cleanup path. Resolved by PR #399: `New-DmProvisioning`/
@@ -71,7 +75,7 @@ driver behavior to resolve an item silently.
     `C# sample`, and `Java sample` contexts would never report. Job names,
     required-check contexts, and commands are unchanged.
 - Expected: one PR per finding through the normal roles; no rewrite.
-- Needed: nothing blocking; the fix PRs go through the normal roles.
+- Needed: nothing; all five fix PRs and this closeout doc pass landed.
 
 ### 2026-12-10 — `.claude/rules/wire-protocol.md` does not describe `refresh_auth` — open
 - Found by: architecture-evaluator, while auditing task
