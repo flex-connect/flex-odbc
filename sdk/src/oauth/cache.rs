@@ -1632,4 +1632,123 @@ mod tests {
         );
         let _ = payload_times(&store.raw(&key).expect("the file remains"));
     }
+
+    #[test]
+    fn token_cache_entries_are_bounded_to_the_persistent_cap() {
+        let cache = TokenCache::new();
+        for index in 0..protected_store::MAX_ENTRIES + 16 {
+            let key = CacheKey::new(
+                "https://issuer.example",
+                &format!("client-{index}"),
+                "scope",
+                Flow::ClientCredentials,
+                None,
+                None,
+            );
+            cache.insert(key, CacheEntry::test(1_000_000, None));
+        }
+        assert_eq!(
+            cache.entries.lock().unwrap().len(),
+            protected_store::MAX_ENTRIES
+        );
+    }
+
+    #[test]
+    fn token_cache_evicts_an_expired_entry_at_the_cap() {
+        let cache = TokenCache::new();
+        let expired = CacheKey::new(
+            "https://issuer.example",
+            "expired-client",
+            "scope",
+            Flow::ClientCredentials,
+            None,
+            None,
+        );
+        cache.insert(expired, CacheEntry::test(10, None));
+        for index in 0..protected_store::MAX_ENTRIES - 1 {
+            let key = CacheKey::new(
+                "https://issuer.example",
+                &format!("live-{index}"),
+                "scope",
+                Flow::ClientCredentials,
+                None,
+                None,
+            );
+            cache.insert(key, CacheEntry::test(1_000_000, None));
+        }
+        for index in 0..16 {
+            let key = CacheKey::new(
+                "https://issuer.example",
+                &format!("late-{index}"),
+                "scope",
+                Flow::ClientCredentials,
+                None,
+                None,
+            );
+            cache.insert(key, CacheEntry::test(1_000_000, None));
+        }
+        assert!(
+            cache.peek(&expired).is_none(),
+            "the expired entry is evicted first"
+        );
+        assert_eq!(
+            cache.entries.lock().unwrap().len(),
+            protected_store::MAX_ENTRIES
+        );
+    }
+
+    #[test]
+    fn token_cache_flights_are_pruned_when_idle() {
+        let cache = TokenCache::new();
+        for index in 0..2 * protected_store::MAX_ENTRIES {
+            let key = CacheKey::new(
+                "https://issuer.example",
+                &format!("flight-{index}"),
+                "scope",
+                Flow::ClientCredentials,
+                None,
+                None,
+            );
+            let flight = cache.flight(&key);
+            drop(flight);
+        }
+        assert!(
+            cache.flights.lock().unwrap().len() <= protected_store::MAX_ENTRIES,
+            "idle flights are pruned to the cap"
+        );
+    }
+
+    #[test]
+    fn token_cache_keeps_an_active_flight() {
+        let cache = TokenCache::new();
+        let held_key = CacheKey::new(
+            "https://issuer.example",
+            "held-client",
+            "scope",
+            Flow::ClientCredentials,
+            None,
+            None,
+        );
+        let held = cache.flight(&held_key);
+        for index in 0..2 * protected_store::MAX_ENTRIES {
+            let key = CacheKey::new(
+                "https://issuer.example",
+                &format!("other-flight-{index}"),
+                "scope",
+                Flow::ClientCredentials,
+                None,
+                None,
+            );
+            let flight = cache.flight(&key);
+            drop(flight);
+        }
+        assert!(
+            cache.flights.lock().unwrap().len() <= protected_store::MAX_ENTRIES,
+            "idle flights are pruned to the cap"
+        );
+        assert!(
+            Arc::ptr_eq(&held, &cache.flight(&held_key)),
+            "a held flight is never pruned"
+        );
+    }
 }

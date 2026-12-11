@@ -1494,4 +1494,75 @@ mod tests {
             "the re-fetch repeats the exact discovery URL, not an issuer URL"
         );
     }
+
+    #[test]
+    fn discovery_cache_entries_are_bounded_to_the_cap() {
+        let cache = DiscoveryCache::new();
+        for index in 0..64 + 16 {
+            let issuer = format!("issuer-{index}");
+            let metadata = DiscoveryMetadata {
+                issuer: issuer.clone(),
+                authorization_endpoint: None,
+                token_endpoint: format!("https://{issuer}/token"),
+                device_authorization_endpoint: None,
+            };
+            cache
+                .store(&issuer, Ok(metadata), Duration::from_secs(index as u64 + 1))
+                .expect("a successful store");
+        }
+        assert_eq!(cache.entries.lock().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn discovery_cache_evicts_the_oldest_entry_at_the_cap() {
+        let cache = DiscoveryCache::new();
+        let oldest = "issuer-oldest";
+        cache
+            .store(
+                oldest,
+                Ok(DiscoveryMetadata {
+                    issuer: oldest.to_owned(),
+                    authorization_endpoint: None,
+                    token_endpoint: "https://oldest/token".to_owned(),
+                    device_authorization_endpoint: None,
+                }),
+                Duration::from_secs(1),
+            )
+            .expect("a successful store");
+        for index in 0..63_u64 {
+            let issuer = format!("issuer-{index}");
+            cache
+                .store(
+                    &issuer,
+                    Ok(DiscoveryMetadata {
+                        issuer: issuer.clone(),
+                        authorization_endpoint: None,
+                        token_endpoint: format!("https://{issuer}/token"),
+                        device_authorization_endpoint: None,
+                    }),
+                    Duration::from_secs(1000 + index),
+                )
+                .expect("a successful store");
+        }
+        for index in 0..16_u64 {
+            let issuer = format!("issuer-late-{index}");
+            cache
+                .store(
+                    &issuer,
+                    Ok(DiscoveryMetadata {
+                        issuer: issuer.clone(),
+                        authorization_endpoint: None,
+                        token_endpoint: format!("https://{issuer}/token"),
+                        device_authorization_endpoint: None,
+                    }),
+                    Duration::from_secs(2000 + index),
+                )
+                .expect("a successful store");
+        }
+        assert!(
+            !cache.entries.lock().unwrap().contains_key(oldest),
+            "the oldest entry is evicted first"
+        );
+        assert_eq!(cache.entries.lock().unwrap().len(), 64);
+    }
 }
