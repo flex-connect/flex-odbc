@@ -440,7 +440,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `explicit_family_is_not_switched_on_a_sidecar_mismatch` | The report shows the application's family; the connect is rejected `28000`. |
 | `auth_config_expiry_is_hyt00` | Mock `auth-config-hang` past `SQL_ATTR_LOGIN_TIMEOUT`: `SQL_ERROR`/`HYT00`. |
 | `malformed_auth_config_reply_is_hy000` | Mock `auth-config-malformed`: `SQL_ERROR`/`HY000`. |
-| `secrets_never_appear_in_the_mock_report_or_diagnostics` | A sentinel token is absent from the report, sidecar stderr, and every diagnostic. |
+| `secrets_never_appear_in_the_mock_report_or_diagnostics` | A sentinel token is absent from the mock report, every diagnostic, and each spawned sidecar's stderr tail captured through the test harness's new bounded accessor. The capture is a bounded tail, so a chatty sidecar cannot exhaust the test process; any occurrence of the sentinel anywhere in a captured tail fails the assertion. |
 | `out_connection_string_echoes_application_pwd_and_adds_no_secret` | An application `PWD` is echoed; an acquired secret is not added. |
 | `out_connection_string_redacts_application_supplied_oauth2_secrets` | The `SQLDriverConnect` output string replaces each application-supplied OAuth2 secret with `***`. |
 

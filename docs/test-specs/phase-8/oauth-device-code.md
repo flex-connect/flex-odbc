@@ -421,7 +421,7 @@ pre-network paths.
 | `access_denied_is_28000_end_to_end` | `access_denied` is `28000`. |
 | `cached_device_token_connects_without_a_prompt` | A second connect reuses the cached token; no presenter call. |
 | `device_refresh_token_connects_silently` | The refresh grant runs with no presenter call. |
-| `device_flow_values_never_appear_in_the_mock_report_diagnostics_or_stderr` | Sentinel `device_code`, `user_code`, and verification URIs are absent from every observable. |
+| `device_flow_values_never_appear_in_the_mock_report_diagnostics_or_stderr` | Sentinel `device_code`, `user_code`, and verification URIs are absent from every observable: the mock report, `SQLGetDiagRec` text, the recorded requests and prompt `Debug`, and the sidecar stderr tail captured through the test harness's new bounded accessor. The stderr capture is a bounded tail, so a chatty sidecar cannot exhaust the test process; any occurrence of a sentinel anywhere in the captured tail fails the assertion. |
 | `non_https_device_authorization_endpoint_is_im001_end_to_end` | The configuration is rejected before any request. |
 
 ## Resolved decisions
