@@ -22,8 +22,8 @@ use crate::odbc::auth::AuthError;
 /// decision 6). It has no configuration key.
 const DISCOVERY_TTL: Duration = Duration::from_secs(300);
 
-/// The fixed entry bound, matching the persistent token store's cap.
-const MAX_ENTRIES: usize = 64;
+/// The fixed entry bound, the same as the persistent token store's cap.
+const MAX_ENTRIES: usize = crate::oauth::protected_store::MAX_ENTRIES;
 
 /// The endpoints discovery supplies.
 #[derive(Debug, Clone, PartialEq, Eq)]
