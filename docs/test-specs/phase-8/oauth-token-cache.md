@@ -239,7 +239,7 @@ no test sleeps. Tests that mutate `FLEX_ODBC_OAUTH_CACHE_ROOT` run with
 | `connect_succeeds_when_the_cache_root_is_unusable` | `FLEX_ODBC_OAUTH_CACHE_ROOT` pointing at a regular file, or at a directory whose ACL denies writes to the current user, still connects, with no diagnostic. |
 | `cache_root_override_takes_precedence_and_empty_is_unset` | A `cache_root()` path-resolution helper returns the non-empty override when set and the `%LOCALAPPDATA%` default when empty; the test asserts only the resolved path and never writes to the real profile. |
 | `loaded_and_rejected_plaintext_is_zeroized` | A zeroize probe proves the loaded payload, a validation-rejected payload, the serialized plaintext buffer, and the `CryptUnprotectData` output buffer (before `LocalFree`) are cleared. |
-| `sentinel_token_is_absent_from_debug_diagnostics_and_file_bytes` | A unique sentinel access and refresh token never appears in `CacheEntry`/`CacheKey`/`DriverConfig` `Debug`, any diagnostic text, or the protected file bytes. |
+| `sentinel_token_is_absent_from_debug_diagnostics_and_file_bytes` | A unique sentinel access and refresh token never appears in `CacheEntry`/`CacheKey`/`OAuth2Config` `Debug`, any diagnostic text, or the protected file bytes. |
 | `dpapi_adapter_round_trips_under_a_throwaway_root` | The real `platform.rs` adapter under a temp `FLEX_ODBC_OAUTH_CACHE_ROOT` saves, loads, and deletes; the ciphertext bytes do not contain the sentinel; the directory is removed on cleanup. |
 
 ### SDK conformance (`test-harness/tests/oauth_flows.rs`)

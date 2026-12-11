@@ -292,7 +292,7 @@ Merge rules:
 
 ### 5. Redaction and echo (ADR 0009 §9)
 
-- All secret material is held behind `Secret<T>`; `DriverConfig` and any
+- All secret material is held behind `Secret<T>`; `OAuth2Config` and any
   `AuthMaterial` builder redact it in `Debug`.
 - Diagnostics name the key and never the value.
 - The connection string is forwarded unchanged and never logged; no wire trace
