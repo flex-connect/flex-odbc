@@ -1564,7 +1564,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `docs/test-specs/phase-4/sql-get-info.md`.
 - Needed: none.
 
-### 2026-12-10 — `.claude/rules/odbc-behavior.md` SQLGetInfo bullet is stale — open
+### 2026-12-10 — `.claude/rules/odbc-behavior.md` SQLGetInfo bullet is stale — resolved (2026-12-10, main session)
 - Found by: odbc-reviewer, reviewing `4-docs-hy096-closeout` (Phase 4)
 - Observed: the SQLGetInfo bullet still says every other InfoType is
   `SQL_ERROR`/`HYC00` and lists `SQL_DRIVER_ODBC_VER` as `"03.52"`. The host
@@ -1573,8 +1573,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   unsupported driver-specific values.
 - Expected: the path-scoped rule matches the landed behavior and the
   current-facing spec.
-- Needed: update the bullet in a harness-permitted session; the queue process
-  is not permitted to write under `.claude/`.
+- Resolved: the main session updated the bullet to `"03.50"` and to the landed
+  classification (reference defaults for defined InfoTypes, `HY096` for
+  reserved-undefined values, `HYC00` for unsupported driver-specific values).
+  No code change.
 
 ### 2026-12-08 — `SQL_ODBC_VER` requires an open connection — open
 - Found by: odbc-coder, while implementing the `SQLGetInfo` defaults (Phase 4)
@@ -4426,10 +4428,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   before or after a connection; `SQL_FALSE` is `SQL_ERROR`/`HYC00`; any other
   integer is `SQL_ERROR`/`HY024`. Unit, SDK conformance, and ABI coverage pin
   it. Spec: `docs/test-specs/phase-5/sql-get-env-attr.md`.
-- Residual: `.claude/rules/odbc-behavior.md`'s `SQLSetEnvAttr` bullet still
-  says only `SQL_ATTR_ODBC_VERSION` is supported. The harness's sensitive-file
-  guard denies writes under `.claude/`; the rule update rides with the other
-  rules-staleness items. No code change.
+- Residual: none. The `.claude/rules/odbc-behavior.md` `SQLSetEnvAttr` bullet
+  was updated to the landed behavior (the `SQL_ATTR_OUTPUT_NTS` setter arm and
+  the getter's fixed value) from the main session on 2026-12-10.
 
 ### 2026-12-10 — `SQLSetEnvAttr(SQL_ATTR_CP_MATCH)` is `HY092` while the getter's is `HYC00` — open
 - Found by: reviewer, while reviewing `5-sql-set-env-attr-output-nts`
