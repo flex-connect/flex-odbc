@@ -26,6 +26,9 @@ After stage 1 returns, spawn the `architecture-evaluator` agent:
 > Read `docs/architecture/code-map.md`, verify findings in code, and write
 > `docs/architecture/design-review.md`. Evaluate against the project rules
 > first, then the anti-pattern list in your definition. Cite exact file:line.
+> Also re-verify every prior finding recorded in
+> `docs/architecture/agreed-findings.md` and report its current status in a
+> "Prior findings" section; never drop or renumber an ID.
 
 It writes only `docs/architecture/design-review.md`. Do not let it restate the
 map or propose deferred rewrites.
@@ -70,6 +73,35 @@ is architect work, not an agent output).
    - **Suggested order**, ranked by structural impact.
 6. Change no source code. Each accepted finding maps to one reviewable PR
    through the normal roles, not to a rewrite in this task.
+
+## Cumulative deliverable (repeated and scheduled runs)
+
+`docs/architecture/agreed-findings.md` is an append-only ledger of findings.
+It already records prior rounds (F1–F6 fixed or withdrawn, F7–F11 accepted,
+F12 rejected). A repeated or scheduled run must merge, not replace.
+
+Before writing it:
+
+1. Read the committed deliverable and collect every finding ID (`F1`, ...) with
+   its status and evidence.
+2. Re-verify every open finding against the current tree, using the
+   evaluator's **Prior findings** section as the first pass and spot-checking
+   its evidence. Mark it `fixed` only with evidence (the commit, PR, or
+   file:line that fixes it). If it still reproduces, carry it forward with
+   refreshed file:line evidence. If it no longer reproduces and no fix is
+   visible, mark it `not-reproduced` and keep the ID; never drop it.
+3. Add this run's new findings with the next unused IDs.
+4. Regenerate the cumulative tables from the full ledger. The header counts
+   `N carried open, N closed this run, N new, N disputed`.
+5. Never renumber, reuse, or delete an ID. A prior finding's section stays in
+   the file with its status updated.
+
+If the existing deliverable cannot be parsed, stop and report; do not overwrite
+it. After the write, run
+`.\scripts\check-audit-deliverable.ps1 -Deliverable docs/architecture/agreed-findings.md -Prefix F -BaselineRef HEAD`;
+it exits 1 listing every prior ID that disappeared. A repeated or scheduled
+run uses `.\scripts\audit.ps1 -Kind architecture`, which snapshots the
+deliverable, runs the audit, and restores the snapshot when the guard fails.
 
 ## Guardrails
 

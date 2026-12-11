@@ -1,0 +1,103 @@
+# Offline guard: an audit deliverable must keep every prior finding ID.
+#
+# The document and architecture audits are cumulative. A repeated or scheduled
+# run may update a finding's status and evidence, but it must not drop a finding
+# the baseline already recorded. This script extracts the finding IDs (`D<n>`
+# or `F<n>`) from a baseline ref or file and from the working-tree deliverable,
+# and exits 1 listing every baseline ID the new file lost.
+#
+# It reads only git and the repository; no network and no build. Use
+# `-BaselineRef` for a committed baseline (the gate passes the branch point) or
+# `-BaselinePath` for a snapshot a runner wrote before the audit.
+param(
+    [string]$Deliverable = 'docs/architecture/doc-code-audit.md',
+    [ValidateSet('D', 'F')][string]$Prefix = 'D',
+    [string]$BaselineRef = 'HEAD',
+    [string]$BaselinePath = '',
+    [switch]$SelfTest,
+    [string]$RepoRoot = (Split-Path -Parent $PSScriptRoot)
+)
+
+$ErrorActionPreference = 'Stop'
+
+function Get-FindingIds([string]$Text, [string]$Prefix) {
+    if (-not $Text) { return @() }
+    $pattern = '\b' + [regex]::Escape($Prefix) + '\d+\b'
+    $ids = New-Object System.Collections.Generic.HashSet[string]
+    foreach ($match in [regex]::Matches($Text, $pattern)) {
+        [void]$ids.Add($match.Value)
+    }
+    return @($ids | Sort-Object { [int]($_.Substring(1)) })
+}
+
+function Compare-FindingIds([string]$BaselineText, [string]$NewText, [string]$Prefix) {
+    $baseline = @(Get-FindingIds $BaselineText $Prefix)
+    $new = @(Get-FindingIds $NewText $Prefix)
+    $missing = @($baseline | Where-Object { $new -notcontains $_ })
+    [pscustomobject]@{ Baseline = $baseline; New = $new; Missing = $missing }
+}
+
+if ($SelfTest) {
+    $cases = @(
+        @{ Name = 'preserved'; Baseline = "| D1 | a |`n| D2 | b |`nD3 is fixed.`n"; New = "| D1 | a |`n| D2 | b |`nD3 is fixed.`n| D4 | c |`n"; Missing = @() },
+        @{ Name = 'missing'; Baseline = "| D1 | a |`n| D2 | b |`n| D3 | c |`n"; New = "| D1 | a |`n| D3 | c |`n"; Missing = @('D2') },
+        @{ Name = 'emptied'; Baseline = "| D1 | a |`n| D2 | b |`n"; New = ''; Missing = @('D1', 'D2') },
+        @{ Name = 'prefix-scoped'; Baseline = "| F1 | a |`n| D1 | b |`n| F2 | c |`n"; New = "| F1 | a |`n| F2 | c |`n"; Missing = @() }
+    )
+    $failed = 0
+    foreach ($case in $cases) {
+        $prefix = if ($case.Name -eq 'prefix-scoped') { 'F' } else { 'D' }
+        $result = Compare-FindingIds $case.Baseline $case.New $prefix
+        $actual = @($result.Missing)
+        if ((@($actual) -join ',') -ne (@($case.Missing) -join ',')) {
+            Write-Output ("self-test {0}: expected [{1}] got [{2}]" -f $case.Name, (@($case.Missing) -join ','), (@($actual) -join ','))
+            $failed++
+        }
+    }
+    if ($failed -gt 0) {
+        Write-Output ("self-test: {0} failed" -f $failed)
+        exit 1
+    }
+    Write-Host ("self-test: {0} passed" -f $cases.Count) -ForegroundColor Green
+    exit 0
+}
+
+$RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
+$deliverablePath = if ([System.IO.Path]::IsPathRooted($Deliverable)) {
+    $Deliverable
+} else {
+    Join-Path $RepoRoot $Deliverable
+}
+$fullDeliverable = [System.IO.Path]::GetFullPath($deliverablePath)
+$relative = [System.IO.Path]::GetRelativePath($RepoRoot, $fullDeliverable).Replace('\', '/')
+
+$baselineText = ''
+if ($BaselinePath) {
+    if (-not (Test-Path -LiteralPath $BaselinePath)) {
+        throw "baseline file not found: $BaselinePath"
+    }
+    $baselineText = Get-Content -Raw -LiteralPath $BaselinePath
+} else {
+    $baselineLines = & git -C $RepoRoot show ("{0}:{1}" -f $BaselineRef, $relative) 2>$null
+    if ($LASTEXITCODE -eq 0) {
+        $baselineText = ($baselineLines -join "`n")
+    }
+}
+
+$newText = ''
+if (Test-Path -LiteralPath $fullDeliverable) {
+    $newText = Get-Content -Raw -LiteralPath $fullDeliverable
+}
+
+$result = Compare-FindingIds $baselineText $newText $Prefix
+if (@($result.Missing).Count -gt 0) {
+    Write-Output ("{0}: missing prior finding(s): {1}" -f $relative, (@($result.Missing) -join ', '))
+    exit 1
+}
+if (@($result.Baseline).Count -eq 0) {
+    $source = if ($BaselinePath) { $BaselinePath } else { $BaselineRef }
+    Write-Host ("{0}: no prior {1} finding IDs at {2}; nothing to preserve." -f $relative, $Prefix, $source) -ForegroundColor Green
+    exit 0
+}
+Write-Host ("{0}: preserved {1} prior finding(s); {2} total now." -f $relative, @($result.Baseline).Count, @($result.New).Count) -ForegroundColor Green
+exit 0

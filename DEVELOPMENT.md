@@ -828,9 +828,14 @@ cargo test -p flex-odbc-test-harness -- --test-threads=1       # harness unit + 
 dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj    # C# sample, including gRPC
 mvn -B -f samples\java-sample\pom.xml verify                   # Java sample, including gRPC and checkstyle
 .\scripts\test.ps1                                             # Rust, all samples, replay, queries, exports
-.\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel; docs-only skips the Rust gate
+.\scripts\gate.ps1                                             # fmt + clippy + test.ps1 -Parallel; docs-only skips the Rust gate, but the audit-ledger guard still runs
 .\scripts\gate.ps1 -Security                                   # the gate plus cargo deny check (needs cargo-deny)
 .\scripts\test.ps1 -Parallel                                   # same gate, throttled parallel test and harness processes
+.\scripts\audit.ps1 -Kind document                             # cumulative doc-vs-code audit; adds accepted code findings to the queue
+.\scripts\audit.ps1 -Kind document -NoQueue                    # same, but print the -AddTask commands instead
+.\scripts\audit.ps1 -Kind architecture                         # cumulative architecture audit
+.\scripts\audit.ps1 -Kind document -WhatIf                     # print the brief; run nothing
+.\scripts\check-audit-deliverable.ps1 -SelfTest                # guard self-test (no git, no network)
 cargo install cargo-deny --locked --version 0.22.3             # once per machine for the security scan
 cargo deny check                                               # advisories, licenses, sources, and bans
 cargo +nightly fuzz run protobuf                               # fuzz the protobuf envelope decode
@@ -970,8 +975,17 @@ process on every machine:
 - `.claude/agents/*.md` — the tester, coder, and reviewer roles from
   `docs/roadmap.md`, each with its tool list and a `model` alias, plus the
   task-queue architect and planner.
-- `.claude/rules/` and `.claude/skills/` — path-scoped rules and the test
-  authoring skill.
+- `.claude/rules/` and `.claude/skills/` — path-scoped rules, the test
+  authoring skill, and the two multi-stage audits.
+- `.claude/skills/architecture-audit/` and `.claude/skills/document-audit/` —
+  each spawns a cartographer/evaluator pair, reconciles at most two
+  counter-rounds, and writes a cumulative deliverable
+  (`docs/architecture/agreed-findings.md` with `F` IDs,
+  `docs/architecture/doc-code-audit.md` with `D` IDs). `scripts/audit.ps1
+  -Kind architecture|document` runs one locally with a snapshot/restore guard
+  and queues accepted code findings by default (`-NoQueue` prints them);
+  `scripts/check-audit-deliverable.ps1` is the deterministic guard, and
+  `gate.ps1` runs it before the docs-only early return.
 - `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:
   `-QueueNumber 1|2`, `-Status`, `-Unblock`, `-SetLane`, and the locked
   `-Checkpoint`. `scripts/queue-planner.ps1` is the separate planning pass.

@@ -12,6 +12,16 @@ Inputs: docs/architecture/code-map.md, then the code each finding depends on.
 Output: write exactly one file, docs/architecture/design-review.md. Nothing
 else. Do not commit or push. PowerShell is read-only.
 
+Prior findings: if `docs/architecture/agreed-findings.md` exists, read it
+before evaluating. Re-verify every finding it records as open, and every
+finding whose status is unclear, against the current tree. Report each in a
+"Prior findings" section of `design-review.md`: ID, prior status, current
+status (`fixed` with evidence, `still open` with refreshed file:line, or
+`not-reproduced` with the check you ran), and whether the prior evidence still
+holds. Never renumber, reuse, or silently drop a prior finding ID; a high or
+medium finding you can no longer reproduce is `not-reproduced`, not withdrawn.
+New findings continue the `F` numbering from the highest ID in the deliverable.
+
 Treat the map as the description of what exists: do not re-derive it. But do
 not trust it blindly — a missed module or a wrong location becomes a wrong
 finding. Do one cheap `git ls-files`/Glob inventory pass to catch omissions and

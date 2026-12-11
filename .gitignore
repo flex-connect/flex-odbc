@@ -72,12 +72,16 @@ SQL.LOG
 *.SQL.LOG
 
 # ==========================================
-# 🗺️ Generated architecture-audit snapshots
+# 🗺️ Generated audit snapshots
 # ==========================================
-# Regenerate with the code-cartographer and architecture-evaluator agents; only
-# the actionable deliverable (docs/architecture/agreed-findings.md) is tracked.
+# Regenerate with the code-cartographer and architecture-evaluator agents (or
+# the document-cartographer and document-evaluator agents); only the actionable
+# deliverables (docs/architecture/agreed-findings.md and
+# docs/architecture/doc-code-audit.md) are tracked.
 docs/architecture/code-map.md
 docs/architecture/design-review.md
+docs/architecture/doc-map.md
+docs/architecture/doc-review.md
 
 # ==========================================
 # 🌍 OS & IDE
