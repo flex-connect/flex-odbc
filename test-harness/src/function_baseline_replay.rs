@@ -3678,6 +3678,8 @@ mod tests {
                 "col_attribute_name_truncated",
                 "col_attribute_null_character_buffer",
                 "col_attribute_nullable",
+                "concurrency_limit_close_cursor_releases",
+                "concurrency_limit_free_stmt_close_releases",
                 "concurrency_limit_second_statement_busy",
                 "connect_reconnect",
                 "connect_truncated_output",

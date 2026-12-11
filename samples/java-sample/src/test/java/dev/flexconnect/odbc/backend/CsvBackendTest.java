@@ -779,6 +779,35 @@ class CsvBackendTest {
     }
 
     @Test
+    void freeCursorReleasesTheSlotAndKeepsThePreparedState() {
+        Connected fixture = connected();
+        String select = "select customer_id from customers order by customer_id";
+
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 1, select, 0).getSuccess());
+        assertFalse(fixture.backend().execDirect(
+            fixture.connectionId(), 2, select, 0).getSuccess());
+
+        // A cursor close releases the connection so a second statement can
+        // execute, without freeing the first statement.
+        assertTrue(fixture.backend().freeCursor(fixture.connectionId(), 1).getSuccess());
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(), 2, select, 0).getSuccess());
+        assertTrue(fixture.backend().freeCursor(fixture.connectionId(), 2).getSuccess());
+
+        // Close is not free: a prepared statement survives a cursor close and
+        // is executable again. The release is idempotent.
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(), 3, select).getSuccess());
+        assertTrue(fixture.backend().execute(
+            fixture.connectionId(), 3, 0).getSuccess());
+        assertTrue(fixture.backend().freeCursor(fixture.connectionId(), 3).getSuccess());
+        assertTrue(fixture.backend().execute(
+            fixture.connectionId(), 3, 0).getSuccess());
+        assertTrue(fixture.backend().freeCursor(fixture.connectionId(), 3).getSuccess());
+    }
+
+    @Test
     void getTablesReturnsTheSampleCatalog() {
         Connected fixture = connected();
 

@@ -311,8 +311,8 @@ The test tiers are:
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 601 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 19 | Attribute grammar, scope resolution |
-| Unit | `samples/rust-sample/src/**` | 119 | CSV backend, data parsing, envelope handling, parameter substitution |
-| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 98 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
+| Unit | `samples/rust-sample/src/**` | 140 | CSV backend, data parsing, envelope handling, parameter substitution |
+| Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 100 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 14 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 15 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/setup_exports.rs` | 3 | The built `flex_odbc_setup.dll` exports, the request-error post, and the high-code `GENERAL_ERR` fallback |
@@ -325,6 +325,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/descriptor_handles.rs` | 1 | Explicit `SQL_HANDLE_DESC` lifetime and host-local behavior |
 | SDK conformance | `test-harness/tests/statement_free.rs` | 1 | `SQLFreeHandle(STMT)` and the `free_stmt` notification |
 | SDK conformance | `test-harness/tests/statement_free_stmt.rs` | 1 | `SQLFreeStmt(SQL_DROP)` and the `free_stmt` notification |
+| SDK conformance | `test-harness/tests/statement_close_cursor_release.rs` | 5 | `free_cursor` release from both close paths, the no-request no-cursor paths, failure mapping, and prepared re-execution |
 | SDK conformance | `test-harness/tests/statement_exec_direct.rs` | 1 | Host input validation, sidecar errors, and disconnect invalidation |
 | SDK conformance | `test-harness/tests/statement_execute.rs` | 1 | Prepared and cursor gates, re-execution, row count, and failure mapping |
 | SDK conformance | `test-harness/tests/statement_fetch.rs` | 1 | `fetch-batches` (`FetchRequest`) and disconnect invalidation |
@@ -552,11 +553,17 @@ pre-registered DSN; the `E2E tests` job provisions one with
   invalid for later statement calls. The captured `SQLFreeStmt` scenarios
   (CLOSE with and without a cursor, CLOSE then fetch, UNBIND, RESET_PARAMS,
   invalid option, and disconnect invalidation) are replay-covered.
-- `SQLCloseCursor` is host-local (D19): it discards the buffered cursor and
-  sends nothing to the sidecar. The captured `SQLCloseCursor` scenarios (close
-  after execute, close twice, close then fetch/execute, and disconnect
-  invalidation) are replay-covered; `sdk/abi-tests` pins the `24000` no-cursor
-  and `SQL_INVALID_HANDLE` after-disconnect paths through the DLL.
+- `SQLCloseCursor` sends the D17 `free_cursor` and discards the buffered
+  cursor when one is open; with no cursor it stays host-local at
+  `SQL_ERROR`/`24000` and sends nothing, and `SQLFreeStmt(SQL_CLOSE)` with no
+  cursor stays success with no effect and no request. A sidecar error keeps the
+  buffered cursor open; a transport failure is `08S01` and a missed deadline is
+  `HYT00`. `statement_close_cursor_release` pins both release paths through the
+  mock report, the no-request paths, and the failure mapping. The captured
+  `SQLCloseCursor` scenarios (close after execute, close twice, close then
+  fetch/execute, and disconnect invalidation) are replay-covered;
+  `sdk/abi-tests` pins the release and the `24000` no-cursor and
+  `SQL_INVALID_HANDLE` after-disconnect paths through the DLL.
 - `statement_prepare` covers `SQLPrepare`: `HY009` for a null pointer, `HY090`
   for zero or negative lengths, the explicit-length prefix reaching the sidecar
   (asserted through the mock report), prepare twice, prepare after close and

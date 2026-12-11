@@ -1,21 +1,25 @@
 # SQLCloseCursor (Phase 2)
 
 This spec covers `SQLCloseCursor`, the cursor-state paths it distinguishes from
-`SQLFreeStmt(SQL_CLOSE)`, and the invalid, stale, and disconnected statement
-states. The behavior is captured from `odbc32.dll` (the Windows Driver Manager)
-against the SQL Server driver (`SQLSRV32.DLL` 10.00.26100, DBMS 16.00.4245); the
-fixture is the Phase 0a capture batch plus seven scenarios appended to the end
-of the `Statement` domain list by this fixture commit. No flex-odbc
-implementation exists yet; every outcome below is the captured SQL Server /
-Driver Manager behavior.
+`SQLFreeStmt(SQL_CLOSE)`, the invalid, stale, and disconnected statement
+states, and the D17 follow-up that releases the sidecar cursor. The behavior was
+captured from `odbc32.dll` (the Windows Driver Manager) against the SQL Server
+driver (`SQLSRV32.DLL` 10.00.26100, DBMS 16.00.4245); the fixture is the Phase
+0a capture batch plus seven scenarios appended to the end of the `Statement`
+domain list. The entrypoint and its six flex/portable scenarios replay green.
 
-Per D19 this function is minimum-viable and wire-neutral: closing the cursor is
-host-local and sends nothing to the sidecar. No protocol change is proposed.
+The D19 wire-neutral close is superseded by the D17 follow-up in this fixture
+commit: a host cursor close now sends the additive `FreeCursorRequest` to the
+sidecar (see "Sidecar cursor release"). Returns and SQLSTATEs below are
+unchanged; the wire message adds no captured outcome.
 
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlclosecursor-function?view=sql-server-ver17
-- Related: [SQLFreeStmt](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreestmt-function?view=sql-server-ver17),
+- Related:
+  [SQLFreeStmt](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfreestmt-function?view=sql-server-ver17),
+  [SQLGetInfo](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  (for the D17 `SQL_MAX_CONCURRENT_ACTIVITIES` semantics),
   [SQLFetch](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17),
   [SQLExecDirect](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17)
 
@@ -28,6 +32,89 @@ SQLRETURN SQLCloseCursor(SQLHSTMT StatementHandle);
 `StatementHandle` is the only argument. The reference returns
 `SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`, `SQL_ERROR`, or
 `SQL_INVALID_HANDLE`.
+
+## Reference digest
+
+Verbatim from the pages above (fetched once for this fixture commit). Do not
+paraphrase.
+
+### SQLCloseCursor — Returns
+
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+### SQLCloseCursor — SQLSTATE
+
+When **SQLCloseCursor** returns SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an
+associated SQLSTATE value may be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL\_HANDLE\_STMT and a *Handle* of *StatementHandle*. The
+following table lists the SQLSTATE values commonly returned by
+**SQLCloseCursor** and explains each one in the context of this function; the
+notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver
+Manager. The return code associated with each SQLSTATE value is SQL\_ERROR,
+unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 24000 | Invalid cursor state | No cursor was open on the *StatementHandle*. (This is returned only by an ODBC 3.*x* driver.) |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle associated with the *StatementHandle* and was still executing when this function was called. (DM) An asynchronously executing function was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+### SQLCloseCursor — Argument rules and comments
+
+*StatementHandle* [Input] Statement handle.
+
+**SQLCloseCursor** returns SQLSTATE 24000 (Invalid cursor state) if no cursor
+is open. Calling **SQLCloseCursor** is equivalent to calling **SQLFreeStmt**
+with the SQL\_CLOSE option, with the exception that **SQLFreeStmt** with
+SQL\_CLOSE has no effect on the application if no cursor is open on the
+statement, while **SQLCloseCursor** returns SQLSTATE 24000 (Invalid cursor
+state).
+
+If an ODBC 3.*x* application working with an ODBC 2.*x* driver calls
+**SQLCloseCursor** when no cursor is open, SQLSTATE 24000 (Invalid cursor
+state) is not returned, because the Driver Manager maps **SQLCloseCursor** to
+**SQLFreeStmt** with SQL\_CLOSE.
+
+### SQLFreeStmt — Returns
+
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+### SQLFreeStmt — SQLSTATE
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when **SQLFreeStmt** was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL\_PARAM\_DATA\_AVAILABLE. This function was called with *Option* set to SQL\_RESET\_PARAMS before data was retrieved for all streamed parameters. (DM) An asynchronously executing function was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY092 | Option type out of range | (DM) The value specified for the argument *Option* was not: SQL\_CLOSE SQL\_DROP SQL\_UNBIND SQL\_RESET\_PARAMS |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+### SQLFreeStmt — Argument rule for SQL_CLOSE
+
+SQL\_CLOSE: Closes the cursor associated with *StatementHandle* (if one was
+defined) and discards all pending results. The application can reopen this
+cursor later by executing a **SELECT** statement again with the same or
+different parameter values. If no cursor is open, this option has no effect for
+the application. **SQLCloseCursor** can also be called to close a cursor. For
+more information, see [Closing the Cursor](../develop-app/closing-the-cursor).
+
+### SQLGetInfo — SQL_MAX_CONCURRENT_ACTIVITIES (D17)
+
+| InfoType | Description |
+| --- | --- |
+| SQL\_MAX\_CONCURRENT\_ACTIVITIES | 1.0 — An SQLUSMALLINT value that specifies the maximum number of active statements that the driver can support for a connection. A statement is defined as active if it has results pending, with the term "results" meaning rows from a **SELECT** operation or rows affected by an **INSERT**, **UPDATE**, or **DELETE** operation (such as a row count), or if it is in a NEED\_DATA state. This value can reflect a limitation imposed by either the driver or the data source. If there is no specified limit or the limit is unknown, this value is set to zero. This *InfoType* has been renamed for ODBC 3.0 from the ODBC 2.0 *InfoType* SQL\_ACTIVE\_STATEMENTS. |
+
+All calls to **SQLGetInfo** require an open connection, except when the
+*InfoType* is SQL\_ODBC\_VER, which returns the version of the Driver Manager.
 
 ## Cursor-state semantics
 
@@ -95,33 +182,70 @@ flex/portable, so it replays against the mock.
 ## Statement state after close
 
 Closing discards the statement's buffered cursor state. The host's statement
-already models this as `Statement::cursor` (`Mutex<Option<Cursor>>`), which
-`SQLExecDirect` and `SQLFreeStmt(SQL_CLOSE)` set to `None`:
+already models this as `Statement::cursor` (`Mutex<Option<Cursor>>`):
 
 - `SQLCloseCursor` with `cursor: Some(_)` sets it to `None` and returns
-  `SQL_SUCCESS`.
+  `SQL_SUCCESS`, after a successful `FreeCursorRequest`.
 - `SQLCloseCursor` with `cursor: None` returns `SQL_ERROR`/`24000` and leaves
-  it `None`.
+  it `None`; it sends nothing.
+- `SQLFreeStmt(SQL_CLOSE)` with `cursor: Some(_)` clears it and returns
+  `SQL_SUCCESS`, after a successful `FreeCursorRequest`; with `cursor: None` it
+  succeeds with no effect and sends nothing.
 - `SQLFetch` afterwards finds no cursor and returns `SQL_ERROR`/`HY010`
   (existing behavior).
 - `SQLExecDirect` on the same statement replaces the cursor and succeeds, so
   the statement is re-executable.
 
-The cursor mutex is held only to inspect and clear the state; there is no
-sidecar round trip and no object lock is held across I/O.
+The host clears the buffered cursor only after a successful release. If the
+release fails, the buffered cursor stays open and the diagnostic is reported,
+so a retry can release it. No object lock is held across the round trip.
 
-## Sidecar cursor state (D19, wire neutrality)
+## Sidecar cursor release
 
-`SQLCloseCursor` is host-local and **sends nothing to the sidecar**. This is
-the deliberate D19 decision. It has the same consequence already recorded for
-`SQLFreeStmt(SQL_CLOSE)` in `docs/deferred.md`
-("SQL_CLOSE does not release sidecar cursor state"): a sidecar-side pending
-page or cursor survives until the next execute, `SQL_DROP`/`SQLFreeHandle`, or
-disconnect. The host is the only thing that advances the sidecar cursor, so the
-retained state is unreachable and bounded to one page today. A real backend's
-server-side cursor or locks could outlive the close; that remains the
-deferred decision, and this function's PR does not add a close-cursor wire
-message. The coder must not propose a protocol change for this function.
+`SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` send a new additive
+`FreeCursorRequest { uint64 connection_id = 1; uint64 statement_id = 2; }`
+(`proto/statement.proto`) as envelope entry `free_cursor = 40` in
+`Request.oneof body`; the reply is `Response.operation = 11`
+(`OperationResponse`). It is additive and does not bump the protocol version,
+the same precedent as `set_attribute = 38` / `get_attribute = 39`.
+
+The host sends it only when a cursor is actually open (its buffered
+result/cursor is `Some`):
+
+- `SQLCloseCursor` with a cursor sends `free_cursor`.
+- `SQLCloseCursor` with no cursor stays local: `SQL_ERROR`/`24000`, no request.
+- `SQLFreeStmt(SQL_CLOSE)` with a cursor sends `free_cursor`.
+- `SQLFreeStmt(SQL_CLOSE)` with no cursor stays local: `SQL_SUCCESS`, no
+  effect, no request.
+
+Sidecar semantics: release the statement's active-cursor slot, its pending
+fetch page, its catalog cursor, and its static snapshot. Preserve the prepared
+text, the retained direct-execute text, and the statement attributes (close is
+not free). The call is idempotent: a statement that holds nothing returns
+success.
+
+D17 follows from this: the sidecar now releases the connection's
+active-statement slot on close, so a second statement can execute after a close
+instead of only after `SQLFreeHandle(SQL_HANDLE_STMT)`. The host still does not
+duplicate the busy check.
+
+## Failure and timeout mapping
+
+The release is a statement call and uses the same cross-process mapping as
+`SQLExecDirect`/`SQLFetch`:
+
+- A sidecar error reply is mapped through `OperationResponse` (its SQLSTATE and
+  message), and the buffered cursor stays open.
+- A transport failure is `SQL_ERROR`/`08S01` and shuts the sidecar down; the
+  buffered cursor stays open.
+- A missed request deadline is `SQL_ERROR`/`HYT00` (the query-operation
+  deadline, `SQL_ATTR_QUERY_TIMEOUT`); the buffered cursor stays open.
+
+The reference's `SQLCloseCursor` SQLSTATE table has no `08S01` or `HYT00`
+(and `SQLFreeStmt`'s table has neither); these are the driver's cross-process
+mapping, consistent with `SQLExecDirect`/`SQLFetch`, not a capture deviation.
+No SQL Server capture can observe a transport failure, so none is invented; the
+timeout/cancel test stays pending on #1 (Definition of Done item 10).
 
 ## Scenarios
 
@@ -217,49 +341,45 @@ Captured (unmatched) detail:
 
 ## Replay plan
 
-- `DriverApi` methods needed: a new `close_cursor(stmt)` method on the
-  `DriverApi` trait and a `SQLCloseCursor` arm in
-  `test-harness/src/function_baseline_replay.rs::execute_step`. The runner must
-  read the `handle` argument through `ReplayState::handle`, so `"stmt"` maps
-  to the live statement and `"null"` to a null pointer (the `dm` scenarios are
-  policy-excluded, but the mapping should still be explicit). `SQLCloseCursor`
-  must also be added to `SUPPORTED_CALLS` when the entrypoint lands.
+- `DriverApi` methods needed: none new. The existing `close_cursor(stmt)` and
+  `free_stmt(handle, option)` methods and their arms in
+  `test-harness/src/function_baseline_replay.rs::execute_step` already resolve
+  the `handle` argument through `ReplayState::handle`. `SQLCloseCursor` and
+  `SQLFreeStmt` are already in `SUPPORTED_CALLS`. The coder adds only the host's
+  `free_cursor` send; the replay fixture needs no runner change.
 - Replay test location and scenario filter: the golden replay in
   `test-harness/tests/function_baseline_replay.rs`
   (`function_baselines_replay_against_the_mock`) drives
   `function_baseline_replay::replay_document` against the mock sidecar; the
   harness CLI runs the same set with `--replay`.
-- `PENDING_REPLAY` entries this spec adds: **none**. Every flex/portable close
-  scenario is auto-pending because `SQLCloseCursor` is in `KNOWN_CALLS` but not
-  in `SUPPORTED_CALLS`; `classify_scenario` reports that reason. No explicit
-  entry is needed until a mapping exists and behaves differently from the
-  capture.
+- `PENDING_REPLAY` entries this spec adds or removes: **none**. The two entries
+  added by this fixture commit belong to the Phase 5 concurrency spec
+  (`concurrency_limit_close_cursor_releases` and
+  `concurrency_limit_free_stmt_close_releases`,
+  reason `cursor release wire not implemented; remove when implemented`); the
+  coder removes them when the host and mock send/handle `free_cursor`.
 - Assertions: `step_matches` over the steps above; setup steps are skipped.
-- Golden set now: unchanged at the 34 names pinned in
-  `replayable_scenarios_are_the_expected_set`. Fixture-commit totals against
-  the mock over the 75 catalog scenarios: **34 passed, 3 explicit pending, 24
-  auto-pending, 14 excluded by policy** (capture-only or `dm`).
-- When the coder adds the `close_cursor` mapping and the entrypoint matches the
-  capture, the six flex/portable close-cursor scenarios should replay green and
-  join the golden pin (34 -> 40): `close_cursor_then_fetch`,
-  `close_cursor_without_cursor`, `close_cursor_after_execute`,
-  `close_cursor_twice`, `close_cursor_then_execute`, and
-  `close_cursor_after_disconnect`. If any one deviates, do not delete a
-  matched field: add it to `PENDING_REPLAY` with the deviation reason and record
-  it in `docs/deferred.md`.
+- Golden totals: all six flex/portable close-cursor scenarios already replay
+  green and stay in the golden pin; this fixture commit does not change the
+  golden set. The catalog grows from **866 to 868** scenarios only with the two
+  Phase 5 concurrency scenarios, which are explicit pending (see their spec), so
+  explicit pending grows by two and no Phase 2 outcome changes.
+- If a close scenario stops matching the capture after the release lands, do not
+  delete a matched field: add it to `PENDING_REPLAY` with the deviation reason
+  and record it in `docs/deferred.md`.
 
 Per-scenario outcome:
 
 | Scenario | Classification | Outcome |
 |---|---|---|
-| `close_cursor_without_cursor` | flex / portable | auto-pending on `SQLCloseCursor`; green once mapped if the host returns `SQL_ERROR`/`24000`. |
-| `close_cursor_after_execute` | flex / portable | auto-pending on `SQLCloseCursor`; green once mapped if the cursor is open after execute and the close succeeds. |
-| `close_cursor_twice` | flex / portable | auto-pending on `SQLCloseCursor`; green once mapped if the first close succeeds and the second is `24000`. |
-| `close_cursor_then_execute` | flex / portable | auto-pending on `SQLCloseCursor`; green once mapped if a close then re-execute succeeds. |
-| `close_cursor_after_disconnect` | flex / portable | auto-pending on `SQLCloseCursor`; green once mapped if D1 invalidation makes the close `SQL_INVALID_HANDLE`. |
+| `close_cursor_without_cursor` | flex / portable | golden; replays green (`SQL_ERROR`/`24000`, no request). |
+| `close_cursor_after_execute` | flex / portable | golden; replays green (cursor open after execute, close succeeds and sends the release). |
+| `close_cursor_twice` | flex / portable | golden; replays green (first close succeeds and releases, second is `24000` with no request). |
+| `close_cursor_then_execute` | flex / portable | golden; replays green (close then re-execute succeeds). |
+| `close_cursor_after_disconnect` | flex / portable | golden; replays green (D1 invalidation makes the close `SQL_INVALID_HANDLE`). |
 | `close_cursor_invalid_handle` | flex / dm | never replayed: the Driver Manager screens the null handle; reference-only. |
 | `close_cursor_after_free` | flex / dm | never replayed: use after free, screened by the Driver Manager; reference-only. |
-| `close_cursor_then_fetch` | flex / portable | auto-pending on `SQLCloseCursor`; green once mapped if the close succeeds and the next fetch is `HY010`. |
+| `close_cursor_then_fetch` | flex / portable | golden; replays green (close succeeds and releases, next fetch is `HY010`). |
 
 ## Conflicts / pending
 
@@ -285,17 +405,22 @@ Per-scenario outcome:
   `ScenarioContext.Origin` labels every `SQL_INVALID_HANDLE` as `dm`. The
   scenario is deliberately flex/portable per D1 and the `SQLFreeStmt`
   precedent, so it replays and pins the host's local invalidation check.
-- **Wire neutrality and retained sidecar state.** `SQLCloseCursor` sends
-  nothing to the sidecar (D19). The sidecar's pending page/cursor is retained
-  until the next execute, `SQL_DROP`/`SQLFreeHandle`, or disconnect, exactly as
-  for `SQLFreeStmt(SQL_CLOSE)`; the retained state is unreachable and bounded
-  to one page. This is the deliberate D19 decision for this PR. The open
-  `docs/deferred.md` item "SQL_CLOSE does not release sidecar cursor state"
-  remains the place to record or revisit that decision; this spec does not add
-  a wire message.
-- **Pending on implementation, not a deviation.** The six flex/portable close
-  scenarios stay auto-pending until the coder adds the replay mapping and the
-  `SQLCloseCursor` entrypoint; no `PENDING_REPLAY` entry or
-  `docs/deferred.md` item is needed for them.
-- **No timeout/cancel test.** `SQLCloseCursor` does not cross the transport, so
-  request deadlines and cancellation remain deferred to #1 (ADR 0002).
+- **The D19 wire-neutral close is superseded.** The open `docs/deferred.md`
+  items "SQL_CLOSE and SQLCloseCursor do not release sidecar cursor state" and
+  "The sidecar static snapshot is not released on cursor close" are resolved by
+  the D17 `FreeCursorRequest` in this fixture commit. The host sends it only
+  when a cursor is open; the sidecar releases the active-cursor slot, pending
+  page, catalog cursor, and static snapshot while preserving prepared text,
+  retained direct-execute text, and attributes. The coder and reviewer close
+  those items when the implementation lands.
+- **No replay pending for the close paths.** The six flex/portable close
+  scenarios are already golden and stay green; this spec adds no
+  `PENDING_REPLAY` entry. The release wire does not change any captured return
+  or SQLSTATE, so no comparison changes.
+- **No timeout/cancel test.** The release now crosses the transport, but the
+  reference lists no `08S01` or `HYT00` for `SQLCloseCursor`/`SQLFreeStmt`; the
+  driver maps a transport failure to `SQL_ERROR`/`08S01` and a missed deadline
+  to `SQL_ERROR`/`HYT00`, consistent with `SQLExecDirect`/`SQLFetch`. No SQL
+  Server capture can observe either, so no scenario invents one. The
+  timeout/cancel test remains pending on #1 (ADR 0002, Definition of Done item
+  10); a close-cancel test is the same follow-up.

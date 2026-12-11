@@ -3,7 +3,7 @@
 ## Reference
 
 - [SQLGetInfo function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
-  (fetched 2026-12-07; source of the digest: the Returns line, the complete
+  (fetched 2026-12-11; source of the digest: the Returns line, the complete
   SQLSTATE table, the argument rules, the open-connection sentence, and the
   `SQL_MAX_CONCURRENT_ACTIVITIES` / `SQL_ACTIVE_STATEMENTS` descriptions)
 - Windows SDK `um/sql.h` and `um/sqlext.h` for the InfoType value 1 that both
@@ -106,73 +106,112 @@ Information Types Renamed for ODBC 3.x:
 - `concurrency_limit_second_statement_busy` - A second statement cannot execute
   while the first has results pending; the backend's busy SQLSTATE is returned,
   and freeing the first statement releases the connection.
+- `concurrency_limit_close_cursor_releases` - The same busy gate, then
+  `SQLCloseCursor(stmt)` releases the connection's active-statement slot (the
+  D17 cursor-release follow-up), so the second statement's next execute
+  succeeds.
+- `concurrency_limit_free_stmt_close_releases` - The same release through
+  `SQLFreeStmt(stmt, SQL_CLOSE)`.
 
 ## Expected outcomes
 
-Setup (not matched): `SQLAllocHandle(ENV)`, `SQLSetEnvAttr(ODBC3)`,
-`SQLAllocHandle(DBC)`, `SQLDriverConnect`, `SQLAllocHandle(STMT)` `stmt`,
-`SQLExecDirect(stmt, SelectCustomerIds)` opening a cursor, and
+Setup (not matched) for each scenario: `SQLAllocHandle(ENV)`,
+`SQLSetEnvAttr(ODBC3)`, `SQLAllocHandle(DBC)`, `SQLDriverConnect`,
+`SQLAllocHandle(STMT)` `stmt`, and (after the first execute)
 `SQLAllocHandle(STMT)` `stmt2`. `SelectCustomerIds` is
 `select customer_id from customers order by customer_id`.
 
+`concurrency_limit_second_statement_busy`:
+
 | Call | Return | SQLSTATE | Match |
 |---|---|---|---|
+| `SQLExecDirect(stmt, SelectCustomerIds)` | `SQL_SUCCESS` | — | `return` |
 | `SQLExecDirect(stmt2, SelectCustomerIds)` | `SQL_ERROR` | `HY000` | `return`, `sql_state` |
 | `SQLFreeHandle(SQL_HANDLE_STMT, stmt)` | `SQL_SUCCESS` | — | `return` |
 | `SQLExecDirect(stmt2, SelectCustomerIds)` | `SQL_SUCCESS` | — | `return` |
 
-Captured details for the busy step: `nativeError` 0, message
+`concurrency_limit_close_cursor_releases`:
+
+| Call | Return | SQLSTATE | Match |
+|---|---|---|---|
+| `SQLExecDirect(stmt, SelectCustomerIds)` | `SQL_SUCCESS` | — | `return` |
+| `SQLExecDirect(stmt2, SelectCustomerIds)` | `SQL_ERROR` | `HY000` | `return`, `sql_state` |
+| `SQLCloseCursor(stmt)` | `SQL_SUCCESS` | — | `return` |
+| `SQLExecDirect(stmt2, SelectCustomerIds)` after the close | `SQL_SUCCESS` | — | `return` |
+
+`concurrency_limit_free_stmt_close_releases`:
+
+| Call | Return | SQLSTATE | Match |
+|---|---|---|---|
+| `SQLExecDirect(stmt, SelectCustomerIds)` | `SQL_SUCCESS` | — | `return` |
+| `SQLExecDirect(stmt2, SelectCustomerIds)` | `SQL_ERROR` | `HY000` | `return`, `sql_state` |
+| `SQLFreeStmt(stmt, SQL_CLOSE)` | `SQL_SUCCESS` | — | `return` |
+| `SQLExecDirect(stmt2, SelectCustomerIds)` after the close | `SQL_SUCCESS` | — | `return` |
+
+Captured details for each busy step: `nativeError` 0, message
 `[Microsoft][ODBC SQL Server Driver]Connection is busy with results for another hstmt`,
 `origin` `driver`. The message is recorded but never asserted. The message
 prefix is the SQL Server driver, not the Driver Manager, so the capture is
-`portable`, not `dm`.
+`portable`, not `dm`. Both close steps return `SQL_SUCCESS` with no
+diagnostics.
 
 ## Replay plan
 
-- `DriverApi` methods needed: the existing `alloc_handle`, `exec_direct`, and
-  `free_handle`; no new `DriverApi` method and no wire change.
+- `DriverApi` methods needed: the existing `alloc_handle`, `exec_direct`,
+  `close_cursor`, `free_stmt`, and `free_handle`; no new `DriverApi` method.
+  The replay runner already resolves the `handle` argument for
+  `SQLExecDirect`, `SQLCloseCursor`, and `SQLFreeStmt` through
+  `ReplayState::handle`, so `"stmt2"` drives the second statement.
 - Replay test location and scenario filter:
   `test-harness/tests/function_baseline_replay.rs` replays every
   `replay == "flex" && portability == "portable"` scenario through
   `test-harness/src/function_baseline_replay.rs`.
-- Runner change required (coder): the `SQLExecDirect` arm currently asserts
-  `expect_arg(step, "handle", "stmt")` and hardcodes `state.stmt`. It must
-  resolve the step's handle with `state.handle(arg_str(step, "handle")?)` and
-  call `exec_direct(handle, ...)`, matching the `SQLExecute` arm, so the
-  `stmt2` steps drive the second statement. The first `SQLExecDirect` still
-  records `handle: "stmt"`; the two `stmt2` calls record `handle: "stmt2"`.
-- `PENDING_REPLAY` entry this spec adds:
-  `concurrency_limit_second_statement_busy` with the reason
-  `D17 busy state not enforced by the mock or CSV backends (F3/G10); remove when implemented`.
-  The coder implements the busy state in the mock and the three CSV sample
-  backends, moves the scenario into the golden replayed set, and removes the
-  entry in the same commit. Until then
-  `explicit_pending_entries_still_fail_replay` re-validates that it is red (the
-  runner rejects the `stmt2` handle before the fix, and the mock accepts the
-  second execute after the fix).
-- Golden set: `replayable_scenarios_are_the_expected_set` is unchanged; the new
-  scenario is pending, not golden.
-- Assertions: `step_matches` compares `return` and, for the busy step,
+- `PENDING_REPLAY` entries this spec adds:
+  `concurrency_limit_close_cursor_releases` and
+  `concurrency_limit_free_stmt_close_releases`, both with the reason
+  `cursor release wire not implemented; remove when implemented`. The coder
+  implements the host `free_cursor` send and the mock plus the three CSV sample
+  backends release the slot, then moves both into the golden replayed set and
+  removes the entries in the same commit.
+- `concurrency_limit_second_statement_busy` is no longer pending. The mock and
+  the CSV backends already enforce the D17 busy state, so it replays green and
+  is in the golden set. The stale claim that it was pending is removed.
+- Golden set: `replayable_scenarios_are_the_expected_set` is unchanged; the two
+  new scenarios are explicit pending, not golden.
+- Assertions: `step_matches` compares `return` and, for each busy step,
   `sql_state`. Message text and native error are never matched. The successful
   steps match only `return`.
 
+Per-scenario outcome:
+
+| Scenario | Classification | Outcome |
+|---|---|---|
+| `concurrency_limit_second_statement_busy` | flex / portable | golden; replays green today. |
+| `concurrency_limit_close_cursor_releases` | flex / portable | explicit `PENDING_REPLAY` (`cursor release wire not implemented; remove when implemented`); green once the host sends `free_cursor` and the mock releases the slot. |
+| `concurrency_limit_free_stmt_close_releases` | flex / portable | explicit `PENDING_REPLAY` (`cursor release wire not implemented; remove when implemented`); green once the host sends `free_cursor` for `SQLFreeStmt(SQL_CLOSE)` and the mock releases the slot. |
+
 ## Conflicts / pending
 
-- **No close-then-execute release case.** `SQLCloseCursor` and
-  `SQLFreeStmt(SQL_CLOSE)` are host-local and send nothing to the sidecar
-  (D19), so a sidecar cannot observe a cursor close and the capture cannot
-  prove the release path through them. The only captured release control is
-  `SQLFreeHandle(SQL_HANDLE_STMT)`, which sends `free_stmt`; it succeeds and the
-  second statement then executes successfully. No scenario asserts a
-  close-then-execute release.
+- **Both close paths are captured and both release the slot.** The SQL Server
+  capture proves `SQLCloseCursor(stmt)` and `SQLFreeStmt(stmt, SQL_CLOSE)`
+  release the connection so `stmt2`'s next execute succeeds. The reference
+  defines "active" as results pending; both close forms discard pending results
+  and run no request of their own, so the release is reference-consistent. No
+  capture/reference conflict. The host now sends the `FreeCursorRequest` on
+  both paths (see `docs/test-specs/phase-2/sql-close-cursor.md`).
 - **No reference/capture conflict.** The reference defines "active" as results
   pending and D17 expects `SQL_ERROR` with the backend's busy SQLSTATE; the
   capture is `SQL_ERROR`/`HY000` from the SQL Server driver, so `flex`/
   `portable` stands.
-- **Pending replay.** The scenario is red against the current mock and CSV
-  backends because they do not enforce the limit (F3/G10). It is an explicit
-  `PENDING_REPLAY` entry; the fixture stays green because the entry is
-  re-validated as still failing.
+- **Pending replay.** The two new release scenarios are red against the current
+  mock and CSV backends because the slot is held until free/disconnect. They are
+  explicit `PENDING_REPLAY` entries; the fixture stays green because the entries
+  are re-validated as still failing.
+- **Transport failure and timeout are not captured.** No SQL Server capture can
+  observe a `free_cursor` transport failure or deadline. The driver maps them to
+  `SQL_ERROR`/`08S01` and `SQL_ERROR`/`HYT00` like the other statement calls;
+  the timeout/cancel test stays pending on #1 (Definition of Done item 10) as
+  recorded in the phase-2 close-cursor spec.
 - **`SQL_ACTIVE_STATEMENTS` is the same InfoType 1.** The host already reports
   `1` for both names through `SQLGetInfo`; no new scenario is needed for the
   alias.

@@ -219,6 +219,13 @@ internal static class RequestRouter
                         backend,
                         request.FreeStmt.ConnectionId,
                         request.FreeStmt.StatementId));
+            case Request.BodyOneofCase.FreeCursor:
+                return Operation(
+                    request.RequestId,
+                    StatementHandler.FreeCursor(
+                        backend,
+                        request.FreeCursor.ConnectionId,
+                        request.FreeCursor.StatementId));
             case Request.BodyOneofCase.ExecDirect:
                 return Operation(
                     request.RequestId,

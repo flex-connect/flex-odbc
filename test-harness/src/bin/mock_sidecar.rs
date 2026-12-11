@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
 //! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
@@ -1182,6 +1182,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::Execute(_) => "execute",
         request::Body::Fetch(_) => "fetch",
         request::Body::FreeStmt(_) => "free_stmt",
+        request::Body::FreeCursor(_) => "free_cursor",
         request::Body::Cancel(_) => "cancel",
     }
 }
@@ -5715,6 +5716,42 @@ impl MockState {
                         None,
                     )
                 } else {
+                    operation(request_id, true, "", "", free.connection_id, None)
+                }
+            }
+            request::Body::FreeCursor(free) => {
+                if let Some(report) = env_var("MOCK_SIDECAR_REPORT") {
+                    let _ = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(report)
+                        .and_then(|mut file| {
+                            writeln!(
+                                file,
+                                "free_cursor {} {}",
+                                free.connection_id, free.statement_id
+                            )
+                        });
+                }
+                if mode == "free-cursor-fail" {
+                    operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "mock free_cursor failure",
+                        free.connection_id,
+                        None,
+                    )
+                } else {
+                    // A cursor close releases the active-cursor state (the
+                    // slot, pending page, catalog cursor, and static snapshot)
+                    // but keeps the prepared text, retained direct-execute
+                    // text, and statement attributes. It is idempotent.
+                    let key = (free.connection_id, free.statement_id);
+                    session.pending_fetch.remove(&key);
+                    session.catalog_cursors.remove(&key);
+                    session.static_snapshots.remove(&key);
+                    session.deactivate(free.connection_id, free.statement_id);
                     operation(request_id, true, "", "", free.connection_id, None)
                 }
             }

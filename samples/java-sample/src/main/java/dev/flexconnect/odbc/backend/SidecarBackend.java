@@ -41,6 +41,13 @@ public interface SidecarBackend {
     OperationResponse freeStmt(long connectionId, long statementId);
 
     /**
+     * Release the statement's cursor state (active-cursor slot, pending page,
+     * catalog cursor, and static snapshot) while keeping its prepared text,
+     * retained direct-execute text, and attributes. Idempotent.
+     */
+    OperationResponse freeCursor(long connectionId, long statementId);
+
+    /**
      * Store one forwarded statement attribute by its raw ODBC identifier and
      * value; the backend owns the policy (ADR 0012 decision 3). A null
      * {@code integer} is a non-integer or missing value.

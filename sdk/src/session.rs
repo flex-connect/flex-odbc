@@ -86,6 +86,9 @@ impl InFlight {
             request::Body::FreeStmt(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }
+            request::Body::FreeCursor(request) => {
+                (Some(request.connection_id), Some(request.statement_id))
+            }
             request::Body::GetTables(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }

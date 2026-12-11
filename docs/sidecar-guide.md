@@ -269,6 +269,7 @@ error. Every operation below is sent by the current host.
 | `execute` | `ExecuteRequest` | `OperationResponse` | Statement; result and first bounded page |
 | `exec_direct` | `ExecDirectRequest` | `OperationResponse` | Statement; result and first bounded page |
 | `fetch` | `FetchRequest` | `OperationResponse` | Statement; next page, or an absolute page |
+| `free_cursor` | `FreeCursorRequest` | `OperationResponse` | Statement; release the cursor, active-statement slot, pending page, and static snapshot but keep the prepared text and attributes; idempotent |
 | `free_stmt` | `FreeStmtRequest` | `OperationResponse` | Statement; best effort on free |
 | `describe_param` | `DescribeParamRequest` | `DescribeParamResponse` | Statement; one 1-based parameter |
 | `get_tables` | `GetTablesRequest` | `OperationResponse` | Statement; catalog result and first page |
@@ -657,7 +658,7 @@ The `Backend` surface, in the order the host uses it:
 
 - `alloc_env`, `free_env`, `set_env_attr`
 - `alloc_connect`, `connect`, `disconnect`, `free_connect`
-- `prepare`, `execute`, `exec_direct`, `fetch`, `free_stmt`
+- `prepare`, `execute`, `exec_direct`, `fetch`, `free_cursor`, `free_stmt`
 - `describe_param`, `get_info`
 - `get_tables`, `get_columns`, `get_primary_keys`, `get_foreign_keys`,
   `get_statistics`, `get_procedures`, `get_procedure_columns`,

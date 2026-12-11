@@ -60,6 +60,8 @@ message Request {
         // and value travel unchanged; the sidecar owns validation and storage.
         SetAttributeRequest set_attribute = 38;
         GetAttributeRequest get_attribute = 39;
+        // Cursor release on SQLCloseCursor / SQLFreeStmt(SQL_CLOSE) (D17).
+        FreeCursorRequest free_cursor = 40;
     }
 }
 

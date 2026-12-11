@@ -291,6 +291,15 @@ public sealed class CsvBackend : ISidecarBackend
         return tokens.TryGetValue(connectionId, out HeldToken? token) ? token : null;
     }
 
+    public OperationResponse FreeCursor(ulong connectionId, ulong statementId)
+    {
+        // A cursor close discards the cursor and pending results but keeps the
+        // prepared text, retained direct-execute text, and attributes.
+        cursors.Remove((connectionId, statementId));
+        Deactivate(connectionId, statementId);
+        return ResponseFactory.Success(connectionId);
+    }
+
     public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
     {
         cursors.Remove((connectionId, statementId));

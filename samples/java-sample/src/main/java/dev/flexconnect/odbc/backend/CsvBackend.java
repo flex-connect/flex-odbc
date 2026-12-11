@@ -315,6 +315,15 @@ public final class CsvBackend implements SidecarBackend {
     }
 
     @Override
+    public OperationResponse freeCursor(long connectionId, long statementId) {
+        // A cursor close discards the cursor and pending results but keeps the
+        // prepared text, retained direct-execute text, and attributes.
+        cursors.remove(new Key(connectionId, statementId));
+        deactivate(connectionId, statementId);
+        return ResponseFactory.success(connectionId);
+    }
+
+    @Override
     public OperationResponse freeStmt(long connectionId, long statementId) {
         cursors.remove(new Key(connectionId, statementId));
         prepared.remove(new Key(connectionId, statementId));

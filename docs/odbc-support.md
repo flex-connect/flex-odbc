@@ -53,8 +53,8 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLBindCol` | Supported | Host-local ARD binding written by `SQLFetch` with the full SQL-to-C conversion matrix; a null target unbinds. |
 | `SQLGetData` | Supported | The full SQL-to-C target matrix: `SQL_C_DEFAULT`, `SQL_C_CHAR`/`SQL_C_WCHAR`, the integer family, float/double, bit, date/time/timestamp, `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`, `SQL_C_BINARY`, `SQL_C_GUID`/`SQLGUID`, every `SQL_C_INTERVAL_*`/`SQL_INTERVAL_STRUCT`, character-to-numeric/temporal parsing, and binary/GUID-to-character rendering. Character and binary part reads continue, fixed targets are consumed after one read. |
 | `SQLRowCount` | Supported | A searched UPDATE/INSERT/DELETE caches its affected-row count (`0` after a `SQL_NO_DATA` zero-row DML); a DML whose count the backend suppresses (`SET NOCOUNT ON`) reports `-1` for both direct and prepared execution through `OperationResponse.affected_rows_unavailable`; `-1` for a non-empty SELECT and a direct non-query, `0` for an empty initial page and a prepared non-query. |
-| `SQLFreeStmt` | Supported | `SQL_CLOSE`, `SQL_UNBIND`, `SQL_RESET_PARAMS`, and `SQL_DROP`; `SQL_DROP` frees the handle. |
-| `SQLCloseCursor` | Supported | Host-local; no open cursor is `24000`; closing an executed prepared statement restores its prepared IRD. |
+| `SQLFreeStmt` | Supported | `SQL_CLOSE`, `SQL_UNBIND`, `SQL_RESET_PARAMS`, and `SQL_DROP`; `SQL_CLOSE` with an open cursor sends `free_cursor` and releases the sidecar cursor state, and `SQL_DROP` frees the handle. |
+| `SQLCloseCursor` | Supported | An open cursor sends `free_cursor` to release the sidecar cursor state; no open cursor is `24000`; closing an executed prepared statement restores its prepared IRD. |
 
 ## Prepared statements and parameters
 

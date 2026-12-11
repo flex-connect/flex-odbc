@@ -4,9 +4,9 @@ use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, Column, DescribeParamRequest, ExecDirectRequest,
-    ExecuteRequest, FetchRequest, FreeStmtRequest, GetAttributeRequest, OperationStatus, Page,
-    PrepareRequest, Row, SetAttributeRequest, attribute_response, request, response,
-    set_attribute_request,
+    ExecuteRequest, FetchRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
+    OperationStatus, Page, PrepareRequest, Row, SetAttributeRequest, attribute_response, request,
+    response, set_attribute_request,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
@@ -77,6 +77,55 @@ pub(super) fn notify_free_stmt(statement_id: usize) {
         }),
         Some(TEARDOWN_TIMEOUT),
     );
+}
+
+/// Release the sidecar cursor state for a statement whose buffered cursor is
+/// open, and clear the buffer once the release succeeds.
+///
+/// `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` send `free_cursor` only when
+/// they hold a cursor. A sidecar error reply keeps the buffered cursor open
+/// (so a retry can release it) and is mapped through `OperationResponse`; a
+/// transport failure is `08S01` with the sidecar shut down and a missed
+/// deadline is `HYT00`. No object lock is held across the round trip.
+fn release_cursor(
+    stmt: &handles::Statement,
+    dbc: &handles::Connection,
+    env: &handles::Environment,
+    statement_id: usize,
+) -> SQLRETURN {
+    let request = request::Body::FreeCursor(FreeCursorRequest {
+        connection_id: dbc.connection_id,
+        statement_id: statement_id as u64,
+    });
+    let query_deadline = stmt.attributes.query_timeout();
+    match env.request_with_refresh(dbc, request, query_deadline) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply released the cursor and then reports
+            // its warning, exactly like the execute paths.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            if handles::lock(&stmt.result).take().is_some() {
+                stmt.close_cursor();
+            }
+            return_code
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to free_cursor",
+            );
+            SQL_ERROR
+        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            env,
+            &error,
+            "HYT00",
+            "08S01",
+            "Sidecar communication failed",
+        ),
+    }
 }
 
 /// Whether the statement's effective cursor type is static and the connected
@@ -5618,9 +5667,11 @@ pub unsafe extern "system" fn SQLGetCursorNameW(
 
 /// Close the cursor opened on the statement and discard pending results.
 ///
-/// This is host-local and sends nothing to the sidecar. Closing when no cursor
-/// is open is `SQL_ERROR`/`24000`, which distinguishes it from
-/// `SQLFreeStmt(SQL_CLOSE)` (that option succeeds with no cursor).
+/// An open cursor sends `free_cursor` to the sidecar before the buffered
+/// cursor is cleared; a failed release keeps it open. Closing when no cursor
+/// is open stays host-local: `SQL_ERROR`/`24000` and no request. That
+/// distinguishes it from `SQLFreeStmt(SQL_CLOSE)` (that option succeeds with
+/// no cursor).
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLRETURN {
     guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
@@ -5640,7 +5691,7 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
         }
         stmt.diags.clear();
 
-        if handles::lock(&stmt.result).take().is_none() {
+        if handles::lock(&stmt.result).is_none() {
             stmt.diags.set(
                 "24000",
                 0,
@@ -5648,15 +5699,21 @@ pub unsafe extern "system" fn SQLCloseCursor(statement_handle: SQLHSTMT) -> SQLR
             );
             return SQL_ERROR;
         }
+        let Some(env) = handles::get_env(dbc.env) else {
+            return SQL_INVALID_HANDLE;
+        };
         // Closing the cursor returns the statement to its prepared state (with
         // the prepare-time IRD) or, for a direct execute, to idle.
-        stmt.close_cursor();
-        SQL_SUCCESS
+        release_cursor(&stmt, &dbc, &env, stmt_id)
     })
 }
 
 /// Close the cursor, release bindings or parameters, or drop the statement
 /// handle.
+///
+/// `SQL_CLOSE` with an open cursor sends `free_cursor` and clears the buffer
+/// only after the sidecar releases it; with no cursor it succeeds with no
+/// effect and sends nothing.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLFreeStmt(
     statement_handle: SQLHSTMT,
@@ -5681,15 +5738,18 @@ pub unsafe extern "system" fn SQLFreeStmt(
 
         match option {
             SQL_CLOSE => {
-                // Closing an open cursor discards pending results; a later
-                // SQLFetch finds no open cursor (`HY010`). A prepared
-                // statement keeps its query and returns to the prepared IRD.
-                // With no cursor open (a successful non-query) the option has
-                // no effect.
-                if handles::lock(&stmt.result).take().is_some() {
-                    stmt.close_cursor();
+                // Closing an open cursor releases the sidecar cursor state and
+                // discards pending results; a later SQLFetch finds no open
+                // cursor (`HY010`). A prepared statement keeps its query and
+                // returns to the prepared IRD. With no cursor open the option
+                // has no effect and sends nothing.
+                if handles::lock(&stmt.result).is_none() {
+                    return SQL_SUCCESS;
                 }
-                SQL_SUCCESS
+                let Some(env) = handles::get_env(dbc.env) else {
+                    return SQL_INVALID_HANDLE;
+                };
+                release_cursor(&stmt, &dbc, &env, stmt_id)
             }
             // Unbind every column; with nothing bound this still succeeds.
             SQL_UNBIND => {
