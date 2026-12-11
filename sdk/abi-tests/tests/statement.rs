@@ -3688,6 +3688,98 @@ fn attributes_through_the_dll() {
         );
         assert_eq!(query_timeout, 0, "0 is stored and reads back");
 
+        // The forwarded attributes round-trip through the sidecar policy
+        // (ADR 0012 decision 3).
+        let mut noscan: u32 = u32::MAX;
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_ON as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_NOSCAN,
+                std::ptr::addr_of_mut!(noscan).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(noscan, SQL_NOSCAN_ON as u32);
+        // Bookmarks on is optional feature not implemented. SQL_UB_FIXED is
+        // the ODBC 2.x alias of SQL_UB_ON (1), and SQL_UB_VARIABLE (2) is the
+        // other defined on value.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, 2usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        // An undefined bookmarks value is an illegal value.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, 99usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY024"
+        );
+        // A positive keyset size warns 01S02 and reads back the substituted 0.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_KEYSET_SIZE, 3usize as *mut c_void, 0),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01S02"
+        );
+        let mut keyset_size: usize = usize::MAX;
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_KEYSET_SIZE,
+                std::ptr::addr_of_mut!(keyset_size).cast(),
+                std::mem::size_of::<usize>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(keyset_size, 0);
+        // An unimplemented forwarded attribute is HYC00 on get too.
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(noscan).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        // An unknown identifier is HY092.
+        assert_eq!(
+            set_stmt_attr(stmt, 0x7FFF, std::ptr::null_mut(), 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY092"
+        );
+
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
         let mut dead: u32 = 0;
@@ -5206,6 +5298,54 @@ fn wide_attributes_through_the_dll() {
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_QUERY_TIMEOUT, std::ptr::null_mut(), 0,),
             SQL_SUCCESS
+        );
+        // The forwarded policy is shared with ANSI: NOSCAN round-trips,
+        // bookmarks on is HYC00, and an unimplemented get is HYC00.
+        let mut noscan: u32 = u32::MAX;
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_ON as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_attr_w(
+                stmt,
+                SQL_ATTR_NOSCAN,
+                std::ptr::addr_of_mut!(noscan).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(noscan, SQL_NOSCAN_ON as u32);
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, 2usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        assert_eq!(
+            get_stmt_attr_w(
+                stmt,
+                SQL_ATTR_METADATA_ID,
+                std::ptr::addr_of_mut!(noscan).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
         );
         assert_eq!(
             set_stmt_attr_w(stmt, 0x7FFF, std::ptr::null_mut(), 0),

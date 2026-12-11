@@ -119,6 +119,12 @@ impl InFlight {
             request::Body::DescribeParam(request) => {
                 (Some(request.connection_id), Some(request.statement_id))
             }
+            request::Body::SetAttribute(request) => {
+                (Some(request.connection_id), Some(request.statement_id))
+            }
+            request::Body::GetAttribute(request) => {
+                (Some(request.connection_id), Some(request.statement_id))
+            }
             request::Body::Hello(_)
             | request::Body::AllocEnv(_)
             | request::Body::FreeEnv(_)

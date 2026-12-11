@@ -1,12 +1,17 @@
-//! SDK conformance: host-local `SQLSetStmtAttr`/`SQLGetStmtAttr`.
+//! SDK conformance: `SQLSetStmtAttr`/`SQLGetStmtAttr`.
 //!
-//! These attributes send no sidecar frame. The file pins the default values,
-//! the stored `SQL_ATTR_MAX_ROWS` behavior, the read-only live
-//! `SQL_ATTR_ROW_NUMBER`, and the reference's error mapping: an unknown
-//! attribute is `HY092`, an unimplemented behavior is `HYC00`, an illegal value
-//! is `HY024`, and a stale or disconnected statement is `SQL_INVALID_HANDLE`.
+//! The host answers the attributes its own machinery needs locally (ADR 0012
+//! decision 2) and forwards the rest to the sidecar (decision 3). The file pins
+//! the host-owned defaults and behavior, the forwarded policy through the mock,
+//! and the reference's error mapping: an unknown attribute is `HY092`, an
+//! unimplemented behavior is `HYC00`, an illegal value is `HY024`, and a stale
+//! or disconnected statement is `SQL_INVALID_HANDLE`.
 
 use flex_odbc_test_harness::*;
+
+/// The ODBC 2.x bookmark values the SDK constant set does not export.
+const SQL_UB_FIXED: isize = 1;
+const SQL_UB_VARIABLE: isize = 2;
 
 fn set_attribute(stmt: SQLHSTMT, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
     // SAFETY: the statement handle is live and integer attributes are passed by
@@ -91,7 +96,7 @@ fn statement_attributes() {
     let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
     assert_eq!(stmt_return, SQL_SUCCESS);
 
-    // --- Defaults are reported and no frame is sent ---
+    // --- Defaults are reported ---
     assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 0));
     assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_ARRAY_SIZE), (SQL_SUCCESS, 1));
     // No cursor is open on a freshly allocated statement.
@@ -572,6 +577,323 @@ fn statement_attributes() {
     );
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_INVALID_HANDLE);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// The forwarded statement attributes are answered by the sidecar policy
+/// (ADR 0012 decision 3).
+#[test]
+fn statement_attributes_forwarded() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    // NOSCAN round-trips through the sidecar.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_NOSCAN), (SQL_SUCCESS, 0));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_NOSCAN), (SQL_SUCCESS, 1));
+
+    // USE_BOOKMARKS and ASYNC_ENABLE accept only the off value; every defined
+    // on value is HYC00.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "bookmarks on");
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "async on");
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_ASYNC_ENABLE), (SQL_SUCCESS, 0));
+
+    // A positive keyset size is substituted with 0 and warns 01S02.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, 3),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "keyset substitution");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, -1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative keyset size");
+
+    // ENABLE_AUTO_IPD stores 0 and rejects 1.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_ENABLE_AUTO_IPD, 1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "automatic IPD on");
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_ENABLE_AUTO_IPD, 0),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(stmt, SQL_ATTR_ENABLE_AUTO_IPD),
+        (SQL_SUCCESS, 0)
+    );
+
+    // The unimplemented attributes reject both set and get.
+    for attribute in [
+        SQL_ATTR_METADATA_ID,
+        SQL_ATTR_MAX_LENGTH,
+        SQL_ATTR_SIMULATE_CURSOR,
+    ] {
+        assert_eq!(
+            set_attribute(stmt, attribute, 0),
+            SQL_ERROR,
+            "set {attribute}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unsupported attribute");
+        assert_eq!(
+            get_uinteger(stmt, attribute).0,
+            SQL_ERROR,
+            "get {attribute}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unsupported attribute get");
+    }
+
+    // The parameter-array and bookmark-pointer group is HYC00 on both.
+    for attribute in [
+        SQL_ATTR_FETCH_BOOKMARK_PTR,
+        SQL_ATTR_PARAM_BIND_OFFSET_PTR,
+        SQL_ATTR_PARAM_BIND_TYPE,
+        SQL_ATTR_PARAM_OPERATION_PTR,
+        SQL_ATTR_PARAM_STATUS_PTR,
+        SQL_ATTR_PARAMS_PROCESSED_PTR,
+        SQL_ATTR_PARAMSET_SIZE,
+        SQL_ATTR_ROW_OPERATION_PTR,
+    ] {
+        assert_eq!(
+            set_attribute(stmt, attribute, 0),
+            SQL_ERROR,
+            "set {attribute}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "parameter array attribute");
+        assert_eq!(
+            get_uinteger(stmt, attribute).0,
+            SQL_ERROR,
+            "get {attribute}"
+        );
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            stmt,
+            "HYC00",
+            "parameter array attribute get",
+        );
+    }
+
+    // An out-of-set value is HY024 on set.
+    for (attribute, value) in [
+        (SQL_ATTR_NOSCAN, 2),
+        (SQL_ATTR_USE_BOOKMARKS, 99),
+        (SQL_ATTR_ASYNC_ENABLE, 2),
+        (SQL_ATTR_ENABLE_AUTO_IPD, 2),
+    ] {
+        assert_eq!(
+            set_attribute(stmt, attribute, value),
+            SQL_ERROR,
+            "{attribute}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "invalid discrete value");
+    }
+
+    // An unknown identifier is HY092 on both.
+    assert_eq!(set_attribute(stmt, 9999, 0), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "unknown attribute");
+    assert_eq!(get_uinteger(stmt, 9999).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "unknown attribute get");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// `USE_BOOKMARKS`: the defined on values are `HYC00`, off stores and reads
+/// back 0, and an undefined value is `HY024`.
+#[test]
+fn stmt_attr_forwarded_use_bookmarks_on() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    for value in [SQL_UB_ON, SQL_UB_FIXED, SQL_UB_VARIABLE] {
+        assert_eq!(
+            set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, value),
+            SQL_ERROR,
+            "bookmarks value {value}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "bookmarks on");
+    }
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, 99), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "undefined bookmarks value");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+fn report_count(report: &str, line: &str) -> usize {
+    report
+        .lines()
+        .filter(|candidate| *candidate == line)
+        .count()
+}
+
+/// A forwarded attribute reaches the sidecar; a host-owned attribute does not.
+#[test]
+fn statement_attributes_forwarded_are_reported() {
+    let sidecar = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    let get_before = report_count(&sidecar.reported(), "request get_attribute");
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_ON),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before + 1
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_NOSCAN).0, SQL_SUCCESS);
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_attribute"),
+        get_before + 1
+    );
+
+    // Host-owned attributes send no attribute frame.
+    let set_before = report_count(&sidecar.reported(), "request set_attribute");
+    let get_before = report_count(&sidecar.reported(), "request get_attribute");
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 1), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 1));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 5), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_QUERY_TIMEOUT), (SQL_SUCCESS, 5));
+    assert_eq!(
+        report_count(&sidecar.reported(), "request set_attribute"),
+        set_before
+    );
+    assert_eq!(
+        report_count(&sidecar.reported(), "request get_attribute"),
+        get_before
+    );
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// A sidecar rejection of a host-legal forwarded value is mapped from the
+/// reply, proving the host does not pre-check it (ADR 0012 decision 5).
+#[test]
+fn statement_attributes_sidecar_failure_is_mapped() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("set-attribute-fail");
+    config.set_env("MOCK_SIDECAR_SQLSTATE", "42000");
+    config.set_env("MOCK_SIDECAR_MESSAGE", "mock attribute rejection");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_OFF),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "42000", "set_attribute failure");
+    assert!(
+        diagnostics(SQL_HANDLE_STMT, stmt).contains("mock attribute rejection"),
+        "the sidecar's message is reported"
+    );
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+
+    config.set_mode("get-attribute-fail");
+    config.set_env("MOCK_SIDECAR_SQLSTATE", "HY096");
+    config.set_env("MOCK_SIDECAR_MESSAGE", "mock attribute get rejection");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_NOSCAN).0, SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY096", "get_attribute failure");
+    assert!(
+        diagnostics(SQL_HANDLE_STMT, stmt).contains("mock attribute get rejection"),
+        "the sidecar's message is reported on get"
+    );
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// A sidecar that dies during a forwarded attribute call is `08S01` and shuts
+/// the sidecar down.
+#[test]
+fn statement_attributes_transport_failure() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode("die-after-connect");
+    let env = alloc_env();
+    let pid = config.read_pid();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_OFF),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "08S01",
+        "attribute transport failure",
+    );
+    assert!(
+        process_exited(pid),
+        "an attribute transport failure must shut the sidecar down"
+    );
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }

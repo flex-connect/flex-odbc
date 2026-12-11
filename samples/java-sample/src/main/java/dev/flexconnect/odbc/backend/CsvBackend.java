@@ -30,6 +30,7 @@ import dev.flexconnect.odbc.model.TableCatalog;
 import dev.flexconnect.odbc.model.TableFilters;
 import dev.flexconnect.odbc.model.TablePrivilegeFilters;
 import dev.flexconnect.odbc.model.TablePrivilegesCatalog;
+import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
@@ -50,6 +51,33 @@ import java.util.Set;
 public final class CsvBackend implements SidecarBackend {
     private static final int SQL_ATTR_ODBC_VERSION = 200;
 
+    // The forwarded statement attribute identifiers and discrete values the
+    // sample policy recognizes (ADR 0012 decision 3).
+    private static final int SQL_ATTR_NOSCAN = 2;
+    private static final int SQL_ATTR_MAX_LENGTH = 3;
+    private static final int SQL_ATTR_ASYNC_ENABLE = 4;
+    private static final int SQL_ATTR_KEYSET_SIZE = 8;
+    private static final int SQL_ATTR_SIMULATE_CURSOR = 10;
+    private static final int SQL_ATTR_USE_BOOKMARKS = 12;
+    private static final int SQL_ATTR_ENABLE_AUTO_IPD = 15;
+    private static final int SQL_ATTR_FETCH_BOOKMARK_PTR = 16;
+    private static final int SQL_ATTR_PARAM_BIND_OFFSET_PTR = 17;
+    private static final int SQL_ATTR_PARAM_BIND_TYPE = 18;
+    private static final int SQL_ATTR_PARAM_OPERATION_PTR = 19;
+    private static final int SQL_ATTR_PARAM_STATUS_PTR = 20;
+    private static final int SQL_ATTR_PARAMS_PROCESSED_PTR = 21;
+    private static final int SQL_ATTR_PARAMSET_SIZE = 22;
+    private static final int SQL_ATTR_ROW_OPERATION_PTR = 24;
+    private static final int SQL_ATTR_METADATA_ID = 10014;
+
+    private static final long SQL_NOSCAN_OFF = 0;
+    private static final long SQL_NOSCAN_ON = 1;
+    private static final long SQL_ASYNC_ENABLE_OFF = 0;
+    private static final long SQL_ASYNC_ENABLE_ON = 1;
+    private static final long SQL_UB_OFF = 0;
+    private static final long SQL_UB_ON = 1;
+    private static final long SQL_UB_VARIABLE = 2;
+
     private final QueryEvaluator evaluator;
     private final Map<Long, Boolean> connections = new HashMap<>();
     private final Map<Key, RowCursor> cursors = new HashMap<>();
@@ -64,6 +92,9 @@ public final class CsvBackend implements SidecarBackend {
     private final Set<Long> nocount = new HashSet<>();
     // The access token held per open connection after a refresh.
     private final Map<Long, HeldToken> tokens = new HashMap<>();
+    // Forwarded statement attribute values stored by the sample policy, keyed
+    // by statement and raw SQL_ATTR_* identifier.
+    private final Map<Key, Map<Integer, Long>> statementAttributes = new HashMap<>();
     private long nextConnectionId = 1;
 
     private CsvBackend(SampleData data) {
@@ -93,6 +124,7 @@ public final class CsvBackend implements SidecarBackend {
         directExecuted.clear();
         activeStatement.clear();
         nocount.clear();
+        statementAttributes.clear();
         HeldToken.clearAll(tokens);
         return ResponseFactory.success(0);
     }
@@ -190,6 +222,7 @@ public final class CsvBackend implements SidecarBackend {
             dropCursors(connectionId);
             dropPrepared(connectionId);
             dropDirectExecuted(connectionId);
+            dropStatementAttributes(connectionId);
             activeStatement.remove(connectionId);
             nocount.remove(connectionId);
             dropToken(connectionId);
@@ -204,6 +237,7 @@ public final class CsvBackend implements SidecarBackend {
         dropCursors(connectionId);
         dropPrepared(connectionId);
         dropDirectExecuted(connectionId);
+        dropStatementAttributes(connectionId);
         activeStatement.remove(connectionId);
         nocount.remove(connectionId);
         dropToken(connectionId);
@@ -240,8 +274,34 @@ public final class CsvBackend implements SidecarBackend {
         cursors.remove(new Key(connectionId, statementId));
         prepared.remove(new Key(connectionId, statementId));
         directExecuted.remove(new Key(connectionId, statementId));
+        statementAttributes.remove(new Key(connectionId, statementId));
         deactivate(connectionId, statementId);
         return ResponseFactory.success(connectionId);
+    }
+
+    @Override
+    public AttributeResponse setAttribute(
+            long connectionId, long statementId, int attribute, Long integer) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.attributeFailure("08003", "connection not open");
+        }
+        if (integer == null) {
+            return ResponseFactory.attributeFailure("HY024", "invalid attribute value");
+        }
+        Map<Integer, Long> store = statementAttributes.computeIfAbsent(
+                new Key(connectionId, statementId), key -> new HashMap<>());
+        return setAttributePolicy(store, attribute, integer);
+    }
+
+    @Override
+    public AttributeResponse getAttribute(
+            long connectionId, long statementId, int attribute) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.attributeFailure("08003", "connection not open");
+        }
+        Map<Integer, Long> store = statementAttributes.getOrDefault(
+                new Key(connectionId, statementId), Map.of());
+        return getAttributePolicy(store, attribute);
     }
 
     @Override
@@ -791,6 +851,126 @@ public final class CsvBackend implements SidecarBackend {
 
     private void dropDirectExecuted(long connectionId) {
         directExecuted.keySet().removeIf(key -> key.connection() == connectionId);
+    }
+
+    private void dropStatementAttributes(long connectionId) {
+        statementAttributes.keySet().removeIf(key -> key.connection() == connectionId);
+    }
+
+    /** Apply the forwarded set policy to one stored attribute. */
+    private static AttributeResponse setAttributePolicy(
+            Map<Integer, Long> store, int attribute, long value) {
+        switch (attribute) {
+            case SQL_ATTR_NOSCAN:
+                if (value == SQL_NOSCAN_OFF || value == SQL_NOSCAN_ON) {
+                    store.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return ResponseFactory.attributeFailure(
+                        "HY024", "invalid SQL_ATTR_NOSCAN value");
+            case SQL_ATTR_USE_BOOKMARKS:
+                if (value == SQL_UB_OFF) {
+                    store.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return value == SQL_UB_ON || value == SQL_UB_VARIABLE
+                        ? ResponseFactory.attributeFailure(
+                            "HYC00", "bookmarks are not implemented")
+                        : ResponseFactory.attributeFailure(
+                            "HY024", "invalid SQL_ATTR_USE_BOOKMARKS value");
+            case SQL_ATTR_ASYNC_ENABLE:
+                if (value == SQL_ASYNC_ENABLE_OFF) {
+                    store.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return value == SQL_ASYNC_ENABLE_ON
+                        ? ResponseFactory.attributeFailure(
+                            "HYC00", "asynchronous execution is not implemented")
+                        : ResponseFactory.attributeFailure(
+                            "HY024", "invalid SQL_ATTR_ASYNC_ENABLE value");
+            case SQL_ATTR_KEYSET_SIZE:
+                if (value < 0) {
+                    return ResponseFactory.attributeFailure(
+                            "HY024", "SQL_ATTR_KEYSET_SIZE must not be negative");
+                }
+                store.put(attribute, 0L);
+                return value == 0
+                        ? ResponseFactory.attributeSuccess(null)
+                        : ResponseFactory.attributeWarning(0);
+            case SQL_ATTR_ENABLE_AUTO_IPD:
+                if (value == 0) {
+                    store.put(attribute, value);
+                    return ResponseFactory.attributeSuccess(null);
+                }
+                return value == 1
+                        ? ResponseFactory.attributeFailure(
+                            "HYC00", "automatic IPD population is not implemented")
+                        : ResponseFactory.attributeFailure(
+                            "HY024", "invalid SQL_ATTR_ENABLE_AUTO_IPD value");
+            case SQL_ATTR_METADATA_ID:
+                return ResponseFactory.attributeFailure(
+                        "HYC00", "metadata identifiers are not implemented");
+            case SQL_ATTR_MAX_LENGTH:
+                return ResponseFactory.attributeFailure(
+                        "HYC00", "SQL_ATTR_MAX_LENGTH is not implemented");
+            case SQL_ATTR_SIMULATE_CURSOR:
+                return ResponseFactory.attributeFailure(
+                        "HYC00", "cursor simulation is not implemented");
+            case SQL_ATTR_FETCH_BOOKMARK_PTR:
+            case SQL_ATTR_PARAM_BIND_OFFSET_PTR:
+            case SQL_ATTR_PARAM_BIND_TYPE:
+            case SQL_ATTR_PARAM_OPERATION_PTR:
+            case SQL_ATTR_PARAM_STATUS_PTR:
+            case SQL_ATTR_PARAMS_PROCESSED_PTR:
+            case SQL_ATTR_PARAMSET_SIZE:
+            case SQL_ATTR_ROW_OPERATION_PTR:
+                return ResponseFactory.attributeFailure(
+                        "HYC00",
+                        "parameter arrays and bookmark pointers are not implemented");
+            default:
+                return ResponseFactory.attributeFailure(
+                        "HY092", "invalid attribute/option identifier");
+        }
+    }
+
+    /** Apply the forwarded get policy to one stored attribute. */
+    private static AttributeResponse getAttributePolicy(
+            Map<Integer, Long> store, int attribute) {
+        switch (attribute) {
+            case SQL_ATTR_NOSCAN:
+                return ResponseFactory.attributeSuccess(
+                        store.getOrDefault(attribute, SQL_NOSCAN_OFF));
+            case SQL_ATTR_USE_BOOKMARKS:
+                return ResponseFactory.attributeSuccess(SQL_UB_OFF);
+            case SQL_ATTR_ASYNC_ENABLE:
+                return ResponseFactory.attributeSuccess(SQL_ASYNC_ENABLE_OFF);
+            case SQL_ATTR_KEYSET_SIZE:
+            case SQL_ATTR_ENABLE_AUTO_IPD:
+                return ResponseFactory.attributeSuccess(0L);
+            case SQL_ATTR_METADATA_ID:
+                return ResponseFactory.attributeFailure(
+                        "HYC00", "metadata identifiers are not implemented");
+            case SQL_ATTR_MAX_LENGTH:
+                return ResponseFactory.attributeFailure(
+                        "HYC00", "SQL_ATTR_MAX_LENGTH is not implemented");
+            case SQL_ATTR_SIMULATE_CURSOR:
+                return ResponseFactory.attributeFailure(
+                        "HYC00", "cursor simulation is not implemented");
+            case SQL_ATTR_FETCH_BOOKMARK_PTR:
+            case SQL_ATTR_PARAM_BIND_OFFSET_PTR:
+            case SQL_ATTR_PARAM_BIND_TYPE:
+            case SQL_ATTR_PARAM_OPERATION_PTR:
+            case SQL_ATTR_PARAM_STATUS_PTR:
+            case SQL_ATTR_PARAMS_PROCESSED_PTR:
+            case SQL_ATTR_PARAMSET_SIZE:
+            case SQL_ATTR_ROW_OPERATION_PTR:
+                return ResponseFactory.attributeFailure(
+                        "HYC00",
+                        "parameter arrays and bookmark pointers are not implemented");
+            default:
+                return ResponseFactory.attributeFailure(
+                        "HY092", "invalid attribute/option identifier");
+        }
     }
 
     private record Key(long connection, long statement) {

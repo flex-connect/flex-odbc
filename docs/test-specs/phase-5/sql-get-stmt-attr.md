@@ -90,11 +90,17 @@ The following statement attributes are read-only, so can be retrieved by
 
 ## Scope
 
-Host-local: `SQL_ATTR_ROW_NUMBER` is answered from the statement's cursor and
-sends no sidecar frame. No SQL Server capture applies; the direct-FFI
-conformance tests are the contract. This spec covers only the row-number
-behavior the reference defines; the other attributes and the `HY092` set
-rejection are pinned by `docs/test-specs/phase-5/sql-attributes.md`.
+`SQL_ATTR_ROW_NUMBER` stays host-owned (ADR 0012 decision 2): it is answered
+from the statement's cursor and sends no sidecar frame. The other statement
+attribute gets forward to the sidecar by raw ODBC identifier under the ADR 0012
+contract (see `docs/test-specs/phase-5/sql-attributes.md`), which owns the
+stored value or the `HYC00`/`HY092` rejection. The host still owns the output
+width, the `SQL_INVALID_HANDLE` handle/connection gate, and the `HY092`
+set-side rejection for `SQL_ATTR_ROW_NUMBER` (it is read-only). No SQL Server
+capture applies to the row number; the direct-FFI conformance tests are the
+contract. This spec covers only the row-number behavior the reference defines;
+the forwarded gets and the set-side rejections are pinned by
+`docs/test-specs/phase-5/sql-attributes.md`.
 
 The reference's rule for `SQL_ATTR_ROW_NUMBER` is:
 
@@ -142,33 +148,37 @@ Every scenario is `none` / `portable`: host-local, no `ScenarioDefinition` and
 no capture. The output buffer is not asserted on error because the reference
 does not define its contents.
 
+The forwarded gets (ADR 0012) are the same entrypoint but a different contract:
+the host sends `GetAttributeRequest { scope = statement, connection_id,
+statement_id, attribute }`, maps the `AttributeResponse` value at the
+attribute's output width, and maps a failure's `sql_state`/`error_message` to
+`SQL_ERROR`. A transport failure is `SQL_ERROR`/`08S01`; a malformed reply is
+`SQL_ERROR`/`HY000`. They are tested in `statement_attributes.rs` per
+`docs/test-specs/phase-5/sql-attributes.md`; no capture is added.
+
 ## Replay plan
 - `DriverApi` methods needed: none. No `tools/sqlserver-baseline` scenario or
   function baseline is added; the behavior is host-defined.
 - Replay test location and scenario filter: `test-harness/tests/statement_attributes.rs`
   (SDK conformance, direct FFI) for all seven scenarios; the same states for the
-  ANSI entrypoint in `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll`,
-  whose fetched-past-end assertion currently expects `SQL_SUCCESS`/2 and becomes
-  `SQL_ERROR`/`24000`. No `--replay` scenario filter changes.
+  ANSI entrypoint in `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll`.
+  No `--replay` scenario filter changes.
 - `PENDING_REPLAY` entries this spec adds or removes: none. The golden
   `flex`/`portable` set is unchanged.
 - Assertions: plain Rust `assert_eq!` on the return code and
   `expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", ...)`, not `step_matches`.
   `SQL_ATTR_ROW_NUMBER` is read at `SQLULEN` width with `BufferLength` set to
   `size_of::<SQLULEN>()` and `StringLengthPtr` ignored.
-- Current assertions to change: `statement_attributes.rs` line 74 (an allocated
-  statement expects `SQL_SUCCESS`/0) now expects `SQL_ERROR`/`24000`; the
-  positioned row assertion at lines 120-125 stays `SQL_SUCCESS`/1, and the
-  coder adds the past-end `24000` assertion after the `SQL_NO_DATA` fetch.
 - Scenario outcomes: all seven are `replay: none` / `portability: portable`
   (host-local, no `ScenarioDefinition`); none is replayed by `--replay` and
-  none is pending.
+  none is pending. The forwarded gets are the same classification and add no
+  `ScenarioDefinition`.
 
 ## Conflicts / pending
 - No reference/capture conflict. The reference is explicit and no capture
-  exists; the current `SQL_SUCCESS` with 0 was a documented host deviation, now
-  resolved in favor of the reference.
-- `docs/deferred.md` still lists this item as open; the reference behavior here
-  supersedes it and the entry can be closed.
+  exists; `SQL_ATTR_ROW_NUMBER` reports the positioned row and `24000` otherwise.
+- `docs/deferred.md` lists the former `SQL_SUCCESS`/0 host deviation as
+  resolved; this spec records the reference behavior.
 - `SQLGetStmtAttrW` has the identical behavior; the wide spec's `24000` note is
-  updated to match.
+  updated to match. The forwarded gets are identical in the wide form because
+  no accepted statement attribute is character-valued (ADR 0012 decision 1).

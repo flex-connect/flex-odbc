@@ -1,4 +1,6 @@
-use flex_odbc_proto::{DescribeParamResponse, OperationResponse, Parameter};
+use flex_odbc_proto::{
+    AttributeResponse, DescribeParamResponse, OperationResponse, Parameter, set_attribute_request,
+};
 
 use crate::backend::Backend;
 use crate::model::{
@@ -186,5 +188,155 @@ impl StatementHandler {
         statement_id: u64,
     ) -> OperationResponse {
         backend.free_stmt(connection_id, statement_id)
+    }
+
+    pub fn set_attribute<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        attribute: i32,
+        value: Option<set_attribute_request::Value>,
+    ) -> AttributeResponse {
+        backend.set_attribute(connection_id, statement_id, attribute, value)
+    }
+
+    pub fn get_attribute<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        attribute: i32,
+    ) -> AttributeResponse {
+        backend.get_attribute(connection_id, statement_id, attribute)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use flex_odbc_proto::{AttributeResponse, attribute_response, set_attribute_request};
+
+    use super::StatementHandler;
+    use crate::test_support::connected;
+
+    const SQL_ATTR_NOSCAN: i32 = 2;
+    const SQL_ATTR_MAX_LENGTH: i32 = 3;
+    const SQL_ATTR_ASYNC_ENABLE: i32 = 4;
+    const SQL_ATTR_KEYSET_SIZE: i32 = 8;
+    const SQL_ATTR_SIMULATE_CURSOR: i32 = 10;
+    const SQL_ATTR_USE_BOOKMARKS: i32 = 12;
+    const SQL_ATTR_ENABLE_AUTO_IPD: i32 = 15;
+    const SQL_ATTR_PARAM_BIND_TYPE: i32 = 18;
+    const SQL_ATTR_PARAMSET_SIZE: i32 = 22;
+    const SQL_ATTR_METADATA_ID: i32 = 10014;
+
+    fn set(
+        backend: &mut impl crate::backend::Backend,
+        connection_id: u64,
+        attribute: i32,
+        value: u64,
+    ) -> AttributeResponse {
+        StatementHandler::set_attribute(
+            backend,
+            connection_id,
+            1,
+            attribute,
+            Some(set_attribute_request::Value::Integer(value)),
+        )
+    }
+
+    fn get(
+        backend: &mut impl crate::backend::Backend,
+        connection_id: u64,
+        attribute: i32,
+    ) -> AttributeResponse {
+        StatementHandler::get_attribute(backend, connection_id, 1, attribute)
+    }
+
+    fn integer_value(reply: &AttributeResponse) -> u64 {
+        match &reply.value {
+            Some(attribute_response::Value::Integer(value)) => *value,
+            _ => panic!("expected an integer attribute value"),
+        }
+    }
+
+    #[test]
+    fn set_attribute_policy_matches_the_reference_table() {
+        let (mut backend, id) = connected();
+
+        assert!(set(&mut backend, id, SQL_ATTR_NOSCAN, 1).success);
+        assert_eq!(integer_value(&get(&mut backend, id, SQL_ATTR_NOSCAN)), 1);
+
+        for value in [1, 2] {
+            let reply = set(&mut backend, id, SQL_ATTR_USE_BOOKMARKS, value);
+            assert!(!reply.success);
+            assert_eq!(reply.sql_state, "HYC00");
+        }
+        let reply = set(&mut backend, id, SQL_ATTR_USE_BOOKMARKS, 99);
+        assert!(!reply.success);
+        assert_eq!(reply.sql_state, "HY024");
+        assert_eq!(
+            integer_value(&get(&mut backend, id, SQL_ATTR_USE_BOOKMARKS)),
+            0
+        );
+
+        let reply = set(&mut backend, id, SQL_ATTR_ASYNC_ENABLE, 1);
+        assert!(!reply.success);
+        assert_eq!(reply.sql_state, "HYC00");
+        assert_eq!(
+            integer_value(&get(&mut backend, id, SQL_ATTR_ASYNC_ENABLE)),
+            0
+        );
+
+        let reply = set(&mut backend, id, SQL_ATTR_KEYSET_SIZE, 3);
+        assert!(reply.success);
+        assert_eq!(reply.sql_state, "01S02");
+        assert_eq!(integer_value(&reply), 0);
+        assert_eq!(
+            integer_value(&get(&mut backend, id, SQL_ATTR_KEYSET_SIZE)),
+            0
+        );
+        let reply = set(&mut backend, id, SQL_ATTR_KEYSET_SIZE, u64::MAX);
+        assert!(!reply.success);
+        assert_eq!(reply.sql_state, "HY024");
+
+        let reply = set(&mut backend, id, SQL_ATTR_ENABLE_AUTO_IPD, 1);
+        assert!(!reply.success);
+        assert_eq!(reply.sql_state, "HYC00");
+        assert_eq!(
+            integer_value(&get(&mut backend, id, SQL_ATTR_ENABLE_AUTO_IPD)),
+            0
+        );
+
+        for attribute in [
+            SQL_ATTR_METADATA_ID,
+            SQL_ATTR_MAX_LENGTH,
+            SQL_ATTR_SIMULATE_CURSOR,
+            SQL_ATTR_PARAM_BIND_TYPE,
+            SQL_ATTR_PARAMSET_SIZE,
+        ] {
+            let reply = set(&mut backend, id, attribute, 0);
+            assert!(!reply.success, "attribute {attribute} set should fail");
+            assert_eq!(reply.sql_state, "HYC00");
+            let reply = get(&mut backend, id, attribute);
+            assert!(!reply.success, "attribute {attribute} get should fail");
+            assert_eq!(reply.sql_state, "HYC00");
+        }
+
+        let reply = set(&mut backend, id, SQL_ATTR_NOSCAN, 7);
+        assert!(!reply.success);
+        assert_eq!(reply.sql_state, "HY024");
+
+        let reply = set(&mut backend, id, 9999, 0);
+        assert!(!reply.success);
+        assert_eq!(reply.sql_state, "HY092");
+        assert_eq!(get(&mut backend, id, 9999).sql_state, "HY092");
+    }
+
+    #[test]
+    fn get_attribute_policy_reads_stored_values_and_defaults() {
+        let (mut backend, id) = connected();
+        assert!(set(&mut backend, id, SQL_ATTR_NOSCAN, 0).success);
+        assert_eq!(integer_value(&get(&mut backend, id, SQL_ATTR_NOSCAN)), 0);
+        assert!(set(&mut backend, id, SQL_ATTR_NOSCAN, 1).success);
+        assert_eq!(integer_value(&get(&mut backend, id, SQL_ATTR_NOSCAN)), 1);
     }
 }

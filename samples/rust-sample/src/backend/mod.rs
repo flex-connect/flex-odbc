@@ -5,8 +5,8 @@ mod csv_backend;
 mod held_token;
 
 use flex_odbc_proto::{
-    AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth, OperationResponse, Parameter,
-    RefreshAuthResponse,
+    AttributeResponse, AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth,
+    OperationResponse, Parameter, RefreshAuthResponse, set_attribute_request,
 };
 
 use crate::model::{
@@ -246,6 +246,24 @@ pub trait Backend {
 
     /// Release a statement and any pending results it owns.
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;
+
+    /// Store one forwarded statement attribute by its raw ODBC identifier and
+    /// value; the backend owns the policy (ADR 0012 decision 3).
+    fn set_attribute(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        attribute: i32,
+        value: Option<set_attribute_request::Value>,
+    ) -> AttributeResponse;
+
+    /// Read one forwarded statement attribute by its raw ODBC identifier.
+    fn get_attribute(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        attribute: i32,
+    ) -> AttributeResponse;
 
     /// Answer a backend-specific connection information type (`SQLGetInfo`).
     fn get_info(&mut self, connection_id: u64, info_type: u32) -> GetInfoResponse;

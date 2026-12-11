@@ -14,6 +14,33 @@ public sealed class CsvBackend : ISidecarBackend
 
     private const int SqlAttrOdbcVersion = 200;
 
+    // The forwarded statement attribute identifiers and discrete values the
+    // sample policy recognizes (ADR 0012 decision 3).
+    private const int SqlAttrNoscan = 2;
+    private const int SqlAttrMaxLength = 3;
+    private const int SqlAttrAsyncEnable = 4;
+    private const int SqlAttrKeysetSize = 8;
+    private const int SqlAttrSimulateCursor = 10;
+    private const int SqlAttrUseBookmarks = 12;
+    private const int SqlAttrEnableAutoIpd = 15;
+    private const int SqlAttrFetchBookmarkPtr = 16;
+    private const int SqlAttrParamBindOffsetPtr = 17;
+    private const int SqlAttrParamBindType = 18;
+    private const int SqlAttrParamOperationPtr = 19;
+    private const int SqlAttrParamStatusPtr = 20;
+    private const int SqlAttrParamsProcessedPtr = 21;
+    private const int SqlAttrParamsetSize = 22;
+    private const int SqlAttrRowOperationPtr = 24;
+    private const int SqlAttrMetadataId = 10014;
+
+    private const ulong SqlNoscanOff = 0;
+    private const ulong SqlNoscanOn = 1;
+    private const ulong SqlAsyncEnableOff = 0;
+    private const ulong SqlAsyncEnableOn = 1;
+    private const ulong SqlUbOff = 0;
+    private const ulong SqlUbOn = 1;
+    private const ulong SqlUbVariable = 2;
+
     private readonly QueryEvaluator evaluator;
     private readonly Dictionary<ulong, bool> connections = new();
     private readonly Dictionary<(ulong Connection, ulong Statement), RowCursor> cursors = new();
@@ -28,6 +55,10 @@ public sealed class CsvBackend : ISidecarBackend
     private readonly HashSet<ulong> nocount = new();
     // The access token held per open connection after a refresh.
     private readonly Dictionary<ulong, HeldToken> tokens = new();
+    // Forwarded statement attribute values stored by the sample policy, keyed
+    // by statement and raw SQL_ATTR_* identifier.
+    private readonly Dictionary<(ulong Connection, ulong Statement), Dictionary<int, ulong>>
+        statementAttributes = new();
     private ulong nextConnectionId = 1;
 
     private CsvBackend(SampleData data)
@@ -59,6 +90,7 @@ public sealed class CsvBackend : ISidecarBackend
         prepared.Clear();
         directExecuted.Clear();
         activeStatement.Clear();
+        statementAttributes.Clear();
         RefreshAuthRules.ClearAll(tokens);
         return ResponseFactory.Success();
     }
@@ -170,6 +202,7 @@ public sealed class CsvBackend : ISidecarBackend
             DropCursors(connectionId);
             DropPrepared(connectionId);
             DropDirectExecuted(connectionId);
+            DropStatementAttributes(connectionId);
             activeStatement.Remove(connectionId);
             nocount.Remove(connectionId);
             DropToken(connectionId);
@@ -184,6 +217,7 @@ public sealed class CsvBackend : ISidecarBackend
         DropCursors(connectionId);
         DropPrepared(connectionId);
         DropDirectExecuted(connectionId);
+        DropStatementAttributes(connectionId);
         activeStatement.Remove(connectionId);
         nocount.Remove(connectionId);
         DropToken(connectionId);
@@ -216,8 +250,47 @@ public sealed class CsvBackend : ISidecarBackend
         cursors.Remove((connectionId, statementId));
         prepared.Remove((connectionId, statementId));
         directExecuted.Remove((connectionId, statementId));
+        statementAttributes.Remove((connectionId, statementId));
         Deactivate(connectionId, statementId);
         return ResponseFactory.Success(connectionId);
+    }
+
+    public AttributeResponse SetAttribute(
+        ulong connectionId,
+        ulong statementId,
+        int attribute,
+        ulong? integer)
+    {
+        if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+        {
+            return ResponseFactory.AttributeFailure("08003", "connection not open");
+        }
+        if (!integer.HasValue)
+        {
+            return ResponseFactory.AttributeFailure("HY024", "invalid attribute value");
+        }
+        if (!statementAttributes.TryGetValue((connectionId, statementId), out var store))
+        {
+            store = new Dictionary<int, ulong>();
+            statementAttributes[(connectionId, statementId)] = store;
+        }
+        return SetAttributePolicy(store, attribute, integer.Value);
+    }
+
+    public AttributeResponse GetAttribute(
+        ulong connectionId,
+        ulong statementId,
+        int attribute)
+    {
+        if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+        {
+            return ResponseFactory.AttributeFailure("08003", "connection not open");
+        }
+        if (!statementAttributes.TryGetValue((connectionId, statementId), out var store))
+        {
+            store = new Dictionary<int, ulong>();
+        }
+        return GetAttributePolicy(store, attribute);
     }
 
     public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
@@ -851,6 +924,156 @@ public sealed class CsvBackend : ISidecarBackend
         foreach (var key in directExecuted.Keys.Where(key => key.Connection == connectionId).ToList())
         {
             directExecuted.Remove(key);
+        }
+    }
+
+    private void DropStatementAttributes(ulong connectionId)
+    {
+        foreach (var key in statementAttributes.Keys
+                     .Where(key => key.Connection == connectionId)
+                     .ToList())
+        {
+            statementAttributes.Remove(key);
+        }
+    }
+
+    /// <summary>Apply the forwarded set policy to one stored attribute.</summary>
+    private static AttributeResponse SetAttributePolicy(
+        Dictionary<int, ulong> store,
+        int attribute,
+        ulong value)
+    {
+        switch (attribute)
+        {
+            case SqlAttrNoscan:
+                if (value == SqlNoscanOff || value == SqlNoscanOn)
+                {
+                    store[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return ResponseFactory.AttributeFailure("HY024", "invalid SQL_ATTR_NOSCAN value");
+            case SqlAttrUseBookmarks:
+                if (value == SqlUbOff)
+                {
+                    store[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return value is SqlUbOn or SqlUbVariable
+                    ? ResponseFactory.AttributeFailure("HYC00", "bookmarks are not implemented")
+                    : ResponseFactory.AttributeFailure(
+                        "HY024",
+                        "invalid SQL_ATTR_USE_BOOKMARKS value");
+            case SqlAttrAsyncEnable:
+                if (value == SqlAsyncEnableOff)
+                {
+                    store[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return value == SqlAsyncEnableOn
+                    ? ResponseFactory.AttributeFailure(
+                        "HYC00",
+                        "asynchronous execution is not implemented")
+                    : ResponseFactory.AttributeFailure(
+                        "HY024",
+                        "invalid SQL_ATTR_ASYNC_ENABLE value");
+            case SqlAttrKeysetSize:
+                if ((long)value < 0)
+                {
+                    return ResponseFactory.AttributeFailure(
+                        "HY024",
+                        "SQL_ATTR_KEYSET_SIZE must not be negative");
+                }
+                store[attribute] = 0;
+                return value == 0
+                    ? ResponseFactory.AttributeSuccess(null)
+                    : ResponseFactory.AttributeWarning(0);
+            case SqlAttrEnableAutoIpd:
+                if (value == 0)
+                {
+                    store[attribute] = value;
+                    return ResponseFactory.AttributeSuccess(null);
+                }
+                return value == 1
+                    ? ResponseFactory.AttributeFailure(
+                        "HYC00",
+                        "automatic IPD population is not implemented")
+                    : ResponseFactory.AttributeFailure(
+                        "HY024",
+                        "invalid SQL_ATTR_ENABLE_AUTO_IPD value");
+            case SqlAttrMetadataId:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "metadata identifiers are not implemented");
+            case SqlAttrMaxLength:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "SQL_ATTR_MAX_LENGTH is not implemented");
+            case SqlAttrSimulateCursor:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "cursor simulation is not implemented");
+            case SqlAttrFetchBookmarkPtr:
+            case SqlAttrParamBindOffsetPtr:
+            case SqlAttrParamBindType:
+            case SqlAttrParamOperationPtr:
+            case SqlAttrParamStatusPtr:
+            case SqlAttrParamsProcessedPtr:
+            case SqlAttrParamsetSize:
+            case SqlAttrRowOperationPtr:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "parameter arrays and bookmark pointers are not implemented");
+            default:
+                return ResponseFactory.AttributeFailure(
+                    "HY092",
+                    "invalid attribute/option identifier");
+        }
+    }
+
+    /// <summary>Apply the forwarded get policy to one stored attribute.</summary>
+    private static AttributeResponse GetAttributePolicy(
+        Dictionary<int, ulong> store,
+        int attribute)
+    {
+        switch (attribute)
+        {
+            case SqlAttrNoscan:
+                return ResponseFactory.AttributeSuccess(
+                    store.TryGetValue(attribute, out ulong noscan) ? noscan : SqlNoscanOff);
+            case SqlAttrUseBookmarks:
+                return ResponseFactory.AttributeSuccess(SqlUbOff);
+            case SqlAttrAsyncEnable:
+                return ResponseFactory.AttributeSuccess(SqlAsyncEnableOff);
+            case SqlAttrKeysetSize:
+            case SqlAttrEnableAutoIpd:
+                return ResponseFactory.AttributeSuccess(0);
+            case SqlAttrMetadataId:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "metadata identifiers are not implemented");
+            case SqlAttrMaxLength:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "SQL_ATTR_MAX_LENGTH is not implemented");
+            case SqlAttrSimulateCursor:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "cursor simulation is not implemented");
+            case SqlAttrFetchBookmarkPtr:
+            case SqlAttrParamBindOffsetPtr:
+            case SqlAttrParamBindType:
+            case SqlAttrParamOperationPtr:
+            case SqlAttrParamStatusPtr:
+            case SqlAttrParamsProcessedPtr:
+            case SqlAttrParamsetSize:
+            case SqlAttrRowOperationPtr:
+                return ResponseFactory.AttributeFailure(
+                    "HYC00",
+                    "parameter arrays and bookmark pointers are not implemented");
+            default:
+                return ResponseFactory.AttributeFailure(
+                    "HY092",
+                    "invalid attribute/option identifier");
         }
     }
 }

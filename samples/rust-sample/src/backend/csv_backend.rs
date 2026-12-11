@@ -2,8 +2,8 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 
 use flex_odbc_proto::{
-    AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth, OperationResponse, Parameter,
-    RefreshAuthResponse, auth_material,
+    AttributeResponse, AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth,
+    OperationResponse, Parameter, RefreshAuthResponse, auth_material, set_attribute_request,
 };
 
 use crate::data::CsvDataSource;
@@ -23,6 +23,33 @@ use super::held_token::HeldToken;
 
 const SQL_ATTR_ODBC_VERSION: i32 = 200;
 
+/// The forwarded statement attribute identifiers and discrete values the
+/// sample policy recognizes (ADR 0012 decision 3).
+const SQL_ATTR_NOSCAN: i32 = 2;
+const SQL_ATTR_MAX_LENGTH: i32 = 3;
+const SQL_ATTR_ASYNC_ENABLE: i32 = 4;
+const SQL_ATTR_KEYSET_SIZE: i32 = 8;
+const SQL_ATTR_SIMULATE_CURSOR: i32 = 10;
+const SQL_ATTR_USE_BOOKMARKS: i32 = 12;
+const SQL_ATTR_ENABLE_AUTO_IPD: i32 = 15;
+const SQL_ATTR_FETCH_BOOKMARK_PTR: i32 = 16;
+const SQL_ATTR_PARAM_BIND_OFFSET_PTR: i32 = 17;
+const SQL_ATTR_PARAM_BIND_TYPE: i32 = 18;
+const SQL_ATTR_PARAM_OPERATION_PTR: i32 = 19;
+const SQL_ATTR_PARAM_STATUS_PTR: i32 = 20;
+const SQL_ATTR_PARAMS_PROCESSED_PTR: i32 = 21;
+const SQL_ATTR_PARAMSET_SIZE: i32 = 22;
+const SQL_ATTR_ROW_OPERATION_PTR: i32 = 24;
+const SQL_ATTR_METADATA_ID: i32 = 10014;
+
+const SQL_NOSCAN_OFF: u64 = 0;
+const SQL_NOSCAN_ON: u64 = 1;
+const SQL_ASYNC_ENABLE_OFF: u64 = 0;
+const SQL_ASYNC_ENABLE_ON: u64 = 1;
+const SQL_UB_OFF: u64 = 0;
+const SQL_UB_ON: u64 = 1;
+const SQL_UB_VARIABLE: u64 = 2;
+
 /// A CSV-backed backend with an in-memory connection table.
 #[derive(Debug)]
 pub struct CsvBackend {
@@ -41,6 +68,9 @@ pub struct CsvBackend {
     nocount: HashSet<u64>,
     /// The access token held per open connection after a refresh.
     tokens: HashMap<u64, HeldToken>,
+    /// Forwarded statement attribute values stored by the sample policy, keyed
+    /// by statement and raw `SQL_ATTR_*` identifier.
+    statement_attributes: HashMap<(u64, u64), HashMap<i32, u64>>,
 }
 
 impl CsvBackend {
@@ -65,6 +95,7 @@ impl CsvBackend {
             active_statement: HashMap::new(),
             nocount: HashSet::new(),
             tokens: HashMap::new(),
+            statement_attributes: HashMap::new(),
         }
     }
 
@@ -237,6 +268,8 @@ impl Backend for CsvBackend {
                     .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
                 self.direct_executed
                     .retain(|(executed_connection, _), _| *executed_connection != connection_id);
+                self.statement_attributes
+                    .retain(|(attribute_connection, _), _| *attribute_connection != connection_id);
                 self.clear_active_connection(connection_id);
                 self.nocount.remove(&connection_id);
                 self.tokens.remove(&connection_id);
@@ -254,6 +287,8 @@ impl Backend for CsvBackend {
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
         self.direct_executed
             .retain(|(executed_connection, _), _| *executed_connection != connection_id);
+        self.statement_attributes
+            .retain(|(attribute_connection, _), _| *attribute_connection != connection_id);
         self.clear_active_connection(connection_id);
         self.nocount.remove(&connection_id);
         self.tokens.remove(&connection_id);
@@ -795,8 +830,47 @@ impl Backend for CsvBackend {
         self.cursors.remove(&(connection_id, statement_id));
         self.prepared.remove(&(connection_id, statement_id));
         self.direct_executed.remove(&(connection_id, statement_id));
+        self.statement_attributes
+            .remove(&(connection_id, statement_id));
         self.deactivate(connection_id, statement_id);
         ResponseFactory::success(connection_id)
+    }
+
+    fn set_attribute(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        attribute: i32,
+        value: Option<set_attribute_request::Value>,
+    ) -> AttributeResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::attribute_failure("08003", "connection not open");
+        }
+        let value = match value {
+            Some(set_attribute_request::Value::Integer(value)) => value,
+            _ => return ResponseFactory::attribute_failure("HY024", "invalid attribute value"),
+        };
+        let store = self
+            .statement_attributes
+            .entry((connection_id, statement_id))
+            .or_default();
+        set_attribute_policy(store, attribute, value)
+    }
+
+    fn get_attribute(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        attribute: i32,
+    ) -> AttributeResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::attribute_failure("08003", "connection not open");
+        }
+        let store = self
+            .statement_attributes
+            .get(&(connection_id, statement_id));
+        let empty = HashMap::new();
+        get_attribute_policy(store.unwrap_or(&empty), attribute)
     }
 
     fn get_info(&mut self, connection_id: u64, info_type: u32) -> GetInfoResponse {
@@ -808,6 +882,132 @@ impl Backend for CsvBackend {
             18 => ResponseFactory::info_text("0.1.0"),
             _ => ResponseFactory::info_failure("HYC00", "unsupported information type"),
         }
+    }
+}
+
+/// Apply the forwarded set policy to one stored statement attribute.
+fn set_attribute_policy(
+    store: &mut HashMap<i32, u64>,
+    attribute: i32,
+    value: u64,
+) -> AttributeResponse {
+    match attribute {
+        SQL_ATTR_NOSCAN => match value {
+            SQL_NOSCAN_OFF | SQL_NOSCAN_ON => {
+                store.insert(attribute, value);
+                ResponseFactory::attribute_success(None)
+            }
+            _ => ResponseFactory::attribute_failure("HY024", "invalid SQL_ATTR_NOSCAN value"),
+        },
+        SQL_ATTR_USE_BOOKMARKS => match value {
+            SQL_UB_OFF => {
+                store.insert(attribute, value);
+                ResponseFactory::attribute_success(None)
+            }
+            SQL_UB_ON | SQL_UB_VARIABLE => {
+                ResponseFactory::attribute_failure("HYC00", "bookmarks are not implemented")
+            }
+            _ => {
+                ResponseFactory::attribute_failure("HY024", "invalid SQL_ATTR_USE_BOOKMARKS value")
+            }
+        },
+        SQL_ATTR_ASYNC_ENABLE => match value {
+            SQL_ASYNC_ENABLE_OFF => {
+                store.insert(attribute, value);
+                ResponseFactory::attribute_success(None)
+            }
+            SQL_ASYNC_ENABLE_ON => ResponseFactory::attribute_failure(
+                "HYC00",
+                "asynchronous execution is not implemented",
+            ),
+            _ => ResponseFactory::attribute_failure("HY024", "invalid SQL_ATTR_ASYNC_ENABLE value"),
+        },
+        SQL_ATTR_KEYSET_SIZE => {
+            let signed = value as i64;
+            if signed < 0 {
+                ResponseFactory::attribute_failure(
+                    "HY024",
+                    "SQL_ATTR_KEYSET_SIZE must not be negative",
+                )
+            } else {
+                store.insert(attribute, 0);
+                if signed == 0 {
+                    ResponseFactory::attribute_success(None)
+                } else {
+                    ResponseFactory::attribute_warning(0)
+                }
+            }
+        }
+        SQL_ATTR_ENABLE_AUTO_IPD => match value {
+            0 => {
+                store.insert(attribute, value);
+                ResponseFactory::attribute_success(None)
+            }
+            1 => ResponseFactory::attribute_failure(
+                "HYC00",
+                "automatic IPD population is not implemented",
+            ),
+            _ => ResponseFactory::attribute_failure(
+                "HY024",
+                "invalid SQL_ATTR_ENABLE_AUTO_IPD value",
+            ),
+        },
+        SQL_ATTR_METADATA_ID => {
+            ResponseFactory::attribute_failure("HYC00", "metadata identifiers are not implemented")
+        }
+        SQL_ATTR_MAX_LENGTH => {
+            ResponseFactory::attribute_failure("HYC00", "SQL_ATTR_MAX_LENGTH is not implemented")
+        }
+        SQL_ATTR_SIMULATE_CURSOR => {
+            ResponseFactory::attribute_failure("HYC00", "cursor simulation is not implemented")
+        }
+        SQL_ATTR_FETCH_BOOKMARK_PTR
+        | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+        | SQL_ATTR_PARAM_BIND_TYPE
+        | SQL_ATTR_PARAM_OPERATION_PTR
+        | SQL_ATTR_PARAM_STATUS_PTR
+        | SQL_ATTR_PARAMS_PROCESSED_PTR
+        | SQL_ATTR_PARAMSET_SIZE
+        | SQL_ATTR_ROW_OPERATION_PTR => ResponseFactory::attribute_failure(
+            "HYC00",
+            "parameter arrays and bookmark pointers are not implemented",
+        ),
+        _ => ResponseFactory::attribute_failure("HY092", "invalid attribute/option identifier"),
+    }
+}
+
+/// Apply the forwarded get policy to one stored statement attribute.
+fn get_attribute_policy(store: &HashMap<i32, u64>, attribute: i32) -> AttributeResponse {
+    match attribute {
+        SQL_ATTR_NOSCAN => ResponseFactory::attribute_success(Some(
+            store.get(&attribute).copied().unwrap_or(SQL_NOSCAN_OFF),
+        )),
+        SQL_ATTR_USE_BOOKMARKS => ResponseFactory::attribute_success(Some(SQL_UB_OFF)),
+        SQL_ATTR_ASYNC_ENABLE => ResponseFactory::attribute_success(Some(SQL_ASYNC_ENABLE_OFF)),
+        SQL_ATTR_KEYSET_SIZE | SQL_ATTR_ENABLE_AUTO_IPD => {
+            ResponseFactory::attribute_success(Some(0))
+        }
+        SQL_ATTR_METADATA_ID => {
+            ResponseFactory::attribute_failure("HYC00", "metadata identifiers are not implemented")
+        }
+        SQL_ATTR_MAX_LENGTH => {
+            ResponseFactory::attribute_failure("HYC00", "SQL_ATTR_MAX_LENGTH is not implemented")
+        }
+        SQL_ATTR_SIMULATE_CURSOR => {
+            ResponseFactory::attribute_failure("HYC00", "cursor simulation is not implemented")
+        }
+        SQL_ATTR_FETCH_BOOKMARK_PTR
+        | SQL_ATTR_PARAM_BIND_OFFSET_PTR
+        | SQL_ATTR_PARAM_BIND_TYPE
+        | SQL_ATTR_PARAM_OPERATION_PTR
+        | SQL_ATTR_PARAM_STATUS_PTR
+        | SQL_ATTR_PARAMS_PROCESSED_PTR
+        | SQL_ATTR_PARAMSET_SIZE
+        | SQL_ATTR_ROW_OPERATION_PTR => ResponseFactory::attribute_failure(
+            "HYC00",
+            "parameter arrays and bookmark pointers are not implemented",
+        ),
+        _ => ResponseFactory::attribute_failure("HY092", "invalid attribute/option identifier"),
     }
 }
 

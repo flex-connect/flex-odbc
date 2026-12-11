@@ -269,6 +269,41 @@ internal static class RequestRouter
                             request.DescribeParam.StatementId,
                             request.DescribeParam.ParameterNumber)),
                     Close: false);
+            case Request.BodyOneofCase.SetAttribute:
+            {
+                SetAttributeRequest set = request.SetAttribute;
+                AttributeResponse reply = set.Scope == AttributeScope.Statement
+                    ? StatementHandler.SetAttribute(
+                        backend,
+                        set.ConnectionId,
+                        set.StatementId,
+                        set.Attribute,
+                        set.ValueCase == SetAttributeRequest.ValueOneofCase.Integer
+                            ? set.Integer
+                            : null)
+                    : ResponseFactory.AttributeFailure(
+                        "HY092",
+                        "unsupported attribute scope");
+                return new RoutingResult(
+                    ResponseFactory.Attribute(request.RequestId, reply),
+                    Close: false);
+            }
+            case Request.BodyOneofCase.GetAttribute:
+            {
+                GetAttributeRequest get = request.GetAttribute;
+                AttributeResponse reply = get.Scope == AttributeScope.Statement
+                    ? StatementHandler.GetAttribute(
+                        backend,
+                        get.ConnectionId,
+                        get.StatementId,
+                        get.Attribute)
+                    : ResponseFactory.AttributeFailure(
+                        "HY092",
+                        "unsupported attribute scope");
+                return new RoutingResult(
+                    ResponseFactory.Attribute(request.RequestId, reply),
+                    Close: false);
+            }
             case Request.BodyOneofCase.Cancel:
                 return new RoutingResult(
                     ResponseFactory.CancelRefusal(

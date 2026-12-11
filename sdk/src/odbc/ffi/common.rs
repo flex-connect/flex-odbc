@@ -2,7 +2,7 @@
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-use flex_odbc_proto::{OperationResponse, OperationStatus};
+use flex_odbc_proto::{AttributeResponse, OperationResponse, OperationStatus};
 
 use crate::error::IpcError;
 use crate::odbc::attributes::{AttributeValue, value_width};
@@ -277,6 +277,60 @@ fn operation_error(diags: &DiagSink, operation: &OperationResponse) -> SQLRETURN
         "The sidecar rejected the operation"
     } else {
         operation.error_message.as_str()
+    };
+    diags.set(state, 0, message);
+    SQL_ERROR
+}
+
+/// The reply's explicit attribute status, or `UNSPECIFIED` when the sidecar
+/// omitted it (or sent a value this host does not know).
+pub(super) fn attribute_status(reply: &AttributeResponse) -> OperationStatus {
+    OperationStatus::try_from(reply.status).unwrap_or(OperationStatus::Unspecified)
+}
+
+/// Map an `AttributeResponse` onto a return code and diagnostics (ADR 0012
+/// decision 5).
+///
+/// `SUCCESS`/`UNSPECIFIED` with `success` is `SQL_SUCCESS`; a
+/// `SUCCESS_WITH_INFO` status posts its SQLSTATE (default `01000`) and message;
+/// `NO_DATA` is `SQL_NO_DATA`; an error posts its SQLSTATE (default `HY000`)
+/// and message. The caller treats a success reply whose value is missing as
+/// malformed.
+pub(super) fn handle_attribute_reply(diags: &DiagSink, reply: &AttributeResponse) -> SQLRETURN {
+    match attribute_status(reply) {
+        OperationStatus::Success => SQL_SUCCESS,
+        OperationStatus::SuccessWithInfo => {
+            let state = if reply.sql_state.is_empty() {
+                "01000"
+            } else {
+                reply.sql_state.as_str()
+            };
+            diags.push(state, 0, reply.error_message.clone());
+            SQL_SUCCESS_WITH_INFO
+        }
+        OperationStatus::NoData => SQL_NO_DATA,
+        OperationStatus::Error => attribute_error(diags, reply),
+        OperationStatus::Unspecified => {
+            if reply.success {
+                SQL_SUCCESS
+            } else {
+                attribute_error(diags, reply)
+            }
+        }
+    }
+}
+
+/// Post an attribute error reply's diagnostic and return `SQL_ERROR`.
+fn attribute_error(diags: &DiagSink, reply: &AttributeResponse) -> SQLRETURN {
+    let state = if reply.sql_state.is_empty() {
+        "HY000"
+    } else {
+        reply.sql_state.as_str()
+    };
+    let message = if reply.error_message.is_empty() {
+        "The sidecar rejected the attribute"
+    } else {
+        reply.error_message.as_str()
     };
     diags.set(state, 0, message);
     SQL_ERROR

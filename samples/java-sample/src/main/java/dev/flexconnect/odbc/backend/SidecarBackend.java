@@ -1,5 +1,6 @@
 package dev.flexconnect.odbc.backend;
 
+import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
@@ -38,6 +39,17 @@ public interface SidecarBackend {
     RefreshAuthResponse refreshAuth(long connectionId, OAuth2Auth auth);
 
     OperationResponse freeStmt(long connectionId, long statementId);
+
+    /**
+     * Store one forwarded statement attribute by its raw ODBC identifier and
+     * value; the backend owns the policy (ADR 0012 decision 3). A null
+     * {@code integer} is a non-integer or missing value.
+     */
+    AttributeResponse setAttribute(
+            long connectionId, long statementId, int attribute, Long integer);
+
+    /** Read one forwarded statement attribute by its raw identifier. */
+    AttributeResponse getAttribute(long connectionId, long statementId, int attribute);
 
     OperationResponse prepare(long connectionId, long statementId, String query);
 

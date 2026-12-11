@@ -143,6 +143,31 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         return ResponseFactory.Success(connectionId);
     }
 
+    /// <summary>
+    /// The ODBC backend does not model statement attributes; the forwarded set
+    /// is optional feature not implemented.
+    /// </summary>
+    public AttributeResponse SetAttribute(
+        ulong connectionId,
+        ulong statementId,
+        int attribute,
+        ulong? integer)
+    {
+        return ResponseFactory.AttributeFailure(
+            "HYC00",
+            "statement attributes are not implemented by the ODBC backend");
+    }
+
+    public AttributeResponse GetAttribute(
+        ulong connectionId,
+        ulong statementId,
+        int attribute)
+    {
+        return ResponseFactory.AttributeFailure(
+            "HYC00",
+            "statement attributes are not implemented by the ODBC backend");
+    }
+
     public OperationResponse Prepare(ulong connectionId, ulong statementId, string query)
     {
         if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
