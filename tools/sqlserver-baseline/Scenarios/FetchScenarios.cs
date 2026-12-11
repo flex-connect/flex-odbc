@@ -975,5 +975,62 @@ internal static partial class Scenarios
             context.ExecDirect(stmt, "set nocount on");
             context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "sql_state"]);
         }),
+        // Phase 9: SQL_DIAG_CURSOR_ROW_COUNT and its SQLGetInfo availability
+        // bits (ADR 0010 section 8). The field's contents are defined only
+        // after SQLExecute/SQLExecDirect, so the static cursor reports the
+        // exact snapshot count and the forward-only/before-execute/after-close
+        // values are driver-defined and captured from SQLSRV32.
+        new("diag_cursor_row_count_static_exec_direct", 9, "flex", "portable", context =>
+        {
+            // A static cursor over the six-row select reports its exact count.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.GetDiagCursorRowCount(Odbc.SQL_HANDLE_STMT, stmt);
+        }),
+        new("diag_cursor_row_count_static_execute", 9, "flex", "portable", context =>
+        {
+            // The prepared execute path reports the same static exact count.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.Execute(stmt);
+            context.GetDiagCursorRowCount(Odbc.SQL_HANDLE_STMT, stmt);
+        }),
+        new("diag_cursor_row_count_forward_only", 9, "flex", "portable", context =>
+        {
+            // A forward-only cursor advertises neither CRC bit; the field's
+            // value after execute is driver-defined (captured).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.GetDiagCursorRowCount(Odbc.SQL_HANDLE_STMT, stmt);
+        }),
+        new("diag_cursor_row_count_before_execute", 9, "flex", "portable", context =>
+        {
+            // Before execute the reference leaves the field's contents
+            // undefined; the captured value is driver-defined.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.GetDiagCursorRowCount(Odbc.SQL_HANDLE_STMT, stmt);
+        }),
+        new("diag_cursor_row_count_after_close", 9, "flex", "portable", context =>
+        {
+            // After SQLCloseCursor there is no open cursor; the captured value
+            // is driver-defined.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.CloseCursor(stmt);
+            context.GetDiagCursorRowCount(Odbc.SQL_HANDLE_STMT, stmt);
+        }),
+        new("get_info_cursor_attributes2_crc_bits", 9, "flex", "portable", context =>
+        {
+            // The CRC availability bits in the forward-only and static
+            // attributes-2 masks (ADR 0010 section 8). SQLSRV32 sets
+            // SQL_CA2_CRC_EXACT on its static cursor and neither bit on
+            // forward-only; flex follows the ADR's capability-gated rule.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2, sizeof(uint));
+            context.GetInfo(dbc, Odbc.SQL_STATIC_CURSOR_ATTRIBUTES2, sizeof(uint));
+        }),
     ];
 }

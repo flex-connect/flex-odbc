@@ -940,3 +940,382 @@ whether bound-column data conversion/writes happen after positioning.
 - No capture deviation and no `PENDING_REPLAY` entry. If a future SQL Server
   capture contradicts the reference, record it in `docs/deferred.md` and keep
   this spec's host expectation.
+
+---
+
+## SQL_DIAG_CURSOR_ROW_COUNT and the CRC availability bits
+
+This section specifies the `SQL_DIAG_CURSOR_ROW_COUNT` header field of
+`SQLGetDiagField`/`SQLGetDiagFieldW` and the `SQL_CA2_CRC_EXACT`/
+`SQL_CA2_CRC_APPROXIMATE` bits in `SQL_STATIC_CURSOR_ATTRIBUTES2` and
+`SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` (ADR 0010 section 8). The field is
+host-local: a static snapshot's exact count is already the execute reply's
+`Page.row_count`, and the statement's open static `Cursor` holds the effective
+count (clamped by `SQL_ATTR_MAX_ROWS`). No protocol frame is added and the
+sidecar is unaware of the field.
+
+The reference types the field `SQLLEN` (the queue goal's `SQLULEN` has the same
+8-byte width on Win64; the reference's type wins). The Windows SDK value is
+`SQL_DIAG_CURSOR_ROW_COUNT = -1249` (`um/sqlext.h`); `SQL_CA2_CRC_EXACT =
+0x00001000` and `SQL_CA2_CRC_APPROXIMATE = 0x00002000` (`um/sqlext.h`).
+
+### Reference
+
+- [SQLGetDiagField function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdiagfield-function?view=sql-server-ver17)
+  (fetched 2026-12-11; the page has no SQLSTATE table)
+- [SQLGetInfo function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
+  (fetched 2026-12-11; the fetched text was truncated inside the alphabetical
+  information-type table before `SQL_STATIC_CURSOR_ATTRIBUTES2`, so the CRC
+  bit definitions are quoted from `SQL_DYNAMIC_CURSOR_ATTRIBUTES2`, which the
+  forward-only entry directs the reader to)
+
+### SQLGetDiagField reference digest (verbatim)
+
+Syntax:
+
+```cpp
+SQLRETURN SQLGetDiagField(  
+     SQLSMALLINT     HandleType,  
+     SQLHANDLE       Handle,  
+     SQLSMALLINT     RecNumber,  
+     SQLSMALLINT     DiagIdentifier,  
+     SQLPOINTER      DiagInfoPtr,  
+     SQLSMALLINT     BufferLength,  
+     SQLSMALLINT *   StringLengthPtr);  
+```
+
+Argument rules:
+
+> *HandleType* [Input] A handle type identifier that describes the type of
+> handle for which diagnostics are required. Must be one of the following:
+>
+> - SQL\_HANDLE\_DBC
+> - SQL\_HANDLE\_DBC\_INFO\_TOKEN
+> - SQL\_HANDLE\_DESC
+> - SQL\_HANDLE\_ENV
+> - SQL\_HANDLE\_STMT
+>
+> SQL\_HANDLE\_DBC\_INFO\_TOKEN handle is used only by the Driver Manager and
+> driver. Applications should not use this handle type. ...
+>
+> *Handle* [Input] A handle for the diagnostic data structure, of the type
+> indicated by *HandleType*. If *HandleType* is SQL\_HANDLE\_ENV, *Handle* can
+> be either a shared or an unshared environment handle.
+>
+> *RecNumber* [Input] Indicates the status record from which the application
+> seeks information. Status records are numbered from 1. If the
+> *DiagIdentifier* argument indicates any field of the diagnostics header,
+> *RecNumber* is ignored. If not, it should be more than 0.
+>
+> *DiagIdentifier* [Input] Indicates the field of the diagnostic whose value is
+> to be returned. For more information, see the "*DiagIdentifier* Argument"
+> section in "Comments."
+>
+> *DiagInfoPtr* [Output] Pointer to a buffer in which to return the diagnostic
+> information. The data type depends on the value of *DiagIdentifier*. If
+> *DiagInfoPtr* is an integer type, applications should use a buffer of SQLULEN
+> and initialize the value to 0 before calling this function, as some drivers
+> may only write the lower 32-bit or 16-bit of a buffer and leave the
+> higher-order bit unchanged.
+>
+> If *DiagInfoPtr* is NULL, *StringLengthPtr* will still return the total number
+> of bytes (excluding the null-termination character for character data)
+> available to return in the buffer pointed to by *DiagInfoPtr*.
+>
+> *BufferLength* [Input] If *DiagIdentifier* is an ODBC-defined diagnostic and
+> *DiagInfoPtr* points to a character string or a binary buffer, this argument
+> should be the length of \**DiagInfoPtr*. If *DiagIdentifier* is an ODBC-defined
+> field and \**DiagInfoPtr* is an integer, *BufferLength* is ignored. If the
+> value in *\*DiagInfoPtr* is a Unicode string (when calling
+> **SQLGetDiagFieldW**), the *BufferLength* argument must be an even number.
+>
+> *StringLengthPtr* [Output] Pointer to a buffer in which to return the total
+> number of bytes (excluding the number of bytes required for the
+> null-termination character) available to return in \**DiagInfoPtr*, for
+> character data. ...
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, SQL\_INVALID\_HANDLE, or
+> SQL\_NO\_DATA.
+
+SQLSTATE: the function page has no SQLSTATE table. Its Diagnostics section
+(verbatim):
+
+**SQLGetDiagField** does not post diagnostic records for itself. It uses the
+following return values to report the outcome of its own execution:
+
+- SQL\_SUCCESS: The function successfully returned diagnostic information.
+- SQL\_SUCCESS\_WITH\_INFO: \**DiagInfoPtr* was too small to hold the requested
+  diagnostic field. Therefore, the data in the diagnostic field was truncated.
+  To determine that a truncation occurred, the application must compare
+  *BufferLength* to the actual number of bytes available, which is written to
+  \**StringLengthPtr*.
+- SQL\_INVALID\_HANDLE: The handle indicated by *HandleType* and *Handle* was
+  not a valid handle.
+- SQL\_ERROR: One of the following occurred:
+
+    - *The DiagIdentifier* argument was not one of the valid values.
+    - *The DiagIdentifier* argument was SQL\_DIAG\_CURSOR\_ROW\_COUNT,
+      SQL\_DIAG\_DYNAMIC\_FUNCTION, SQL\_DIAG\_DYNAMIC\_FUNCTION\_CODE, or
+      SQL\_DIAG\_ROW\_COUNT, but *Handle* was not a statement handle. (The
+      Driver Manager returns this diagnostic.)
+    - *The RecNumber* argument was negative or 0 when *DiagIdentifier* indicated
+      a field from a diagnostic record. *RecNumber* is ignored for header
+      fields.
+    - The value requested was a character string and *BufferLength* was less
+      than zero.
+    - When using asynchronous notification, the asynchronous operation on the
+      handle was not complete.
+- SQL\_NO\_DATA: *RecNumber* was greater than the number of diagnostic records
+  that existed for the handle specified in *Handle.* The function also returns
+  SQL\_NO\_DATA for any positive *RecNumber* if there are no diagnostic records
+  for *Handle*.
+
+Header Fields table (verbatim):
+
+| DiagIdentifier | Return type | Returns |
+| --- | --- | --- |
+| SQL\_DIAG\_CURSOR\_ROW\_COUNT | SQLLEN | This field contains the count of rows in the cursor. Its semantics depend on the **SQLGetInfo** information types SQL\_DYNAMIC\_CURSOR\_ATTRIBUTES2, SQL\_FORWARD\_ONLY\_CURSOR\_ATTRIBUTES2, SQL\_KEYSET\_CURSOR\_ATTRIBUTES2, and SQL\_STATIC\_CURSOR\_ATTRIBUTES2, which indicate which row counts are available for each cursor type (in the SQL\_CA2\_CRC\_EXACT and SQL\_CA2\_CRC\_APPROXIMATE bits). The contents of this field are defined only for statement handles and only after **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** has been called. Calling **SQLGetDiagField** with a *DiagIdentifier* of SQL\_DIAG\_CURSOR\_ROW\_COUNT on other than a statement handle will return SQL\_ERROR. |
+| SQL\_DIAG\_DYNAMIC\_FUNCTION | SQLCHAR \* | This is a string that describes the SQL statement that the underlying function executed. ... |
+| SQL\_DIAG\_DYNAMIC\_FUNCTION\_CODE | SQLINTEGER | This is a numeric code that describes the SQL statement that was executed by the underlying function. ... |
+| SQL\_DIAG\_NUMBER | SQLINTEGER | The number of status records that are available for the specified handle. |
+| SQL\_DIAG\_RETURNCODE | SQLRETURN | Return code returned by the function. ... If no function has yet been called on the *Handle*, SQL\_SUCCESS will be returned for SQL\_DIAG\_RETURNCODE. |
+| SQL\_DIAG\_ROW\_COUNT | SQLLEN | The number of rows affected by an insert, delete, or update performed by **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos**. ... |
+
+Comments (verbatim, the paragraphs this section relies on):
+
+> An application can call **SQLGetDiagField** to return any diagnostic field at
+> any time, except for SQL\_DIAG\_CURSOR\_ROW\_COUNT or SQL\_DIAG\_ROW\_COUNT,
+> which will return SQL\_ERROR if *Handle* is not a statement handle. If any
+> other diagnostic field is undefined, the call to **SQLGetDiagField** will
+> return SQL\_SUCCESS (provided no other diagnostic is encountered) and an
+> undefined value is returned for the field.
+
+> The only diagnostic header fields that are defined for a descriptor handle
+> are SQL\_DIAG\_NUMBER and SQL\_DIAG\_RETURNCODE.
+
+### SQLGetInfo reference digest (verbatim)
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or
+> SQL\_INVALID\_HANDLE.
+
+Diagnostics SQLSTATE table (verbatim):
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01004 | String data, right truncated | The buffer \**InfoValuePtr* was not large enough to return all the requested information. Therefore, the information was truncated. The length of the requested information in its untruncated form is returned in \**StringLengthPtr*. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 08003 | Connection not open | (DM) The type of information requested in *InfoType* requires an open connection. Of the information types reserved by ODBC, only SQL\_ODBC\_VER can be returned without an open connection. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY010 | Function sequence error | (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL\_PARAM\_DATA\_AVAILABLE. This function was called before data was retrieved for all streamed parameters. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY024 | Invalid attribute value | (DM) The *InfoType* argument was SQL\_DRIVER\_HSTMT, and the value pointed to by *InfoValuePtr* was not a valid statement handle. (DM) The *InfoType* argument was SQL\_DRIVER\_HDESC, and the value pointed to by *InfoValuePtr* was not a valid descriptor handle. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. (DM) The value specified for *BufferLength* was an odd number, and *\*InfoValuePtr* was of a Unicode data type. |
+| HY096 | Information type out of range | The value specified for the argument *InfoType* was not valid for the version of ODBC supported by the driver. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYC00 | Optional field not implemented | The value specified for the argument *InfoType* was a driver-specific value that is not supported by the driver. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver that corresponds to the *ConnectionHandle* does not support the function. |
+
+Argument rules (verbatim):
+
+> *ConnectionHandle* [Input] Connection handle.
+>
+> *InfoType* [Input] Type of information.
+>
+> *InfoValuePtr* [Output] Pointer to a buffer in which to return the
+> information. Depending on the *InfoType* requested, the information returned
+> will be one of the following: a null-terminated character string, an
+> SQLUSMALLINT value, an SQLUINTEGER bitmask, an SQLUINTEGER flag, an
+> SQLUINTEGER binary value, or a SQLULEN value.
+>
+> If *InfoValuePtr* is NULL, *StringLengthPtr* will still return the total
+> number of bytes (excluding the null-termination character for character
+> data) available to return in the buffer pointed to by *InfoValuePtr*.
+>
+> *BufferLength* [Input] Length of the \**InfoValuePtr* buffer. If the value in
+> \*InfoValuePtr* is not a character string or if *InfoValuePtr* is a null
+> pointer, the *BufferLength* argument is ignored. The driver assumes that the
+> size of \*InfoValuePtr is SQLUSMALLINT or SQLUINTEGER, based on the
+> *InfoType*. ...
+>
+> For all other types of data, the value of *BufferLength* is ignored and the
+> driver assumes the size of \**InfoValuePtr* is SQLUSMALLINT or SQLUINTEGER,
+> depending on the *InfoType*.
+
+`SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` (verbatim):
+
+> An SQLUINTEGER bitmask that describes the attributes of a forward-only
+> cursor that are supported by the driver. This bitmask contains the second
+> subset of attributes; for the first subset, see
+> SQL\_FORWARD\_ONLY\_CURSOR\_ATTRIBUTES1.
+>
+> The following bitmasks are used to determine which attributes are supported:
+> ... SQL\_CA2\_CRC\_EXACT SQL\_CA2\_CRC\_APPROXIMATE ...
+>
+> For descriptions of these bitmasks, see SQL\_DYNAMIC\_CURSOR\_ATTRIBUTES2
+> (and substitute "forward-only cursor" for "dynamic cursor" in the
+> descriptions).
+
+CRC bit definitions (verbatim, from `SQL_DYNAMIC_CURSOR_ATTRIBUTES2`):
+
+> SQL\_CA2\_CRC\_EXACT = The exact row count is available in the
+> SQL\_DIAG\_CURSOR\_ROW\_COUNT diagnostic field when the cursor is a dynamic
+> cursor.
+>
+> SQL\_CA2\_CRC\_APPROXIMATE = An approximate row count is available in the
+> SQL\_DIAG\_CURSOR\_ROW\_COUNT diagnostic field when the cursor is a dynamic
+> cursor.
+
+The fetched page text was truncated before the `SQL_STATIC_CURSOR_ATTRIBUTES2`
+entry, so its own paragraph and bit list could not be quoted; the entry's name
+appears in the page's information-type lists. The CRC-bit meanings above are
+the definitions both the forward-only and static entries reference.
+
+### Resolved decisions
+
+1. **Type and width.** `SQL_DIAG_CURSOR_ROW_COUNT` is `SQLLEN` per the Header
+   Fields table. The Windows SDK defines it as `-1249`; the host defines the
+   same value. A `SQLULEN` caller is the same 8-byte width on Win64, so the
+   boundary writes 8 bytes either way.
+2. **Header field.** `RecNumber` is ignored for every value (0, negative, or
+   past the record count) and `BufferLength` is ignored. Both are read before
+   the record-number check. This does not change `SQL_DIAG_NUMBER`/
+   `SQL_DIAG_RETURNCODE`, whose null integer pointer stays `SQL_ERROR`.
+3. **Statement handles only.** ENV, DBC, and DESC handles return `SQL_ERROR`
+   (verbatim SQL\_ERROR condition). The Driver Manager usually screens the
+   call, but direct-FFI callers reach the driver, so the host enforces it. The
+   existing `SQL_INVALID_HANDLE` checks for a null, stale, freed, or
+   type-mismatched token still come first.
+4. **Value semantics.** A static cursor reports the exact effective count:
+   the static snapshot's `row_count` after `SQL_ATTR_MAX_ROWS` clamping (6 for
+   `select customer_id from customers order by customer_id`, 3 with
+   `SQL_ATTR_MAX_ROWS` 3). A forward-only cursor reports `-1`; a statement
+   before execute and a closed cursor also report `-1`. The reference defines
+   the field's contents only after `SQLExecute`/`SQLExecDirect`, so the
+   forward-only/no-cursor/after-close value is driver-defined; the SQL Server
+   capture is the oracle there (`SQL_SUCCESS`, `-1` in all four cases).
+5. **CRC bits.** When the sidecar advertises `supports_static_cursor`,
+   `SQL_STATIC_CURSOR_ATTRIBUTES2` sets `SQL_CA2_CRC_EXACT` and leaves
+   `SQL_CA2_CRC_APPROXIMATE` clear; `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2`
+   leaves both bits clear. Without static-cursor support the static mask stays
+   `0`. This is ADR 0010 section 8's driver choice; the reference only defines
+   what the bits mean.
+6. **No protocol change.** The count comes from the statement's buffered
+   static `Cursor`; the sidecar is not asked for it.
+7. **Both widths.** `SQLGetDiagFieldW` mirrors the ANSI form; its
+   `BufferLength` is ignored for this integer field, and the value is written
+   as a native-endian `SQLLEN`.
+
+### Scenarios
+
+Baseline `ScenarioDefinition`s (appended to `Scenarios.Fetch`):
+
+- `diag_cursor_row_count_static_exec_direct` - a static cursor after
+  `SQLExecDirect` reports the exact six-row count.
+- `diag_cursor_row_count_static_execute` - the `SQLPrepare` + `SQLExecute`
+  path reports the same count.
+- `diag_cursor_row_count_forward_only` - a forward-only cursor after execute
+  reports the driver-defined `-1`.
+- `diag_cursor_row_count_before_execute` - a statement that was never executed
+  reports `-1`.
+- `diag_cursor_row_count_after_close` - a static cursor closed with
+  `SQLCloseCursor` reports `-1`.
+- `get_info_cursor_attributes2_crc_bits` - `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2`
+  and `SQL_STATIC_CURSOR_ATTRIBUTES2` expose the CRC availability bits.
+
+Host-only SDK conformance scenarios (no `ScenarioDefinition`; the direct-FFI
+tests are the oracle for the host behavior):
+
+- `diag_cursor_row_count_static_ansi_wide` - static exact count through both
+  entrypoints.
+- `diag_cursor_row_count_max_rows_clamp` - `SQL_ATTR_MAX_ROWS` bounds the
+  static count.
+- `diag_cursor_row_count_forward_only_ansi_wide` - `-1`.
+- `diag_cursor_row_count_before_execute_ansi_wide` - `-1`.
+- `diag_cursor_row_count_after_close_ansi_wide` - `-1`.
+- `diag_cursor_row_count_non_statement_handle` - ENV/DBC/DESC ->
+  `SQL_ERROR`.
+- `diag_cursor_row_count_rec_number_ignored` - `RecNumber` 0/1/-5/99 all
+  succeed with the same value.
+- `diag_cursor_row_count_buffer_length_ignored` - ANSI and wide
+  `BufferLength` -1/3/8 all succeed.
+- `diag_cursor_row_count_null_pointer` - a null integer pointer is
+  `SQL_ERROR` in both forms; `SQL_DIAG_NUMBER` keeps the same rule.
+- `info_crc_bits_with_static_capability` - static sets `CRC_EXACT` only;
+  forward-only sets neither.
+- `info_crc_bits_without_static_capability` - the static mask is `0`.
+
+### Expected outcomes
+
+The flex column is the host expectation from the reference plus ADR 0010. The
+capture column records SQLSRV32. `SelectCustomerIds` returns six rows (1-6).
+
+| Scenario | Flex | Capture (SQLSRV32) |
+| --- | --- | --- |
+| `diag_cursor_row_count_static_exec_direct` | `SQL_SUCCESS`; `6` | same |
+| `diag_cursor_row_count_static_execute` | `SQL_SUCCESS`; `6` | same |
+| `diag_cursor_row_count_forward_only` | `SQL_SUCCESS`; `-1` (driver-defined) | `SQL_SUCCESS`; `-1` |
+| `diag_cursor_row_count_before_execute` | `SQL_SUCCESS`; `-1` (driver-defined) | `SQL_SUCCESS`; `-1` |
+| `diag_cursor_row_count_after_close` | `SQL_SUCCESS`; `-1` (driver-defined) | `SQL_SUCCESS`; `-1` |
+| `get_info_cursor_attributes2_crc_bits` (forward-only) | `SQL_SUCCESS`; `0x881` (both CRC bits clear) | `SQL_SUCCESS`; `3983` (`0xF8F`; both CRC bits clear) |
+| `get_info_cursor_attributes2_crc_bits` (static) | `SQL_SUCCESS`; `0x1881` (`CRC_EXACT` set, `CRC_APPROXIMATE` clear) | `SQL_SUCCESS`; `8065` (`0x1F81`; `CRC_EXACT` set, `CRC_APPROXIMATE` clear) |
+
+The two mask values differ in the non-CRC capability bits (SQLSRV32 reports
+its own server cursors; flex reports ADR 0010 section 8's capability-gated
+set). The CRC bits themselves agree. The baseline scenario matches only the
+call return, following the existing `get_info_cursor_attributes_*` precedent;
+the flex mask values are pinned by the SDK test.
+
+### Replay plan
+
+- `DriverApi` methods needed: none new. The replay runner's `SQLGetDiagField`
+  arm needs a `SQL_DIAG_CURSOR_ROW_COUNT` identifier that reads the SQLLEN
+  value (the coder adds it with the implementation).
+- Replay test location and scenario filter: `test-harness/tests/function_baseline_replay.rs`
+  over `test-data/expected/function-baselines.json`; the new SDK tests are in
+  `test-harness/tests/statement_diag_cursor_row_count.rs`.
+- `PENDING_REPLAY` entries this spec adds:
+  `diag_cursor_row_count_static_exec_direct`,
+  `diag_cursor_row_count_static_execute`,
+  `diag_cursor_row_count_forward_only`,
+  `diag_cursor_row_count_before_execute`, and
+  `diag_cursor_row_count_after_close` — "until the Phase 9 implementation:
+  SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns
+  SQL_ERROR". The coder removes all five and adds them to the golden set when
+  the field and the replay identifier mapping land.
+- Golden set: `get_info_cursor_attributes2_crc_bits` replays green today
+  (return-only match) and is added to the expected replayable set.
+- `REQUIRED_SCENARIOS` gains the six new names; `function-baselines.json`
+  gains the six captured records.
+- Assertions: `step_matches` compares the captured return and, for the five
+  diagnostic scenarios, the `result.value`; the SDK tests assert the values
+  directly.
+
+### Conflicts / pending
+
+- **Driver-defined values.** The reference does not define
+  `SQL_DIAG_CURSOR_ROW_COUNT` before execute, for a forward-only cursor, or
+  after the cursor closes. The capture is the oracle there: `SQL_SUCCESS`
+  with `-1`. This is not a deviation; the host follows the capture.
+- **Static mask non-CRC bits.** SQLSRV32's static attributes-2 mask is
+  `0x1F81`; flex's is `0x1881`. This is the existing capability-gated
+  difference recorded in "Deviations to record in `docs/deferred.md`" item 6,
+  not a new deviation. The CRC bits agree (`CRC_EXACT` set, `CRC_APPROXIMATE`
+  clear for static; both clear for forward-only).
+- **Non-statement handle is reference-only through the DM.** The Driver
+  Manager screens a non-statement handle before the driver, so no capture is
+  possible; the direct-FFI SDK test pins `SQL_ERROR` per the verbatim SQL_ERROR
+  condition.
+- **Existing `SQL_DIAG_NUMBER`/`SQL_DIAG_RETURNCODE` behavior is unchanged.**
+  Their header short-circuit and null-integer-pointer `SQL_ERROR` rule stay as
+  they are; the new field joins that short-circuit before the record-number
+  check.
+- **`SQLLEN` vs `SQLULEN`.** The queue goal typed the field `SQLULEN`; the
+  reference's Header Fields table types it `SQLLEN`. The host follows the
+  reference. Both are 8 bytes on Win64, so no boundary difference exists.

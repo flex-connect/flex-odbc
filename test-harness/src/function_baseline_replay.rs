@@ -479,6 +479,26 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "set_cursor_name_w_quoted_case_variant",
         "known capture/host deviation: SQLSRV32 compares quoted cursor names case-insensitively (3C000); the host follows the reference's case-sensitive quoted-identifier rule (docs/deferred.md)",
     ),
+    (
+        "diag_cursor_row_count_static_exec_direct",
+        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured static count",
+    ),
+    (
+        "diag_cursor_row_count_static_execute",
+        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured static count",
+    ),
+    (
+        "diag_cursor_row_count_forward_only",
+        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured -1",
+    ),
+    (
+        "diag_cursor_row_count_before_execute",
+        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured -1",
+    ),
+    (
+        "diag_cursor_row_count_after_close",
+        "until the Phase 9 implementation: SQL_DIAG_CURSOR_ROW_COUNT is not implemented, so SQLGetDiagField returns SQL_ERROR instead of the captured -1",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -3753,6 +3773,7 @@ mod tests {
                 "get_functions_unsupported",
                 "get_info_active_statements",
                 "get_info_buffer_length_zero",
+                "get_info_cursor_attributes2_crc_bits",
                 "get_info_cursor_attributes_forward_static",
                 "get_info_cursor_attributes_keyset_dynamic",
                 "get_info_cursor_behavior",

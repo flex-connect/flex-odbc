@@ -113,6 +113,9 @@ internal static class Odbc
     internal const long SQL_NO_TOTAL = -4;
 
     internal const short SQL_DIAG_NUMBER = 2;
+    // The cursor row-count header field (um/sqlext.h). It is an SQLLEN and its
+    // contents are defined only after execute.
+    internal const short SQL_DIAG_CURSOR_ROW_COUNT = -1249;
 
     // SQLColAttribute FieldIdentifier values. The ODBC 3.x names share their
     // numeric define with the ODBC 2.x SQL_COLUMN_* names except for
@@ -256,6 +259,9 @@ internal static class Odbc
     internal const uint SQL_CA2_READ_ONLY_CONCURRENCY = 0x00000001;
     internal const uint SQL_CA2_MAX_ROWS_SELECT = 0x00000080;
     internal const uint SQL_CA2_MAX_ROWS_CATALOG = 0x00000800;
+    // The cursor row-count availability bits (um/sqlext.h).
+    internal const uint SQL_CA2_CRC_EXACT = 0x00001000;
+    internal const uint SQL_CA2_CRC_APPROXIMATE = 0x00002000;
     internal const ushort SQL_CB_CLOSE = 1;
     internal const ushort SQL_CB_PRESERVE = 2;
 

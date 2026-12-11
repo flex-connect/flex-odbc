@@ -18,6 +18,10 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const SQL_ALL_TYPES: SQLSMALLINT = 0;
 
+/// `SQL_CA2_CRC_EXACT`: the static cursor's exact row count is available in
+/// `SQL_DIAG_CURSOR_ROW_COUNT` (ADR 0010 section 8).
+const SQL_CA2_CRC_EXACT: SQLUINTEGER = 0x0000_1000;
+
 const STATIC_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const MANY_QUERY: &[u8] = b"select n from many_rows\0";
 
@@ -271,7 +275,10 @@ fn statement_static_cursor() {
         info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES2),
         (
             SQL_SUCCESS,
-            SQL_CA2_READ_ONLY_CONCURRENCY | SQL_CA2_MAX_ROWS_SELECT | SQL_CA2_MAX_ROWS_CATALOG,
+            SQL_CA2_READ_ONLY_CONCURRENCY
+                | SQL_CA2_MAX_ROWS_SELECT
+                | SQL_CA2_MAX_ROWS_CATALOG
+                | SQL_CA2_CRC_EXACT,
             4
         )
     );
