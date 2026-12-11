@@ -11,6 +11,8 @@ the captured SQL Server / Driver Manager behavior.
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprepare-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17 (context for the prepared state)
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17 (shared argument and sequence behavior)
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumresultcols-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribecol-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlcolattribute-function?view=sql-server-ver17
@@ -47,13 +49,153 @@ Key reference points used here:
   when no cursor is open (while `SQLFreeStmt(SQL_CLOSE)` has no effect and
   succeeds).
 - Parameter markers (`?`) are allowed in `StatementText`; parameter information
-  may be checked at prepare or execute. Parameters are out of this slice: there
-  is no `SQLBindParameter`, and no captured scenario uses markers.
+  may be checked at prepare or execute. This fixture captures the marker
+  scenarios below; binding and parameter execution remain the Phase 3 slice.
 - The ANSI entrypoint is implemented; the wide `SQLPrepareW` form is Phase 5.
   The host sends the existing `prepare` request (`connection_id`,
   `statement_id`, `query`) and the sidecar stores the query keyed by
   `(connection_id, statement_id)`; a successful prepare returns
   `OperationResponse.result` for a SELECT so the host installs the IRD.
+
+## Reference digest
+
+Verbatim from the pages listed above. Do not paraphrase.
+
+### SQLPrepare — Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLPrepare — SQLSTATE
+
+The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 01S02 | Option value changed | A specified statement attribute was invalid because of implementation working conditions, so a similar value was temporarily substituted. ... (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 21S01 | Insert value list does not match column list | \*StatementText* contained an INSERT statement, and the number of values to be inserted did not match the degree of the derived table. |
+| 21S02 | Degree of derived table does not match column list | \*StatementText* contained a CREATE VIEW statement, and the number of names specified is not the same degree as the derived table defined by the query specification. |
+| 22018 | Invalid character value for cast specification | \*StatementText* contained a SQL statement that contained a literal or parameter, and the value was incompatible with the data type of the associated table column. |
+| 22019 | Invalid escape character | The argument StatementText contained a LIKE predicate with an ESCAPE in the WHERE clause, and the length of the escape character following ESCAPE was not equal to 1. |
+| 22025 | Invalid escape sequence | The argument StatementText contained "LIKE*pattern value*ESCAPE*escape character*" in the WHERE clause, and the character following the escape character in the pattern value was neither "%" nor "_". |
+| 24000 | Invalid cursor state | (DM) A cursor was open on the StatementHandle, and SQLFetch or SQLFetchScroll had been called. A cursor was open on the StatementHandle, but SQLFetch or SQLFetchScroll had not been called. |
+| 34000 | Invalid cursor name | \*StatementText* contained a positioned DELETE or a positioned UPDATE, and the cursor referenced by the statement being prepared was not open. |
+| 3D000 | Invalid catalog name | The catalog name specified in StatementText was invalid. |
+| 3F000 | Invalid schema name | The schema name specified in StatementText was invalid. |
+| 42000 | Syntax error or access violation | \*StatementText* contained a SQL statement that was not preparable or contained a syntax error. \*StatementText* contained a statement for which the user did not have the required privileges. |
+| 42S01 | Base table or view already exists | \*StatementText* contained a CREATE TABLE or CREATE VIEW statement, and the table name or view name specified already exists. |
+| 42S02 | Base table or view not found | \*StatementText* contained a DROP TABLE or a DROP VIEW statement, and the specified table name or view name did not exist. ... |
+| 42S11 | Index already exists | \*StatementText* contained a CREATE INDEX statement, and the specified index name already existed. |
+| 42S12 | Index not found | \*StatementText* contained a DROP INDEX statement, and the specified index name did not exist. |
+| 42S21 | Column already exists | \*StatementText* contained an ALTER TABLE statement, and the column specified in the ADD clause is not unique or identifies an existing column in the base table. |
+| 42S22 | Column not found | \*StatementText* contained a CREATE INDEX statement, and one or more of the column names specified in the column list did not exist. ... |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. ... |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the StatementHandle. ... |
+| HY009 | Invalid use of null pointer | (DM) \*StatementText* was a null pointer. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the StatementHandle. ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) The argument TextLength was less than or equal to 0 but not equal to SQL_NTS. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see SQLEndTran Function. |
+| HYC00 | Optional feature not implemented | The concurrency setting was invalid for the type of cursor defined. ... |
+| HYT00 | Timeout expired | The timeout period expired before the data source returned the result set. ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the StatementHandle does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | *SQLCompleteAsync* has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL_STILL_EXECUTING and if notification mode is enabled, SQLCompleteAsync must be called on the handle to do post-processing and complete the operation. |
+
+### SQLPrepare — argument rules
+
+- "The application calls **SQLPrepare** to send a SQL statement to the data source for preparation."
+- "The application can include one or more parameter markers in the SQL statement. To include a parameter marker, the application embeds a question mark (?) into the SQL string at the appropriate position."
+- "Depending on the capabilities of the driver and data source, parameter information (such as data types) might be checked when the statement is prepared (if all parameters have been bound) or when it is executed (if all parameters have not been bound). For maximum interoperability, an application should unbind all parameters that applied to an old SQL statement before preparing a new SQL statement on the same statement. This prevents errors that are due to old parameter information being applied to the new statement."
+- "After a statement is prepared, the application uses the statement handle to refer to the statement in later function calls. The prepared statement associated with the statement handle can be re-executed by calling **SQLExecute** until the application frees the statement ... or until the statement handle is used in a call to **SQLPrepare**, **SQLExecDirect**, or one of the catalog functions."
+- "Some drivers cannot return syntax errors or access violations when the application calls **SQLPrepare**. ... an application must be able to handle these conditions when calling subsequent related functions such as **SQLNumResultCols**, **SQLDescribeCol**, **SQLColAttribute**, and **SQLExecute**."
+- *StatementText* is the SQL text string; *TextLength* is its length in characters. A null *StatementText* is `HY009` (DM); `TextLength <= 0` other than `SQL_NTS` is `HY090` (DM).
+
+### SQLExecDirect — Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NEED_DATA, SQL_STILL_EXECUTING, SQL_ERROR, SQL_NO_DATA, SQL_INVALID_HANDLE, or SQL_PARAM_DATA_AVAILABLE.
+
+### SQLExecDirect — SQLSTATE rows bearing on parameter markers
+
+The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07002 | COUNT field incorrect | The number of parameters specified in **SQLBindParameter** was less than the number of parameters in the SQL statement contained in \*StatementText*. **SQLBindParameter** was called with *ParameterValuePtr* set to a null pointer, *StrLen_or_IndPtr* not set to SQL_NULL_DATA or SQL_DATA_AT_EXEC, and *InputOutputType* not set to SQL_PARAM_OUTPUT, so that the number of parameters specified in **SQLBindParameter** was greater than the number of parameters in the SQL statement contained in \*StatementText*. |
+| HY009 | Invalid use of null pointer | (DM) \*StatementText* was a null pointer. |
+| HY090 | Invalid string or buffer length | (DM) The argument TextLength was less than or equal to 0 but not equal to SQL_NTS. ... |
+
+### SQLExecDirect — argument rules
+
+- "You can include one or more parameter markers in the SQL statement. To include a parameter marker, embed a question mark (?) into the SQL statement at the appropriate position."
+- "After a successful call to **SQLExecDirect** that returns a result set (such as from a SELECT statement), the statement handle is positioned before the first row of the result set."
+- "If **SQLExecDirect** executes a searched update, insert, or delete statement that doesn't affect any rows at the data source, the call to **SQLExecDirect** returns SQL_NO_DATA."
+- "If **SQLExecDirect** encounters a data-at-execution parameter, it returns SQL_NEED_DATA. Send the data using **SQLParamData** and **SQLPutData**."
+
+### SQLNumParams — Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLNumParams — SQLSTATE
+
+The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. ... |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the StatementHandle. ... |
+| HY010 | Function sequence error | (DM) The function was called prior to calling **SQLPrepare** or **SQLExecDirect** for the *StatementHandle*. ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the StatementHandle does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | *SQLCompleteAsync* has not been called to complete the previous asynchronous operation on this handle. | ... |
+
+### SQLNumParams — argument rules
+
+- "**SQLNumParams** can be called only after **SQLPrepare** has been called."
+- "If the statement associated with *StatementHandle* does not contain parameters, **SQLNumParams** sets \**ParameterCountPtr* to 0."
+- "The number of parameters returned by **SQLNumParams** is the same value as the SQL_DESC_COUNT field of the IPD."
+
+### SQLDescribeParam — Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_STILL_EXECUTING, SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLDescribeParam — SQLSTATE
+
+The return code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07009 | Invalid descriptor index | (DM) The value specified for the argument *ParameterNumber* is less than 1. The value specified for the argument *ParameterNumber* was greater than the number of parameters in the associated SQL statement. The parameter marker was part of a non-DML statement. The parameter marker was part of a SELECT list. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 21S01 | Insert value list does not match column list | The number of parameters in the INSERT statement did not match the number of columns in the table named in the statement. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. ... |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the StatementHandle. ... |
+| HY010 | Function sequence error | (DM) The function was called before calling **SQLPrepare** or **SQLExecDirect** for the *StatementHandle*. ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the StatementHandle does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | *SQLCompleteAsync* has not been called to complete the previous asynchronous operation on this handle. | ... |
+
+### SQLDescribeParam — argument rules
+
+- *ParameterNumber* is "ordered sequentially in increasing parameter order, starting at 1." "Parameter markers are numbered in increasing parameter order, starting with 1, in the order they appear in the SQL statement."
+- *DataTypePtr* "is read from the SQL_DESC_CONCISE_TYPE record field of the IPD."
+- *ParameterSizePtr* returns "the size, in characters, of the column or expression of the corresponding parameter marker as defined by the data source."
+- *DecimalDigitsPtr* returns "the number of decimal digits of the column or expression of the corresponding parameter as defined by the data source."
+- *NullablePtr* "is read from the SQL_DESC_NULLABLE field of the IPD": `SQL_NO_NULLS` (default), `SQL_NULLABLE`, or `SQL_NULLABLE_UNKNOWN`.
 
 ## Scenarios
 
@@ -133,6 +275,29 @@ after `Scenarios.Info`, so the catalog order is insertion-only):
   after prepare succeeds and has no effect. A following `SQLExecute` stays
   pending on the SQLExecute PR, so the scenario asserts only the close.
 
+Parameter-marker capture (this fixture commit). SQL Server, through
+`odbc32.dll`, answers `SQLNumParams`/`SQLDescribeParam` for the prepared state:
+
+- `prepare_one_parameter_marker` (flex / portable) — one marker
+  (`customer_id = ?`): `SQLNumParams` reports 1 and `SQLDescribeParam(1)`
+  succeeds with a record.
+- `prepare_many_parameter_markers` (flex / portable) — three markers across
+  integer, character, and bit comparisons: the count is 3 and parameters 1 and
+  3 are describable.
+- `prepare_marker_in_string_literal` (flex / portable) — the `?` in
+  `name = '?'` is literal text: the count is 0 and `SQLDescribeParam(1)` is
+  `07009`.
+- `prepare_marker_in_quoted_identifiers` (flex / portable) — `?` inside a
+  double-quoted identifier (`"id?column"`) and a bracketed identifier
+  (`[name?column]`) is identifier text: the count is 0, `07009`.
+- `prepare_marker_in_line_comment` (flex / portable) — `?` inside `-- ?` is
+  comment text: the count is 0, `07009`.
+- `prepare_marker_in_block_comment` (flex / portable) — `?` inside `/* ? */` is
+  comment text: the count is 0, `07009`.
+- `exec_direct_unbound_parameter_marker` (flex / portable) — `SQLExecDirect` of
+  a one-marker statement with nothing bound is `SQL_ERROR`/`07002` from the
+  driver; a following `SQLNumParams` is `SQL_ERROR`/`HY010`.
+
 ## Expected outcomes
 
 From `test-data/expected/function-baselines.json`. Only the scenario's own
@@ -179,6 +344,32 @@ New scenarios:
 | `free_stmt_close_after_prepare` | `prepare` | `SQLPrepare(stmt, select customers)` | `SQL_SUCCESS` | — | return |
 | `free_stmt_close_after_prepare` | `free_stmt_SQL_CLOSE` | `SQLFreeStmt(stmt, SQL_CLOSE)` | `SQL_SUCCESS` | — | return |
 
+Parameter-marker scenarios (this fixture commit):
+
+| Scenario | Step | Call | Return | SQLSTATE | Match |
+|---|---|---|---|---|---|
+| `prepare_one_parameter_marker` | `prepare` | `SQLPrepare(stmt, customer_id = ?)` | `SQL_SUCCESS` | — | return |
+| `prepare_one_parameter_marker` | `num_params` | `SQLNumParams(stmt)` | `SQL_SUCCESS` | — | return, result (`parameterCount` 1) |
+| `prepare_one_parameter_marker` | `describe_param` | `SQLDescribeParam(stmt, 1)` | `SQL_SUCCESS` | — | return |
+| `prepare_many_parameter_markers` | `prepare` | `SQLPrepare(stmt, customer_id = ? and name = ? and active = ?)` | `SQL_SUCCESS` | — | return |
+| `prepare_many_parameter_markers` | `num_params` | `SQLNumParams(stmt)` | `SQL_SUCCESS` | — | return, result (`parameterCount` 3) |
+| `prepare_many_parameter_markers` | `describe_param` | `SQLDescribeParam(stmt, 1)` | `SQL_SUCCESS` | — | return |
+| `prepare_many_parameter_markers` | `describe_param_2` | `SQLDescribeParam(stmt, 3)` | `SQL_SUCCESS` | — | return |
+| `prepare_marker_in_string_literal` | `prepare` | `SQLPrepare(stmt, name = '?')` | `SQL_SUCCESS` | — | return |
+| `prepare_marker_in_string_literal` | `num_params` | `SQLNumParams(stmt)` | `SQL_SUCCESS` | — | return, result (`parameterCount` 0) |
+| `prepare_marker_in_string_literal` | `describe_param` | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `07009` | return, sql_state |
+| `prepare_marker_in_quoted_identifiers` | `prepare` | `SQLPrepare(stmt, "id?column" / [name?column])` | `SQL_SUCCESS` | — | return |
+| `prepare_marker_in_quoted_identifiers` | `num_params` | `SQLNumParams(stmt)` | `SQL_SUCCESS` | — | return, result (`parameterCount` 0) |
+| `prepare_marker_in_quoted_identifiers` | `describe_param` | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `07009` | return, sql_state |
+| `prepare_marker_in_line_comment` | `prepare` | `SQLPrepare(stmt, select ... -- ?)` | `SQL_SUCCESS` | — | return |
+| `prepare_marker_in_line_comment` | `num_params` | `SQLNumParams(stmt)` | `SQL_SUCCESS` | — | return, result (`parameterCount` 0) |
+| `prepare_marker_in_line_comment` | `describe_param` | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `07009` | return, sql_state |
+| `prepare_marker_in_block_comment` | `prepare` | `SQLPrepare(stmt, select ... /* ? */)` | `SQL_SUCCESS` | — | return |
+| `prepare_marker_in_block_comment` | `num_params` | `SQLNumParams(stmt)` | `SQL_SUCCESS` | — | return, result (`parameterCount` 0) |
+| `prepare_marker_in_block_comment` | `describe_param` | `SQLDescribeParam(stmt, 1)` | `SQL_ERROR` | `07009` | return, sql_state |
+| `exec_direct_unbound_parameter_marker` | `exec_direct` | `SQLExecDirect(stmt, customer_id = ?)` with nothing bound | `SQL_ERROR` | `07002` | return, sql_state |
+| `exec_direct_unbound_parameter_marker` | `num_params` | `SQLNumParams(stmt)` after the failed direct execute | `SQL_ERROR` | `HY010` | return, sql_state |
+
 Captured detail for the new scenarios:
 
 - `prepare_after_exec_direct`, `prepare_after_open_cursor`, and
@@ -207,6 +398,27 @@ Captured detail for the new scenarios:
   `{value: 4}` for `SQL_DESC_CONCISE_TYPE`, `{text: "name", stringLength: 4}`
   for `SQL_DESC_NAME`, and `{value: 2}` for `SQL_DESC_COUNT`, matching the
   executed-state captures.
+- `prepare_one_parameter_marker` records
+  `{dataType: "SQL_INTEGER", dataTypeCode: 4, parameterSize: 10,
+  decimalDigits: 0, nullable: 0}` for parameter 1. `nullable` 0 is
+  `SQL_NO_NULLS`. The values are data-source-defined (the reference reads them
+  from the IPD), so the step matches only `return`.
+- `prepare_many_parameter_markers` records parameter 1 as `SQL_INTEGER`,
+  size 10, digits 0, `SQL_NO_NULLS`, and parameter 3 (`active = ?`) as
+  `SQL_BIT`, size 1, digits 0, `SQL_NO_NULLS`. Parameter 2 (`name = ?`) is not
+  described; the scenario proves the first and last markers are describable.
+- `prepare_marker_in_string_literal`, `prepare_marker_in_quoted_identifiers`,
+  `prepare_marker_in_line_comment`, and `prepare_marker_in_block_comment` all
+  capture `parameterCount` 0 and a driver `SQLDescribeParam` `SQL_ERROR`/`07009`
+  (`[Microsoft][ODBC SQL Server Driver]Invalid parameter number`). The step
+  args record the exact SQL text, so the capture pins what SQL Server treats as
+  a marker.
+- `exec_direct_unbound_parameter_marker` captures the driver's
+  `SQL_ERROR`/`07002` (`COUNT field incorrect or syntax error`) for a directly
+  executed marker with nothing bound. The following `SQLNumParams` is
+  `SQL_ERROR`/`HY010`; its diagnostic text is the Driver Manager's
+  `[Microsoft][ODBC Driver Manager] Function sequence error`, though the
+  `CaptureDiagnostics` origin heuristic labels it `driver`.
 
 Existing scenarios (unchanged captures):
 
@@ -232,111 +444,60 @@ only on `return`. No SQL Server message text or native error is asserted.
 
 ## Replay plan
 
-- `DriverApi` methods needed:
-  - `prepare(stmt, text: Option<&mut [u8]>, length: SQLINTEGER)` — the new
-    mapping for capture call `SQLPrepare`, added to `SUPPORTED_CALLS` in
-    `test-harness/src/function_baseline_replay.rs`. The text pointer is null
-    when the step's `sql` is null; the length is `SQL_NTS` unless the step
-    records a `textLength`, which must be used exactly (including a negative
-    value). The `preparedText` arg documents the prefix; the runner should pass
-    the full recorded `sql` buffer with the recorded length, as `exec_direct`
-    does.
-  - `execute` — **not added in this PR.** `SQLExecute` stays outside
-    `SUPPORTED_CALLS`, so every scenario containing it remains pending.
-  - Existing mappings used by the prepared-state steps: `alloc_handle`,
-    `set_env_attr`, `driver_connect`, `disconnect`, `exec_direct`, `free_stmt`,
-    `close_cursor`, `fetch`, `num_result_cols`, `describe_col`,
-    `col_attribute_*`, `row_count`, `get_data_bytes`, `get_diag_rec`.
+- Current state: `SQLPrepare` and `SQLExecute` are both in `SUPPORTED_CALLS`
+  (`test-harness/src/function_baseline_replay.rs`) with their `DriverApi`
+  mappings. The prepared-only scenarios (`prepare_twice`,
+  `prepare_after_close_cursor`, `prepare_explicit_length`,
+  `num_result_cols_after_prepare`, `num_result_cols_after_prepare_non_query`,
+  `describe_col_after_prepare`, `col_attribute_after_prepare`,
+  `row_count_after_prepare`, `get_data_after_prepare`,
+  `close_cursor_after_prepare`, `free_stmt_close_after_prepare`) and the
+  execute scenarios (`prepare_execute_valid_select`, `execute_before_prepare`,
+  `execute_after_exec_direct`, `double_execute_after_prepare`,
+  `disconnect_with_live_statement`) replay green and are in the golden
+  `replayable_scenarios_are_the_expected_set` list.
 - Replay test location: `test-harness/tests/function_baseline_replay.rs`
   (`function_baselines_replay_against_the_mock`), driven through the harness
   replay runner. Classification and the golden set live in
   `test-harness/src/function_baseline_replay.rs`.
 - Assertions: `step_matches` (only the fields in each step's `match` list;
   setup steps skipped).
-- `PENDING_REPLAY` entries this spec adds or removes: **none**. All new
-  flex/portable scenarios are auto-pending because the replay runner has no
-  `SQLPrepare` mapping. The four existing entries
+- `PENDING_REPLAY` entries this spec adds or removes: **none**. `SQLPrepare`
+  and `SQLExecute` are mapped, the mock sidecar prepares and returns the
+  catalog's result metadata, and the host installs the IRD from the `prepare`
+  reply, so the prepared and execute scenarios replay. The four existing entries
   (`set_env_attr_invalid_attribute`, `connect_empty_connection_string`,
   `diag_rec_iteration`, `get_data_null_repeated`) stay.
-- Mock sidecar dependency: `test-harness/src/bin/mock_sidecar.rs` currently
-  answers `Prepare` with `HY010`/"not implemented". The SQLPrepare PR must make
-  the mock store the query keyed by `(connection_id, statement_id)` and return
-  the catalog's result metadata (the same metadata `ExecDirect` returns) so the
-  prepared-state metadata scenarios replay. This is coder work, not a fixture
-  change.
 
-Per-scenario outcome for this fixture commit (mock replay):
+The flex/dm scenarios never replay: the 24000 cursor-state paths
+(`prepare_after_exec_direct`, `prepare_after_open_cursor`,
+`prepare_after_open_cursor_no_fetch`), the DM-screened `prepare_negative_length`
+and `prepare_null_handle`, and the capture-only/server
+`execute_prepared_invalid_sql`.
+
+### Parameter-marker fixture commit (this commit)
+
+The two call names were added to `KNOWN_CALLS` in
+`test-harness/src/function_baseline_replay.rs` so `catalog_calls_are_known`
+passes; neither `SQLNumParams` nor `SQLDescribeParam` is in `SUPPORTED_CALLS`,
+so the seven marker scenarios are auto-pending solely on those replay mappings.
+No `PENDING_REPLAY` entry is added and the golden
+`replayable_scenarios_are_the_expected_set` list is unchanged.
 
 | Scenario | Classification | Outcome |
 |---|---|---|
-| `prepare_after_exec_direct` | flex / dm | not replayed (24000 cursor state, reference-only). |
-| `prepare_twice` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `prepare_after_open_cursor` | flex / dm | not replayed (24000 cursor state; also contains `SQLExecute`). |
-| `prepare_after_open_cursor_no_fetch` | flex / dm | not replayed (24000 cursor state; also contains `SQLExecute`). |
-| `prepare_after_close_cursor` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `prepare_explicit_length` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `prepare_negative_length` | flex / dm | not replayed (DM screens `HY090`). |
-| `prepare_null_handle` | flex / dm | not replayed (DM screens the null handle). |
-| `num_result_cols_after_prepare` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `num_result_cols_after_prepare_non_query` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `describe_col_after_prepare` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `col_attribute_after_prepare` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `row_count_after_prepare` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `get_data_after_prepare` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `close_cursor_after_prepare` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
-| `free_stmt_close_after_prepare` | flex / portable | auto-pending: `SQLPrepare` has no replay mapping. |
+| `prepare_one_parameter_marker` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
+| `prepare_many_parameter_markers` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
+| `prepare_marker_in_string_literal` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
+| `prepare_marker_in_quoted_identifiers` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
+| `prepare_marker_in_line_comment` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
+| `prepare_marker_in_block_comment` | flex / portable | auto-pending: `SQLNumParams` and `SQLDescribeParam` have no replay mapping. |
+| `exec_direct_unbound_parameter_marker` | flex / portable | auto-pending: `SQLNumParams` has no replay mapping (the `SQLExecDirect` step and the mock's `07002` are already available). |
 
-Fixture-commit totals against the mock: **138 passed, 25 pending, 0 failed**
-(163 flex/portable scenarios are policy-admitted; 4 are in `PENDING_REPLAY`, and
-the rest are pending on an unmapped call). The golden
-`replayable_scenarios_are_the_expected_set` list is unchanged because every new
-scenario is either not policy-admitted or pending.
-
-### Two-PR replay plan
-
-**PR 1 — SQLPrepare (this PR's coder commit).** Add the `SQLPrepare` replay
-mapping and `SUPPORTED_CALLS` entry; teach the mock sidecar to prepare and
-return metadata. These prepared-only scenarios then join the golden set
-(16 names, listed roughly in catalog order):
-
-- Existing: `prepare_on_disconnected_connection`, `prepare_empty_string`,
-  `prepare_null_string`, `fetch_before_execute`, `exec_direct_after_prepare`.
-- New: `prepare_twice`, `prepare_after_close_cursor`, `prepare_explicit_length`,
-  `num_result_cols_after_prepare`, `num_result_cols_after_prepare_non_query`,
-  `describe_col_after_prepare`, `col_attribute_after_prepare`,
-  `row_count_after_prepare`, `get_data_after_prepare`,
-  `close_cursor_after_prepare`, `free_stmt_close_after_prepare`.
-
-Expected mock result after PR 1: **154 passed, 9 pending, 0 failed** (the 25
-pending drop by exactly these 16). The coder updates
-`replayable_scenarios_are_the_expected_set` deliberately and leaves
-`PENDING_REPLAY` unchanged. If any of the 16 is red against the mock, it needs a
-`PENDING_REPLAY` entry with the deviation reason and a `docs/deferred.md` item;
-do not delete a `match` field to make it pass.
-
-The prepared-state metadata scenarios are the contract for the core host change:
-the host installs the IRD from the `prepare` reply. `row_count_after_prepare`
-(`HY010`), `get_data_after_prepare` (`HY010`), and
-`close_cursor_after_prepare` (`24000`) pin that no execute has happened:
-`SQLRowCount` has no executed count, `SQLGetData` is not in an executed state,
-and prepare opened no cursor.
-
-After PR 1 the coder should add a host-only/conformance test for
-`prepare_explicit_length` that asserts the sidecar receives the
-`preparedText` prefix with `TextLength` 8 (the replay asserts only the return,
-because the trailing comment is inert). The coder also writes the reference-only
-host tests for the DM-screened paths (`prepare_negative_length`,
-`prepare_null_handle`, and the 24000 cursor-state paths), since those scenarios
-never replay.
-
-**PR 2 — SQLExecute (separate).** Add the `SQLExecute` mapping and
-`SUPPORTED_CALLS` entry; these scenarios then leave the pending set and join the
-golden set: `prepare_execute_valid_select`, `execute_before_prepare`,
-`execute_after_exec_direct`, `double_execute_after_prepare`,
-`disconnect_with_live_statement`. `execute_prepared_invalid_sql` is
-capture-only/server and never replays. The flex/dm cursor scenarios
-(`prepare_after_open_cursor`, `prepare_after_open_cursor_no_fetch`) remain
-reference-only and never replay.
+When the two mappings land, the count scenarios replay against the host's
+marker parser and the mock's `describe_param` records. The describe records are
+data-source-defined, so only `return` is matched; the mock's `VARCHAR(10 * n)`
+nullable convention need not equal SQL Server's `SQL_INTEGER`/`SQL_BIT` records.
 
 ## Conflicts / pending
 
@@ -354,9 +515,24 @@ reference-only and never replay.
   return syntax/access errors at prepare. The SQLPrepare slice must store the
   query without fabricating a prepare-time error; the SQLExecute PR surfaces the
   deferred error. Recorded as a `docs/deferred.md` item.
-- **Parameter markers are out of scope.** No scenario uses `?`; there is no
-  `SQLBindParameter` and the sidecars have no parameterized queries. Recorded as
-  a `docs/deferred.md` item.
+- **Parameter markers are now captured; binding/execution stays Phase 3.**
+  The seven marker scenarios record what SQL Server's driver does with `?`:
+  `SQLNumParams` counts real markers and ignores markers inside string
+  literals, double-quoted and bracketed identifiers, and `--`/`/* */` comments
+  (counts 1, 3, and 0), matching the host parser in
+  `sdk/src/odbc/parameters.rs`; `SQLDescribeParam` reports data-source-defined
+  records (`SQL_INTEGER` 10, `SQL_BIT` 1, `SQL_NO_NULLS`) and `07009` past the
+  markers; a directly executed marker with nothing bound is `07002`, and a
+  following `SQLNumParams` is `HY010` (Driver-Manager-screened). Binding and
+  parameterized execution remain the Phase 3 slice
+  (`docs/test-specs/phase-3/sql-bind-parameter.md`), which reconciles the
+  mock's `VARCHAR(10 * n)` nullable record with this SQL Server evidence. The
+  `docs/deferred.md` 2026-12-02 entry carries the evidence and the remaining
+  gap.
+- **The describe record is not asserted.** `SQLDescribeParam`'s type, size,
+  decimal digits, and nullability are "as defined by the data source"
+  (reference), so the steps match only `return`; the captured SQL Server record
+  is evidence, not a portable contract.
 - **24000 cursor-state classification.** The after-fetch `24000` is produced by
   the Driver Manager; the two unfetched `24000` cases return the SQL Server
   driver's diagnostic. Per the architect's replay policy all cursor-state 24000

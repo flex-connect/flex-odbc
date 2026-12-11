@@ -538,6 +538,30 @@ internal static class Odbc
         IntPtr statementHandle,
         IntPtr columnCountPtr);
 
+    /// <summary>
+    /// Return the number of parameter markers in the prepared statement.
+    /// <c>ParameterCountPtr</c> is SQLSMALLINT*.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLNumParams(
+        IntPtr statementHandle,
+        out short parameterCount);
+
+    /// <summary>
+    /// Describe one parameter marker of the prepared statement:
+    /// <c>ParameterNumber</c> is SQLUSMALLINT, <c>DataTypePtr</c> and
+    /// <c>DecimalDigitsPtr</c>/<c>NullablePtr</c> are SQLSMALLINT*, and
+    /// <c>ParameterSizePtr</c> is SQLULEN*.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLDescribeParam(
+        IntPtr statementHandle,
+        ushort parameterNumber,
+        out short dataType,
+        out nuint parameterSize,
+        out short decimalDigits,
+        out short nullable);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLDescribeCol(
         IntPtr statementHandle,

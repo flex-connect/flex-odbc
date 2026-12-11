@@ -1128,6 +1128,113 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Return the prepared statement's parameter-marker count. The reference
+    /// defines the count as the IPD <c>SQL_DESC_COUNT</c> (the number of
+    /// parameter markers in the statement), so the count is asserted when the
+    /// call succeeds. The output is undefined on failure, so it is recorded only
+    /// for a successful call.
+    /// </summary>
+    internal short NumParams(
+        IntPtr statement,
+        out short parameters,
+        string[]? match = null)
+    {
+        short value = 0;
+        bool succeeded = false;
+        short rc = Run(
+            "num_params",
+            "SQLNumParams",
+            Args(("handle", NameOf(statement))),
+            "assert",
+            match ?? ["return", "result"],
+            () =>
+            {
+                short code = Odbc.SQLNumParams(statement, out short count);
+                value = count;
+                succeeded = Succeeded(code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                if (succeeded)
+                {
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["parameterCount"] = (int)value,
+                    };
+                }
+            });
+        parameters = value;
+        return rc;
+    }
+
+    /// <summary>
+    /// Describe one parameter marker of the prepared statement. The reference
+    /// reads the type, size, decimal digits, and nullability from the IPD, whose
+    /// values the data source defines, so the record is captured but matched
+    /// only by return code by default. <c>ParameterNumber</c> is 1-based.
+    /// </summary>
+    internal short DescribeParam(
+        IntPtr statement,
+        ushort parameter,
+        out ParameterDescription description,
+        string[]? match = null)
+    {
+        short dataType = 0;
+        nuint parameterSize = 0;
+        short decimalDigits = 0;
+        short nullable = 0;
+        bool succeeded = false;
+        short rc = Run(
+            "describe_param",
+            "SQLDescribeParam",
+            Args(("handle", NameOf(statement)), ("parameter", (int)parameter)),
+            "assert",
+            match ?? ["return"],
+            () =>
+            {
+                short code = Odbc.SQLDescribeParam(
+                    statement,
+                    parameter,
+                    out dataType,
+                    out parameterSize,
+                    out decimalDigits,
+                    out nullable);
+                succeeded = Succeeded(code);
+                return code;
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                // The outputs are undefined when the call fails; they are
+                // data-source-defined when it succeeds, so the record is
+                // captured for the spec and left out of the matched fields.
+                if (!succeeded)
+                {
+                    return;
+                }
+                step.Result = new Dictionary<string, object?>
+                {
+                    ["dataType"] = DataTypeName(dataType),
+                    ["dataTypeCode"] = (int)dataType,
+                    ["parameterSize"] = (ulong)parameterSize,
+                    ["decimalDigits"] = (int)decimalDigits,
+                    ["nullable"] = (int)nullable,
+                };
+            });
+        description = new ParameterDescription(
+            dataType,
+            DataTypeName(dataType),
+            (ulong)parameterSize,
+            decimalDigits,
+            nullable);
+        return rc;
+    }
+
+    /// <summary>
     /// Describe one result column. The default 256-character name buffer keeps
     /// the original capture shape; an explicit <paramref name="nameBufferLength"/>
     /// records the buffer length and the returned <c>nameLength</c> so a
@@ -6690,6 +6797,18 @@ internal sealed record DescribeColumn(
     short DataType,
     string DataTypeName,
     ulong ColumnSize,
+    short DecimalDigits,
+    short Nullable);
+
+/// <summary>
+/// One <c>SQLDescribeParam</c> record: the SQL type, the data source's
+/// parameter size in characters, the decimal digits, and the IPD nullability
+/// (<c>SQL_NO_NULLS</c>, <c>SQL_NULLABLE</c>, or <c>SQL_NULLABLE_UNKNOWN</c>).
+/// </summary>
+internal sealed record ParameterDescription(
+    short DataType,
+    string DataTypeName,
+    ulong ParameterSize,
     short DecimalDigits,
     short Nullable);
 

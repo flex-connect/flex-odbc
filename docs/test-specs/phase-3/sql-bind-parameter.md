@@ -350,9 +350,18 @@ parses a prepared statement's text. The function is `HY010` before any
 `SQLFreeStmt(SQL_CLOSE)` returns a directly executed statement to idle, and
 after a failed `SQLExecDirect`. The mock sidecar implements that parsing so the
 SDK and ABI tiers exercise the channel, and the three CSV samples parse markers
-the same way for the cross-implementation tier (a `?` counts only outside
-single-quoted text, so a quoted `?` is a literal) and substitute bound
-parameter values.
+the same way for the cross-implementation tier (string literals, double-quoted
+and bracketed identifiers, and `--`/`/* */` comments are skipped, so a `?`
+inside them is literal text) and substitute bound parameter values.
+
+The SQL Server capture in `docs/test-specs/phase-0/sql-prepare.md` confirms the
+marker rules the host, mock, and samples implement: `SQLNumParams` reports 1
+for `customer_id = ?`, 3 for three markers, and 0 when the only `?` is inside a
+string literal, a double-quoted or bracketed identifier, a `--` line comment, or
+a `/* */` block comment; `SQLDescribeParam` returns `07009` past the markers; a
+direct execute of a marker with nothing bound is `07002`; and a following
+`SQLNumParams` is `HY010` (the reference's "only after `SQLPrepare`" rule, which
+the Driver Manager screens).
 
 ## Scenarios
 
@@ -467,11 +476,14 @@ is observable; each error case checks that no frame reached the mock.
 
 ## Replay plan
 
-- No `function-baselines.json` scenarios are added: there is no SQL Server capture
-  for these functions (see below), so the golden replay set and `PENDING_REPLAY`
-  are unchanged. The character-to-exact-numeric and character-to-timestamp
-  slice also adds no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no
-  golden-list or `PENDING_REPLAY` change.
+- The Phase 3 slice itself adds no `function-baselines.json` scenarios, so the
+  golden replay set and `PENDING_REPLAY` are unchanged. The separate Phase 0
+  marker fixture (`docs/test-specs/phase-0/sql-prepare.md`) adds seven
+  `ScenarioDefinition`s and `REQUIRED_SCENARIOS` entries; they are flex/portable
+  and auto-pending on the `SQLNumParams`/`SQLDescribeParam` replay mappings, so
+  the golden list is unchanged there too. The character-to-exact-numeric and
+  character-to-timestamp slice also adds no `ScenarioDefinition`, no
+  `REQUIRED_SCENARIOS` entry, and no golden-list or `PENDING_REPLAY` change.
 - The three direct-execute describe scenarios are direct SDK conformance tests,
   not captures, so `REQUIRED_SCENARIOS` and the capture files stay unchanged.
   They are the red-first contract for this slice: on the current tree each one
@@ -493,11 +505,23 @@ is observable; each error case checks that no frame reached the mock.
 
 ## Conflicts / pending
 
-- **No SQL Server capture for the Phase 3 functions.** `tools/sqlserver-baseline`
-  has no `SQLBindParameter`/`SQLNumParams`/`SQLDescribeParam` P/Invoke wrappers,
-  and the SQL Server container credentials are not available to the agent in this
-  session. The expectations above are reference-derived and mock-verified, not
-  SQL-Server-captured. Recorded in `docs/deferred.md`.
+- **SQL Server capture exists for `SQLNumParams`/`SQLDescribeParam`, not for
+  `SQLBindParameter`.** The Phase 0 marker fixture
+  (`docs/test-specs/phase-0/sql-prepare.md`) adds the `SQLNumParams` and
+  `SQLDescribeParam` P/Invoke wrappers and captures seven prepared/direct
+  scenarios. It confirms the marker-count rules, the `07009` past-the-markers
+  behavior, the `07002` unbound-marker error at `SQLExecDirect`, and the `HY010`
+  after it. There is still no `SQLBindParameter`/`SQLExecute` capture: the
+  binding and conversion expectations above remain reference-derived and
+  mock-verified. Recorded in `docs/deferred.md`.
+- **`SQLDescribeParam` metadata is data-source-defined.** The SQL Server
+  capture reports `SQL_INTEGER` size 10, digits 0, `SQL_NO_NULLS` for
+  `customer_id = ?` and `SQL_BIT` size 1, digits 0, `SQL_NO_NULLS` for
+  `active = ?`. The reference reads these values from the IPD "as defined by
+  the data source", so the mock's `VARCHAR(10 * n)`/nullable record is the
+  sidecar's convention, not a SQL Server parity requirement. The Phase 0 marker
+  scenarios therefore match only the `SQLDescribeParam` return code, and the
+  SQL Server records are evidence, not a portable contract.
 - **`SQLNumParams` counts the prepared text.** The reference defines the answer
   as the IPD `SQL_DESC_COUNT`, i.e. the number of parameter markers the
   statement contains. The host has the prepared text and scans it (skipping

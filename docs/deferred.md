@@ -1813,20 +1813,42 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLPrepare (Phase 0)
 
-### 2026-12-02 — Parameter markers are not captured or supported — open
+### 2026-12-02 — Parameter markers are captured; bind/execute stays mock-verified — open
 - Found by: tester, while capturing `SQLPrepare` (Phase 0)
-- Observed: no scenario embeds a `?` parameter marker. `SQLBindParameter` does
-  not exist, the sidecar catalogs have no parameterized query, and the captured
-  `prepare_execute_valid_select` uses literal SQL.
+- Observed (updated 2026-12-11): the Phase 0 marker fixture
+  (`docs/test-specs/phase-0/sql-prepare.md`) captures seven scenarios through
+  `odbc32.dll` against SQL Server. `SQLPrepare` succeeds with markers;
+  `SQLNumParams` reports 1 for `customer_id = ?`, 3 for three markers, and 0
+  when the only `?` is inside a string literal, a double-quoted or bracketed
+  identifier, a `--` line comment, or a `/* */` block comment. `SQLDescribeParam`
+  returns a data-source-defined `SQL_INTEGER` size 10 / digits 0 /
+  `SQL_NO_NULLS` record for `customer_id = ?`, `SQL_BIT` size 1 / digits 0 /
+  `SQL_NO_NULLS` for `active = ?`, and `07009` past the markers.
+  `SQLExecDirect` of a marker with nothing bound is `07002`; a following
+  `SQLNumParams` is `HY010` (Driver-Manager-screened). The host's
+  `sdk/src/odbc/parameters.rs` scan implements the same literal/identifier/
+  comment rules.
 - Expected: the
   [SQLPrepare reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlprepare-function?view=sql-server-ver17)
   allows one or more parameter markers in `StatementText` and says parameter
   information may be checked at prepare or execute; the
-  [SQLExecute reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17)
-  defines the parameter SQLSTATEs.
-- Needed: choose the parameter surface (`SQLBindParameter` and the descriptor
-  work) and capture a prepared statement with markers before implementing it.
-  The first `SQLPrepare` slice accepts text only and does not parse markers.
+  [SQLNumParams reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17)
+  defines the count as the IPD `SQL_DESC_COUNT` and permits the call only after
+  `SQLPrepare`; the
+  [SQLDescribeParam reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribeparam-function?view=sql-server-ver17)
+  reads data-source-defined IPD values and lists `07009` past the markers; the
+  [SQLExecDirect reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecdirect-function?view=sql-server-ver17)
+  lists `07002` for fewer bound parameters than markers.
+- Remaining gap: there is no SQL Server capture of `SQLBindParameter` or
+  `SQLExecute` with bound values; the binding and conversion expectations stay
+  reference-derived and mock-verified
+  (`docs/test-specs/phase-3/sql-bind-parameter.md`). The host does not itself
+  reject a marker/binding count mismatch: it sends the APD snapshot and relies
+  on the sidecar for the SQL Server driver's `07002`, so a sidecar that does
+  not count markers would not reproduce the captured error.
+- Status: open for the `SQLBindParameter`/`SQLExecute` capture and the
+  sidecar-dependent `07002`; the marker-count, describe, and unbound-marker
+  evidence is captured and the host parser matches it.
 
 ### 2026-12-02 — Server-side prepare validation is deferred to SQLExecute — open
 - Found by: tester, while capturing `prepare_invalid_sql` and
