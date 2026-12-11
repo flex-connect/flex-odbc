@@ -150,5 +150,86 @@ internal static partial class Scenarios
             context.Prepare(stmt, SelectCustomers);
             context.FreeStmt(stmt, Odbc.SQL_CLOSE);
         }),
+        // Parameter-marker capture. SQL Server (through odbc32) is the oracle
+        // for what a question mark means in statement text: SQLNumParams counts
+        // real markers and ignores markers inside string literals, delimited
+        // identifiers, and comments. SQLDescribeParam's type, size, decimal
+        // digits, and nullability are data-source-defined, so the record is
+        // captured but only the return is matched.
+        new("prepare_one_parameter_marker", 0, "flex", "portable", context =>
+        {
+            // A single marker: the count is 1 and parameter 1 is describable.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, "select name from customers where customer_id = ?");
+            context.NumParams(stmt, out _);
+            context.DescribeParam(stmt, 1, out _);
+        }),
+        new("prepare_many_parameter_markers", 0, "flex", "portable", context =>
+        {
+            // Three markers across integer, character, and bit comparisons: the
+            // count is 3 and the first and last parameters are describable.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(
+                stmt,
+                "select name from customers "
+                + "where customer_id = ? and name = ? and active = ?");
+            context.NumParams(stmt, out _);
+            context.DescribeParam(stmt, 1, out _);
+            context.DescribeParam(stmt, 3, out _);
+        }),
+        new("prepare_marker_in_string_literal", 0, "flex", "portable", context =>
+        {
+            // A question mark inside a single-quoted literal is text, not a
+            // marker: the count is 0 and parameter 1 does not exist.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(
+                stmt,
+                "select customer_id from customers where name = '?'");
+            context.NumParams(stmt, out _);
+            context.DescribeParam(stmt, 1, out _, ["return", "sql_state"]);
+        }),
+        new("prepare_marker_in_quoted_identifiers", 0, "flex", "portable", context =>
+        {
+            // Question marks inside a double-quoted identifier and a bracketed
+            // identifier are identifier text, not markers: the count is 0.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(
+                stmt,
+                "select customer_id as \"id?column\", name as [name?column] "
+                + "from customers where customer_id = 1");
+            context.NumParams(stmt, out _);
+            context.DescribeParam(stmt, 1, out _, ["return", "sql_state"]);
+        }),
+        new("prepare_marker_in_line_comment", 0, "flex", "portable", context =>
+        {
+            // A question mark inside a -- line comment is comment text, not a
+            // marker: the count is 0.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, "select customer_id from customers -- ?");
+            context.NumParams(stmt, out _);
+            context.DescribeParam(stmt, 1, out _, ["return", "sql_state"]);
+        }),
+        new("prepare_marker_in_block_comment", 0, "flex", "portable", context =>
+        {
+            // A question mark inside a /* */ block comment is comment text, not
+            // a marker: the count is 0.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, "select customer_id from customers /* ? */");
+            context.NumParams(stmt, out _);
+            context.DescribeParam(stmt, 1, out _, ["return", "sql_state"]);
+        }),
+        new("exec_direct_unbound_parameter_marker", 0, "flex", "portable", context =>
+        {
+            // Directly executing a statement with a marker and no bound
+            // parameter: capture the return/SQLSTATE SQL Server produces, then
+            // capture what SQLNumParams answers afterwards (the reference says
+            // it may be called only after SQLPrepare).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(
+                stmt,
+                "select name from customers where customer_id = ?",
+                match: ["return", "sql_state"]);
+            context.NumParams(stmt, out _, ["return", "sql_state"]);
+        }),
     ];
 }
