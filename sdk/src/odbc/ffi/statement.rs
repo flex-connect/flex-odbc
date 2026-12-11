@@ -929,13 +929,18 @@ fn more_results(
     };
 
     let row_limit = stmt.attributes.max_rows();
-    let request = request::Body::MoreResults(MoreResultsRequest {
-        connection_id: dbc.connection_id,
-        statement_id: statement_id as u64,
-        max_rows: PAGE_SIZE,
-    });
     let query_deadline = stmt.attributes.query_timeout();
-    match env.request_with_refresh(dbc, request, query_deadline) {
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::MoreResults(MoreResultsRequest {
+                connection_id,
+                statement_id: statement_id as u64,
+                max_rows: PAGE_SIZE,
+            })
+        },
+        query_deadline,
+    ) {
         Ok(response::Body::Operation(mut operation)) if operation_succeeded(&operation) => {
             // A SUCCESS_WITH_INFO reply installs its payload exactly like
             // SUCCESS and then returns the warning code with its diagnostic.
