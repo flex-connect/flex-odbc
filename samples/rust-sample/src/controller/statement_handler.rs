@@ -190,6 +190,14 @@ impl StatementHandler {
         backend.free_stmt(connection_id, statement_id)
     }
 
+    pub fn free_cursor<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+    ) -> OperationResponse {
+        backend.free_cursor(connection_id, statement_id)
+    }
+
     pub fn set_attribute<B: Backend>(
         backend: &mut B,
         connection_id: u64,

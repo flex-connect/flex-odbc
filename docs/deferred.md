@@ -28,6 +28,24 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-11 — `.claude/rules` are stale after the free_cursor release — open
+- Found by: coders/architect, while landing
+  `2-sql-close-cursor-release-sidecar` (Phase 2)
+- Observed: `.claude/rules/wire-protocol.md` still omits `free_cursor = 40` from
+  the envelope list and the host-sends prose, and
+  `.claude/rules/odbc-behavior.md` still says `SQLCloseCursor` and
+  `SQLFreeStmt(SQL_CLOSE)` are host-local and send nothing. The task agents
+  cannot edit `.claude/` — the harness guards that directory as agent
+  configuration — so the two rule files were left unchanged.
+- Needed: a human applies the two rule updates. Expected text:
+  `free_cursor = 40` is a host-sent statement entry keyed by
+  `(connection_id, statement_id)` that releases the active-cursor slot, pending
+  fetch page, catalog cursor, and static snapshot while preserving prepared
+  text, retained direct-execute text, and statement attributes; both close
+  paths send it only with an open cursor (the no-cursor paths stay local:
+  `24000` for `SQLCloseCursor`, success with no effect for `SQLFreeStmt`), and
+  map a transport failure to `08S01` and a missed query deadline to `HYT00`.
+
 ### 2026-12-10 — Architecture audit refresh accepted findings need fix PRs — resolved
 - Found by: architect, while running `7-architecture-audit-refresh` (Phase 7)
 - Observed: the refreshed audit against `origin/main` @ `d6904bb` accepted five
@@ -2987,7 +3005,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## SQLFreeStmt (Phase 0)
 
-### 2026-12-01 — SQL_CLOSE and SQLCloseCursor do not release sidecar cursor state — open
+### 2026-12-01 — SQL_CLOSE and SQLCloseCursor do not release sidecar cursor state — resolved (2026-12-11, task `2-sql-close-cursor-release-sidecar`)
 - Found by: reviewer, while reviewing `SQLFreeStmt` (Phase 0)
 - Observed: `SQLFreeStmt(SQL_CLOSE)` clears the host's buffered `Cursor` and
   sends nothing to the sidecar. `SQLCloseCursor` does the same (D19). A
@@ -3005,6 +3023,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   released eagerly. D19 keeps `SQLCloseCursor` host-local for now (wire
   neutrality), so this PR adds no close-cursor wire message; the retention is
   the deliberate decision recorded here.
+- Resolved (2026-12-11, task `2-sql-close-cursor-release-sidecar`): the D17
+  follow-up adds the additive `FreeCursorRequest` (envelope `free_cursor = 40`).
+  Both `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` send it only when a cursor
+  is open, and the sidecar releases the active-cursor slot, pending fetch page,
+  catalog cursor, and static snapshot while preserving prepared text, retained
+  direct-execute text, and statement attributes.
 
 ## SQLSetCursorName (Phase 5)
 
@@ -4459,7 +4483,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   Cursors](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/odbc-static-cursors?view=sql-server-ver17).
 - Needed: revisit with positioned updates.
 
-### 2026-12-07 — The sidecar static snapshot is not released on cursor close — open
+### 2026-12-07 — The sidecar static snapshot is not released on cursor close — resolved (2026-12-11, task `2-sql-close-cursor-release-sidecar`)
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
 - Observed: `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` stay host-local (D19)
   and send nothing, so a static snapshot survives until the next execute or
@@ -4469,6 +4493,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a close-cursor wire message if a real backend holds a server-side
   resource that must be released eagerly; this is the same follow-up as the
   existing sidecar cursor-state item.
+- Resolved (2026-12-11, task `2-sql-close-cursor-release-sidecar`): the
+  `free_cursor` close message releases the static snapshot (and the pending
+  page, catalog cursor, and active-cursor slot) on both close paths.
 
 ### 2026-12-07 — The literal `SQLSetStmtOption`/`SQLSetScrollOptions` 2.x entrypoints are not exported — open
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)

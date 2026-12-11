@@ -88,6 +88,15 @@ message FreeStmtRequest {
     uint64 statement_id = 2;
 }
 
+// SQLCloseCursor / SQLFreeStmt(SQL_CLOSE): release the statement's sidecar
+// cursor state (the active-cursor slot, pending page, catalog cursor, and
+// static snapshot) while preserving the prepared text and attributes. The
+// call is idempotent; the reply is an OperationResponse.
+message FreeCursorRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+}
+
 // SQLTables filters. Field presence is the ODBC null-pointer distinction: an
 // unset field is a null pointer (unconstrained) while a set field is the
 // application's text, including a valid zero-length filter.

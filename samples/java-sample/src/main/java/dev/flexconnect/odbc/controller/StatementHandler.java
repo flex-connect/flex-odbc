@@ -201,6 +201,11 @@ public final class StatementHandler {
         return backend.freeStmt(connectionId, statementId);
     }
 
+    public static OperationResponse freeCursor(
+            SidecarBackend backend, long connectionId, long statementId) {
+        return backend.freeCursor(connectionId, statementId);
+    }
+
     public static AttributeResponse setAttribute(
             SidecarBackend backend,
             long connectionId,

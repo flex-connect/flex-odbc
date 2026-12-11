@@ -137,6 +137,14 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         return tokens.TryGetValue(connectionId, out HeldToken? token) ? token : null;
     }
 
+    public OperationResponse FreeCursor(ulong connectionId, ulong statementId)
+    {
+        // The ODBC backend has no cursor model: freeing the statement (or the
+        // next execute) releases its result, so a cursor close is a no-op.
+        _ = statementId;
+        return ResponseFactory.Success(connectionId);
+    }
+
     public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
     {
         prepared.Remove((connectionId, statementId));

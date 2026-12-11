@@ -247,6 +247,11 @@ pub trait Backend {
     /// Release a statement and any pending results it owns.
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;
 
+    /// Release the statement's cursor state (active-cursor slot, pending page,
+    /// catalog cursor, and static snapshot) while keeping its prepared text,
+    /// retained direct-execute text, and attributes. Idempotent.
+    fn free_cursor(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse;
+
     /// Store one forwarded statement attribute by its raw ODBC identifier and
     /// value; the backend owns the policy (ADR 0012 decision 3).
     fn set_attribute(

@@ -874,6 +874,14 @@ impl Backend for CsvBackend {
         )
     }
 
+    fn free_cursor(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
+        // A cursor close discards the cursor and pending results but keeps the
+        // prepared text, retained direct-execute text, and attributes.
+        self.cursors.remove(&(connection_id, statement_id));
+        self.deactivate(connection_id, statement_id);
+        ResponseFactory::success(connection_id)
+    }
+
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
         self.cursors.remove(&(connection_id, statement_id));
         self.prepared.remove(&(connection_id, statement_id));
@@ -2141,6 +2149,28 @@ mod tests {
         // Freeing the first statement releases the connection.
         assert!(backend.free_stmt(id, 1).success);
         assert!(backend.exec_direct(id, 2, select, &[], 0).success);
+    }
+
+    #[test]
+    fn free_cursor_releases_the_slot_and_keeps_the_prepared_text() {
+        let (mut backend, id) = connected();
+        let select = "select customer_id from customers order by customer_id";
+
+        assert!(backend.exec_direct(id, 1, select, &[], 0).success);
+        assert!(!backend.exec_direct(id, 2, select, &[], 0).success);
+
+        // A cursor close releases the connection so a second statement can
+        // execute, without freeing the first statement.
+        assert!(backend.free_cursor(id, 1).success);
+        assert!(backend.exec_direct(id, 2, select, &[], 0).success);
+        assert!(backend.free_cursor(id, 2).success);
+
+        // Prepared text and attributes survive a cursor close (close is not
+        // free); the statement is still executable.
+        assert!(backend.prepare(id, 3, select).success);
+        assert!(backend.free_cursor(id, 3).success);
+        assert_eq!(backend.prepared_query(id, 3), Some(select));
+        assert!(backend.free_cursor(id, 3).success);
     }
 
     #[test]

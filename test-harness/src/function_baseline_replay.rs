@@ -524,14 +524,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "bind_col_default_wvarchar_deviation",
         "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI text); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
     ),
-    (
-        "concurrency_limit_close_cursor_releases",
-        "cursor release wire not implemented; remove when implemented",
-    ),
-    (
-        "concurrency_limit_free_stmt_close_releases",
-        "cursor release wire not implemented; remove when implemented",
-    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -3686,6 +3678,8 @@ mod tests {
                 "col_attribute_name_truncated",
                 "col_attribute_null_character_buffer",
                 "col_attribute_nullable",
+                "concurrency_limit_close_cursor_releases",
+                "concurrency_limit_free_stmt_close_releases",
                 "concurrency_limit_second_statement_busy",
                 "connect_reconnect",
                 "connect_truncated_output",

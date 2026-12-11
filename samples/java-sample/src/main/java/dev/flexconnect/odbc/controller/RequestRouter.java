@@ -267,6 +267,14 @@ public final class RequestRouter {
                         request.getFreeStmt().getConnectionId(),
                         request.getFreeStmt().getStatementId()));
                 break;
+            case FREE_CURSOR:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.freeCursor(
+                        backend,
+                        request.getFreeCursor().getConnectionId(),
+                        request.getFreeCursor().getStatementId()));
+                break;
             case EXEC_DIRECT:
                 response = ResponseFactory.response(
                     request.getRequestId(),

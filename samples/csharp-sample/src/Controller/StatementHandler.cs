@@ -285,6 +285,14 @@ internal static class StatementHandler
         return backend.FreeStmt(connectionId, statementId);
     }
 
+    public static OperationResponse FreeCursor(
+        ISidecarBackend backend,
+        ulong connectionId,
+        ulong statementId)
+    {
+        return backend.FreeCursor(connectionId, statementId);
+    }
+
     public static AttributeResponse SetAttribute(
         ISidecarBackend backend,
         ulong connectionId,
