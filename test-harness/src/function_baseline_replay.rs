@@ -526,6 +526,34 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "more_results_zero_row_searched_dml",
         "known capture deviation: after SQLMoreResults positions on a zero-row intermediate searched DML, SQLSRV32 reports SQLRowCount SQL_SUCCESS/0; the reference says SQL_NO_DATA, which the host follows (docs/deferred.md)",
     ),
+    (
+        "bind_parameter_output_kind",
+        "capture/host deviation: SQLSRV32 supports SQL_PARAM_OUTPUT and binds successfully; the host reports HYC00 because it cannot return an output value (the reference's optional-feature rule; docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_input_output_kind",
+        "capture/host deviation: SQLSRV32 supports SQL_PARAM_INPUT_OUTPUT and binds successfully; the host reports HYC00 because it cannot return an output value (the reference's optional-feature rule; docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_streamed_output_kinds",
+        "capture deviation: SQLSRV32's Driver Manager rejects the ODBC 3.8 streamed kinds with HY105 even though the reference defines them; the host reports HYC00 as an unsupported feature (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_null_indicator",
+        "known capture/host deviation: the reference assumes non-NULL input and NTS character data for a null StrLen_or_IndPtr and SQLSRV32 binds; the host rejects it with HY009 (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_null_value_ordinary_indicator",
+        "capture/host deviation: SQLSRV32 binds a null ParameterValuePtr with an ordinary length indicator; the host reports HY009 (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_negative_decimal_digits_ignored",
+        "capture/host deviation: the reference ignores DecimalDigits for SQL_INTEGER so SQLSRV32 binds; the host reports HY104 for any negative DecimalDigits (docs/deferred.md)",
+    ),
+    (
+        "bind_parameter_column_size_ignored_for_integer",
+        "capture/host deviation: the reference ignores ColumnSize for SQL_INTEGER so SQLSRV32 binds; the host reports HY104 when ColumnSize does not fit SQLLEN (docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -1551,7 +1579,7 @@ fn execute_step(
             let input_output_type = parameter_kind_code(arg_str(step, "inputOutputType")?)?;
             let value_type = bind_target_type_code(arg_str(step, "valueType")?)?;
             let parameter_type = sql_type_code(arg_str(step, "parameterType")?)?;
-            let column_size = arg_i64(step, "columnSize")?;
+            let column_size = arg_u64(step, "columnSize")?;
             let column_size = SQLULEN::try_from(column_size).map_err(|_| {
                 format!(
                     "step '{}': columnSize {column_size} is outside SQLULEN",
@@ -1566,7 +1594,35 @@ fn execute_step(
                 )
             })?;
             let value = pointer_mode(step, "value")?;
-            let indicator = pointer_mode(step, "indicator")?;
+            // The indicator is either a null pointer or a buffer seeded with
+            // the captured value (SQL_NULL_DATA, SQL_DATA_AT_EXEC, a length);
+            // an ordinary bind's cell is zero.
+            let indicator = match step
+                .args
+                .get("indicator")
+                .and_then(serde_json::Value::as_str)
+            {
+                Some("buffer") => Some(
+                    step.args
+                        .get("indicatorValue")
+                        .and_then(serde_json::Value::as_i64)
+                        .unwrap_or(0) as SQLLEN,
+                ),
+                Some("null") => None,
+                _ => {
+                    return Err(format!(
+                        "step '{}': unknown indicator pointer mode",
+                        step.id
+                    ));
+                }
+            };
+            let buffer_length =
+                match step.args.get("bufferLength") {
+                    Some(value) => Some(value.as_i64().ok_or_else(|| {
+                        format!("step '{}': bufferLength is not an integer", step.id)
+                    })? as SQLLEN),
+                    None => None,
+                };
             let return_code = driver.bind_parameter(
                 handle,
                 parameter,
@@ -1576,6 +1632,7 @@ fn execute_step(
                 column_size,
                 decimal_digits,
                 value,
+                buffer_length,
                 indicator,
             );
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
@@ -2843,11 +2900,25 @@ fn row_status_symbol(status: SQLUSMALLINT) -> &'static str {
     }
 }
 
-/// Map a captured `SQLBindParameter` input/output-type symbol.
+/// Map a captured `SQLBindParameter` input/output-type symbol. A value outside
+/// the defined kinds is captured as a bare numeric `ParameterKind(n)` so its
+/// HY105 path can replay.
 fn parameter_kind_code(name: &str) -> Result<SQLSMALLINT, String> {
     match name {
         "SQL_PARAM_INPUT" => Ok(SQL_PARAM_INPUT),
-        other => Err(format!("unknown parameter input/output type '{other}'")),
+        "SQL_PARAM_INPUT_OUTPUT" => Ok(2),
+        "SQL_PARAM_OUTPUT" => Ok(4),
+        "SQL_PARAM_INPUT_OUTPUT_STREAM" => Ok(8),
+        "SQL_PARAM_OUTPUT_STREAM" => Ok(16),
+        other => {
+            let number = other
+                .strip_prefix("ParameterKind(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("unknown parameter input/output type '{other}'"))?;
+            number.parse::<SQLSMALLINT>().map_err(|_| {
+                format!("parameter input/output type '{other}' is outside SQLSMALLINT")
+            })
+        }
     }
 }
 
@@ -2866,10 +2937,28 @@ fn sql_type_code(name: &str) -> Result<SQLSMALLINT, String> {
         "SQL_BIT" => Ok(-7),
         "SQL_CHAR" => Ok(1),
         "SQL_VARCHAR" => Ok(12),
+        "SQL_LONGVARCHAR" => Ok(-1),
+        "SQL_BINARY" => Ok(-2),
+        "SQL_VARBINARY" => Ok(-3),
+        "SQL_LONGVARBINARY" => Ok(-4),
         "SQL_WCHAR" => Ok(-8),
         "SQL_WVARCHAR" => Ok(-9),
+        "SQL_WLONGVARCHAR" => Ok(-10),
+        "SQL_GUID" => Ok(-11),
+        "SQL_TYPE_DATE" => Ok(91),
+        "SQL_TYPE_TIME" => Ok(92),
         "SQL_TYPE_TIMESTAMP" => Ok(93),
-        other => Err(format!("unknown SQL type '{other}'")),
+        other => {
+            // An unknown SQL type is captured as a bare numeric `SQL_TYPE(n)`
+            // so its HY004 path can replay.
+            let number = other
+                .strip_prefix("SQL_TYPE(")
+                .and_then(|rest| rest.strip_suffix(')'))
+                .ok_or_else(|| format!("unknown SQL type '{other}'"))?;
+            number
+                .parse::<SQLSMALLINT>()
+                .map_err(|_| format!("SQL type '{other}' is outside SQLSMALLINT"))
+        }
     }
 }
 
@@ -3515,6 +3604,15 @@ fn arg_i64(step: &Step, key: &str) -> Result<i64, String> {
         .ok_or_else(|| format!("step '{}': missing numeric arg '{key}'", step.id))
 }
 
+/// An unsigned numeric argument (for example `SQLBindParameter`'s `SQLULEN`
+/// `ColumnSize`, whose range exceeds `i64`).
+fn arg_u64(step: &Step, key: &str) -> Result<u64, String> {
+    step.args
+        .get(key)
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| format!("step '{}': missing unsigned numeric arg '{key}'", step.id))
+}
+
 /// The `SQLFreeStmt` option: a named capture symbol, or `option(<n>)` for an
 /// option whose numeric value the capture records by value.
 fn free_stmt_option(step: &Step) -> Result<SQLUSMALLINT, String> {
@@ -3712,6 +3810,16 @@ mod tests {
                 "bind_col_unbind_free_stmt",
                 "bind_col_unbind_null_target",
                 "bind_col_wchar_target",
+                "bind_parameter_column_size_out_of_range_character",
+                "bind_parameter_deferred_c_types",
+                "bind_parameter_input_character",
+                "bind_parameter_input_integer",
+                "bind_parameter_negative_decimal_digits_numeric",
+                "bind_parameter_null_value_data_at_exec",
+                "bind_parameter_null_value_null_data",
+                "bind_parameter_parameter_number_grows_count",
+                "bind_parameter_rebind_same_number",
+                "bind_parameter_unknown_sql_type",
                 "close_cursor_after_disconnect",
                 "close_cursor_after_execute",
                 "close_cursor_after_prepare",

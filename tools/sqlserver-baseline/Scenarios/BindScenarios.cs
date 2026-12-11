@@ -353,5 +353,216 @@ internal static partial class Scenarios
             context.BindCol(stmt, 1, Odbc.SQL_C_NUMERIC, 0);
             context.Fetch(stmt, match: ["return", "result"]);
         }),
+        // SQLBindParameter (Phase 3). The capture pins the driver/DM answer to
+        // the argument rules; a success bind sends nothing, so the shape is the
+        // call's return and state. The reference marks 07009, HY090, HY105, and
+        // the both-null HY009 as (DM); those captures are reference-only.
+        new("bind_parameter_input_integer", 3, "flex", "portable", context =>
+        {
+            // The ordinary input bind: SQL_C_SLONG to SQL_INTEGER.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+        }),
+        new("bind_parameter_input_character", 3, "flex", "portable", context =>
+        {
+            // Character input: SQL_C_CHAR to SQL_VARCHAR with its column size.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0);
+        }),
+        new("bind_parameter_rebind_same_number", 3, "flex", "portable", context =>
+        {
+            // A later bind replaces the earlier binding for the same number and
+            // succeeds without any reset.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            context.BindParameter(stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0);
+        }),
+        new("bind_parameter_parameter_number_grows_count", 3, "flex", "portable", context =>
+        {
+            // The reference grows the APD SQL_DESC_COUNT to ParameterNumber;
+            // there is no upper bound below SQLUSMALLINT.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(stmt, 3, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+            context.BindParameter(stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0);
+        }),
+        new("bind_parameter_parameter_number_zero", 3, "flex", "dm", context =>
+        {
+            // ParameterNumber below 1: the reference's 07009 (DM).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 0, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                ["return", "sql_state"]);
+        }),
+        new("bind_parameter_output_kind", 3, "flex", "portable", context =>
+        {
+            // SQL_PARAM_OUTPUT is defined; SQL Server supports it and binds,
+            // while this driver reports HYC00 at bind (the reference's
+            // optional-feature rule). The captured success is the deviation.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                inputOutputType: Odbc.SQL_PARAM_OUTPUT);
+        }),
+        new("bind_parameter_input_output_kind", 3, "flex", "portable", context =>
+        {
+            // SQL_PARAM_INPUT_OUTPUT: the same defined-but-unimplemented kind.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                inputOutputType: Odbc.SQL_PARAM_INPUT_OUTPUT);
+        }),
+        new("bind_parameter_streamed_output_kinds", 3, "flex", "portable", context =>
+        {
+            // The ODBC 3.8 streamed kinds, bound as data-at-execution input
+            // with an application token. SQL Server accepts them; this driver
+            // reports HYC00.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0,
+                ["return", "sql_state"],
+                inputOutputType: Odbc.SQL_PARAM_INPUT_OUTPUT_STREAM,
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0,
+                ["return", "sql_state"],
+                inputOutputType: Odbc.SQL_PARAM_OUTPUT_STREAM,
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC);
+        }),
+        new("bind_parameter_invalid_kind", 3, "flex", "dm", context =>
+        {
+            // An InputOutputType outside the defined kinds: the reference's
+            // HY105 (DM).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                ["return", "sql_state"],
+                inputOutputType: 99);
+        }),
+        new("bind_parameter_unknown_value_type", 3, "flex", "dm", context =>
+        {
+            // 9999 is not a C data type: the reference's HY003. The legacy DM
+            // screens it even though the reference assigns HY003 to the driver.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, 9999, Odbc.SQL_INTEGER, 10, 0,
+                ["return", "sql_state"]);
+        }),
+        new("bind_parameter_deferred_c_types", 3, "flex", "portable", context =>
+        {
+            // Known C targets whose execution conversion this driver defers
+            // still bind successfully at the reference level.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(stmt, 1, Odbc.SQL_C_DEFAULT, Odbc.SQL_VARCHAR, 20, 0);
+            context.BindParameter(stmt, 2, Odbc.SQL_C_BINARY, Odbc.SQL_VARBINARY, 16, 0);
+            context.BindParameter(stmt, 3, Odbc.SQL_C_NUMERIC, Odbc.SQL_NUMERIC, 10, 2);
+        }),
+        new("bind_parameter_unknown_sql_type", 3, "flex", "portable", context =>
+        {
+            // 9999 is not an ODBC SQL data type: the reference's HY004.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, 9999, 20, 0,
+                ["return", "sql_state"]);
+        }),
+        new("bind_parameter_negative_buffer_length", 3, "flex", "dm", context =>
+        {
+            // The reference's HY090 for BufferLength below 0, marked (DM).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0,
+                ["return", "sql_state"],
+                bufferLength: -1);
+        }),
+        new("bind_parameter_null_indicator", 3, "flex", "portable", context =>
+        {
+            // The reference assumes non-NULL input and NTS character data for
+            // a null StrLen_or_IndPtr; this driver rejects it with HY009 (the
+            // documented deviation).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0,
+                ["return", "sql_state"],
+                nullIndicator: true);
+        }),
+        new("bind_parameter_null_value_and_indicator", 3, "flex", "dm", context =>
+        {
+            // Both pointers null with an input kind: the reference's HY009 (DM).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0,
+                ["return", "sql_state"],
+                nullValue: true,
+                nullIndicator: true);
+        }),
+        new("bind_parameter_null_value_ordinary_indicator", 3, "flex", "portable", context =>
+        {
+            // A null value pointer with an ordinary length: not a NULL
+            // parameter, so the reference's NULL rules do not apply; the
+            // driver-defined answer is captured (this driver is HY009).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0,
+                ["return", "sql_state"],
+                nullValue: true,
+                indicatorValue: 9);
+        }),
+        new("bind_parameter_null_value_null_data", 3, "flex", "portable", context =>
+        {
+            // A null value pointer with SQL_NULL_DATA binds a NULL parameter;
+            // it is not an unbind.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0,
+                nullValue: true,
+                indicatorValue: Odbc.SQL_NULL_DATA);
+        }),
+        new("bind_parameter_null_value_data_at_exec", 3, "flex", "portable", context =>
+        {
+            // A null value pointer with SQL_DATA_AT_EXEC binds a
+            // data-at-execution parameter, which is valid at bind.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 20, 0,
+                nullValue: true,
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC);
+        }),
+        new("bind_parameter_negative_decimal_digits_ignored", 3, "flex", "portable", context =>
+        {
+            // DecimalDigits is ignored for SQL_INTEGER, so a negative value is
+            // not outside any supported range; the reference does not make it
+            // HY104 for a type whose DecimalDigits is ignored.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, -1,
+                ["return", "sql_state"]);
+        }),
+        new("bind_parameter_negative_decimal_digits_numeric", 3, "flex", "portable", context =>
+        {
+            // For SQL_DECIMAL the SQL_DESC_SCALE is set from DecimalDigits; a
+            // negative scale is outside the data source's range (HY104).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_DECIMAL, 10, -1,
+                ["return", "sql_state"]);
+        }),
+        new("bind_parameter_column_size_ignored_for_integer", 3, "flex", "portable", context =>
+        {
+            // ColumnSize is ignored for SQL_INTEGER, so an unrepresentable
+            // value is not out of range for the column's type; the reference
+            // does not make it HY104 for a type whose ColumnSize is ignored.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, nuint.MaxValue, 0,
+                ["return", "sql_state"]);
+        }),
+        new("bind_parameter_column_size_out_of_range_character", 3, "flex", "portable", context =>
+        {
+            // For SQL_VARCHAR the SQL_DESC_LENGTH is set from ColumnSize; a
+            // value above SQLLEN's range cannot be represented (HY104).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, nuint.MaxValue, 0,
+                ["return", "sql_state"]);
+        }),
     ];
 }

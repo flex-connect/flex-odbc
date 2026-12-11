@@ -473,6 +473,10 @@ impl ParamBuffers {
 
 /// Bind one parameter through a driver call, retaining the buffers on success.
 ///
+/// `buffer_length` overrides the value buffer's length (for example a negative
+/// authored length); `indicator` is `None` for a null `StrLen_or_IndPtr` or the
+/// seeded indicator cell for a real buffer.
+///
 /// # Safety
 ///
 /// `bind` must be the driver's `SQLBindParameter`, and `stmt` a live statement
@@ -485,12 +489,16 @@ unsafe fn bind_parameter_retained(
     parameter: SQLUSMALLINT,
     value_type: SQLSMALLINT,
     value: bool,
-    indicator: bool,
+    buffer_length: Option<SQLLEN>,
+    indicator: Option<SQLLEN>,
 ) -> SQLRETURN {
     let mut data = if value {
         // Fixed targets use their C size; character and other variable targets
         // get a representative buffer. The value is not read by these captures.
-        vec![0u8; c_type_size(value_type).unwrap_or(256)]
+        let length = buffer_length
+            .and_then(|length| usize::try_from(length).ok())
+            .unwrap_or_else(|| c_type_size(value_type).unwrap_or(256));
+        vec![0u8; length]
     } else {
         Vec::new()
     };
@@ -499,11 +507,12 @@ unsafe fn bind_parameter_retained(
     } else {
         std::ptr::null_mut()
     };
-    let mut indicator_value: Option<Box<SQLLEN>> = indicator.then(|| Box::new(0));
+    let passed_length = buffer_length.unwrap_or(data.len() as SQLLEN);
+    let mut indicator_value: Option<Box<SQLLEN>> = indicator.map(Box::new);
     let indicator_ptr = indicator_value
         .as_mut()
         .map_or(std::ptr::null_mut(), |value| &mut **value as *mut SQLLEN);
-    let return_code = bind(data_ptr, data.len() as SQLLEN, indicator_ptr);
+    let return_code = bind(data_ptr, passed_length, indicator_ptr);
     if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
         buffers.store(stmt, parameter, data, indicator_value);
     }
@@ -817,7 +826,8 @@ pub trait DriverApi {
         column_size: SQLULEN,
         decimal_digits: SQLSMALLINT,
         value: bool,
-        indicator: bool,
+        buffer_length: Option<SQLLEN>,
+        indicator: Option<SQLLEN>,
     ) -> SQLRETURN;
 
     /// `SQLGetStmtAttr` with a `SQLHDESC` output buffer: the return code and the
@@ -1545,14 +1555,15 @@ impl DriverApi for LibraryDriver {
         column_size: SQLULEN,
         decimal_digits: SQLSMALLINT,
         value: bool,
-        indicator: bool,
+        buffer_length: Option<SQLLEN>,
+        indicator: Option<SQLLEN>,
     ) -> SQLRETURN {
         // SAFETY: the statement is live and the buffers are owned by this
         // driver for as long as the binding exists.
         unsafe {
             bind_parameter_retained(
                 &self.parameters,
-                |data, buffer_length, indicator_ptr| {
+                |data, length, indicator_ptr| {
                     bind_parameter(
                         stmt,
                         parameter,
@@ -1562,7 +1573,7 @@ impl DriverApi for LibraryDriver {
                         column_size,
                         decimal_digits,
                         data,
-                        buffer_length,
+                        length,
                         indicator_ptr,
                     )
                 },
@@ -1570,6 +1581,7 @@ impl DriverApi for LibraryDriver {
                 parameter,
                 value_type,
                 value,
+                buffer_length,
                 indicator,
             )
         }
@@ -3076,7 +3088,8 @@ impl DriverApi for DllDriver {
         column_size: SQLULEN,
         decimal_digits: SQLSMALLINT,
         value: bool,
-        indicator: bool,
+        buffer_length: Option<SQLLEN>,
+        indicator: Option<SQLLEN>,
     ) -> SQLRETURN {
         let bind = self.bind_parameter;
         // SAFETY: the statement is live and the buffers are owned by this
@@ -3084,7 +3097,7 @@ impl DriverApi for DllDriver {
         unsafe {
             bind_parameter_retained(
                 &self.parameters,
-                |data, buffer_length, indicator_ptr| {
+                |data, length, indicator_ptr| {
                     bind(
                         stmt,
                         parameter,
@@ -3094,7 +3107,7 @@ impl DriverApi for DllDriver {
                         column_size,
                         decimal_digits,
                         data,
-                        buffer_length,
+                        length,
                         indicator_ptr,
                     )
                 },
@@ -3102,6 +3115,7 @@ impl DriverApi for DllDriver {
                 parameter,
                 value_type,
                 value,
+                buffer_length,
                 indicator,
             )
         }

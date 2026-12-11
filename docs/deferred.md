@@ -2293,15 +2293,26 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   conversions (a SQL Server capture is preferable); `SQLParamData`/`SQLPutData`
   cover data-at-execution.
 
-### 2026-12-02 — No SQL Server capture for the Phase 3 functions — open
+### 2026-12-02 — No SQL Server capture for the Phase 3 functions — resolved
 - Found by: tester, while writing `docs/test-specs/phase-3/sql-bind-parameter.md`
-- Observed: `tools/sqlserver-baseline` has no `SQLBindParameter`/`SQLNumParams`/
-  `SQLDescribeParam` P/Invoke wrappers, and the SQL Server container credentials
-  were not available to the agent.
+- Observed: `tools/sqlserver-baseline` had no `SQLBindParameter` P/Invoke wrapper
+  or bind-helper arguments, and the SQL Server container credentials were not
+  available to the agent.
 - Expected: the reference pages cited in the spec.
-- Needed: add the three wrappers and capture the host-local argument rules
-  against SQL Server when credentials are available; reconcile any expectation
-  that differs.
+- Resolution (2026-12-11): the three P/Invoke wrappers already landed with the
+  Phase 0 marker fixture; this slice adds the `SQLBindParameter` wrapper
+  constants and the `ScenarioContext.BindParameter` arguments (input/output
+  kind, optional null value pointer, optional indicator value, optional
+  `BufferLength`). `dotnet run --project tools\sqlserver-baseline -c Release --
+  functions --no-load` captured 22 new `bind_parameter_*` scenarios against SQL
+  Server 2022 through the legacy `SQLSRV32` driver (version 10.00.26100) and
+  regenerated `test-data/expected/function-baselines.json`. The capture is
+  recorded in the spec's "Captured SQL Server scenarios" table; the differing
+  expectations are the open entries below (the null indicator, output/data-at-
+  execution, and `DecimalDigits`/`ColumnSize`).
+- Capture note: the Driver Manager screens an unknown `ValueType` with `HY003`
+  before the driver, although the reference assigns that check to the driver;
+  `bind_parameter_unknown_value_type` is therefore recorded as flex/dm.
 
 ### 2026-12-03 — SQLNumParams reports the prepared text's marker count — resolved
 - Found by: architect, on the user's direction (placeholder until sidecar
@@ -2363,10 +2374,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the [SQLBindParameter
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   `HY009` covers a null value pointer *and* a null indicator; a non-null value
-  with a null indicator is not an error there.
+  with a null indicator is not an error there. The 2026-12-11 SQLSRV32 capture
+  confirms it: a null `StrLen_or_IndPtr` with a non-null value binds
+  successfully (`bind_parameter_null_indicator`), and a null value with an
+  ordinary length indicator (9) also binds (`bind_parameter_null_value_ordinary_indicator`).
+  Both replay scenarios are `PENDING_REPLAY`.
 - Needed: accept a null indicator for a non-null fixed-length or non-null value
   when the execution path can express "not NULL"; keep the narrow rejection
-  until then.
+  until then. The host's `HY009` for a null value with an ordinary indicator is
+  host-defined: the reference defines `HY009` only for both null pointers and is
+  otherwise silent.
 
 ### 2026-12-02 — Output parameters and data-at-execution are not implemented — open
 - Found by: tester, while writing the Phase 3 spec
@@ -2375,11 +2392,44 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   value and a data-at-execution indicator is accepted at bind, but
   `SQLParamData`/`SQLPutData` are not exported, so `SQLExecute`/`SQLExecDirect`
   report `SQL_ERROR`/`HYC00` without sending a request.
+- Capture (2026-12-11, SQLSRV32): `SQL_PARAM_OUTPUT` and
+  `SQL_PARAM_INPUT_OUTPUT` bind successfully (`bind_parameter_output_kind`,
+  `bind_parameter_input_output_kind`), so the host's `HYC00` is a deviation
+  for the bind step alone; both scenarios are `PENDING_REPLAY`. The legacy
+  Driver Manager rejects the two streamed kinds with `HY105`
+  (`bind_parameter_streamed_output_kinds`), contradicting the reference, which
+  defines them and notes "the driver manager will not generate an error for an
+  invalid SQL type"; that scenario is also `PENDING_REPLAY` (the host reports
+  `HYC00`, not `HY105`). A null value with `SQL_DATA_AT_EXEC` (value -2) binds
+  successfully, so `bind_parameter_null_value_data_at_exec` replays green.
 - Expected: the reference defines these kinds; a driver that supports them
   fills the output buffer after execution or requests data with
   `SQLPutData`.
 - Needed: implement output values and data-at-execution with the
   parameter-execution work; the driver cannot return an output value today.
+
+### 2026-12-11 — SQLBindParameter validates DecimalDigits/ColumnSize where the reference ignores them — open
+- Found by: tester, reconciling the SQL Server capture
+- Observed: a negative `DecimalDigits` is `SQL_ERROR`/`HY104` for every SQL
+  type, and a `ColumnSize` that does not fit the descriptor's `SQLLEN` is
+  `SQL_ERROR`/`HY104` for every SQL type.
+- Expected: the [SQLBindParameter
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
+  maps `DecimalDigits` only for `SQL_TYPE_TIME`, `SQL_TYPE_TIMESTAMP`, and the
+  interval-second types, and to the scale only for `SQL_NUMERIC`/`SQL_DECIMAL`;
+  "for all other data types, the *DecimalDigits* argument is ignored". It maps
+  `ColumnSize` only for the character/binary/datetime/interval length and the
+  exact/approximate numeric precision; "for other data types, the *ColumnSize*
+  argument is ignored".
+- Capture (2026-12-11, SQLSRV32): `SQL_INTEGER` with `DecimalDigits = -1`
+  (`bind_parameter_negative_decimal_digits_ignored`) and with `ColumnSize =
+  SQLULEN` max (`bind_parameter_column_size_ignored_for_integer`) both bind
+  successfully. A mapped type agrees with the host: `SQL_DECIMAL` with
+  `DecimalDigits = -1` and `SQL_VARCHAR` with the same oversized `ColumnSize`
+  are `HY104` (`bind_parameter_negative_decimal_digits_numeric`,
+  `bind_parameter_column_size_out_of_range_character`).
+- Needed: validate each argument only for the SQL types that map it. The two
+  ignored-type scenarios are `PENDING_REPLAY` (`docs/test-specs/phase-3/sql-bind-parameter.md`).
 
 ## SQLBindCol (Phase 2)
 
