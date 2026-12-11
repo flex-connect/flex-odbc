@@ -7,9 +7,11 @@
 //! `07005` for other fields, truncation reports `01004` with `"cus"` and the
 //! reference's ANSI length 11, a null character buffer only reports the length,
 //! bookmark/out-of-range columns are `07009`, an unknown field is `HY091`, a
-//! negative buffer is `HY090`, an unexecuted or closed statement is `HY010`, a
-//! stale or disconnected statement is `SQL_INVALID_HANDLE`, and null output
-//! pointers are not dereferenced.
+//! negative buffer is `HY090` for a character field but ignored for a numeric
+//! field, an unexecuted or closed statement is `HY010`, a stale or disconnected
+//! statement is `SQL_INVALID_HANDLE`, and null output pointers are not
+//! dereferenced (a null `StringLengthPtr` still lets the character text be
+//! written).
 
 use flex_odbc_test_harness::*;
 
@@ -229,6 +231,26 @@ fn statement_col_attribute() {
         "col_attribute negative buffer",
     );
 
+    // Numeric fields ignore the character arguments, so a negative buffer
+    // length there succeeds and still writes the value.
+    let mut value: SQLLEN = 0;
+    // SAFETY: the statement is live and the numeric output pointer is valid.
+    assert_eq!(
+        unsafe {
+            SQLColAttribute(
+                stmt,
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                std::ptr::null_mut(),
+                -1,
+                std::ptr::null_mut(),
+                &mut value,
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(value, 4);
+
     // Null output pointers are not dereferenced. The reference leaves them
     // undefined; the host guards every one and still succeeds.
     // SAFETY: the statement is live and the driver must not write through the
@@ -261,6 +283,27 @@ fn statement_col_attribute() {
         },
         SQL_SUCCESS
     );
+
+    // A real character buffer with a null StringLengthPtr still writes the
+    // text and succeeds.
+    let mut name = [0u8; 256];
+    // SAFETY: the statement is live, the character buffer is writable for its
+    // length, and the null StringLengthPtr is guarded.
+    assert_eq!(
+        unsafe {
+            SQLColAttribute(
+                stmt,
+                1,
+                SQL_DESC_NAME,
+                name.as_mut_ptr().cast(),
+                name.len() as SQLSMALLINT,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        },
+        SQL_SUCCESS
+    );
+    assert_eq!(&name[..12], b"customer_id\0");
 
     // A successful non-query: the count is 0 and succeeds; every other field
     // is 07005 before the column index is checked.

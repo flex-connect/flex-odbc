@@ -1235,30 +1235,104 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Describe one result column with exactly one null output pointer. The
+    /// reference defines no behavior for a null <c>NameLengthPtr</c>,
+    /// <c>DataTypePtr</c>, <c>ColumnSizePtr</c>, <c>DecimalDigitsPtr</c>, or
+    /// <c>NullablePtr</c>, so the call is passed through to capture the Driver
+    /// Manager's screen. The other output pointers are real buffers; the step
+    /// records which pointer was null as <c>nullOutput</c>.
+    /// </summary>
+    internal short DescribeColNullOutput(
+        IntPtr statement,
+        ushort column,
+        DescribeColOutput nullOutput)
+    {
+        const short bufferLength = 256;
+        byte[] name = new byte[bufferLength];
+        IntPtr nameLength = Marshal.AllocHGlobal(sizeof(short));
+        IntPtr dataType = Marshal.AllocHGlobal(sizeof(short));
+        IntPtr columnSize = Marshal.AllocHGlobal(IntPtr.Size);
+        IntPtr decimalDigits = Marshal.AllocHGlobal(sizeof(short));
+        IntPtr nullable = Marshal.AllocHGlobal(sizeof(short));
+        try
+        {
+            Marshal.WriteInt16(nameLength, 0);
+            Marshal.WriteInt16(dataType, 0);
+            Marshal.WriteIntPtr(columnSize, IntPtr.Zero);
+            Marshal.WriteInt16(decimalDigits, 0);
+            Marshal.WriteInt16(nullable, 0);
+            return Run(
+                "describe_col",
+                "SQLDescribeCol",
+                Args(
+                    ("handle", NameOf(statement)),
+                    ("column", (int)column),
+                    ("bufferLength", (int)bufferLength),
+                    ("nullOutput", nullOutput.ToString())),
+                "assert",
+                ["return"],
+                () => Odbc.SQLDescribeColNullOutput(
+                    statement,
+                    column,
+                    name,
+                    bufferLength,
+                    nullOutput == DescribeColOutput.NameLength ? IntPtr.Zero : nameLength,
+                    nullOutput == DescribeColOutput.DataType ? IntPtr.Zero : dataType,
+                    nullOutput == DescribeColOutput.ColumnSize ? IntPtr.Zero : columnSize,
+                    nullOutput == DescribeColOutput.DecimalDigits ? IntPtr.Zero : decimalDigits,
+                    nullOutput == DescribeColOutput.Nullable ? IntPtr.Zero : nullable),
+                Odbc.SQL_HANDLE_STMT,
+                statement);
+        }
+        finally
+        {
+            Marshal.FreeHGlobal(nameLength);
+            Marshal.FreeHGlobal(dataType);
+            Marshal.FreeHGlobal(columnSize);
+            Marshal.FreeHGlobal(decimalDigits);
+            Marshal.FreeHGlobal(nullable);
+        }
+    }
+
+    /// <summary>
     /// Read a numeric IRD field with SQLColAttribute. The reference says the
     /// character arguments are ignored for a numeric field, so the step records
     /// only the field-identifier symbol and the value. The buffer is zeroed
-    /// first because a driver may write fewer than the full SQLLEN bits.
+    /// first because a driver may write fewer than the full SQLLEN bits. A null
+    /// <c>NumericAttributePtr</c> is reference-undefined, so
+    /// <paramref name="nullNumericBuffer"/> passes it through to capture the
+    /// Driver Manager's behavior.
     /// </summary>
     internal short ColAttributeNumeric(
         IntPtr statement,
         ushort column,
         ushort field,
-        string[]? match = null)
+        string[]? match = null,
+        bool nullNumericBuffer = false)
     {
-        IntPtr numeric = Marshal.AllocHGlobal(IntPtr.Size);
+        IntPtr numeric = nullNumericBuffer ? IntPtr.Zero : Marshal.AllocHGlobal(IntPtr.Size);
         try
         {
-            Marshal.WriteIntPtr(numeric, IntPtr.Zero);
+            if (numeric != IntPtr.Zero)
+            {
+                Marshal.WriteIntPtr(numeric, IntPtr.Zero);
+            }
             long value = 0;
             bool succeeded = false;
+            Dictionary<string, object?> args = nullNumericBuffer
+                ? Args(
+                    ("handle", NameOf(statement)),
+                    ("column", (int)column),
+                    ("field", FieldIdentifierName(field)),
+                    ("numericAttribute", "null"))
+                : Args(
+                    ("handle", NameOf(statement)),
+                    ("column", (int)column),
+                    ("field", FieldIdentifierName(field)));
             short rc = Run(
                 "col_attribute",
                 "SQLColAttribute",
-                Args(
-                    ("handle", NameOf(statement)),
-                    ("column", (int)column),
-                    ("field", FieldIdentifierName(field))),
+                args,
                 "assert",
                 match ?? ["return", "result"],
                 () =>
@@ -1271,7 +1345,10 @@ internal sealed class ScenarioContext
                         0,
                         out _,
                         numeric);
-                    value = Marshal.ReadIntPtr(numeric).ToInt64();
+                    if (numeric != IntPtr.Zero)
+                    {
+                        value = Marshal.ReadIntPtr(numeric).ToInt64();
+                    }
                     succeeded = Succeeded(code);
                     return code;
                 },
@@ -1279,7 +1356,7 @@ internal sealed class ScenarioContext
                 statement,
                 step =>
                 {
-                    if (succeeded)
+                    if (succeeded && numeric != IntPtr.Zero)
                     {
                         step.Result = new Dictionary<string, object?>
                         {
@@ -1291,7 +1368,10 @@ internal sealed class ScenarioContext
         }
         finally
         {
-            Marshal.FreeHGlobal(numeric);
+            if (numeric != IntPtr.Zero)
+            {
+                Marshal.FreeHGlobal(numeric);
+            }
         }
     }
 
@@ -6663,6 +6743,16 @@ internal enum DiagnosticSelection
 {
     First,
     Last,
+}
+
+/// <summary>Which SQLDescribeCol output pointer is passed as null.</summary>
+internal enum DescribeColOutput
+{
+    NameLength,
+    DataType,
+    ColumnSize,
+    DecimalDigits,
+    Nullable,
 }
 
 /// <summary>The C width SQLGetInfo uses for one InfoType's output.</summary>

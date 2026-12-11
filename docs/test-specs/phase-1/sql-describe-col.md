@@ -11,6 +11,17 @@ pre-existing `describe_col_*` scenarios recorded but did not match, and appends
 eleven reference-defined scenarios (nine flex/portable plus two DM-screened). No flex-odbc implementation exists yet; every
 outcome below is the captured SQL Server / Driver Manager behavior.
 
+An argument-screen follow-up fixture adds two DM-reference-only scenarios,
+`describe_col_negative_buffer_length` and `describe_col_null_outputs`, after
+`describe_col_after_free_stmt_drop`. Both are `replay: "flex"`,
+`portability: "dm"` and never replay: they record that the Windows Driver
+Manager screens a negative `BufferLength` as `HY090` and returns `SQL_SUCCESS`
+when each output pointer is passed as null in turn. The fixture updates
+`function-baselines.json` by insertion only; no existing record changes. A full
+`functions --no-load` run remains blocked by the pre-existing
+process-accumulation native fault documented for `copy_desc_stale_target`; the
+new records were captured with the tool's documented `--capture` merge mode.
+
 ## Reference
 
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqldescribecol-function?view=sql-server-ver17
@@ -132,9 +143,17 @@ so the scenario would add a second pending dependency. It belongs to the
 `SQLPrepare`/`SQLExecute` PR and is recorded in "Conflicts / pending".
 
 A negative-`BufferLength` (`HY090`) case and null `NameLengthPtr`/other output
-pointers were not added: the former is a Driver-Manager argument screen, and the
-reference defines no behavior for the latter. Both are recorded in
-"Conflicts / pending".
+pointers were not part of the original fixture. They are now captured
+reference-only:
+
+- `describe_col_negative_buffer_length` (flex / dm) — describe `name` with
+  `BufferLength` -1; the Driver Manager returns `SQL_ERROR`/`HY090` before the
+  driver sees the call. Reference-only, never replayed.
+- `describe_col_null_outputs` (flex / dm) — pass each output pointer
+  (`NameLengthPtr`, `DataTypePtr`, `ColumnSizePtr`, `DecimalDigitsPtr`,
+  `NullablePtr`) as null in turn; the Driver Manager returns `SQL_SUCCESS` for
+  all five. The reference defines no behavior for these pointers.
+  Reference-only, never replayed.
 
 ## Expected outcomes
 
@@ -169,6 +188,10 @@ name-buffer length or a null name buffer.
 | `describe_col_null_handle` | `describe_col` | `SQLDescribeCol(NULL, 1)` | `SQL_INVALID_HANDLE` | — | — | return |
 | `describe_col_after_free_stmt_drop` | `free_stmt_SQL_DROP` | `SQLFreeStmt(stmt, SQL_DROP)` | `SQL_SUCCESS` | — | — | return |
 | `describe_col_after_free_stmt_drop` | `describe_col` | `SQLDescribeCol(stale stmt, 1)` | `SQL_INVALID_HANDLE` | — | — | return |
+| `describe_col_negative_buffer_length` | `exec_direct` | the two-column select | `SQL_SUCCESS` | — | — | return |
+| `describe_col_negative_buffer_length` | `describe_col` | `SQLDescribeCol(stmt, 2, BufferLength -1)` | `SQL_ERROR` | `HY090` | — | return, sql_state |
+| `describe_col_null_outputs` | `exec_direct` | the two-column select | `SQL_SUCCESS` | — | — | return |
+| `describe_col_null_outputs` | `describe_col` | each output pointer null in turn (5 calls) | `SQL_SUCCESS` | — | — | return |
 
 Captured (unmatched) detail:
 
@@ -190,6 +213,10 @@ Captured (unmatched) detail:
 - `SQL_INVALID_HANDLE` steps record no diagnostics and no SQLSTATE.
   `describe_col_after_disconnect` matches `sql_state` and the capture records
   none, so the host must also leave no diagnostic state for the invalid handle.
+- `describe_col_negative_buffer_length` records `SQL_ERROR`/`HY090` with
+  `[Microsoft][ODBC Driver Manager] Invalid string or buffer length` (native
+  0); the five `describe_col_null_outputs` steps each record `SQL_SUCCESS` with
+  no diagnostic.
 - The SQLDescribeCol correction changed only the eight pre-existing `match`
   arrays (`["return"]` -> `["return", "result"]`); every other pre-existing
   scenario object is byte-identical. The same commit also fixes the pre-existing
@@ -234,8 +261,15 @@ sidecar and holds no object lock across I/O.
   return `SQL_SUCCESS`. A null `ColumnName` writes nothing and still sets
   `NameLengthPtr`.
 - **Argument validation:** a null statement handle is `SQL_INVALID_HANDLE`; a
-  negative `BufferLength` is `SQL_ERROR`/`HY090` (reference/DM; not captured
-  below the Driver Manager, see "Conflicts / pending").
+  negative `BufferLength` is `SQL_ERROR`/`HY090` (reference (DM); captured as
+  `describe_col_negative_buffer_length`). A null output pointer is
+  application-undefined by the reference; the capture records `SQL_SUCCESS` for
+  each of the five (`describe_col_null_outputs`). The host guards every output
+  pointer and never dereferences it. The direct-FFI contract is pinned by
+  `test-harness/tests/statement_describe_col.rs` (all output pointers null ->
+  `SQL_SUCCESS`; `BufferLength` -1 -> `HY090`) and
+  `sdk/abi-tests/tests/statement.rs` (the wide form's null name-length pointer,
+  then its null metadata-pointer group).
 - **ANSI and wide:** only the ANSI `SQLDescribeCol` is captured and required
   now. `SQLDescribeColW` belongs to the wide-entrypoint phase (Phase 5); its
   `BufferLength` and `NameLengthPtr` count `SQLWCHAR` units. The ColumnName
@@ -268,6 +302,18 @@ sidecar and holds no object lock across I/O.
   in `SUPPORTED_CALLS`; `classify_scenario` reports the "no replay mapping"
   reason. No explicit entry is needed until a mapping exists and behaves
   differently from the capture.
+- Argument-screen follow-up (`describe_col_negative_buffer_length`,
+  `describe_col_null_outputs`): both are `flex` / `dm` and excluded by policy
+  like `describe_col_null_handle`; they never replay and add no
+  `PENDING_REPLAY` entry, so the golden pin is unchanged. The direct-FFI
+  contract is pinned by `test-harness/tests/statement_describe_col.rs`
+  (`BufferLength` -1 -> `HY090`; all output pointers null -> `SQL_SUCCESS`) and
+  `sdk/abi-tests/tests/statement.rs` (the wide form's null name-length pointer,
+  then its null metadata-pointer group). `SQLGetData`'s null-target and
+  negative-length paths stay
+  reference-only in `docs/test-specs/phase-2/sql-get-data.md`
+  (`get_data_null_target`, `get_data_null_target_zero_length`, and the
+  negative-`BufferLength` path).
 - Assertions: `step_matches` over the steps above; setup steps are skipped.
 - Fixture-commit totals against the mock over the 116 catalog scenarios:
   **62 passed, 4 explicit pending, 28 auto-pending, 22 excluded by policy**
@@ -311,6 +357,8 @@ Per-scenario outcome:
 | `describe_col_null_name_buffer` | flex / portable | auto-pending; green once mapped if a null name returns success, null name, and nameLength 4. |
 | `describe_col_null_handle` | flex / dm | never replayed: the Driver Manager screens the null handle; reference-only. |
 | `describe_col_after_free_stmt_drop` | flex / dm | never replayed: the Driver Manager screens the stale handle; reference-only. |
+| `describe_col_negative_buffer_length` | flex / dm | never replayed: the Driver Manager screens the negative `BufferLength` as `HY090`; reference-only. |
+| `describe_col_null_outputs` | flex / dm | never replayed: the reference leaves the output pointers undefined and the capture records `SQL_SUCCESS` for each; reference-only. |
 
 ## Conflicts / pending
 
@@ -330,13 +378,20 @@ Per-scenario outcome:
   `SQLNumResultCols`, `HY010` is produced by the Driver Manager for the
   before-execute/after-close calls, but the host must enforce the same state
   rule for direct-FFI callers.
-- **Null output pointers are undefined and omitted.** The reference defines a
-  null `ColumnName` (captured), but gives no behavior for a null
-  `NameLengthPtr`, `DataTypePtr`, `ColumnSizePtr`, `DecimalDigitsPtr`, or
-  `NullablePtr`. Those are application errors; no scenario was added and no host
-  behavior is pinned. A negative `BufferLength` (`HY090`) is likewise a
-  Driver-Manager argument screen and was not captured; the host should still
-  reject it for direct-FFI callers.
+- **Null output pointers and a negative `BufferLength` are captured but
+  reference-only.** The reference defines a null `ColumnName` (captured), but
+  gives no behavior for a null `NameLengthPtr`, `DataTypePtr`, `ColumnSizePtr`,
+  `DecimalDigitsPtr`, or `NullablePtr`. The Windows Driver Manager tolerates
+  each: `describe_col_null_outputs` records `SQL_SUCCESS` for all five (probed
+  individually first, none faulted). A negative `BufferLength` is the
+  reference's (DM) `HY090`; the Driver Manager returns `SQL_ERROR`/`HY090`
+  (`describe_col_negative_buffer_length`). Both are `flex` / `dm` and never
+  replay. The host's direct-FFI contract is unchanged: a negative
+  `BufferLength` is `HY090`, and a null output pointer is guarded, never
+  dereferenced. Pinned by `test-harness/tests/statement_describe_col.rs` and
+  `sdk/abi-tests/tests/statement.rs`. The `SQLGetData` counterparts
+  (`get_data_null_target`, `get_data_null_target_zero_length`, and the
+  negative-`BufferLength` path) are reference-only for the same reason.
 - **Prepared-but-not-executed is deferred to `SQLPrepare`.** The reference
   allows `SQLDescribeCol` in the prepared state, but flex has no
   `SQLPrepare`/`SQLExecute` yet. Capturing it now would add a second pending
