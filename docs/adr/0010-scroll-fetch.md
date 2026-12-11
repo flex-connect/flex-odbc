@@ -459,9 +459,10 @@ part of this ADR.
   materialize a particular query at all may return `HYC00`.
 - **Snapshot lifetime.** At most one snapshot exists per statement. It is
   replaced by the next execute or prepare and released by `free_stmt`,
-  `free_connect`, or `free_env`. `SQLCloseCursor` stays host-local (D19) and
-  does not release it eagerly; eager release would need a close-cursor wire
-  message and is deferred.
+  `free_connect`, or `free_env`. The D17 `free_cursor` close release also
+  releases it eagerly on `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)`
+  (2026-12-11, task `2-sql-close-cursor-release-sidecar`); a close with no
+  open cursor sends nothing.
 - **Frames.** `PAGE_SIZE` bounds each page and the 64 MiB frame cap bounds each
   message. `SQL_ATTR_ROW_ARRAY_SIZE` is the application's buffer contract; the
   host does not allocate a rowset-sized owned buffer.
@@ -481,7 +482,8 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
 - Per-row diagnostic record ordering beyond the required `01S01` first record;
   the diagnostic sink caps retained records at 16.
 - Eager release of the sidecar snapshot on `SQLCloseCursor`/`SQLFreeStmt(
-  SQL_CLOSE)`.
+  SQL_CLOSE)` — resolved (2026-12-11, task
+  `2-sql-close-cursor-release-sidecar`) by the `free_cursor` release.
 - The literal `SQLSetStmtOption`/`SQLSetScrollOptions` 2.x entrypoints; the
   Driver Manager maps `SQLSetStmtOption` to `SQLSetStmtAttr`, which accepts the
   `SQL_ROWSET_SIZE` alias for `SQL_ATTR_ROW_ARRAY_SIZE`.

@@ -4026,15 +4026,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   stays reference-only (only the return code is matched). The host policy is
   `SQL_SUCCESS`/`SQL_TRUE` because the host exports both `SQLCancel` and
   `SQLCancelHandle`, pinned by `test-harness/tests/connection_get_functions.rs`.
-- **The sidecar cannot observe a host-local cursor close (2026-12-07).**
-  `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` are host-local (D19) and send
-  nothing, so the mock and the three CSV backends keep a connection's
+- **The sidecar cannot observe a host-local cursor close — resolved
+  (2026-12-11, task `2-sql-close-cursor-release-sidecar`).** Originally
+  `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` were host-local (D19) and sent
+  nothing, so the mock and the three CSV backends kept a connection's
   active-statement slot (D17, `SQL_MAX_CONCURRENT_ACTIVITIES = 1`) until
-  `SQLFreeHandle(SQL_HANDLE_STMT)` or disconnect. An exhausted cursor also stays
-  active, matching SQL Server's behavior; only `free_stmt` releases the slot. A
-  close notification would be a wire change and is deferred, so the conformance
-  scenario captures the busy rejection and a `SQLFreeHandle` release, not a
-  close-then-execute release.
+  `SQLFreeHandle(SQL_HANDLE_STMT)` or disconnect. The additive `free_cursor`
+  now releases the slot (and the pending page, catalog cursor, and static
+  snapshot) on both close paths when a cursor is open;
+  `concurrency_limit_close_cursor_releases` and
+  `concurrency_limit_free_stmt_close_releases` pin the close-then-execute
+  release. An exhausted cursor with no close still stays active until
+  free/disconnect, matching SQL Server's behavior.
 - **General multiplexing and per-connection parallelism are not implemented.**
   The host serializes data requests per environment by choice; the Driver Manager
   permits out-of-band `SQLCancel` and does not require the host mutex. The first

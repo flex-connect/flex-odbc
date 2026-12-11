@@ -201,10 +201,12 @@ same commit that completes a phase.
   `SQL_UNBIND` and `SQL_RESET_PARAMS` succeed with nothing bound; an unknown
   option is `SQL_ERROR`/`HY092`.
 - `SQLCloseCursor` closes the cursor opened on the statement and discards the
-  buffered `Page`; it is host-local and sends nothing to the sidecar (D19).
-  With no cursor open it is `SQL_ERROR`/`24000`, a stale handle or a
-  disconnected connection is `SQL_INVALID_HANDLE`, and a closed statement can
-  still execute and open a new cursor. Six of its scenarios replay green
+  buffered `Page`; an open cursor sends the D17 `free_cursor` and releases the
+  sidecar cursor state, while with no cursor open it stays host-local at
+  `SQL_ERROR`/`24000` and sends nothing. A stale handle or a disconnected
+  connection is `SQL_INVALID_HANDLE`, and a closed statement can still execute
+  and open a new cursor. `SQLFreeStmt(SQL_CLOSE)` shares the release but
+  succeeds with no cursor and sends nothing. Six of its scenarios replay green
   (`close_cursor_*`); the null and after-free paths are Driver-Manager
   reference-only.
 - Three sidecar samples implement v1 (Rust, C#, Java). `test-harness` provides
@@ -376,10 +378,14 @@ same connection returns `SQL_ERROR`/`HY000` "Connection is busy with results for
 another hstmt" (captured 2026-12-07; `concurrency_limit_second_statement_busy`).
 A non-query on the active statement, `free_stmt`, disconnect, and `free_connect`
 release the slot. The host will not duplicate the check; the per-environment
-transport serialization (D11) is unrelated. Because `SQLCloseCursor` and
-`SQLFreeStmt(SQL_CLOSE)` are host-local, the sidecar keeps the slot until
-statement free or disconnect (docs/deferred.md). `SQLAllocHandle(SQL_HANDLE_STMT)`
-returns `SQL_ERROR`/`08003` unless the connection is open (D1).
+transport serialization (D11) is unrelated. `SQLCloseCursor` and
+`SQLFreeStmt(SQL_CLOSE)` send the additive `free_cursor` when a cursor is open,
+so the sidecar releases the slot on a close as well as on statement free,
+disconnect, and `free_connect`; the two close paths' release scenarios
+(`concurrency_limit_close_cursor_releases` and
+`concurrency_limit_free_stmt_close_releases`) replay green.
+`SQLAllocHandle(SQL_HANDLE_STMT)` returns `SQL_ERROR`/`08003` unless the
+connection is open (D1).
 
 ## Definition of done per entrypoint
 
