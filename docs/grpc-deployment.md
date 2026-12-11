@@ -85,8 +85,10 @@ store**. There is no trust-root value in the driver key: `TransportTlsCa` is
 removed and is ignored as an unknown value. The driver does not read a PEM
 root bundle, does not replace the store, and does not add a root to it.
 
-- The sidecar's server certificate must chain to a CA the machine store
-  trusts. A public CA works with no local configuration.
+- The sidecar's server certificate must chain to a root CA the machine store
+  trusts. The sidecar presents any intermediate certificates from its
+  `--tls-cert` PEM (leaf first), so only the root must be in the store; a
+  public CA works with no local configuration.
 - A private or enterprise CA must be distributed to the machine store by OS
   policy (for example AD CS or Group Policy) before the environment is
   allocated. The driver reads whatever the store contains at
@@ -192,8 +194,10 @@ and the contract is ADR 0008 decision 10.
   leaf. The pair is validated locally at `SQLAllocHandle(ENV)`: a mismatched
   pair is `IM001` and never reaches the TLS handshake. Paths may appear in the
   diagnostic; PEM contents and key bytes never do.
-- The server certificate must chain to a CA in the Windows system store and be
-  valid for the endpoint host or `TransportTlsServerName`.
+- The server certificate must chain to a root CA in the Windows system store
+  and be valid for the endpoint host or `TransportTlsServerName`. The server
+  supplies the intermediates from its PEM, so they are not installed on the
+  client machine.
 - TLS 1.2 or later is required; TLS 1.3 is preferred. There is no skip-verify,
   insecure, cipher, ALPN, or minimum-version key.
 
@@ -326,6 +330,12 @@ the same flags; see their READMEs for the language-specific build commands.
 - `--tls-cert`/`--tls-key` are required. At least one of `--client-ca`
   (mutual TLS) or `--token-file` (bearer token) is required; there is no
   anonymous mode.
+- `--tls-cert` is the server certificate chain, leaf first. The Rust, C#, and
+  Java samples load every certificate in the PEM and present the intermediates
+  in the handshake, so a chain whose intermediate is not in the client's trust
+  store still completes. Append the intermediate certificates to the leaf
+  (`cat leaf.pem intermediate.pem > server.pem`); a leaf-only PEM keeps working
+  for a certificate signed directly by a root.
 - The listener is TLS-only, enforces the 64 MiB message bound, authenticates
   before dispatch, and intercepts cancel with `HY008` for the cancelled call.
 - One application session is created per accepted channel and cleaned up

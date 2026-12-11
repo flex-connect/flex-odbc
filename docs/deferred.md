@@ -4251,9 +4251,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (endpoint provisioning, certificate and token distribution, rotation) is
   operator-owned tooling outside this repository. The server-side authorization
   decision point landed (ADR 0007 §4a); remote audit shipping remains
-  operator-owned. The C# server loads the leaf certificate and key from the PEM; an
-  intermediate chain must be reachable through the platform trust store until
-  a deployment task adds explicit chain loading. The transport imposes an
+  operator-owned. The C# and Java servers load the whole certificate chain from the
+  PEM (leaf first) and present its intermediates, so only the root CA must be
+  reachable through the platform trust store (2026-12-11, task
+  `7-grpc-server-chain-loading`). The transport imposes an
   internal 1 s connect timeout so an unreachable endpoint fails fast.
 - **The Rust sample's gRPC cancel is not an interruptible backend.** The
   server SDK advertises `supports_cancel` on the gRPC hello and answers the
