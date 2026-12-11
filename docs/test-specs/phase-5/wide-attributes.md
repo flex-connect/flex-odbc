@@ -25,9 +25,11 @@
   values.
 
 This is a **reference-derived spec**. There is no SQL Server capture for any
-wide attribute export and none is needed: every attribute in this host is
-host-local (`sdk/src/odbc/attributes.rs`), the ANSI forms (`sql-attributes.md`)
-are the behavioral template, and the attribute surface is not server-derived.
+wide attribute export and none is needed: the connection attributes are
+host-local (`sdk/src/odbc/attributes.rs`), and the statement attributes follow
+the ADR 0012 split — the host-owned subset is local and the rest forwards to
+the sidecar by raw ODBC identifier/value (`sql-attributes.md`). The attribute
+surface is not server-derived, so the ANSI forms are the behavioral template.
 No `ScenarioDefinition` is added and `test-data/expected/function-baselines.json`
 is unchanged. The test of record is the direct-FFI ABI test
 `wide_attributes_through_the_dll`.
@@ -643,7 +645,7 @@ the reference) its length is byte-counted. `SQLSetStmtAttrW` /
 
 ### `SQLSetStmtAttrW`
 
-Byte-identical to ANSI `SQLSetStmtAttr` (`statement.rs` lines 2413-2487):
+Byte-identical to ANSI `SQLSetStmtAttr` (`statement.rs`):
 
 1. `guard_with_handle(SQL_HANDLE_STMT, ...)`; resolve the statement and its
    connection; a stale handle or a statement whose connection is disconnected
@@ -651,26 +653,37 @@ Byte-identical to ANSI `SQLSetStmtAttr` (`statement.rs` lines 2413-2487):
 2. Clear diagnostics.
 3. Cursor-open `24000` and prepared `HY011` gates for `CONCURRENCY`,
    `CURSOR_TYPE`, `SIMULATE_CURSOR`, and `USE_BOOKMARKS`, before the value
-   check.
-4. `set(attribute, ValuePtr as isize)`: `Applied` -> `SQL_SUCCESS`
-   (`SQL_SUCCESS_WITH_INFO`/`01S02` for `MAX_ROWS` with an open cursor),
-   `Substituted` -> `SQL_SUCCESS_WITH_INFO`/`01S02`, `Err` -> `HY024` /
-   `HYC00` / `HY092`.
-5. `StringLength` is ignored (every accepted attribute is integer/pointer); no
+   check; `SIMULATE_CURSOR`/`USE_BOOKMARKS` send no frame when gated.
+4. Host-owned attributes: `set(attribute, ValuePtr as isize)`; `Applied` ->
+   `SQL_SUCCESS` (`SQL_SUCCESS_WITH_INFO`/`01S02` for `MAX_ROWS` with an open
+   cursor), `Substituted` -> `SQL_SUCCESS_WITH_INFO`/`01S02`, `Err` -> `HY024`
+   / `HYC00` / `HY092`. `QUERY_TIMEOUT` stores every non-negative value and
+   `ROW_ARRAY_SIZE` every value at least 1 (no substitution).
+5. Forwarded attributes (ADR 0012): send `SetAttributeRequest` with the raw
+   identifier and integer value; map the reply per ADR 0012 decision 5
+   (`SQL_SUCCESS`, `SQL_SUCCESS_WITH_INFO`/`01S02`, `SQL_ERROR` with the
+   reply's SQLSTATE/message, `HY000` for a malformed reply, `08S01` for a
+   transport failure).
+6. `StringLength` is ignored (every accepted attribute is integer/pointer); no
    character path, so no `HY009`/`HY090`/`01004`.
 
 ### `SQLGetStmtAttrW`
 
-Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs` lines 2489-2533):
+Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs`):
 
 1. Same handle/connection validation, `SQL_INVALID_HANDLE` on failure.
 2. Clear diagnostics.
-3. `SQL_ATTR_ROW_NUMBER` -> `SQL_SUCCESS` with the 1-based current row while a
-   row is positioned, otherwise `SQL_ERROR`/`24000` (no cursor open, before the
-   first row, or past the end), ignoring `BufferLength`; otherwise
-   `get(attribute)` with `HY092`/`HYC00`. This is the ANSI rule in
-   `docs/test-specs/phase-5/sql-get-stmt-attr.md`; the wide form inherits it.
-4. `write_attribute_output` writes the integer at `value_width`; `BufferLength`
+3. `SQL_ATTR_ROW_NUMBER` (host-owned) -> `SQL_SUCCESS` with the 1-based current
+   row while a row is positioned, otherwise `SQL_ERROR`/`24000` (no cursor
+   open, before the first row, or past the end), ignoring `BufferLength`. This
+   is the ANSI rule in `docs/test-specs/phase-5/sql-get-stmt-attr.md`; the wide
+   form inherits it.
+4. Other host-owned attributes: `get(attribute)` with `HY092`/`HYC00`.
+   Forwarded attributes (ADR 0012): send `GetAttributeRequest` with the raw
+   identifier and write the reply value at the attribute's output width;
+   failure maps to `SQL_ERROR` with the reply's SQLSTATE/message, `HY000` for a
+   malformed reply, and `08S01` for a transport failure.
+5. `write_attribute_output` writes the integer at `value_width`; `BufferLength`
    and `StringLengthPtr` are not used. No character path, so no `01004`. The
    only `24000` is `SQL_ATTR_ROW_NUMBER` with no positioned row, as in ANSI.
 
@@ -686,23 +699,26 @@ Byte-identical to ANSI `SQLGetStmtAttr` (`statement.rs` lines 2489-2533):
   (truncation), `HY090` (negative/odd character `BufferLength`), `HY092`,
   `HYC00`; `HY000` from the firewall. Not produced: `01000`, `08003`,
   `08S01`, `HY001`, `HY010`, `HY013`, `HY114`, `HY117`, `HYT01`, `IM001`.
-- **`SQLSetStmtAttrW`:** `01S02`, `24000`, `HY011`, `HY024`, `HYC00`, `HY092`;
-  `HY000` from the firewall. `HY009`/`HY090` are unreachable (no accepted
-  character attribute). Not produced: `08S01`, `HY001`, `HY010`, `HY013`,
-  `HY017`, `HY117`, `HYT01`, `IM001`, `S1118`.
+- **`SQLSetStmtAttrW`:** `01S02`, `24000`, `HY011`, `HY024`, `HYC00`, `HY092`,
+  `08S01` (a forwarded call's transport failure), `HY000` (a malformed reply or
+  the panic firewall). `HY009`/`HY090` are unreachable (no accepted character
+  attribute). Not produced: `HY001`, `HY010`, `HY013`, `HY017`, `HY117`,
+  `HYT01`, `IM001`, `S1118`.
 - **`SQLGetStmtAttrW`:** `24000` (`SQL_ATTR_ROW_NUMBER` with no positioned row),
-  `HYC00`, `HY092`; `HY000` from the firewall. `01004`/`HY090`/`HY109` are
-  unreachable (all accepted attributes are integer and no row can be deleted).
-  Not produced: `01000`, `HY001`, `HY010`, `HY013`, `HY117`, `HYT01`, `IM001`.
+  `HYC00`, `HY092`, `08S01` (a forwarded call's transport failure), `HY000` (a
+  malformed reply or the firewall). `01004`/`HY090`/`HY109` are unreachable
+  (all accepted attributes are integer and no row can be deleted). Not
+  produced: `01000`, `HY001`, `HY010`, `HY013`, `HY117`, `HYT01`, `IM001`.
 - **Return code only:** `SQL_INVALID_HANDLE` on every export (null,
   wrong-type, stale/freed; a disconnected statement for the statement forms),
   with no diagnostic. `SQL_STILL_EXECUTING` is never returned (no async).
 
 ## Scenarios
 
-No `ScenarioDefinition` is added: the attributes are host-local and the
-existing ANSI capture set already covers the attribute surface. Each row is a
-host/ABI scenario, classified for replay. All rows are exercised in
+No `ScenarioDefinition` is added: the connection attributes are host-local and
+the statement attributes follow the ADR 0012 split, so the existing ANSI
+capture set already covers the attribute surface. Each row is a host/ABI
+scenario, classified for replay. All rows are exercised in
 `sdk/abi-tests/tests/statement.rs::wide_attributes_through_the_dll` unless
 noted.
 
@@ -723,8 +739,8 @@ noted.
 | `wide_attr_catalog_null_output` | A null `ValuePtr` writes no text but reports length 6. | none / portable | 11 |
 | `wide_attr_integer_ignores_buffer` | `SQLGetConnectAttrW(ACCESS_MODE)` with `BufferLength` -7 succeeds and writes the `SQLUINTEGER`; `SQLGetStmtAttrW(MAX_ROWS)` with -7 writes the `SQLULEN`. | none / portable | 12 |
 | `wide_attr_connection_errors` | `HY024` (bad `ACCESS_MODE`), `HYC00` (`METADATA_ID`), `HY092` (unknown, read-only `AUTO_IPD`). | none / portable | 13 |
-| `wide_attr_stmt_set_get` | `SQL_ATTR_MAX_ROWS` 3 round-trips; `ROW_ARRAY_SIZE` 0 is `HY024`, 2 is `01S02` and reads back 1. | none / portable | 14 |
-| `wide_attr_stmt_errors` | `HYC00` (`QUERY_TIMEOUT` 5), `HY092` (unknown, read-only `ROW_NUMBER`). | none / portable | 14 |
+| `wide_attr_stmt_set_get` | `SQL_ATTR_MAX_ROWS` 3 round-trips; `ROW_ARRAY_SIZE` 0 is `HY024`, 2 stores and reads back 2; `QUERY_TIMEOUT` 5 stores and reads back 5. | none / portable | 14 |
+| `wide_attr_stmt_errors` | `HYC00` (`METADATA_ID`; forwarded per ADR 0012), `HY092` (unknown, read-only `ROW_NUMBER`). | none / portable | 14 |
 | `wide_attr_cursor_open_gates` | An open cursor makes the four cursor-shaping statement sets `24000` and a catalog set `24000`; the cursor is untouched. | none / portable | 15 |
 | `wide_attr_prepared_gate` | A prepared statement makes the four cursor-shaping sets `HY011`; `PACKET_SIZE` after connect is `HY011`. | none / portable | 16 |
 | `wide_attr_ansi_parity` | The ASCII catalog round-trip and integer attributes are identical through the ANSI forms. | none / portable | 17 |
@@ -770,11 +786,12 @@ counts, per decision 1.
 | `SQLSetConnectAttrW` | `CURRENT_CATALOG` with a stmt result installed | `SQL_ERROR` | `24000` | unchanged |
 | `SQLSetStmtAttrW` | `MAX_ROWS` 3 | `SQL_SUCCESS` | — | reads back `SQLULEN` 3 |
 | `SQLGetStmtAttrW` | `MAX_ROWS`, `BufferLength` -7 | `SQL_SUCCESS` | — | `SQLULEN` 3; `BufferLength` ignored |
-| `SQLSetStmtAttrW` | `QUERY_TIMEOUT` 5 | `SQL_ERROR` | `HYC00` | unchanged |
+| `SQLSetStmtAttrW` | `QUERY_TIMEOUT` 5 | `SQL_SUCCESS` | — | reads back `SQLULEN` 5 |
+| `SQLSetStmtAttrW` | `METADATA_ID` 1 | `SQL_ERROR` | `HYC00` | unchanged (forwarded) |
 | `SQLSetStmtAttrW` | unknown `0x7FFF` | `SQL_ERROR` | `HY092` | unchanged |
 | `SQLSetStmtAttrW` | `ROW_NUMBER` (read-only) | `SQL_ERROR` | `HY092` | unchanged |
 | `SQLSetStmtAttrW` | `ROW_ARRAY_SIZE` 0 | `SQL_ERROR` | `HY024` | unchanged |
-| `SQLSetStmtAttrW` | `ROW_ARRAY_SIZE` 2 | `SQL_SUCCESS_WITH_INFO` | `01S02` | reads back 1 |
+| `SQLSetStmtAttrW` | `ROW_ARRAY_SIZE` 2 | `SQL_SUCCESS` | — | reads back 2 |
 | `SQLSetStmtAttrW` | `CURSOR_TYPE` with an open cursor | `SQL_ERROR` | `24000` | cursor untouched |
 | `SQLSetStmtAttrW` | `CONCURRENCY` on a prepared statement | `SQL_ERROR` | `HY011` | prepared state untouched |
 | `SQLSetConnectAttrW`/`SQLGetConnectAttrW` | freed DBC | `SQL_INVALID_HANDLE` | — | no diagnostic |
@@ -836,8 +853,9 @@ Steps:
 13. **Connection errors.** `HY024` (ACCESS_MODE 99), `HYC00`
     (METADATA_ID), `HY092` (unknown `0x7FFF`, `AUTO_IPD` set).
 14. **Statement set/get and errors.** `MAX_ROWS` 3 round-trip; `ROW_ARRAY_SIZE`
-    0 -> `HY024`; 2 -> `01S02` and reads back 1; `QUERY_TIMEOUT` 5 ->
-    `HYC00`; unknown -> `HY092`; `ROW_NUMBER` set -> `HY092`.
+    0 -> `HY024`; 2 stores and reads back 2; `QUERY_TIMEOUT` 5 stores and reads
+    back 5; forwarded `METADATA_ID` 1 -> `HYC00`; unknown -> `HY092`;
+    `ROW_NUMBER` set -> `HY092`.
 15. **Cursor-open gates.** `SQLExecDirect` a two-column select; then
     `SQLSetStmtAttrW(CURSOR_TYPE)` -> `24000` and
     `SQLSetConnectAttrW(CURRENT_CATALOG)` -> `24000`; `SQLNumResultCols` still
@@ -888,8 +906,8 @@ through the architect.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
   `set_env_attr_invalid_attribute`, `connect_empty_connection_string`, and
   `diag_rec_iteration` are unchanged.
-- Every scenario above is host-local and ABI-only ("none / portable"), so it
-  does not enter the captured replay set; `wide_attr_invalid_handles` is
+- Every scenario above is host/ABI-only ("none / portable"), so it does not
+  enter the captured replay set; `wide_attr_invalid_handles` is
   `dm`/reference-only like `sql_columns_null_handle`. State: all rows are
   green in the ABI test once implemented; none is pending.
 - Assertions: direct `assert_eq!` in the ABI test for return codes, values,
@@ -975,9 +993,14 @@ count):
   `SQL_ERROR`/`24000`. The ANSI conformance test exercises the states; the wide
   ABI test continues to pin only the read-only set rejection.
 - **No SQL Server capture exists** for any wide attribute export, and none is
-  needed: the attributes are host-local. The capture-based replay set is
-  unchanged.
+  needed: the connection attributes are host-local and the statement
+  attributes follow the ADR 0012 split (host-owned or forwarded by raw
+  identifier/value), so the surface is not server-derived. The capture-based
+  replay set is unchanged; the forwarded policy is proved by the mock's
+  report/fault mode in `sql-attributes.md`.
 - **The statement W forms have no observable width behavior.** No accepted
   statement attribute is character-valued, so their `StringLength` /
   `BufferLength` / `StringLengthPtr` are ignored exactly as ANSI; they cannot
-  produce `HY009`, `HY090`, or `01004`.
+  produce `HY009`, `HY090`, or `01004`. Forwarded attributes carry an integer
+  `value` (ADR 0012 decision 1), so the wide and ANSI forms send the same
+  message.
