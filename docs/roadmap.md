@@ -413,6 +413,20 @@ is additive with no protocol version bump and no hello capability, following the
 D17 `free_cursor` precedent; pulling each set instead of returning a list in the
 execute reply keeps pages bounded and the message-size rule uniform (D14).
 
+**D21 — CI passes one pre-built command-line string to the harness.** The
+sample conformance `--sidecar` value is itself a command line: the harness
+re-splits it with `CommandLineToArgvW` before spawning, so a workspace path
+containing spaces must stay quoted through that second parse too.
+`scripts/sample-conformance.ps1` builds the value once
+(`New-SidecarCommandLine`) and launches the harness through `ProcessStartInfo`
+with a CRT-escaped argument string instead of PowerShell's native `&`
+marshalling, so the result does not depend on the caller's
+`$PSNativeCommandArgumentPassing` mode (Legacy, Standard, or Windows, including
+Windows PowerShell 5.1). Its `-SelfTest` stages the mock under a path with
+spaces and probes every mode the host supports, and `scripts/test.ps1` runs it
+in the D3 gate. Do not reintroduce a pre-quoted `Start-Process -ArgumentList`
+argument or an unquoted path.
+
 ## Definition of done per entrypoint
 
 1. Export in `sdk/src/odbc/ffi/` under `guard_with_handle`, with handle
