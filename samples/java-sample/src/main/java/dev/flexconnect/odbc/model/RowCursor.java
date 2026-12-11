@@ -77,7 +77,15 @@ public final class RowCursor {
      * row so a static catalog cursor can page by absolute row.
      */
     public DataPage takeCatalogPage(int maxRows) {
-        return takeStaticPage(maxRows, 0, rowCount());
+        return tryTakeCatalogPage(maxRows, CancelToken.never());
+    }
+
+    /**
+     * Take a catalog snapshot's initial page, observing {@code cancel}; null
+     * means the page was not built and the cursor did not advance.
+     */
+    public DataPage tryTakeCatalogPage(int maxRows, CancelToken cancel) {
+        return tryTakeStaticPage(maxRows, 0, rowCount(), cancel);
     }
 
     /** Truncate the retained snapshot to a SQL_ATTR_MAX_ROWS limit. */

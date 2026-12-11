@@ -12,39 +12,6 @@ impl RowCursor {
         Self { rows, next: 0 }
     }
 
-    /// Take the page starting at a 1-based absolute row (0 = the initial page).
-    /// `row_count` is the snapshot's total. An empty page echoes the requested
-    /// start, and `has_more` is set only when rows remain after this page.
-    pub fn take_static_page(&mut self, max_rows: u32, start_row: u64, row_count: u64) -> DataPage {
-        let size = PagePolicy::page_size(max_rows);
-        let start = if start_row == 0 {
-            self.next
-        } else {
-            usize::try_from(start_row - 1).unwrap_or(usize::MAX)
-        };
-        let end = start.saturating_add(size).min(self.rows.len());
-        let rows = if start < self.rows.len() {
-            self.rows[start..end].to_vec()
-        } else {
-            Vec::new()
-        };
-        self.next = end;
-        let first_row = if start_row > 0 {
-            start_row
-        } else if rows.is_empty() {
-            0
-        } else {
-            (start + 1) as u64
-        };
-        let has_more = !rows.is_empty() && first_row + rows.len() as u64 - 1 < row_count;
-        DataPage {
-            rows,
-            has_more,
-            first_row,
-            row_count,
-        }
-    }
-
     /// Take the next page, observing `cancel` before every row and before
     /// committing the page. `None` means the call was cancelled: the page was
     /// not built and the cursor did not advance.
@@ -124,10 +91,16 @@ impl RowCursor {
     }
 
     /// Take a catalog snapshot's initial page, reporting its total and first
-    /// row so a static catalog cursor can page by absolute row.
-    pub fn take_catalog_page(&mut self, max_rows: u32) -> DataPage {
+    /// row so a static catalog cursor can page by absolute row. Observes
+    /// `cancel`; `None` means the page was not built and the cursor did not
+    /// advance.
+    pub fn try_take_catalog_page(
+        &mut self,
+        max_rows: u32,
+        cancel: &CancelFlag,
+    ) -> Option<DataPage> {
         let total = self.row_count() as u64;
-        self.take_static_page(max_rows, 0, total)
+        self.try_take_static_page(max_rows, 0, total, cancel)
     }
 
     /// The snapshot's total row count.

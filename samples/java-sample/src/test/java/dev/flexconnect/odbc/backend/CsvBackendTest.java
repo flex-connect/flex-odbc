@@ -1722,6 +1722,14 @@ class CsvBackendTest {
         backend.setCancel(token);
         assertCancelled(backend.fetch(id, 3, 1000));
         assertTrue(token.observations() <= 4, "fetch stops within one interval");
+
+        // A catalog page loop observes the token too: one check per row and
+        // one before committing the page.
+        backend.setCancel(CancelToken.never());
+        token = new CountingCancel(2);
+        backend.setCancel(token);
+        assertCancelled(backend.getTables(id, 3, null, null, null, null, 1000));
+        assertTrue(token.observations() <= 3, "the catalog page stops within one interval");
     }
 
     @Test
@@ -1757,6 +1765,15 @@ class CsvBackendTest {
         // The prior cursor is still fetchable from where it stopped.
         backend.setCancel(CancelToken.never());
         OperationResponse page = backend.fetch(id, 1, 10);
+        assertTrue(page.getSuccess());
+        assertEquals(2, page.getPage().getRowsCount(), "the prior cursor still pages");
+        assertTrue(page.getPage().getHasMore());
+
+        // A cancelled catalog page leaves the same cursor untouched.
+        backend.setCancel(new CountingCancel(2));
+        assertCancelled(backend.getTables(id, 1, null, null, null, null, 1000));
+        backend.setCancel(CancelToken.never());
+        page = backend.fetch(id, 1, 10);
         assertTrue(page.getSuccess());
         assertEquals(2, page.getPage().getRowsCount(), "the prior cursor still pages");
         assertTrue(page.getPage().getHasMore());

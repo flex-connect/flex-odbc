@@ -561,7 +561,13 @@ impl Backend for CsvBackend {
         let original_query = query;
         let query = match substitute_parameters(query, parameters) {
             Ok(query) => query,
-            Err(error) => return ResponseFactory::failure(error.sql_state, &error.message),
+            Err(error) => {
+                // A failed substitution replaces the statement's prepared and
+                // retained text, before any scan observes the cancel token.
+                self.prepared.remove(&(connection_id, statement_id));
+                self.direct_executed.remove(&(connection_id, statement_id));
+                return ResponseFactory::failure(error.sql_state, &error.message);
+            }
         };
         let statements = split_statements(&query);
         if statements.len() > 1 {
@@ -876,12 +882,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = TableCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = TableCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -903,12 +911,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = ColumnCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = ColumnCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -930,12 +940,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = PrimaryKeyCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = PrimaryKeyCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -957,12 +969,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = SpecialColumnsCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = SpecialColumnsCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -984,12 +998,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = StatisticsCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = StatisticsCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -1011,12 +1027,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = ProceduresCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = ProceduresCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -1038,12 +1056,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = ProcedureColumnsCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = ProcedureColumnsCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -1065,12 +1085,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = TablePrivilegesCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = TablePrivilegesCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -1092,12 +1114,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = ColumnPrivilegesCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = ColumnPrivilegesCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -1119,12 +1143,14 @@ impl Backend for CsvBackend {
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
         }
+        let (schema, rows) = ForeignKeyCatalog::select(filters);
+        let mut cursor = RowCursor::new(rows);
+        let Some(page) = cursor.try_take_catalog_page(max_rows, &self.cancel) else {
+            return ResponseFactory::cancelled();
+        };
         self.activate(connection_id, statement_id);
         // A catalog call replaces the statement's query state.
         self.prepared.remove(&(connection_id, statement_id));
-        let (schema, rows) = ForeignKeyCatalog::select(filters);
-        let mut cursor = RowCursor::new(rows);
-        let page = cursor.take_catalog_page(max_rows);
         self.cursors.insert((connection_id, statement_id), cursor);
         ResponseFactory::success_with_result(
             connection_id,
@@ -3528,6 +3554,17 @@ mod tests {
             token.observations() <= 4,
             "fetch stops within one check interval"
         );
+
+        // A catalog page loop observes the token too: one check per row and
+        // one before committing the page.
+        backend.set_cancel(CancelFlag::default());
+        let token = CountingCancel::new(2);
+        backend.set_cancel(token.flag());
+        assert_cancelled(&backend.get_tables(id, 3, &TableFilters::default(), 1000));
+        assert!(
+            token.observations() <= 3,
+            "the catalog page stops within one check interval"
+        );
     }
 
     #[test]
@@ -3566,6 +3603,14 @@ mod tests {
         );
 
         // The prior cursor is still fetchable from where it stopped.
+        backend.set_cancel(CancelFlag::default());
+        let page = backend.fetch(id, 1, 10).page.expect("the prior cursor");
+        assert_eq!(page.rows.len(), 2, "the prior cursor still pages");
+        assert!(page.has_more);
+
+        // A cancelled catalog page leaves the same cursor untouched.
+        backend.set_cancel(CountingCancel::new(2).flag());
+        assert_cancelled(&backend.get_tables(id, 1, &TableFilters::default(), 1000));
         backend.set_cancel(CancelFlag::default());
         let page = backend.fetch(id, 1, 10).page.expect("the prior cursor");
         assert_eq!(page.rows.len(), 2, "the prior cursor still pages");

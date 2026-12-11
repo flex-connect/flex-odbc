@@ -1718,6 +1718,17 @@ public class CsvBackendTests
         reply = backend.Fetch(connectionId, 3, 1000);
         AssertCancelled(reply);
         Assert.True(token.Observations <= 4, "fetch stops within one check interval");
+
+        // A catalog page loop observes the token too: one check per row and
+        // one before committing the page.
+        backend.SetCancel(NeverCancelToken.Instance);
+        token = new CountingCancel(2);
+        backend.SetCancel(token);
+        reply = backend.GetTables(connectionId, 3, null, null, null, null, 1000);
+        AssertCancelled(reply);
+        Assert.True(
+            token.Observations <= 3,
+            "the catalog page stops within one check interval");
     }
 
     [Fact]
@@ -1754,6 +1765,14 @@ public class CsvBackendTests
 
         backend.SetCancel(NeverCancelToken.Instance);
         OperationResponse page = backend.Fetch(connectionId, 1, 10);
+        Assert.Equal(2, page.Page.Rows.Count);
+        Assert.True(page.Page.HasMore);
+
+        // A cancelled catalog page leaves the same cursor untouched.
+        backend.SetCancel(new CountingCancel(2));
+        AssertCancelled(backend.GetTables(connectionId, 1, null, null, null, null, 1000));
+        backend.SetCancel(NeverCancelToken.Instance);
+        page = backend.Fetch(connectionId, 1, 10);
         Assert.Equal(2, page.Page.Rows.Count);
         Assert.True(page.Page.HasMore);
 

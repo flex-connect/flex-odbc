@@ -105,6 +105,16 @@ public sealed class RowCursor
         return TakeStaticPage(maxRows, 0, (ulong)RowCount);
     }
 
+    /// <summary>
+    /// Take a catalog snapshot's initial page, observing
+    /// <paramref name="token"/>. <c>null</c> means the page was not built and
+    /// the cursor did not advance.
+    /// </summary>
+    public DataPage? TryTakeCatalogPage(uint maxRows, ICancelToken token)
+    {
+        return TryTakeStaticPage(maxRows, 0, (ulong)RowCount, token);
+    }
+
     /// <summary>Truncate the retained snapshot to a SQL_ATTR_MAX_ROWS limit.</summary>
     public void Truncate(ulong rowLimit)
     {
