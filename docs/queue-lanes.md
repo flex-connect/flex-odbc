@@ -200,10 +200,11 @@ primary checkout:
   already exist; run `scripts/queue-planner.ps1` first.
 - Each window runs
   `pwsh -NoExit -File <primary>\scripts\queue-runner.ps1 -QueueNumber <N> -QueuePath <absolute>`
-  with the primary checkout as its working directory, through
-  `Start-Process -WindowStyle Normal`. It is a new console, not a job, a
-  runspace, or a tracked background shell, and `-NoExit` leaves the output
-  readable after the lane drains.
+  with the primary checkout as its working directory. The default launch
+  goes through `Start-Process -WindowStyle Normal`; `-WindowsTerminal` uses
+  `wt.exe -w new`. Either way it is a new console, not a job, a runspace, or
+  a tracked background shell, and `-NoExit` leaves the output readable after
+  the lane drains.
 - `-WindowsTerminal` opens the window with `wt.exe -w new`; it requires
   Windows Terminal on `PATH`. The default `pwsh` window opens through the
   machine's default terminal application.

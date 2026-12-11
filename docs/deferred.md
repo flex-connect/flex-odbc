@@ -1303,9 +1303,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   WSL VM, or idle agent sessions; serialise the two lanes' heavy gates. Deferred
   until it recurs; no driver or wire change.
 - Resolved: `scripts/start-lanes.ps1` starts each lane in its own detached
-  `pwsh` (or Windows Terminal) window through `Start-Process -WindowStyle
-  Normal`, from a normal terminal, passing the absolute shared `-QueuePath`;
-  `-SelfTest` checks the plan without starting a process.
+  `pwsh` window through `Start-Process -WindowStyle Normal` (or a Windows
+  Terminal window with `wt.exe -w new`), from a normal terminal, passing the
+  absolute shared `-QueuePath`; `-SelfTest` checks the plan without starting
+  a process.
   `docs/queue-lanes.md` documents the supported start method, the
   `CLAUDE_CODE_DISABLE_BG_SHELL_PRESSURE_REAP=1` fallback, and the
   `Reset-StaleClaims` recovery for a claim orphaned by a killed architect,
