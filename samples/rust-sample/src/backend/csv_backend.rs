@@ -83,6 +83,26 @@ const SQL_UB_OFF: u64 = 0;
 const SQL_UB_ON: u64 = 1;
 const SQL_UB_VARIABLE: u64 = 2;
 
+/// The remaining results of an executed batch. The immediate first result has
+/// already been returned; `more_results` serves these in order.
+#[derive(Debug, Clone)]
+enum BatchItem {
+    /// A statement whose result set is materialized when it is reached.
+    Select(String),
+    /// A row-count-only searched DML.
+    Count(u64),
+}
+
+/// Split an executed batch at semicolons. The fixture batches contain no
+/// semicolon inside a literal, quoted identifier, or comment.
+fn split_statements(query: &str) -> Vec<&str> {
+    query
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .collect()
+}
+
 /// A CSV-backed backend with an in-memory connection table.
 #[derive(Debug)]
 pub struct CsvBackend {
@@ -94,6 +114,9 @@ pub struct CsvBackend {
     /// The original text of a successful `exec_direct`, before parameter
     /// substitution, kept while its cursor is live for `describe_param`.
     direct_executed: HashMap<(u64, u64), String>,
+    /// The remaining result sets and row counts of an executed batch, in
+    /// order. The first result was returned by the execute itself.
+    batch_results: HashMap<(u64, u64), Vec<BatchItem>>,
     /// The one statement on a connection with results pending (the sample
     /// reports SQL_MAX_CONCURRENT_ACTIVITIES 1).
     active_statement: HashMap<u64, u64>,
@@ -136,6 +159,7 @@ impl CsvBackend {
             cursors: HashMap::new(),
             prepared: HashMap::new(),
             direct_executed: HashMap::new(),
+            batch_results: HashMap::new(),
             active_statement: HashMap::new(),
             nocount: HashSet::new(),
             tokens: HashMap::new(),
@@ -168,6 +192,83 @@ impl CsvBackend {
     /// Drop the active statement on a connection (disconnect/free_connect).
     fn clear_active_connection(&mut self, connection_id: u64) {
         self.active_statement.remove(&connection_id);
+    }
+
+    /// Drop one statement's remaining batch results.
+    fn clear_batch_results(&mut self, connection_id: u64, statement_id: u64) {
+        self.batch_results.remove(&(connection_id, statement_id));
+    }
+
+    /// Drop every remaining batch result on one connection.
+    fn clear_batch_results_connection(&mut self, connection_id: u64) {
+        self.batch_results
+            .retain(|(batch_connection, _), _| *batch_connection != connection_id);
+    }
+
+    /// Classify the non-first statements of a batch into the results
+    /// `more_results` serves in order. Unknown SQL is `None`.
+    fn plan_batch(&self, statements: &[&str]) -> Option<Vec<BatchItem>> {
+        let mut items = Vec::new();
+        for statement in &statements[1..] {
+            let spec = QueryCatalog::lookup(&QueryNormalizer::normalize(statement))?;
+            items.push(match spec.kind {
+                QueryKind::AffectedRows(rows) => BatchItem::Count(rows),
+                // A searched DML that matched no rows still advances with
+                // SQL_SUCCESS in a batch; SQLRowCount reports SQL_NO_DATA.
+                QueryKind::NoRowsAffected | QueryKind::NonQuery | QueryKind::Empty => {
+                    BatchItem::Count(0)
+                }
+                _ => BatchItem::Select((*statement).to_owned()),
+            });
+        }
+        Some(items)
+    }
+
+    /// Execute a multi-statement batch: return the first result and retain the
+    /// rest for `more_results`.
+    fn execute_batch(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        statements: &[&str],
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.is_busy(connection_id, statement_id) {
+            return busy_failure();
+        }
+        let Some(items) = self.plan_batch(statements) else {
+            return ResponseFactory::failure("HY000", "unknown query");
+        };
+        let spec = match QueryCatalog::lookup(&QueryNormalizer::normalize(statements[0])) {
+            Some(spec) => spec,
+            None => return ResponseFactory::failure("HY000", "unknown query"),
+        };
+        self.cursors.remove(&(connection_id, statement_id));
+        self.batch_results
+            .insert((connection_id, statement_id), items);
+        self.activate(connection_id, statement_id);
+        match spec.kind {
+            QueryKind::AffectedRows(rows) => {
+                if self.nocount.contains(&connection_id) {
+                    ResponseFactory::success_with_unavailable_affected_rows(connection_id)
+                } else {
+                    ResponseFactory::success_with_affected_rows(connection_id, rows)
+                }
+            }
+            QueryKind::NoRowsAffected => ResponseFactory::no_data(connection_id),
+            QueryKind::NonQuery | QueryKind::Empty => ResponseFactory::success(connection_id),
+            _ => {
+                let selection = self.evaluator.evaluate(&spec);
+                let mut cursor = RowCursor::new(selection.rows);
+                let page = cursor.take_page(max_rows);
+                self.cursors.insert((connection_id, statement_id), cursor);
+                ResponseFactory::success_with_result(
+                    connection_id,
+                    ResultProjection::result(&selection.schema),
+                    ResultProjection::page(&page),
+                )
+            }
+        }
     }
 
     /// The SQL text prepared on a statement, if any.
@@ -315,6 +416,7 @@ impl Backend for CsvBackend {
                     .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
                 self.direct_executed
                     .retain(|(executed_connection, _), _| *executed_connection != connection_id);
+                self.clear_batch_results_connection(connection_id);
                 self.statement_attributes
                     .retain(|(attribute_connection, _), _| *attribute_connection != connection_id);
                 self.clear_active_connection(connection_id);
@@ -334,6 +436,7 @@ impl Backend for CsvBackend {
             .retain(|(prepared_connection, _), _| *prepared_connection != connection_id);
         self.direct_executed
             .retain(|(executed_connection, _), _| *executed_connection != connection_id);
+        self.clear_batch_results_connection(connection_id);
         self.statement_attributes
             .retain(|(attribute_connection, _), _| *attribute_connection != connection_id);
         self.connection_attributes.remove(&connection_id);
@@ -370,7 +473,11 @@ impl Backend for CsvBackend {
         }
         // A new statement operation replaces the statement's catalog cursor.
         self.cursors.remove(&(connection_id, statement_id));
-        let normalized = QueryNormalizer::normalize(query);
+        // A prepared batch reports the first statement's metadata; the
+        // remaining statements run when SQLMoreResults advances.
+        let statements = split_statements(query);
+        let first = statements.first().copied().unwrap_or(query);
+        let normalized = QueryNormalizer::normalize(first);
         let result = match QueryCatalog::lookup(&normalized) {
             Some(spec) if spec.kind != QueryKind::NonQuery && !spec.kind.is_searched_dml() => {
                 Some(ResultProjection::result(&spec.schema))
@@ -434,6 +541,16 @@ impl Backend for CsvBackend {
             Ok(query) => query,
             Err(error) => return ResponseFactory::failure(error.sql_state, &error.message),
         };
+        let statements = split_statements(&query);
+        if statements.len() > 1 {
+            let reply = self.execute_batch(connection_id, statement_id, &statements, max_rows);
+            if reply.success {
+                self.direct_executed
+                    .insert((connection_id, statement_id), original_query.to_owned());
+            }
+            return reply;
+        }
+        self.batch_results.remove(&(connection_id, statement_id));
         let normalized = QueryNormalizer::normalize(&query);
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
             return ResponseFactory::failure("HY000", "unknown query");
@@ -518,6 +635,11 @@ impl Backend for CsvBackend {
             Ok(query) => query,
             Err(error) => return ResponseFactory::failure(error.sql_state, &error.message),
         };
+        let statements = split_statements(&query);
+        if statements.len() > 1 {
+            return self.execute_batch(connection_id, statement_id, &statements, max_rows);
+        }
+        self.batch_results.remove(&(connection_id, statement_id));
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
         let normalized = QueryNormalizer::normalize(&query);
@@ -577,6 +699,69 @@ impl Backend for CsvBackend {
             ResultProjection::result(&selection.schema),
             ResultProjection::page(&page),
         )
+    }
+
+    fn more_results(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        let key = (connection_id, statement_id);
+        let available = self
+            .batch_results
+            .get(&key)
+            .is_some_and(|items| !items.is_empty());
+        if !available {
+            // No batch remains (a single-statement execute or an exhausted
+            // batch). The statement releases the connection's slot.
+            self.batch_results.remove(&key);
+            self.cursors.remove(&key);
+            self.deactivate(connection_id, statement_id);
+            return ResponseFactory::no_data(connection_id);
+        }
+        let (item, exhausted) = {
+            let items = self
+                .batch_results
+                .get_mut(&key)
+                .expect("the batch has a remaining item");
+            let item = items.remove(0);
+            (item, items.is_empty())
+        };
+        // Advancing discards the current result set and its fetch state.
+        self.cursors.remove(&key);
+        let reply = match item {
+            BatchItem::Select(statement) => {
+                let normalized = QueryNormalizer::normalize(&statement);
+                let Some(spec) = QueryCatalog::lookup(&normalized) else {
+                    return ResponseFactory::failure("HY000", "unknown query");
+                };
+                let selection = self.evaluator.evaluate(&spec);
+                let mut cursor = RowCursor::new(selection.rows);
+                let page = cursor.take_page(max_rows);
+                self.cursors.insert(key, cursor);
+                ResponseFactory::success_with_result(
+                    connection_id,
+                    ResultProjection::result(&selection.schema),
+                    ResultProjection::page(&page),
+                )
+            }
+            BatchItem::Count(rows) => {
+                if self.nocount.contains(&connection_id) {
+                    ResponseFactory::success_with_unavailable_affected_rows(connection_id)
+                } else {
+                    ResponseFactory::success_with_affected_rows(connection_id, rows)
+                }
+            }
+        };
+        if exhausted {
+            self.batch_results.remove(&key);
+            self.deactivate(connection_id, statement_id);
+        }
+        reply
     }
 
     fn fetch_at(
@@ -878,12 +1063,14 @@ impl Backend for CsvBackend {
         // A cursor close discards the cursor and pending results but keeps the
         // prepared text, retained direct-execute text, and attributes.
         self.cursors.remove(&(connection_id, statement_id));
+        self.clear_batch_results(connection_id, statement_id);
         self.deactivate(connection_id, statement_id);
         ResponseFactory::success(connection_id)
     }
 
     fn free_stmt(&mut self, connection_id: u64, statement_id: u64) -> OperationResponse {
         self.cursors.remove(&(connection_id, statement_id));
+        self.clear_batch_results(connection_id, statement_id);
         self.prepared.remove(&(connection_id, statement_id));
         self.direct_executed.remove(&(connection_id, statement_id));
         self.statement_attributes

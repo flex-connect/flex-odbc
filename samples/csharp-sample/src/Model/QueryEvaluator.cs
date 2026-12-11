@@ -22,6 +22,16 @@ public sealed class QueryEvaluator
             QueryKind.CustomerNames => NameRows(),
             QueryKind.CustomerNameById => CustomerNameByIdRows(spec.CustomerId),
             QueryKind.CustomerIdAndName => CustomerIdNameRows(),
+            QueryKind.CustomerIdsFirstTwo => CustomerIdRows().Take(2).ToList(),
+            QueryKind.CustomerIdNameFirstTwo => CustomerIdNameRows().Take(2).ToList(),
+            QueryKind.OrderIdsFirstThree => OrderTypeRows()
+                .Take(3)
+                .Select(row => new DataRow(row.Cells.Take(1).ToList()))
+                .ToList(),
+            QueryKind.OrderIdsCustomersRevenueFirstThree => OrderTypeRows()
+                .Take(3)
+                .Select(row => new DataRow(row.Cells.Take(3).ToList()))
+                .ToList(),
             QueryKind.NullableValue => new List<DataRow> { DataRow.Of(DataCell.Null) },
             QueryKind.NullableValues => data.Customers
                 .OrderBy(customer => customer.CustomerId)

@@ -133,6 +133,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLExecDirectW",
     "SQLExecute",
     "SQLFreeStmt",
+    "SQLMoreResults",
     "SQLCloseCursor",
     "SQLSetCursorName",
     "SQLSetCursorNameW",
@@ -912,6 +913,11 @@ fn execute_step(
         "SQLExecute" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let return_code = driver.execute(handle);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLMoreResults" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let return_code = driver.more_results(handle);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLFreeStmt" => {
@@ -3966,6 +3972,20 @@ mod tests {
                 "get_type_info_varchar",
                 "get_type_info_with_open_cursor",
                 "get_type_info_wvarchar",
+                "more_results_after_close_cursor_no_cursor",
+                "more_results_close_cursor_discards_direct",
+                "more_results_close_cursor_discards_prepared",
+                "more_results_direct_discards_unfetched_set",
+                "more_results_direct_row_count_only_intermediate",
+                "more_results_direct_two_result_sets",
+                "more_results_execute_open_cursor",
+                "more_results_free_stmt_close_discards_direct",
+                "more_results_free_stmt_close_discards_prepared",
+                "more_results_idle_statement",
+                "more_results_last_and_repeat_no_data",
+                "more_results_prepared_discards_unfetched_set",
+                "more_results_prepared_not_executed",
+                "more_results_prepared_two_result_sets",
                 "native_sql_after_disconnect",
                 "native_sql_exact_fit",
                 "native_sql_explicit_length_prefix",

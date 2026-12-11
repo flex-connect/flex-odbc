@@ -247,6 +247,14 @@ internal static class RequestRouter
                         request.Fetch.StatementId,
                         request.Fetch.MaxRows,
                         request.Fetch.StartRow));
+            case Request.BodyOneofCase.MoreResults:
+                return Operation(
+                    request.RequestId,
+                    StatementHandler.MoreResults(
+                        backend,
+                        request.MoreResults.ConnectionId,
+                        request.MoreResults.StatementId,
+                        request.MoreResults.MaxRows));
             case Request.BodyOneofCase.Prepare:
                 return Operation(
                     request.RequestId,

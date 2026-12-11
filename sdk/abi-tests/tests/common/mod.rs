@@ -76,6 +76,7 @@ pub type ExecDirectFn = unsafe extern "system" fn(SqlHandle, *mut u8, i32) -> Sq
 pub type ExecDirectWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i32) -> SqlReturn;
 pub type ExecuteFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 pub type FetchFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
+pub type MoreResultsFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 pub type NumResultColsFn = unsafe extern "system" fn(SqlHandle, *mut i16) -> SqlReturn;
 pub type DescribeColFn = unsafe extern "system" fn(
     SqlHandle,

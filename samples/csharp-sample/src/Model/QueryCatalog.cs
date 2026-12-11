@@ -13,6 +13,10 @@ public enum QueryKind
     CustomerNames,
     CustomerNameById,
     CustomerIdAndName,
+    CustomerIdsFirstTwo,
+    CustomerIdNameFirstTwo,
+    OrderIdsFirstThree,
+    OrderIdsCustomersRevenueFirstThree,
     NullableValue,
     NullableValues,
     NoRows,
@@ -84,6 +88,10 @@ public static class QueryCatalog
                 return new QuerySpec(QueryKind.NonQuery, ResultSchema.Empty);
             case "update customers set name = name where customer_id <= 2":
                 return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 2);
+            case "update customers set name = name where customer_id <= 3":
+                return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 3);
+            case "update customers set name = name where 1 = 0":
+                return new QuerySpec(QueryKind.NoRowsAffected, ResultSchema.Empty);
             case "insert into #row_count_temp (id, name) values (1, 'a')":
                 return new QuerySpec(QueryKind.AffectedRows, ResultSchema.Empty, null, 1);
             case "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')":
@@ -100,6 +108,16 @@ public static class QueryCatalog
                 return new QuerySpec(QueryKind.CustomerNames, NameResult());
             case "select customer_id, name from customers order by customer_id":
                 return new QuerySpec(QueryKind.CustomerIdAndName, CustomerIdNameResult());
+            case "select customer_id from customers where customer_id <= 2 order by customer_id":
+                return new QuerySpec(QueryKind.CustomerIdsFirstTwo, CustomerIdResult());
+            case "select customer_id, name from customers where customer_id <= 2 order by customer_id":
+                return new QuerySpec(QueryKind.CustomerIdNameFirstTwo, CustomerIdNameResult());
+            case "select order_id from orders where order_id <= 1003 order by order_id":
+                return new QuerySpec(QueryKind.OrderIdsFirstThree, OrderIdResult());
+            case "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id":
+                return new QuerySpec(
+                    QueryKind.OrderIdsCustomersRevenueFirstThree,
+                    OrderIdCustomerIdRevenueResult());
             case "select cast(null as int) as nullable_value":
                 return new QuerySpec(QueryKind.NullableValue, NullableResult());
             case "select cast(null as int) as nullable_value from customers order by customer_id":
@@ -189,6 +207,19 @@ public static class QueryCatalog
         return ResultWith(
             new ColumnSpec("customer_id", 4, 10, 0, false),
             new ColumnSpec("name", -9, 64, 0, false));
+    }
+
+    private static ResultSchema OrderIdResult()
+    {
+        return ResultWith(new ColumnSpec("order_id", 4, 10, 0, false));
+    }
+
+    private static ResultSchema OrderIdCustomerIdRevenueResult()
+    {
+        return ResultWith(
+            new ColumnSpec("order_id", 4, 10, 0, false),
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("revenue", 3, 10, 2, false));
     }
 
     private static ResultSchema NullableResult()

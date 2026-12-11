@@ -121,6 +121,13 @@ public interface SidecarBackend {
 
     OperationResponse fetch(long connectionId, long statementId, int maxRows, long startRow);
 
+    /**
+     * Advance to the next result set or row count of an executed batch,
+     * discarding the current one. A statement with no batch remaining answers
+     * {@code NO_DATA}.
+     */
+    OperationResponse moreResults(long connectionId, long statementId, int maxRows);
+
     OperationResponse getTables(
             long connectionId,
             long statementId,

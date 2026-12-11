@@ -124,7 +124,7 @@ function_table! {
     SQL_API_SQLDESCRIBEPARAM = 58, "SQL_API_SQLDESCRIBEPARAM", true;
     SQL_API_SQLEXTENDEDFETCH = 59, "SQL_API_SQLEXTENDEDFETCH", true;
     SQL_API_SQLFOREIGNKEYS = 60, "SQL_API_SQLFOREIGNKEYS", true;
-    SQL_API_SQLMORERESULTS = 61, "SQL_API_SQLMORERESULTS", false;
+    SQL_API_SQLMORERESULTS = 61, "SQL_API_SQLMORERESULTS", true;
     SQL_API_SQLNATIVESQL = 62, "SQL_API_SQLNATIVESQL", true;
     SQL_API_SQLNUMPARAMS = 63, "SQL_API_SQLNUMPARAMS", true;
     SQL_API_SQLPARAMOPTIONS = 64, "SQL_API_SQLPARAMOPTIONS", false;
@@ -313,6 +313,7 @@ mod tests {
             "SQL_API_SQLSETCURSORNAME",
             "SQL_API_SQLGETCURSORNAME",
             "SQL_API_SQLNATIVESQL",
+            "SQL_API_SQLMORERESULTS",
         ] {
             let id = id(name).unwrap_or_else(|| panic!("{name} is not in the table"));
             assert!(is_supported(id), "{name} must be supported");
@@ -333,11 +334,7 @@ mod tests {
 
     #[test]
     fn defined_but_unimplemented_functions_are_not_supported() {
-        for name in [
-            "SQL_API_SQLMORERESULTS",
-            "SQL_API_SQLALLOCHANDLESTD",
-            "SQL_API_SQLPRIVATEDRIVERS",
-        ] {
+        for name in ["SQL_API_SQLALLOCHANDLESTD", "SQL_API_SQLPRIVATEDRIVERS"] {
             let id = id(name).unwrap();
             assert!(is_defined(id), "{name} is a defined id");
             assert!(!is_supported(id), "{name} must be reported unsupported");
@@ -348,7 +345,7 @@ mod tests {
     fn individual_answers_distinguish_defined_and_supported() {
         assert_eq!(individual(id("SQL_API_SQLFETCH").unwrap()), SQL_TRUE);
         assert_eq!(individual(id("SQL_API_SQLCANCELHANDLE").unwrap()), SQL_TRUE);
-        assert_eq!(individual(id("SQL_API_SQLMORERESULTS").unwrap()), SQL_FALSE);
+        assert_eq!(individual(id("SQL_API_SQLMORERESULTS").unwrap()), SQL_TRUE);
     }
 
     #[test]
@@ -398,7 +395,7 @@ mod tests {
                 "{supported} bit must be set"
             );
         }
-        assert!(!sql_func_exists(
+        assert!(sql_func_exists(
             &bitmap,
             id("SQL_API_SQLMORERESULTS").unwrap()
         ));

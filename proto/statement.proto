@@ -97,6 +97,18 @@ message FreeCursorRequest {
     uint64 statement_id = 2;
 }
 
+// SQLMoreResults: advance a statement to the next result set or row count of
+// the batch its execute returned. The sidecar keeps the remaining results keyed
+// by (connection_id, statement_id). A reply is the existing OperationResponse:
+// a result set carries `result` plus its first bounded `page`, a row-count-only
+// result carries `affected_rows`/`affected_rows_unavailable` with no
+// result/page, and `status = NO_DATA` means the batch is exhausted.
+message MoreResultsRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    uint32 max_rows = 3; // page size; 0 asks the sidecar for its default
+}
+
 // SQLTables filters. Field presence is the ODBC null-pointer distinction: an
 // unset field is a null pointer (unconstrained) while a set field is the
 // application's text, including a valid zero-length filter.

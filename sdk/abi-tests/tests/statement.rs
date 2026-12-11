@@ -425,6 +425,130 @@ fn num_result_cols_through_the_dll() {
 }
 
 #[test]
+fn more_results_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let prepared: Symbol<'_, PrepareFn> =
+        unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+    let execute: Symbol<'_, ExecuteFn> =
+        unsafe { library.get(b"SQLExecute\0") }.expect("SQLExecute");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let more_results: Symbol<'_, MoreResultsFn> =
+        unsafe { library.get(b"SQLMoreResults\0") }.expect("SQLMoreResults");
+    let close_cursor: Symbol<'_, CloseCursorFn> =
+        unsafe { library.get(b"SQLCloseCursor\0") }.expect("SQLCloseCursor");
+    let row_count: Symbol<'_, RowCountFn> =
+        unsafe { library.get(b"SQLRowCount\0") }.expect("SQLRowCount");
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+    let mut count: isize = 0;
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+
+        let mut input = b"DSN=mock;\0".to_vec();
+        let mut output = [0u8; 128];
+        let mut output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                input.as_mut_ptr(),
+                -3,
+                output.as_mut_ptr(),
+                output.len() as i16,
+                &mut output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // A never-executed statement and a prepared-but-not-executed batch
+        // report no more results without a request.
+        assert_eq!(more_results(stmt), SQL_NO_DATA);
+        let mut batch = b"select customer_id, name from customers where customer_id <= 2 order by customer_id; select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id\0".to_vec();
+        assert_eq!(prepared(stmt, batch.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_NO_DATA);
+
+        // Advancing a prepared batch installs the second set, then exhausts.
+        assert_eq!(execute(stmt), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_SUCCESS);
+        assert_eq!(row_count(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, -1);
+        assert_eq!(more_results(stmt), SQL_NO_DATA);
+        assert_eq!(more_results(stmt), SQL_NO_DATA);
+
+        // A row-count-only intermediate DML advances with SQL_SUCCESS and
+        // caches its affected rows.
+        let mut with_dml = b"select customer_id, name from customers where customer_id <= 2 order by customer_id; update customers set name = name where customer_id <= 3; select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, with_dml.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_SUCCESS);
+        assert_eq!(row_count(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 3);
+        assert_eq!(more_results(stmt), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_NO_DATA);
+
+        // A zero-row searched DML still advances with SQL_SUCCESS, but the
+        // host's SQLRowCount follows the reference and reports SQL_NO_DATA.
+        let mut zero_row = b"select customer_id, name from customers where customer_id <= 2 order by customer_id; update customers set name = name where 1 = 0; select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, zero_row.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_SUCCESS);
+        count = -1;
+        assert_eq!(row_count(stmt, &mut count), SQL_NO_DATA);
+        assert_eq!(count, 0);
+        assert_eq!(more_results(stmt), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_NO_DATA);
+
+        // Closing the cursor discards the remaining sets; the batch re-runs.
+        let mut two_sets = b"select customer_id, name from customers where customer_id <= 2 order by customer_id; select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id\0".to_vec();
+        assert_eq!(exec_direct(stmt, two_sets.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_NO_DATA);
+        assert_eq!(exec_direct(stmt, two_sets.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_SUCCESS);
+
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(more_results(stmt), SQL_INVALID_HANDLE);
+
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}
+
+#[test]
 fn row_count_through_the_dll() {
     let mock = mock_sidecar_path();
     assert!(

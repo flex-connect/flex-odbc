@@ -130,6 +130,15 @@ pub trait Backend {
         row_limit: u64,
     ) -> OperationResponse;
 
+    /// Advance the statement to the next result set or row count of the batch
+    /// its execute returned, discarding the current result.
+    fn more_results(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> OperationResponse;
+
     /// Return the next page of rows for a statement's open cursor.
     fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse {
         self.fetch_at(connection_id, statement_id, max_rows, 0)
