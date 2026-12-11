@@ -1,0 +1,53 @@
+name: Issue
+description: Report a bug, ask a question, or request a feature.
+title: ""
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before filing, check the repository's current state:
+        - [Roadmap](https://github.com/flex-connect/flex-odbc/blob/main/docs/roadmap.md) — what is implemented, in progress, or planned.
+        - [Deferred log](https://github.com/flex-connect/flex-odbc/blob/main/docs/deferred.md) — known issues and decisions that are deliberately deferred.
+
+        For a security vulnerability, do not open a public issue; follow [SECURITY.md](https://github.com/flex-connect/flex-odbc/blob/main/SECURITY.md).
+  - type: dropdown
+    id: kind
+    attributes:
+      label: What kind of issue is this?
+      options:
+        - Bug report
+        - Question
+        - Feature request
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Summary
+      description: One or two sentences describing the issue.
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: Details
+      description: |
+        Bug report: the ODBC call or application, expected versus actual behavior, any SQLSTATE and message, and steps to reproduce.
+        Question: what you are trying to do and what you have already read.
+        Feature request: the use case and the ODBC entrypoint or behavior it affects.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: "For bug reports: commit or release, Windows version, application or Driver Manager, and sidecar language/runtime."
+    validations:
+      required: false
+  - type: checkboxes
+    id: checked-docs
+    attributes:
+      label: Before submitting
+      options:
+        - label: I checked the roadmap and deferred log above for a matching entry.
+          required: true
