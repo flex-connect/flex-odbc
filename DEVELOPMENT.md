@@ -655,16 +655,17 @@ pre-registered DSN; the `E2E tests` job provisions one with
   `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator`
   to replay the Power BI fixture through the ODBC Driver Manager; `abi-test`
   runs the ABI tests, the DLL query tier, and the Driver Manager harness tier;
-  and one `samples` job runs three matrix legs (`Rust sample`, `C# sample`,
-  `Java sample`), each building only its own sidecar and running the harness in
-  DLL mode against one `--sidecar` command. `conformance` does not depend on
-  `build`: it starts with the `changes` job and runs the harness conformance
-  suite, because the suite builds the binaries it needs and is the long pole.
+  and the `samples_rust`, `samples_csharp`, and `samples_java` jobs (`Rust
+  sample`, `C# sample`, `Java sample`) each build only their own sidecar and
+  run the harness in DLL mode against one `--sidecar` command. `conformance`
+  does not depend on `build`: it starts with the `changes` job and runs the
+  harness conformance suite, because the suite builds the binaries it needs and
+  is the long pole.
 
 The DLL query tier over gRPC runs inside `abi-test` against the same default
 build; gRPC is the only transport, so it needs no separate job or
 feature-scoped cache. The Rust harness suite covers mutual TLS against the mock
-sidecar, and the C# and Java sample suites cover it in their own matrix legs, so
+sidecar, and the C# and Java sample suites cover it in their own sample jobs, so
 there is no separate mTLS job. All Rust jobs share one
 `Windows-cargo-<Cargo.lock>` cache; `build` saves it and the other jobs restore
 it, so a job that finishes first cannot spend minutes compressing a duplicate
@@ -678,12 +679,12 @@ against `sha` on `push` to `main`, and sets `docs_only` only when every changed
 path is under `docs/` or ends in `.md`. Paths under `.claude/`, `config/`,
 `scripts/`, and `.github/` always count as code even when they hold markdown;
 an all-zero `before`, a diff that cannot be computed, and any other path also
-count as code. `build`, `test`, and `conformance` then skip through a
-job-level `if:` on that output, and the client simulator, ABI, sample, and
-`dm-tier` jobs skip through their needs. `test`, `client-simulator`, and
-`abi-test` use `if: !cancelled()` so that a failed prerequisite still reports
-their required check instead of leaving it unreported; for the artifact
-consumers the download then fails and the check goes red.
+count as code. `build`, `test`, `conformance`, the client simulator, ABI,
+sample, and `dm-tier` jobs all skip through a job-level `if:` on that output.
+`test`, `client-simulator`, `abi-test`, and the three sample jobs use
+`if: !cancelled()` so that a failed prerequisite still reports their required
+check instead of leaving it unreported; for the artifact consumers the download
+then fails and the check goes red.
 The
 workflow trigger is never filtered: a skipped job is reported as skipped and
 satisfies branch protection, while a `paths-ignore` trigger would leave the
@@ -763,12 +764,12 @@ Cross-implementation conformance uses the harness CLI (`test-harness`):
 `FLEX_ODBC_CONFORMANCE_SIDECARS` (or repeated `--sidecar` arguments), either
 through the linked library (`--library`) or a built DLL (`--dll <path>`). CI's
 `build` job uploads the release DLL and the harness executable as the
-`flex-odbc-binaries` artifact. The `samples` job downloads it and runs one
-matrix leg per sample (`Rust sample`, `C# sample`, `Java sample`); each leg
-builds only its own sidecar and runs the downloaded harness in DLL mode against
-one `--sidecar` command: a base lifecycle invocation plus a `--replay
---queries` invocation. All sample legs run on Windows; the matrix is over the
-sample, not a mode split. `tests/` itself stays SDK-only (mock sidecar).
+`flex-odbc-binaries` artifact. The `samples_rust`, `samples_csharp`, and
+`samples_java` jobs (`Rust sample`, `C# sample`, `Java sample`) download it,
+each build only their own sidecar, and run the downloaded harness in DLL mode
+against one `--sidecar` command through `scripts/sample-conformance.ps1`: a
+base lifecycle invocation plus a `--replay --queries` invocation. All three
+jobs run on Windows. `tests/` itself stays SDK-only (mock sidecar).
 
 The harness also has an opt-in Driver Manager tier,
 `flex-odbc-test-harness --dm --dsn <name>`, which drives the environment and

@@ -397,52 +397,29 @@ jobs:
           }
           Write-Host "The Driver Manager tier runs in the ABI tests job; this job preserves the required check name."
 
-  samples:
-    name: ${{ matrix.context }}
-    needs: build
-    # Start the job even when `build` is skipped, so the matrix expands and the
-    # three per-sample required contexts each report. A job skipped through
-    # `needs` never expands its matrix: GitHub reports one `matrix.context` job
-    # instead, and branch protection then waits forever for the real names.
-    # Every step below is gated on a successful build, so a docs-only change
-    # (build skipped) runs each cell as a no-op that reports success.
-    if: ${{ always() && !cancelled() && github.event_name != 'schedule' }}
+  # Three literal jobs, not one matrix: a matrix job skipped through `needs`
+  # never expands, so its per-sample required contexts never report. A literal
+  # job is reported as skipped, which branch protection accepts.
+  samples_rust:
+    name: Rust sample
+    needs: [changes, build]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
     runs-on: windows-latest
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - context: "Rust sample"
-            key: rust
-            sidecar_prefix: ""
-            sidecar_path: target\debug\rust-sidecar.exe
-          - context: "C# sample"
-            key: csharp
-            sidecar_prefix: dotnet
-            sidecar_path: samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll
-          - context: "Java sample"
-            key: java
-            sidecar_prefix: java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar
-            sidecar_path: samples\java-sample\target\java-sidecar.jar
     steps:
       - uses: actions/checkout@v7
-        if: needs.build.result == 'success'
 
       - name: Download binaries
-        if: needs.build.result == 'success'
         uses: actions/download-artifact@v8
         with:
           name: flex-odbc-binaries
           path: artifacts
 
       - name: Install Rust
-        if: needs.build.result == 'success' && matrix.key == 'rust'
         uses: dtolnay/rust-toolchain@v1
         with:
           toolchain: 1.100.1
 
       - name: Cache Cargo
-        if: needs.build.result == 'success' && matrix.key == 'rust'
         uses: actions/cache/restore@v6
         with:
           path: |
@@ -454,15 +431,30 @@ jobs:
             ${{ runner.os }}-cargo-
 
       - name: Test Rust sample (unit)
-        if: needs.build.result == 'success' && matrix.key == 'rust'
         run: cargo test -p flex-odbc-rust-sample -- --test-threads=1
 
       - name: Build Rust sample
-        if: needs.build.result == 'success' && matrix.key == 'rust'
         run: cargo build -p flex-odbc-rust-sample
 
+      - name: Cross-implementation host tiers over gRPC
+        shell: pwsh
+        run: .\scripts\sample-conformance.ps1 -SidecarPath 'target\debug\rust-sidecar.exe'
+
+  samples_csharp:
+    name: C# sample
+    needs: [changes, build]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
+
       - name: Install .NET
-        if: needs.build.result == 'success' && matrix.key == 'csharp'
         uses: actions/setup-dotnet@v6
         with:
           dotnet-version: 10.0.x
@@ -470,19 +462,33 @@ jobs:
           cache-dependency-path: samples/csharp-sample/**/*.csproj
 
       - name: Test C# sample
-        if: needs.build.result == 'success' && matrix.key == 'csharp'
         run: dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj --nologo
 
       - name: Build the SQL Server baseline tool
-        if: needs.build.result == 'success' && matrix.key == 'csharp'
         run: dotnet build tools/sqlserver-baseline/SqlServerBaseline.csproj -c Release --nologo
 
       - name: Build C# sample
-        if: needs.build.result == 'success' && matrix.key == 'csharp'
         run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
 
+      - name: Cross-implementation host tiers over gRPC
+        shell: pwsh
+        run: .\scripts\sample-conformance.ps1 -SidecarPrefix dotnet -SidecarPath 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll'
+
+  samples_java:
+    name: Java sample
+    needs: [changes, build]
+    if: ${{ !cancelled() && github.event_name != 'schedule' && needs.changes.outputs.docs_only != 'true' }}
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Download binaries
+        uses: actions/download-artifact@v8
+        with:
+          name: flex-odbc-binaries
+          path: artifacts
+
       - name: Install Java
-        if: needs.build.result == 'success' && matrix.key == 'java'
         uses: actions/setup-java@v6
         with:
           distribution: temurin
@@ -490,27 +496,8 @@ jobs:
           cache: maven
 
       - name: Test Java sample
-        if: needs.build.result == 'success' && matrix.key == 'java'
         run: mvn -B -f samples/java-sample/pom.xml verify
 
       - name: Cross-implementation host tiers over gRPC
-        if: needs.build.result == 'success'
         shell: pwsh
-        run: |
-          $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          $workspace = "${{ github.workspace }}"
-          $harness = Join-Path $workspace "artifacts\flex-odbc-test-harness.exe"
-          $dll = Join-Path $workspace "artifacts\flex_odbc_test.dll"
-          $prefix = '${{ matrix.sidecar_prefix }}'
-          $path = Join-Path $workspace '${{ matrix.sidecar_path }}'
-          if ($prefix) {
-            $sidecar = $prefix + ' "' + $path + '"'
-          } else {
-            $sidecar = '"' + $path + '"'
-          }
-
-          & $harness --dll $dll --sidecar $sidecar
-          if ($LASTEXITCODE -ne 0) { throw "base conformance failed" }
-          & $harness --dll $dll --replay --queries --sidecar $sidecar
-          if ($LASTEXITCODE -ne 0) { throw "replay/query conformance failed" }
+        run: .\scripts\sample-conformance.ps1 -SidecarPrefix 'java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar' -SidecarPath 'samples\java-sample\target\java-sidecar.jar'
