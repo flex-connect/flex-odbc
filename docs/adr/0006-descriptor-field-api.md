@@ -70,6 +70,28 @@ Landed in `5-sql-set-stmt-attr-app-desc`; the captured
 `set_stmt_attr_app_descriptor_assignment` now replays green. The
 `SQL_ATTR_IMP_ROW_DESC`/`SQL_ATTR_IMP_PARAM_DESC` `HY017` rule is unchanged.
 
+## Superseding note (2026-12-11): an executable parameter from a copied record
+
+The original `SQLCopyDesc` slice copied the target's field state only; it did
+not make a copied ARD binding usable by `SQLExecute` (`docs/deferred.md`,
+2026-12-06). The reference's *Copying Rows Between Tables* section defines the
+row-to-parameter use case but not how the copied record becomes parameter
+state, so the mapping is driver-defined. An APD target — the implicit APD or an
+explicitly allocated descriptor that may be associated as
+`SQL_ATTR_APP_PARAM_DESC` — now materializes a `ParameterBinding` for every
+copied record that presents both `SQL_DESC_DATA_PTR` and
+`SQL_DESC_INDICATOR_PTR`. The C-side fields are the copied record's
+`SQL_DESC_CONCISE_TYPE`, `SQL_DESC_DATA_PTR`, `SQL_DESC_OCTET_LENGTH`, and
+`SQL_DESC_INDICATOR_PTR`; the SQL-side fields are the IPD state a copy to the
+APD does not replace — a record already bound with `SQLBindParameter` keeps its
+parameter SQL type, kind, `ColumnSize`, and `DecimalDigits`, and an unbound
+record defaults them to the copied effective `SQL_DESC_TYPE`,
+`SQL_PARAM_INPUT`, 0, and 0. ARD, IRD, and IPD targets materialize nothing, a
+record without both pointers materializes nothing, and the field copy plus the
+`HY016`/`HY007`/`HY021` gates are unchanged. No wire change: execution already
+sends `repeated Parameter`. Landed in `2-sql-copy-desc-usable-binding`; the
+captured `copy_desc_ard_to_apd_executes_parameter` is now golden.
+
 ## Context
 
 ADR 0003 introduced `Descriptor` objects, explicit connection-scoped

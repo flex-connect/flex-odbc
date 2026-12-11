@@ -3471,11 +3471,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQLSetDescRec` call with the incoming `Type`/`Length`; a passing IPD write
   does not store `DATA_PTR`, and record 0/negative records stay `07009` with
   the IRD `HY016` first.
-- Remaining: `SQLCopyDesc` still copies `SQL_DESC_DATA_PTR` without calling
-  the helper; it is a separate queued task (D18). The SQLSetDescRec
-  consistency list's datetime/interval-code, precision, and scale bullets
-  are also deferred: the host record carries precision and scale, but the
-  check implements only the type and octet-length parts.
+- Resolved for `SQLCopyDesc` (2026-12-11,
+  `2-sql-copy-desc-usable-binding`): the copy runs the same
+  `check_data_ptr_record` helper on each copied record that presents
+  `SQL_DESC_DATA_PTR`, after the target IRD `HY016` and source IRD `HY007`
+  gates. The SQLSetDescRec consistency list's datetime/interval-code,
+  precision, and scale bullets are still deferred: the host record carries
+  precision and scale, but the check implements only the type and octet-length
+  parts.
 
 ## SQLSetDescFieldW (Phase 5)
 
@@ -3541,13 +3544,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   The target IRD `HY016` and source IRD `HY007` gates precede it, and
   `SQL_DESC_ALLOC_TYPE` is still not copied. Spec:
   `docs/test-specs/phase-5/sql-copy-desc.md` conflict 7.
-- Fixture state: `copy_desc_apd_to_ipd_data_ptr_inconsistent` is golden because
-  the host has no copy check yet; the implementation commit moves it to
-  `PENDING_REPLAY` with this deviation reason and keeps the consistent scenario
-  golden. `SQLSetDescRec` still copies `SQL_DESC_DATA_PTR` without the helper
-  and remains a separate queued task (D18).
+- Fixture state: `copy_desc_apd_to_ipd_data_ptr_inconsistent` is an explicit
+  `PENDING_REPLAY` entry with this deviation reason, and the consistent
+  scenario stays golden. `SQLSetDescRec` runs the shared check on its incoming
+  type and length; `SQLCopyDesc` runs it on each copied record that presents
+  `SQL_DESC_DATA_PTR` (`2-sql-copy-desc-usable-binding`).
 
-### 2026-12-06 — A copied ARD-to-APD descriptor is not usable for execution — open
+### 2026-12-06 — A copied ARD-to-APD descriptor is not usable for execution — resolved (2-sql-copy-desc-usable-binding)
 - Found by: odbc-reviewer, while reviewing `SQLCopyDesc` (Phase 5)
 - Observed: `Descriptor::copy_from` copies the source record state, but an
   ARD record carries a `ColumnBinding`, not the APD `ParameterBinding`. A copy
@@ -3561,6 +3564,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   guessed.
 - Needed: capture an execute-after-copy scenario, then map the copied binding
   into the APD's parameter state (and the reverse for IRD-to-IPD); deferred.
+- Resolved (2026-12-11, `2-sql-copy-desc-usable-binding`): the captured
+  `copy_desc_ard_to_apd_executes_parameter` defines the use case, and the host
+  rule in `docs/test-specs/phase-5/sql-copy-desc.md` materializes each copied
+  record that presents both `SQL_DESC_DATA_PTR` and `SQL_DESC_INDICATOR_PTR`
+  on an APD target as a `SQL_PARAM_INPUT` binding. The C side is the copied
+  record; the SQL side is a pre-copy `SQLBindParameter` binding when one
+  exists, otherwise the copied effective `SQL_DESC_TYPE` with
+  `SQL_PARAM_INPUT`, 0, and 0. The scenario is golden, with unit, SDK, and ABI
+  coverage.
 
 ## SQLSetDescRecW (Phase 5)
 

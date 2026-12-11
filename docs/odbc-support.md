@@ -108,7 +108,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLGetDescRec`, `SQLGetDescRecW` | Supported | Record reads over explicit and implicit descriptors; the captured IRD deviations remain `PENDING_REPLAY`. |
 | `SQLSetDescField`, `SQLSetDescFieldW` | Supported | Header and record writes; the IPD `SQL_DESC_NAME` is read/write per the reference; a `SQL_DESC_DATA_PTR` write on an ARD, APD, explicit application descriptor, or IPD runs the reference consistency check (`HY021`), and an IPD write forces the check without storing the pointer. |
 | `SQLSetDescRec` | Partial | ANSI only (the reference defines no wide form). Every call runs the `SQL_DESC_DATA_PTR` consistency check on the incoming type and length (`HY021`); a passing IPD write does not store the pointer. `SubType` is not stored; an IRD target is `HY016`. |
-| `SQLCopyDesc` | Partial | Copies every field except `SQL_DESC_ALLOC_TYPE`; copying a record with `SQL_DESC_DATA_PTR` runs the target's consistency check (`HY021`). A copied ARD-to-APD binding is not usable for execution (`docs/deferred.md`). |
+| `SQLCopyDesc` | Supported | Copies every field except `SQL_DESC_ALLOC_TYPE`; copying a record with `SQL_DESC_DATA_PTR` runs the target's consistency check (`HY021`). An APD target also materializes each copied record that presents both `SQL_DESC_DATA_PTR` and `SQL_DESC_INDICATOR_PTR` as an executable `SQL_PARAM_INPUT` binding (the copied C type/pointers/length; the retained or copied-SQL-type SQL side), so an ARD-to-APD copy is usable by `SQLExecute`. |
 
 ## Statement and connection attributes
 

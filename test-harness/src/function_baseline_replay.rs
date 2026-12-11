@@ -524,10 +524,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "bind_col_default_wvarchar_deviation",
         "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI text); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
     ),
-    (
-        "copy_desc_ard_to_apd_executes_parameter",
-        "the copied ARD binding is not yet an executable parameter: SQLExecute sends 0 parameters for 1 marker (07002); the implementation commit materializes the copied record and moves this to the golden array (docs/deferred.md)",
-    ),
 ];
 
 /// Whether the replay policy admits a scenario.
@@ -3692,6 +3688,7 @@ mod tests {
                 "connect_truncated_output",
                 "copy_desc_apd_to_ipd_data_ptr_consistent",
                 "copy_desc_ard_to_apd",
+                "copy_desc_ard_to_apd_executes_parameter",
                 "copy_desc_ard_to_explicit_descriptor",
                 "copy_desc_explicit_to_explicit_round_trip",
                 "copy_desc_ird_to_ipd_after_execute",
