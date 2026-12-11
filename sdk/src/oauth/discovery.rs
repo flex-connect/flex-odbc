@@ -22,6 +22,9 @@ use crate::odbc::auth::AuthError;
 /// decision 6). It has no configuration key.
 const DISCOVERY_TTL: Duration = Duration::from_secs(300);
 
+/// The fixed entry bound, the same as the persistent token store's cap.
+const MAX_ENTRIES: usize = crate::oauth::protected_store::MAX_ENTRIES;
+
 /// The endpoints discovery supplies.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct DiscoveryMetadata {
@@ -196,7 +199,9 @@ impl DiscoveryCache {
     }
 
     /// Store a successful fetch and return it. `fetched_at` is the clock
-    /// reading taken after the fetch completed.
+    /// reading taken after the fetch completed. The map is kept at
+    /// [`MAX_ENTRIES`] by evicting the entry with the smallest `fetched_at`,
+    /// never the one just stored.
     fn store(
         &self,
         key: &str,
@@ -204,16 +209,27 @@ impl DiscoveryCache {
         fetched_at: Duration,
     ) -> Result<DiscoveryMetadata, AuthError> {
         if let Ok(metadata) = &result {
-            self.entries
+            let mut entries = self
+                .entries
                 .lock()
-                .unwrap_or_else(|poisoned| poisoned.into_inner())
-                .insert(
-                    key.to_owned(),
-                    CacheEntry {
-                        metadata: metadata.clone(),
-                        fetched_at,
-                    },
-                );
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
+            entries.insert(
+                key.to_owned(),
+                CacheEntry {
+                    metadata: metadata.clone(),
+                    fetched_at,
+                },
+            );
+            if entries.len() > MAX_ENTRIES {
+                let victim = entries
+                    .iter()
+                    .filter(|(candidate, _)| candidate.as_str() != key)
+                    .min_by_key(|(_, entry)| entry.fetched_at)
+                    .map(|(candidate, _)| candidate.as_str().to_owned());
+                if let Some(victim) = victim {
+                    entries.remove(&victim);
+                }
+            }
         }
         result
     }
@@ -1493,5 +1509,76 @@ mod tests {
             vec![url.to_owned(), url.to_owned()],
             "the re-fetch repeats the exact discovery URL, not an issuer URL"
         );
+    }
+
+    #[test]
+    fn discovery_cache_entries_are_bounded_to_the_cap() {
+        let cache = DiscoveryCache::new();
+        for index in 0..64 + 16 {
+            let issuer = format!("issuer-{index}");
+            let metadata = DiscoveryMetadata {
+                issuer: issuer.clone(),
+                authorization_endpoint: None,
+                token_endpoint: format!("https://{issuer}/token"),
+                device_authorization_endpoint: None,
+            };
+            cache
+                .store(&issuer, Ok(metadata), Duration::from_secs(index as u64 + 1))
+                .expect("a successful store");
+        }
+        assert_eq!(cache.entries.lock().unwrap().len(), 64);
+    }
+
+    #[test]
+    fn discovery_cache_evicts_the_oldest_entry_at_the_cap() {
+        let cache = DiscoveryCache::new();
+        let oldest = "issuer-oldest";
+        cache
+            .store(
+                oldest,
+                Ok(DiscoveryMetadata {
+                    issuer: oldest.to_owned(),
+                    authorization_endpoint: None,
+                    token_endpoint: "https://oldest/token".to_owned(),
+                    device_authorization_endpoint: None,
+                }),
+                Duration::from_secs(1),
+            )
+            .expect("a successful store");
+        for index in 0..63_u64 {
+            let issuer = format!("issuer-{index}");
+            cache
+                .store(
+                    &issuer,
+                    Ok(DiscoveryMetadata {
+                        issuer: issuer.clone(),
+                        authorization_endpoint: None,
+                        token_endpoint: format!("https://{issuer}/token"),
+                        device_authorization_endpoint: None,
+                    }),
+                    Duration::from_secs(1000 + index),
+                )
+                .expect("a successful store");
+        }
+        for index in 0..16_u64 {
+            let issuer = format!("issuer-late-{index}");
+            cache
+                .store(
+                    &issuer,
+                    Ok(DiscoveryMetadata {
+                        issuer: issuer.clone(),
+                        authorization_endpoint: None,
+                        token_endpoint: format!("https://{issuer}/token"),
+                        device_authorization_endpoint: None,
+                    }),
+                    Duration::from_secs(2000 + index),
+                )
+                .expect("a successful store");
+        }
+        assert!(
+            !cache.entries.lock().unwrap().contains_key(oldest),
+            "the oldest entry is evicted first"
+        );
+        assert_eq!(cache.entries.lock().unwrap().len(), 64);
     }
 }

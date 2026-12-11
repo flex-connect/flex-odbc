@@ -102,6 +102,14 @@ pub(crate) trait ProtectedTokenStore {
   `invalid_grant` calls `delete` before the decision-6 fallback. These are the
   only cache-initiated calls to the seam; store-internal deletion during load
   validation and the write-time prune stays inside the adapter.
+- The in-memory tier is bounded at `MAX_ENTRIES` (64), the same bound as the
+  persistent store. On insert the entry with the smallest `expires_at` is
+  evicted, never the entry just inserted, so an unknown or expired entry goes
+  first and eviction runs the zeroizing `Drop`. Idle per-key flight locks are
+  pruned on every acquisition; a flight a holder or waiter still holds is never
+  removed, preserving single-flight. Behavior below the bound is unchanged, and
+  the discovery metadata cache applies the same 64-entry bound, evicting the
+  oldest `fetched_at`.
 
 ### Partitions and payload
 
