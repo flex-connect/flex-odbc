@@ -3706,7 +3706,9 @@ fn attributes_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(noscan, SQL_NOSCAN_ON as u32);
-        // Bookmarks on is optional feature not implemented.
+        // Bookmarks on is optional feature not implemented. SQL_UB_FIXED is
+        // the ODBC 2.x alias of SQL_UB_ON (1), and SQL_UB_VARIABLE (2) is the
+        // other defined on value.
         assert_eq!(
             set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
             SQL_ERROR
@@ -3714,6 +3716,23 @@ fn attributes_through_the_dll() {
         assert_eq!(
             diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
             *b"HYC00"
+        );
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, 2usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        // An undefined bookmarks value is an illegal value.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, 99usize as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HY024"
         );
         // A positive keyset size warns 01S02 and reads back the substituted 0.
         assert_eq!(
@@ -5300,6 +5319,14 @@ fn wide_attributes_through_the_dll() {
         assert_eq!(noscan, SQL_NOSCAN_ON as u32);
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"HYC00"
+        );
+        assert_eq!(
+            set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, 2usize as *mut c_void, 0),
             SQL_ERROR
         );
         assert_eq!(

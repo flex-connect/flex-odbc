@@ -76,6 +76,7 @@ public final class CsvBackend implements SidecarBackend {
     private static final long SQL_ASYNC_ENABLE_ON = 1;
     private static final long SQL_UB_OFF = 0;
     private static final long SQL_UB_ON = 1;
+    private static final long SQL_UB_VARIABLE = 2;
 
     private final QueryEvaluator evaluator;
     private final Map<Long, Boolean> connections = new HashMap<>();
@@ -872,7 +873,7 @@ public final class CsvBackend implements SidecarBackend {
                     store.put(attribute, value);
                     return ResponseFactory.attributeSuccess(null);
                 }
-                return value == SQL_UB_ON
+                return value == SQL_UB_ON || value == SQL_UB_VARIABLE
                         ? ResponseFactory.attributeFailure(
                             "HYC00", "bookmarks are not implemented")
                         : ResponseFactory.attributeFailure(

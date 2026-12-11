@@ -127,6 +127,7 @@ const SQL_ASYNC_ENABLE_OFF: u64 = 0;
 const SQL_ASYNC_ENABLE_ON: u64 = 1;
 const SQL_UB_OFF: u64 = 0;
 const SQL_UB_ON: u64 = 1;
+const SQL_UB_VARIABLE: u64 = 2;
 
 /// Rows the mock-only `many_rows` query returns, for bounded static pages.
 const MANY_ROW_COUNT: usize = 250;
@@ -3399,7 +3400,9 @@ fn set_attribute_value(
                 store.insert(attribute, value);
                 AttributeOutcome::Ok(None)
             }
-            SQL_UB_ON => AttributeOutcome::Failed("HYC00", "bookmarks are not implemented"),
+            SQL_UB_ON | SQL_UB_VARIABLE => {
+                AttributeOutcome::Failed("HYC00", "bookmarks are not implemented")
+            }
             _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_USE_BOOKMARKS value"),
         },
         SQL_ATTR_ASYNC_ENABLE => match value {

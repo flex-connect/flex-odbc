@@ -77,9 +77,15 @@ public class AttributePolicyTests
         Assert.True(Set(backend, connectionId, SqlAttrNoscan, 1).Success);
         Assert.Equal(1ul, Get(backend, connectionId, SqlAttrNoscan).Integer);
 
-        AttributeResponse reply = Set(backend, connectionId, SqlAttrUseBookmarks, 1);
+        foreach (ulong value in new ulong[] { 1, 2 })
+        {
+            AttributeResponse bookmarks = Set(backend, connectionId, SqlAttrUseBookmarks, value);
+            Assert.False(bookmarks.Success);
+            Assert.Equal("HYC00", bookmarks.SqlState);
+        }
+        AttributeResponse reply = Set(backend, connectionId, SqlAttrUseBookmarks, 99);
         Assert.False(reply.Success);
-        Assert.Equal("HYC00", reply.SqlState);
+        Assert.Equal("HY024", reply.SqlState);
         Assert.Equal(0ul, Get(backend, connectionId, SqlAttrUseBookmarks).Integer);
 
         reply = Set(backend, connectionId, SqlAttrAsyncEnable, 1);

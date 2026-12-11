@@ -39,6 +39,7 @@ public sealed class CsvBackend : ISidecarBackend
     private const ulong SqlAsyncEnableOn = 1;
     private const ulong SqlUbOff = 0;
     private const ulong SqlUbOn = 1;
+    private const ulong SqlUbVariable = 2;
 
     private readonly QueryEvaluator evaluator;
     private readonly Dictionary<ulong, bool> connections = new();
@@ -957,7 +958,7 @@ public sealed class CsvBackend : ISidecarBackend
                     store[attribute] = value;
                     return ResponseFactory.AttributeSuccess(null);
                 }
-                return value == SqlUbOn
+                return value is SqlUbOn or SqlUbVariable
                     ? ResponseFactory.AttributeFailure("HYC00", "bookmarks are not implemented")
                     : ResponseFactory.AttributeFailure(
                         "HY024",

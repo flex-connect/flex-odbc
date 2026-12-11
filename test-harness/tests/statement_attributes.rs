@@ -9,6 +9,10 @@
 
 use flex_odbc_test_harness::*;
 
+/// The ODBC 2.x bookmark values the SDK constant set does not export.
+const SQL_UB_FIXED: isize = 1;
+const SQL_UB_VARIABLE: isize = 2;
+
 fn set_attribute(stmt: SQLHSTMT, attribute: SQLINTEGER, value: isize) -> SQLRETURN {
     // SAFETY: the statement handle is live and integer attributes are passed by
     // value in ValuePtr.
@@ -601,7 +605,8 @@ fn statement_attributes_forwarded() {
     );
     assert_eq!(get_uinteger(stmt, SQL_ATTR_NOSCAN), (SQL_SUCCESS, 1));
 
-    // USE_BOOKMARKS and ASYNC_ENABLE accept only the off value.
+    // USE_BOOKMARKS and ASYNC_ENABLE accept only the off value; every defined
+    // on value is HYC00.
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
         SQL_ERROR
@@ -698,7 +703,7 @@ fn statement_attributes_forwarded() {
     // An out-of-set value is HY024 on set.
     for (attribute, value) in [
         (SQL_ATTR_NOSCAN, 2),
-        (SQL_ATTR_USE_BOOKMARKS, 2),
+        (SQL_ATTR_USE_BOOKMARKS, 99),
         (SQL_ATTR_ASYNC_ENABLE, 2),
         (SQL_ATTR_ENABLE_AUTO_IPD, 2),
     ] {
@@ -715,6 +720,42 @@ fn statement_attributes_forwarded() {
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "unknown attribute");
     assert_eq!(get_uinteger(stmt, 9999).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "unknown attribute get");
+
+    assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+    assert_eq!(disconnect(dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+/// `USE_BOOKMARKS`: the defined on values are `HYC00`, off stores and reads
+/// back 0, and an undefined value is `HY024`.
+#[test]
+fn stmt_attr_forwarded_use_bookmarks_on() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect_dbc(dbc);
+    let stmt = new_statement(dbc);
+
+    for value in [SQL_UB_ON, SQL_UB_FIXED, SQL_UB_VARIABLE] {
+        assert_eq!(
+            set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, value),
+            SQL_ERROR,
+            "bookmarks value {value}"
+        );
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "bookmarks on");
+    }
+
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+
+    assert_eq!(set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, 99), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "undefined bookmarks value");
 
     assert_eq!(free_handle(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
     assert_eq!(disconnect(dbc), SQL_SUCCESS);

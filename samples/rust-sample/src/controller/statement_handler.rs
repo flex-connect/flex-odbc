@@ -265,9 +265,14 @@ mod tests {
         assert!(set(&mut backend, id, SQL_ATTR_NOSCAN, 1).success);
         assert_eq!(integer_value(&get(&mut backend, id, SQL_ATTR_NOSCAN)), 1);
 
-        let reply = set(&mut backend, id, SQL_ATTR_USE_BOOKMARKS, 1);
+        for value in [1, 2] {
+            let reply = set(&mut backend, id, SQL_ATTR_USE_BOOKMARKS, value);
+            assert!(!reply.success);
+            assert_eq!(reply.sql_state, "HYC00");
+        }
+        let reply = set(&mut backend, id, SQL_ATTR_USE_BOOKMARKS, 99);
         assert!(!reply.success);
-        assert_eq!(reply.sql_state, "HYC00");
+        assert_eq!(reply.sql_state, "HY024");
         assert_eq!(
             integer_value(&get(&mut backend, id, SQL_ATTR_USE_BOOKMARKS)),
             0

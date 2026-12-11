@@ -48,6 +48,7 @@ const SQL_ASYNC_ENABLE_OFF: u64 = 0;
 const SQL_ASYNC_ENABLE_ON: u64 = 1;
 const SQL_UB_OFF: u64 = 0;
 const SQL_UB_ON: u64 = 1;
+const SQL_UB_VARIABLE: u64 = 2;
 
 /// A CSV-backed backend with an in-memory connection table.
 #[derive(Debug)]
@@ -903,7 +904,7 @@ fn set_attribute_policy(
                 store.insert(attribute, value);
                 ResponseFactory::attribute_success(None)
             }
-            SQL_UB_ON => {
+            SQL_UB_ON | SQL_UB_VARIABLE => {
                 ResponseFactory::attribute_failure("HYC00", "bookmarks are not implemented")
             }
             _ => {

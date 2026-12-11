@@ -82,9 +82,14 @@ class AttributePolicyTest {
         assertTrue(set(backend, connectionId, SQL_ATTR_NOSCAN, 1).getSuccess());
         assertEquals(1L, get(backend, connectionId, SQL_ATTR_NOSCAN).getInteger());
 
-        AttributeResponse reply = set(backend, connectionId, SQL_ATTR_USE_BOOKMARKS, 1);
+        for (long value : new long[] {1, 2}) {
+            AttributeResponse bookmarks = set(backend, connectionId, SQL_ATTR_USE_BOOKMARKS, value);
+            assertFalse(bookmarks.getSuccess());
+            assertEquals("HYC00", bookmarks.getSqlState());
+        }
+        AttributeResponse reply = set(backend, connectionId, SQL_ATTR_USE_BOOKMARKS, 99);
         assertFalse(reply.getSuccess());
-        assertEquals("HYC00", reply.getSqlState());
+        assertEquals("HY024", reply.getSqlState());
         assertEquals(0L, get(backend, connectionId, SQL_ATTR_USE_BOOKMARKS).getInteger());
 
         reply = set(backend, connectionId, SQL_ATTR_ASYNC_ENABLE, 1);
