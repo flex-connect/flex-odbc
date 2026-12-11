@@ -376,8 +376,8 @@ approximate-to-decimal values remain `HYC00`; a data-at-execution bind is
 accepted, but execution data-at-execution is `HYC00` because
 `SQLParamData`/`SQLPutData` are not exported. See "Conflicts / pending".
 
-The parameter-capture slice adds the `SQLBindParameter` P/Invoke wrapper and
-`ScenarioContext.BindParameter` arguments the captured scenarios need, appends
+The parameter-capture slice adds the `SQLBindParameter` wrapper constants and
+the `ScenarioContext.BindParameter` arguments the captured scenarios need, appends
 22 scenarios to `tools/sqlserver-baseline/Scenarios/BindScenarios.cs`, and
 regenerates `test-data/expected/function-baselines.json` against SQL Server
 2022 through the legacy `SQLSRV32` driver (`capturedWith` records the detected
@@ -635,8 +635,8 @@ only on `return`.
 
 - The separate Phase 0 marker fixture (`docs/test-specs/phase-0/sql-prepare.md`)
   adds seven `ScenarioDefinition`s and `REQUIRED_SCENARIOS` entries; they are
-  flex/portable and auto-pending on the `SQLNumParams`/`SQLDescribeParam` replay
-  mappings, so the golden list is unchanged there. The
+  flex/portable and replay green on the existing `SQLNumParams`/
+  `SQLDescribeParam` mappings, so this slice adds no golden entry for them. The
   character-to-exact-numeric and character-to-timestamp slice adds no
   `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no golden-list or
   `PENDING_REPLAY` change.

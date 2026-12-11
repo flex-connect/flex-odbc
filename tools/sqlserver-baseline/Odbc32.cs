@@ -126,10 +126,8 @@ internal static class Odbc
 
     internal const long SQL_NULL_DATA = -1;
     internal const long SQL_NO_TOTAL = -4;
-    // Length/indicator values from um/sql.h and the SQL_DATA_AT_EXEC macro.
+    // The data-at-execution indicator from um/sql.h.
     internal const long SQL_DATA_AT_EXEC = -2;
-    internal const long SQL_DEFAULT_PARAM = -5;
-    internal const long SQL_LEN_DATA_AT_EXEC_OFFSET = -100;
 
     internal const short SQL_DIAG_NUMBER = 2;
     // The cursor row-count header field (um/sqlext.h). It is an SQLLEN and its
