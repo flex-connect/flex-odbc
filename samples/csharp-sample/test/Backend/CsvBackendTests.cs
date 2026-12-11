@@ -521,6 +521,12 @@ public class CsvBackendTests
     public void DescribeParamAnswersAfterASuccessfulDirectExecute()
     {
         (CsvBackend backend, ulong connectionId) = Connected();
+        // A prior prepare on the same statement must not answer the describe:
+        // its two markers would otherwise make parameter 2 valid.
+        Assert.True(backend.Prepare(
+            connectionId,
+            1,
+            "select customer_id from customers where customer_id = ? and name = ?").Success);
         OperationResponse executed = backend.ExecDirect(
             connectionId,
             1,
@@ -610,12 +616,12 @@ public class CsvBackendTests
     }
 
     [Fact]
-    public void ExecuteClearsTheCatalogCursorForANonQuery()
+    public void ExecDirectClearsThePreparedStatement()
     {
         (CsvBackend backend, ulong connectionId) = Connected();
         Assert.True(backend.Prepare(connectionId, 1, "set nocount on").Success);
-        // A direct execution after prepare installs a query cursor while
-        // the prepared statement stays in place.
+        // A direct execution replaces the prepared state, so a later execute
+        // is HY010 even though a direct cursor is open.
         Assert.True(backend.ExecDirect(
             connectionId,
             1,
@@ -623,8 +629,7 @@ public class CsvBackendTests
             1).Success);
         Assert.NotEmpty(backend.Fetch(connectionId, 1, 0).Page.Rows);
 
-        Assert.True(backend.Execute(connectionId, 1, 0).Success);
-        Assert.Empty(backend.Fetch(connectionId, 1, 0).Page.Rows);
+        Assert.Equal("HY010", backend.Execute(connectionId, 1, 0).SqlState);
     }
 
     [Fact]

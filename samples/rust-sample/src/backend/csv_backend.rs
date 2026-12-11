@@ -345,6 +345,7 @@ impl Backend for CsvBackend {
             return ResponseFactory::failure("08003", "connection not open");
         }
         let original_query = query;
+        self.prepared.remove(&(connection_id, statement_id));
         self.direct_executed.remove(&(connection_id, statement_id));
         let query = match substitute_parameters(query, parameters) {
             Ok(query) => query,
@@ -1486,6 +1487,17 @@ mod tests {
     #[test]
     fn describe_param_answers_after_a_successful_direct_execute() {
         let (mut backend, id) = connected();
+        // A prior prepare on the same statement must not answer the describe:
+        // its two markers would otherwise make parameter 2 valid.
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select customer_id from customers where customer_id = ? and name = ?",
+                )
+                .success
+        );
         let executed = backend.exec_direct(
             id,
             1,
@@ -1593,11 +1605,11 @@ mod tests {
     }
 
     #[test]
-    fn execute_clears_the_catalog_cursor_for_a_non_query() {
+    fn exec_direct_clears_the_prepared_statement() {
         let (mut backend, id) = connected();
         assert!(backend.prepare(id, 1, "set nocount on").success);
-        // A direct execution after prepare installs a query cursor while the
-        // prepared statement stays in place.
+        // A direct execution replaces the prepared state, so a later execute
+        // is HY010 even though a direct cursor is open.
         assert!(
             backend
                 .exec_direct(
@@ -1611,8 +1623,7 @@ mod tests {
         );
         assert!(!backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
 
-        assert!(backend.execute(id, 1, &[], 0).success);
-        assert!(backend.fetch(id, 1, 0).page.expect("page").rows.is_empty());
+        assert_eq!(backend.execute(id, 1, &[], 0).sql_state, "HY010");
     }
 
     #[test]

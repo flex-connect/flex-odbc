@@ -4612,8 +4612,11 @@ impl MockState {
                     }
                     Ok(query) => {
                         // A new direct execution replaces the statement's
-                        // retained text; only a successful reply retains the
-                        // original query (before substitution).
+                        // prepared and retained text; only a successful reply
+                        // retains the original query (before substitution).
+                        session
+                            .prepared
+                            .remove(&(exec.connection_id, exec.statement_id));
                         session
                             .direct_executed
                             .remove(&(exec.connection_id, exec.statement_id));

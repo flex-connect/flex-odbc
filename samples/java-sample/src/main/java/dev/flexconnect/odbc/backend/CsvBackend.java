@@ -299,6 +299,7 @@ public final class CsvBackend implements SidecarBackend {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
+        prepared.remove(new Key(connectionId, statementId));
         directExecuted.remove(new Key(connectionId, statementId));
         String substituted;
         try {

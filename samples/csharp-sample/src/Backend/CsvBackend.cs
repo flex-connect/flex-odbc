@@ -284,6 +284,7 @@ public sealed class CsvBackend : ISidecarBackend
         }
 
         string substituted;
+        prepared.Remove((connectionId, statementId));
         directExecuted.Remove((connectionId, statementId));
         try
         {
