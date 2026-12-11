@@ -251,3 +251,122 @@ Do not edit these in the fixture commit; name them in the implementation.
   failure still … tears down" predates this task; the ADR 0002 §4 amendment
   above supersedes it for the cancel-ack arm. Record the change when the ADR is
   amended.
+
+## Task `2-sample-cancel-interruptible` — sample backends interrupt under cancel
+
+Task-scoped addition to the frozen `7-sqlcancel-statement` contract. Scope: the
+Rust, C#, and Java CSV sample backends become interruptible when a statement
+cancel trips the server SDK's per-call cancellation token. Wire-neutral: no
+`proto/*.proto` change, no host change, and no protocol-version bump; the
+existing `CancelRequest`/`CancelResponse` interception and
+`HelloResponse.supports_cancel` gate stay exactly as the parent spec defines
+them. This is a **spec-only fixture** (precedent: the parent spec and
+`docs/test-specs/phase-7/grpc-conformance.md`): no `ScenarioDefinition`, no
+`REQUIRED_SCENARIOS` change, no `test-data/expected/*` or baseline-JSON change,
+and no `PENDING_REPLAY` or golden-list change. There is no SQL Server capture;
+the oracle is the deterministic tests below. The parent Reference digest is
+reused verbatim; nothing here needs another page fetch.
+
+### Contract (architect-settled)
+
+- The Rust shared crate `flex_odbc_server` adds a cloneable `CancelToken`
+  (`is_cancelled()`) and a back-compatible defaulted
+  `SessionHandler::call_with_cancel(request, token)` that defaults to
+  `call(request)`; `SessionSlot::cancel` trips the token in addition to the
+  existing async signal. `crates/flex-odbc-server/src/` is an **approved touch
+  extension of this task**. The C# and Java in-sample server SDKs extend their
+  `CallRegistration`/dispatch the same way. A sidecar that does not use the
+  token keeps today's behavior.
+- The sample dispatch passes the token through the router to the CSV backend.
+  Every loop that iterates source rows or page rows checks it at least once per
+  row and before returning a page. When it trips, the operation returns
+  `success=false`, `status = Error`, `sql_state="HY008"`,
+  `error_message="the operation was cancelled"`, with no `Result` and no
+  `Page`, leaving the statement's prior state unchanged. It must stop within one
+  check interval: it must not scan the rest of the source or build the rest of
+  the page.
+- Late-result rule unchanged: an operation that completes before the token
+  trips returns its normal reply; the cancel caller then observes the existing
+  SDK `success=false`/`HY008` ("the operation completed before the cancel
+  arrived") and the session stays usable.
+- Same observable behavior in all three samples; tests are deterministic, using
+  an injectable cancellation-token double rather than wall-clock timing.
+
+### Scenarios
+
+One line each; the parenthesized token is the required test location.
+
+- `rust_backend_cancelled_scan_returns_hy008_with_no_page` - a token double whose `is_cancelled()` counts observations and trips after N, over a generated source larger than the trip point, makes `exec_direct`/`execute`/`fetch` return `success=false`, `status = Error`, `HY008`, no `Result`/`Page`, and the walk stops within one check interval (at most N + 1 observations) instead of scanning the rest or building the page (`samples/rust-sample/src/backend/csv_backend.rs` tests).
+- `csharp_backend_cancelled_scan_returns_hy008_with_no_page` - the same deterministic token-double test for `ExecDirect`/`Execute`/`Fetch` (`samples/csharp-sample/test/Backend/CsvBackendTests.cs`).
+- `java_backend_cancelled_scan_returns_hy008_with_no_page` - the same deterministic token-double test for `execDirect`/`execute`/`fetch` (`samples/java-sample/src/test/java/dev/flexconnect/odbc/backend/CsvBackendTest.java`).
+- `rust_backend_untripped_token_returns_the_normal_page` - an untripped token double returns the normal `Result`/`Page` for the same call, and the observation count shows the loop ran to the end (`samples/rust-sample/src/backend/csv_backend.rs` tests).
+- `csharp_backend_untripped_token_returns_the_normal_page` - same for C# (`samples/csharp-sample/test/Backend/CsvBackendTests.cs`).
+- `java_backend_untripped_token_returns_the_normal_page` - same for Java (`samples/java-sample/src/test/java/dev/flexconnect/odbc/backend/CsvBackendTest.java`).
+- `rust_backend_cancel_leaves_the_prior_statement_state_unchanged` - a tripped token on an operation that would replace a prior cursor returns `HY008` and the prior cursor/result is still fetchable (`samples/rust-sample/src/backend/csv_backend.rs` tests).
+- `csharp_backend_cancel_leaves_the_prior_statement_state_unchanged` - same for C# (`samples/csharp-sample/test/Backend/CsvBackendTests.cs`).
+- `java_backend_cancel_leaves_the_prior_statement_state_unchanged` - same for Java (`samples/java-sample/src/test/java/dev/flexconnect/odbc/backend/CsvBackendTest.java`).
+- `mock_scan_mode_observes_the_sdk_token_and_the_session_survives` - a new mock scan mode drives a generated scan through `call_with_cancel`, appends a report line showing the token was observed and the walk stopped, the original call returns `HY008`, and a follow-up `select 1` succeeds, proving the session survives (`test-harness/tests/cancel.rs`, `test-harness/src/bin/mock_sidecar.rs`).
+
+### Expected outcomes
+
+| Call | Return | SQLSTATE | Reply shape / state |
+|---|---|---|---|
+| backend `exec_direct`/`execute`/`fetch`, tripped token double | `success=false` | `HY008` | `status = Error`, message "the operation was cancelled", no `Result`, no `Page`, prior statement state unchanged, walk stops within one check interval |
+| backend `exec_direct`/`execute`/`fetch`, untripped token double | normal success | none | normal `Result`/`Page` (the operation completed before any cancel) |
+| host original execute/fetch after the SDK token trips and the call is cancelled | `SQL_ERROR` on the statement | `HY008` | session survives; a follow-up query succeeds |
+| mock scan mode observation then follow-up query | observation report line; follow-up `SQL_SUCCESS` | none | session alive; the cancelled call returns no page/result |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new. The backend tests call the sample
+  backends directly with a token double; the harness test uses the existing
+  `alloc_handle`, `driver_connect`, `exec_direct`, `fetch`, `cancel`,
+  `cancel_handle`, `diagnostics`, and `free_handle`.
+- Replay test location and scenario filter: see the locations in each scenario.
+  The harness test is in `test-harness/tests/cancel.rs`; the new mock scan mode
+  lives beside the existing `cancel-*` modes in
+  `test-harness/src/bin/mock_sidecar.rs`.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Assertions: return code, `sql_state`, `status`, the absence of `Result`/`Page`,
+  the token double's observation count, the statement's prior state, and
+  session survival. No `step_matches`; there is no captured baseline.
+- Classification: spec-only. There is no `ScenarioDefinition`, so
+  `replay`/`portability` do not apply. Every scenario is replayed green by
+  construction:
+  - `rust_backend_cancelled_scan_returns_hy008_with_no_page` - green (sample backend unit test).
+  - `csharp_backend_cancelled_scan_returns_hy008_with_no_page` - green (sample backend unit test).
+  - `java_backend_cancelled_scan_returns_hy008_with_no_page` - green (sample backend unit test).
+  - `rust_backend_untripped_token_returns_the_normal_page` - green (sample backend unit test).
+  - `csharp_backend_untripped_token_returns_the_normal_page` - green (sample backend unit test).
+  - `java_backend_untripped_token_returns_the_normal_page` - green (sample backend unit test).
+  - `rust_backend_cancel_leaves_the_prior_statement_state_unchanged` - green (sample backend unit test).
+  - `csharp_backend_cancel_leaves_the_prior_statement_state_unchanged` - green (sample backend unit test).
+  - `java_backend_cancel_leaves_the_prior_statement_state_unchanged` - green (sample backend unit test).
+  - `mock_scan_mode_observes_the_sdk_token_and_the_session_survives` - green (SDK conformance test against the mock).
+
+### Docs the coder updates in the implementation commit
+
+- `docs/odbc-support.md` `SQLCancel`/`SQLCancelHandle` row: state that the
+  sample CSV backends now observe the per-call token and return `HY008`, while
+  the observable behavior is unchanged.
+- `docs/deferred.md` 2026-12-09 entry "The Rust, C#, and Java CSV backends remain
+  non-interruptible under statement cancel": resolve it with this task and the
+  implementation date (2026-12-11), noting that the backends now check the token.
+- `crates/flex-odbc-server/src/lib.rs` application-surface docs: add
+  `CancelToken` and `SessionHandler::call_with_cancel` to the exported-surface
+  list and document the default-to-`call` compatibility.
+- Sample README/comment lines that say a backend cannot interrupt, if they
+  become false: `samples/rust-sample/README.md` ("The CSV handler is blocking
+  and cannot interrupt a running query; a late result is discarded") and the
+  `supports_cancel` comment in
+  `samples/rust-sample/src/view/response_factory.rs` (`hello`); check the C# and
+  Java README/`hello` equivalents.
+- `crates/flex-odbc-server/src/` is an approved touch extension of this task.
+
+### Conflicts / pending
+
+- No reference/capture conflict: the parent Reference digest already defines
+  `HY008` for a successful cancel and the normal result when the operation
+  finished first. Only backend internals change; the wire, host, and SQLSTATEs
+  are unchanged. No baseline or expected file is touched, and no
+  `PENDING_REPLAY` entry is added or removed.
