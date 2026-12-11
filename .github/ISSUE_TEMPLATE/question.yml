@@ -1,0 +1,38 @@
+name: Question
+description: Ask how to use flex-odbc or write a sidecar.
+title: "[Question] "
+labels:
+  - question
+body:
+  - type: markdown
+    attributes:
+      value: |
+        The [README](https://github.com/flex-connect/flex-odbc/blob/main/README.md), [BUILD.md](https://github.com/flex-connect/flex-odbc/blob/main/BUILD.md), [DEVELOPMENT.md](https://github.com/flex-connect/flex-odbc/blob/main/DEVELOPMENT.md), [sidecar guide](https://github.com/flex-connect/flex-odbc/blob/main/docs/sidecar-guide.md), and [supported-entrypoint matrix](https://github.com/flex-connect/flex-odbc/blob/main/docs/odbc-support.md) answer many questions.
+  - type: textarea
+    id: question
+    attributes:
+      label: Question
+      description: What you are trying to do, and where you are stuck.
+    validations:
+      required: true
+  - type: textarea
+    id: tried
+    attributes:
+      label: What you have tried
+      description: The documentation you read, and any configuration or code you tried.
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment
+      description: The flex-odbc commit or release, Windows version, and sidecar language and runtime.
+    validations:
+      required: false
+  - type: checkboxes
+    id: before-submitting
+    attributes:
+      label: Before submitting
+      options:
+        - label: I checked the documentation above and the open issues for an answer.
+          required: true
