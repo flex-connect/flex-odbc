@@ -7,7 +7,8 @@
 //! and `free_connect` frames from `release_connection`. Their replies are
 //! discarded, so they run under a fixed 1 s host teardown deadline regardless
 //! of `SQL_ATTR_CONNECTION_TIMEOUT` (including 0). `SQLDisconnect` is a user
-//! operation: it keeps the DBC attribute, and 0 still means no deadline.
+//! operation: it keeps the DBC attribute, and 0 still means no deadline. Its
+//! expiry posts the reference's `HYT01` and leaves the connection active.
 //!
 //! A SQL Server capture cannot express a hung sidecar, so the cases live here
 //! with the mock's `hang-<operation>` fault modes. The mock's bounded hold is
@@ -187,9 +188,11 @@ fn free_connect_notification_is_bounded_by_the_fixed_teardown_deadline() {
 }
 
 /// `SQLDisconnect` is a user operation: it keeps the DBC
-/// `SQL_ATTR_CONNECTION_TIMEOUT`. With 1 s it reports the current
-/// transport-failure diagnostic (`08S01`) under the attribute deadline; the
-/// default is 0 (no deadline, which may block).
+/// `SQL_ATTR_CONNECTION_TIMEOUT`. With 1 s an expiry posts the reference's
+/// `HYT01` under the attribute deadline and leaves the connection active: the
+/// DBC reports `SQL_CD_FALSE`, a statement allocated before the call is still a
+/// live handle, and a retried `SQLDisconnect` succeeds. The default is 0 (no
+/// deadline, which may block).
 #[test]
 fn disconnect_keeps_the_connection_timeout_attribute() {
     let config = SidecarConfig::new(mock());
@@ -209,13 +212,37 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
         SQL_SUCCESS,
         "set SQL_ATTR_CONNECTION_TIMEOUT"
     );
+    let stmt = allocate_stmt(dbc);
 
     let started = Instant::now();
     let return_code = disconnect(dbc);
     let elapsed = started.elapsed();
     let (_, sql_state) = get_diag_rec(SQL_HANDLE_DBC, dbc, 1);
 
-    // Clean up before asserting so a failing bound cannot leak the mock.
+    // "the connection is still active": the host keeps the DBC connected and
+    // does not free the statement allocated before the timed-out call.
+    let (dead_return, dead) = get_uinteger(dbc, SQL_ATTR_CONNECTION_DEAD);
+    let (stmt_return, columns) = num_result_cols(stmt);
+    let (_, stmt_state) = get_diag_rec(SQL_HANDLE_STMT, stmt, 1);
+
+    // The mock fixes its mode for the sidecar process and the forwarder spawns
+    // one child per channel, so clearing the process variable cannot change the
+    // live session. The retry instead uses a deadline above the mock's 2 s
+    // bounded hold; its success proves the connection and session stayed
+    // usable.
+    config.clear_mode();
+    assert_eq!(
+        set_connect_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 10),
+        SQL_SUCCESS,
+        "raise the deadline above the mock's bounded hold for the retry"
+    );
+    let retry_started = Instant::now();
+    let retry_return = disconnect(dbc);
+    let retry_elapsed = retry_started.elapsed();
+
+    // Clean up before asserting so a failing bound cannot leak the mock. A
+    // successful retry already freed the statement on the host.
+    let _ = free_handle(SQL_HANDLE_STMT, stmt);
     let dbc_freed = free_handle(SQL_HANDLE_DBC, dbc);
     let env_freed = free_handle(SQL_HANDLE_ENV, env);
     config.clear_mode();
@@ -226,13 +253,30 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
         "SQLDisconnect took {elapsed:?}; the 1 s SQL_ATTR_CONNECTION_TIMEOUT \
          deadline must fire before the mock's 2 s bounded hold"
     );
-    // The reference lists HYT01 for this expiry; the host currently posts
-    // 08S01. The deviation is documented by the architect and this fixture
-    // pins today's diagnostic so a change is deliberate.
     assert_eq!(
         sql_state.as_deref(),
-        Some("08S01"),
+        Some("HYT01"),
         "SQLDisconnect connection deadline"
+    );
+    assert_eq!(
+        (dead_return, dead),
+        (SQL_SUCCESS, SQL_CD_FALSE as SQLUINTEGER),
+        "the reference's HYT01 says the connection is still active"
+    );
+    assert_eq!(
+        (stmt_return, columns, stmt_state.as_deref()),
+        (SQL_ERROR, 0, Some("HY010")),
+        "a statement allocated before the timed-out disconnect stays a valid \
+         handle on the still-connected DBC"
+    );
+    assert_eq!(
+        retry_return, SQL_SUCCESS,
+        "a retried SQLDisconnect after the expiry succeeds"
+    );
+    assert!(
+        retry_elapsed < Duration::from_secs(10),
+        "the retried SQLDisconnect took {retry_elapsed:?}; it must complete \
+         under its raised deadline"
     );
     expect_success(dbc_freed, "free dbc");
     expect_success(env_freed, "free env");

@@ -1,11 +1,14 @@
 # Notification-only teardown deadlines (Phase 7, architecture finding F1)
 
-Plan task: `arch-f1-teardown-deadline`. This slice gives notification-only
+Plan task: `arch-f1-teardown-deadline`, extended by
+`7-disconnect-timeout-hyt01`. This slice gives notification-only
 frees a fixed host teardown deadline. It has no SQL Server capture: it adds no
 baseline scenario and changes no `test-data/expected/*`, `REQUIRED_SCENARIOS`,
 or replay classification. It follows the frozen deadline table in
 `docs/test-specs/phase-7/grpc-only-transport.md` §3.2 as narrowed by the
-resolution section in `grpc-only-slice2-deadlines.md`.
+resolution section in `grpc-only-slice2-deadlines.md`. The follow-up slice
+changes the `SQLDisconnect` expiry SQLSTATE to the reference's `HYT01` and
+pins the reference's "the connection is still active" state.
 
 ## Reference
 
@@ -33,6 +36,10 @@ the applicable ones):
 Argument rule:
 
 > *ConnectionHandle* [Input] Connection handle.
+
+Comments (state clearing):
+
+> If an application calls **SQLDisconnect** before it has freed all statements associated with the connection, the driver, after it successfully disconnects from the data source, frees those statements and all descriptors that have been explicitly allocated on the connection.
 
 ### `free_stmt` — Returns
 
@@ -87,7 +94,7 @@ One line per scenario; every scenario is a host test, not a `ScenarioDefinition`
 - `free_stmt_drop_notification_is_bounded_by_the_fixed_teardown_deadline` — mode `hang-free-stmt`, default `SQL_ATTR_CONNECTION_TIMEOUT` 0: `SQLFreeStmt(SQL_DROP)` returns `SQL_SUCCESS` under 1.5 s (the mock's hold is 2 s).
 - `free_handle_stmt_notification_is_bounded_by_the_fixed_teardown_deadline` — mode `hang-free-stmt`: `SQLFreeHandle(SQL_HANDLE_STMT)` returns `SQL_SUCCESS` under 1.5 s.
 - `free_connect_notification_is_bounded_by_the_fixed_teardown_deadline` — mode `hang-free-connect`, default connection timeout 0: `SQLFreeHandle(SQL_HANDLE_DBC)` returns `SQL_SUCCESS` under 1.5 s.
-- `disconnect_keeps_the_connection_timeout_attribute` — mode `hang-disconnect`, `SQL_ATTR_CONNECTION_TIMEOUT` 1: `SQLDisconnect` returns `SQL_ERROR`/`08S01` under 1.8 s; the default reads back 0.
+- `disconnect_keeps_the_connection_timeout_attribute` — mode `hang-disconnect`, `SQL_ATTR_CONNECTION_TIMEOUT` 1: `SQLDisconnect` returns `SQL_ERROR`/`HYT01` under 1.8 s; the connection stays active — `SQL_ATTR_CONNECTION_DEAD` reads `SQL_CD_FALSE`, a statement allocated before the call stays a valid handle (`SQLNumResultCols` is `SQL_ERROR`/`HY010`), and a retried `SQLDisconnect` under a 10 s deadline succeeds; the default reads back 0.
 
 ## Expected outcomes
 
@@ -96,7 +103,10 @@ One line per scenario; every scenario is a host test, not a `ScenarioDefinition`
 | `free_stmt(SQL_DROP)` with a hung `free_stmt` | `SQL_SUCCESS` under 1.5 s | none asserted | STMT | n/a |
 | `free_handle(SQL_HANDLE_STMT)` with a hung `free_stmt` | `SQL_SUCCESS` under 1.5 s | none asserted | STMT | n/a |
 | `free_handle(SQL_HANDLE_DBC)` with a hung `free_connect` | `SQL_SUCCESS` under 1.5 s | none asserted | DBC | n/a |
-| `disconnect` under `SQL_ATTR_CONNECTION_TIMEOUT` 1 with a hung `disconnect` | `SQL_ERROR` under 1.8 s | `08S01` | DBC | n/a |
+| `disconnect` under `SQL_ATTR_CONNECTION_TIMEOUT` 1 with a hung `disconnect` | `SQL_ERROR` under 1.8 s | `HYT01` | DBC | n/a |
+| `get_connect_attr(SQL_ATTR_CONNECTION_DEAD)` after the expiry | `SQL_SUCCESS`, `SQL_CD_FALSE` | none | DBC | n/a |
+| `num_result_cols` on the statement allocated before the expiry | `SQL_ERROR` | `HY010` (live handle on a connected DBC) | STMT | n/a |
+| retried `disconnect` with `SQL_ATTR_CONNECTION_TIMEOUT` 10 | `SQL_SUCCESS` under 10 s | none | DBC | n/a |
 | `get_connect_attr(SQL_ATTR_CONNECTION_TIMEOUT)` with nothing set | `SQL_SUCCESS`, value 0 | none | DBC | n/a |
 
 ## Replay plan
@@ -108,20 +118,34 @@ One line per scenario; every scenario is a host test, not a `ScenarioDefinition`
   `replayable_scenarios_are_the_expected_set`, and the `PENDING_REPLAY` table
   are unchanged. The SQL Server baseline tool is not run.
 - `PENDING_REPLAY` entries this spec adds or removes: none.
-- Assertions: return codes, elapsed-time bounds, `SQLGetConnectAttr` read-back,
-  and `SQLGetDiagRec` SQLSTATE on the DBC. `step_matches` is not used.
+- Assertions: return codes, elapsed-time bounds, `SQLGetConnectAttr` read-back
+  (`SQL_ATTR_CONNECTION_TIMEOUT`, `SQL_ATTR_CONNECTION_DEAD`),
+  `SQLNumResultCols` on the preserved statement, and `SQLGetDiagRec` SQLSTATE on
+  the DBC and statement. `step_matches` is not used.
 - Outcome for every scenario: no scenario is a baseline case. Every scenario is
   a host test whose replay class is `replay: n/a`, `portability: n/a`. The
   fixed-deadline cases are red before the coder implements the slice and green
-  after; the `SQLDisconnect` case pins behavior that already keeps the DBC
-  attribute.
+  after. `disconnect_keeps_the_connection_timeout_attribute` is red before this
+  slice (`08S01`, DBC marked dead, statement freed) and green after (`HYT01`,
+  connection still active).
 
 ## Conflicts / pending
 
-- `SQLDisconnect` expiry: the reference lists `HYT01` ("…and the connection is
-  still active"); the host currently posts `08S01`. The architect records this
-  as a documented deviation in `docs/deferred.md`. The fixture asserts the
-  current `08S01`; changing it to `HYT01` is a separate, deliberate change.
+- `SQLDisconnect` expiry, settled interpretation: the reference lists `HYT01`
+  ("…and the connection is still active") for a connection-timeout expiry, and
+  frees a connection's statements and explicitly allocated descriptors only
+  *after it successfully disconnects*. On an `SQL_ATTR_CONNECTION_TIMEOUT`
+  expiry of `SQLDisconnect` the host therefore posts `HYT01`, keeps the DBC
+  connected, and preserves the connection's statements and explicitly allocated
+  descriptors so the application can retry `SQLDisconnect`. Only a successful
+  disconnect, a sidecar-reported `08003`, or a genuine channel/link failure
+  (`08S01`) clears host state. `HY000` stays for a server-reported failure.
+- The mock fixes `MOCK_SIDECAR_MODE` for the sidecar process and the fixture
+  forwarder spawns one child per channel, so clearing the process variable
+  cannot change the live session. The retry observable therefore raises
+  `SQL_ATTR_CONNECTION_TIMEOUT` above the mock's 2 s bounded hold instead of
+  clearing the mode; success still proves the session stayed usable and the DBC
+  connected.
 - `SQLFreeStmt` and `SQLSetConnectAttr` both list a `HYT01` row, but the frees
   are notifications whose reply and diagnostics the application never observes.
   The fixed 1 s teardown deadline is a host decision; a user-set
