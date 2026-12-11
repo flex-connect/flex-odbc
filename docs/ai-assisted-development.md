@@ -18,12 +18,12 @@ speed and breadth. The process supplies memory, verification, and boundaries.
 
 ODBC is a specification-heavy C ABI. A single function can hinge on a
 SQLSTATE, a `BufferLength` unit, a null-pointer rule, or the order in which two
-calls are legal. The driver currently exports 88 entrypoints, 30 of them wide
+calls are legal. The driver currently exports 89 entrypoints, 30 of them wide
 `SQL...W` forms, and each one has its own returns table and diagnostic rules.
 
 Three properties of the domain break a single-context, single-agent approach:
 
-- **Context.** The reference pages, baselines, specs, and code for 88 functions
+- **Context.** The reference pages, baselines, specs, and code for 89 functions
   do not fit in one window. A model that loses the spec starts guessing.
 - **Ground truth.** The Microsoft ODBC Programmer's Reference decides behavior;
   a SQL Server capture decides only where the reference is silent or explicitly
@@ -61,7 +61,7 @@ exists to make the model's work checkable.
 
 ## 3. Who does what
 
-The project defines seven agents in `.claude/agents/`. Each has a narrow tool
+The project defines nine agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary.
 
 | Role | Responsibility | May it edit implementation? |
@@ -233,12 +233,14 @@ baselines are: a race or a malformed record costs more than the convenience.
 The quality gate is one command:
 
 ```powershell
-.\scripts\test.ps1
+.\scripts\gate.ps1
 ```
 
-It builds the release DLL, the mock sidecar, and the samples, runs the suite
-and the golden `--replay` / `--queries` tiers, and checks the export table.
-Individual tiers during iteration are documented in `CLAUDE.md`.
+It runs `cargo fmt --all -- --check`, `cargo clippy --workspace --all-targets
+-- -D warnings`, and `.\scripts\test.ps1`, which builds the release DLL, the
+mock sidecar, and the samples, runs the suite and the golden `--replay` /
+`--queries` tiers, and checks the export table. Individual tiers during
+iteration are documented in `CLAUDE.md`.
 
 ## 8. Safety rails
 
@@ -333,9 +335,9 @@ Rust or a test. It is the system around the model:
 
 - **Designed a multi-agent software lifecycle** with seven narrow roles,
   explicit tool surfaces, and enforced handoffs (tester to coder to reviewer to
-  a non-model delivery step) for an 88-entrypoint native ODBC driver with 30
+  a non-model delivery step) for an 89-entrypoint native ODBC driver with 30
   wide forms and three sidecar implementations (Rust, C#, Java).
-- **Built a durable, deterministic scheduler** (about 3,300 lines of
+- **Built a durable, deterministic scheduler** (about 3,900 lines of
   PowerShell) with two worktree lanes, dependency-aware selection, locked
   state transitions, leases, stage and task timeouts, bounded retries, CI
   waiting, conflict repair, and blocked-task triage.
@@ -353,8 +355,8 @@ Rust or a test. It is the system around the model:
   agent permissions, no self-merge, no hand-edited baselines or queue state,
   no credential or captured-data leakage, and no permission laundering between
   agents.
-- **Documented the operating model** in `CLAUDE.md`, ten ADRs, path-scoped
-  rules, two project skills, and this guide, so the workflow is reproducible by
-  someone other than its author.
+- **Documented the operating model** in `CLAUDE.md`, eleven ADRs, path-scoped
+  rules, four project skills, and this guide, so the workflow is reproducible
+  by someone other than its author.
 
 *Last updated: 2026-12-09.*

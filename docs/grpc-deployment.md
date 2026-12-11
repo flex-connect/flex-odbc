@@ -405,7 +405,3 @@ retry and no reconnect after any of these failures.
   git-ignored generated snapshots. Refresh them with the `code-cartographer`
   and `architecture-evaluator` agents after a structural change; this guide is
   the tracked operator reference.
-- `.claude/rules/wire-protocol.md` still describes the pre-slice-4 pipe wire and
-  should mention the gRPC unary service and metadata authentication. The queue
-  harness guards `.claude/`, so this is recorded in
-  [docs/deferred.md](deferred.md) for an interactive session.

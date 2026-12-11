@@ -87,7 +87,11 @@ deliverable is `docs/architecture/doc-code-audit.md`; it already holds the
    - **Not audited** with the reason (dated snapshots, frozen test specs,
      generated baselines);
    - **Suggested order**, ranked by user impact.
-7. Change no source code. Each accepted code finding maps to one reviewable PR
+7. Commit the deliverable and every doc fix on the current audit branch, with
+   a message naming the round and the finding range; do not push. When run
+   through `scripts/audit.ps1`, leave the changes uncommitted: the wrapper runs
+   the guard first and commits them only when the guard passes.
+8. Change no source code. Each accepted code finding maps to one reviewable PR
    through the normal roles, or to a queued task (below).
 
 ## Cumulative deliverable (repeated and scheduled runs)
@@ -121,7 +125,9 @@ it. After the write, run
 `.\scripts\check-audit-deliverable.ps1 -Deliverable docs/architecture/doc-code-audit.md -Prefix D -BaselineRef HEAD`;
 it exits 1 listing every prior ID that disappeared. A repeated or scheduled
 run uses `.\scripts\audit.ps1 -Kind document`, which snapshots the deliverable,
-runs the audit, and restores the snapshot when the guard fails.
+runs the audit, and restores the snapshot when the guard fails. When the guard
+passes, the wrapper commits the deliverable and the doc edits on the current
+branch; it never pushes.
 
 ## Queue handoff
 
@@ -162,7 +168,9 @@ Both audits are local, agent-capable Claude Code skills; there is no CI job.
   architecture`). It snapshots the deliverable, runs the skill, and restores
   the snapshot if `scripts/check-audit-deliverable.ps1` finds a lost prior
   finding. It adds accepted code findings to the queue by default; `-NoQueue`
-  prints the commands instead. This is the form to schedule.
+  prints the commands instead. When the guard passes it commits the tracked
+  deliverable and the doc edits on the current branch; it never pushes. This
+  is the form to schedule.
 - Non-interactive local without the guard: `claude -p "Use the document-audit
   skill. ..."` with the same permission settings the queue runner uses.
 - CI: not wired. A scheduled workflow would need an agent credential
@@ -181,7 +189,7 @@ Both audits are local, agent-capable Claude Code skills; there is no CI job.
   unless the document is explicitly superseded. That hides a defect.
 - Do not hand-edit `function-baselines.json`, `query-baselines.json`, or
   `test-data/expected/*.csv`.
-- Do not commit or push the two snapshots; only `doc-code-audit.md` and the
-  doc fixes are tracked.
+- Commit the tracked deliverable and the doc fixes at the end of the audit
+  (Stage 3 step 7); never commit the two snapshots, and never push.
 - If the user asks only for a direct comparison of the two documents, stop
   after stage 2 and say so; stage 3 is for actionable findings.

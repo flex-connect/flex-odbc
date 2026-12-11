@@ -828,6 +828,13 @@ internal static class Odbc
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLCloseCursor(IntPtr statementHandle);
 
+    /// <summary>
+    /// Advance to the next result set or row count of an executed batch.
+    /// Returns SQL_NO_DATA once every result has been processed.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLMoreResults(IntPtr statementHandle);
+
     [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
     internal static extern short SQLGetDiagRec(
         short handleType,

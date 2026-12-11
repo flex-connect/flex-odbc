@@ -133,6 +133,7 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLExecDirectW",
     "SQLExecute",
     "SQLFreeStmt",
+    "SQLMoreResults",
     "SQLCloseCursor",
     "SQLSetCursorName",
     "SQLSetCursorNameW",
@@ -194,6 +195,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLExecDirectW",
     "SQLExecute",
     "SQLFreeStmt",
+    "SQLMoreResults",
     "SQLFetch",
     "SQLFetchScroll",
     "SQLExtendedFetch",
@@ -417,14 +419,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated APD; the host follows the ODBC 3.5 reference and returns 07009 (docs/deferred.md)",
     ),
     (
-        "set_desc_rec_datetime_subtype_timestamp",
-        "known capture/host deviation: SQLSRV32 reports SQL_DESC_CONCISE_TYPE 93 and SQL_DESC_DATETIME_INTERVAL_CODE 3 for Type SQL_DATETIME + SubType SQL_CODE_TIMESTAMP; the host has no SubType model and reports the concise type 9 / HY091 (docs/deferred.md)",
-    ),
-    (
-        "set_desc_rec_interval_subtype",
-        "known capture/host deviation: SQLSRV32 reports SQL_DESC_CONCISE_TYPE 101 and SQL_DESC_DATETIME_INTERVAL_CODE 1 for Type SQL_INTERVAL + SubType SQL_CODE_YEAR; the host has no interval/SubType model and reports the concise type 10 / HY091 (docs/deferred.md)",
-    ),
-    (
         "set_desc_rec_implicit_ard_bookmark_rec_number",
         "known capture/host deviation: SQLSRV32 returns 07006 for record 0 on an implicitly allocated ARD with bookmarks off; the host has no bookmark record model and returns 07009 (docs/deferred.md)",
     ),
@@ -523,6 +517,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "bind_col_default_wvarchar_deviation",
         "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI text); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
+    ),
+    (
+        "more_results_zero_row_searched_dml",
+        "known capture deviation: after SQLMoreResults positions on a zero-row intermediate searched DML, SQLSRV32 reports SQLRowCount SQL_SUCCESS/0; the reference says SQL_NO_DATA, which the host follows (docs/deferred.md)",
     ),
 ];
 
@@ -907,6 +905,11 @@ fn execute_step(
         "SQLExecute" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let return_code = driver.execute(handle);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLMoreResults" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let return_code = driver.more_results(handle);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLFreeStmt" => {
@@ -3961,6 +3964,20 @@ mod tests {
                 "get_type_info_varchar",
                 "get_type_info_with_open_cursor",
                 "get_type_info_wvarchar",
+                "more_results_after_close_cursor_no_cursor",
+                "more_results_close_cursor_discards_direct",
+                "more_results_close_cursor_discards_prepared",
+                "more_results_direct_discards_unfetched_set",
+                "more_results_direct_row_count_only_intermediate",
+                "more_results_direct_two_result_sets",
+                "more_results_execute_open_cursor",
+                "more_results_free_stmt_close_discards_direct",
+                "more_results_free_stmt_close_discards_prepared",
+                "more_results_idle_statement",
+                "more_results_last_and_repeat_no_data",
+                "more_results_prepared_discards_unfetched_set",
+                "more_results_prepared_not_executed",
+                "more_results_prepared_two_result_sets",
                 "native_sql_after_disconnect",
                 "native_sql_exact_fit",
                 "native_sql_explicit_length_prefix",
@@ -4101,11 +4118,13 @@ mod tests {
                 "set_desc_field_w_numeric_ignores_buffer_length",
                 "set_desc_field_w_read_only_alloc_type",
                 "set_desc_rec_ard_null_data_ptr_unbinds",
+                "set_desc_rec_datetime_subtype_timestamp",
                 "set_desc_rec_explicit_count_growth",
                 "set_desc_rec_explicit_fixed_length_consistent",
                 "set_desc_rec_explicit_numeric_precision_scale",
                 "set_desc_rec_explicit_record_round_trip",
                 "set_desc_rec_implicit_ard_round_trip",
+                "set_desc_rec_interval_subtype",
                 "set_desc_rec_ipd_bookmark_rec_number",
                 "set_desc_rec_ird_handle",
                 "set_desc_rec_negative_rec_number",

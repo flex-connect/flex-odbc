@@ -59,6 +59,46 @@ Behavior relied on:
   `test-data/expected/query-baselines.json` is the machine oracle and
   the CSVs are generated views of the same SQL and rows.
 
+## Reference digest (SQLFetch)
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetch-function?view=sql-server-ver17
+
+### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### Argument rules
+
+- *StatementHandle* [Input] Statement handle.
+- "When the result set is created, the cursor is positioned before the start of
+  the result set. **SQLFetch** fetches the next rowset. It is equivalent to
+  calling **SQLFetchScroll** with *FetchOrientation* set to SQL_FETCH_NEXT."
+- "**SQLFetch** returns the next rowset in the result set. It can be called only
+  while a result set exists: that is, after a call that creates a result set
+  and before the cursor over that result set is closed."
+- Cursor positioning: "Before start" → first row of the new rowset is 1;
+  "After end" → "After end". "If the first row of the new rowset is before the
+  start of the result set, **SQLFetch** returns SQL_NO_DATA." "If the first row
+  of the new rowset is after the end of the result set, **SQLFetch** returns
+  SQL_NO_DATA."
+- "The contents of the bound data buffer and the length/indicator buffer are
+  undefined if **SQLFetch** or **SQLFetchScroll** does not return SQL_SUCCESS or
+  SQL_SUCCESS_WITH_INFO."
+
+### SQLSTATE (rows relevant to advancing a cursor)
+
+| SQLSTATE | Error | Description |
+|---|---|---|
+| 24000 | Invalid cursor state | The *StatementHandle* was in an executed state but no result set was associated with the *StatementHandle*. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+
+The sample backends’ `Fetch` is the sidecar page pull behind `SQLFetch`: the
+host maps an empty final page to `SQL_NO_DATA`, and it sends `Fetch` only for a
+buffered cursor, so a sidecar page with no cursor is defensive parity rather
+than an ODBC error.
+
 ## Data-source contract
 
 The CSV backend loads data from a directory named by the environment variable
@@ -336,6 +376,161 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --quer
 - The samples are built before the tier runs. The harness must not link or
   launch the SQL Server driver.
 
+## OdbcBackend cursor contract (`--odbc`)
+
+`OdbcBackend` runs against a real DSN and is selected with `--odbc`. It keeps
+buffered cursor state keyed by `(connection_id, statement_id)` so a result set
+larger than one host page loses no row and stops at the true end. The sample
+contract is the sidecar rule in `docs/sidecar-guide.md` §7: the backend must
+return at most `max_rows` rows and must set `has_more` exactly (it may return
+fewer before the end, but not more). The SQLFetch digest above is the ODBC
+frame for advancing the cursor; the sample `Fetch` is the page pull behind it.
+
+Cursor state and page size:
+
+- `ExecDirect` and `Execute` install cursor state for the statement. `Execute`
+  re-runs the prepared query through the same path, so it installs state the
+  same way. A new execution on a statement that already has state disposes the
+  previous reader and drops its retained row before installing the new one.
+- The page size is `maxRows` (the host sends `PAGE_SIZE` = 100). `maxRows == 0`
+  drains the whole reader into one page and reports `has_more = false`.
+- The first page reads at most `maxRows` rows. If one more `Read()` succeeds,
+  that row is retained as the pending lookahead row and `has_more = true`; if
+  the reader is exhausted instead, `has_more = false` and the reader is
+  disposed. The lookahead row is never consumed and discarded.
+- The retained row is delivered as the first row of the next `Fetch`.
+- `Fetch` returns up to `maxRows` rows (the retained row first, then fresh
+  reads) and recomputes `has_more` with its own one-row lookahead, retaining
+  that row for the next call. On the final page `has_more = false` and the
+  reader is disposed. A `Fetch` past the end returns an empty page with
+  `has_more = false` and stays that way on further calls.
+- `Fetch` with no cursor for the statement (never executed, or released)
+  returns an empty successful page with `has_more = false`, matching the Rust
+  and Java CSV backends. An unknown or disconnected connection is still
+  `08003`, as today.
+- Cursor release disposes the reader and drops the state: `FreeCursor`,
+  `FreeStmt`, `Disconnect`, `FreeConnect`, `FreeEnv`, `Dispose`, and a
+  replacement `ExecDirect`/`Execute`. `FreeCursor` and `FreeStmt` succeed when
+  there is no state and leave the connection open, so a later `Fetch` is the
+  empty page. The connection releases keep their existing semantics
+  (`Disconnect` on a closed connection is `08003`; `FreeConnect` and `FreeEnv`
+  succeed) and dispose the reader before the connection goes away.
+- The reader is disposed when a page reports `has_more = false` (exhaustion),
+  when a new execution replaces it, and when state is released. Disposal is
+  idempotent, and no reader or buffered row survives a release.
+- This contract supersedes the open `docs/deferred.md` entry “2026-12-01 — C#
+  OdbcBackend consumes a lookahead row to set has_more”; the architect marks
+  that entry resolved.
+
+### Unit-test plan (C# xunit, no DSN)
+
+The tests live in `samples/csharp-sample/test/Backend/OdbcBackendTests.cs`
+(`Sidecar.Tests`, already named in the source's `InternalsVisibleTo`). They use
+an internal seam that supplies an ordered fake row source and marks a
+connection open, so no real DSN or SQL Server is needed; the seam replaces the
+`OdbcConnection`/`OdbcCommand`/`OdbcDataReader` factory and the row adapter
+(`ReadRow`). Each test asserts rows in order, `has_more`, and the number of
+reads from the fake source (an extra read is a failure), and that the reader
+was disposed. One line per scenario:
+
+| Test | Setup | Expected |
+|---|---|---|
+| `ExecDirectExactlyMaxRowsDoesNotReadAhead` | source has `N` rows; `maxRows = N` | page has `N` rows, `has_more = false`, exactly `N` reads, reader disposed |
+| `ExecDirectRetainsTheLookaheadRow` | source has `N + 1` rows; `maxRows = N` | first page `N` rows, `has_more = true`, `N + 1` reads; `Fetch` returns row `N + 1` only, `has_more = false` |
+| `FetchChainsThreePagesWithoutLoss` | source has `2N + 1` rows; `maxRows = N` | pages are `N`, `N`, `1`; `has_more` true, true, false; concatenation equals the source in order |
+| `ExecDirectZeroRows` | source is empty | empty page, `has_more = false`; `Fetch` is empty, `has_more = false` |
+| `ExecDirectMaxRowsZeroDrainsOnePage` | source has `M > 0` rows; `maxRows = 0` | one page with all `M` rows, `has_more = false`; `Fetch(maxRows = 0)` is empty |
+| `FetchMaxRowsZeroDrainsTheRemainder` | source has `M > N`; first page `N`; `Fetch(maxRows = 0)` | remaining `M - N` rows in one page, `has_more = false` |
+| `ExecDirectReplacesTheCursor` | `ExecDirect` A with a retained row, then `ExecDirect` B | A's reader is disposed, A's row never appears, only B's rows are returned |
+| `ExecuteReplacesTheCursor` | `Prepare` B, `ExecDirect` A with a retained row, then `Execute` B | A's reader is disposed, A's row never appears, only B's rows are returned |
+| `FreeCursorAndFreeStmtDropCursorState` | `ExecDirect` with `has_more = true`, then `FreeCursor` or `FreeStmt` | reader disposed, state dropped, `Fetch` returns an empty successful page, `has_more = false`; a second release succeeds |
+| `ConnectionReleaseDropsCursorState` | `ExecDirect` with `has_more = true`, then each of `Disconnect`, `FreeConnect`, `FreeEnv`, `Dispose` | reader disposed and state dropped; a `Fetch` on the released connection is `08003`, and a second `FreeConnect`/`FreeEnv` succeeds |
+| `FetchPastEndStaysEmpty` | execute and fetch through the final page, then fetch again | empty page, `has_more = false`, no additional reads |
+| `FetchWithoutCursorIsAnEmptyPage` | `Fetch` before any execute and after a release | successful empty page, `has_more = false` |
+| `PagesNeverExceedMaxRows` | source has several pages; `maxRows = N` | every `ExecDirect`/`Fetch` page has at most `N` rows and `has_more` matches the remaining count |
+
+The xunit suite is `OdbcBackend`’s coverage: CI runs it in `build-test`
+(`dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj`). The `--queries`
+tier already drives multi-page results through the CSV backends (2-row pages
+over 6–7 rows), and `--odbc` needs a real DSN, so the tier does not drive
+`OdbcBackend`; neither the harness code nor the `--queries` procedure changes.
+
+## OdbcBackend metadata contract (`--odbc`)
+
+`OdbcBackend` reports the executed reader's real column metadata and typed
+cells, replacing the placeholder `VARCHAR(0)`/`nullable = true` descriptors and
+text-only values (`docs/deferred.md` "2026-12-01 — C# OdbcBackend ExecDirect
+uses placeholder column metadata"). There is no wire or proto change: the typed
+`Value` variants and the type-family rule already exist
+(`docs/sidecar-guide.md` §7). The change is the reader schema mapping in the
+sample.
+
+### Metadata per column
+
+- `Name` is the reader's column name.
+- The type code and cell family come from the CLR field type:
+
+| CLR field type | `type_code` | Cell |
+|---|---|---|
+| `sbyte`, `byte`, `short`, `ushort`, `int` | 4 (`SQL_INTEGER`) | integer |
+| `uint`, `long` | -5 (`SQL_BIGINT`) | integer |
+| `decimal` | 3 (`SQL_DECIMAL`) | decimal_value |
+| `float` | 7 (`SQL_REAL`) | double_value |
+| `double` | 8 (`SQL_DOUBLE`) | double_value |
+| `bool` | -7 (`SQL_BIT`) | bit |
+| `string` | 12 (`SQL_VARCHAR`) | text |
+| `DateTime` | 93 (`SQL_TYPE_TIMESTAMP`) | timestamp |
+| `byte[]` | -3 (`SQL_VARBINARY`) | binary |
+| any other CLR type | 12 (`SQL_VARCHAR`) | text |
+
+- `column_size`, `decimal_digits`, and `nullable` come from the reader's
+  schema-table row (`ColumnSize`, `NumericScale`, `IsNullable`). When the row
+  or the value is missing, use `0`, `0`, and `true` (unknown). `false` maps to
+  `SQL_NO_NULLS` (0) and `true` maps to `SQL_NULLABLE` (1).
+- An unmapped CLR type is rendered with invariant-culture text, so the wire
+  never carries a variant that disagrees with the column's type family.
+
+### Cells
+
+- `DBNull` stays `Cell.null`.
+- `decimal` becomes `DecimalValue(unscaled, scale)` from `decimal.GetBits`, and
+  the column's `decimal_digits` equals the cell's `scale` (the host rejects a
+  mismatch). A decimal whose unscaled magnitude does not fit `int64` is a
+  sample limitation and is never silently truncated.
+- `DateTime` becomes the timestamp components with nanosecond = sub-second
+  ticks × 100 and no time zone (`.NET` ticks are 100 ns, so the nanosecond is
+  always a multiple of 100).
+- `double` must be finite; text is the string; binary is the raw bytes.
+
+The harness `--queries` tier still drives the CSV sidecar only: it remains a
+regression check, not an `OdbcBackend` driver. `--odbc` needs a real DSN and is
+covered by the unit tests below.
+
+### Unit-test plan (C# xunit, no DSN)
+
+The tests live in `samples/csharp-sample/test/Backend/OdbcBackendTests.cs`
+(`Sidecar.Tests`, already named in the source's `InternalsVisibleTo`). The
+existing `FakeRowReader`/`FakeConnection` seam is extended with per-column
+schema (the CLR field type plus `ColumnSize`, `NumericScale`, `IsNullable`), so
+the metadata mapping and cell conversion run against the fake with no real DSN
+or SQL Server. Each test executes one row through `ExecDirect` and asserts the
+projected `Result.Columns` and `Page.Rows` cells. One line per test:
+
+| Test | Setup | Expected |
+|---|---|---|
+| `ExecDirectMapsIntegerColumn` | one `int` column with schema size/digits/nullable | `type_code` 4, schema values mapped, integer cell value |
+| `ExecDirectMapsDecimalColumn` | one `decimal` column, schema `NumericScale` = the value's scale | `type_code` 3, `decimal_value` unscaled and scale, `decimal_digits` equal to the scale |
+| `ExecDirectMapsDoubleColumn` | one finite `double` column | `type_code` 8, `double_value` |
+| `ExecDirectMapsBitColumn` | one `bool` column | `type_code` -7, bit cell |
+| `ExecDirectMapsVarcharColumn` | one `string` column | `type_code` 12, text cell |
+| `ExecDirectMapsTimestampColumn` | one `DateTime` column with fractional precision 3 | `type_code` 93, timestamp components including the nanosecond, `decimal_digits` equal to the fractional precision |
+| `SchemaNullabilityMapsToDescribeColFlags` | one nullable and one non-nullable column | `nullable` true → `SQL_NULLABLE` (1), false → `SQL_NO_NULLS` (0) |
+| `NullCellInTypedColumnStaysNull` | a `DBNull` cell under a typed column | `Cell.null`, no typed `Value` |
+| `UnmappedClrTypeFallsBackToVarcharText` | a `Guid` column (any unmapped CLR type) | `type_code` 12 and invariant-culture text |
+
+The xunit suite is `OdbcBackend`'s coverage: CI runs it in `build-test`
+(`dotnet test samples/csharp-sample/test/Sidecar.Tests.csproj`).
+
 ## Failure cases
 
 - **Missing data directory / env var / file**: the sidecar fails at startup
@@ -390,11 +585,16 @@ PR):
 - `docs/deferred.md` “2026-12-01 — Query tier and CSV backend are the next
   Phase 2 work — open”: the query tier drives `query_cases()`/`compare_rows`
   against the samples, and the samples read the fixture CSVs.
+- `docs/deferred.md` “2026-12-01 — C# OdbcBackend ExecDirect uses placeholder
+  column metadata — open”: task 2-csharp-odbc-backend-metadata maps the reader
+  schema and typed cells per “OdbcBackend metadata contract (`--odbc`)” above.
 
 Not resolved:
 
-- C# `OdbcBackend` still consumes a lookahead row and uses placeholder
-  metadata; this tier does not exercise it.
+- C# `OdbcBackend` metadata is covered by the section “OdbcBackend metadata
+  contract (`--odbc`)” above and its unit-test plan; the lookahead-row defect
+  is fixed by the cursor contract. This tier does not exercise the real-DB
+  backend.
 - Metadata (`SQLNumResultCols`/`SQLDescribeCol`), `SQLBindCol`, wide
   entrypoints, and typed/NULL cells remain separate work.
 - Timeouts and cancellation (#1, ADR 0002).

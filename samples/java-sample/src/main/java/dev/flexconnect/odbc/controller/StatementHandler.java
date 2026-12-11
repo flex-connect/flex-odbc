@@ -62,6 +62,14 @@ public final class StatementHandler {
         return backend.fetch(connectionId, statementId, maxRows, startRow);
     }
 
+    public static OperationResponse moreResults(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            int maxRows) {
+        return backend.moreResults(connectionId, statementId, maxRows);
+    }
+
     public static OperationResponse getTables(
             SidecarBackend backend,
             long connectionId,

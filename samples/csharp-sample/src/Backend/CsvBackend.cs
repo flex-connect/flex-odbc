@@ -81,6 +81,9 @@ public sealed class CsvBackend : ISidecarBackend
     // The original text of a successful direct execute, before parameter
     // substitution, kept while its cursor is live for DescribeParam.
     private readonly Dictionary<(ulong Connection, ulong Statement), string> directExecuted = new();
+    // The remaining result sets and row counts of an executed batch, in order.
+    // The first result was returned by the execute itself.
+    private readonly Dictionary<(ulong Connection, ulong Statement), List<BatchItem>> batchResults = new();
     // The one statement on a connection with results pending
     // (SQL_MAX_CONCURRENT_ACTIVITIES is 1).
     private readonly Dictionary<ulong, ulong> activeStatement = new();
@@ -103,6 +106,12 @@ public sealed class CsvBackend : ISidecarBackend
         public Dictionary<int, ulong> Integers { get; } = new();
         public string? Catalog { get; set; }
     }
+
+    /// <summary>
+    /// One remaining batch result: a statement to evaluate when it is reached,
+    /// or a row-count-only searched DML (<see cref="Query"/> null).
+    /// </summary>
+    private sealed record BatchItem(string? Query, ulong AffectedRows);
 
     private CsvBackend(SampleData data)
     {
@@ -132,6 +141,7 @@ public sealed class CsvBackend : ISidecarBackend
         cursors.Clear();
         prepared.Clear();
         directExecuted.Clear();
+        batchResults.Clear();
         activeStatement.Clear();
         statementAttributes.Clear();
         connectionAttributes.Clear();
@@ -247,6 +257,7 @@ public sealed class CsvBackend : ISidecarBackend
             DropCursors(connectionId);
             DropPrepared(connectionId);
             DropDirectExecuted(connectionId);
+            DropBatchResults(connectionId);
             DropStatementAttributes(connectionId);
             activeStatement.Remove(connectionId);
             nocount.Remove(connectionId);
@@ -262,6 +273,7 @@ public sealed class CsvBackend : ISidecarBackend
         DropCursors(connectionId);
         DropPrepared(connectionId);
         DropDirectExecuted(connectionId);
+        DropBatchResults(connectionId);
         DropStatementAttributes(connectionId);
         connectionAttributes.Remove(connectionId);
         activeStatement.Remove(connectionId);
@@ -296,6 +308,7 @@ public sealed class CsvBackend : ISidecarBackend
         // A cursor close discards the cursor and pending results but keeps the
         // prepared text, retained direct-execute text, and attributes.
         cursors.Remove((connectionId, statementId));
+        batchResults.Remove((connectionId, statementId));
         Deactivate(connectionId, statementId);
         return ResponseFactory.Success(connectionId);
     }
@@ -303,6 +316,7 @@ public sealed class CsvBackend : ISidecarBackend
     public OperationResponse FreeStmt(ulong connectionId, ulong statementId)
     {
         cursors.Remove((connectionId, statementId));
+        batchResults.Remove((connectionId, statementId));
         prepared.Remove((connectionId, statementId));
         directExecuted.Remove((connectionId, statementId));
         statementAttributes.Remove((connectionId, statementId));
@@ -379,7 +393,11 @@ public sealed class CsvBackend : ISidecarBackend
 
         // A new statement operation replaces the statement's catalog cursor.
         cursors.Remove((connectionId, statementId));
-        QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(query));
+        // A prepared batch reports the first statement's metadata; the
+        // remaining statements run when SQLMoreResults advances.
+        List<string> statements = SplitStatements(query);
+        string first = statements.Count > 0 ? statements[0] : query;
+        QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(first));
         prepared[(connectionId, statementId)] = query;
 
         // A non-query prepares without a result set, and unknown SQL also
@@ -445,6 +463,17 @@ public sealed class CsvBackend : ISidecarBackend
             return ResponseFactory.Failure(error.SqlState, error.Message);
         }
         string normalized = QueryNormalizer.Normalize(substituted);
+        List<string> statements = SplitStatements(substituted);
+        if (statements.Count > 1)
+        {
+            OperationResponse reply = ExecuteBatch(connectionId, statementId, statements, maxRows);
+            if (reply.Success)
+            {
+                directExecuted[(connectionId, statementId)] = query;
+            }
+            return reply;
+        }
+        batchResults.Remove((connectionId, statementId));
         QuerySpec? selected = QueryCatalog.Lookup(normalized);
         if (selected is null)
         {
@@ -534,6 +563,12 @@ public sealed class CsvBackend : ISidecarBackend
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
         string normalized = QueryNormalizer.Normalize(substituted);
+        List<string> statements = SplitStatements(substituted);
+        if (statements.Count > 1)
+        {
+            return ExecuteBatch(connectionId, statementId, statements, maxRows);
+        }
+        batchResults.Remove((connectionId, statementId));
         QuerySpec? spec = QueryCatalog.Lookup(normalized);
         if (spec is null)
         {
@@ -615,6 +650,60 @@ public sealed class CsvBackend : ISidecarBackend
         return ResponseFactory.SuccessWithPage(
             connectionId,
             ResultProjection.ToPage(page));
+    }
+
+    public OperationResponse MoreResults(ulong connectionId, ulong statementId, uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+
+        var key = (connectionId, statementId);
+        if (!batchResults.TryGetValue(key, out List<BatchItem>? items) || items.Count == 0)
+        {
+            // No batch remains (a single-statement execute or an exhausted
+            // batch). The statement releases the connection's slot.
+            batchResults.Remove(key);
+            cursors.Remove(key);
+            Deactivate(connectionId, statementId);
+            return ResponseFactory.NoData(connectionId);
+        }
+
+        BatchItem item = items[0];
+        items.RemoveAt(0);
+        bool exhausted = items.Count == 0;
+        // Advancing discards the current result set and its fetch state.
+        cursors.Remove(key);
+        OperationResponse reply;
+        if (item.Query is null)
+        {
+            reply = nocount.Contains(connectionId)
+                ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
+                : ResponseFactory.SuccessWithAffectedRows(connectionId, item.AffectedRows);
+        }
+        else
+        {
+            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(item.Query));
+            if (spec is null)
+            {
+                return ResponseFactory.Failure("HY000", "unknown query");
+            }
+            QuerySelection selection = evaluator.Evaluate(spec);
+            var cursor = new RowCursor(selection.Rows);
+            DataPage page = cursor.TakePage(maxRows);
+            cursors[key] = cursor;
+            reply = ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(selection.Schema),
+                ResultProjection.ToPage(page));
+        }
+        if (exhausted)
+        {
+            batchResults.Remove(key);
+            Deactivate(connectionId, statementId);
+        }
+        return reply;
     }
 
     public OperationResponse GetTables(
@@ -949,6 +1038,106 @@ public sealed class CsvBackend : ISidecarBackend
     private static int ParameterMarkerCount(string query)
     {
         return ParameterSubstitution.MarkerPositions(query).Count;
+    }
+
+    /// <summary>
+    /// Split an executed batch at semicolons. The fixture batches contain no
+    /// semicolon inside a literal, quoted identifier, or comment.
+    /// </summary>
+    private static List<string> SplitStatements(string query)
+    {
+        return query
+            .Split(';')
+            .Select(statement => statement.Trim())
+            .Where(statement => statement.Length > 0)
+            .ToList();
+    }
+
+    /// <summary>
+    /// Classify the non-first statements of a batch into the results
+    /// <see cref="MoreResults"/> serves in order. Unknown SQL is null.
+    /// </summary>
+    private static List<BatchItem>? PlanBatch(IReadOnlyList<string> statements)
+    {
+        var items = new List<BatchItem>();
+        for (int index = 1; index < statements.Count; index++)
+        {
+            QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(statements[index]));
+            if (spec is null)
+            {
+                return null;
+            }
+            items.Add(spec.Kind switch
+            {
+                QueryKind.AffectedRows => new BatchItem(null, spec.AffectedRows ?? 0),
+                // A searched DML that matched no rows still advances with
+                // SQL_SUCCESS in a batch; SQLRowCount reports SQL_NO_DATA.
+                QueryKind.NoRowsAffected or QueryKind.NonQuery or QueryKind.Empty =>
+                    new BatchItem(null, 0),
+                _ => new BatchItem(statements[index], 0),
+            });
+        }
+        return items;
+    }
+
+    /// <summary>
+    /// Execute a multi-statement batch: return the first result and retain the
+    /// rest for <see cref="MoreResults"/>.
+    /// </summary>
+    private OperationResponse ExecuteBatch(
+        ulong connectionId,
+        ulong statementId,
+        IReadOnlyList<string> statements,
+        uint maxRows)
+    {
+        if (IsBusy(connectionId, statementId))
+        {
+            return BusyFailure();
+        }
+        List<BatchItem>? items = PlanBatch(statements);
+        if (items is null)
+        {
+            return ResponseFactory.Failure("HY000", "unknown query");
+        }
+        QuerySpec? spec = QueryCatalog.Lookup(QueryNormalizer.Normalize(statements[0]));
+        if (spec is null)
+        {
+            return ResponseFactory.Failure("HY000", "unknown query");
+        }
+        var key = (connectionId, statementId);
+        cursors.Remove(key);
+        batchResults[key] = items;
+        Activate(connectionId, statementId);
+        if (spec.Kind == QueryKind.AffectedRows)
+        {
+            return nocount.Contains(connectionId)
+                ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
+                : ResponseFactory.SuccessWithAffectedRows(connectionId, spec.AffectedRows ?? 0);
+        }
+        if (spec.Kind == QueryKind.NoRowsAffected)
+        {
+            return ResponseFactory.NoData(connectionId);
+        }
+        if (spec.Kind == QueryKind.NonQuery || spec.Kind == QueryKind.Empty)
+        {
+            return ResponseFactory.Success(connectionId);
+        }
+        QuerySelection selection = evaluator.Evaluate(spec);
+        var cursor = new RowCursor(selection.Rows);
+        DataPage page = cursor.TakePage(maxRows);
+        cursors[key] = cursor;
+        return ResponseFactory.Success(
+            connectionId,
+            ResultProjection.ToResult(selection.Schema),
+            ResultProjection.ToPage(page));
+    }
+
+    private void DropBatchResults(ulong connectionId)
+    {
+        foreach (var key in batchResults.Keys.Where(key => key.Connection == connectionId).ToList())
+        {
+            batchResults.Remove(key);
+        }
     }
 
     private void DropCursors(ulong connectionId)

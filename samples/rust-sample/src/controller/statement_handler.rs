@@ -82,6 +82,15 @@ impl StatementHandler {
         backend.fetch_at(connection_id, statement_id, max_rows, start_row)
     }
 
+    pub fn more_results<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        max_rows: u32,
+    ) -> OperationResponse {
+        backend.more_results(connection_id, statement_id, max_rows)
+    }
+
     pub fn get_tables<B: Backend>(
         backend: &mut B,
         connection_id: u64,

@@ -733,6 +733,10 @@ pub trait DriverApi {
     /// `SQLExecute`: execute the query stored by `SQLPrepare`.
     fn execute(&self, stmt: SQLHSTMT) -> SQLRETURN;
 
+    /// `SQLMoreResults`: advance to the next result set or row count of a
+    /// batch.
+    fn more_results(&self, stmt: SQLHSTMT) -> SQLRETURN;
+
     /// `SQLFetch`.
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN;
 
@@ -1402,6 +1406,10 @@ impl DriverApi for LibraryDriver {
 
     fn execute(&self, stmt: SQLHSTMT) -> SQLRETURN {
         execute(stmt)
+    }
+
+    fn more_results(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        more_results(stmt)
     }
 
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
@@ -2163,6 +2171,7 @@ type DisconnectFn = unsafe extern "system" fn(SQLHDBC) -> SQLRETURN;
 type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER) -> SQLRETURN;
 type ExecDirectWFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLINTEGER) -> SQLRETURN;
 type ExecuteFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+type MoreResultsFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type FetchScrollFn = unsafe extern "system" fn(SQLHSTMT, SQLSMALLINT, SQLLEN) -> SQLRETURN;
 type ExtendedFetchFn = unsafe extern "system" fn(
@@ -2487,6 +2496,7 @@ pub struct DllDriver {
     exec_direct: ExecDirectFn,
     exec_direct_w: ExecDirectWFn,
     execute: ExecuteFn,
+    more_results: MoreResultsFn,
     fetch: FetchFn,
     fetch_scroll: FetchScrollFn,
     extended_fetch: ExtendedFetchFn,
@@ -2568,6 +2578,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLExecDirectW: {error}"))?;
         let execute = *unsafe { library.get::<ExecuteFn>(b"SQLExecute\0") }
             .map_err(|error| format!("missing SQLExecute: {error}"))?;
+        let more_results = *unsafe { library.get::<MoreResultsFn>(b"SQLMoreResults\0") }
+            .map_err(|error| format!("missing SQLMoreResults: {error}"))?;
         let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
         let fetch_scroll = *unsafe { library.get::<FetchScrollFn>(b"SQLFetchScroll\0") }
@@ -2674,6 +2686,7 @@ impl DllDriver {
             exec_direct,
             exec_direct_w,
             execute,
+            more_results,
             fetch,
             fetch_scroll,
             extended_fetch,
@@ -2875,6 +2888,11 @@ impl DriverApi for DllDriver {
     fn execute(&self, stmt: SQLHSTMT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
         unsafe { (self.execute)(stmt) }
+    }
+
+    fn more_results(&self, stmt: SQLHSTMT) -> SQLRETURN {
+        // SAFETY: the statement handle is live.
+        unsafe { (self.more_results)(stmt) }
     }
 
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
@@ -4452,6 +4470,12 @@ pub fn exec_direct(stmt: SQLHSTMT, text: Option<&mut [u8]>, length: SQLINTEGER) 
 pub fn execute(stmt: SQLHSTMT) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLExecute(stmt) }
+}
+
+/// `SQLMoreResults`: advance to the next result set or row count of a batch.
+pub fn more_results(stmt: SQLHSTMT) -> SQLRETURN {
+    // SAFETY: the statement handle is live.
+    unsafe { SQLMoreResults(stmt) }
 }
 
 /// `SQLBindParameter`. A null `value` is a NULL or data-at-execution parameter

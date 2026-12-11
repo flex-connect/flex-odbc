@@ -1054,7 +1054,215 @@ internal static partial class Scenarios
             context.FreeStmt(stmt, Odbc.SQL_CLOSE, ["return"]);
             context.ExecDirect(stmt2, SelectCustomerIds, handle: "stmt2");
         }),
+        // SQLMoreResults: a two-result-set batch, direct and prepared. The
+        // second SELECT has different column metadata (three columns) and a
+        // different row count (three rows) from the first.
+        new("more_results_direct_two_result_sets", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, MoreResultsTwoSelects);
+            context.NumResultCols(stmt, out _);
+            context.DescribeCol(stmt, 1, out _);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            context.RowCount(stmt, out _);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.DescribeCol(stmt, 1, out _);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            context.RowCount(stmt, out _);
+            context.MoreResults(stmt);
+            context.MoreResults(stmt);
+        }),
+        new("more_results_prepared_two_result_sets", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, MoreResultsTwoSelects);
+            context.Execute(stmt);
+            context.NumResultCols(stmt, out _);
+            context.DescribeCol(stmt, 1, out _);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            context.RowCount(stmt, out _);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.DescribeCol(stmt, 1, out _);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            context.RowCount(stmt, out _);
+            context.MoreResults(stmt);
+            context.MoreResults(stmt);
+        }),
+        // Advancing discards the current result set even with unfetched rows.
+        new("more_results_direct_discards_unfetched_set", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, MoreResultsTwoSelects);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.DescribeCol(stmt, 3, out _);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            context.MoreResults(stmt);
+        }),
+        new("more_results_prepared_discards_unfetched_set", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, MoreResultsTwoSelects);
+            context.Execute(stmt);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.DescribeCol(stmt, 3, out _);
+            context.Fetch(stmt);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 64, ["return", "result"]);
+            context.MoreResults(stmt);
+        }),
+        // A row-count-only intermediate DML result is stepped over; SQLRowCount
+        // reports its affected-row count before the next result set.
+        new("more_results_direct_row_count_only_intermediate", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, MoreResultsDmlBetweenSelects);
+            context.NumResultCols(stmt, out _);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.RowCount(stmt, out _);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.Fetch(stmt);
+            context.MoreResults(stmt);
+        }),
+        // A searched DML in a batch that affects no rows: SQLMoreResults returns
+        // SQL_SUCCESS (not SQL_NO_DATA) when it steps onto that result.
+        new("more_results_zero_row_searched_dml", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, MoreResultsZeroRowDmlBetweenSelects);
+            context.NumResultCols(stmt, out _);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.RowCount(stmt, out _, ["return", "sql_state"]);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.Fetch(stmt);
+            context.MoreResults(stmt);
+        }),
+        new("more_results_last_and_repeat_no_data", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, MoreResultsTwoSelects);
+            context.MoreResults(stmt);
+            context.MoreResults(stmt);
+            context.MoreResults(stmt);
+        }),
+        // SQLCloseCursor and SQLFreeStmt(SQL_CLOSE) discard every remaining
+        // result set; the statement is re-executable afterwards.
+        new("more_results_close_cursor_discards_prepared", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, MoreResultsTwoSelects);
+            context.Execute(stmt);
+            context.NumResultCols(stmt, out _);
+            context.CloseCursor(stmt);
+            context.Execute(stmt);
+            context.NumResultCols(stmt, out _);
+            context.Fetch(stmt);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.MoreResults(stmt);
+        }),
+        new("more_results_free_stmt_close_discards_prepared", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, MoreResultsTwoSelects);
+            context.Execute(stmt);
+            context.NumResultCols(stmt, out _);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+            context.Execute(stmt);
+            context.NumResultCols(stmt, out _);
+            context.Fetch(stmt);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.MoreResults(stmt);
+        }),
+        new("more_results_close_cursor_discards_direct", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, MoreResultsTwoSelects);
+            context.NumResultCols(stmt, out _);
+            context.CloseCursor(stmt);
+            context.ExecDirect(stmt, MoreResultsTwoSelects);
+            context.NumResultCols(stmt, out _);
+            context.Fetch(stmt);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.MoreResults(stmt);
+        }),
+        new("more_results_free_stmt_close_discards_direct", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, MoreResultsTwoSelects);
+            context.NumResultCols(stmt, out _);
+            context.FreeStmt(stmt, Odbc.SQL_CLOSE);
+            context.ExecDirect(stmt, MoreResultsTwoSelects);
+            context.NumResultCols(stmt, out _);
+            context.Fetch(stmt);
+            context.MoreResults(stmt);
+            context.NumResultCols(stmt, out _);
+            context.MoreResults(stmt);
+        }),
+        // Statement-state errors.
+        new("more_results_idle_statement", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.MoreResults(stmt);
+        }),
+        new("more_results_prepared_not_executed", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, MoreResultsTwoSelects);
+            context.MoreResults(stmt);
+        }),
+        new("more_results_after_close_cursor_no_cursor", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, MoreResultsTwoSelects);
+            context.CloseCursor(stmt);
+            context.MoreResults(stmt);
+        }),
+        // Advancing to the second set leaves the cursor open, so a second
+        // SQLExecute is refused before it can replace the batch.
+        new("more_results_execute_open_cursor", 2, "flex", "portable", context =>
+        {
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, MoreResultsTwoSelects);
+            context.Execute(stmt);
+            context.MoreResults(stmt);
+            context.Execute(stmt);
+            context.CloseCursor(stmt);
+        }),
     ];
+
+    // A two-result-set batch: the second SELECT has different column metadata
+    // (three columns) and a different row count (three rows) from the first.
+    private const string MoreResultsTwoSelects =
+        "select customer_id, name from customers where customer_id <= 2 order by customer_id; "
+        + "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id";
+
+    // The same pair with a row-count-only DML result in between. The update
+    // writes each name back to itself, so the fixture is unchanged.
+    private const string MoreResultsDmlBetweenSelects =
+        "select customer_id from customers where customer_id <= 2 order by customer_id; "
+        + "update customers set name = name where customer_id <= 3; "
+        + "select order_id from orders where order_id <= 1003 order by order_id";
+
+    // A searched DML that affects no rows returns SQL_SUCCESS (not SQL_NO_DATA)
+    // when SQLMoreResults steps onto it.
+    private const string MoreResultsZeroRowDmlBetweenSelects =
+        "select customer_id from customers where customer_id <= 2 order by customer_id; "
+        + "update customers set name = name where 1 = 0; "
+        + "select order_id from orders where order_id <= 1003 order by order_id";
 
     /// <summary>
     /// A deterministic ASCII cursor name of exactly <paramref name="length"/>

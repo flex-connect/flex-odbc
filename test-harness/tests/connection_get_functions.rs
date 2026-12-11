@@ -109,11 +109,7 @@ fn connection_get_functions() {
         expect_individual(dbc, supported, SQL_TRUE);
     }
 
-    for unsupported in [
-        SQL_API_SQLMORERESULTS,
-        SQL_API_SQLALLOCHANDLESTD,
-        SQL_API_SQLPRIVATEDRIVERS,
-    ] {
+    for unsupported in [SQL_API_SQLALLOCHANDLESTD, SQL_API_SQLPRIVATEDRIVERS] {
         expect_individual(dbc, unsupported, SQL_FALSE);
     }
 
@@ -148,21 +144,18 @@ fn connection_get_functions() {
         SQL_API_SQLTABLEPRIVILEGES,
         SQL_API_SQLCOLUMNPRIVILEGES,
         SQL_API_SQLENDTRAN,
+        SQL_API_SQLMORERESULTS,
     ] {
         assert!(
             sql_func_exists(&bitmap, supported),
             "SQL_FUNC_EXISTS failed for {supported}"
         );
     }
-    assert!(
-        !sql_func_exists(&bitmap, SQL_API_SQLMORERESULTS),
-        "SQL_FUNC_EXISTS unexpectedly set for SQL_API_SQLMORERESULTS"
-    );
-    // The whole bitmap pins the host surface: the supported ids of the 88
+    // The whole bitmap pins the host surface: the supported ids of the 89
     // exported symbols (the wide symbols share their ANSI ids), plus the two
     // Driver Manager functions SQLDataSources and SQLDrivers.
     let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-    assert_eq!(set_bits, 60, "the supported-function surface drifted");
+    assert_eq!(set_bits, 61, "the supported-function surface drifted");
     // SQL_API_SQLCANCELHANDLE (1550) is word 96, bit 14, which must be set.
     assert_eq!(bitmap[96] & (1 << 14), 1 << 14);
 
@@ -179,6 +172,7 @@ fn connection_get_functions() {
         SQL_API_SQLBINDCOL,
         SQL_API_SQLCANCEL,
         SQL_API_SQLCOLUMNPRIVILEGES,
+        SQL_API_SQLMORERESULTS,
     ] {
         assert_eq!(
             array[usize::from(supported)],
@@ -199,7 +193,7 @@ fn connection_get_functions() {
     }
     // Only the supported ids below 100 are representable in this array.
     let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
-    assert_eq!(represented, 41, "the ODBC2 array surface drifted");
+    assert_eq!(represented, 42, "the ODBC2 array surface drifted");
 
     // --- A null output pointer writes nothing and succeeds ---
     // SAFETY: the connection handle is live and the null output pointer is the

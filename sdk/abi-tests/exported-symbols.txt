@@ -26,6 +26,7 @@ SQLPrepareW
 SQLExecDirect direct
 SQLExecDirectW direct
 SQLExecute
+SQLMoreResults
 SQLFreeStmt
 SQLCloseCursor
 SQLCopyDesc

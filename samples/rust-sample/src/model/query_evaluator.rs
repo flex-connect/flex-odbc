@@ -26,6 +26,22 @@ impl QueryEvaluator {
             QueryKind::CustomerNames => self.name_rows(),
             QueryKind::CustomerNameById(id) => self.customer_name_by_id(id),
             QueryKind::CustomerIdAndName => self.customer_id_name_rows(),
+            QueryKind::CustomerIdsFirstTwo => self.customer_id_rows().into_iter().take(2).collect(),
+            QueryKind::CustomerIdNameFirstTwo => {
+                self.customer_id_name_rows().into_iter().take(2).collect()
+            }
+            QueryKind::OrderIdsFirstThree => self
+                .order_type_rows()
+                .into_iter()
+                .take(3)
+                .map(|row| typed_row(row.cells.into_iter().take(1).collect()))
+                .collect(),
+            QueryKind::OrderIdsCustomersRevenueFirstThree => self
+                .order_type_rows()
+                .into_iter()
+                .take(3)
+                .map(|row| typed_row(row.cells.into_iter().take(3).collect()))
+                .collect(),
             QueryKind::NullableValue => vec![DataRow::new(vec![DataCell::Null])],
             QueryKind::NullableValues => self
                 .sorted_customers()

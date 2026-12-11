@@ -72,9 +72,10 @@ schema.
 The driver resolves its sidecar configuration at `SQLAllocHandle(SQL_HANDLE_ENV)`
 from the resolved registry driver entry, which is the only source:
 
-- `HKLM\SOFTWARE\ODBC\ODBCINST.INI\flex-odbc` (64-bit view). The driver name is
-  the fixed constant `flex-odbc`, matching what a setup DLL or installer
-  registers. Only `HKLM` is read. A test/deployment override,
+- `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<driver>` (64-bit view). The key name follows
+  the driver: `ConfigDSN` uses its `lpszDriver`, and a connection uses the
+  `DRIVER` keyword or the resolved DSN's `Driver=`, with `flex-odbc` as the
+  fallback (see below). Only `HKLM` is read. A test/deployment override,
   `FLEX_ODBC_ODBCINST_ROOT`, names a registry path relative to `HKCU` and is
   used only by the test tiers; production never sets it.
 - There is no `FLEX_ODBC_CONFIG`, no `<dll>\config\driver.properties`, no
@@ -211,7 +212,7 @@ No build flag or extra dependency is needed: the OAuth2 HTTP client uses the
 
 That script builds the release driver, the mock sidecar, and the samples, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
-`dumpbin /exports` that all 88 ODBC entrypoints listed in
+`dumpbin /exports` that all 89 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
 golden tiers: the lifecycle against the Rust sample, and `--replay` and
 `--queries` against all three samples.

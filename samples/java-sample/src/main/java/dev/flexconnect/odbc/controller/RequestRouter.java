@@ -298,6 +298,15 @@ public final class RequestRouter {
                         request.getFetch().getMaxRows(),
                         request.getFetch().getStartRow()));
                 break;
+            case MORE_RESULTS:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.moreResults(
+                        backend,
+                        request.getMoreResults().getConnectionId(),
+                        request.getMoreResults().getStatementId(),
+                        request.getMoreResults().getMaxRows()));
+                break;
             case PREPARE:
                 response = ResponseFactory.response(
                     request.getRequestId(),

@@ -183,6 +183,12 @@ whose 0 value is the bookmark record.
   The `SQLBindCol`/`SQLBindParameter` descriptor assignments the records
   already store are the source (for example `StrLen_or_IndPtr` backs both
   `SQL_DESC_INDICATOR_PTR` and `SQL_DESC_OCTET_LENGTH_PTR`).
+- **Datetime and interval records.** A record written with the verbose
+  `SQL_DATETIME` or `SQL_INTERVAL` type stores its interval code in
+  `SQL_DESC_DATETIME_INTERVAL_CODE` and the derived concise type
+  (`SQL_TYPE_DATE`/`TIME`/`TIMESTAMP` or one of the `SQL_INTERVAL_*` types)
+  in `SQL_DESC_CONCISE_TYPE`; `SQL_DESC_TYPE` reads back as `SQL_DATETIME` (9)
+  or `SQL_INTERVAL` (10).
 - A field defined for a descriptor type but not represented returns the
   reference's default value (0 or empty) with `SQL_SUCCESS`. An undefined
   `FieldIdentifier` is `HY091`; a field identifier undefined for the handle is

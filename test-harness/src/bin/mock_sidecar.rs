@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
 //! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
@@ -56,7 +56,12 @@
 //!   query with a text cell where an integer is expected so the host's
 //!   type-mismatch `HY000` path runs, `columns-batches` returns more
 //!   `SQLColumns` rows than one page holds so the host's catalog `fetch`
-//!   continuation is exercised, `wrong-request-id` echoes a different id,
+//!   continuation is exercised, `tables-no-result` and `columns-no-result`
+//!   answer the named catalog request with a successful operation that omits
+//!   `Result` (the `-with-info` variants use `SUCCESS_WITH_INFO`), which the
+//!   host rejects as malformed `HY000`; `tables-no-page` and `columns-no-page`
+//!   carry a `Result` but omit the first `Page`, so the host opens an empty
+//!   cursor, `wrong-request-id` echoes a different id,
 //!   `no-response-body` sends an envelope with no body, `alloc-env-fail`
 //!   rejects `alloc_env`, and `get-info-fail` rejects every `get_info`
 //!   request, `get-info-malformed` returns a successful reply with no
@@ -69,7 +74,12 @@
 //!   batch that has more rows, then answers the follow-up fetch with a
 //!   successful operation that carries no page; `die-after-prepare` exits
 //!   after the successful prepare reply so the following `execute` fails
-//!   on the transport
+//!   on the transport, and `die-after-execute` does the same after a
+//!   successful execute reply so the following `more_results` fails on the
+//!   transport; `more-results-fail` rejects every `more_results` with
+//!   `MOCK_SIDECAR_SQLSTATE`/`MOCK_SIDECAR_MESSAGE`, `more-results-wrong-body`
+//!   answers it with an unrelated body, and `more-results-empty` answers it
+//!   with a successful operation carrying no result, page, or count
 //! - `MOCK_SIDECAR_SQLSTATE`, `MOCK_SIDECAR_MESSAGE` (failure record for
 //!   connect, exec_direct, execute, and prepare; an `exec_direct` query containing
 //!   `FAIL` also fails with the connection-failure defaults)
@@ -1183,6 +1193,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::Fetch(_) => "fetch",
         request::Body::FreeStmt(_) => "free_stmt",
         request::Body::FreeCursor(_) => "free_cursor",
+        request::Body::MoreResults(_) => "more_results",
         request::Body::Cancel(_) => "cancel",
     }
 }
@@ -1203,6 +1214,9 @@ struct Session {
     /// before parameter substitution. It answers `describe_param` while the
     /// cursor is live and is cleared like the prepared text.
     direct_executed: HashMap<(u64, u64), String>,
+    /// The remaining result sets and row counts of an executed batch, in
+    /// order. The first result was returned by the execute itself.
+    batch_results: HashMap<(u64, u64), Vec<BatchResult>>,
     /// The one statement on a connection that currently has results pending.
     /// SQL_MAX_CONCURRENT_ACTIVITIES is 1, so a second statement's cursor
     /// operation is busy until this one is freed.
@@ -1345,6 +1359,7 @@ impl Session {
             static_snapshots: HashMap::new(),
             prepared: HashMap::new(),
             direct_executed: HashMap::new(),
+            batch_results: HashMap::new(),
             active_statement: HashMap::new(),
             late_reject: None,
             reject_remaining: 0,
@@ -1396,6 +1411,17 @@ impl Session {
     fn clear_direct_executed_connection(&mut self, connection_id: u64) {
         self.direct_executed
             .retain(|(executed_connection, _), _| *executed_connection != connection_id);
+    }
+
+    /// Drop the remaining batch results of one statement.
+    fn clear_batch_results(&mut self, connection_id: u64, statement_id: u64) {
+        self.batch_results.remove(&(connection_id, statement_id));
+    }
+
+    /// Drop every retained batch result on one connection.
+    fn clear_batch_results_connection(&mut self, connection_id: u64) {
+        self.batch_results
+            .retain(|(batch_connection, _), _| *batch_connection != connection_id);
     }
 
     /// Drop every catalog cursor on one connection.
@@ -2402,6 +2428,10 @@ fn demo_result(query: &str) -> ResultMeta {
         };
     }
 
+    if modeled_batch_select(query) {
+        return batch_select_result(query);
+    }
+
     let (name, type_code, column_size, nullable) =
         if normalize_sql(query) == "select n from many_rows" {
             ("n", 4, 10, false)
@@ -2430,8 +2460,129 @@ fn demo_result(query: &str) -> ResultMeta {
     }
 }
 
+/// The metadata of the modeled batch result sets, matching the SQL Server
+/// capture's column list for the SQLMoreResults scenarios.
+fn batch_select_result(query: &str) -> ResultMeta {
+    let integer = |name: &str| Column {
+        name: name.to_owned(),
+        type_code: SQL_INTEGER,
+        column_size: 10,
+        decimal_digits: 0,
+        nullable: false,
+    };
+    let columns = match normalize_sql(query).as_str() {
+        "select customer_id, name from customers where customer_id <= 2 order by customer_id" => {
+            vec![
+                integer("customer_id"),
+                Column {
+                    name: "name".to_owned(),
+                    type_code: SQL_WVARCHAR,
+                    column_size: 64,
+                    decimal_digits: 0,
+                    nullable: false,
+                },
+            ]
+        }
+        "select customer_id from customers where customer_id <= 2 order by customer_id" => {
+            vec![integer("customer_id")]
+        }
+        "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id" =>
+        {
+            vec![
+                integer("order_id"),
+                integer("customer_id"),
+                Column {
+                    name: "revenue".to_owned(),
+                    type_code: SQL_DECIMAL,
+                    column_size: 10,
+                    decimal_digits: 2,
+                    nullable: false,
+                },
+            ]
+        }
+        "select order_id from orders where order_id <= 1003 order by order_id" => {
+            vec![integer("order_id")]
+        }
+        _ => Vec::new(),
+    };
+    ResultMeta { columns }
+}
+
+/// The first page of a modeled batch result set. The fixture's sets are small
+/// enough that one page holds every row.
+fn batch_select_page(query: &str) -> Page {
+    let rows = match normalize_sql(query).as_str() {
+        "select customer_id, name from customers where customer_id <= 2 order by customer_id" => {
+            vec![
+                Row {
+                    cells: vec![integer_cell(1), text_cell("Alice")],
+                },
+                Row {
+                    cells: vec![integer_cell(2), text_cell("Bob")],
+                },
+            ]
+        }
+        "select customer_id from customers where customer_id <= 2 order by customer_id" => {
+            vec![
+                Row {
+                    cells: vec![integer_cell(1)],
+                },
+                Row {
+                    cells: vec![integer_cell(2)],
+                },
+            ]
+        }
+        "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id" =>
+        {
+            vec![
+                Row {
+                    cells: vec![
+                        integer_cell(1001),
+                        integer_cell(1),
+                        typed_cell(SQL_DECIMAL, 2, "100.00"),
+                    ],
+                },
+                Row {
+                    cells: vec![
+                        integer_cell(1002),
+                        integer_cell(2),
+                        typed_cell(SQL_DECIMAL, 2, "200.50"),
+                    ],
+                },
+                Row {
+                    cells: vec![
+                        integer_cell(1003),
+                        integer_cell(3),
+                        typed_cell(SQL_DECIMAL, 2, "50.25"),
+                    ],
+                },
+            ]
+        }
+        "select order_id from orders where order_id <= 1003 order by order_id" => vec![
+            Row {
+                cells: vec![integer_cell(1001)],
+            },
+            Row {
+                cells: vec![integer_cell(1002)],
+            },
+            Row {
+                cells: vec![integer_cell(1003)],
+            },
+        ],
+        _ => Vec::new(),
+    };
+    Page {
+        rows,
+        has_more: false,
+        ..Default::default()
+    }
+}
+
 /// The first page the mock returns for a query.
 fn demo_page(query: &str) -> Page {
+    if modeled_batch_select(query) {
+        return batch_select_page(query);
+    }
     // The match is exact so a numeric prefix such as `where 1 = 0.5` is not
     // treated as the empty-result query.
     if normalize_sql(query).ends_with("where 1 = 0") {
@@ -2791,9 +2942,30 @@ enum DmlReply {
     NoData,
 }
 
+/// One remaining result of an executed batch. The immediate first result has
+/// already been returned; a more_results reply serves these in order.
+enum BatchResult {
+    /// A result set's metadata and first bounded page.
+    Result { result: ResultMeta, page: Page },
+    /// A row-count-only result; `unavailable` is a suppressed count.
+    Count { affected: u64, unavailable: bool },
+}
+
+/// Split an executed batch at semicolons. The fixture batches contain no
+/// semicolon inside a literal, quoted identifier, or comment.
+fn split_batch(query: &str) -> Vec<&str> {
+    query
+        .split(';')
+        .map(str::trim)
+        .filter(|statement| !statement.is_empty())
+        .collect()
+}
+
 fn dml_reply(normalized: &str) -> Option<DmlReply> {
     match normalized {
         "update customers set name = name where customer_id <= 2" => Some(DmlReply::Affected(2)),
+        "update customers set name = name where customer_id <= 3" => Some(DmlReply::Affected(3)),
+        "update customers set name = name where 1 = 0" => Some(DmlReply::NoData),
         "create table #row_count_temp (id int not null, name varchar(20) null)" => {
             Some(DmlReply::NoCount)
         }
@@ -2866,10 +3038,51 @@ fn result_operation(
     )
 }
 
+/// A successful catalog reply that omits the `Result` metadata, which the host
+/// must reject as malformed (`HY000`) instead of opening a zero-column cursor.
+/// `with_info` makes the reply a `SUCCESS_WITH_INFO` warning.
+fn catalog_no_result(request_id: u64, connection_id: u64, with_info: bool) -> Response {
+    let (status, sql_state, error_message) = if with_info {
+        (
+            OperationStatus::SuccessWithInfo,
+            "01000",
+            "mock catalog warning without a result",
+        )
+    } else {
+        (OperationStatus::Success, "", "")
+    };
+    operation_with_status(
+        request_id,
+        status,
+        sql_state,
+        error_message,
+        connection_id,
+        None,
+        None,
+    )
+}
+
+/// A successful catalog reply with column metadata but no first page, which the
+/// host installs as an empty cursor.
+fn catalog_no_page(request_id: u64, connection_id: u64, result: ResultMeta) -> Response {
+    operation_with_status(
+        request_id,
+        OperationStatus::Success,
+        "",
+        "",
+        connection_id,
+        Some(result),
+        None,
+    )
+}
+
 /// The result metadata a known golden query returns, or `None` when the mock
 /// does not model the SQL. A prepared unknown statement still succeeds, with
 /// no metadata, to mirror deferred server-side validation.
 fn known_result(query: &str) -> Option<ResultMeta> {
+    // A prepared batch reports the first statement's metadata; the remaining
+    // statements run when SQLMoreResults advances.
+    let query = split_batch(query).first().copied().unwrap_or(query);
     if let Some(case) = golden_case(query) {
         return Some(ResultMeta {
             columns: case
@@ -2885,6 +3098,9 @@ fn known_result(query: &str) -> Option<ResultMeta> {
                 .collect(),
         });
     }
+    if modeled_batch_select(query) {
+        return Some(demo_result(query));
+    }
     // A prepare of the descriptor-field IRD probe still reports its column even
     // though the empty `where 1 = 0` page is not a golden query case.
     if normalize_sql(query).contains("select name from customers where 1 = 0") {
@@ -2893,12 +3109,26 @@ fn known_result(query: &str) -> Option<ResultMeta> {
     None
 }
 
+/// The batch statements the SQLMoreResults scenarios execute. Each shape is a
+/// single result set the mock can materialize as metadata plus a page.
+fn modeled_batch_select(query: &str) -> bool {
+    let normalized = normalize_sql(query);
+    [
+        "select customer_id, name from customers where customer_id <= 2 order by customer_id",
+        "select customer_id from customers where customer_id <= 2 order by customer_id",
+        "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id",
+        "select order_id from orders where order_id <= 1003 order by order_id",
+    ]
+    .contains(&normalized.as_str())
+}
+
 /// Whether the mock models the SQL well enough to execute it. The fallback
 /// shapes `demo_result`/`demo_page` synthesize count as modeled; anything else
 /// is an unknown statement whose error the real driver defers to execute.
 fn modeled_query(query: &str) -> bool {
     let normalized = normalize_sql(query);
-    golden_case(query).is_some()
+    modeled_batch_select(query)
+        || golden_case(query).is_some()
         || normalized.contains("where 1 = 0")
         || normalized.contains("select cast(null as int) as nullable_value")
         || normalized.contains("select 'ab😀cd' as pair_text")
@@ -2918,6 +3148,16 @@ fn exec_direct_response(
     query: &str,
     mode: &str,
 ) -> Response {
+    let statements = split_batch(query);
+    if statements.len() > 1 {
+        return batch_response(
+            session,
+            request_id,
+            exec.connection_id,
+            exec.statement_id,
+            &statements,
+        );
+    }
     if mode == "exec-no-data" {
         // A searched statement that affected no rows: no payload and no
         // diagnostic, expressed through the explicit status.
@@ -3095,6 +3335,129 @@ fn exec_direct_response(
             )
         }
     }
+}
+
+/// Classify one non-first batch statement into the result a later
+/// `SQLMoreResults` serves: a result set with its page, or a row count. A
+/// searched DML that affects no rows still advances with SQL_SUCCESS in a
+/// batch, so it becomes a zero count rather than `NO_DATA`.
+fn batch_result_item(statement: &str, nocount: bool) -> Option<BatchResult> {
+    let normalized = normalize_sql(statement);
+    if let Some(reply) = dml_reply(&normalized) {
+        return Some(match reply {
+            DmlReply::Affected(rows) => BatchResult::Count {
+                affected: rows,
+                unavailable: nocount,
+            },
+            DmlReply::NoData => BatchResult::Count {
+                affected: 0,
+                unavailable: false,
+            },
+            DmlReply::NoCount => BatchResult::Count {
+                affected: 0,
+                unavailable: true,
+            },
+        });
+    }
+    if modeled_query(statement) {
+        return Some(BatchResult::Result {
+            result: demo_result(statement),
+            page: demo_page(statement),
+        });
+    }
+    None
+}
+
+/// Execute a multi-statement batch: return the first result set or count and
+/// retain the rest for `SQLMoreResults`.
+fn batch_response(
+    session: &mut Session,
+    request_id: u64,
+    connection_id: u64,
+    statement_id: u64,
+    statements: &[&str],
+) -> Response {
+    if session.is_busy(connection_id, statement_id) {
+        return busy_operation(request_id, connection_id);
+    }
+    let nocount = session.nocount.contains(&connection_id);
+    let mut remaining = Vec::new();
+    for statement in &statements[1..] {
+        let Some(item) = batch_result_item(statement, nocount) else {
+            return operation(
+                request_id,
+                false,
+                "HY000",
+                "unknown query",
+                connection_id,
+                None,
+            );
+        };
+        remaining.push(item);
+    }
+
+    session.clear_catalog_cursor(connection_id, statement_id);
+    session.pending_fetch.remove(&(connection_id, statement_id));
+    session
+        .static_snapshots
+        .remove(&(connection_id, statement_id));
+
+    let first = statements[0];
+    let normalized = normalize_sql(first);
+    let key = (connection_id, statement_id);
+    if let Some(reply) = dml_reply(&normalized) {
+        // A batch whose first statement is a DML reports it directly and keeps
+        // the rest queued.
+        session.activate(connection_id, statement_id);
+        session.batch_results.insert(key, remaining);
+        return dml_operation(request_id, connection_id, &reply, nocount);
+    }
+    if !modeled_query(first) {
+        return operation(
+            request_id,
+            false,
+            "HY000",
+            "unknown query",
+            connection_id,
+            None,
+        );
+    }
+    report_line(&format!(
+        "exec_direct {connection_id} {statement_id} batch={}",
+        statements.len()
+    ));
+    session.activate(connection_id, statement_id);
+    session.batch_results.insert(key, remaining);
+    result_operation(
+        request_id,
+        connection_id,
+        demo_result(first),
+        demo_page(first),
+    )
+}
+
+/// A successful reply for a row-count-only more_results result. A suppressed
+/// count is `affected_rows_unavailable`.
+fn count_operation(
+    request_id: u64,
+    connection_id: u64,
+    affected: u64,
+    unavailable: bool,
+) -> Response {
+    response(
+        request_id,
+        response::Body::Operation(OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: None,
+            page: None,
+            status: OperationStatus::Success as i32,
+            affected_rows: if unavailable { None } else { Some(affected) },
+            affected_rows_unavailable: unavailable.then_some(true),
+        }),
+    )
 }
 
 /// Byte offsets of `?` markers outside SQL literals, quoted or bracketed
@@ -3287,6 +3650,17 @@ fn execute_prepared(
     row_limit: u64,
     max_rows: u32,
 ) -> Response {
+    let statements = split_batch(query);
+    if statements.len() > 1 {
+        return batch_response(
+            session,
+            request_id,
+            connection_id,
+            statement_id,
+            &statements,
+        );
+    }
+    session.clear_batch_results(connection_id, statement_id);
     let normalized = normalize_sql(query);
     let non_query = normalized.is_empty() || normalized == "set nocount on";
     if !non_query && session.is_busy(connection_id, statement_id) {
@@ -4780,6 +5154,7 @@ impl MockState {
                             *connected = false;
                             session.clear_prepared_connection(disconnect.connection_id);
                             session.clear_direct_executed_connection(disconnect.connection_id);
+                            session.clear_batch_results_connection(disconnect.connection_id);
                             session.clear_catalog_cursors_connection(disconnect.connection_id);
                             session.clear_static_snapshots_connection(disconnect.connection_id);
                             session.clear_active_connection(disconnect.connection_id);
@@ -4805,6 +5180,7 @@ impl MockState {
                     .retain(|(connection_id, _), _| *connection_id != free.connection_id);
                 session.clear_prepared_connection(free.connection_id);
                 session.clear_direct_executed_connection(free.connection_id);
+                session.clear_batch_results_connection(free.connection_id);
                 session.clear_catalog_cursors_connection(free.connection_id);
                 session.clear_static_snapshots_connection(free.connection_id);
                 session.clear_active_connection(free.connection_id);
@@ -4860,6 +5236,18 @@ impl MockState {
                             None,
                         )
                     }
+                    Some(true)
+                        if mode == "tables-no-result" || mode == "tables-no-result-with-info" =>
+                    {
+                        catalog_no_result(
+                            request_id,
+                            tables.connection_id,
+                            mode == "tables-no-result-with-info",
+                        )
+                    }
+                    Some(true) if mode == "tables-no-page" => {
+                        catalog_no_page(request_id, tables.connection_id, tables_result())
+                    }
                     Some(true) if session.is_busy(tables.connection_id, tables.statement_id) => {
                         busy_operation(request_id, tables.connection_id)
                     }
@@ -4913,6 +5301,18 @@ impl MockState {
                             columns.connection_id,
                             None,
                         )
+                    }
+                    Some(true)
+                        if mode == "columns-no-result" || mode == "columns-no-result-with-info" =>
+                    {
+                        catalog_no_result(
+                            request_id,
+                            columns.connection_id,
+                            mode == "columns-no-result-with-info",
+                        )
+                    }
+                    Some(true) if mode == "columns-no-page" => {
+                        catalog_no_page(request_id, columns.connection_id, columns_result())
                     }
                     Some(true) if session.is_busy(columns.connection_id, columns.statement_id) => {
                         busy_operation(request_id, columns.connection_id)
@@ -5460,6 +5860,7 @@ impl MockState {
                         session
                             .direct_executed
                             .remove(&(exec.connection_id, exec.statement_id));
+                        session.clear_batch_results(exec.connection_id, exec.statement_id);
                         let reply =
                             exec_direct_response(&mut session, request_id, &exec, &query, &mode);
                         if matches!(
@@ -5515,6 +5916,7 @@ impl MockState {
                         }
                         let result = known_result(&prepare.query);
                         session.clear_catalog_cursor(prepare.connection_id, prepare.statement_id);
+                        session.clear_batch_results(prepare.connection_id, prepare.statement_id);
                         session
                             .static_snapshots
                             .remove(&(prepare.connection_id, prepare.statement_id));
@@ -5579,16 +5981,22 @@ impl MockState {
                                     execute.connection_id,
                                     None,
                                 ),
-                                Ok(query) => execute_prepared(
-                                    &mut session,
-                                    request_id,
-                                    execute.connection_id,
-                                    execute.statement_id,
-                                    &query,
-                                    execute.static_cursor,
-                                    execute.row_limit,
-                                    execute.max_rows,
-                                ),
+                                Ok(query) => {
+                                    let reply = execute_prepared(
+                                        &mut session,
+                                        request_id,
+                                        execute.connection_id,
+                                        execute.statement_id,
+                                        &query,
+                                        execute.static_cursor,
+                                        execute.row_limit,
+                                        execute.max_rows,
+                                    );
+                                    if mode == "die-after-execute" {
+                                        die_after = true;
+                                    }
+                                    reply
+                                }
                             },
                             None => operation(
                                 request_id,
@@ -5677,6 +6085,7 @@ impl MockState {
                 session
                     .pending_fetch
                     .remove(&(free.connection_id, free.statement_id));
+                session.clear_batch_results(free.connection_id, free.statement_id);
                 session
                     .catalog_cursors
                     .remove(&(free.connection_id, free.statement_id));
@@ -5751,8 +6160,103 @@ impl MockState {
                     session.pending_fetch.remove(&key);
                     session.catalog_cursors.remove(&key);
                     session.static_snapshots.remove(&key);
+                    session.clear_batch_results(free.connection_id, free.statement_id);
                     session.deactivate(free.connection_id, free.statement_id);
                     operation(request_id, true, "", "", free.connection_id, None)
+                }
+            }
+            request::Body::MoreResults(more) => {
+                match session.connections.get(&more.connection_id) {
+                    None => operation(
+                        request_id,
+                        false,
+                        "HY000",
+                        "unknown connection id",
+                        more.connection_id,
+                        None,
+                    ),
+                    Some(false) => operation(
+                        request_id,
+                        false,
+                        "08003",
+                        "connection not open",
+                        more.connection_id,
+                        None,
+                    ),
+                    Some(true) if mode == "more-results-fail" => {
+                        let state =
+                            env_var("MOCK_SIDECAR_SQLSTATE").unwrap_or_else(|| "HY000".to_owned());
+                        let message = env_var("MOCK_SIDECAR_MESSAGE")
+                            .unwrap_or_else(|| "mock more_results failure".to_owned());
+                        operation(
+                            request_id,
+                            false,
+                            &state,
+                            &message,
+                            more.connection_id,
+                            None,
+                        )
+                    }
+                    Some(true) if mode == "more-results-wrong-body" => unexpected_body(request_id),
+                    Some(true) if mode == "more-results-empty" => {
+                        operation(request_id, true, "", "", more.connection_id, None)
+                    }
+                    Some(true) => {
+                        let key = (more.connection_id, more.statement_id);
+                        report_line(&format!(
+                            "more_results {} {}",
+                            more.connection_id, more.statement_id
+                        ));
+                        let item = match session.batch_results.get_mut(&key) {
+                            Some(items) if !items.is_empty() => Some(items.remove(0)),
+                            _ => None,
+                        };
+                        match item {
+                            None => {
+                                // No batch remains (a single-statement execute
+                                // or an exhausted batch): NO_DATA. The
+                                // statement no longer holds the connection slot.
+                                session.batch_results.remove(&key);
+                                session.pending_fetch.remove(&key);
+                                session.deactivate(more.connection_id, more.statement_id);
+                                operation_with_status(
+                                    request_id,
+                                    OperationStatus::NoData,
+                                    "",
+                                    "",
+                                    more.connection_id,
+                                    None,
+                                    None,
+                                )
+                            }
+                            Some(BatchResult::Result { result, page }) => {
+                                // The next result set replaces the current
+                                // cursor and its pending page.
+                                session.pending_fetch.remove(&key);
+                                if session.batch_results.get(&key).is_some_and(Vec::is_empty) {
+                                    session.batch_results.remove(&key);
+                                    session.deactivate(more.connection_id, more.statement_id);
+                                }
+                                result_operation(request_id, more.connection_id, result, page)
+                            }
+                            Some(BatchResult::Count {
+                                affected,
+                                unavailable,
+                            }) => {
+                                session.pending_fetch.remove(&key);
+                                if session.batch_results.get(&key).is_some_and(Vec::is_empty) {
+                                    session.batch_results.remove(&key);
+                                    session.deactivate(more.connection_id, more.statement_id);
+                                }
+                                count_operation(
+                                    request_id,
+                                    more.connection_id,
+                                    affected,
+                                    unavailable,
+                                )
+                            }
+                        }
+                    }
                 }
             }
             // The server SDK intercepts a matching cancel before this handler

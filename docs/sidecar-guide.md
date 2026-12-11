@@ -163,7 +163,7 @@ endpoint fails fast. That internal bound is not an ODBC session deadline.
 # 5. Capability negotiation and authentication material
 
 The host sends `HelloRequest` with `min_version` and `max_version` set to 1 and
-with all four capability flags set to `true` because it can send each form.
+with all five capability flags set to `true` because it can send each form.
 `HelloResponse.version` must be 1; another version is an establish-time
 transport failure and leaves a host-only environment whose connect reports
 `08001`.
@@ -174,6 +174,7 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_auth_material` | The sidecar understands `ConnectRequest.auth` |
 | `supports_auth_config` | The sidecar understands the `auth_config` request |
 | `supports_static_cursor` | The sidecar can retain a bounded snapshot and serve position-addressed pages |
+| `supports_auth_refresh` | The sidecar understands the `refresh_auth` request |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
@@ -327,6 +328,7 @@ error. Every operation below is sent by the current host.
 | `set_env_attr` | `SetEnvAttrRequest` | `OperationResponse` | Environment; `SQL_ATTR_ODBC_VERSION` |
 | `alloc_connect` | `AllocConnectRequest` | `OperationResponse` | Environment; reply sets nonzero `connection_id` |
 | `auth_config` | `AuthConfigRequest` | `AuthConfigResponse` | Connection; after alloc, before connect |
+| `refresh_auth` | `RefreshAuthRequest` | `RefreshAuthResponse` | Connection; mid-session refresh (request id 37, response id 15), sent only when both peers advertised `supports_auth_refresh` |
 | `connect` | `ConnectRequest` | `OperationResponse` | Connection; optional authoritative `auth` |
 | `disconnect` | `DisconnectRequest` | `OperationResponse` | Connection; the session stays open |
 | `free_connect` | `FreeConnectRequest` | `OperationResponse` | Connection; release the connection object |
@@ -444,7 +446,9 @@ validated typed value.
 - `status`: an explicit `OperationStatus`;
 - `result` and `page`: the row metadata and the next bounded page;
 - `connection_id`: set by `alloc_connect`, and it must be nonzero;
-- `affected_rows`: the row count for a searched DML, absent otherwise.
+- `affected_rows`: the row count for a searched DML, absent otherwise;
+- `affected_rows_unavailable`: set for a searched DML whose count the backend
+  cannot report; the host then caches `-1` for `SQLRowCount`.
 
 The host resolves the outcome from `status`, falling back to `success` only
 when `status` is `OPERATION_STATUS_UNSPECIFIED`:
@@ -489,7 +493,9 @@ SQLSTATE ownership is split:
 
 `affected_rows` is optional. Send it for a searched `UPDATE`, `INSERT`, or
 `DELETE` so `SQLRowCount` reports the count; the host rejects a value that
-does not fit `SQLLEN` as `HY000`. Do not send it for a `SELECT`.
+does not fit `SQLLEN` as `HY000`. Do not send it for a `SELECT`. A searched DML
+whose count the backend cannot report sets `affected_rows_unavailable`; the
+host then caches `-1` (`UNKNOWN_ROW_COUNT`) instead of the page fallback.
 
 # 9. Deadlines, timeout attributes, and cancellation
 
@@ -509,8 +515,11 @@ The fixed constant applies because no DBC attribute exists before a connection
 is allocated. A missed `hello` or `alloc_env` deadline leaves a host-only
 environment whose connect entrypoints report the stored `08001`; a transport
 failure on `set_env_attr` or `alloc_connect` also reports `08001`.
-`SQLDisconnect` reports `08S01` for any request error, and teardown
-notifications (`release_connection`, `notify_free_stmt`) discard their errors.
+`SQLDisconnect` maps a sidecar reply through its `OperationResponse` status (a
+`08003` reply also marks the connection closed), maps a connection-timeout
+expiry to `HYT01` and leaves the connection active, and reports `08S01` only
+for a non-server transport failure. Teardown notifications
+(`release_connection`, `notify_free_stmt`) discard their errors.
 `SQLFreeHandle(ENV)` drops a `free_env` error and succeeds.
 
 Cancellation is capability-negotiated, not a protocol version bump:
@@ -608,10 +617,9 @@ New-ItemProperty -Path $key -Name TransportTokenFile -Value 'sidecar.token' `
   -PropertyType String -Force | Out-Null
 ```
 
-The queued `7-grpc-system-trust` makes `scripts\build-sdk.ps1 -Register` take
-the endpoint and credential without `-TlsCa`; until it lands the script still
-requires `-TlsCa` and the driver still reads the `TransportTlsCa` value it
-writes. The full key
+`scripts\build-sdk.ps1 -Register` takes the endpoint and credential without
+`-TlsCa`; the driver reads no `TransportTlsCa` value (server trust is the
+Windows system store). The full key
 reference, endpoint
 grammar, TLS provisioning, and
 the configuration and transport failure SQLSTATE table are in

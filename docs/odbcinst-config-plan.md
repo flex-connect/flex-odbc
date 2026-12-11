@@ -6,21 +6,26 @@ Status: complete (2026-12-08). Contract: issue #3 and this file. The
 property-file fallback and `FLEX_ODBC_CONFIG`, so the driver key is the sole
 source (ADR 0007 decision 1a).
 
+> Historical plan: the process and transport wording below (sidecar spawn,
+> `SidecarCommand`/`TransportType`/`IpcTimeoutMs`, and the fixed driver name)
+> predates ADR 0007 and is superseded by it. The current contract is ADR 0007
+> decision 1a and `BUILD.md`.
+
 ## Architecture constraint (read first)
 
 The driver resolves its configuration during `SQLAllocHandle(SQL_HANDLE_ENV)`,
-because that call spawns the sidecar (`sdk/src/odbc/ffi/env.rs::alloc_env`).
-Two consequences bound this slice:
+because that call resolves the driver key and opens the gRPC channel
+(`sdk/src/odbc/ffi/env.rs::alloc_env`). Two consequences bound this slice:
 
 1. **Config discovery failures are handle-bearing at connect.** A missing or
    unusable driver entry does not fail `SQLAllocHandle(SQL_HANDLE_ENV)`: the ENV
    handle is returned host-only (`SQL_SUCCESS`, no sidecar) with a classified
    `IM002`/`IM001` stored, a host-only DBC allocates under it, and the four
-   connect entrypoints report the state on the DBC. Spawn, handshake, and
+   connect entrypoints report the state on the DBC. Channel, handshake, and
    `alloc_env` failures after a valid load keep the `SQL_ERROR` + stderr path,
    because there is no handle to carry them.
 2. **No DSN-level override at environment allocation.** The DSN arrives with
-   `SQLConnect`/`SQLDriverConnect`, after the sidecar is already running.
+   `SQLConnect`/`SQLDriverConnect`, after the channel is already open.
    `ODBC.INI\<DSN>` values are per-connection configuration applied at connect;
    ADR 0005 settles this as host-side, connection-level resolution
    (`docs/setup-dialog-plan.md` phase 3).
@@ -32,14 +37,16 @@ connect.
 ## Decisions
 
 - **Value names:** PascalCase `REG_SZ` values, read from
-  `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DriverName>` in the 64-bit view. The full
-  set is in ADR 0007 decision 1a: `SidecarCommand`, `ProtocolType`,
-  `TransportType`, `TransportEndpoint`, `TransportTls*`, `TransportTokenFile`,
-  `IpcTimeoutMs`, `SetupSchema`, and `SetupProvider`.
-- **Driver name:** a fixed constant `"flex-odbc"` (`sdk/src/config.rs`), matching
-  what a setup DLL/installer registers. Documented in `BUILD.md`.
-- **Scope:** `HKLM` only. No `HKCU`: `SidecarCommand` names an executable, and a
-  user-writable value would be an execution path (issue #3 security note). The
+  `HKLM\SOFTWARE\ODBC\ODBCINST.INI\<DriverName>` in the 64-bit view. The current
+  set is in ADR 0007 decision 1a: `ProtocolType`, `TransportEndpoint`,
+  `TransportTls*`, `TransportTokenFile`, `SetupSchema`, and `SetupProvider`;
+  stale `SidecarCommand`, `TransportType`, and `IpcTimeoutMs` values are
+  ignored unknowns.
+- **Driver name:** resolved from `lpszDriver`, the `DRIVER` keyword, or the
+  resolved DSN's `Driver=`, with `flex-odbc` as the fallback (`sdk/src/config.rs`).
+  Documented in `BUILD.md`.
+- **Scope:** `HKLM` only. No `HKCU`: a user-writable driver key would be an
+  execution path (issue #3 security note). The
   test/deployment override `FLEX_ODBC_ODBCINST_ROOT` (a path relative to
   `HKCU`) is the exception; production never sets it.
 - **Source:** the driver key is the only source. `FLEX_ODBC_CONFIG` and both

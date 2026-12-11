@@ -73,6 +73,15 @@ internal static class StatementHandler
         return backend.Fetch(connectionId, statementId, maxRows, startRow);
     }
 
+    public static OperationResponse MoreResults(
+        ISidecarBackend backend,
+        ulong connectionId,
+        ulong statementId,
+        uint maxRows)
+    {
+        return backend.MoreResults(connectionId, statementId, maxRows);
+    }
+
     public static OperationResponse GetTables(
         ISidecarBackend backend,
         ulong connectionId,

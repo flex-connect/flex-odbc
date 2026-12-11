@@ -16,7 +16,7 @@ The host layer is written in Rust: safe handle management, bounded message decod
 
 * **Contract-First Design:** Defined by the flat `proto/*.proto` set (`driver.proto` envelope plus domain files). All communication is typed and validated.
 * **Polyglot Sidecar Support:** Write your data-fetching logic in the language of your choice (Rust, C#, Java, ...).
-* **Broad ODBC 3.5 Surface:** 88 exported entrypoints covering the environment and connection lifecycle, diagnostics, direct and prepared execution, paging fetch, `SQLGetData` conversion, input parameters, column metadata, catalog functions, descriptors, statement and connection attributes, row-wise and array binding, and 30 wide `SQL...W` forms (host-DLL exports whose name ends in `W`). See [docs/odbc-support.md](docs/odbc-support.md) for the entrypoint-by-entrypoint support matrix, including partial surfaces and known gaps.
+* **Broad ODBC 3.5 Surface:** 89 exported entrypoints covering the environment and connection lifecycle, diagnostics, direct and prepared execution, paging fetch, multiple result sets, `SQLGetData` conversion, input parameters, column metadata, catalog functions, descriptors, statement and connection attributes, row-wise and array binding, and 30 wide `SQL...W` forms (host-DLL exports whose name ends in `W`). See [docs/odbc-support.md](docs/odbc-support.md) for the entrypoint-by-entrypoint support matrix, including partial surfaces and known gaps.
 * **Real CSV Backend and Query Tier:** the Rust, C#, and Java samples load `customers.csv`/`orders.csv` from `FLEX_ODBC_SAMPLE_DATA`; the harness `--queries` tier drives execute → fetch → get-data and compares the rows with the SQL Server-captured `query-baselines.json`.
 * **Memory-Safe Host:** Opaque handle registry, bounded message decoding, and no unwinding across the ODBC C ABI.
 * **Cross-Platform Ready:** Windows (MSVC) today; the transport and platform layers are isolated for a Linux/unixODBC port.
@@ -45,8 +45,9 @@ capability-negotiated (ADR 0007, ADR 0008; see
 with mutual TLS or a file-based bearer token; there is no plaintext mode.
 Data-source authentication is host-side and independent of the transport: the
 family is inferred from the connection string (anonymous, Basic, UID-only,
-bearer, API key, or OAuth2 with PKCE), secrets come from a file, an
-environment variable, or a literal, and a sidecar can advertise its accepted
+bearer, API key, or OAuth2 with PKCE), secrets are literal connection-string
+values (the removed file, environment-variable, and placement keys are
+`IM001`), and a sidecar can advertise its accepted
 methods and OAuth2 provider metadata (ADR 0009; see
 [docs/adr/0009-data-source-auth.md](docs/adr/0009-data-source-auth.md)).
 Configuration comes only from the `ODBCINST.INI` driver key:

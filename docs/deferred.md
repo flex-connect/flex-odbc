@@ -28,7 +28,7 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
-### 2026-12-11 — `.claude/rules` are stale after the free_cursor release — open
+### 2026-12-11 — `.claude/rules` are stale after the free_cursor release — resolved
 - Found by: coders/architect, while landing
   `2-sql-close-cursor-release-sidecar` (Phase 2)
 - Observed: `.claude/rules/wire-protocol.md` still omits `free_cursor = 40` from
@@ -45,6 +45,9 @@ driver behavior to resolve an item silently.
   paths send it only with an open cursor (the no-cursor paths stay local:
   `24000` for `SQLCloseCursor`, success with no effect for `SQLFreeStmt`), and
   map a transport failure to `08S01` and a missed query deadline to `HYT00`.
+- Resolved 2026-12-11 by the round-2 documentation audit (D43–D44): the wire
+  rule lists `free_cursor = 40`, and the behavior rule has both close paths
+  sending it with an open cursor and the no-request no-cursor paths stated.
 
 ### 2026-12-10 — Architecture audit refresh accepted findings need fix PRs — resolved
 - Found by: architect, while running `7-architecture-audit-refresh` (Phase 7)
@@ -95,7 +98,7 @@ driver behavior to resolve an item silently.
 - Expected: one PR per finding through the normal roles; no rewrite.
 - Needed: nothing; all five fix PRs and this closeout doc pass landed.
 
-### 2026-12-10 — `.claude/rules/wire-protocol.md` does not describe `refresh_auth` — open
+### 2026-12-10 — `.claude/rules/wire-protocol.md` does not describe `refresh_auth` — resolved (2026-12-11, document audit D26)
 - Found by: architecture-evaluator, while auditing task
   `7-architecture-audit-refresh`
 - Observed: the v1 envelope carries `RefreshAuthRequest refresh_auth = 37` and
@@ -107,21 +110,25 @@ driver behavior to resolve an item silently.
   (`docs/test-specs/phase-8/auth-refresh-wire.md`).
 - Needed: an interactive session outside the queue; the queue brief forbids
   writes under `.claude/`.
+- Resolved (2026-12-11, document audit D26): the rule now lists
+  `refresh_auth = 37`, `Response.refresh_auth = 15`, and
+  `supports_auth_refresh`, and states that the host sends `refresh_auth` only
+  when both peers advertised it.
 
 ### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — open
 - Found by: architect, task `8-auth-docs-reconcile`
 - Observed: the path-scoped rule names `ConnectRequest.auth = 3`,
-  `auth_config = 35`, and the material/config capability bits, but not
-  `supports_auth_refresh` or `Request.refresh_auth = 37` /
-  `Response.refresh_auth = 15` (already recorded above). It also does not state
+  `auth_config = 35`, and the material/config capability bits, and it now
+  carries `supports_auth_refresh`, `Request.refresh_auth = 37`, and
+  `Response.refresh_auth = 15` (D26, 2026-12-11). It does not state
   that the auth material carries only bare values (`ApiKey` with an optional
   `ApiKeyName`, `AccessToken`, and literal `OAuth2AccessToken`/
   `OAuth2RefreshToken`), that the sidecar owns API-key placement, or that
   `ApiKeyAuth` has no `location` field and `ApiKeyLocation` is removed.
 - Expected: the rule matches `proto/auth.proto` and `proto/driver.proto`.
 - Needed: an interactive session outside the queue; the queue brief forbids
-  writes under `.claude/`. The auth-entry update remains blocked by the
-  `.claude/` write guard, exactly like the `refresh_auth` entry above.
+  writes under `.claude/`. The refresh entries are fixed; the bare-value update
+  remains blocked by the `.claude/` write guard.
 
 ### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — open
 - Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
@@ -137,7 +144,7 @@ driver behavior to resolve an item silently.
 - Needed: correct the frozen spec's type name when it is next touched; no code
   change.
 
-### 2026-12-10 — `docs/sidecar-guide.md` still describes the removed `-TlsCa` registration — open
+### 2026-12-10 — `docs/sidecar-guide.md` still describes the removed `-TlsCa` registration — resolved (2026-12-11, document audit D34)
 - Found by: `odbc-reviewer`, task `8-auth-docs-reconcile`
 - Observed: `docs/sidecar-guide.md` (the registration section, the paragraph
   after the driver-key example) still says the queued `7-grpc-system-trust`
@@ -149,6 +156,9 @@ driver behavior to resolve an item silently.
   trust source, matching `BUILD.md`.
 - Needed: update that paragraph in `docs/sidecar-guide.md`, which is outside
   this task's declared `touches`; no code change.
+- Resolved (2026-12-11, document audit D34): the paragraph now states that
+  `scripts\build-sdk.ps1 -Register` takes the endpoint and credential without
+  `-TlsCa`, and that the driver reads no `TransportTlsCa` value.
 
 ### 2026-12-09 — gRPC system trust only; follow-ups for the removed CA key — resolved (2026-12-10, tasks `7-grpc-system-trust`, `8-auth-docs-reconcile`)
 - Found by: architect, task `7-grpc-system-trust-adr`
@@ -613,7 +623,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   sidecar discovery precedence, the non-https `IM001` (naming
   `OAuth2DiscoveryUrl`), a full sidecar provider config, and echo redaction.
 
-### 2026-12-09 — Sidecar-supplied OAuth2 token-response field names — contract frozen; implementation pending — open
+### 2026-12-09 — Sidecar-supplied OAuth2 token-response field names — contract frozen; implemented — resolved
 - Found by: architect, task `8-oauth-token-response-fields-contract`
 - Observed: the host parses token responses with the fixed RFC 6749 names
   (`access_token`, `token_type`, `expires_in`, `refresh_token`, `scope`) and a
@@ -633,9 +643,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `expires_in` keeps `expires_at = 0`; a missing `refresh_token` keeps the
   fresh/interactive fallback. No wire version bump; `PROTOCOL_VERSION` stays 1;
   the fields are gated by `supports_auth_config`.
-- Needed: the lane-1 task `8-oauth-token-response-fields` implements the proto
-  message, merge and validation, parsing, expiry computation, mock modes, and
-  tests; no further design work.
+- Resolved (2026-12-11, task `8-oauth-token-response-fields`): the proto message
+  (`proto/auth.proto` field 9, `expiry_mode = 6`), the host merge and validation
+  (`sdk/src/oauth/config.rs`), and the SDK conformance cases
+  (`test-harness/tests/oauth_flows.rs:2849,2946`) landed. No further design
+  work.
 
 ### 2026-12-07 — Vendor OAuth2 presets are not built into the host — open
 - Found by: architect, while writing ADR 0009
@@ -1747,7 +1759,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   leaves stale catalog rows fetchable. Each sample has a unit test for the
   prepare, direct-execute, and prepared-execute paths.
 
-### 2026-12-03 — Catalog reply hardening and fetch-continuation coverage — open
+### 2026-12-03 — Catalog reply hardening and fetch-continuation coverage — resolved
 - Found by: reviewer, while reviewing `SQLColumns` (Phase 4)
 - Observed: `SQLTables` and `SQLColumns` install a successful operation reply with
   `unwrap_or_default` for `Result`/`Page`, so a malformed success (no `Result`)
@@ -1762,6 +1774,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   success reply (`HY000`) is still open.
 - Needed: treat a successful catalog reply with no `Result` as `HY000` in both
   catalog functions.
+- Resolved 2026-12-11 by `2-catalog-reply-hardening` (Phase 4): every
+  sidecar-backed catalog handler (`get_tables`, `get_columns`,
+  `get_primary_keys`, `get_foreign_keys`, `get_statistics`,
+  `get_special_columns`, `get_procedures`, `get_procedure_columns`,
+  `get_table_privileges`, and `get_column_privileges`) now maps a successful
+  operation with no `Result` to `SQL_ERROR`/`HY000` without installing a
+  cursor; a missing `Page` with a present `Result` stays an empty first page.
+  The mock gains `tables-no-result`, `tables-no-result-with-info`,
+  `columns-no-result`, `columns-no-result-with-info`, `tables-no-page`, and
+  `columns-no-page`, and the SDK conformance tests cover both catalog
+  functions' malformed, prepared, and empty-page cases.
 
 ## SQLPrepare (Phase 0)
 
@@ -2453,6 +2476,55 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   page), non-empty SELECT -> -1, successful non-query -> -1. ADR 0003 section 6
   and the roadmap are updated to match; `row_count_empty_result_set` pins 0.
 
+## SQLMoreResults (Phase 2)
+
+### 2026-12-11 — SQLRowCount after a zero-row intermediate searched DML returns SQL_SUCCESS/0, not SQL_NO_DATA — open (deviation)
+- Found by: tester, while capturing `more_results_zero_row_searched_dml` (Phase 2)
+- Observed: the batch `select ...; update customers set name = name where 1 = 0;
+  select ...` captured through SQLSRV32. `SQLMoreResults` stepping onto the
+  zero-row searched UPDATE returns `SQL_SUCCESS`, which matches the reference.
+  A following `SQLRowCount` then returns `SQL_SUCCESS` with `rowCount` 0.
+- Expected: the
+  [SQLMoreResults reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlmoreresults-function?view=sql-server-ver17)
+  says: "If an application calls **SQLRowCount** to retrieve the row count
+  after a call to **SQLMoreResults** has not affected any rows, **SQLRowCount**
+  will return SQL\_NO\_DATA."
+- Needed: the host follows the reference (`SQLRowCount` is `SQL_NO_DATA` for
+  that state); `more_results_zero_row_searched_dml` stays flex/portable but in
+  `PENDING_REPLAY` with this reason and never asserts the captured
+  `SQL_SUCCESS`/0 as the host expectation. Revisit only if the reference or a
+  later driver changes.
+
+### 2026-12-11 — C# `--odbc` sample backend does not materialize batch result sets — open (sample gap)
+- Found by: reviewer, while reviewing the SQLMoreResults slice
+- Observed: `samples/csharp-sample/src/Backend/OdbcBackend.cs` retains no
+  `OdbcDataReader` across execute/fetch, so its `more_results` reply is always
+  `NoData`. The CSV backend (the cross-implementation tier's path) implements
+  batch stepping.
+- Expected: `SQLMoreResults` should advance the retained reader with
+  `NextResult` and return the next set's metadata and page or row count.
+- Needed: implement reader retention and disposal across execute, fetch,
+  `free_cursor`, `free_stmt`, disconnect, and `free_connect`. No tier or unit
+  test exercises a live ODBC provider in this repository (`OdbcBackendTests`
+  covers only allocation and rejection paths and `--odbc` needs a provider
+  DSN), so the gap is documented rather than implemented untested.
+
+### 2026-12-11 — `.claude/rules` SQLMoreResults and batch text is stale — resolved (documentation follow-up)
+- Found by: reviewer, while reviewing the SQLMoreResults slice
+- Observed: `.claude/rules/odbc-behavior.md` still reports 60 supported ids /
+  88 exported symbols and has no `SQLMoreResults` or batch-`SQLRowCount`
+  bullet; `.claude/rules/wire-protocol.md` does not list `more_results = 41` or
+  the batch reply contract.
+- Needed: update both files in a follow-up PR. The lane harness forbids writing
+  under `.claude/`, so the SQLMoreResults task could not carry them. The
+  current-facing docs (README, `DEVELOPMENT.md`, `BUILD.md`,
+  `docs/conformance-matrix.md`, `docs/odbc-support.md`, `docs/roadmap.md`) are
+  updated.
+- Resolved 2026-12-11 by the round-2 documentation audit (D43–D44): both rules
+  now list `more_results = 41` and its reply contract, the behavior rule has a
+  `SQLMoreResults`/batch `SQLRowCount` bullet, and the counts are 61 supported
+  ids and 89 exported symbols.
+
 ## SQLColAttribute (Phase 1)
 
 ### 2026-12-02 — SQLColAttribute StringLengthPtr is wide bytes on truncation through the Driver Manager — resolved
@@ -2673,7 +2745,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (field 9) and the `SQLRowCount` caching for searched DML, so the counts no
   longer wait on this item.
 
-### 2026-12-01 — C# OdbcBackend consumes a lookahead row to set has_more — open
+### 2026-12-01 — C# OdbcBackend consumes a lookahead row to set has_more — resolved (2026-12-11, task `2-csharp-odbc-backend-has-more`)
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
 - Observed: the C# sample's `OdbcBackend.ExecDirect` batch path calls
   `OdbcDataReader.Read()` once past the batch to set `HasMore`; that row is
@@ -2686,8 +2758,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: add cursor state (or a buffered lookahead row) in the C# sample
   before the SQLGetData/query-conformance work; the Rust/Java CSV backends
   implement cursor state and are not affected.
+- Resolution: `OdbcBackend` keeps a `BufferedCursor` per
+  `(connection_id, statement_id)`. A page reads at most `maxRows` rows and
+  retains one lookahead row to set `has_more`; `Fetch` delivers that row first
+  and recomputes `has_more` with its own lookahead; the final page disposes the
+  reader. `FreeCursor`, `FreeStmt`, `Disconnect`, `FreeConnect`, `FreeEnv`,
+  `Dispose`, and a replacement execute drop the reader and pending row. The
+  xunit suite covers the page chain and release paths through an internal row
+  source, without a DSN. Contract: `docs/test-specs/phase-2/query-tier.md`
+  (“OdbcBackend cursor contract (`--odbc`)”).
 
-### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — open
+### 2026-12-01 — C# OdbcBackend ExecDirect uses placeholder column metadata — resolved
 - Found by: reviewer, while reviewing `SQLExecDirect` (Phase 0)
 - Observed: the C# sample's `OdbcBackend.ExecDirect` fills `Column` with
   zero type/size/decimal digits and `nullable = true`, and encodes every value
@@ -2698,6 +2779,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQLGetData` need real descriptors and typed values.
 - Needed: map the reader schema/type information into the protocol in
   Phase 1-2; until then the sample is illustrative only.
+- Resolved: task 2-csharp-odbc-backend-metadata maps the reader schema and
+  typed cells per “OdbcBackend metadata contract (`--odbc`)” in
+  `docs/test-specs/phase-2/query-tier.md`.
 
 ## SQLGetData (Phase 2)
 
@@ -3659,6 +3743,30 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and on an explicitly allocated application descriptor). The precision/scale
   and datetime/interval-code consistency bullets also remain deferred. Both
   models are later slices; no expectation changes here.
+- Resolved for SubType (task `5-sql-set-desc-rec-subtype`, implementation
+  commit `aaa28e3`): `SQLSetDescRec` stores `SubType` as
+  `SQL_DESC_DATETIME_INTERVAL_CODE` when `Type` is `SQL_DATETIME` or
+  `SQL_INTERVAL`, derives `SQL_DESC_CONCISE_TYPE` from the pair
+  (date/time/timestamp 91/92/93, interval codes 1-13 to 101-113), and the
+  record reads `SQL_DESC_TYPE` as `SQL_DATETIME` (9) or `SQL_INTERVAL` (10).
+  `set_desc_rec_datetime_subtype_timestamp` and
+  `set_desc_rec_interval_subtype` became golden; the two captures match the
+  host. The bookmark-record model and the invalid
+  datetime/interval-code `HY021` consistency bullet remain deferred.
+- Follow-up (reviewer nit, task `5-sql-set-desc-rec-subtype`):
+  `Descriptor::datetime_interval_code` returns a stored override before
+  checking the record type, so a record previously written as `SQL_DATETIME`
+  or `SQL_INTERVAL` and then rewritten with a non-datetime type still reports
+  the old `SubTypePtr`/`SQL_DESC_DATETIME_INTERVAL_CODE`. The reference does
+  not say whether `SQLSetDescRec` clears the field on that transition and no
+  capture covers it, so the behavior is unchanged here; decide and test it in a
+  later slice.
+- Follow-up (pre-existing, task `5-sql-set-desc-rec-subtype` review): on an
+  IPD, `SQLSetDescRec` with the verbose `SQL_DATETIME` type and `Length` 16
+  still fails the `HY021` fixed-size check because the check reads the
+  `SQL_DATETIME` code as `SQL_DATE` rather than the derived concise type, so a
+  verbose datetime parameter record cannot pass. This slice preserves the
+  existing `HY021` gates; fix it with the consistency-check follow-up.
 
 ## SQLGetDescRec (Phase 5)
 
@@ -3708,7 +3816,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## Statement and connection attributes (Phase 5)
 
-### 2026-12-11 — `.claude/rules` still say statement attributes are host-local — open
+### 2026-12-11 — `.claude/rules` still say statement attributes are host-local — resolved
 - Found by: architect, while landing the ADR 0012 statement-attribute sidecar
   pass-through (Phase 5)
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetStmtAttr`/`SQLGetStmtAttr`
@@ -3726,8 +3834,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the rule files track the landed surface.
 - Needed: apply the updates when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change.
+- Resolved 2026-12-11 by the round-2 documentation audit (D43, D45): both rules
+  now state the host-owned statement set and gates, the raw-id
+  `set_attribute`/`get_attribute` forward, and the sidecar-owned policy.
 
-### 2026-12-11 — `.claude/rules` still say connection attributes are host-local — open
+### 2026-12-11 — `.claude/rules` still say connection attributes are host-local — resolved
 - Found by: odbc-tester while freezing the connection attribute pass-through
   (`5-sql-connect-attr-sidecar-passthrough`), Phase 5
 - Observed: `.claude/rules/odbc-behavior.md`'s `SQLSetConnectAttr`/
@@ -3748,6 +3859,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: apply the updates when writes under `.claude/` are permitted; the
   harness's sensitive-file guard denies architect writes. No code change. No
   earlier connection-attribute entry was open; this records the residual.
+- Resolved 2026-12-11 by the round-2 documentation audit (D43, D45): both rules
+  now state the host-owned connection gates and deadline mirror, the raw-id
+  forward, and the sidecar-owned policy and error mapping.
 
 ### 2026-12-11 — Connection spec overstates cross-implementation harness coverage — open
 - Found by: odbc-reviewer while reviewing
@@ -4246,6 +4360,44 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   other non-query whose count does not apply leaves it unset. The prepared
   scenario `row_count_after_execute_update_nocount` captured `-1` and replays
   green; the spec is `docs/test-specs/phase-1/sql-row-count.md`.
+
+## Supply chain (Scorecard)
+
+### 2026-12-11 — Scorecard CodeReviewID: `main` has no required approving review — resolved (accepted risk)
+- Found by: architect, while triaging the code-scanning alerts after PR #432
+- Observed: code scanning alert #72 (`Scorecard/CodeReviewID`, `refs/heads/main`)
+  reports `score is 0: Found 0/22 approved changesets`. The pin and
+  token-permission findings were fixed in PR #432; this one is a repository
+  setting, not code.
+- Expected: branch protection on `main` should require an approving review
+  before merge, so recent changesets record an approval.
+- Resolution: accepted risk; required approvals stay off. They would gate every
+  agent-driven PR on a human approver and slow the queue. Behavior is instead
+  covered by the written specs, the SQL Server captures, the reviewer role, and
+  the required status checks. Revisit if the maintainer count grows.
+
+### 2026-12-11 — Scorecard SecurityPolicyID: policy detected but not linked — open
+- Found by: architect, while triaging the code-scanning alerts after PR #432
+- Observed: code scanning alert #71 (`Scorecard/SecurityPolicyID`,
+  `refs/heads/main`) reports `score is 4: security policy file detected:
+  Warn: no linked content found`, although `SECURITY.md` exists at the
+  repository root and `README.md` links it.
+- Expected: the repository security policy should be detected and linked;
+  private vulnerability reporting is already enabled.
+- Needed: verify the "Security > Policy" repository setting and re-run
+  Scorecard. If the warning persists, investigate the Scorecard
+  `SecurityPolicy` check; the fix is a settings/URL change, not a source edit.
+
+### 2026-12-11 — Scorecard CIIBestPracticesID: no OpenSSF Best Practices badge — open
+- Found by: architect, while triaging the code-scanning alerts after PR #432
+- Observed: code scanning alert #73 (`Scorecard/CIIBestPracticesID`,
+  `refs/heads/main`) reports `score is 0: no effort to earn an OpenSSF best
+  practices badge detected`.
+- Expected: the project registers at <https://www.bestpractices.dev/> and links
+  its badge from the README, as the README already does for the Scorecard badge.
+- Needed: a maintainer registers `flex-connect/flex-odbc`, completes the
+  self-assessment, and adds the badge. The action is external to this
+  repository.
 
 ## CI conformance
 

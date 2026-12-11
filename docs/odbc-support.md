@@ -1,7 +1,7 @@
 # ODBC support matrix
 
 flex-odbc targets **ODBC 3.5** conformance (the Microsoft ODBC 3.5
-Programmer's Reference). The host DLL exports 88 entrypoints; a sidecar
+Programmer's Reference). The host DLL exports 89 entrypoints; a sidecar
 supplies the database-specific work over the configured transport. This page
 groups the entrypoints by use case and records what is supported, partial, or
 not supported. The per-function SQLSTATE rules and test of record are in
@@ -52,6 +52,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLExtendedFetch` | Supported | The ODBC 2.x rowset entrypoint shares the `SQLFetchScroll` positioning engine. `SQL_ROWSET_SIZE` and `SQL_ATTR_ROW_ARRAY_SIZE` both set the rowset size; the call's `RowCountPtr` and `RowStatusArray` replace the 3.x statement attributes, which are left untouched. A per-row warning is `SQL_ROW_SUCCESS` and an all-error rowset is `SQL_SUCCESS_WITH_INFO`; each warning or failed row opens its diagnostic group with `01S01`. `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored. Mixing with `SQLFetch`/`SQLFetchScroll` on one cursor is `HY010`. |
 | `SQLBindCol` | Supported | Host-local ARD binding written by `SQLFetch` with the full SQL-to-C conversion matrix; a null target unbinds. |
 | `SQLGetData` | Supported | The full SQL-to-C target matrix: `SQL_C_DEFAULT`, `SQL_C_CHAR`/`SQL_C_WCHAR`, the integer family, float/double, bit, date/time/timestamp, `SQL_C_NUMERIC`/`SQL_NUMERIC_STRUCT`, `SQL_C_BINARY`, `SQL_C_GUID`/`SQLGUID`, every `SQL_C_INTERVAL_*`/`SQL_INTERVAL_STRUCT`, character-to-numeric/temporal parsing, and binary/GUID-to-character rendering. Character and binary part reads continue, fixed targets are consumed after one read. |
+| `SQLMoreResults` | Supported | Steps through a multi-statement batch: `SQL_SUCCESS` positions on the next result set or row-count-only DML result, `SQL_NO_DATA` when none remain. The sidecar keeps the remaining sets from one execute; a host-local `SQL_NO_DATA` (no request) is returned for a never-executed, prepared-but-not-executed, or cursor-closed statement. Advancing discards the current set even with unfetched rows; the reply installs the next set's `Result`/first `Page` and IRD or its affected-row count. `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)` discard every remaining set. `SQLRowCount` after a zero-row intermediate searched DML reports the reference's `SQL_NO_DATA` (the captured `SQL_SUCCESS`/0 is a documented deviation). |
 | `SQLRowCount` | Supported | A searched UPDATE/INSERT/DELETE caches its affected-row count (`0` after a `SQL_NO_DATA` zero-row DML); a DML whose count the backend suppresses (`SET NOCOUNT ON`) reports `-1` for both direct and prepared execution through `OperationResponse.affected_rows_unavailable`; `-1` for a non-empty SELECT and a direct non-query, `0` for an empty initial page and a prepared non-query. |
 | `SQLFreeStmt` | Supported | `SQL_CLOSE`, `SQL_UNBIND`, `SQL_RESET_PARAMS`, and `SQL_DROP`; `SQL_CLOSE` with an open cursor sends `free_cursor` and releases the sidecar cursor state, and `SQL_DROP` frees the handle. |
 | `SQLCloseCursor` | Supported | An open cursor sends `free_cursor` to release the sidecar cursor state; no open cursor is `24000`; closing an executed prepared statement restores its prepared IRD. |
@@ -77,7 +78,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 
 | Entrypoint | Status | Notes |
 |---|---|---|
-| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, `SQL_GETDATA_EXTENSIONS`, and the cursor surface (`SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, the cursor-attribute bitmasks including `SQL_CA2_CRC_EXACT` on the static pair, and the commit/rollback behaviors) are host values gated by the connected sidecar's static-cursor capability; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Every other ODBC 3.5-defined InfoType returns the reference default at its named width; ODBC-reserved-undefined values are `HY096` and unsupported driver-specific values are `HYC00`. |
+| `SQLGetInfo`, `SQLGetInfoW` | Partial | Driver identity, concurrency limit, and `SQL_GETDATA_EXTENSIONS` are host-local; the cursor surface (`SQL_SCROLL_OPTIONS`, `SQL_SCROLL_CONCURRENCY`, `SQL_FETCH_DIRECTION`, `SQL_STATIC_SENSITIVITY`, `SQL_ROW_UPDATES`, the cursor-attribute bitmasks including `SQL_CA2_CRC_EXACT` on the static pair, and the commit/rollback behaviors) is gated by the connected sidecar's static-cursor capability; `SQL_DBMS_NAME`/`SQL_DBMS_VER` come from the sidecar. Every other ODBC 3.5-defined InfoType returns the reference default at its named width; ODBC-reserved-undefined values are `HY096` and unsupported driver-specific values are `HYC00`. |
 | `SQLGetFunctions` | Supported | Reports the DLL's supported surface, including the Driver Manager's `SQLDataSources`/`SQLDrivers`; individual, ODBC 3.x bitmap, and ODBC 2.x array forms. |
 | `SQLGetTypeInfo`, `SQLGetTypeInfoW` | Supported | The 19 reference columns and seven basic types (`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`, `SQL_INTEGER`, `SQL_DOUBLE`, `SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP`). `SQLGetTypeInfoW` has no character argument; read text through `SQL_C_WCHAR`. |
 | `SQLTables`, `SQLTablesW` | Supported | Sidecar-backed; four filters forwarded verbatim; five reference columns. |
@@ -107,7 +108,7 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLGetDescField`, `SQLGetDescFieldW` | Supported | Header, IRD metadata, ARD/APD binding, and IPD parameter fields over explicit and implicit descriptors. A few captured deviation scenarios remain `PENDING_REPLAY`. |
 | `SQLGetDescRec`, `SQLGetDescRecW` | Supported | Record reads over explicit and implicit descriptors; the captured IRD deviations remain `PENDING_REPLAY`. |
 | `SQLSetDescField`, `SQLSetDescFieldW` | Supported | Header and record writes; the IPD `SQL_DESC_NAME` is read/write per the reference; a `SQL_DESC_DATA_PTR` write on an ARD, APD, explicit application descriptor, or IPD runs the reference consistency check (`HY021`), and an IPD write forces the check without storing the pointer. |
-| `SQLSetDescRec` | Partial | ANSI only (the reference defines no wide form). Every call runs the `SQL_DESC_DATA_PTR` consistency check on the incoming type and length (`HY021`); a passing IPD write does not store the pointer. `SubType` is not stored; an IRD target is `HY016`. |
+| `SQLSetDescRec` | Partial | ANSI only (the reference defines no wide form). Every call runs the `SQL_DESC_DATA_PTR` consistency check on the incoming type and length (`HY021`); a passing IPD write does not store the pointer. For a `SQL_DATETIME` or `SQL_INTERVAL` type, `SubType` becomes `SQL_DESC_DATETIME_INTERVAL_CODE` and `SQL_DESC_CONCISE_TYPE` derives from the pair; the record reads `SQL_DESC_TYPE` as 9/10. An IRD target is `HY016`. |
 | `SQLCopyDesc` | Supported | Copies every field except `SQL_DESC_ALLOC_TYPE`; copying a record with `SQL_DESC_DATA_PTR` runs the target's consistency check (`HY021`). An APD target also materializes each copied record that presents both `SQL_DESC_DATA_PTR` and `SQL_DESC_INDICATOR_PTR` as an executable `SQL_PARAM_INPUT` binding (the copied C type/pointers/length; the retained or copied-SQL-type SQL side), so an ARD-to-APD copy is usable by `SQLExecute`. |
 
 ## Statement and connection attributes
@@ -193,7 +194,6 @@ driver.
 | Function | Note |
 |---|---|
 | `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations. Scrollable static cursors are implemented; positioned updates remain out of scope. |
-| `SQLMoreResults` | One result set per execute. |
 | `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
 | `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
 | `SQLColAttributes`, `SQLAllocStmt`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |
