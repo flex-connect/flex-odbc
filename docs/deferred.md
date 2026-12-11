@@ -1759,7 +1759,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   leaves stale catalog rows fetchable. Each sample has a unit test for the
   prepare, direct-execute, and prepared-execute paths.
 
-### 2026-12-03 — Catalog reply hardening and fetch-continuation coverage — open
+### 2026-12-03 — Catalog reply hardening and fetch-continuation coverage — resolved
 - Found by: reviewer, while reviewing `SQLColumns` (Phase 4)
 - Observed: `SQLTables` and `SQLColumns` install a successful operation reply with
   `unwrap_or_default` for `Result`/`Page`, so a malformed success (no `Result`)
@@ -1774,6 +1774,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   success reply (`HY000`) is still open.
 - Needed: treat a successful catalog reply with no `Result` as `HY000` in both
   catalog functions.
+- Resolved 2026-12-11 by `2-catalog-reply-hardening` (Phase 4): every
+  sidecar-backed catalog handler (`get_tables`, `get_columns`,
+  `get_primary_keys`, `get_foreign_keys`, `get_statistics`,
+  `get_special_columns`, `get_procedures`, `get_procedure_columns`,
+  `get_table_privileges`, and `get_column_privileges`) now maps a successful
+  operation with no `Result` to `SQL_ERROR`/`HY000` without installing a
+  cursor; a missing `Page` with a present `Result` stays an empty first page.
+  The mock gains `tables-no-result`, `tables-no-result-with-info`,
+  `columns-no-result`, `columns-no-result-with-info`, `tables-no-page`, and
+  `columns-no-page`, and the SDK conformance tests cover both catalog
+  functions' malformed, prepared, and empty-page cases.
 
 ## SQLPrepare (Phase 0)
 

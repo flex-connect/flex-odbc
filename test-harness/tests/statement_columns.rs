@@ -521,3 +521,113 @@ fn statement_columns_fetches_more_than_one_page() {
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
 }
+
+/// A connected environment and statement driving the mock in `mode`.
+fn fresh_catalog_statement(mode: &str) -> (SidecarConfig, SQLHENV, SQLHDBC, SQLHSTMT) {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    config.set_mode(mode);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (allocated, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(allocated, SQL_SUCCESS);
+    (config, env, dbc, stmt)
+}
+
+fn free_catalog_statement(_config: SidecarConfig, env: SQLHENV, dbc: SQLHDBC, stmt: SQLHSTMT) {
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free statement");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free dbc");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free env");
+}
+
+fn prepare_select(stmt: SQLHSTMT) {
+    let mut prepared = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        prepare(
+            stmt,
+            Some(prepared.as_mut_slice()),
+            SQL_NTS_LEN as SQLINTEGER
+        ),
+        SQL_SUCCESS
+    );
+}
+
+#[test]
+fn columns_success_without_result_is_hy000() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("columns-no-result");
+    assert_eq!(call_all_null(stmt), SQL_ERROR);
+    expect_state(stmt, "HY000", "SQLColumns with no result");
+    // No zero-column cursor opens: the statement is left idle.
+    assert_eq!(num_result_cols(stmt).0, SQL_ERROR);
+    expect_state(
+        stmt,
+        "HY010",
+        "SQLNumResultCols after SQLColumns with no result",
+    );
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn columns_success_with_info_without_result_is_hy000() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("columns-no-result-with-info");
+    assert_eq!(call_all_null(stmt), SQL_ERROR);
+    expect_state(stmt, "HY000", "SQLColumns with info and no result");
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn columns_malformed_reply_leaves_statement_idle() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("columns-no-result");
+    assert_eq!(call_all_null(stmt), SQL_ERROR);
+    expect_state(stmt, "HY000", "SQLColumns with no result");
+    assert_eq!(fetch(stmt), SQL_ERROR);
+    expect_state(stmt, "HY010", "SQLFetch after SQLColumns with no result");
+    assert_eq!(num_result_cols(stmt).0, SQL_ERROR);
+    expect_state(
+        stmt,
+        "HY010",
+        "SQLNumResultCols after SQLColumns with no result",
+    );
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn columns_malformed_reply_from_prepared_state() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("columns-no-result");
+    prepare_select(stmt);
+    assert_eq!(call_all_null(stmt), SQL_ERROR);
+    expect_state(stmt, "HY000", "SQLColumns with no result after prepare");
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_state(stmt, "HY010", "SQLExecute after SQLColumns with no result");
+    assert_eq!(fetch(stmt), SQL_ERROR);
+    expect_state(stmt, "HY010", "SQLFetch after SQLColumns with no result");
+    assert_eq!(num_result_cols(stmt).0, SQL_ERROR);
+    expect_state(
+        stmt,
+        "HY010",
+        "SQLNumResultCols after SQLColumns with no result",
+    );
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn columns_result_without_page_is_empty_cursor() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("columns-no-page");
+    assert_eq!(call_all_null(stmt), SQL_SUCCESS);
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 18));
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}
+
+#[test]
+fn columns_well_formed_reply_unchanged() {
+    let (config, env, dbc, stmt) = fresh_catalog_statement("ok");
+    assert_eq!(call_all_null(stmt), SQL_SUCCESS);
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 18));
+    assert_eq!(read_rows(stmt).len(), 14);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    free_catalog_statement(config, env, dbc, stmt);
+}

@@ -55,6 +55,39 @@ fn handle_statement_operation(
     handle_operation(&stmt.diags, operation)
 }
 
+/// Install a successful sidecar-backed catalog reply.
+///
+/// A successful reply without `Result` column metadata is malformed: it must
+/// not open a zero-column cursor, so it posts `HY000` and returns `SQL_ERROR`.
+/// A missing `Page` with a present `Result` is a valid empty first page.
+fn install_catalog_reply(
+    stmt: &handles::Statement,
+    env: &handles::Environment,
+    operation: flex_odbc_proto::OperationResponse,
+    request: &str,
+) -> SQLRETURN {
+    if operation.result.is_none() {
+        stmt.diags.set(
+            "HY000",
+            0,
+            format!("The sidecar returned a successful response to {request} without a result"),
+        );
+        return SQL_ERROR;
+    }
+    // A SUCCESS_WITH_INFO reply installs its payload exactly like SUCCESS and
+    // then returns the warning code with its diagnostic.
+    let return_code = handle_operation_ref(&stmt.diags, &operation);
+    let result = operation.result.unwrap_or_default();
+    // A successful catalog reply always opens a cursor, even when the filtered
+    // list is empty.
+    let page = operation.page.unwrap_or_default();
+    let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
+    if installed != SQL_SUCCESS {
+        return installed;
+    }
+    return_code
+}
+
 /// Best-effort `free_stmt` notification for a statement that is being dropped.
 ///
 /// The reply and any IPC error are ignored; the local handle free decides the
@@ -3231,18 +3264,7 @@ unsafe fn tables(
         request::Body::GetTables(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered table list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_tables")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3444,18 +3466,7 @@ unsafe fn columns(
         request::Body::GetColumns(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered column list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_columns")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3698,18 +3709,7 @@ unsafe fn primary_keys(
     ));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered key list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_primary_keys")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -3928,18 +3928,7 @@ unsafe fn statistics(
         request::Body::GetStatistics(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered statistics list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_statistics")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -4188,18 +4177,7 @@ unsafe fn special_columns(
     ));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered column list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_special_columns")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -4431,18 +4409,7 @@ unsafe fn foreign_keys(
     ));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered key list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_foreign_keys")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -4661,18 +4628,7 @@ unsafe fn procedures(
         request::Body::GetProcedures(filters.request(dbc.connection_id, stmt_id as u64, PAGE_SIZE));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered procedure list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_procedures")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -4880,18 +4836,7 @@ unsafe fn table_privileges(
     ));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered privilege list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_table_privileges")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -5127,18 +5072,7 @@ unsafe fn column_privileges(
     ));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered privilege list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_column_privileges")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
@@ -5358,18 +5292,7 @@ unsafe fn procedure_columns(
     ));
     match env.request_with_refresh(&dbc, request, dbc.attributes.connection_timeout()) {
         Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-            // A SUCCESS_WITH_INFO reply installs its payload exactly like
-            // SUCCESS and then returns the warning code with its diagnostic.
-            let return_code = handle_operation_ref(&stmt.diags, &operation);
-            let result = operation.result.unwrap_or_default();
-            // A successful catalog reply always opens a cursor, even when
-            // the filtered column list is empty.
-            let page = operation.page.unwrap_or_default();
-            let installed = stmt.install_catalog_result(result, page, env.supports_static_cursor());
-            if installed != SQL_SUCCESS {
-                return installed;
-            }
-            return_code
+            install_catalog_reply(&stmt, &env, operation, "get_procedure_columns")
         }
         Ok(response::Body::Operation(operation)) => handle_statement_operation(&stmt, operation),
         Ok(_) => {
