@@ -16,13 +16,27 @@
 
 The ANSI statement entrypoints and their `...W` forms are both implemented and
 behaviorally identical because no accepted statement attribute is
-character-valued (`wide-attributes.md`, decision 4). The connection forms stay
-host-local in this slice; `5-sql-connect-attr-sidecar-passthrough` moves them to
-the same messages.
+character-valued (`wide-attributes.md`, decision 4). The ANSI connection forms
+and their `...W` forms now follow the same ADR 0012 split:
+`5-sql-connect-attr-sidecar-passthrough` reuses the landed
+`SetAttributeRequest`/`GetAttributeRequest` messages with
+`scope = ATTRIBUTE_SCOPE_CONNECTION` and a per-connection sidecar store. No
+proto message, vocabulary, or SQL Server capture is added.
+
+The connection pages were fetched again on 2026-12-11 and their verbatim
+Returns/SQLSTATE/argument-rule digest is the one already in
+`wide-attributes.md` §Reference digest (lines 44-236). It is verified and reused
+here rather than duplicated; this spec names the digest rows it relies on.
 
 ## Reference digest
 
 Verbatim from the pages above. Do not paraphrase.
+
+The two connection pages' verbatim digest (Returns, SQLSTATE, and applicable
+argument rules) is the one in `wide-attributes.md` §Reference digest, verified
+against the pages on 2026-12-11 and reused here rather than duplicated. The
+connection design below cites its rows (`24000`, `HY009`, `HY090`, `HY092`,
+`HY024`, `HYC00`, `HYT01`, `08S01`, and the `SQL_ATTR_PACKET_SIZE` `HY011`).
 
 ### SQLSetStmtAttr
 
@@ -405,47 +419,166 @@ sends no frame.
 Statement attributes require an open connection. A stale handle, a null handle,
 or a statement whose connection was disconnected is `SQL_INVALID_HANDLE`.
 
-### Connection attributes (unchanged in this slice)
+## Connection attribute scope (ADR 0012)
 
-The connection forms stay host-local until
-`5-sql-connect-attr-sidecar-passthrough` reuses the same messages; this slice
-does not change them.
+The connection forms move to the same messages as the statement slice. The host
+forwards the raw `SQL_ATTR_*` identifier and raw value with
+`scope = ATTRIBUTE_SCOPE_CONNECTION` and `statement_id = 0`; the sidecar owns
+validation, the per-connection store, and readback. Behavior is preserved: the
+same return codes and SQLSTATEs come back, now from the sidecar policy for the
+forwarded set. The host never pre-checks a forwarded value; a sidecar rejection
+is mapped from the reply (ADR 0012 decision 5).
 
-| Attribute | Set | Get |
+No new SQL Server capture is added. The values are driver-defined, so the
+capture is not an oracle; the reference is explicit for `HY024`/`HYC00`/
+`HY092`/`HY009`/`HY090`/`24000`, and the existing SDK/ABI tests pin today's
+outcomes.
+
+### Host-owned connection behavior (ADR 0012 decision 2; no frame)
+
+The host keeps only what its own machinery needs. Each item below is answered
+locally and sends no attribute request.
+
+| Concern | Host behavior |
+|---|---|
+| `SQL_ATTR_CONNECTION_DEAD` (1209) | get: `SQL_CD_FALSE` while connected, `SQL_CD_TRUE` otherwise (including an allocated-but-unconnected DBC and after disconnect). Set: `HY092` (read-only). |
+| Pending-result `24000` | `SQL_ATTR_CURRENT_CATALOG` with any live statement on the connection holding a result is `SQL_ERROR`/`24000`, before the pointer/length checks. |
+| `SQL_ATTR_PACKET_SIZE` after connect | `SQL_ERROR`/`HY011` before the value check; a pre-connect set is forwarded. |
+| Handle/connection-state gate | Null, wrong-type, freed, or stale DBC is `SQL_INVALID_HANDLE` with no diagnostic. A disconnected DBC stays valid, so the forms work before `SQLConnect` and after `SQLDisconnect`. |
+| Character ABI for `SQL_ATTR_CURRENT_CATALOG` | The host reads the application pointer (ANSI bytes or UTF-16LE units) and forwards the decoded UTF-8 `text`. A non-null pointer with a negative length other than `SQL_NTS`, or an odd wide byte count, is `HY090` with no frame. A null pointer forwards the `null` oneof. On get the host encodes the reply text to the active code page or UTF-16LE, truncates with `01004`, and reports the untruncated byte count; a negative ANSI `BufferLength` or a negative/odd wide `BufferLength` is `HY090` with nothing written. |
+| Deadline mirror | The host records `SQL_ATTR_LOGIN_TIMEOUT` and `SQL_ATTR_CONNECTION_TIMEOUT` in a local mirror when the forwarded set succeeds, and never answers a get from it. The mirror supplies the connect/auth deadline (`LOGIN_TIMEOUT`) and the connection-attribute/catalog/info deadline (`CONNECTION_TIMEOUT`; `None` at 0). A rejected set leaves the mirror unchanged. |
+
+`SQL_ATTR_QUERY_TIMEOUT` (0) is a statement attribute, not a connection
+attribute. At connection scope it is forwarded like any other identifier and
+the sidecar returns `HY092`; the ODBC 2.x statement options (`SQL_ATTR_MAX_ROWS`
+(1), `SQL_ATTR_NOSCAN` (2), and the rest) are the same.
+
+### Forwarded connection attributes (sidecar policy)
+
+Sent as `SetAttributeRequest` (`integer` for every id except the catalog,
+`text`/`null` for the catalog) and `GetAttributeRequest`. Identifiers are the
+Windows SDK values in `sdk/src/odbc/mod.rs`.
+
+| Attribute (id) | Set | Get |
 |---|---|---|
-| `SQL_ATTR_ACCESS_MODE` | `SQL_MODE_READ_WRITE`/`READ_ONLY`, else `HY024` | the stored value |
-| `SQL_ATTR_LOGIN_TIMEOUT`, `SQL_ATTR_CONNECTION_TIMEOUT` | a non-negative value, else `HY024` | the stored value |
-| `SQL_ATTR_PACKET_SIZE` | a non-negative value, else `HY024`; after connect `HY011` | the stored value |
-| `SQL_ATTR_QUIET_MODE` | stored as a window handle | the stored value |
-| `SQL_ATTR_CURRENT_CATALOG` | a string; null `ValuePtr` is `HY009`, a bad length `HY090`, a pending result set `24000` | the stored string, truncation `01004`; `SQL_NO_DATA` before it is set |
-| `SQL_ATTR_AUTOCOMMIT` | `SQL_AUTOCOMMIT_ON` only, off is `HYC00` | on |
-| `SQL_ATTR_TXN_ISOLATION` | `SQL_TXN_READ_COMMITTED` only, others `HYC00` | `SQL_TXN_READ_COMMITTED` |
-| `SQL_ATTR_ASYNC_ENABLE` | off only, on is `HYC00` | off |
-| `SQL_ATTR_DISCONNECT_BEHAVIOR` | `SQL_DRIVER_NOPROMPT` only, else `HYC00` | `SQL_DRIVER_NOPROMPT` |
-| `SQL_ATTR_AUTO_IPD` | `HY092` (read-only) | 0 |
-| `SQL_ATTR_CONNECTION_DEAD` | `HY092` (read-only) | `SQL_CD_FALSE` while open, `SQL_CD_TRUE` after disconnect |
-| `SQL_ATTR_METADATA_ID` | `HYC00` | `HYC00` |
-| trace, trace file, translation, cursor-library, enlistment attributes | `HYC00` | `HYC00` |
-| anything else | `HY092` | `HY092` |
+| `SQL_ATTR_ACCESS_MODE` (101) | `SQL_MODE_READ_WRITE`/`SQL_MODE_READ_ONLY` stored; any other value `HY024` | the stored value (default `SQL_MODE_READ_WRITE`) |
+| `SQL_ATTR_AUTOCOMMIT` (102) | `SQL_AUTOCOMMIT_ON` stored; `SQL_AUTOCOMMIT_OFF` `HYC00`; any other value `HY024` | `SQL_AUTOCOMMIT_ON` |
+| `SQL_ATTR_LOGIN_TIMEOUT` (103) | a non-negative value stored; a negative value `HY024` | the stored value (default 0) |
+| `SQL_ATTR_CONNECTION_TIMEOUT` (113) | a non-negative value stored; a negative value `HY024` | the stored value (default 0) |
+| `SQL_ATTR_PACKET_SIZE` (112) | a non-negative value stored; a negative value `HY024` (the `HY011` after connect is host-side) | the stored value (default 0) |
+| `SQL_ATTR_QUIET_MODE` (111) | any pointer-width value stored (including zero) | the stored value at `SQLPOINTER` width |
+| `SQL_ATTR_CURRENT_CATALOG` (109) | `text` stored; `null` `HY009`; an `integer` value `HY024` | the stored text; `NO_DATA` when never set |
+| `SQL_ATTR_TXN_ISOLATION` (108) | `SQL_TXN_READ_COMMITTED` stored; the other defined levels (`READ_UNCOMMITTED`, `REPEATABLE_READ`, `SERIALIZABLE`) `HYC00`; any other value `HY024` | `SQL_TXN_READ_COMMITTED` |
+| `SQL_ATTR_ASYNC_ENABLE` (4) | `SQL_ASYNC_ENABLE_OFF` stored; `SQL_ASYNC_ENABLE_ON` `HYC00`; any other value `HY024` | `SQL_ASYNC_ENABLE_OFF` |
+| `SQL_ATTR_DISCONNECT_BEHAVIOR` (114) | `SQL_DRIVER_NOPROMPT` stored; the other defined modes (`COMPLETE`, `PROMPT`, `COMPLETE_REQUIRED`) `HYC00`; any other value `HY024` | `SQL_DRIVER_NOPROMPT` |
+| `SQL_ATTR_AUTO_IPD` (10001) | `HY092` (read-only) | 0 |
+| `SQL_ATTR_METADATA_ID` (10014) | `HYC00` | `HYC00` |
+| `SQL_ATTR_TRACE` (104), `SQL_ATTR_TRACEFILE` (105), `SQL_ATTR_TRANSLATE_LIB` (106), `SQL_ATTR_TRANSLATE_OPTION` (107), `SQL_ATTR_ODBC_CURSORS` (110), `SQL_ATTR_ENLIST_IN_DTC` (1207), `SQL_ATTR_ENLIST_IN_XA` (1208) | `HYC00` | `HYC00` |
+| any other identifier, including `SQL_ATTR_QUERY_TIMEOUT` (0) and the other ODBC 2.x statement ids at connection scope | `HY092` | `HY092` |
 
-The connection attributes are host-local and are accepted before `SQLConnect`
-and after `SQLDisconnect` where their value is not live; the reference's
-`08003` applies to attributes whose behavior needs an open connection, and none
-of the recorded ones do. `SQL_ATTR_PACKET_SIZE` is the exception the reference
-names: it must be set before the connection opens, and a later set is `HY011`.
-`SQL_ATTR_CURRENT_CATALOG` is an informational string for the fixture backend,
-which exposes no catalog hierarchy; setting it records the string and changing
-it has no sidecar effect, but the reference's pending-result-set gate still
-applies (`24000`). Reading the catalog before it is set is `SQL_NO_DATA`,
-because the attribute has no default.
+"The same errors on get" means the attributes that error on set (`METADATA_ID`,
+the seven trace/translation/cursor-library/enlistment ids, `AUTO_IPD`, and an
+unknown identifier) return the same `HYC00`/`HY092` on get; the value attributes
+return their stored/default value. `HY024` is a set-side value check. The mock
+and the three samples reproduce this table exactly.
+
+### Wire contract (ADR 0012)
+
+- Messages: `SetAttributeRequest` and `GetAttributeRequest` carry
+  `scope = ATTRIBUTE_SCOPE_CONNECTION` (1), `connection_id`, `statement_id = 0`,
+  and `attribute` as an `int32` raw ODBC `SQL_ATTR_*`. `SetAttributeRequest`
+  carries `value`: `text` (UTF-8) for `SQL_ATTR_CURRENT_CATALOG`, `null` for a
+  null catalog `ValuePtr`, and `integer` (the raw `SQLPOINTER`/`SQLULEN`/
+  `SQLUINTEGER` zero-extended) for everything else. The response is
+  `AttributeResponse` with the get value oneof (`integer` or `text`) on success.
+- Envelope entries: `set_attribute = 38`, `get_attribute = 39`, response
+  `attribute = 16` — the ones that landed with the statement slice. No proto
+  message or vocabulary is added.
+- Per-connection store: keyed by `connection_id`, created when the sidecar
+  answers `alloc_connect` (sent by `SQLAllocHandle(SQL_HANDLE_DBC)`) and cleared
+  by `free_connect`. It survives `connect` and `disconnect`, so a pre-connect
+  set and a post-disconnect get read the same value. Connection-scope requests
+  do not require the `connected` flag. An unknown `connection_id` is `HY000`
+  (the host's DBC-validity gate makes a released id unreachable).
+- Host-only environment: a DBC allocated from a config-failed environment has
+  no sidecar channel. The host-owned `SQL_ATTR_CONNECTION_DEAD` and the gates
+  still answer; a forwarded attribute has no transport and follows the
+  statement slice's no-transport mapping (`SQL_ERROR`/`08S01`). This is a
+  host-only edge, not a reference or capture case.
+- Deadline: a connection attribute request uses the mirrored
+  `SQL_ATTR_CONNECTION_TIMEOUT` (`None` when 0) (ADR 0012 decision 6). A missed
+  deadline is `SQL_ERROR`/`HYT01` (the settled connection-timeout source in
+  `docs/deferred.md`, 2026-12-08); a transport failure is `SQL_ERROR`/`08S01`
+  with the sidecar shut down.
+- Status/SQLSTATE mapping (ADR 0012 decision 5): `success` with success/
+  unspecified → `SQL_SUCCESS`; `SUCCESS_WITH_INFO` → `SQL_SUCCESS_WITH_INFO`
+  with the reply's diagnostic; `NO_DATA` → `SQL_NO_DATA`; failure →
+  `SQL_ERROR` with the reply's SQLSTATE and message; unexpected or malformed
+  reply → `SQL_ERROR`/`HY000`; transport failure → `SQL_ERROR`/`08S01`.
+- No capability bit: the envelope stays protocol version 1 and the hello
+  exchange is unchanged; a sidecar that does not understand the entry answers a
+  protocol/empty-body error, mapped to `HY000`.
+
+### Host behavior contract
+
+`SQLSetConnectAttr` / `SQLSetConnectAttrW` (the shared `set_connect_attr`
+body):
+
+1. Handle: `guard_with_handle(SQL_HANDLE_DBC, ...)`; invalid → `SQL_INVALID_HANDLE`,
+   no diagnostic.
+2. Clear diagnostics.
+3. Host gates, before any frame: the pending-result `24000` for
+   `SQL_ATTR_CURRENT_CATALOG`, the post-connect `HY011` for
+   `SQL_ATTR_PACKET_SIZE`, and the read-only `HY092` for
+   `SQL_ATTR_CONNECTION_DEAD`.
+4. `SQL_ATTR_CURRENT_CATALOG`: a null pointer sends the `null` oneof; a non-null
+   pointer with a bad length is host `HY090`; otherwise decode to UTF-8 and
+   send `text`.
+5. Every other non-host-owned identifier: send `integer` with the raw
+   pointer-width value. `StringLength` is ignored for an integer attribute
+   (reference).
+6. Send under the mirrored connection-timeout deadline and map the reply. On
+   `SQL_SUCCESS`, update the local deadline mirror for `LOGIN_TIMEOUT` and
+   `CONNECTION_TIMEOUT`; on any failure it is unchanged. No forwarded value is
+   pre-checked.
+
+`SQLGetConnectAttr` / `SQLGetConnectAttrW` (the shared `get_connect_attr`
+body):
+
+1. Handle gate, then clear diagnostics.
+2. `SQL_ATTR_CONNECTION_DEAD` is answered locally (no frame).
+3. Every other identifier is forwarded as `GetAttributeRequest` with connection
+   scope; no value is pre-checked.
+4. Map the reply. `NO_DATA` is `SQL_NO_DATA` with nothing written (the unset
+   `SQL_ATTR_CURRENT_CATALOG`). A success reply without a value is malformed
+   (`HY000`).
+5. Write the output. Integer attributes use `value_width` (`QUIET_MODE` is
+   `SQLPOINTER`, the rest are `SQLUINTEGER`) and ignore `BufferLength` and
+   `StringLengthPtr`. `SQL_ATTR_CURRENT_CATALOG` uses the character rules
+   above (`01004` with the untruncated byte count; `HY090` for a negative or,
+   on the wide form, odd `BufferLength`).
+
+The connection forms are accepted on an allocated-but-never-connected DBC and
+after `SQLDisconnect`; the reference's `08003` applies only to attributes whose
+behavior needs an open connection, and none of the recorded ones does.
+`SQL_ATTR_PACKET_SIZE` is the reference-named exception: it must be set before
+the connection opens, and a later set is `HY011`. `SQL_ATTR_CURRENT_CATALOG` is
+an informational string for the fixture backend, which exposes no catalog
+hierarchy; setting it stores the string and changing it has no other sidecar
+effect, but the reference's pending-result-set gate still applies (`24000`).
+Reading the catalog before it is set is `SQL_NO_DATA`, because the attribute has
+no default. Setting it to an empty string is a legal set: the get then returns
+`SQL_SUCCESS` with length 0.
 
 ## Scenarios
 
 The five explicit-descriptor scenarios below are the only captured
 `ScenarioDefinition`s; they are unchanged and remain host-owned. The
-forwarded-policy rows are direct-FFI host/ABI scenarios with no
-`ScenarioDefinition`, so the mechanical replay classification does not apply to
-them; they are `none`/`portable` (host-defined) and none is pending.
+forwarded-policy rows, for both statement and connection scope, are direct-FFI
+host/ABI scenarios with no `ScenarioDefinition`, so the mechanical replay
+classification does not apply to them; they are `none`/`portable` (host-defined)
+and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
+`KNOWN_CALLS` entry changes for the connection slice.
 
 | Scenario | Proves | Replay / portability | Test |
 |---|---|---|---|
@@ -467,6 +600,29 @@ them; they are `none`/`portable` (host-defined) and none is pending.
 | `stmt_attr_sidecar_failure_set` | With `MOCK_SIDECAR_MODE=set-attribute-fail`, a host-legal `NOSCAN` on set returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
 | `stmt_attr_sidecar_failure_get` | With `MOCK_SIDECAR_MODE=get-attribute-fail`, a `NOSCAN` get returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
 | `stmt_attr_transport_failure` | A sidecar that dies during a forwarded attribute call is `SQL_ERROR`/`08S01` and shuts the sidecar down. | none / portable | SDK |
+
+### Connection scope
+
+| Scenario | Proves | Replay / portability | Test |
+|---|---|---|---|
+| `connect_attr_forwarded_access_mode` | Default `READ_WRITE`; `READ_ONLY` stores and reads back through the sidecar; 99 is `HY024`. The report lists `request set_attribute`/`request get_attribute`. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_timeouts` | `LOGIN_TIMEOUT` and `CONNECTION_TIMEOUT` store and read back; a negative value is `HY024` and leaves the prior value and the host deadline mirror unchanged. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_packet_size` | A pre-connect value stores and reads back; a post-connect set is `HY011`, sends no frame, and leaves the value unchanged. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_quiet_mode` | A pointer-width value round-trips and `BufferLength` is ignored on get. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_catalog` | Set/get `CURRENT_CATALOG` text through the sidecar (report lines); unset get is `SQL_NO_DATA`; null `HY009`; a bad application length `HY090`; an empty string stores and reads back length 0; truncation `01004`; a set with a pending result is host `24000` with no frame. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_autocommit` | `SQL_AUTOCOMMIT_ON` stores and reads back; off is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_txn_isolation` | `SQL_TXN_READ_COMMITTED` stores and reads back; the other defined levels are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_async_enable` | Off stores and reads back; on is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_disconnect_behavior` | `SQL_DRIVER_NOPROMPT` stores and reads back; the other defined modes are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_auto_ipd` | Set is `HY092` (read-only); get is 0. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_unsupported` | `METADATA_ID` and the seven trace/trace-file/translation/cursor-library/enlistment ids are `HYC00` on set and get. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_unknown` | An unknown identifier, `SQL_ATTR_QUERY_TIMEOUT` (0), and the other ODBC 2.x statement ids at connection scope are `HY092` on set and get. | none / portable | SDK + ABI + samples |
+| `connect_attr_connection_dead_host_owned` | Get is `SQL_CD_FALSE` while connected and `SQL_CD_TRUE` on an allocated-but-unconnected DBC and after disconnect; set is `HY092`; neither adds a report line. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_before_connect_and_after_disconnect` | Forwarded values set on the allocated DBC before `SQLDriverConnect` read back after `SQLDisconnect`; a second connection has an independent store. | none / portable | SDK + ABI |
+| `connect_attr_sidecar_failure_set` | With `MOCK_SIDECAR_MODE=set-attribute-fail`, a host-legal forwarded connection set returns the mock's `SQL_ERROR`/SQLSTATE and message, proving the host maps the reply. | none / portable | SDK |
+| `connect_attr_sidecar_failure_get` | With `MOCK_SIDECAR_MODE=get-attribute-fail`, a host-legal forwarded connection get returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
+| `connect_attr_transport_failure` | A sidecar that dies during a forwarded connection attribute call is `SQL_ERROR`/`08S01` and shuts the sidecar down. | none / portable | SDK |
+| `connect_attr_invalid_handles` | Null, wrong-type, freed, and stale DBC handles are `SQL_INVALID_HANDLE` with no diagnostic. | none / dm (reference-only; the DM also screens invalid handles) | SDK + ABI |
 
 ## Expected outcomes
 
@@ -506,14 +662,49 @@ them; they are `none`/`portable` (host-defined) and none is pending.
 | mock `set-attribute-fail`, `SQLSetStmtAttr(NOSCAN, ON)` | `SQL_ERROR` | `HY000` (mock `MOCK_SIDECAR_SQLSTATE`) | return, sql_state, mock message |
 | mock `get-attribute-fail`, `SQLGetStmtAttr(NOSCAN)` | `SQL_ERROR` | `HY000` | return, sql_state, mock message |
 | forwarded call after the sidecar exits | `SQL_ERROR` | `08S01` | return, sql_state |
+| `SQLGetConnectAttr(ACCESS_MODE)` (default) | `SQL_SUCCESS` | — | return, value `SQL_MODE_READ_WRITE` |
+| `SQLSetConnectAttr(ACCESS_MODE, SQL_MODE_READ_ONLY)` and get | `SQL_SUCCESS` | — | return, value 1; report has `request set_attribute` and `request get_attribute` |
+| `SQLSetConnectAttr(ACCESS_MODE, 99)` | `SQL_ERROR` | `HY024` | return, sql_state |
+| `SQLSetConnectAttr(LOGIN_TIMEOUT, 30)` and get | `SQL_SUCCESS` | — | return, value 30 |
+| `SQLSetConnectAttr(CONNECTION_TIMEOUT, -1)` | `SQL_ERROR` | `HY024` | return, sql_state; prior value and the deadline mirror unchanged |
+| `SQLSetConnectAttr(PACKET_SIZE, 4096)` pre-connect and get | `SQL_SUCCESS` | — | return, value 4096 |
+| `SQLSetConnectAttr(PACKET_SIZE, 8192)` connected | `SQL_ERROR` | `HY011` | return, sql_state; no report line; value stays 4096 |
+| `SQLSetConnectAttr(QUIET_MODE, 0x1234)` and get | `SQL_SUCCESS` | — | return; `SQLPOINTER` 0x1234; `BufferLength` ignored |
+| `SQLGetConnectAttr(CURRENT_CATALOG)` unset | `SQL_NO_DATA` | — | return; nothing written |
+| `SQLSetConnectAttr(CURRENT_CATALOG, "sales", SQL_NTS)` and get | `SQL_SUCCESS` | — | return; `"sales"`, length 5; report lines |
+| `SQLSetConnectAttr(CURRENT_CATALOG, null)` | `SQL_ERROR` | `HY009` | return, sql_state |
+| `SQLSetConnectAttr(CURRENT_CATALOG, "x", -5)` | `SQL_ERROR` | `HY090` | return, sql_state; no report line |
+| `SQLSetConnectAttr(CURRENT_CATALOG, "", 0)` and get | `SQL_SUCCESS` | — | return; empty text, length 0 |
+| `SQLGetConnectAttr(CURRENT_CATALOG)` with `BufferLength` 4 after `"sales"` | `SQL_SUCCESS_WITH_INFO` | `01004` | `"sal"`, length 5 |
+| `SQLSetConnectAttr(CURRENT_CATALOG)` with a pending result | `SQL_ERROR` | `24000` | return, sql_state; no report line |
+| `SQLSetConnectAttr(AUTOCOMMIT, SQL_AUTOCOMMIT_OFF)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLSetConnectAttr(AUTOCOMMIT, 99)` | `SQL_ERROR` | `HY024` | return, sql_state |
+| `SQLSetConnectAttr(TXN_ISOLATION, SQL_TXN_SERIALIZABLE)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLSetConnectAttr(ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLSetConnectAttr(DISCONNECT_BEHAVIOR, SQL_DRIVER_PROMPT)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLSetConnectAttr(AUTO_IPD, 0)` | `SQL_ERROR` | `HY092` | return, sql_state |
+| `SQLGetConnectAttr(AUTO_IPD)` | `SQL_SUCCESS` | — | return, value 0 |
+| `SQLSetConnectAttr(METADATA_ID, 1)` / `SQLGetConnectAttr(METADATA_ID)` | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLSetConnectAttr(trace/trace-file/translation/cursor-library/enlistment, any)` / get | `SQL_ERROR` | `HYC00` | return, sql_state |
+| `SQLSetConnectAttr(unknown)` / `SQLGetConnectAttr(unknown)` | `SQL_ERROR` | `HY092` | return, sql_state |
+| `SQLSetConnectAttr(QUERY_TIMEOUT, 5)` at connection scope | `SQL_ERROR` | `HY092` | return, sql_state |
+| `SQLGetConnectAttr(CONNECTION_DEAD)` connected / unconnected / after disconnect | `SQL_SUCCESS` | — | `SQL_CD_FALSE` / `SQL_CD_TRUE` / `SQL_CD_TRUE`; no report line |
+| `SQLSetConnectAttr(CONNECTION_DEAD, 0)` | `SQL_ERROR` | `HY092` | return, sql_state; no report line |
+| forwarded set/get on a never-connected DBC and after disconnect | `SQL_SUCCESS` | — | the stored values persist; no `08003` |
+| a second connection's forwarded `ACCESS_MODE` | `SQL_SUCCESS` | — | each `connection_id` has its own value |
+| mock `set-attribute-fail`, host-legal `ACCESS_MODE` set | `SQL_ERROR` | `MOCK_SIDECAR_SQLSTATE` (default `HY000`) | return, sql_state, mock message |
+| mock `get-attribute-fail`, `ACCESS_MODE` get | `SQL_ERROR` | `MOCK_SIDECAR_SQLSTATE` (default `HY000`) | return, sql_state, mock message |
+| forwarded connection call after the sidecar exits | `SQL_ERROR` | `08S01` | return, sql_state |
+| null / wrong-type / freed / stale DBC | `SQL_INVALID_HANDLE` | — | return |
 
 ## Replay plan
 
 - `DriverApi` methods needed: the existing `set_stmt_attr_handle`,
   `get_stmt_attr_handle`, `free_handle`, and `get_desc_field_numeric`; the
   runner's `desc` and `null` value kinds cover every captured step. No new
-  scenario is added, so the replay runner, `SUPPORTED_CALLS`, and `KNOWN_CALLS`
-  are unchanged.
+  scenario is added for either scope, so `REQUIRED_SCENARIOS`, the replay
+  runner, `SUPPORTED_CALLS`, and `KNOWN_CALLS` are unchanged, and
+  `test-data/expected/function-baselines.json` is unchanged.
 - Replay test location and scenario filter: `test-harness/src/function_baseline_replay.rs`
   replays every `replay == "flex" && portability == "portable"` scenario.
   `set_stmt_attr_app_row_desc_implicit_apd` is `dm` and never replays.
@@ -523,12 +714,13 @@ them; they are `none`/`portable` (host-defined) and none is pending.
   `set_stmt_attr_app_desc_assignment_round_trip`,
   `set_stmt_attr_app_desc_revert_to_implicit`,
   `free_desc_dissociates_app_descriptors`), and
-  `set_stmt_attr_app_row_desc_implicit_apd` stays `dm`. The forwarded-policy
-  rows add no `ScenarioDefinition`.
+  `set_stmt_attr_app_row_desc_implicit_apd` stays `dm`.
 - Scenario outcomes: the five captured scenarios keep their existing
-  classifications (four golden, one `dm`); every forwarded-policy row is
-  `replay: none` / `portability: portable`, is not replayed by `--replay`, and
-  is not pending.
+  classifications (four golden, one `dm`); every forwarded-policy row for
+  statement scope and every connection-scope row is `replay: none` /
+  `portability: portable` (the invalid-handle row is `none`/`dm`), is not
+  replayed by `--replay`, and is not pending. No connection scenario is green
+  or red in the captured replay set because none enters it.
 - Assertions: `step_matches` over return, SQLSTATE, and the recorded `result`
   values for the captured scenarios; direct `assert_eq!` and
   `expect_sqlstate` for the host/ABI rows, plus `SidecarConfig::reported()` for
@@ -557,9 +749,29 @@ them; they are `none`/`portable` (host-defined) and none is pending.
   every array size at least 1 is stored. The earlier spec rows (`0` only and
   "2 substitutes to 1") were stale; this spec matches the reference and the
   current tests. No behavior change.
-- The forwarded attributes serialize through the environment channel, so a
-  transport failure is `08S01` and a malformed reply is `HY000` (ADR 0012
-  decision 5); the connection forms are unchanged in this slice.
+- The forwarded attributes serialize through the environment channel for both
+  scopes, so a transport failure is `08S01` and a malformed reply is `HY000`
+  (ADR 0012 decision 5). A connection-attribute request that misses the
+  mirrored `SQL_ATTR_CONNECTION_TIMEOUT` deadline is `HYT01`, the settled
+  connection-timeout source (`docs/deferred.md`, 2026-12-08); the
+  `SQLSetConnectAttr` `SQL_ATTR_CONNECTION_TIMEOUT` description's `HYT00`
+  sentence is the same documented deviation and does not change this row.
+- No connection-form capture/reference conflict: the values are driver-defined
+  and the reference is explicit for the `HY024`/`HYC00`/`HY092`/`HY009`/
+  `HY090`/`24000` states. The capture is not an oracle, and the existing
+  `test-harness/tests/connection_attributes.rs` and
+  `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll` pin today's
+  outcomes; this slice moves where they are produced, not what they are.
+- Null `ValuePtr` versus a bad application length for `CURRENT_CATALOG` is not
+  a reference conflict: a null pointer is the `null` oneof and the sidecar's
+  `HY009`; a non-null pointer with a negative or odd length cannot be decoded
+  by the host and is `HY090` with no frame. The sidecar never sees the
+  application buffer or length.
+- `SQL_ATTR_CONNECTION_DEAD`, the pending-result `24000`, and the post-connect
+  `HY011` stay host-owned: only the host knows the connected flag, the live
+  statements' results, and its own connect state. They are not in the sidecar
+  store and send no frame; `SQL_ATTR_CONNECTION_DEAD` on set is `HY092`
+  (read-only), which is reference-explicit.
 
 ## Conformance tests
 
@@ -589,26 +801,57 @@ them; they are `none`/`portable` (host-defined) and none is pending.
 - `test-harness/tests/statement_attributes.rs::{explicit_application_descriptors_round_trip_and_revert, explicit_application_descriptor_errors, explicit_ard_routes_bindings_headers_and_fetch, explicit_apd_routes_parameter_bindings_and_execute, explicit_descriptor_is_visible_across_statements, freeing_an_explicit_descriptor_dissociates_every_statement}`
   — the host-owned descriptor assignment (unchanged).
 - `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll` (extended) —
-  the same host-owned and forwarded policy through the real DLL and C ABI,
-  including that the four entrypoints are exported.
+  the same host-owned and forwarded statement policy through the real DLL and C
+  ABI, including that the four statement entrypoints are exported. Its
+  connection-attribute assertions move to the new
+  `sdk/abi-tests/tests/connect.rs::connection_attributes_through_the_dll`.
 - `sdk/abi-tests/tests/statement.rs::{set_stmt_attr_row_bind_type_through_the_dll, set_stmt_attr_row_bind_offset_ptr_through_the_dll, fetch_applies_bind_offset_through_the_dll}` — the two host-owned attributes and the fetch address arithmetic through the DLL.
-- `sdk/abi-tests/tests/statement.rs::wide_attributes_through_the_dll` (updated)
-  — `ROW_ARRAY_SIZE` 2 stores and reads back 2, `QUERY_TIMEOUT` 5 stores and
-  reads back 5, and the forwarded `HYC00`/`HY092` rows through the W forms.
 - `samples/rust-sample/src/controller/statement_handler.rs` `#[cfg(test)]`
-  `set_attribute_policy` / `get_attribute_policy` — the policy table at the
-  backend/router boundary.
-- `samples/csharp-sample/test/Controller/AttributePolicyTests.cs` (new) — the
-  same policy through `StatementHandler`.
-- `samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/AttributePolicyTest.java`
-  (new) — the same policy through the router.
+  `set_attribute_policy` / `get_attribute_policy` — the statement policy table
+  at the backend/router boundary (unchanged).
+- `samples/csharp-sample/test/Controller/AttributePolicyTests.cs` and
+  `samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/AttributePolicyTest.java`
+  — the statement policy through `StatementHandler` and the router
+  (unchanged).
 - Cross-implementation: `flex-odbc-test-harness` with `--library` or `--dll`
   and `FLEX_ODBC_CONFORMANCE_SIDECARS` runs the ANSI attribute surface against
-  each sample; the samples answer the new messages with the policy table.
-- `test-harness/tests/connection_attributes.rs` — the connection attributes
-  stay host-local and unchanged.
-- `sdk/src/odbc/attributes.rs` unit tests pin the host-owned tables and the
-  output widths.
+  each sample; the samples answer the statement messages with the existing
+  policy table and the connection messages with the table above.
+- `sdk/abi-tests/tests/connect.rs::connection_attributes_through_the_dll`
+  (new/relocated) — the connection policy through the real DLL: the defaults
+  and forwarded round-trips, `CURRENT_CATALOG` text and truncation,
+  `SQL_NO_DATA` before set, the host `24000`/`HY011`/`HY092` gates, the
+  `HY024`/`HYC00`/`HY092` maps, `SQL_ATTR_CONNECTION_DEAD`, pre-connect and
+  post-disconnect reads, and the report lines.
+- `sdk/abi-tests/tests/statement.rs::wide_attributes_through_the_dll` (updated)
+  — the W connection forms now follow the pass-through split: the same
+  forwarded policy, with the byte-counted catalog `StringLength` /
+  `BufferLength` / `StringLengthPtr`, the even-buffer and odd-Set-length rules,
+  pair-safe truncation, and the report lines (`wide-attributes.md`).
+- The Rust, C#, and Java sample dispatchers extend their existing attribute
+  surface to connection scope and reproduce the same policy:
+  `samples/rust-sample/src/controller/connection_handler.rs` plus the
+  per-connection store and `set_attribute_policy`/`get_attribute_policy` in
+  `samples/rust-sample/src/backend/csv_backend.rs`;
+  `samples/csharp-sample/src/Controller/ConnectionHandler.cs`,
+  `RequestRouter.cs`, `src/Backend/{ISidecarBackend.cs,CsvBackend.cs}`, and
+  `test/Controller/ConnectionPolicyTests.cs` (new);
+  `samples/java-sample/src/main/java/dev/flexconnect/odbc/controller/{ConnectionHandler.java,RequestRouter.java}`,
+  the backend store, and
+  `src/test/java/dev/flexconnect/odbc/controller/ConnectionPolicyTest.java`
+  (new). Cross-implementation runs cover the connection forms against each
+  sample.
+- `test-harness/tests/connection_attributes.rs` (extended) — the host-owned
+  gates (`24000`, post-connect `HY011`, `SQL_ATTR_CONNECTION_DEAD`, invalid
+  handles), every forwarded connection attribute's round-trip and error map,
+  pre-connect and post-disconnect reads, independent per-connection stores,
+  the `request set_attribute`/`request get_attribute` report lines, the
+  `set-attribute-fail`/`get-attribute-fail` mapping, and the transport
+  failure. The old "host-local and unchanged" assertions are updated to the
+  split.
+- `sdk/src/odbc/attributes.rs` unit tests pin the host-owned tables, the output
+  widths, and the `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` deadline mirror (a
+  rejected set leaves it unchanged).
 - `test-harness/tests/connection_get_functions.rs` reports the four functions
   as supported and keeps the whole supported-function surface pinned.
 
@@ -626,7 +869,12 @@ them; they are `none`/`portable` (host-defined) and none is pending.
   identical to ANSI because no accepted statement attribute is character-valued
   (`wide-attributes.md`).
 - The connection attribute forms (`SQLSetConnectAttr`/`SQLGetConnectAttr` and
-  their `...W` forms) stay host-local until
-  `5-sql-connect-attr-sidecar-passthrough` reuses the same messages.
+  their `...W` forms) have moved to the same messages
+  (`ATTRIBUTE_SCOPE_CONNECTION`) with a per-connection sidecar store. The
+  host-owned remainder is `SQL_ATTR_CONNECTION_DEAD`, the pending-result
+  `24000`, the post-connect `HY011`, the handle/connection-state gate, the
+  catalog character ABI, and the timeout deadline mirror.
+- `SQL_ATTR_QUERY_TIMEOUT` remains a statement attribute. At connection scope
+  it is not accepted (the sidecar returns `HY092`, as for any unknown id).
 - `SQL_ATTR_ASYNC_ENABLE`/`SQL_ATTR_QUERY_TIMEOUT` behavior awaits cancellation
   and timeouts (#1, ADR 0002); the timeout is still the request deadline.
