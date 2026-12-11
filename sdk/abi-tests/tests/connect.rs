@@ -518,6 +518,40 @@ fn environment_attributes_through_the_dll() {
             &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
             b"HYC00"
         );
+        // The setter returns the same HYC00: the attribute id is matched
+        // before the value, so the defined modes and a null ValuePtr all
+        // report the valid-but-unsupported state and store no state.
+        for value in [
+            SQL_CP_STRICT_MATCH as *mut c_void,
+            SQL_CP_RELAXED_MATCH as *mut c_void,
+            std::ptr::null_mut(),
+        ] {
+            assert_eq!(set_env_attr(env, SQL_ATTR_CP_MATCH, value, 0), SQL_ERROR);
+            assert_eq!(
+                &diagnostic_state(*get_diag_rec, SQL_HANDLE_ENV, env),
+                b"HYC00"
+            );
+        }
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_ODBC_VERSION,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, 2)
+        );
+        assert_eq!(
+            get_env_uinteger(
+                *get_env_attr,
+                env,
+                SQL_ATTR_OUTPUT_NTS,
+                4,
+                std::ptr::null_mut()
+            ),
+            (SQL_SUCCESS, u32::from(SQL_TRUE))
+        );
         for attribute in [
             12_345,
             SQL_ATTR_ACCESS_MODE,

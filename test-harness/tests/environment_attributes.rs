@@ -1,4 +1,4 @@
-//! SDK conformance: host-local `SQLGetEnvAttr`.
+//! SDK conformance: host-local `SQLGetEnvAttr` and `SQLSetEnvAttr`.
 //!
 //! The getter reads the environment's stored ODBC version and the fixed
 //! `SQL_ATTR_OUTPUT_NTS` value; it sends no sidecar frame. The file pins the
@@ -392,6 +392,43 @@ fn set_env_attr_output_nts_invalid_handle() {
     );
 
     assert_eq!(free_handle(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+    assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+}
+
+#[test]
+fn set_env_attr_cp_match_is_hyc00() {
+    let _config = SidecarConfig::new(Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar")));
+    let env = alloc_env();
+
+    // SQL_ATTR_CP_MATCH is a valid ODBC 3.0 environment attribute the Driver
+    // Manager implements; the driver reports the valid-but-unsupported state.
+    for value in [
+        SQL_CP_STRICT_MATCH as SQLLEN,
+        SQL_CP_RELAXED_MATCH as SQLLEN,
+    ] {
+        assert_eq!(set_env_attr(env, SQL_ATTR_CP_MATCH, value), SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "CP match");
+    }
+
+    // The attribute id is matched before the value: a null ValuePtr is also
+    // HYC00, not HY009.
+    // SAFETY: a null ValuePtr is the guarded case under test.
+    assert_eq!(
+        unsafe { SQLSetEnvAttr(env, SQL_ATTR_CP_MATCH, std::ptr::null_mut(), 0) },
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "CP match null ValuePtr");
+
+    // No state changes: the getter still reports the fixed OUTPUT_NTS and the
+    // default version, and its own CP_MATCH get is HYC00 too.
+    assert_eq!(get_output_nts(env), (SQL_SUCCESS, OUTPUT_NTS_TRUE));
+    assert_eq!(get_version(env), (SQL_SUCCESS, SQL_OV_ODBC3 as SQLUINTEGER));
+    assert_eq!(
+        get_uinteger(env, SQL_ATTR_CP_MATCH, 0, std::ptr::null_mut()).0,
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", "CP match getter");
+
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }
 

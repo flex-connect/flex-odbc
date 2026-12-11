@@ -4,8 +4,7 @@
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetenvattr-function?view=sql-server-ver17
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetenvattr-function?view=sql-server-ver17
   (the attribute list, defaults, and setter rules)
-- The getter page was fetched 2026-12-08; the setter page was fetched
-  2026-12-10 for the setter digest below.
+- Both pages were re-fetched 2026-12-10 for the digests below.
 
 ## Reference digest
 Verbatim from the pages above. Do not paraphrase.
@@ -98,16 +97,17 @@ SQL_ATTR_OUTPUT_NTS can be set to SQL_TRUE only by a call to **SQLSetEnvAttr**.
 
 ### Attribute values (from the SQLSetEnvAttr attribute table)
 
-The `SQL_ATTR_ODBC_VERSION` and `SQL_ATTR_OUTPUT_NTS` rows are verbatim
-(2026-12-08); the pooling rows are abbreviated because the driver does not
-implement them.
+The `SQL_ATTR_ODBC_VERSION`, `SQL_ATTR_OUTPUT_NTS`, and `SQL_ATTR_CP_MATCH`
+rows are verbatim; the `SQL_ATTR_CONNECTION_POOLING` row is abbreviated because
+its values are not exercised. The `SQL_ATTR_CP_MATCH` row is the basis for the
+CP_MATCH decision below.
 
 | *Attribute* | *ValuePtr*contents |
 | --- | --- |
 | SQL\_ATTR\_ODBC\_VERSION (ODBC 3.0) | A 32-bit integer that determines whether certain functionality exhibits ODBC *2.x* behavior or ODBC *3.x* behavior. The following values are used to set the value of this attribute: SQL\_OV\_ODBC3\_80 = The Driver Manager and driver exhibit the following ODBC 3.8 behavior: - The driver returns and expects ODBC *3.x* codes for date, time, and timestamp.- The driver returns ODBC *3.x* SQLSTATE codes when **SQLError**, **SQLGetDiagField**, or **SQLGetDiagRec** is called.- The *CatalogName* argument in a call to **SQLTables** accepts a search pattern.- The Driver Manager supports C data type extensibility. For more information about C data type extensibility, see [C Data Types in ODBC](../develop-app/c-data-types-in-odbc). For more information, see [What's New in ODBC 3.8](../what-s-new-in-odbc-3-8). SQL\_OV\_ODBC3 = The Driver Manager and driver exhibit the following ODBC *3.x* behavior: - The driver returns and expects ODBC *3.x* codes for date, time, and timestamp.- The driver returns ODBC *3.x* SQLSTATE codes when **SQLError**, **SQLGetDiagField**, or **SQLGetDiagRec** is called.- The *CatalogName* argument in a call to **SQLTables** accepts a search pattern.- The Driver Manager does not support C data type extensibility. SQL\_OV\_ODBC2 = The Driver Manager and driver exhibit the following ODBC *2.x* behavior. This is especially useful for an ODBC *2.x* application working with an ODBC *3.x* driver. - The driver returns and expects ODBC *2.x* codes for date, time, and timestamp.- The driver returns ODBC *2.x* SQLSTATE codes when **SQLError**, **SQLGetDiagField**, or **SQLGetDiagRec** is called.- The *CatalogName* argument in a call to **SQLTables** does not accept a search pattern.- The Driver Manager does not support C data type extensibility. An application must set this environment attribute before it calls any function that has an SQLHENV argument, or the call will return SQLSTATE HY010 (Function sequence error). It is driver-specific whether additional behavior exists for these environmental flags. - For more information, see [Declaring the Application's ODBC Version](../develop-app/declaring-the-application-s-odbc-version) and [Behavioral Changes](../develop-app/behavioral-changes). |
 | SQL\_ATTR\_OUTPUT\_NTS (ODBC 3.0) | A 32-bit integer that determines how the driver returns string data. If SQL_TRUE, the driver returns string data null-terminated. If SQL_FALSE, the driver does not return string data null-terminated. This attribute defaults to SQL_TRUE. A call to **SQLSetEnvAttr** to set it to SQL_TRUE returns SQL_SUCCESS. A call to **SQLSetEnvAttr** to set it to SQL_FALSE returns SQL_ERROR and SQLSTATE HYC00 (Optional feature not implemented). |
 | SQL\_ATTR\_CONNECTION\_POOLING (ODBC 3.8) | A 32-bit SQLUINTEGER value that enables or disables connection pooling at the environment level. ... SQL_ATTR_CONNECTION_POOLING is implemented inside the Driver Manager. A driver does not need to implement SQL_ATTR_CONNECTION_POOLING. |
-| SQL\_ATTR\_CP\_MATCH (ODBC 3.0) | A 32-bit SQLUINTEGER value that determines how a connection is chosen from a connection pool. ... |
+| SQL\_ATTR\_CP\_MATCH (ODBC 3.0) | A 32-bit SQLUINTEGER value that determines how a connection is chosen from a connection pool. When **SQLConnect** or **SQLDriverConnect** is called, the Driver Manager determines which connection is reused from the pool. The Driver Manager tries to match the connection options in the call and the connection attributes set by the application to the keywords and connection attributes of the connections in the pool. The value of this attribute determines the level of precision of the matching criteria. The following values are used to set the value of this attribute: SQL\_CP\_STRICT\_MATCH = Only connections that exactly match the connection options in the call and the connection attributes set by the application are reused. This is the default. SQL\_CP\_RELAXED\_MATCH = Connections with matching connection string keywords can be used. Keywords must match, but not all connection attributes must match. For more information about how the Driver Manager performs the match in connecting to a pooled connection, see [SQLConnect](sqlconnect-function). For more information about connection pooling, see [ODBC Connection Pooling](../develop-app/driver-manager-connection-pooling). |
 
 From the Comments section: "Connection attributes cannot be set by a call to
 **SQLSetEnvAttr**. Trying to do this will return SQLSTATE HY092 (Invalid
@@ -162,27 +162,43 @@ If *ValuePtr* is an integer, *StringLength* is ignored.
 ### Returns (setter)
 SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
 
-### SQLSTATE (setter; the rows that apply)
+### SQLSTATE (setter, verbatim)
 When **SQLSetEnvAttr** returns SQL\_ERROR or SQL\_SUCCESS\_WITH\_INFO, an
 associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
 *HandleType* of SQL\_HANDLE\_ENV and a *Handle* of *EnvironmentHandle*. The
-return code associated with each SQLSTATE value is SQL\_ERROR, unless noted
-otherwise. If a driver does not support an environment attribute, the error can
-be returned only during connect time.
+following table lists the SQLSTATE values typically returned by
+**SQLSetEnvAttr** and explains each one in the context of this function; the
+notation "(DM)" precedes the descriptions of SQLSTATEs returned by the Driver
+Manager. The return code associated with each SQLSTATE value is SQL\_ERROR,
+unless noted otherwise. If a driver does not support an environment attribute,
+the error can be returned only during connect time.
 
 | SQLSTATE | Error | Description |
 | --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01S02 | Option value changed | The driver did not support the value specified in *ValuePtr* and substituted a similar value. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
 | HY009 | Invalid use of null pointer | The Attribute argument identified an environment attribute that required a string value, and the *ValuePtr* argument was a null pointer. |
 | HY010 | Function sequence error | (DM) A connection handle has been allocated on *EnvironmentHandle*. (DM) **SQL\_ATTR\_ODBC\_VERSION** has not been set with **SQLSetEnvAttr** and *Attribute* is not equal to **SQL\_ATTR\_ODBC\_VERSION**. You do not need to set **SQL\_ATTR\_ODBC\_VERSION** explicitly if you are using **SQLAllocHandleStd**. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
 | HY024 | Invalid attribute value | Given the specified *Attribute* value, an invalid value was specified in *ValuePtr*. |
+| HY090 | Invalid string or buffer length | The *StringLength* argument was less than 0 but was not SQL\_NTS. |
 | HY092 | Invalid attribute/option identifier | (DM) The value specified for the argument *Attribute* was not valid for the version of ODBC supported by the driver. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
 | HYC00 | Optional feature not implemented | The value specified for the argument *Attribute* was a valid ODBC environment attribute for the version of ODBC supported by the driver, but was not supported by the driver. (DM) The *Attribute* argument was SQL\_ATTR\_OUTPUT\_NTS, and *ValuePtr* was SQL\_FALSE. |
 
-The page's other SQLSTATE rows (`01000`, `01S02`, `HY000`, `HY001`, `HY013`,
-`HY090`, `HY117`) are not produced for `SQL_ATTR_ODBC_VERSION` or
-`SQL_ATTR_OUTPUT_NTS`: `HY090` needs a string/binary `StringLength`, which is
-ignored for an integer `ValuePtr`, and this host has no substitution,
-allocation, or suspended-transaction path here.
+Only `HY009`, `HY010`, `HY024`, `HY092`, and `HYC00` apply to the attributes
+this spec covers. `HY090` needs a string/binary `StringLength`, which is
+ignored for an integer `ValuePtr`; `01S02` is a substitution this host never
+makes; and this host has no allocation or suspended-transaction path here. The
+`HYC00` row's first sentence carries no "(DM)" marker: it is the driver outcome
+for a valid-but-unsupported attribute, and it is the basis for the CP_MATCH
+decision below. The "(DM)" marker on the second sentence scopes only the
+Driver Manager's `SQL_ATTR_OUTPUT_NTS`/`SQL_FALSE` case. The `HY092` row is
+marked "(DM)" in full and applies to an attribute "not valid for the version of
+ODBC supported by the driver" — that is, an attribute above the driver's
+version, not one the driver merely does not implement.
 
 ### Comments (setter rules)
 An application can call **SQLSetEnvAttr** only if no connection handle is
@@ -207,21 +223,59 @@ ignored. The attribute-table row (above, quoted from the setter page) is the
 rule: `SQL_TRUE` returns `SQL_SUCCESS`; `SQL_FALSE` returns `SQL_ERROR` and
 `HYC00`.
 
+### `SQL_ATTR_CP_MATCH` on the setter and getter (decided)
+
+**Decision: both `SQLSetEnvAttr` and `SQLGetEnvAttr` return `SQL_ERROR`/`HYC00`
+for `SQL_ATTR_CP_MATCH` (202). One rule, both entrypoints.**
+
+Reference basis:
+
+- `SQL_ATTR_CP_MATCH` is "(ODBC 3.0)" in the attribute table, so it is a valid
+  environment attribute for this driver's ODBC 3.5 target.
+- The setter's `HYC00` row's first sentence carries no "(DM)" marker and is
+  the driver outcome: "The value specified for the argument *Attribute* was a
+  valid ODBC environment attribute for the version of ODBC supported by the
+  driver, but was not supported by the driver." The "(DM)" marker attaches
+  only to the second sentence (`SQL_ATTR_OUTPUT_NTS`/`SQL_FALSE`).
+- The setter's `HY092` row applies to an attribute "not valid for the version
+  of ODBC supported by the driver". `SQL_ATTR_CP_MATCH` is ODBC 3.0, inside the
+  supported version, so it is not an `HY092` identifier.
+- The attribute-table row says "the Driver Manager determines which connection
+  is reused from the pool", so the driver does not implement the attribute and
+  reports the valid-but-unsupported state. The getter page lists the same
+  attributes ("For a list of attributes, see SQLSetEnvAttr") and its `HYC00`
+  row is unmarked, so the same state applies to the getter.
+
+The setter page's generic "If a driver does not support an environment
+attribute, the error can be returned only during connect time" does not change
+this: the specific attribute table returns `HYC00` from the `SQLSetEnvAttr`
+call for the `SQL_ATTR_OUTPUT_NTS`/`SQL_FALSE` case, and this host implements
+the environment attributes locally with no Driver Manager to defer to, so the
+set-time `HYC00` is the reference-consistent outcome. The `HY092` fall-through
+stays for an undeclared id, a connection attribute, and the ODBC 3.8
+`SQL_ATTR_CONNECTION_POOLING` — the last is above the 3.5 version and therefore
+"not valid for the version". That version boundary is why the two
+Driver-Manager-owned attributes differ: `SQL_ATTR_CP_MATCH` is valid for 3.5
+but unsupported (`HYC00`), while `SQL_ATTR_CONNECTION_POOLING` is not valid for
+3.5 (`HY092`).
+
 ## Scope
 
 Host-local: `SQLGetEnvAttr` reads the environment's stored attribute state and
 sends no sidecar frame, like `SQLGetStmtAttr`. The value it returns for
 `SQL_ATTR_ODBC_VERSION` is the `Env.odbc_version` field in
 `sdk/src/odbc/handles/env.rs`, set by `SQLSetEnvAttr` in
-`sdk/src/odbc/ffi/env.rs`. No proto/wire request, mock-sidecar change, or sample
-change applies, and no SQL Server capture can assert a host-defined value.
+`sdk/src/odbc/ffi/env.rs`. The `SQLSetEnvAttr(SQL_ATTR_CP_MATCH)` arm is also
+host-local and sends no frame. No proto/wire request, mock-sidecar change, or
+sample change applies, and no SQL Server capture can assert a host-defined
+value.
 
 There is no wide form. Environment attributes are integer-valued, so the
 reference's `SQLGetEnvAttrW` mention is boilerplate; `SQLGetEnvAttr` takes only
 handles and numerics, and the reference's wide-entrypoint list does not include
 it. The same holds for `SQLSetEnvAttr`.
 
-### Setter policy (`SQL_ATTR_OUTPUT_NTS`)
+### Setter policy
 
 - `SQLSetEnvAttr(SQL_ATTR_OUTPUT_NTS, SQL_TRUE)` is `SQL_SUCCESS`. It sends no
   sidecar frame and stores no state: the getter's fixed `SQL_TRUE` is
@@ -240,15 +294,21 @@ it. The same holds for `SQLSetEnvAttr`.
 - `SQLSetEnvAttr(SQL_ATTR_OUTPUT_NTS, SQL_FALSE)` is `SQL_ERROR`/`HYC00` and
   changes no state. Any other integer (for example 2, -1, or a pointer to an
   integer rather than the integer itself) is `SQL_ERROR`/`HY024`.
-- Any other attribute id (an undeclared id, a connection-attribute id, the
-  ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING`, or the Driver-Manager
-  `SQL_ATTR_CP_MATCH`) falls through the setter's unsupported-id `HY092`
-  mapping, checked before the OUTPUT_NTS value. The getter's separate
-  `SQL_ATTR_CP_MATCH` -> `HYC00` policy does not apply to the setter.
+- `SQLSetEnvAttr(SQL_ATTR_CP_MATCH, ...)` is `SQL_ERROR`/`HYC00` and stores no
+  state: it is a valid ODBC 3.0 environment attribute the driver does not
+  implement (the Driver Manager performs the match), the same outcome the
+  getter returns. The attribute id is matched before the value, so any
+  `ValuePtr` (including the defined `SQL_CP_STRICT_MATCH`/`SQL_CP_RELAXED_MATCH`
+  and a null pointer) is `HYC00`.
+- Any other attribute id (an undeclared id, a connection-attribute id, or the
+  ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING`, which is above the 3.5 version and so
+  "not valid for the version") falls through the setter's unsupported-id
+  `HY092` mapping, checked before the OUTPUT_NTS value. `SQL_ATTR_CP_MATCH` is
+  not part of this fall-through.
 - A null, freed (stale), or wrong-type handle is `SQL_INVALID_HANDLE`.
 - The successful `SQL_ATTR_ODBC_VERSION` set still forwards a `set_env_attr`
   request to the sidecar (or stores locally on a host-only environment); the
-  OUTPUT_NTS path never sends a frame.
+  OUTPUT_NTS and CP_MATCH paths never send a frame.
 
 ### Attribute policy
 
@@ -270,7 +330,8 @@ it. The same holds for `SQLSetEnvAttr`.
   stores no state.
 - `SQL_ATTR_CP_MATCH` (202, ODBC 3.0) is a valid environment attribute for the
   driver's version but is implemented by the Driver Manager, not the driver;
-  the getter reports the reference's `HYC00` (valid attribute, not supported).
+  both entrypoints report `SQL_ERROR`/`HYC00` (valid attribute, not supported).
+  See "`SQL_ATTR_CP_MATCH` on the setter and getter (decided)".
 - `SQL_ATTR_CONNECTION_POOLING` (201) is an ODBC 3.8 attribute, above the
   ODBC 3.5 version the driver reports (`"03.50"`), so it is not valid for the
   supported version: `SQL_ERROR`/`HY092` (and the Driver Manager intercepts it
@@ -297,7 +358,7 @@ it. The same holds for `SQLSetEnvAttr`.
 - `get_env_attr_host_only_environment` - an environment whose configuration failed (no sidecar, as in the existing host-only unit tests) still answers the version and output-NTS gets with `SQL_SUCCESS`, proving no sidecar frame.
 - `get_env_attr_after_failed_set_keeps_previous` - a rejected `SQLSetEnvAttr` (bad version 99 or `SQL_OV_ODBC3_80`, `HY024`) leaves the stored value unchanged, so a subsequent get returns the prior version.
 - `set_env_attr_odbc_version_80_is_hy024` - `SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3_80 = 380)` is `SQL_ERROR`/`HY024` on a 3.5 driver and is never stored; a following get still reports the prior `SQL_OV_ODBC2`/`SQL_OV_ODBC3` value and never 380.
-- `get_env_attr_valid_unsupported_attribute_is_hyc00` - `SQL_ATTR_CP_MATCH` (202, ODBC 3.0) is a valid environment attribute the driver does not support: `SQL_ERROR`/`HYC00`.
+- `get_env_attr_valid_unsupported_attribute_is_hyc00` - `SQL_ATTR_CP_MATCH` (202, ODBC 3.0) is a valid environment attribute the driver does not support: `SQL_ERROR`/`HYC00`, the same outcome the setter returns.
 - `get_env_attr_unknown_attribute_is_hy092` - an undeclared id, a connection-attribute id, and the ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING` (201) are `SQL_ERROR`/`HY092`.
 - `get_env_attr_invalid_handle` - a null handle, a freed (stale) environment token, and a DBC token passed as the environment handle are all `SQL_INVALID_HANDLE`.
 - `set_env_attr_output_nts_true_is_success` - `SQL_ATTR_OUTPUT_NTS` set to `SQL_TRUE` is `SQL_SUCCESS` before any connection, sends no sidecar frame, and stores no state (the getter still reports `SQL_TRUE`).
@@ -306,7 +367,8 @@ it. The same holds for `SQLSetEnvAttr`.
 - `set_env_attr_output_nts_after_connection_is_allowed` - after a DBC is allocated, the OUTPUT_NTS `SQL_TRUE` set is still `SQL_SUCCESS` (not sequence-gated), while the unchanged `SQL_ATTR_ODBC_VERSION` set remains `SQL_ERROR`/`HY010`.
 - `set_env_attr_output_nts_on_host_only_env_succeeds` - a configuration-failed environment with no sidecar accepts the OUTPUT_NTS `SQL_TRUE` set with `SQL_SUCCESS` (and `SQL_FALSE` with `HYC00`), proving no frame is needed.
 - `set_env_attr_output_nts_invalid_handle` - a null environment handle, a freed (stale) environment token, and a DBC token passed as the environment handle are all `SQL_INVALID_HANDLE`.
-- `set_env_attr_unknown_attribute_is_hy092` - an undeclared id, a connection-attribute id, and the ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING` are `SQL_ERROR`/`HY092`, checked before the OUTPUT_NTS value.
+- `set_env_attr_cp_match_is_hyc00` - `SQL_ATTR_CP_MATCH` (202, ODBC 3.0) is a valid environment attribute the driver does not support: the defined `SQL_CP_STRICT_MATCH`/`SQL_CP_RELAXED_MATCH` values and a null `ValuePtr` are all `SQL_ERROR`/`HYC00`, stores no state, and matches the getter.
+- `set_env_attr_unknown_attribute_is_hy092` - an undeclared id, a connection-attribute id, and the ODBC 3.8 `SQL_ATTR_CONNECTION_POOLING` are `SQL_ERROR`/`HY092`, checked before the OUTPUT_NTS value; `SQL_ATTR_CP_MATCH` is not part of this fall-through.
 
 ## Expected outcomes
 | Scenario | State | Return | SQLSTATE | Output |
@@ -320,7 +382,7 @@ it. The same holds for `SQLSetEnvAttr`.
 | `get_env_attr_host_only_environment` | config-failed env, no sidecar | `SQL_SUCCESS` | — | 3 / 1 |
 | `get_env_attr_after_failed_set_keeps_previous` | prior set, rejected set | `SQL_SUCCESS` | — | the prior version |
 | `set_env_attr_odbc_version_80_is_hy024` | set `SQL_OV_ODBC3_80` (380) | `SQL_ERROR` | `HY024` | 380 never stored; getter reports the prior 2/3 |
-| `get_env_attr_valid_unsupported_attribute_is_hyc00` | CP-match id 202 | `SQL_ERROR` | `HYC00` | not asserted |
+| `get_env_attr_valid_unsupported_attribute_is_hyc00` | CP-match id 202 | `SQL_ERROR` | `HYC00` | not asserted; same outcome as the setter |
 | `get_env_attr_unknown_attribute_is_hy092` | 12345 / connection-attr id / pooling id 201 | `SQL_ERROR` | `HY092` | not asserted |
 | `get_env_attr_invalid_handle` | null / stale / DBC handle | `SQL_INVALID_HANDLE` | — | not asserted |
 | `set_env_attr_output_nts_true_is_success` | allocated, never connected | `SQL_SUCCESS` | — | no frame; getter stays `SQL_TRUE` (1) |
@@ -329,13 +391,14 @@ it. The same holds for `SQLSetEnvAttr`.
 | `set_env_attr_output_nts_after_connection_is_allowed` | DBC allocated | `SQL_SUCCESS` | — | OUTPUT_NTS allowed; ODBC_VERSION set stays `HY010` |
 | `set_env_attr_output_nts_on_host_only_env_succeeds` | config-failed env, no sidecar | `SQL_SUCCESS` | — | `SQL_FALSE` remains `HYC00` |
 | `set_env_attr_output_nts_invalid_handle` | null / stale / DBC handle | `SQL_INVALID_HANDLE` | — | not asserted |
+| `set_env_attr_cp_match_is_hyc00` | CP-match id 202, any value | `SQL_ERROR` | `HYC00` | not asserted; no state change; getter also `HYC00` |
 | `set_env_attr_unknown_attribute_is_hy092` | 12345 / connection-attr id / pooling id 201 | `SQL_ERROR` | `HY092` | not asserted |
 
 Every scenario above - getter and setter - is `none` / `portable`: host-local,
 no `ScenarioDefinition` and no capture. The output buffer is not asserted on
 error because the reference does not define its contents. The successful
 `SQL_ATTR_ODBC_VERSION` set still forwards its `set_env_attr` request to the
-sidecar; the getter and the `SQL_ATTR_OUTPUT_NTS` setter never do.
+sidecar; the getter and the OUTPUT_NTS/CP_MATCH setters never do.
 
 ## Replay plan
 - `DriverApi` methods needed: none. No `tools/sqlserver-baseline` scenario or
@@ -343,7 +406,7 @@ sidecar; the getter and the `SQL_ATTR_OUTPUT_NTS` setter never do.
   behavior is host-defined.
 - Replay test location and scenario filter: a new
   `test-harness/tests/environment_attributes.rs` (SDK conformance, direct FFI)
-  covers all nineteen scenarios, using the harness FFI the way
+  covers all twenty scenarios, using the harness FFI the way
   `connection_attributes.rs` and `statement_attributes.rs` do. The same states
   run through the real DLL and C ABI in `sdk/abi-tests/tests/connect.rs`
   (extend `allocates_sets_env_attr_and_frees_through_the_dll` or add an
@@ -365,6 +428,10 @@ sidecar; the getter and the `SQL_ATTR_OUTPUT_NTS` setter never do.
     `SQL_ERROR`/`HY010`.
   - An undeclared id, a connection-attribute id, and
     `SQL_ATTR_CONNECTION_POOLING` are `SQL_ERROR`/`HY092`.
+  - `set_env_attr(env, SQL_ATTR_CP_MATCH, SQL_CP_STRICT_MATCH as SQLLEN)` and
+    `SQL_CP_RELAXED_MATCH` (and a raw null `ValuePtr`) are `SQL_ERROR` with
+    `expect_sqlstate(SQL_HANDLE_ENV, env, "HYC00", ...)`; the getter's
+    `SQL_ATTR_CP_MATCH` is also `HYC00`, proving one rule for both.
   - In `get_env_attr_host_only_environment` (or a sibling test using
     `DriverConfigFixture::empty()`): the OUTPUT_NTS `SQL_TRUE` set is
     `SQL_SUCCESS` and `SQL_FALSE` is `HYC00`.
@@ -373,11 +440,14 @@ sidecar; the getter and the `SQL_ATTR_OUTPUT_NTS` setter never do.
 - Unit tests in `sdk/src/odbc/ffi/env.rs` pin the same mapping at the FFI
   boundary: add `set_env_attr_output_nts_accepts_true_rejects_false_and_other`
   asserting `SQL_SUCCESS` for `SQL_TRUE`, `HYC00` for `SQL_FALSE`, `HY024` for
-  any other integer, `HY092` for a foreign id, `SQL_INVALID_HANDLE` for
+  any other integer, `HY092` for a foreign id, `HYC00` for `SQL_ATTR_CP_MATCH`
+  (both defined values and a null `ValuePtr`), `SQL_INVALID_HANDLE` for
   null/freed/DBC handles, `SQL_SUCCESS` after `handles::alloc_dbc(env, 1)` for
   OUTPUT_NTS (with `set_env_attr_after_connection_is_a_sequence_error` still
   green for ODBC_VERSION), and `SQL_SUCCESS` on a `TestDriverKey::empty()`
-  environment with `handles::lock(&env.sidecar).is_none()`.
+  environment with `handles::lock(&env.sidecar).is_none()`. Keep the existing
+  getter CP_MATCH `HYC00` unit test green so the two entrypoints are pinned to
+  the same rule.
 - Export/ABI bookkeeping for the coder: `SQLSetEnvAttr` and `SQLGetEnvAttr`
   are already exported, so no new symbol, `exported-symbols.txt`,
   `scripts/test.ps1`, or roadmap export-count change applies. `sdk/src/odbc/ffi/env.rs`
@@ -388,27 +458,36 @@ sidecar; the getter and the `SQL_ATTR_OUTPUT_NTS` setter never do.
   `expect_sqlstate(SQL_HANDLE_ENV, env, "HY092"` / `"HYC00"`, ...)`, not
   `step_matches`. Read `SQL_ATTR_ODBC_VERSION` and `SQL_ATTR_OUTPUT_NTS` into a
   32-bit `SQLINTEGER`/`SQLUINTEGER`, with `BufferLength` set to its size and
-  `StringLengthPtr` exercised as both null and non-null. The setter's
+  `StringLengthPtr` exercised as both null and non-null. `SQL_ATTR_CP_MATCH` is
+  asserted only for the return code and `HYC00` from both entrypoints; its
+  output buffer is not asserted because the call errors. The setter's
   `StringLength` is exercised as 0 and a non-zero value to prove it is
   ignored.
-- Scenario outcomes: all nineteen are `replay: none` / `portability: portable`
+- Scenario outcomes: all twenty are `replay: none` / `portability: portable`
   (host-local, no `ScenarioDefinition`); none is replayed by `--replay` and
   none is pending. Concretely, `set_env_attr_output_nts_true_is_success`,
   `set_env_attr_output_nts_after_connection_is_allowed`, and
   `set_env_attr_output_nts_on_host_only_env_succeeds` are expected-success host
   assertions; `set_env_attr_output_nts_false_is_hyc00`,
   `set_env_attr_output_nts_other_value_is_hy024`,
-  `set_env_attr_output_nts_invalid_handle`, and
-  `set_env_attr_unknown_attribute_is_hy092` are expected-error host
+  `set_env_attr_output_nts_invalid_handle`, `set_env_attr_cp_match_is_hyc00`,
+  and `set_env_attr_unknown_attribute_is_hy092` are expected-error host
   assertions; each is covered by the direct-FFI conformance test, not
   `--replay`. The invalid-handle scenario is a direct-FFI conformance
   assertion, not a DM-screened capture. Unit tests in
   `sdk/src/odbc/info.rs` and `sdk/src/odbc/ffi/env.rs` follow the same
-  expectations, including the `SQL_OV_ODBC3_80` rejection and the setter
-  policy above.
+  expectations, including the `SQL_OV_ODBC3_80` rejection, the CP_MATCH
+  `HYC00` rule, and the setter policy above.
 
 ## Conflicts / pending
 - No reference/capture conflict: no capture exists for a host-defined value.
+- The setter page's "If a driver does not support an environment attribute,
+  the error can be returned only during connect time" is generic; the specific
+  attribute table returns `HYC00` from the `SQLSetEnvAttr` call for the
+  `SQL_ATTR_OUTPUT_NTS`/`SQL_FALSE` case, and this host has no Driver Manager
+  to defer to. This is a within-page tension resolved by the more specific
+  rule, not a two-page conflict, so the set-time `HYC00` for
+  `SQL_ATTR_CP_MATCH` is the reference-consistent reading.
 - The getter page assigns the always-`SQL_TRUE` `SQL_ATTR_OUTPUT_NTS` result to
   the Driver Manager. The host also serves direct-FFI callers, so it returns the
   documented `SQL_TRUE`; this stores no state and is independent of the setter
@@ -419,12 +498,19 @@ sidecar; the getter and the `SQL_ATTR_OUTPUT_NTS` setter never do.
   `HY024`, and the getter's fixed `SQL_TRUE` is independent and unchanged.
   The `docs/deferred.md` open entry can be marked resolved after the coder
   lands the behavior.
-- The setter's `HY010`, `HY092`, and `HYC00` rows carry "(DM)" markers: the
-  first is a Driver-Manager sequence screen the host does not reproduce for
-  `SQL_ATTR_OUTPUT_NTS` (it still keeps its own `SQL_ATTR_ODBC_VERSION` gate),
-  and the latter two describe outcomes the reference's attribute table
-  requires the driver to reproduce for direct-FFI callers. No capture
-  contradicts these mappings, so no `PENDING_REPLAY` entry applies.
+- Resolved by this task: the getter/setter `SQL_ATTR_CP_MATCH` asymmetry
+  recorded in `docs/deferred.md` (2026-12-10) is decided to `HYC00` for both
+  entrypoints, per "`SQL_ATTR_CP_MATCH` on the setter and getter (decided)".
+  The setter's `HY092` fall-through stays for attributes not valid for the
+  ODBC 3.5 version (an undeclared id, a connection attribute, and the ODBC 3.8
+  `SQL_ATTR_CONNECTION_POOLING`). The `docs/deferred.md` open entry can be
+  marked resolved after the coder lands the setter arm.
+- The setter's `HY092` row is marked "(DM)" in full; the `HYC00` row's
+  "(DM)" marker scopes only its second sentence (`SQL_ATTR_OUTPUT_NTS`/
+  `SQL_FALSE`), so the first sentence is the driver's valid-but-unsupported
+  outcome. The host reproduces the `HY092` identifier for direct-FFI callers
+  and the `HYC00` valid-but-unsupported state for `SQL_ATTR_CP_MATCH`. No
+  capture contradicts these mappings, so no `PENDING_REPLAY` entry applies.
 - The `docs/deferred.md` `SQLSetEnvAttr` unknown-attribute deviation (captured
   `HY011` vs host `HY092`) is Driver-Manager behavior and is unchanged; no
   scenario here replays it.

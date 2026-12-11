@@ -230,7 +230,12 @@ fn run_handshake(sidecar: &Sidecar) -> Result<(), EstablishFailure> {
 /// always reports `SQL_TRUE`. It is allowed before or after a connection and on
 /// a host-only environment because it sends no sidecar frame and touches no
 /// sequence-gated value. `SQL_FALSE` is `HYC00`; any other integer is `HY024`.
-/// Any other attribute id is `HY092`.
+///
+/// `SQL_ATTR_CP_MATCH` is a valid ODBC 3.0 environment attribute the Driver
+/// Manager implements, not the driver, so it is `HYC00`. The attribute id is
+/// matched before the value: every `ValuePtr` (the defined match modes or a
+/// null pointer) is `HYC00` and stores no state. Any other attribute id is
+/// `HY092`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLSetEnvAttr(
     environment_handle: SQLHENV,
@@ -339,6 +344,17 @@ pub unsafe extern "system" fn SQLSetEnvAttr(
                     );
                     SQL_ERROR
                 }
+            }
+            SQL_ATTR_CP_MATCH => {
+                // A valid ODBC 3.0 environment attribute implemented by the
+                // Driver Manager, not the driver. The id is matched before the
+                // value, so any ValuePtr is HYC00 and no state is stored.
+                env.diags.set(
+                    "HYC00",
+                    0,
+                    "Optional feature not implemented: SQL_ATTR_CP_MATCH is implemented by the Driver Manager",
+                );
+                SQL_ERROR
             }
             _ => {
                 env.diags.set(
@@ -1360,6 +1376,26 @@ mod tests {
             );
         }
         assert_eq!(env_object.diags.records()[0].state_str(), "HY092");
+
+        // SQL_ATTR_CP_MATCH is a valid ODBC 3.0 attribute the driver does not
+        // implement. The id is matched before the value, so the defined match
+        // modes and a null ValuePtr are all HYC00 and store no state.
+        for value in [
+            SQL_CP_STRICT_MATCH as isize as SQLPOINTER,
+            SQL_CP_RELAXED_MATCH as isize as SQLPOINTER,
+            std::ptr::null_mut(),
+        ] {
+            // SAFETY: as above; ValuePtr is the integer itself.
+            unsafe {
+                assert_eq!(
+                    SQLSetEnvAttr(handle, SQL_ATTR_CP_MATCH, value, 0),
+                    SQL_ERROR
+                );
+            }
+            assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
+        }
+        assert_eq!(get_env_attr(handle, SQL_ATTR_CP_MATCH).0, SQL_ERROR);
+        assert_eq!(env_object.diags.records()[0].state_str(), "HYC00");
 
         // The set is allowed after a connection handle is allocated; the
         // ODBC-version gate does not apply to it.
