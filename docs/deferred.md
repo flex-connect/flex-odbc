@@ -61,7 +61,15 @@ driver behavior to resolve an item silently.
     of that HKCU path
     (`docs/test-specs/phase-6/test-dm-provisioning-selftest.md`).
   - F11 (low): `.github/workflows/ci.yml` copies the stage block into two jobs
-    and the cross-implementation step into three.
+    and the cross-implementation step into three. Resolved in this branch
+    (`fix/ci-stage-dedup`): the stage block is the one composite action
+    `.github/actions/stage-binaries` (landed by #400), and the
+    cross-implementation step is the one composite action
+    `.github/actions/sample-conformance`, used by the three sample jobs. The
+    sample jobs stay literal, not a matrix: #419 reverted the matrix because a
+    job skipped through `needs` never expands, so the required `Rust sample`,
+    `C# sample`, and `Java sample` contexts would never report. Job names,
+    required-check contexts, and commands are unchanged.
 - Expected: one PR per finding through the normal roles; no rewrite.
 - Needed: nothing blocking; the fix PRs go through the normal roles.
 

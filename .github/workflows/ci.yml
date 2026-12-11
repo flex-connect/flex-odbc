@@ -437,8 +437,9 @@ jobs:
         run: cargo build -p flex-odbc-rust-sample
 
       - name: Cross-implementation host tiers over gRPC
-        shell: pwsh
-        run: .\scripts\sample-conformance.ps1 -SidecarPath 'target\debug\rust-sidecar.exe'
+        uses: ./.github/actions/sample-conformance
+        with:
+          sidecar-path: 'target\debug\rust-sidecar.exe'
 
   samples_csharp:
     name: C# sample
@@ -471,8 +472,10 @@ jobs:
         run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
 
       - name: Cross-implementation host tiers over gRPC
-        shell: pwsh
-        run: .\scripts\sample-conformance.ps1 -SidecarPrefix dotnet -SidecarPath 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll'
+        uses: ./.github/actions/sample-conformance
+        with:
+          sidecar-prefix: dotnet
+          sidecar-path: 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll'
 
   samples_java:
     name: Java sample
@@ -499,5 +502,7 @@ jobs:
         run: mvn -B -f samples/java-sample/pom.xml verify
 
       - name: Cross-implementation host tiers over gRPC
-        shell: pwsh
-        run: .\scripts\sample-conformance.ps1 -SidecarPrefix 'java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar' -SidecarPath 'samples\java-sample\target\java-sidecar.jar'
+        uses: ./.github/actions/sample-conformance
+        with:
+          sidecar-prefix: 'java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar'
+          sidecar-path: 'samples\java-sample\target\java-sidecar.jar'
