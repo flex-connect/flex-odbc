@@ -153,10 +153,6 @@ differ from a strict reading or are not exercised by a capture; each is in
   recorded `HY011`; the difference is recorded, not changed. The
   valid-but-unsupported `SQL_ATTR_CP_MATCH` is a separate case and returns
   `HYC00` on both entrypoints.
-- `SQLConnect`/`SQLDriverConnect` map an auth-config exchange login-timeout to
-  `HYT00`; the frozen phase-8 spec and ADR 0009 decision 8 name `08001` for a
-  transport failure. The timeout state follows the reference's timeout rows;
-  recorded in `docs/deferred.md`.
 - `SQLDriverConnect` maps a sidecar transport failure to `08001`; the reference
   reserves `08S01` for a link failure that occurs before completion.
 - `SQLDriverConnect` with an empty connection string returns `08001`; one

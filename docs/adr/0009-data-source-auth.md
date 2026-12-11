@@ -311,9 +311,11 @@ Merge rules:
   list it, or lists a different `required`, the connect is rejected by the
   sidecar with `SQL_ERROR`/`28000`; the host does not silently switch
   families.
-- Exchange transport failure is `08001`. A `success = false` reply is surfaced
-  on the DBC with its own `sql_state` and no `connect` is sent. A malformed
-  reply is `HY000`.
+- A genuine exchange transport failure (channel, TLS, or protocol failure
+  before or after the deadline) is `08001`; expiry of the exchange's
+  `SQL_ATTR_LOGIN_TIMEOUT` deadline is `HYT00`. A `success = false` reply is
+  surfaced on the DBC with its own `sql_state` and no `connect` is sent. A
+  malformed reply is `HY000`.
 
 The exchange is advisory for acquisition and authoritative for the sidecar's
 acceptance: the sidecar still validates the material it receives on `connect`.
@@ -902,7 +904,8 @@ the client-credentials flow and a pre-acquired token do not.
 | Sidecar rejects the material at connect (family not accepted) | `28000` |
 | Sidecar `AuthConfigResponse.success = false` | the reply's `sql_state` |
 | Malformed `AuthConfigResponse` or `AuthMaterial` | `HY000` |
-| Auth-config exchange transport failure | `08001` |
+| Auth-config exchange transport failure (channel, TLS, or protocol failure before or after the deadline) | `08001` |
+| Auth-config exchange login-timeout expiry (`SQL_ATTR_LOGIN_TIMEOUT`) | `HYT00` |
 | Data source rejects Basic, UID-only, anonymous, bearer, API key, or OAuth2 material | `28000` |
 | OAuth2 `access_denied`, `expired_token`, another device-flow OAuth error, state/PKCE mismatch, `invalid_grant` with no permitted fallback | `28000` |
 | OAuth2 token, discovery, or device authorization endpoint network or TLS failure, including a failure or 407 at the configured proxy and a certificate that does not chain to the system store | `08001` |
@@ -916,10 +919,14 @@ the client-credentials flow and a pre-acquired token do not.
 default for a credential the data source rejects. `IM001` remains the repo's
 state for a host-side configuration defect (the same rule ADR 0008 §5 uses
 for transport material). `08001` is a connection-establishment failure;
-`08S01` is reserved for the transport layer (ADR 0002), not for data-source
-authorization. Mid-session token refresh is not a connection-establishment
-path: its acquisition failures follow decision 6 and surface `28000` on the
-operation, not `08001` (see `docs/test-specs/phase-8/auth-refresh-wire.md`).
+expiry of the auth-config exchange's `SQL_ATTR_LOGIN_TIMEOUT` deadline is a
+timeout rather than a connection-establishment failure, so it is `HYT00`
+(a genuine channel, TLS, or protocol failure before or after that deadline
+stays `08001`). `08S01` is reserved for the transport layer (ADR 0002), not
+for data-source authorization. Mid-session token refresh is not a
+connection-establishment path: its acquisition failures follow decision 6 and
+surface `28000` on the operation, not `08001` (see
+`docs/test-specs/phase-8/auth-refresh-wire.md`).
 
 ### 9. Secret handling and redaction
 

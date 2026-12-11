@@ -579,7 +579,7 @@ The v1 implementation landed in Phase 8 (ADR 0009; `sdk/src/odbc/auth.rs`,
 `sdk/src/oauth/`, and the connect wiring). The entries below are the remaining
 v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
-### 2026-12-10 — Auth-config deadline reports `HYT00`, frozen spec says `08001` — open (deviation)
+### 2026-12-10 — Auth-config deadline reports `HYT00`, frozen spec says `08001` — resolved (deviation)
 - Found by: odbc-reviewer on lane-1 task `8-auth-bare-value-impl`, folded in
   by task `8-auth-docs-reconcile`
 - Observed: the mock's `auth-config-hang` mode drives the auth-config exchange
@@ -594,6 +594,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: correct the frozen spec's case name and expected state, and the ADR
   decision-8 row, when next touched; no code change. The behavior is
   reference-aligned.
+- Resolved (2026-12-11, task `8-auth-deadline-sqlstate`): the phase-8 spec now
+  names `auth_config_expiry_is_hyt00` and
+  `auth_config_expiry_reports_hyt00_via_diag_rec` with `HYT00`, and ADR 0009
+  decision 8 lists login-timeout expiry as `HYT00` alongside the genuine
+  transport failure's `08001`. No code change.
 
 ### 2026-12-09 — Sidecar-driven OAuth2 discovery — resolved (2026-12-10, task `8-oauth-sidecar-discovery`)
 - Found by: architect, task `8-oauth-sidecar-discovery-contract`
