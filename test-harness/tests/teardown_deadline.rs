@@ -26,6 +26,9 @@ const UNDER_THE_FIXED_DEADLINE: Duration = Duration::from_millis(1500);
 /// Bound for `SQLDisconnect`'s 1 s attribute deadline, with scheduling slack.
 const UNDER_THE_ATTRIBUTE_DEADLINE: Duration = Duration::from_millis(1800);
 
+/// The mock's bounded hold for a `hang-<operation>` mode.
+const MOCK_HOLD: Duration = Duration::from_secs(2);
+
 fn mock() -> &'static Path {
     Path::new(env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar"))
 }
@@ -236,6 +239,12 @@ fn disconnect_keeps_the_connection_timeout_attribute() {
     // bounded hold; its success proves the connection and session stayed
     // usable.
     config.clear_mode();
+    // The mock is still completing the abandoned disconnect under its bounded
+    // hold, and the forwarded set is a data request governed by the
+    // still-current 1 s connection timeout. Wait out the hold so the set is not
+    // queued behind it and expired by the old deadline before it can raise the
+    // timeout for the retry.
+    std::thread::sleep(MOCK_HOLD);
     assert_eq!(
         set_connect_attribute(dbc, SQL_ATTR_CONNECTION_TIMEOUT, 10),
         SQL_SUCCESS,
