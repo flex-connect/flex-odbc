@@ -479,15 +479,15 @@ connects with `DSN=mock`; the mock's DBMS values are `"Microsoft SQL Server"`
 
 ### `sdk/abi-tests/tests/connect.rs::get_info_w_through_the_dll`
 
-Mirror `get_info_through_the_dll` (line 4297): the same `CONFIG_ENV_LOCK`,
+Mirror `get_info_through_the_dll` (line 1872): the same `CONFIG_ENV_LOCK`,
 temporary `driver.properties`, `mock_sidecar_path()`, `library()`, and
 cleanup.
 
-- The existing `GetInfoFn` (line 134) is already the right signature:
+- The existing `GetInfoFn` (line 205) is already the right signature:
   `(SqlHandle, u16, *mut c_void, i16, *mut i16) -> SqlReturn`. Resolve
   `b"SQLGetInfoW\0"`; resolve `b"SQLGetInfo\0"` with the same type for the
   parity check.
-- Reuse `wide(&str) -> Vec<u16>` (line 7901) and `diagnostic_state` (line 7913)
+- Reuse `wide(&str) -> Vec<u16>` (line 974) and `diagnostic_state` (line 986)
   with `GetDiagRecFn` for `01004`/`08003`/`HY090`/`HYC00`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, and `DisconnectFn`.

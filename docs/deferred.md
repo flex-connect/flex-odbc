@@ -4689,7 +4689,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `export-check-bidirectional.md` is historical and stays as written. No code
   change.
 
-### 2026-12-10 — Stale ABI line numbers and out-of-scope spec paths remain — open
+### 2026-12-10 — Stale ABI line numbers and out-of-scope spec paths remain — resolved (2026-12-11, task `7-stale-abi-line-numbers`)
 - Found by: reviewer, during `5-docs-abi-test-paths`
 - Observed: the phase-2/4/5 path sweep repointed every `exports.rs` reference
   at its owning domain file, but test-plan line numbers taken from the deleted
@@ -4705,6 +4705,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and every spec names the owning domain file.
 - Needed: a docs-only follow-up when the phase-6/phase-7 specs are next
   touched. No code change.
+- Resolved: `7-stale-abi-line-numbers` (`fix/stale-abi-line-numbers`). Every
+  stale ABI test-plan line reference in the phase-5 specs and the phase-6
+  test-isolation spec now names the current test function's line in its owning
+  ABI domain file (`statement.rs`, `catalog.rs`, `connect.rs`,
+  `diagnostics.rs`, or `common/mod.rs` for a shared type alias or helper), and
+  the stale inner line ranges are dropped. The phase-6/phase-7 specs name the
+  owning domain file (`connect.rs`, `statement.rs`, `catalog.rs`,
+  `diagnostics.rs`, `timeouts.rs`, or `auth_abi.rs`). Documentation-only; no
+  code change.
 
 ## Test environment cleanup (F10)
 

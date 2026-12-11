@@ -383,12 +383,12 @@ proved.
 
 ### `sdk/abi-tests/tests/catalog.rs::get_type_info_w_through_the_dll`
 
-Mirror `get_type_info_through_the_dll` (line 5664) for the assertions and the
-setup/cleanup of `tables_w_through_the_dll` (line 6067) for handle lifetime.
+Mirror `get_type_info_through_the_dll` (line 10) for the assertions and the
+setup/cleanup of `tables_w_through_the_dll` (line 818) for handle lifetime.
 Add:
 
 - `type GetTypeInfoWFn = unsafe extern "system" fn(SqlHandle, i16) -> SqlReturn;`
-  — identical to the existing `GetTypeInfoFn` (line 136) — and resolve
+  — identical to the existing `GetTypeInfoFn` (line 209) — and resolve
   `b"SQLGetTypeInfoW\0"`. The symbol is added to
   `sdk/abi-tests/exported-symbols.txt` beside `"SQLGetTypeInfo"`.
 - Reuse the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,

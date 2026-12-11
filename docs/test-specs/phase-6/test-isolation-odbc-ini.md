@@ -148,19 +148,13 @@ and must pass unchanged after the fixture sets the empty root.
 
 ABI tier, `sdk/abi-tests/tests/connect.rs`:
 
-- `connect_w_through_the_dll` (`fn` line 855) — the raw-echo report-line
-  assertions:
-  - line 927 `assert_eq!(last_report_line(), "DSN=mock;");`
-  - line 943 `assert_eq!(last_report_line(), "DSN=mock;");`
-  - line 978 `assert_eq!(last_report_line(), "DSN=café;");`
-  - line 995 `assert_eq!(last_report_line(), "DSN=😀;");`
-  - line 1012 `assert_eq!(last_report_line(), "DSN={a;b}}};");`
-  (and the third `"DSN=mock;"` at line 1123).
-- `driver_connect_w_through_the_dll` (`fn` line 559) — the UTF-16 output echo
-  of `DSN=mock;` (input line 602, asserts 618-620) and `DSN=café;` (input
-  line 624, asserts 638-639); same exposure, also covered.
+- `connect_w_through_the_dll` (`fn` line 979) — the raw-echo report-line
+  assertions on the `DSN=mock;`, `DSN=café;`, `DSN=😀;`, and
+  `DSN={a;b}}};` payloads.
+- `driver_connect_w_through_the_dll` (`fn` line 683) — the UTF-16 output echo
+  of `DSN=mock;` and `DSN=café;`; same exposure, also covered.
 - Every other ABI test that calls `with_mock`
-  (`sdk/abi-tests/tests/common/mod.rs` line 623) or constructs
+  (`sdk/abi-tests/tests/common/mod.rs` line 647) or constructs
   `DriverConfigFixture::with_sidecar` directly.
 
 Harness tier:

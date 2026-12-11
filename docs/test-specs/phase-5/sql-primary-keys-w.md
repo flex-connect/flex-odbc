@@ -483,15 +483,15 @@ NULL cells report `SQL_NULL_DATA`.
 
 ### `sdk/abi-tests/tests/catalog.rs::primary_keys_w_through_the_dll`
 
-Mirror `primary_keys_through_the_dll` (line 7912) and
+Mirror `primary_keys_through_the_dll` (line 1920) and
 `columns_w_through_the_dll`: the same `CONFIG_ENV_LOCK`, temporary
 `driver.properties`, `mock_sidecar_path()`, `library()`, and cleanup. Add:
 
 - `type PrimaryKeysWFn = unsafe extern "system" fn(SqlHandle, *mut u16, i16,
   *mut u16, i16, *mut u16, i16) -> SqlReturn;` and resolve
   `b"SQLPrimaryKeysW\0"`.
-- Reuse `wide(text) -> Vec<u16>` (line 12246) and `diagnostic_state` (line
-  12258) with the existing ANSI `GetDiagRecFn`.
+- Reuse `wide(text) -> Vec<u16>` (line 974) and `diagnostic_state` (line
+  986) with the existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `PrimaryKeysFn` (ANSI),
   `NumResultColsFn`, `DescribeColFn`, `FetchFn`, `GetDataFn`, `CloseCursorFn`,
@@ -618,7 +618,7 @@ through the architect.
 
 ### ANSI tests this spec mirrors
 
-- `sdk/abi-tests/tests/catalog.rs::primary_keys_through_the_dll` (line 7912:
+- `sdk/abi-tests/tests/catalog.rs::primary_keys_through_the_dll` (line 1920:
   the six-column catalog, the `customers`/`orders` key rows, the literal `c%`
   probe, no match, the required-`TableName` `HY009`, the negative-length
   `HY090`, the open-cursor `24000` gate, prepared-state clearing, the
@@ -674,7 +674,7 @@ brief.
   `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
   script export array to grow. `exports_all_entrypoints` then covers the
   symbol. Add `PrimaryKeysWFn` (beside
-  `PrimaryKeysFn`, line 184) and `primary_keys_w_through_the_dll`.
+  `PrimaryKeysFn`, line 255) and `primary_keys_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.
 - `docs/conformance-matrix.md`: title "the 55 exports" -> "the 56 exports"

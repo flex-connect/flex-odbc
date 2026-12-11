@@ -591,16 +591,16 @@ IS_GRANTABLE (`SQL_VARCHAR`). Rows are read with ANSI `SQLGetData`
 
 ### `sdk/abi-tests/tests/catalog.rs::column_privileges_w_through_the_dll`
 
-Mirror `column_privileges_through_the_dll` (line 10770) and the wide-filter shape
-of `table_privileges_w_through_the_dll` (line 11168): the same
+Mirror `column_privileges_through_the_dll` (line 6064) and the wide-filter shape
+of `table_privileges_w_through_the_dll` (line 7575): the same
 `CONFIG_ENV_LOCK`, temporary `driver.properties`, `mock_sidecar_path()`,
 `library()`, and cleanup. Add:
 
 - `type ColumnPrivilegesWFn = unsafe extern "system" fn(SqlHandle, *mut u16,
   i16, *mut u16, i16, *mut u16, i16, *mut u16, i16) -> SqlReturn;` beside
-  `ColumnPrivilegesFn` (line 257) and resolve `b"SQLColumnPrivilegesW\0"`.
+  `ColumnPrivilegesFn` (line 298) and resolve `b"SQLColumnPrivilegesW\0"`.
 - `const SQL_API_SQLCOLUMNPRIVILEGES: u16 = 56;` beside the other id constants.
-- Reuse `wide(text) -> Vec<u16>` (line 21688), `diagnostic_state` (line 22411),
+- Reuse `wide(text) -> Vec<u16>` (line 974), `diagnostic_state` (line 986),
   and the existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `ColumnPrivilegesFn` (ANSI),
@@ -847,7 +847,7 @@ brief.
   `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
   script export array to grow. `exports_all_entrypoints` then covers the
   symbol. Add
-  `ColumnPrivilegesWFn` (beside `ColumnPrivilegesFn`, line 257), the
+  `ColumnPrivilegesWFn` (beside `ColumnPrivilegesFn`, line 298), the
   `SQL_API_SQLCOLUMNPRIVILEGES` (56) constant, and
   `column_privileges_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`

@@ -603,15 +603,15 @@ character columns and `SQL_C_SLONG` for the numeric columns); NULL cells report
 
 ### `sdk/abi-tests/tests/catalog.rs::procedure_columns_w_through_the_dll`
 
-Mirror `procedure_columns_through_the_dll` (line 10417) and the wide-filter
-shape of `procedures_w_through_the_dll` (line 10844): the same
+Mirror `procedure_columns_through_the_dll` (line 8415) and the wide-filter
+shape of `procedures_w_through_the_dll` (line 9867): the same
 `CONFIG_ENV_LOCK`, temporary `driver.properties`, `mock_sidecar_path()`,
 `library()`, and cleanup. Add:
 
 - `type ProcedureColumnsWFn = unsafe extern "system" fn(SqlHandle, *mut u16,
   i16, *mut u16, i16, *mut u16, i16, *mut u16, i16) -> SqlReturn;` and resolve
   `b"SQLProcedureColumnsW\0"`.
-- Reuse `wide(text) -> Vec<u16>`, `diagnostic_state` (line 18371), and the
+- Reuse `wide(text) -> Vec<u16>`, `diagnostic_state` (line 986), and the
   existing ANSI `GetDiagRecFn`.
 - Resolve the existing `AllocHandleFn`, `FreeHandleFn`, `SetEnvAttrFn`,
   `DriverConnectFn`, `DisconnectFn`, `ProcedureColumnsFn` (ANSI),
@@ -834,7 +834,7 @@ brief.
   `scripts/test.ps1` reads the same list; there is no `EXPORTED` array or
   script export array to grow. `exports_all_entrypoints` then covers the
   symbol. Add
-  `ProcedureColumnsWFn` (beside `ProcedureColumnsFn`, line 257) and
+  `ProcedureColumnsWFn` (beside `ProcedureColumnsFn`, line 324) and
   `procedure_columns_w_through_the_dll`.
 - `scripts/test.ps1`: no change; it reads the shared `exported-symbols.txt`
   list and compares the actual export table in both directions.

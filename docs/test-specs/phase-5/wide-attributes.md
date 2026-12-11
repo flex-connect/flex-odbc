@@ -832,7 +832,7 @@ One test, not four. The four exports share the same `CONFIG_ENV_LOCK` +
 temporary `driver.properties` + `mock_sidecar_path()` + `library()` setup, and
 the ABI suite serializes on `CONFIG_ENV_LOCK`; four tests would duplicate the
 setup and re-acquire the lock. The precedent is the single
-`attributes_through_the_dll` (line 8592) covering all four ANSI forms.
+`attributes_through_the_dll` (line 3573) covering all four ANSI forms.
 
 Add to `sdk/abi-tests/exported-symbols.txt`:
 `"SQLSetConnectAttrW"`, `"SQLGetConnectAttrW"`, `"SQLSetStmtAttrW"`,
@@ -840,9 +840,9 @@ Add to `sdk/abi-tests/exported-symbols.txt`:
 (`sdk/abi-tests/tests/export_table.rs`) and `scripts/test.ps1` compare the
 actual DLL export table against this shared list in both directions; there is
 no `EXPORTED` array or script export array to grow. Resolve them
-with the existing `SetAttrFn` (line 131) and `GetAttrFn` (line 132); no new
-alias is needed. Reuse `wide` (line 10637) and `diagnostic_state` (line
-10649).
+with the existing `SetAttrFn` (line 201) and `GetAttrFn` (line 202); no new
+alias is needed. Reuse `wide` (line 974) and `diagnostic_state` (line
+986).
 
 Steps:
 
