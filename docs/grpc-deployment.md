@@ -360,8 +360,13 @@ The server SDK's idle policy closes a channel after `DEFAULT_IDLE_TIMEOUT`
   or channel-teardown backstop (ADR 0008 §6).
 - The client imposes an internal 1-second connect timeout so an unreachable
   endpoint fails fast. The 64 MiB message bound applies in both directions.
-- There is no reconnect and no pooling. `SQLFreeHandle(ENV)` sends `free_env`
-  and closes the channel; a later call on a dead session fails fast.
+- There is no cross-environment pooling. With no request in flight and no
+  connected connection, the host closes an idle channel after
+  `TransportIdleTimeoutMs` and reopens it transparently on the next
+  sidecar-backed call (ADR 0007 §5). `SQLFreeHandle(ENV)` sends `free_env`
+  only when the channel is open and closes it. A channel closed by the server
+  or lost to a transport failure is not reopened, so a later call on that
+  session fails fast.
 
 ## Failure SQLSTATEs
 
