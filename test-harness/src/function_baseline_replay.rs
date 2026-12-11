@@ -194,6 +194,7 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLExecDirectW",
     "SQLExecute",
     "SQLFreeStmt",
+    "SQLMoreResults",
     "SQLFetch",
     "SQLFetchScroll",
     "SQLExtendedFetch",
@@ -523,6 +524,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "bind_col_default_wvarchar_deviation",
         "known capture deviation: SQLSRV32 resolves SQL_WVARCHAR's default C type to SQL_C_CHAR (ANSI text); the reference default is SQL_C_WCHAR, which the host follows (docs/deferred.md)",
+    ),
+    (
+        "more_results_zero_row_searched_dml",
+        "known capture deviation: after SQLMoreResults positions on a zero-row intermediate searched DML, SQLSRV32 reports SQLRowCount SQL_SUCCESS/0; the reference says SQL_NO_DATA, which the host follows (docs/deferred.md)",
     ),
 ];
 
