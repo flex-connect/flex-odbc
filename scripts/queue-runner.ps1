@@ -3235,6 +3235,10 @@ function Invoke-RepairSelfTests {
         & git --git-dir $remote symbolic-ref HEAD refs/heads/main
         & git init --quiet $repo
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'repair-setup' 'git init failed'
+        # The replay cherry-picks without -c, so the throwaway repo carries its
+        # own identity instead of depending on the host's global config.
+        & git -C $repo config user.name test
+        & git -C $repo config user.email test@example.com
         New-RpCommit $repo 'README.md' 'test' 'init'
         & git -C $repo remote add origin $remote
         & git -C $repo push --quiet -u origin HEAD:main
