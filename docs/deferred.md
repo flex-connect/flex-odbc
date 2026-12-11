@@ -45,7 +45,11 @@ driver behavior to resolve an item silently.
     retry.
   - F8 (low): process-global `TokenCache` entries/flights and
     `DiscoveryCache.entries` grow without eviction while the persistent tier
-    caps at 64.
+    caps at 64. Resolved by PR #403 (`feat/oauth-cache-bound` scope): both
+    `TokenCache.entries` and `DiscoveryCache.entries` cap at the persistent
+    store's `MAX_ENTRIES` (64), evicting the stalest entry, and
+    `TokenCache::flight` prunes idle flight locks, each bound covered by a
+    unit test.
   - F9 (low): the module-wide `allow(dead_code)` in `sdk/src/oauth/mod.rs` hides
     the uncalled `OAuth2Config::is_confidential`.
   - F10 (low): `scripts/test-dm.ps1` `SetupSmoke` leaks
