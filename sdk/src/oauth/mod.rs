@@ -6,8 +6,6 @@
 //! `odbc::auth::oauth2_material`; the completion mode selects the interactive
 //! consent policy. Unit tests exercise every part of the engine directly.
 
-#![allow(dead_code)]
-
 use std::sync::{Condvar, Mutex};
 use std::time::Duration;
 
