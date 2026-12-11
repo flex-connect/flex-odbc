@@ -100,15 +100,15 @@ silent weakening of the guard and is not allowed. The new ADR must specify:
   scope, a fixed application entropy value, and `CRYPTPROTECT_UI_FORBIDDEN`,
   mirroring ADR 0009 decision 6. No passphrase in the DSN, driver key,
   environment, or command line, and no prompt inside the driver. Windows
-  Credential Manager is rejected for the reasons already recorded in decision
-  6: its 2,560-byte blob limit, user-visible and user-deletable entries,
+  Credential Manager is rejected for the reasons already recorded in ADR 0009
+  decision 6: its 2,560-byte blob limit, user-visible and user-deletable entries,
   roaming-profile behavior, and no atomic per-entry replacement with metadata.
   A non-exportable certificate-store key is acceptable only if the surface
   names it explicitly and the certificate store enforces non-exportability.
 - **Surface.** An explicit setup-schema property and/or connection-string
   keyword that names the stored credential. No silent fallback that reads a
   secret the application did not supply; no new default. The value is never
-  echoed, never logged, and follows the decision-9 redaction rules.
+  echoed, never logged, and follows the ADR 0009 decision-9 redaction rules.
 - **Failure behavior.** A missing, corrupt, or unauthorizable store is a miss or
   a no-op, never a failed connect and never a panic through the FFI guard.
 - **Testability.** A test/deployment override root in the
