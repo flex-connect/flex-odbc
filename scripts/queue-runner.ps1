@@ -1809,7 +1809,8 @@ function Get-DeliveryPushState([string]$Branch) {
     $remoteOnly = @(& git -C $script:RepoRoot rev-list "$localTip..$remoteTip" 2>$null | Where-Object { $_ })
     $localKeys = @($localOnly | ForEach-Object { Get-CommitRewriteKey ([string]$_) })
     $remoteKeys = @($remoteOnly | ForEach-Object { Get-CommitRewriteKey ([string]$_) })
-    $unmatched = @($remoteKeys | Where-Object { $_ -and ($localKeys -notcontains $_) })
+    # An unreadable signature is not a match: fail closed.
+    $unmatched = @($remoteKeys | Where-Object { -not $_ -or ($localKeys -notcontains $_) })
     $kind = if ($remoteOnly.Count -gt 0 -and $unmatched.Count -eq 0) { 'amended' } else { 'diverged' }
     [pscustomobject]@{
         Kind = $kind; LocalTip = $localTip; RemoteTip = $remoteTip
@@ -1857,21 +1858,28 @@ function Invoke-AmendedTipReplay([string]$Branch, $State) {
 
     foreach ($commit in $commits) {
         $pick = @(& git -C $script:RepoRoot cherry-pick $commit 2>&1)
+        if ($LASTEXITCODE -eq 0) { continue }
+        $pickError = ((@($pick | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
+        # Only an unresolved index conflict may fall back to pushing the
+        # amended tip. A missing identity, a signing failure, or a hook is a
+        # real replay error and must report itself.
+        $unmerged = @(& git -C $script:RepoRoot diff --name-only --diff-filter=U 2>$null | Where-Object { $_ })
+        & git -C $script:RepoRoot cherry-pick --abort 2>$null | Out-Null
+        if ($LASTEXITCODE -ne 0) { & git -C $script:RepoRoot cherry-pick --quit 2>$null | Out-Null }
+        & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
         if ($LASTEXITCODE -ne 0) {
-            & git -C $script:RepoRoot cherry-pick --abort 2>$null | Out-Null
-            & git -C $script:RepoRoot checkout -B $Branch $reviewedTip 2>$null | Out-Null
-            if ($LASTEXITCODE -ne 0) {
-                $pickError = ((@($pick | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
-                return [pscustomobject]@{ Ok = $false; Message = ("the replay conflicts with origin/main and the amended tip could not be restored: {0}" -f $pickError) }
-            }
-            $restore = Push-BranchWithLease $Branch $leaseTip
-            if (-not $restore.Ok) {
-                return [pscustomobject]@{ Ok = $false; Message = ("the reviewed tip conflicts with origin/main during replay and the fallback push failed: {0}" -f $restore.Error) }
-            }
-            return [pscustomobject]@{
-                Ok = $true
-                Detail = ("replaced the amended pushed tip {0}; the replay onto origin/main conflicts, so conflict repair will integrate main" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
-            }
+            return [pscustomobject]@{ Ok = $false; Message = ("the amended tip could not be restored after a failed replay: {0}" -f $pickError) }
+        }
+        if ($unmerged.Count -eq 0) {
+            return [pscustomobject]@{ Ok = $false; Message = ("replaying {0} onto origin/main failed: {1}" -f $commit, $pickError) }
+        }
+        $restore = Push-BranchWithLease $Branch $leaseTip
+        if (-not $restore.Ok) {
+            return [pscustomobject]@{ Ok = $false; Message = ("the reviewed tip conflicts with origin/main during replay and the fallback push failed: {0}" -f $restore.Error) }
+        }
+        return [pscustomobject]@{
+            Ok = $true
+            Detail = ("replaced the amended pushed tip {0}; the replay onto origin/main conflicts, so conflict repair will integrate main" -f $leaseTip.Substring(0, [Math]::Min(12, $leaseTip.Length)))
         }
     }
 
@@ -1922,6 +1930,10 @@ function Sync-DeliveryBranch([string]$Branch) {
             return [pscustomobject]@{ Ok = $false; Message = ("git push {0} failed: {1}" -f $Branch, $retry.Error) }
         }
         'behind' {
+            $current = ([string](& git -C $script:RepoRoot rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+            if ($current -ne $Branch) {
+                return [pscustomobject]@{ Ok = $false; Message = ("refusing to fast-forward {0}: HEAD is '{1}'" -f $Branch, $current) }
+            }
             $pull = @(& git -C $script:RepoRoot pull --ff-only origin $Branch 2>&1)
             if ($LASTEXITCODE -ne 0) {
                 $pullError = ((@($pull | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ')
@@ -3282,6 +3294,15 @@ function Invoke-RepairSelfTests {
         & git -C $repo push --quiet -u origin fix/amend
         Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git push fix/amend failed'
         $pushedTip = ((& git -C $repo rev-parse HEAD) | Select-Object -First 1).Trim()
+        # Advance main so a fallback push of the un-integrated amended tip
+        # cannot satisfy the replay assertion.
+        & git -C $other fetch --quiet origin
+        & git -C $other checkout -q main
+        New-RpCommit $other 'main-only.txt' 'main' 'main advance'
+        & git -C $other push --quiet origin main
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'git push main advance failed'
+        & git -C $repo fetch --quiet origin
+        $advancedMain = ((& git -C $repo rev-parse origin/main) | Select-Object -First 1).Trim()
         Set-Content -LiteralPath (Join-Path $repo 'impl.txt') -Value 'impl-v2' -Encoding utf8
         & git -C $repo add impl.txt
         & git -C $repo -c user.name=test -c user.email=test@example.com commit -q --amend --no-edit
@@ -3297,12 +3318,13 @@ function Invoke-RepairSelfTests {
 
         $amendSync = Sync-DeliveryBranch 'fix/amend'
         Assert-RpTrue ([bool]$amendSync.Ok) 'delivery-amend' ("the amended tip is delivered (reason: {0})" -f $amendSync.Message)
+        Assert-RpTrue ($amendSync.Detail -match 'replayed the reviewed commits onto origin/main') 'delivery-amend' 'the successful replay is reported, not the fallback'
         $newRemote = ((& git -C $repo rev-parse origin/fix/amend) | Select-Object -First 1).Trim()
         Assert-RpTrue ($newRemote -ne $pushedTip) 'delivery-amend' 'the pushed commit is replaced'
         $content = @(& git -C $repo show 'origin/fix/amend:impl.txt' 2>$null)
         Assert-RpTrue (($content -join "`n") -match 'impl-v2') 'delivery-amend' 'the reviewed amend content survives the replacement'
-        & git -C $repo merge-base --is-ancestor origin/main origin/fix/amend
-        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'the replayed tip is based on origin/main'
+        & git -C $repo merge-base --is-ancestor $advancedMain origin/fix/amend
+        Assert-RpTrue ($LASTEXITCODE -eq 0) 'delivery-amend' 'the replayed tip contains the advanced origin/main'
         $deliveredSubjects = @(Get-BranchCommitSubjects 'fix/amend')
         Assert-RpTrue ($deliveredSubjects -contains 'fixture change') 'delivery-amend' 'the fixture subject survives'
         Assert-RpTrue ($deliveredSubjects -contains 'implementation change') 'delivery-amend' 'the implementation subject survives'

@@ -408,6 +408,10 @@ fetches and classifies the divergence:
 - any remote-only commit without that counterpart: the runner never forces and
   the delivery fails naming the commit it would drop.
 
+The signature recognizes a tip amend. A rebase that rewrites several commits'
+parents, or a `gh pr update-branch` merge commit, has no local counterpart and
+is classified as a divergence, which fails safe rather than forcing.
+
 A replay that conflicts with `origin/main` is aborted and the amended tip is
 force-pushed unchanged, so the conflict-repair path above integrates main.
 Each replacement records a `tip-replayed` delivery event.
