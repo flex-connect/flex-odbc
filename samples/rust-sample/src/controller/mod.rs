@@ -145,6 +145,12 @@ impl RequestRouter {
                 fetch.max_rows,
                 fetch.start_row,
             ),
+            request::Body::MoreResults(more) => StatementHandler::more_results(
+                backend,
+                more.connection_id,
+                more.statement_id,
+                more.max_rows,
+            ),
             request::Body::Prepare(prepare) => StatementHandler::prepare(
                 backend,
                 prepare.connection_id,

@@ -400,6 +400,10 @@ pub struct Statement {
     /// The row count cached by that execute. It is fixed when the result is
     /// installed, so later fetches do not change it.
     row_count: AtomicIsize,
+    /// `SQLMoreResults` positioned on a row-count-only searched DML that
+    /// affected no rows. `SQLRowCount` then returns `SQL_NO_DATA`, as the
+    /// reference requires for that state.
+    zero_row_searched_dml: AtomicBool,
     /// A successful prepare installed the query and its IRD; no cursor or row
     /// count exists until an execute runs it.
     prepared: AtomicBool,
@@ -453,6 +457,7 @@ impl Statement {
             result: Mutex::new(None),
             executed: AtomicBool::new(false),
             row_count: AtomicIsize::new(UNKNOWN_ROW_COUNT),
+            zero_row_searched_dml: AtomicBool::new(false),
             prepared: AtomicBool::new(false),
             prepared_query: Mutex::new(None),
             direct_executed_query: Mutex::new(None),
@@ -574,6 +579,7 @@ impl Statement {
     /// cursor is closed, discarding the cached row count.
     pub fn reset_execution(&self) {
         self.row_count.store(UNKNOWN_ROW_COUNT, Ordering::Release);
+        self.zero_row_searched_dml.store(false, Ordering::Release);
         self.executed.store(false, Ordering::Release);
         *lock(&self.direct_executed_query) = None;
     }
@@ -582,7 +588,29 @@ impl Statement {
     /// without a result set.
     pub fn mark_executed(&self, row_count: SQLLEN) {
         self.row_count.store(row_count, Ordering::Release);
+        self.zero_row_searched_dml.store(false, Ordering::Release);
         self.executed.store(true, Ordering::Release);
+    }
+
+    /// Record the row count a successful `SQLMoreResults` positioned on for a
+    /// row-count-only result. A zero-row searched DML sets the state
+    /// `SQLRowCount` reports as `SQL_NO_DATA`.
+    pub fn mark_more_results_count(&self, row_count: SQLLEN) {
+        self.mark_executed(row_count);
+        self.zero_row_searched_dml
+            .store(row_count == 0, Ordering::Release);
+    }
+
+    /// Whether `SQLMoreResults` positioned on a zero-row searched DML, so
+    /// `SQLRowCount` answers `SQL_NO_DATA`.
+    pub fn row_count_no_data(&self) -> bool {
+        self.zero_row_searched_dml.load(Ordering::Acquire)
+    }
+
+    /// Whether a successful execute has run since the last reset, with or
+    /// without a result set.
+    pub fn is_executed(&self) -> bool {
+        self.executed.load(Ordering::Acquire)
     }
 
     /// Retain the original text of a successful direct execute so its

@@ -306,7 +306,6 @@ mod tests {
         for call in [
             "SQLSetConnectAttrW",
             "SQLSetStmtAttrW",
-            "SQLMoreResults",
             "SQLTablesW",
             "SQLColumnsW",
             "SQLPrimaryKeysW",
@@ -328,8 +327,8 @@ mod tests {
 
     #[test]
     fn export_list_has_the_documented_counts() {
-        assert_eq!(EXPORTS.all.len(), 88);
-        assert_eq!(ansi_exports().len(), 58);
+        assert_eq!(EXPORTS.all.len(), 89);
+        assert_eq!(ansi_exports().len(), 59);
         assert_eq!(EXPORTS.direct.len(), 16);
     }
 
@@ -379,6 +378,7 @@ mod tests {
             assert!(is_exported(call), "{call} is not exported");
             assert!(!supports_call(call), "{call} should not be dispatched");
         }
-        assert!(!is_exported("SQLMoreResults"));
+        assert!(is_exported("SQLMoreResults"));
+        assert!(!supports_call("SQLMoreResults"));
     }
 }

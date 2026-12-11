@@ -2453,6 +2453,51 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   page), non-empty SELECT -> -1, successful non-query -> -1. ADR 0003 section 6
   and the roadmap are updated to match; `row_count_empty_result_set` pins 0.
 
+## SQLMoreResults (Phase 2)
+
+### 2026-12-11 — SQLRowCount after a zero-row intermediate searched DML returns SQL_SUCCESS/0, not SQL_NO_DATA — open (deviation)
+- Found by: tester, while capturing `more_results_zero_row_searched_dml` (Phase 2)
+- Observed: the batch `select ...; update customers set name = name where 1 = 0;
+  select ...` captured through SQLSRV32. `SQLMoreResults` stepping onto the
+  zero-row searched UPDATE returns `SQL_SUCCESS`, which matches the reference.
+  A following `SQLRowCount` then returns `SQL_SUCCESS` with `rowCount` 0.
+- Expected: the
+  [SQLMoreResults reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlmoreresults-function?view=sql-server-ver17)
+  says: "If an application calls **SQLRowCount** to retrieve the row count
+  after a call to **SQLMoreResults** has not affected any rows, **SQLRowCount**
+  will return SQL\_NO\_DATA."
+- Needed: the host follows the reference (`SQLRowCount` is `SQL_NO_DATA` for
+  that state); `more_results_zero_row_searched_dml` stays flex/portable but in
+  `PENDING_REPLAY` with this reason and never asserts the captured
+  `SQL_SUCCESS`/0 as the host expectation. Revisit only if the reference or a
+  later driver changes.
+
+### 2026-12-11 — C# `--odbc` sample backend does not materialize batch result sets — open (sample gap)
+- Found by: reviewer, while reviewing the SQLMoreResults slice
+- Observed: `samples/csharp-sample/src/Backend/OdbcBackend.cs` retains no
+  `OdbcDataReader` across execute/fetch, so its `more_results` reply is always
+  `NoData`. The CSV backend (the cross-implementation tier's path) implements
+  batch stepping.
+- Expected: `SQLMoreResults` should advance the retained reader with
+  `NextResult` and return the next set's metadata and page or row count.
+- Needed: implement reader retention and disposal across execute, fetch,
+  `free_cursor`, `free_stmt`, disconnect, and `free_connect`. No tier or unit
+  test exercises a live ODBC provider in this repository (`OdbcBackendTests`
+  covers only allocation and rejection paths and `--odbc` needs a provider
+  DSN), so the gap is documented rather than implemented untested.
+
+### 2026-12-11 — `.claude/rules` SQLMoreResults and batch text is stale — open (documentation follow-up)
+- Found by: reviewer, while reviewing the SQLMoreResults slice
+- Observed: `.claude/rules/odbc-behavior.md` still reports 60 supported ids /
+  88 exported symbols and has no `SQLMoreResults` or batch-`SQLRowCount`
+  bullet; `.claude/rules/wire-protocol.md` does not list `more_results = 41` or
+  the batch reply contract.
+- Needed: update both files in a follow-up PR. The lane harness forbids writing
+  under `.claude/`, so the SQLMoreResults task could not carry them. The
+  current-facing docs (README, `DEVELOPMENT.md`, `BUILD.md`,
+  `docs/conformance-matrix.md`, `docs/odbc-support.md`, `docs/roadmap.md`) are
+  updated.
+
 ## SQLColAttribute (Phase 1)
 
 ### 2026-12-02 — SQLColAttribute StringLengthPtr is wide bytes on truncation through the Driver Manager — resolved

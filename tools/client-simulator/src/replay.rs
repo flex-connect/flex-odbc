@@ -964,11 +964,12 @@ mod tests {
         assert!(pending_reason("SQLCopyDesc").contains("not dispatched"));
         assert!(pending_reason("SQLSetConnectAttrW").contains("not dispatched"));
         assert!(pending_reason("SQLTablesW").contains("SQLTablesW"));
+        assert!(pending_reason("SQLMoreResults").contains("not dispatched"));
         // The W form is absent but its ANSI base is exported.
         let wide = pending_reason("SQLRowCountW");
         assert!(wide.contains("not in the checked-in"));
         assert!(wide.contains("SQLRowCount"));
         // Neither form is in the checked-in export list.
-        assert!(pending_reason("SQLMoreResults").contains("not in the checked-in"));
+        assert!(pending_reason("SQLBulkOperations").contains("not in the checked-in"));
     }
 }

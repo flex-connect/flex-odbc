@@ -358,6 +358,20 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
             ResultProjection.ToPage(DataPage.Empty));
     }
 
+    public OperationResponse MoreResults(
+        ulong connectionId,
+        ulong statementId,
+        uint maxRows)
+    {
+        if (!connections.TryGetValue(connectionId, out OdbcConnection? connection)
+            || connection is null)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        // The ODBC backend does not materialize batches yet.
+        return ResponseFactory.NoData(connectionId);
+    }
+
     public OperationResponse GetTables(
         ulong connectionId,
         ulong statementId,

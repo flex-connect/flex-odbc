@@ -41,6 +41,7 @@ import dev.flexconnect.odbc.proto.RefreshAuthResponse;
 import dev.flexconnect.odbc.view.ResponseFactory;
 import dev.flexconnect.odbc.view.ResultProjection;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
@@ -118,6 +119,9 @@ public final class CsvBackend implements SidecarBackend {
     // The original text of a successful direct execute, before parameter
     // substitution, kept while its cursor is live for describeParam.
     private final Map<Key, String> directExecuted = new HashMap<>();
+    // The remaining result sets and row counts of an executed batch, in order.
+    // The first result was returned by the execute itself.
+    private final Map<Key, List<BatchItem>> batchResults = new HashMap<>();
     // The one statement on a connection with results pending
     // (SQL_MAX_CONCURRENT_ACTIVITIES is 1).
     private final Map<Long, Long> activeStatement = new HashMap<>();
@@ -137,6 +141,24 @@ public final class CsvBackend implements SidecarBackend {
     private static final class ConnectionAttributeStore {
         private final Map<Integer, Long> integers = new HashMap<>();
         private String catalog;
+    }
+
+    /**
+     * One remaining batch result: a statement to evaluate when it is reached
+     * ({@code query} non-null), or a row-count-only searched DML.
+     */
+    private record BatchItem(String query, long affectedRows) {
+        static BatchItem ofSelect(String query) {
+            return new BatchItem(query, 0);
+        }
+
+        static BatchItem ofCount(long affectedRows) {
+            return new BatchItem(null, affectedRows);
+        }
+
+        boolean isCount() {
+            return query == null;
+        }
     }
 
     private CsvBackend(SampleData data) {
@@ -164,6 +186,7 @@ public final class CsvBackend implements SidecarBackend {
         cursors.clear();
         prepared.clear();
         directExecuted.clear();
+        batchResults.clear();
         activeStatement.clear();
         nocount.clear();
         statementAttributes.clear();
@@ -266,6 +289,7 @@ public final class CsvBackend implements SidecarBackend {
             dropCursors(connectionId);
             dropPrepared(connectionId);
             dropDirectExecuted(connectionId);
+            dropBatchResults(connectionId);
             dropStatementAttributes(connectionId);
             activeStatement.remove(connectionId);
             nocount.remove(connectionId);
@@ -281,6 +305,7 @@ public final class CsvBackend implements SidecarBackend {
         dropCursors(connectionId);
         dropPrepared(connectionId);
         dropDirectExecuted(connectionId);
+        dropBatchResults(connectionId);
         dropStatementAttributes(connectionId);
         activeStatement.remove(connectionId);
         nocount.remove(connectionId);
@@ -319,6 +344,7 @@ public final class CsvBackend implements SidecarBackend {
         // A cursor close discards the cursor and pending results but keeps the
         // prepared text, retained direct-execute text, and attributes.
         cursors.remove(new Key(connectionId, statementId));
+        batchResults.remove(new Key(connectionId, statementId));
         deactivate(connectionId, statementId);
         return ResponseFactory.success(connectionId);
     }
@@ -326,6 +352,7 @@ public final class CsvBackend implements SidecarBackend {
     @Override
     public OperationResponse freeStmt(long connectionId, long statementId) {
         cursors.remove(new Key(connectionId, statementId));
+        batchResults.remove(new Key(connectionId, statementId));
         prepared.remove(new Key(connectionId, statementId));
         directExecuted.remove(new Key(connectionId, statementId));
         statementAttributes.remove(new Key(connectionId, statementId));
@@ -384,7 +411,11 @@ public final class CsvBackend implements SidecarBackend {
         }
         // A new statement operation replaces the statement's catalog cursor.
         cursors.remove(new Key(connectionId, statementId));
-        QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(query));
+        // A prepared batch reports the first statement's metadata; the
+        // remaining statements run when SQLMoreResults advances.
+        List<String> statements = splitStatements(query);
+        String first = statements.isEmpty() ? query : statements.get(0);
+        QueryCatalog.Spec selected = QueryCatalog.lookup(QueryNormalizer.normalize(first));
         prepared.put(new Key(connectionId, statementId), query);
 
         // A non-query prepares without a result set, and unknown SQL also
@@ -441,6 +472,16 @@ public final class CsvBackend implements SidecarBackend {
             return ResponseFactory.failure(error.getSqlState(), error.getMessage());
         }
         String normalized = QueryNormalizer.normalize(substituted);
+        List<String> statements = splitStatements(substituted);
+        if (statements.size() > 1) {
+            OperationResponse reply =
+                executeBatch(connectionId, statementId, statements, maxRows);
+            if (reply.getSuccess()) {
+                directExecuted.put(new Key(connectionId, statementId), query);
+            }
+            return reply;
+        }
+        batchResults.remove(new Key(connectionId, statementId));
         QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
             return ResponseFactory.failure("HY000", "unknown query");
@@ -518,6 +559,11 @@ public final class CsvBackend implements SidecarBackend {
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
         String normalized = QueryNormalizer.normalize(substituted);
+        List<String> statements = splitStatements(substituted);
+        if (statements.size() > 1) {
+            return executeBatch(connectionId, statementId, statements, maxRows);
+        }
+        batchResults.remove(new Key(connectionId, statementId));
         QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
             cursors.remove(new Key(connectionId, statementId));
@@ -585,6 +631,51 @@ public final class CsvBackend implements SidecarBackend {
             page = cursor.takePage(maxRows);
         }
         return ResponseFactory.successWithPage(connectionId, ResultProjection.toPage(page));
+    }
+
+    @Override
+    public OperationResponse moreResults(long connectionId, long statementId, int maxRows) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        Key key = new Key(connectionId, statementId);
+        List<BatchItem> items = batchResults.get(key);
+        if (items == null || items.isEmpty()) {
+            // No batch remains (a single-statement execute or an exhausted
+            // batch). The statement releases the connection's slot.
+            batchResults.remove(key);
+            cursors.remove(key);
+            deactivate(connectionId, statementId);
+            return ResponseFactory.noData(connectionId);
+        }
+        BatchItem item = items.remove(0);
+        boolean exhausted = items.isEmpty();
+        // Advancing discards the current result set and its fetch state.
+        cursors.remove(key);
+        OperationResponse reply;
+        if (item.isCount()) {
+            reply = nocount.contains(connectionId)
+                ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
+                : ResponseFactory.successWithAffectedRows(connectionId, item.affectedRows());
+        } else {
+            QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(item.query()));
+            if (spec == null) {
+                return ResponseFactory.failure("HY000", "unknown query");
+            }
+            QuerySelection selection = evaluator.evaluate(spec);
+            RowCursor cursor = new RowCursor(selection.rows());
+            DataPage page = cursor.takePage(maxRows);
+            cursors.put(key, cursor);
+            reply = ResponseFactory.success(
+                connectionId,
+                ResultProjection.toResult(selection.schema()),
+                ResultProjection.toPage(page));
+        }
+        if (exhausted) {
+            batchResults.remove(key);
+            deactivate(connectionId, statementId);
+        }
+        return reply;
     }
 
     @Override
@@ -889,6 +980,98 @@ public final class CsvBackend implements SidecarBackend {
         return ParameterSubstitution.markerPositions(query).size();
     }
 
+    /**
+     * Split an executed batch at semicolons. The fixture batches contain no
+     * semicolon inside a literal, quoted identifier, or comment.
+     */
+    private static List<String> splitStatements(String query) {
+        List<String> statements = new ArrayList<>();
+        for (String statement : query.split(";")) {
+            String trimmed = statement.trim();
+            if (!trimmed.isEmpty()) {
+                statements.add(trimmed);
+            }
+        }
+        return statements;
+    }
+
+    /**
+     * Classify the non-first statements of a batch into the results
+     * {@link #moreResults} serves in order. Unknown SQL is null.
+     */
+    private static List<BatchItem> planBatch(List<String> statements) {
+        List<BatchItem> items = new ArrayList<>();
+        for (int index = 1; index < statements.size(); index++) {
+            QueryCatalog.Spec spec =
+                QueryCatalog.lookup(QueryNormalizer.normalize(statements.get(index)));
+            if (spec == null) {
+                return null;
+            }
+            switch (spec.kind()) {
+                case AFFECTED_ROWS:
+                    items.add(BatchItem.ofCount(
+                        spec.affectedRows() == null ? 0 : spec.affectedRows()));
+                    break;
+                // A searched DML that matched no rows still advances with
+                // SQL_SUCCESS in a batch; SQLRowCount reports SQL_NO_DATA.
+                case NO_ROWS_AFFECTED:
+                case NON_QUERY:
+                case EMPTY:
+                    items.add(BatchItem.ofCount(0));
+                    break;
+                default:
+                    items.add(BatchItem.ofSelect(statements.get(index)));
+                    break;
+            }
+        }
+        return items;
+    }
+
+    /**
+     * Execute a multi-statement batch: return the first result and retain the
+     * rest for {@link #moreResults}.
+     */
+    private OperationResponse executeBatch(
+            long connectionId, long statementId, List<String> statements, int maxRows) {
+        if (isBusy(connectionId, statementId)) {
+            return busyFailure();
+        }
+        List<BatchItem> items = planBatch(statements);
+        if (items == null) {
+            return ResponseFactory.failure("HY000", "unknown query");
+        }
+        QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(statements.get(0)));
+        if (spec == null) {
+            return ResponseFactory.failure("HY000", "unknown query");
+        }
+        Key key = new Key(connectionId, statementId);
+        cursors.remove(key);
+        batchResults.put(key, items);
+        activate(connectionId, statementId);
+        switch (spec.kind()) {
+            case AFFECTED_ROWS:
+                return nocount.contains(connectionId)
+                    ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
+                    : ResponseFactory.successWithAffectedRows(
+                        connectionId, spec.affectedRows() == null ? 0 : spec.affectedRows());
+            case NO_ROWS_AFFECTED:
+                return ResponseFactory.noData(connectionId);
+            case NON_QUERY:
+            case EMPTY:
+                return ResponseFactory.success(connectionId);
+            default:
+                break;
+        }
+        QuerySelection selection = evaluator.evaluate(spec);
+        RowCursor cursor = new RowCursor(selection.rows());
+        DataPage page = cursor.takePage(maxRows);
+        cursors.put(key, cursor);
+        return ResponseFactory.success(
+            connectionId,
+            ResultProjection.toResult(selection.schema()),
+            ResultProjection.toPage(page));
+    }
+
     private void dropCursors(long connectionId) {
         cursors.keySet().removeIf(key -> key.connection() == connectionId);
     }
@@ -924,6 +1107,10 @@ public final class CsvBackend implements SidecarBackend {
 
     private void dropDirectExecuted(long connectionId) {
         directExecuted.keySet().removeIf(key -> key.connection() == connectionId);
+    }
+
+    private void dropBatchResults(long connectionId) {
+        batchResults.keySet().removeIf(key -> key.connection() == connectionId);
     }
 
     private void dropStatementAttributes(long connectionId) {

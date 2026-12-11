@@ -13,6 +13,10 @@ pub enum QueryKind {
     CustomerNames,
     CustomerNameById(Option<i64>),
     CustomerIdAndName,
+    CustomerIdsFirstTwo,
+    CustomerIdNameFirstTwo,
+    OrderIdsFirstThree,
+    OrderIdsCustomersRevenueFirstThree,
     NullableValue,
     NullableValues,
     NoRows,
@@ -85,6 +89,14 @@ impl QueryCatalog {
                 kind: QueryKind::AffectedRows(2),
                 schema: ResultSchema::default(),
             },
+            "update customers set name = name where customer_id <= 3" => QuerySpec {
+                kind: QueryKind::AffectedRows(3),
+                schema: ResultSchema::default(),
+            },
+            "update customers set name = name where 1 = 0" => QuerySpec {
+                kind: QueryKind::NoRowsAffected,
+                schema: ResultSchema::default(),
+            },
             "insert into #row_count_temp (id, name) values (1, 'a')" => QuerySpec {
                 kind: QueryKind::AffectedRows(1),
                 schema: ResultSchema::default(),
@@ -117,6 +129,28 @@ impl QueryCatalog {
                 kind: QueryKind::CustomerIdAndName,
                 schema: customer_id_name_result(),
             },
+            "select customer_id from customers where customer_id <= 2 order by customer_id" => {
+                QuerySpec {
+                    kind: QueryKind::CustomerIdsFirstTwo,
+                    schema: customer_id_result(),
+                }
+            }
+            "select customer_id, name from customers where customer_id <= 2 order by customer_id" => {
+                QuerySpec {
+                    kind: QueryKind::CustomerIdNameFirstTwo,
+                    schema: customer_id_name_result(),
+                }
+            }
+            "select order_id from orders where order_id <= 1003 order by order_id" => QuerySpec {
+                kind: QueryKind::OrderIdsFirstThree,
+                schema: order_id_result(),
+            },
+            "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id" => {
+                QuerySpec {
+                    kind: QueryKind::OrderIdsCustomersRevenueFirstThree,
+                    schema: order_id_customer_id_revenue_result(),
+                }
+            }
             "select cast(null as int) as nullable_value" => QuerySpec {
                 kind: QueryKind::NullableValue,
                 schema: nullable_result(),
@@ -266,6 +300,18 @@ fn customer_id_name_result() -> ResultSchema {
     ResultSchema::new(vec![
         ColumnSpec::new("customer_id", 4, 10, 0, false),
         ColumnSpec::new("name", -9, 64, 0, false),
+    ])
+}
+
+fn order_id_result() -> ResultSchema {
+    ResultSchema::new(vec![ColumnSpec::new("order_id", 4, 10, 0, false)])
+}
+
+fn order_id_customer_id_revenue_result() -> ResultSchema {
+    ResultSchema::new(vec![
+        ColumnSpec::new("order_id", 4, 10, 0, false),
+        ColumnSpec::new("customer_id", 4, 10, 0, false),
+        ColumnSpec::new("revenue", 3, 10, 2, false),
     ])
 }
 

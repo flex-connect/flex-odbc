@@ -16,6 +16,10 @@ public final class QueryCatalog {
         CUSTOMER_NAMES,
         CUSTOMER_NAME_BY_ID,
         CUSTOMER_ID_AND_NAME,
+        CUSTOMER_IDS_FIRST_TWO,
+        CUSTOMER_ID_NAME_FIRST_TWO,
+        ORDER_IDS_FIRST_THREE,
+        ORDER_IDS_CUSTOMERS_REVENUE_FIRST_THREE,
         NULLABLE_VALUE,
         NULLABLE_VALUES,
         NO_ROWS,
@@ -96,6 +100,10 @@ public final class QueryCatalog {
                 return new Spec(Kind.NON_QUERY, ResultSchema.empty());
             case "update customers set name = name where customer_id <= 2":
                 return new Spec(Kind.AFFECTED_ROWS, ResultSchema.empty(), null, 2L);
+            case "update customers set name = name where customer_id <= 3":
+                return new Spec(Kind.AFFECTED_ROWS, ResultSchema.empty(), null, 3L);
+            case "update customers set name = name where 1 = 0":
+                return new Spec(Kind.NO_ROWS_AFFECTED, ResultSchema.empty());
             case "insert into #row_count_temp (id, name) values (1, 'a')":
                 return new Spec(Kind.AFFECTED_ROWS, ResultSchema.empty(), null, 1L);
             case "insert into #row_count_temp (id, name) values (1, 'a'), (2, 'b')":
@@ -112,6 +120,16 @@ public final class QueryCatalog {
                 return new Spec(Kind.CUSTOMER_NAMES, nameResult());
             case "select customer_id, name from customers order by customer_id":
                 return new Spec(Kind.CUSTOMER_ID_AND_NAME, customerIdNameResult());
+            case "select customer_id from customers where customer_id <= 2 order by customer_id":
+                return new Spec(Kind.CUSTOMER_IDS_FIRST_TWO, customerIdResult());
+            case "select customer_id, name from customers where customer_id <= 2 order by customer_id":
+                return new Spec(Kind.CUSTOMER_ID_NAME_FIRST_TWO, customerIdNameResult());
+            case "select order_id from orders where order_id <= 1003 order by order_id":
+                return new Spec(Kind.ORDER_IDS_FIRST_THREE, orderIdResult());
+            case "select order_id, customer_id, revenue from orders where order_id <= 1003 order by order_id":
+                return new Spec(
+                    Kind.ORDER_IDS_CUSTOMERS_REVENUE_FIRST_THREE,
+                    orderIdCustomerIdRevenueResult());
             case "select cast(null as int) as nullable_value":
                 return new Spec(Kind.NULLABLE_VALUE, nullableResult());
             case "select cast(null as int) as nullable_value from customers order by customer_id":
@@ -195,6 +213,17 @@ public final class QueryCatalog {
         return result(
             new ColumnSpec("customer_id", 4, 10, 0, false),
             new ColumnSpec("name", -9, 64, 0, false));
+    }
+
+    private static ResultSchema orderIdResult() {
+        return result(new ColumnSpec("order_id", 4, 10, 0, false));
+    }
+
+    private static ResultSchema orderIdCustomerIdRevenueResult() {
+        return result(
+            new ColumnSpec("order_id", 4, 10, 0, false),
+            new ColumnSpec("customer_id", 4, 10, 0, false),
+            new ColumnSpec("revenue", 3, 10, 2, false));
     }
 
     private static ResultSchema nullableResult() {

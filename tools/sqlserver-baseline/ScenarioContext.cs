@@ -5284,6 +5284,29 @@ internal sealed class ScenarioContext
             statement);
     }
 
+    /// <summary>
+    /// Advance to the next result set or row count of the executed batch.
+    /// SQL_SUCCESS positions on the next result, SQL_NO_DATA means every
+    /// result has been processed, and a state error (for example an idle
+    /// statement, or no open cursor) is captured by the returned SQLSTATE.
+    /// </summary>
+    internal short MoreResults(
+        IntPtr statement,
+        string? id = null,
+        string[]? match = null,
+        string role = "assert")
+    {
+        return Run(
+            id ?? "more_results",
+            "SQLMoreResults",
+            Args(("handle", NameOf(statement))),
+            role,
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLMoreResults(statement),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
     internal short GetData(
         IntPtr statement,
         ushort column,

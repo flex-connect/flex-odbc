@@ -5,8 +5,8 @@ use std::sync::atomic::Ordering;
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, Column, DescribeParamRequest, ExecDirectRequest,
     ExecuteRequest, FetchRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
-    OperationStatus, Page, PrepareRequest, Row, SetAttributeRequest, attribute_response, request,
-    response, set_attribute_request,
+    MoreResultsRequest, OperationStatus, Page, PrepareRequest, Row, SetAttributeRequest,
+    attribute_response, request, response, set_attribute_request,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
@@ -840,6 +840,146 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 "Sidecar communication failed",
             ),
         }
+    })
+}
+
+/// Shared path behind `SQLMoreResults`: advance the statement to the sidecar's
+/// next result set or row count.
+///
+/// The caller has validated the handle and the connection state and cleared the
+/// diagnostics. A statement with no successful execute (never executed,
+/// prepared but not executed, or whose cursor was closed) is host-local
+/// `SQL_NO_DATA` with no request: the reference has no SQLSTATE for those
+/// states and the capture is the oracle. Otherwise the request carries
+/// `max_rows = PAGE_SIZE` under the query deadline. A result-set reply replaces
+/// the current result and IRD exactly like an execute, discarding the previous
+/// result and its read state; a row-count-only reply clears both and caches its
+/// count; `NO_DATA` clears both and returns `SQL_NO_DATA`. A sidecar rejection
+/// is mapped through the operation reply, an unexpected response is `HY000`,
+/// and a transport failure is `08S01` with the sidecar shut down.
+fn more_results(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+) -> SQLRETURN {
+    if !stmt.is_executed() {
+        stmt.diags.record_return(SQL_NO_DATA);
+        return SQL_NO_DATA;
+    }
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
+    let row_limit = stmt.attributes.max_rows();
+    let request = request::Body::MoreResults(MoreResultsRequest {
+        connection_id: dbc.connection_id,
+        statement_id: statement_id as u64,
+        max_rows: PAGE_SIZE,
+    });
+    let query_deadline = stmt.attributes.query_timeout();
+    match env.request_with_refresh(dbc, request, query_deadline) {
+        Ok(response::Body::Operation(mut operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs its payload exactly like
+            // SUCCESS and then returns the warning code with its diagnostic.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            // Advancing to another result discards the current one and its
+            // fetch/get-data read state before the next one is installed.
+            *handles::lock(&stmt.result) = None;
+            if let Some(page) = operation.page.take() {
+                // A result-set reply follows the execute row-count rule: an
+                // empty initial page is a zero-row result set and a non-empty
+                // page reports "not available".
+                let fallback = if page.rows.is_empty() && !page.has_more {
+                    0
+                } else {
+                    handles::UNKNOWN_ROW_COUNT
+                };
+                let Some(row_count) = reply_row_count(stmt, &operation, fallback) else {
+                    return SQL_ERROR;
+                };
+                let result = operation.result.take().unwrap_or_default();
+                // A batch result is served by the sidecar's forward-only
+                // cursor; more_results carries no static snapshot position.
+                let installed =
+                    install_result(stmt, result, page, row_limit, CursorType::ForwardOnly);
+                if installed != SQL_SUCCESS {
+                    return installed;
+                }
+                stmt.mark_executed(row_count);
+            } else if operation.affected_rows.is_some()
+                || operation.affected_rows_unavailable == Some(true)
+            {
+                // A row-count-only result carries no result set or page. A
+                // zero-row searched DML is still SQL_SUCCESS here; SQLRowCount
+                // reports SQL_NO_DATA for it.
+                stmt.ird.clear_records();
+                let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
+                    return SQL_ERROR;
+                };
+                stmt.mark_more_results_count(row_count);
+            } else {
+                stmt.ird.clear_records();
+                stmt.diags.set(
+                    "HY000",
+                    0,
+                    "The sidecar returned an empty result to more_results",
+                );
+                return SQL_ERROR;
+            }
+            return_code
+        }
+        Ok(response::Body::Operation(operation))
+            if operation_status(&operation) == OperationStatus::NoData =>
+        {
+            // The batch is exhausted. The statement stays in the executed
+            // state; a repeated call asks again and stays SQL_NO_DATA.
+            *handles::lock(&stmt.result) = None;
+            stmt.ird.clear_records();
+            stmt.diags.record_return(SQL_NO_DATA);
+            SQL_NO_DATA
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(_) => {
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to more_results",
+            );
+            SQL_ERROR
+        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT00",
+            "08S01",
+            "Sidecar communication failed",
+        ),
+    }
+}
+
+/// `SQLMoreResults`: advance to the next result set or row count of a batch.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        // A disconnected connection has no live statement handles; the same
+        // condition SQLDisconnect leaves behind after invalidating them.
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+        more_results(&dbc, &stmt, stmt_id)
     })
 }
 
@@ -2781,6 +2921,16 @@ pub unsafe extern "system" fn SQLRowCount(
 
         // The reference does not define a null RowCountPtr; guard it rather
         // than dereferencing it.
+        if stmt.row_count_no_data() {
+            // `SQLMoreResults` positioned on a zero-row searched DML: the
+            // reference requires SQL_NO_DATA and posts no diagnostic.
+            if !row_count_ptr.is_null() {
+                // SAFETY: the caller supplies a writable SQLLEN output buffer.
+                unsafe { *row_count_ptr = 0 };
+            }
+            stmt.diags.record_return(SQL_NO_DATA);
+            return SQL_NO_DATA;
+        }
         if !row_count_ptr.is_null() {
             // SAFETY: the caller supplies a writable SQLLEN output buffer.
             unsafe { *row_count_ptr = row_count };

@@ -80,6 +80,12 @@ public interface ISidecarBackend
         ulong statementId,
         uint maxRows,
         ulong startRow = 0);
+    /// <summary>
+    /// Advance to the next result set or row count of an executed batch,
+    /// discarding the current one. A statement with no batch remaining answers
+    /// <c>NO_DATA</c>.
+    /// </summary>
+    OperationResponse MoreResults(ulong connectionId, ulong statementId, uint maxRows);
     OperationResponse GetTables(
         ulong connectionId,
         ulong statementId,

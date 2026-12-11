@@ -34,6 +34,18 @@ public final class QueryEvaluator {
             case CUSTOMER_ID_AND_NAME:
                 rows = customerIdNameRows();
                 break;
+            case CUSTOMER_IDS_FIRST_TWO:
+                rows = firstRows(customerIdRows(), 2);
+                break;
+            case CUSTOMER_ID_NAME_FIRST_TWO:
+                rows = firstRows(customerIdNameRows(), 2);
+                break;
+            case ORDER_IDS_FIRST_THREE:
+                rows = firstColumns(orderTypeRows(), 3, 1);
+                break;
+            case ORDER_IDS_CUSTOMERS_REVENUE_FIRST_THREE:
+                rows = firstColumns(orderTypeRows(), 3, 3);
+                break;
             case NULLABLE_VALUE:
                 rows = List.of(DataRow.of(DataCell.NULL));
                 break;
@@ -196,6 +208,18 @@ public final class QueryEvaluator {
                 DataCell.real(customer.rating())));
         }
         return rows;
+    }
+
+    private static List<DataRow> firstRows(List<DataRow> rows, int count) {
+        return List.copyOf(rows.subList(0, Math.min(count, rows.size())));
+    }
+
+    private static List<DataRow> firstColumns(List<DataRow> rows, int rowCount, int columnCount) {
+        List<DataRow> selected = new ArrayList<>();
+        for (DataRow row : firstRows(rows, rowCount)) {
+            selected.add(new DataRow(row.cells().subList(0, columnCount)));
+        }
+        return selected;
     }
 
     private List<DataRow> orderTypeRows() {
