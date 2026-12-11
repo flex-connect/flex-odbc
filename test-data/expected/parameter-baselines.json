@@ -1,0 +1,55 @@
+{
+  "schemaVersion": 1,
+  "cases": [
+    {
+      "name": "customer_lookup_carol",
+      "sql": "select name from customers where customer_id = ?",
+      "ordered": true,
+      "parameters": [
+        {
+          "number": 1,
+          "valueType": 1,
+          "parameterType": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "value": {
+            "text": "3"
+          }
+        }
+      ],
+      "columns": [
+        "name"
+      ],
+      "rows": [
+        [
+          "Carol"
+        ]
+      ]
+    },
+    {
+      "name": "customer_lookup_frank",
+      "sql": "select name from customers where customer_id = ?",
+      "ordered": true,
+      "parameters": [
+        {
+          "number": 1,
+          "valueType": 1,
+          "parameterType": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "value": {
+            "text": "6"
+          }
+        }
+      ],
+      "columns": [
+        "name"
+      ],
+      "rows": [
+        [
+          "Frank"
+        ]
+      ]
+    }
+  ]
+}
