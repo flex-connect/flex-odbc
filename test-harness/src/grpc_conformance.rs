@@ -10,6 +10,7 @@
 //! answers canned replies and injects delay, block, mismatched-id, wrong-body,
 //! and oversize faults.
 
+use std::collections::BTreeSet;
 use std::net::SocketAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::{Path, PathBuf};
@@ -19,8 +20,11 @@ use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use flex_odbc::ipc::trust_roots::TrustRootsGuard;
+use flex_odbc_proto::grpc::sidecar_client::SidecarClient;
+use flex_odbc_proto::tonic::transport::{Certificate, ClientTlsConfig, Endpoint};
 use flex_odbc_proto::{
-    AttributeResponse, HelloResponse, OperationResponse, Request, Response, request, response,
+    AttributeResponse, HelloRequest, HelloResponse, OperationResponse, Request, Response, request,
+    response,
 };
 use flex_odbc_rust_sample::{Backend, CancelFlag, CsvBackend, RequestRouter};
 use flex_odbc_server::{
@@ -714,6 +718,119 @@ pub fn run_lifecycle(driver: &dyn DriverApi, config: &GrpcConfig) {
     );
 }
 
+/// Read a started sidecar's declared unimplemented functions from its own
+/// hello reply, on a channel the harness owns.
+///
+/// The probe allocates nothing, so closing the channel leaves no state behind
+/// for the waves that follow.
+fn probe_declarations(server: &GrpcCommandServer) -> Result<Vec<String>, String> {
+    let pem = std::fs::read(server.ca_path())
+        .map_err(|error| format!("read {}: {error}", server.ca_path().display()))?;
+    let token = std::fs::read_to_string(server.token_path())
+        .map_err(|error| format!("read {}: {error}", server.token_path().display()))?;
+    let endpoint = Endpoint::from_shared(server.endpoint())
+        .map_err(|error| format!("build the hello endpoint: {error}"))?
+        .tls_config(
+            ClientTlsConfig::new()
+                .ca_certificate(Certificate::from_pem(pem))
+                .domain_name("localhost"),
+        )
+        .map_err(|error| format!("build the hello TLS config: {error}"))?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|error| format!("build the hello runtime: {error}"))?;
+    runtime.block_on(async move {
+        let mut client = SidecarClient::new(
+            endpoint
+                .connect()
+                .await
+                .map_err(|error| format!("connect the hello channel: {error}"))?,
+        );
+        let request = Request {
+            protocol_version: PROTOCOL_VERSION,
+            request_id: 1,
+            body: Some(request::Body::Hello(HelloRequest::default())),
+        };
+        let mut tonic_request = flex_odbc_proto::tonic::Request::new(request);
+        tonic_request.metadata_mut().insert(
+            "authorization",
+            format!("Bearer {}", token.trim())
+                .parse()
+                .map_err(|_| "the sidecar token is not valid metadata".to_owned())?,
+        );
+        let reply = tokio::time::timeout(WAIT, client.call(tonic_request))
+            .await
+            .map_err(|_| "the sidecar hello timed out".to_owned())?
+            .map_err(|error| format!("the sidecar hello failed: {error}"))?
+            .into_inner();
+        match reply.body {
+            Some(response::Body::Hello(hello)) => Ok(hello.unimplemented_functions),
+            _ => Err("the sidecar answered hello with an unexpected body".to_owned()),
+        }
+    })
+}
+
+/// Select query cases by exact case-sensitive name, preserving fixture order.
+///
+/// A repeated name selects its case once. Any unmatched name is an error that
+/// lists every unmatched name in argument order.
+fn select_query_cases(case_names: &[String]) -> Result<Vec<query_baselines::QueryCase>, String> {
+    let cases = query_baselines::query_cases()?;
+    if case_names.is_empty() {
+        return Ok(cases);
+    }
+    let unknown: Vec<&str> = case_names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| !cases.iter().any(|case| case.name == *name))
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown query case(s): {}\n--case names must match a query case exactly (case-sensitive); --case also requires --queries",
+            unknown.join(", ")
+        ));
+    }
+    let selected: std::collections::HashSet<&str> = case_names.iter().map(String::as_str).collect();
+    Ok(cases
+        .into_iter()
+        .filter(|case| selected.contains(case.name.as_str()))
+        .collect())
+}
+
+/// Print one coverage row per declared function, returning the stale ones.
+///
+/// A declared function with no observed skip is stale: it either kept working
+/// or no replayed scenario exercised it. Rows are sorted by function name.
+fn report_coverage(
+    declared: &[String],
+    summary: &function_baseline_replay::ReplaySummary,
+) -> Vec<String> {
+    let functions: BTreeSet<&str> = declared.iter().map(String::as_str).collect();
+    let mut stale = Vec::new();
+    for function in functions {
+        let skipped = summary
+            .skipped
+            .iter()
+            .filter(|skipped| skipped.call == function)
+            .count();
+        if skipped > 0 {
+            println!("COVERAGE  {function}  not implemented ({skipped} skipped)");
+        } else if summary.exercised.contains(function) {
+            println!("COVERAGE  {function}  implemented");
+            stale.push(format!(
+                "stale declaration: {function} was declared unimplemented but kept working"
+            ));
+        } else {
+            println!("COVERAGE  {function}  not exercised");
+            stale.push(format!(
+                "stale declaration: {function} was declared unimplemented but no replayed scenario exercises it"
+            ));
+        }
+    }
+    stale
+}
+
 /// The CLI in-process path: start one CSV server, install its config, and run
 /// the lifecycle or the requested golden tiers once.
 pub fn run_cli(
@@ -721,7 +838,23 @@ pub fn run_cli(
     do_replay: bool,
     do_queries: bool,
     do_parameters: bool,
+    allow_unsupported: bool,
+    case_names: &[String],
 ) -> Result<bool, String> {
+    let cases = if do_queries {
+        Some(select_query_cases(case_names)?)
+    } else {
+        None
+    };
+    // The in-process CSV server has no separate channel and is strict by
+    // construction, so it can never declare an unimplemented function.
+    if allow_unsupported && do_replay {
+        return Err(
+            "sidecar in-process CSV server declares no unimplemented functions; \
+             --allow-unsupported is legal only for a starter"
+                .to_owned(),
+        );
+    }
     let pki = Pki::generate();
     let server = start_csv_server(&pki, Some(LOOPBACK_TOKEN), None);
     let config = GrpcConfig::for_mode(
@@ -755,7 +888,7 @@ pub fn run_cli(
             all_passed &= summary.failed.is_empty();
         }
         if do_queries {
-            let cases = query_baselines::query_cases()?;
+            let cases = cases.expect("do_queries selects query cases before the run");
             let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), &cases);
             let mut passed = 0;
             let mut failed = 0;
@@ -878,6 +1011,8 @@ pub fn run_cli_sidecars(
     do_replay: bool,
     do_queries: bool,
     do_parameters: bool,
+    allow_unsupported: bool,
+    case_names: &[String],
 ) -> Result<bool, String> {
     let driver = mode
         .driver()
@@ -891,7 +1026,7 @@ pub fn run_cli_sidecars(
         None
     };
     let cases = if do_queries {
-        Some(query_baselines::query_cases()?)
+        Some(select_query_cases(case_names)?)
     } else {
         None
     };
@@ -907,6 +1042,31 @@ pub fn run_cli_sidecars(
         env.set(crate::SAMPLE_DATA_ENV, data_dir());
         let server = GrpcCommandServer::start(command)
             .map_err(|error| format!("could not start {command}: {error}"))?;
+        // The declared list comes from the sidecar's own hello reply, on the
+        // harness's own channel. It is never a checked-in manifest or an
+        // environment variable.
+        let declarations = if allow_unsupported && do_replay {
+            match probe_declarations(&server) {
+                Ok(declared) => Some(declared),
+                Err(error) => {
+                    println!("FAIL  {command}\n      {error}");
+                    failed_commands += 1;
+                    continue;
+                }
+            }
+        } else {
+            None
+        };
+        if let Some(declared) = &declarations {
+            if declared.is_empty() {
+                println!(
+                    "sidecar {command} declares no unimplemented functions; \
+                     --allow-unsupported is legal only for a starter"
+                );
+                failed_commands += 1;
+                continue;
+            }
+        }
         let (_config, _roots) = grpc_registry(mode, &server)?;
 
         let mut command_passed = true;
@@ -929,21 +1089,51 @@ pub fn run_cli_sidecars(
         }
 
         if let Some(document) = &document {
-            let summary = function_baseline_replay::replay_document(driver.as_ref(), document);
+            let options = function_baseline_replay::ReplayOptions {
+                allow_unsupported: allow_unsupported && do_replay,
+                declared: declarations.as_deref().unwrap_or(&[]),
+            };
+            let summary =
+                function_baseline_replay::replay_document_with(driver.as_ref(), document, &options);
+            let skips_in_effect = options.allow_unsupported && !options.declared.is_empty();
             println!("replay against: {command}");
+            for skipped in &summary.skipped {
+                println!(
+                    "SKIP  {}\n      {} returned {}; declared unimplemented by the sidecar",
+                    skipped.name, skipped.call, skipped.sql_state
+                );
+            }
             for (name, reason) in &summary.pending {
                 println!("PEND  {name}\n      {reason}");
             }
             for (name, error) in &summary.failed {
                 println!("FAIL  {name}\n      {error}");
             }
-            println!(
-                "      {} passed, {} pending, {} failed",
-                summary.passed.len(),
-                summary.pending.len(),
-                summary.failed.len()
-            );
-            command_passed &= summary.failed.is_empty();
+            if skips_in_effect {
+                println!(
+                    "      {} passed, {} skipped, {} pending, {} failed",
+                    summary.passed.len(),
+                    summary.skipped.len(),
+                    summary.pending.len(),
+                    summary.failed.len()
+                );
+            } else {
+                println!(
+                    "      {} passed, {} pending, {} failed",
+                    summary.passed.len(),
+                    summary.pending.len(),
+                    summary.failed.len()
+                );
+            }
+            let stale = if skips_in_effect {
+                report_coverage(options.declared, &summary)
+            } else {
+                Vec::new()
+            };
+            for message in &stale {
+                println!("{message}");
+            }
+            command_passed &= summary.failed.is_empty() && stale.is_empty();
         }
         if let Some(cases) = &cases {
             println!("queries against: {command}");

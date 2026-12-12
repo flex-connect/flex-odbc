@@ -29,6 +29,8 @@ fn run() -> Result<bool, String> {
     let mut do_replay = false;
     let mut do_queries = false;
     let mut do_parameters = false;
+    let mut allow_unsupported = false;
+    let mut case_names: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -70,12 +72,24 @@ fn run() -> Result<bool, String> {
             "--replay" => do_replay = true,
             "--queries" => do_queries = true,
             "--parameters" => do_parameters = true,
+            "--allow-unsupported" => allow_unsupported = true,
+            "--case" => {
+                let name = args.next().ok_or("--case needs a case name")?;
+                case_names.push(name);
+            }
             "-h" | "--help" => {
                 print_usage();
                 return Ok(true);
             }
             other => return Err(format!("unknown argument '{other}'\n\n{}", usage())),
         }
+    }
+
+    if !case_names.is_empty() && !do_queries {
+        return Err(format!(
+            "--case is valid only with --queries\n\n{}",
+            usage()
+        ));
     }
 
     if dm_config_failure.is_some() && !do_dm {
@@ -155,9 +169,24 @@ fn run() -> Result<bool, String> {
         commands
     };
     if commands.is_empty() {
-        return grpc_conformance::run_cli(&mode, do_replay, do_queries, do_parameters);
+        return grpc_conformance::run_cli(
+            &mode,
+            do_replay,
+            do_queries,
+            do_parameters,
+            allow_unsupported,
+            &case_names,
+        );
     }
-    grpc_conformance::run_cli_sidecars(&mode, &commands, do_replay, do_queries, do_parameters)
+    grpc_conformance::run_cli_sidecars(
+        &mode,
+        &commands,
+        do_replay,
+        do_queries,
+        do_parameters,
+        allow_unsupported,
+        &case_names,
+    )
 }
 
 /// Inject the minted server certificate into the DLL the Driver Manager loads.
@@ -209,7 +238,9 @@ fn newest_driver_dll() -> Option<PathBuf> {
 }
 
 fn usage() -> &'static str {
-    "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--parameters] [--sidecar <command>]...
+    "Usage: flex-odbc-test-harness [--library | --dll <path>]
+       [--sidecar <command>]... [--allow-unsupported]
+       [--replay] [--queries] [--parameters] [--case <name>]...
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
                               [--test-trust-dll <path> --test-trust-roots <pem>]
 
@@ -220,6 +251,12 @@ PENDING_REPLAY). With --queries, runs the execute/fetch/get-data query tier
 against the captured query baselines. With --parameters, runs the bound-value
 tier against the parameter fixture: it binds each case's values with
 SQLBindParameter, executes, and compares the rows. The flags may be combined.
+With --allow-unsupported, a function wave skips a scenario whose first failing
+step is a declared unimplemented function that returned SQL_ERROR/HYC00 or
+IM001; the declaration list comes from each sidecar's own hello reply, so the
+flag is an error for a strict sidecar (the mock, the Java sample, and the
+in-process CSV server) and inert without --replay. With --case, --queries runs
+only the named query cases in fixture order; every name must match exactly.
 With --dm, runs the environment/connection lifecycle, the execute/fetch/get-data
 query coverage, and the diagnostics and disconnect/cleanup coverage through the
 Windows Driver Manager against an already-registered driver and DSN; it is
@@ -236,6 +273,13 @@ with one it starts each command once as a gRPC server.
   --parameters         Run the bound-value tier (parameter_cases() vs
                        parameter-baselines.json): bind every input parameter,
                        execute, fetch, and compare the rows.
+  --case <name>        With --queries, run only the query case with this exact
+                       name; repeat for several. Unknown names fail the run
+                       before any tier runs. Filtered runs are bisection only.
+  --allow-unsupported  Skip a function-baseline scenario whose first failing step
+                       is a function the sidecar declared unimplemented in its
+                       hello reply and that returned HYC00/IM001. Legal only for
+                       a starter sidecar; inert without --replay.
   --sidecar <command>  gRPC server command line; repeat for multiple
                        implementations. If omitted, reads newline-separated
                        commands from FLEX_ODBC_CONFORMANCE_SIDECARS. Without a

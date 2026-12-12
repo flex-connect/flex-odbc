@@ -15,7 +15,12 @@
 # argument-passing mode.
 param(
     [switch]$Parallel,
-    [int]$Throttle = 4
+    [int]$Throttle = 4,
+    # Opt-in starter-tier switches: forwarded to replay waves against the Rust
+    # and C# starters only (never the mock, Java, or the in-process server).
+    [switch]$AllowUnsupported,
+    # Query bisection names: forwarded as repeated --case to --queries waves.
+    [string[]]$Case = @()
 )
 
 $ErrorActionPreference = "Stop"
@@ -280,7 +285,9 @@ function Invoke-HarnessMatrix {
         [string]$RepoRoot,
         [string]$Dll,
         [string[]]$SampleCommands,
-        [int]$Throttle
+        [int]$Throttle,
+        [switch]$AllowUnsupported,
+        [string[]]$Case = @()
     )
 
     $harness = Join-Path $RepoRoot "target\debug\flex-odbc-test-harness.exe"
@@ -291,17 +298,25 @@ function Invoke-HarnessMatrix {
     $csharp = $SampleCommands[1]
     $java = $SampleCommands[2]
 
+    # --case rides only query-bearing waves; --allow-unsupported only replay
+    # waves against a starter (Rust/C#), never the Java sample or the
+    # in-process server.
+    $caseArgs = @()
+    foreach ($name in $Case) { $caseArgs += @('--case', $name) }
+    $starterArgs = @()
+    if ($AllowUnsupported) { $starterArgs += '--allow-unsupported' }
+
     $jobs = @(
-        @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters', '--sidecar', $csharp) },
-        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters', '--sidecar', $java) },
-        @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters', '--sidecar', $rust) },
+        @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + $starterArgs + @('--sidecar', $csharp) },
+        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + @('--sidecar', $java) },
+        @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + $starterArgs + @('--sidecar', $rust) },
         @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $csharp) },
         @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $java) },
         @{ Name = 'lifecycle-rust';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $rust) },
         @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--sidecar', $rust) },
-        @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--replay', '--queries', '--parameters', '--sidecar', $rust) },
+        @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--replay', '--queries', '--parameters') + $caseArgs + $starterArgs + @('--sidecar', $rust) },
         @{ Name = 'in-process-lifecycle'; FilePath = $harness; Args = @('--library') },
-        @{ Name = 'in-process-replay';    FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') }
+        @{ Name = 'in-process-replay';    FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs }
     )
     $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
 }
@@ -552,7 +567,8 @@ try {
         $replayTimer.Start()
         if ($Parallel) {
             Write-Host "Running the harness matrix..." -ForegroundColor Cyan
-            Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $TestDll -SampleCommands $SampleCommands -Throttle $Throttle
+            Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $TestDll -SampleCommands $SampleCommands -Throttle $Throttle `
+                -AllowUnsupported:$AllowUnsupported -Case $Case
         } else {
             Write-Host "Running the cross-language host lifecycle through the DLL against all samples..." -ForegroundColor Cyan
             foreach ($Sample in $SampleCommands) {
@@ -563,18 +579,28 @@ try {
             }
 
             Write-Host "Running the function replay, query, and parameter tiers against all samples..." -ForegroundColor Cyan
-            foreach ($Sample in $SampleCommands) {
+            # sample order is Rust, C#, Java: the first two are starters, so
+            # only they receive --allow-unsupported. --case rides every
+            # query-bearing invocation.
+            $sequentialCaseArgs = @()
+            foreach ($name in $Case) { $sequentialCaseArgs += @('--case', $name) }
+            for ($index = 0; $index -lt $SampleCommands.Count; $index++) {
+                $Sample = $SampleCommands[$index]
+                $sampleExtra = @('--replay', '--queries', '--parameters') + $sequentialCaseArgs
+                if ($AllowUnsupported -and $index -lt 2) { $sampleExtra += '--allow-unsupported' }
                 $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library -SidecarCommand $Sample `
-                    -ExtraArgs @('--replay', '--queries', '--parameters')
+                    -ExtraArgs $sampleExtra
                 if ($exitCode -ne 0) {
                     throw "Harness replay/query tier failed for $Sample"
                 }
             }
 
             Write-Host "Running the replay, query, and parameter tiers through the DLL against the Rust sample..." -ForegroundColor Cyan
+            $dllExtra = @('--replay', '--queries', '--parameters') + $sequentialCaseArgs
+            if ($AllowUnsupported) { $dllExtra += '--allow-unsupported' }
             $exitCode = Invoke-SampleHarness -Harness $Harness -Mode dll -Dll $TestDll `
                 -SidecarCommand (New-SidecarCommandLine -Prefix '' -Path $Sidecar) `
-                -ExtraArgs @('--replay', '--queries', '--parameters')
+                -ExtraArgs $dllExtra
             if ($exitCode -ne 0) {
                 throw "Harness (DLL) query tier failed with exit code $exitCode"
             }
@@ -584,7 +610,8 @@ try {
             if ($LASTEXITCODE -ne 0) {
                 throw "In-process lifecycle failed with exit code $LASTEXITCODE"
             }
-            cargo run -q -p flex-odbc-test-harness -- --library --replay --queries --parameters
+            $inProcessExtra = @('--library', '--replay', '--queries', '--parameters') + $sequentialCaseArgs
+            cargo run -q -p flex-odbc-test-harness -- @inProcessExtra
             if ($LASTEXITCODE -ne 0) {
                 throw "In-process replay/query/parameter tier failed with exit code $LASTEXITCODE"
             }

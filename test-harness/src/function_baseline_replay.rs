@@ -14,6 +14,8 @@
 //! runner does not map yet; the classification tests in this module and the
 //! coverage test in `test-harness/tests` fail otherwise.
 
+use std::collections::BTreeSet;
+
 use flex_odbc::odbc::convert::types::{
     SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
     SQL_C_INTERVAL_DAY, SQL_C_INTERVAL_DAY_TO_HOUR, SQL_C_INTERVAL_DAY_TO_MINUTE,
@@ -47,10 +49,10 @@ use crate::{
     SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION, SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE,
     SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
     SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_DROP,
-    SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NEED_DATA, SQL_NULL_DATA,
-    SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE,
-    SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT,
-    SQLULEN, SQLUSMALLINT,
+    SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NEED_DATA,
+    SQL_NULL_DATA, SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+    SQL_UNBIND, SQLHANDLE, SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER,
+    SQLRETURN, SQLSMALLINT, SQLULEN, SQLUSMALLINT,
 };
 
 /// The connection string the replay uses for "default"/"given" connect steps.
@@ -652,16 +654,123 @@ pub fn classify_scenario(scenario: &Scenario) -> Result<ReplayStatus, String> {
     Ok(ReplayStatus::Replayable)
 }
 
+/// How a replayed call reaches the sidecar, for the `--allow-unsupported` rule.
+///
+/// Only a [`Sidecar`](CallAttribution::Sidecar) call is a pure forward whose
+/// SQLSTATE comes from the sidecar reply, so only it can be attributed to a
+/// declared gap.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CallAttribution {
+    /// The host answers without a sidecar call (the default for unlisted calls).
+    HostLocal,
+    /// The host validates or converts before the wire, so `HYC00`/`IM001` need
+    /// not come from the sidecar reply.
+    HostPreRoundTrip,
+    /// A pure forward whose SQLSTATE comes from the sidecar reply.
+    Sidecar,
+}
+
+/// Classify a captured call for `--allow-unsupported`.
+///
+/// The classifier is exhaustive over the capture catalog; an unlisted name is
+/// [`CallAttribution::HostLocal`], so a new replay call must be classified
+/// deliberately.
+pub fn call_attribution(call: &str) -> CallAttribution {
+    match call {
+        "SQLPrepare"
+        | "SQLDescribeParam"
+        | "SQLTables"
+        | "SQLColumns"
+        | "SQLPrimaryKeys"
+        | "SQLForeignKeys"
+        | "SQLStatistics"
+        | "SQLSpecialColumns"
+        | "SQLProcedures"
+        | "SQLProcedureColumns"
+        | "SQLTablePrivileges"
+        | "SQLColumnPrivileges"
+        | "SQLSetStmtAttr"
+        | "SQLGetStmtAttr"
+        | "SQLSetConnectAttr"
+        | "SQLGetConnectAttr" => CallAttribution::Sidecar,
+        "SQLDriverConnect" | "SQLConnect" | "SQLExecDirect" | "SQLExecDirectW" | "SQLExecute"
+        | "SQLFetch" | "SQLFetchScroll" | "SQLExtendedFetch" | "SQLMoreResults" | "SQLGetInfo" => {
+            CallAttribution::HostPreRoundTrip
+        }
+        _ => CallAttribution::HostLocal,
+    }
+}
+
+/// Whether a captured return code expects the call to succeed.
+pub fn baseline_expects_success(return_code: i16) -> bool {
+    matches!(return_code, SQL_SUCCESS | SQL_SUCCESS_WITH_INFO)
+}
+
+/// Whether one failing step is a declared, sidecar-attributed gap.
+///
+/// Every condition must hold: the baseline expects success, the live call is
+/// `SQL_ERROR`, its SQLSTATE is exactly `HYC00` or `IM001`, the call is a pure
+/// sidecar forward, and the sidecar declared the function unimplemented.
+pub fn skip_for_unsupported(
+    declared: &[String],
+    call: &str,
+    expects_success: bool,
+    return_code: i16,
+    sql_state: Option<&str>,
+) -> bool {
+    expects_success
+        && return_code == SQL_ERROR
+        && matches!(sql_state, Some("HYC00") | Some("IM001"))
+        && call_attribution(call) == CallAttribution::Sidecar
+        && declared.iter().any(|function| function == call)
+}
+
+/// One declared function's skipped scenario.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub name: String,
+    pub call: String,
+    pub sql_state: String,
+}
+
+/// Replay controls for `--allow-unsupported`.
+pub struct ReplayOptions<'a> {
+    pub allow_unsupported: bool,
+    pub declared: &'a [String],
+}
+
 /// Result of replaying the whole baseline.
 #[derive(Debug, Default)]
 pub struct ReplaySummary {
     pub passed: Vec<String>,
     pub failed: Vec<(String, String)>,
     pub pending: Vec<(String, String)>,
+    pub skipped: Vec<Skipped>,
+    pub exercised: BTreeSet<String>,
 }
 
-/// Replay every policy-admitted scenario of a document.
+/// Replay every policy-admitted scenario of a document, with skips disabled.
 pub fn replay_document(driver: &dyn DriverApi, document: &BaselineDocument) -> ReplaySummary {
+    replay_document_with(
+        driver,
+        document,
+        &ReplayOptions {
+            allow_unsupported: false,
+            declared: &[],
+        },
+    )
+}
+
+/// Replay every policy-admitted scenario, optionally skipping declared gaps.
+///
+/// A scenario skips only when its first failing step satisfies
+/// [`skip_for_unsupported`]. Every other failure stays a failure.
+pub fn replay_document_with(
+    driver: &dyn DriverApi,
+    document: &BaselineDocument,
+    options: &ReplayOptions<'_>,
+) -> ReplaySummary {
+    let skips_enabled = options.allow_unsupported && !options.declared.is_empty();
     let mut summary = ReplaySummary::default();
     for scenario in &document.scenarios {
         if !replay_policy_allows(scenario) {
@@ -672,10 +781,35 @@ pub fn replay_document(driver: &dyn DriverApi, document: &BaselineDocument) -> R
             Ok(ReplayStatus::Pending(reason)) => {
                 summary.pending.push((scenario.name.clone(), reason))
             }
-            Ok(ReplayStatus::Replayable) => match replay_scenario(driver, scenario) {
-                Ok(()) => summary.passed.push(scenario.name.clone()),
-                Err(error) => summary.failed.push((scenario.name.clone(), error)),
-            },
+            Ok(ReplayStatus::Replayable) => {
+                let ScenarioReplay { failure, exercised } =
+                    replay_scenario_detailed(driver, scenario);
+                summary.exercised.extend(exercised);
+                match failure {
+                    None => summary.passed.push(scenario.name.clone()),
+                    Some(failure) => {
+                        if skips_enabled {
+                            if let Some(step) = failure.step {
+                                if skip_for_unsupported(
+                                    options.declared,
+                                    &step.call,
+                                    step.expects_success,
+                                    step.return_code,
+                                    step.sql_state.as_deref(),
+                                ) {
+                                    summary.skipped.push(Skipped {
+                                        name: scenario.name.clone(),
+                                        call: step.call,
+                                        sql_state: step.sql_state.unwrap_or_default(),
+                                    });
+                                    continue;
+                                }
+                            }
+                        }
+                        summary.failed.push((scenario.name.clone(), failure.error));
+                    }
+                }
+            }
         }
     }
     summary
@@ -805,22 +939,67 @@ impl ReplayState {
 /// fields of each assert step. Handles are torn down afterwards, mirroring
 /// the capture tool's `Cleanup()`.
 pub fn replay_scenario(driver: &dyn DriverApi, scenario: &Scenario) -> Result<(), String> {
+    replay_scenario_detailed(driver, scenario)
+        .failure
+        .map_or(Ok(()), |failure| Err(failure.error))
+}
+
+/// One replayed scenario's outcome, including the calls it exercised.
+struct ScenarioReplay {
+    failure: Option<ScenarioFailure>,
+    exercised: Vec<String>,
+}
+
+/// The first failing step of a scenario, when it has one.
+struct ScenarioFailure {
+    error: String,
+    /// Set when the failure came from a matched step, not a runner error.
+    step: Option<FailingStep>,
+}
+
+/// The call and live outcome of the first failing step.
+struct FailingStep {
+    call: String,
+    expects_success: bool,
+    return_code: i16,
+    sql_state: Option<String>,
+}
+
+/// Replay one scenario, reporting the first failing step and every call the
+/// scenario executed.
+fn replay_scenario_detailed(driver: &dyn DriverApi, scenario: &Scenario) -> ScenarioReplay {
     // The DSN-resolution scenario needs a registered `replay` user DSN; the
     // fixture restores the environment and registry when the scenario ends.
     #[cfg(windows)]
     let _dsn_fixture = (scenario.name == REPLAY_DSN_SCENARIO).then(dsn_fixture::Fixture::install);
 
     let mut state = ReplayState::default();
-    let result = (|| {
+    let mut exercised = Vec::new();
+    let failure = (|| {
         for step in &scenario.steps {
-            let outcome = execute_step(driver, &mut state, step)?;
-            step_matches(step, &outcome)
-                .map_err(|error| format!("scenario '{}': {error}", scenario.name))?;
+            let outcome = match execute_step(driver, &mut state, step) {
+                Ok(outcome) => outcome,
+                Err(error) => {
+                    return Some(ScenarioFailure { error, step: None });
+                }
+            };
+            exercised.push(step.call.clone());
+            if let Err(error) = step_matches(step, &outcome) {
+                return Some(ScenarioFailure {
+                    error: format!("scenario '{}': {error}", scenario.name),
+                    step: Some(FailingStep {
+                        call: step.call.clone(),
+                        expects_success: baseline_expects_success(step.return_code),
+                        return_code: outcome.return_code,
+                        sql_state: outcome.sql_state,
+                    }),
+                });
+            }
         }
-        Ok(())
+        None
     })();
     teardown(driver, &state);
-    result
+    ScenarioReplay { failure, exercised }
 }
 
 fn teardown(driver: &dyn DriverApi, state: &ReplayState) {

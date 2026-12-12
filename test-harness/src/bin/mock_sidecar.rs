@@ -1321,6 +1321,115 @@ fn request_name(body: &request::Body) -> &'static str {
     }
 }
 
+/// Answer a request whose ODBC function the mock advertises as unimplemented.
+///
+/// The declared list is the same `MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS` the
+/// hello reply carries. A name with no mapped request (for example
+/// `SQLGetData`) is advertised only and returns `None` here.
+fn unimplemented_reply(
+    request_id: u64,
+    body: &request::Body,
+    declared: &[String],
+) -> Option<Response> {
+    let declared = |function: &str| declared.iter().any(|name| name == function);
+    let operation_failure = || {
+        operation(
+            request_id,
+            false,
+            "HYC00",
+            "mock unimplemented function",
+            0,
+            None,
+        )
+    };
+    let message = "mock unimplemented function".to_owned();
+    match body {
+        request::Body::GetTables(_) if declared("SQLTables") => Some(operation_failure()),
+        request::Body::GetColumns(_) if declared("SQLColumns") => Some(operation_failure()),
+        request::Body::GetPrimaryKeys(_) if declared("SQLPrimaryKeys") => Some(operation_failure()),
+        request::Body::GetForeignKeys(_) if declared("SQLForeignKeys") => Some(operation_failure()),
+        request::Body::GetStatistics(_) if declared("SQLStatistics") => Some(operation_failure()),
+        request::Body::GetSpecialColumns(_) if declared("SQLSpecialColumns") => {
+            Some(operation_failure())
+        }
+        request::Body::GetProcedures(_) if declared("SQLProcedures") => Some(operation_failure()),
+        request::Body::GetProcedureColumns(_) if declared("SQLProcedureColumns") => {
+            Some(operation_failure())
+        }
+        request::Body::GetTablePrivileges(_) if declared("SQLTablePrivileges") => {
+            Some(operation_failure())
+        }
+        request::Body::GetColumnPrivileges(_) if declared("SQLColumnPrivileges") => {
+            Some(operation_failure())
+        }
+        request::Body::DescribeParam(_) if declared("SQLDescribeParam") => Some(response(
+            request_id,
+            response::Body::DescribeParam(DescribeParamResponse {
+                success: false,
+                sql_state: "HYC00".to_owned(),
+                error_message: message,
+                parameter: None,
+            }),
+        )),
+        request::Body::Prepare(_) if declared("SQLPrepare") => Some(operation_failure()),
+        request::Body::ExecDirect(_) if declared("SQLExecDirect") || declared("SQLExecDirectW") => {
+            Some(operation_failure())
+        }
+        request::Body::Execute(_) if declared("SQLExecute") => Some(operation_failure()),
+        request::Body::Fetch(_) if declared("SQLFetch") => Some(operation_failure()),
+        request::Body::MoreResults(_) if declared("SQLMoreResults") => Some(operation_failure()),
+        request::Body::FreeCursor(_) if declared("SQLCloseCursor") => Some(operation_failure()),
+        request::Body::GetInfo(_) if declared("SQLGetInfo") => Some(response(
+            request_id,
+            response::Body::GetInfo(GetInfoResponse {
+                success: false,
+                sql_state: "HYC00".to_owned(),
+                error_message: message,
+                value: None,
+            }),
+        )),
+        request::Body::SetAttribute(set) => {
+            let function = match set.scope {
+                scope if scope == AttributeScope::Connection as i32 => "SQLSetConnectAttr",
+                scope if scope == AttributeScope::Statement as i32 => "SQLSetStmtAttr",
+                _ => return None,
+            };
+            declared(function).then(|| {
+                response(
+                    request_id,
+                    response::Body::Attribute(AttributeResponse {
+                        success: false,
+                        sql_state: "HYC00".to_owned(),
+                        error_message: message,
+                        status: OperationStatus::Error as i32,
+                        value: None,
+                    }),
+                )
+            })
+        }
+        request::Body::GetAttribute(get) => {
+            let function = match get.scope {
+                scope if scope == AttributeScope::Connection as i32 => "SQLGetConnectAttr",
+                scope if scope == AttributeScope::Statement as i32 => "SQLGetStmtAttr",
+                _ => return None,
+            };
+            declared(function).then(|| {
+                response(
+                    request_id,
+                    response::Body::Attribute(AttributeResponse {
+                        success: false,
+                        sql_state: "HYC00".to_owned(),
+                        error_message: message,
+                        status: OperationStatus::Error as i32,
+                        value: None,
+                    }),
+                )
+            })
+        }
+        _ => None,
+    }
+}
+
 struct Session {
     next_connection_id: u64,
     connections: HashMap<u64, bool>,
@@ -5315,6 +5424,19 @@ impl MockState {
                 .append(true)
                 .open(report)
                 .and_then(|mut file| writeln!(file, "request {}", request_name(&body)));
+        }
+
+        // A function the mock advertises as unimplemented answers its mapped
+        // request with SQL_ERROR/HYC00 before the normal handling (ADR 0015).
+        let declared_functions = env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS");
+        if !declared_functions.is_empty() {
+            if let Some(reply) = unimplemented_reply(request_id, &body, &declared_functions) {
+                self.session = session;
+                self.env_live = env_live;
+                self.held_connect = held_connect;
+                self.held_operation = held_operation;
+                return Dispatch::new(reply);
+            }
         }
 
         if env_live && !matches!(&body, request::Body::AllocConnect(_)) {

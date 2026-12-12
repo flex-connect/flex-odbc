@@ -21,6 +21,13 @@ param(
     [string]$SidecarPrefix = '',
     [Parameter(ParameterSetName = 'Run', Mandatory)]
     [string]$SidecarPath,
+    # Opt-in starter-tier switch: forwarded only to a --replay wave against a
+    # starter sample. The JVM/Java sample is strict and never receives it.
+    [Parameter(ParameterSetName = 'Run')]
+    [switch]$AllowUnsupported,
+    # Query bisection names: forwarded as repeated --case to --queries waves.
+    [Parameter(ParameterSetName = 'Run')]
+    [string[]]$Case = @(),
     [Parameter(ParameterSetName = 'SelfTest', Mandatory)]
     [switch]$SelfTest
 )
@@ -76,6 +83,40 @@ function Invoke-SelfTest {
                 $failed++
             }
         }
+
+        # Two negative forwarding probes. Each value must reach the harness and
+        # be rejected there, proving it survived the invocation without running
+        # a wave.
+        $savedFunctions = [Environment]::GetEnvironmentVariable('MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS')
+        try {
+            # Clear the advertisement so the mock is strict for the second probe.
+            [Environment]::SetEnvironmentVariable('MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS', $null)
+
+            $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
+                -ExtraArgs @('--case', 'self-test-case') `
+                -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $output = (@(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
+                       @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)) -join "`n"
+            if (($exitCode -eq 0) -or -not ($output.Contains('--case') -and $output.Contains('--queries'))) {
+                Write-Output 'self-test case-forwarding: --case without --queries was not rejected'
+                Write-Output ("  exit {0}: {1}" -f $exitCode, $output)
+                $failed++
+            }
+
+            $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
+                -ExtraArgs @('--replay', '--allow-unsupported') `
+                -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+            $output = (@(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
+                       @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)) -join "`n"
+            if (($exitCode -eq 0) -or -not $output.Contains('declares no unimplemented functions')) {
+                Write-Output 'self-test allow-unsupported-forwarding: the strict mock did not reject the flag'
+                Write-Output ("  exit {0}: {1}" -f $exitCode, $output)
+                $failed++
+            }
+        }
+        finally {
+            [Environment]::SetEnvironmentVariable('MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS', $savedFunctions)
+        }
     }
     finally {
         Remove-Item -LiteralPath $probe -Recurse -Force -ErrorAction SilentlyContinue
@@ -85,7 +126,7 @@ function Invoke-SelfTest {
         Write-Output ("self-test: {0} failed" -f $failed)
         exit 1
     }
-    Write-Host ("self-test: {0} passed" -f $modes.Count) -ForegroundColor Green
+    Write-Host ("self-test: {0} passed" -f ($modes.Count + 2)) -ForegroundColor Green
     exit 0
 }
 
@@ -102,5 +143,14 @@ $sidecar = New-SidecarCommandLine -Prefix $SidecarPrefix -Path $path
 $exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar
 if ($exitCode -ne 0) { throw 'base conformance failed' }
 
-$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs @('--replay', '--queries', '--parameters')
+# --case rides only query-bearing invocations; --allow-unsupported only a
+# --replay wave against a starter sample (Rust/C#). The Java sample is strict,
+# so it never receives the flag.
+$caseArgs = @()
+foreach ($name in $Case) { $caseArgs += @('--case', $name) }
+$replayExtra = @('--replay', '--queries', '--parameters') + $caseArgs
+$isJava = ($SidecarPath -match '\.jar$') -or ($SidecarPrefix -match '(^|\s)java(\.exe)?(\s|$)')
+if ($AllowUnsupported -and -not $isJava) { $replayExtra += '--allow-unsupported' }
+
+$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs $replayExtra
 if ($exitCode -ne 0) { throw 'replay/query/parameter conformance failed' }
