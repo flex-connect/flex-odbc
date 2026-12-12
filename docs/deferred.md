@@ -1840,7 +1840,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reserved-undefined values, `HYC00` for unsupported driver-specific values).
   No code change.
 
-### 2026-12-08 — `SQL_ODBC_VER` requires an open connection — open
+### 2026-12-08 — `SQL_ODBC_VER` requires an open connection — resolved
 - Found by: odbc-coder, while implementing the `SQLGetInfo` defaults (Phase 4)
 - Observed: after the default-value slice, InfoType 10 (`SQL_ODBC_VER`) returns
   the empty-string default only on an open connection. On an
@@ -1857,6 +1857,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   with no DM dependency; it remains open and should be queued on its own.
 - Needed: allow `SQL_ODBC_VER` on a never-connected DBC (and after disconnect)
   and pin it with a host-only test.
+- Resolved (2026-12-12, task `6-sql-odbc-ver-open-connection`): `SQL_ODBC_VER`
+  is now host-owned and answerable in both unconnected states, on an
+  allocated-but-never-connected DBC and after a later `SQLDisconnect`, with the
+  reference's empty-string default (`SQL_SUCCESS`, `StringLengthPtr` 0, no
+  diagnostic). The other host-owned values stay pre-connect only and are
+  `08003` after disconnect; forwarded values and defaults remain `08003` in
+  both states. Pinned by host-only tests in
+  `test-harness/tests/connection_get_info.rs` and
+  `sdk/abi-tests/tests/connect.rs`, plus the `sdk/src/odbc/info.rs` unit test.
 
 ### 2026-12-02 — Unimplemented InfoTypes return HYC00 instead of the reference default values — resolved
 - Found by: tester, while capturing `SQLGetInfo` (Phase 4)

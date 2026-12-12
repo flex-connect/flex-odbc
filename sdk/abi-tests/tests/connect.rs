@@ -1915,7 +1915,8 @@ fn get_info_through_the_dll() {
 
         // Host-owned values are available on an allocated-but-unconnected DBC
         // (the DM classification probe); forwarded values still require a
-        // connection.
+        // connection. SQL_ODBC_VER alone is also answerable after a later
+        // disconnect.
         assert_eq!(
             get_info(
                 dbc,
@@ -1928,6 +1929,23 @@ fn get_info_through_the_dll() {
         );
         assert_eq!(length, 13);
         assert_eq!(&name[..13], b"flex_odbc.dll");
+
+        // SQL_ODBC_VER (InfoType 10) is the sole value answerable without an
+        // open connection; the driver returns the empty-string default, not a
+        // synthesized Driver Manager version.
+        assert_eq!(
+            get_info(
+                dbc,
+                10,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 0);
+        assert_eq!(name[0], 0);
+
         assert_eq!(
             get_info(
                 dbc,
@@ -2064,7 +2082,8 @@ fn get_info_through_the_dll() {
             *b"HY090"
         );
 
-        // Disconnecting makes the call 08003.
+        // Disconnecting makes the other host-owned values 08003, but
+        // SQL_ODBC_VER still succeeds with the empty-string default.
         assert_eq!(
             {
                 let disconnect: Symbol<'_, DisconnectFn> =
@@ -2087,6 +2106,33 @@ fn get_info_through_the_dll() {
             diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
             *b"08003"
         );
+        assert_eq!(
+            get_info(
+                dbc,
+                77,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+
+        assert_eq!(
+            get_info(
+                dbc,
+                10,
+                name.as_mut_ptr().cast(),
+                name.len() as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 0);
+        assert_eq!(name[0], 0);
 
         // A null connection handle is invalid.
         assert_eq!(
@@ -2180,7 +2226,8 @@ fn get_info_w_through_the_dll() {
 
         // 1. Host-owned values are available on an allocated-but-unconnected
         // DBC (the DM classification probe); forwarded values still require a
-        // connection.
+        // connection. SQL_ODBC_VER alone is also answerable after a later
+        // disconnect.
         assert_eq!(
             get_info_w(
                 dbc,
@@ -2194,6 +2241,24 @@ fn get_info_w_through_the_dll() {
         assert_eq!(length, 26);
         assert_eq!(&buf[..14], wide("flex_odbc.dll").as_slice());
         assert_eq!(buf[14], 0xABCD);
+
+        // SQL_ODBC_VER (InfoType 10) succeeds without a connection and writes
+        // the empty-string default: only the NUL unit and a zero length.
+        buf = [0xABCDu16; 32];
+        length = -7;
+        assert_eq!(
+            get_info_w(
+                dbc,
+                10,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 2) as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 0);
+        assert_eq!(buf[0], 0);
+        assert_eq!(buf[1], 0xABCD);
 
         buf = [0xABCDu16; 32];
         length = -7;
@@ -2494,7 +2559,9 @@ fn get_info_w_through_the_dll() {
         assert_eq!(ansi_length, 13);
         assert_eq!(&ansi_name[..13], b"flex_odbc.dll");
 
-        // 17. After SQLDisconnect the DBC is still valid and the call is 08003.
+        // 17. After SQLDisconnect the DBC is still valid; the other host-owned
+        // values are 08003, while SQL_ODBC_VER still succeeds with the
+        // empty-string default.
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
         buf = [0xABCDu16; 32];
         length = -7;
@@ -2514,6 +2581,40 @@ fn get_info_w_through_the_dll() {
         );
         assert!(buf.iter().all(|&unit| unit == 0xABCD));
         assert_eq!(length, -7);
+
+        buf = [0xABCDu16; 32];
+        length = -7;
+        assert_eq!(
+            get_info_w(
+                dbc,
+                77,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 2) as i16,
+                &mut length,
+            ),
+            SQL_ERROR
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, dbc),
+            *b"08003"
+        );
+
+        buf = [0xABCDu16; 32];
+        length = -7;
+        assert_eq!(
+            get_info_w(
+                dbc,
+                10,
+                buf.as_mut_ptr().cast(),
+                (buf.len() * 2) as i16,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(length, 0);
+        assert_eq!(buf[0], 0);
+        assert_eq!(buf[1], 0xABCD);
+        assert_eq!(diag_return(dbc), SQL_NO_DATA);
 
         // 18. Invalid handles: null, the ENV token, and a freed DBC.
         let mut handle_buf = [0xABCDu16; 32];

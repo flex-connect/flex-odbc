@@ -256,8 +256,9 @@ fn defined_format(info_type: SQLUSMALLINT) -> Option<InfoFormat> {
 }
 
 /// True for values the driver owns and answers without a sidecar session.
-/// The FFI adapter allows these on an allocated-but-unconnected DBC so the
-/// Windows DM can classify the driver before `SQLConnect`.
+/// The FFI adapter answers them on an allocated-but-unconnected DBC so the
+/// Windows DM can classify the driver before `SQLConnect`; `SQL_ODBC_VER` is
+/// also answerable after a later disconnect.
 pub fn is_host_owned(info_type: SQLUSMALLINT) -> bool {
     host_value(info_type).is_some()
 }
@@ -271,6 +272,11 @@ fn host_value(info_type: SQLUSMALLINT) -> Option<InfoValue> {
         SQL_DRIVER_NAME => InfoValue::Text("flex_odbc.dll".to_owned()),
         SQL_DRIVER_VER => InfoValue::Text(driver_version()),
         SQL_DRIVER_ODBC_VER => InfoValue::Text("03.50".to_owned()),
+        // The reference implements `SQL_ODBC_VER` only in the Driver Manager;
+        // a driver answers the default for a defined but inapplicable
+        // other-character InfoType (empty string). It is the sole value
+        // answerable without an open connection.
+        SQL_ODBC_VER => InfoValue::Text(String::new()),
         // `SQLGetData` may read any column in any order.
         SQL_GETDATA_EXTENSIONS => InfoValue::Integer(SQL_GD_ANY_COLUMN | SQL_GD_ANY_ORDER),
         _ => return None,
@@ -390,6 +396,10 @@ mod tests {
         assert_eq!(
             host_value(SQL_DRIVER_ODBC_VER),
             Some(InfoValue::Text("03.50".to_owned()))
+        );
+        assert_eq!(
+            host_value(SQL_ODBC_VER),
+            Some(InfoValue::Text(String::new()))
         );
         assert_eq!(
             host_value(SQL_MAX_CONCURRENT_ACTIVITIES),
