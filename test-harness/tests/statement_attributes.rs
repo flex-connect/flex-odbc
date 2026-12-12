@@ -365,6 +365,93 @@ fn statement_attributes() {
         (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
     );
 
+    // --- SQL_ATTR_CONCURRENCY substitution and temporary restore ---
+    // Every updatable concurrency is a temporary 01S02 substitute: it reads
+    // back read-only until the cursor closes.
+    let (concurrency_return, concurrency_stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(concurrency_return, SQL_SUCCESS);
+    for requested in [SQL_CONCUR_VALUES, SQL_CONCUR_ROWVER, SQL_CONCUR_LOCK] {
+        assert_eq!(
+            set_attribute(concurrency_stmt, SQL_ATTR_CONCURRENCY, requested),
+            SQL_SUCCESS_WITH_INFO
+        );
+        expect_sqlstate(
+            SQL_HANDLE_STMT,
+            concurrency_stmt,
+            "01S02",
+            "concurrency substitution",
+        );
+        assert_eq!(
+            get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),
+            (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
+        );
+    }
+    // Read-only is accepted with no diagnostic and reads back unchanged.
+    assert_eq!(
+        set_attribute(concurrency_stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),
+        (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
+    );
+
+    // SQLCloseCursor restores the requested value after the cursor closes.
+    assert_eq!(
+        set_attribute(concurrency_stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_ROWVER),
+        SQL_SUCCESS_WITH_INFO
+    );
+    let mut concurrency_text = b"select customer_id from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(
+            concurrency_stmt,
+            Some(concurrency_text.as_mut_slice()),
+            SQL_NTS.into(),
+        ),
+        SQL_SUCCESS
+    );
+    // The open cursor keeps the substitute and cannot be changed.
+    assert_eq!(
+        get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),
+        (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
+    );
+    assert_eq!(
+        set_attribute(concurrency_stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, concurrency_stmt, "24000", "open cursor");
+    assert_eq!(close_cursor(concurrency_stmt), SQL_SUCCESS);
+    assert_eq!(
+        get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),
+        (SQL_SUCCESS, SQL_CONCUR_ROWVER as SQLUINTEGER)
+    );
+
+    // SQLFreeStmt(SQL_CLOSE) restores it too.
+    assert_eq!(
+        set_attribute(concurrency_stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_LOCK),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        concurrency_stmt,
+        "01S02",
+        "concurrency substitution",
+    );
+    assert_eq!(
+        exec_direct(
+            concurrency_stmt,
+            Some(concurrency_text.as_mut_slice()),
+            SQL_NTS.into(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(free_stmt(concurrency_stmt, SQL_CLOSE), SQL_SUCCESS);
+    assert_eq!(
+        get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),
+        (SQL_SUCCESS, SQL_CONCUR_LOCK as SQLUINTEGER)
+    );
+    assert_eq!(free_handle(SQL_HANDLE_STMT, concurrency_stmt), SQL_SUCCESS);
+
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
         SQL_ERROR
@@ -406,6 +493,11 @@ fn statement_attributes() {
     );
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY011", "prepared statement");
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY011", "prepared statement");

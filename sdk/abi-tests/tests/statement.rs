@@ -3884,6 +3884,124 @@ fn attributes_through_the_dll() {
             *b"HY092"
         );
 
+        // SQL_ATTR_CONCURRENCY: the default reads back read-only, every
+        // updatable concurrency is a temporary 01S02 substitute that reads
+        // back read-only, and read-only is accepted with no diagnostic.
+        let mut concurrency: u32 = u32::MAX;
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                std::ptr::addr_of_mut!(concurrency).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(concurrency, SQL_CONCUR_READ_ONLY as u32);
+        for requested in [SQL_CONCUR_VALUES, SQL_CONCUR_ROWVER, SQL_CONCUR_LOCK] {
+            assert_eq!(
+                set_stmt_attr(stmt, SQL_ATTR_CONCURRENCY, requested as *mut c_void, 0,),
+                SQL_SUCCESS_WITH_INFO
+            );
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"01S02"
+            );
+            assert_eq!(
+                get_stmt_attr(
+                    stmt,
+                    SQL_ATTR_CONCURRENCY,
+                    std::ptr::addr_of_mut!(concurrency).cast(),
+                    4,
+                    &mut length,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(concurrency, SQL_CONCUR_READ_ONLY as u32);
+        }
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                SQL_CONCUR_READ_ONLY as *mut c_void,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            diagnostic_return(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            SQL_NO_DATA
+        );
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                std::ptr::addr_of_mut!(concurrency).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(concurrency, SQL_CONCUR_READ_ONLY as u32);
+
+        // SQLCloseCursor restores the requested concurrency after a
+        // substituted set and an execute.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                SQL_CONCUR_ROWVER as *mut c_void,
+                0
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        let mut concurrency_text =
+            b"select customer_id from customers order by customer_id\0".to_vec();
+        assert_eq!(
+            exec_direct(stmt, concurrency_text.as_mut_ptr(), -3),
+            SQL_SUCCESS
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                std::ptr::addr_of_mut!(concurrency).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(concurrency, SQL_CONCUR_ROWVER as u32);
+
+        // SQLFreeStmt(SQL_CLOSE) restores it too.
+        assert_eq!(
+            set_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                SQL_CONCUR_LOCK as *mut c_void,
+                0
+            ),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            exec_direct(stmt, concurrency_text.as_mut_ptr(), -3),
+            SQL_SUCCESS
+        );
+        assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                std::ptr::addr_of_mut!(concurrency).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(concurrency, SQL_CONCUR_LOCK as u32);
+
         assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
         assert_eq!(disconnect(dbc), SQL_SUCCESS);
         assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);

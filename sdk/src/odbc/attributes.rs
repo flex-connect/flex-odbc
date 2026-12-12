@@ -188,6 +188,13 @@ pub struct StatementAttributes {
     /// The effective `SQL_ATTR_CURSOR_SENSITIVITY` value implied by the cursor
     /// consistency table.
     sensitivity: AtomicIsize,
+    /// The effective `SQL_ATTR_CONCURRENCY`; `SQL_CONCUR_READ_ONLY` while the
+    /// cursor is open because this driver supports no updatable cursor.
+    concurrency: AtomicIsize,
+    /// The application's last requested concurrency (any of the four ODBC
+    /// values), restored in place of a `01S02` substitute when the cursor
+    /// closes.
+    requested_concurrency: AtomicIsize,
     /// `SQL_ATTR_QUERY_TIMEOUT` in seconds; 0 means no deadline.
     query_timeout: AtomicIsize,
 }
@@ -201,6 +208,8 @@ impl StatementAttributes {
             requested_cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
             scrollable: AtomicIsize::new(SQL_NONSCROLLABLE),
             sensitivity: AtomicIsize::new(SQL_SENSITIVITY_UNSPECIFIED),
+            concurrency: AtomicIsize::new(SQL_CONCUR_READ_ONLY),
+            requested_concurrency: AtomicIsize::new(SQL_CONCUR_READ_ONLY),
             query_timeout: AtomicIsize::new(0),
         }
     }
@@ -258,8 +267,9 @@ impl StatementAttributes {
         }
     }
 
-    /// Restore the application's requested cursor value in place of a `01S02`
-    /// substitute when the cursor closes (ADR 0010 decision 2).
+    /// Restore the application's requested cursor and concurrency values in
+    /// place of a `01S02` substitute when the cursor closes (ADR 0010
+    /// decision 2).
     pub fn restore_requested(&self) {
         let requested = self.requested_cursor_type.load(Ordering::Acquire);
         self.cursor_type.store(requested, Ordering::Release);
@@ -273,6 +283,10 @@ impl StatementAttributes {
                 self.scrollable.store(SQL_NONSCROLLABLE, Ordering::Release);
             }
         }
+        self.concurrency.store(
+            self.requested_concurrency.load(Ordering::Acquire),
+            Ordering::Release,
+        );
     }
 
     /// Store the effective cursor type and its implied scrollability.
@@ -382,11 +396,21 @@ impl StatementAttributes {
                 SQL_CONCUR_READ_ONLY => {
                     // Read-only concurrency implies an insensitive cursor
                     // (ADR 0010 decision 2 consistency table).
+                    self.requested_concurrency
+                        .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
+                    self.concurrency
+                        .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
                     self.sensitivity
                         .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
                     Ok(AttributeSet::Applied)
                 }
                 SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES => {
+                    // Every ordered substitute is itself unsupported, so the
+                    // chain terminates at read-only; the request is restored
+                    // when the cursor closes.
+                    self.requested_concurrency.store(value, Ordering::Release);
+                    self.concurrency
+                        .store(SQL_CONCUR_READ_ONLY, Ordering::Release);
                     self.sensitivity
                         .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
                     Ok(AttributeSet::Substituted(
@@ -464,7 +488,7 @@ impl StatementAttributes {
             SQL_ATTR_RETRIEVE_DATA => integer(self.retrieve_data.load(Ordering::Acquire)),
             SQL_ATTR_QUERY_TIMEOUT => integer(self.query_timeout.load(Ordering::Acquire)),
             SQL_ATTR_CURSOR_TYPE => integer(self.cursor_type.load(Ordering::Acquire)),
-            SQL_ATTR_CONCURRENCY => integer(SQL_CONCUR_READ_ONLY),
+            SQL_ATTR_CONCURRENCY => integer(self.concurrency.load(Ordering::Acquire)),
             SQL_ATTR_CURSOR_SCROLLABLE => integer(self.scrollable.load(Ordering::Acquire)),
             SQL_ATTR_CURSOR_SENSITIVITY => integer(self.sensitivity.load(Ordering::Acquire)),
             SQL_ATTR_APP_ROW_DESC
@@ -818,6 +842,38 @@ mod tests {
         assert_eq!(
             attributes.get(SQL_ATTR_CURSOR_TYPE),
             Ok(AttributeValue::Integer(SQL_CURSOR_KEYSET_DRIVEN))
+        );
+    }
+
+    #[test]
+    fn closing_a_cursor_restores_the_requested_concurrency() {
+        let attributes = StatementAttributes::new();
+        for requested in [SQL_CONCUR_VALUES, SQL_CONCUR_ROWVER, SQL_CONCUR_LOCK] {
+            assert_eq!(
+                attributes.set(SQL_ATTR_CONCURRENCY, requested),
+                Ok(AttributeSet::Substituted(
+                    "updatable cursors are not implemented; the concurrency stays read-only"
+                ))
+            );
+            assert_eq!(
+                attributes.get(SQL_ATTR_CONCURRENCY),
+                Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
+            );
+            attributes.restore_requested();
+            assert_eq!(
+                attributes.get(SQL_ATTR_CONCURRENCY),
+                Ok(AttributeValue::Integer(requested))
+            );
+        }
+        // A read-only set is recorded and restores as itself.
+        assert_eq!(
+            attributes.set(SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY),
+            Ok(AttributeSet::Applied)
+        );
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_CONCURRENCY),
+            Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
         );
     }
 
