@@ -671,6 +671,27 @@ capture is a documented deviation (see Conflicts / pending).
 - [C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17)
 - [SQLBindCol](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
 
+#### SQL to C: GUID (verbatim)
+
+The [SQL to C: GUID](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-guid?view=sql-server-ver17)
+page has no separate Returns or SQLSTATE section; its conversion table's
+`SQLSTATE` column is the reference table for this conversion:
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_CHAR | *BufferLength* > Character byte length | Data | 36 | n/a |
+|  | *BufferLength* < 37 | Undefined | Undefined | 22003 |
+| SQL\_C\_WCHAR | *BufferLength* > Character length | Data | 36 | n/a |
+|  | *BufferLength* < 37 | Undefined | Undefined | 22003 |
+| SQL\_C\_BINARY | Byte length of data <= *BufferLength* | Data | Length of data in bytes | n/a |
+|  | Byte length of data > *BufferLength* | Undefined | Undefined | 22003 |
+| SQL\_C\_GUID | None[a] | Data | 16[b] | n/a |
+
+[a] The value of *BufferLength* is ignored for this conversion. The driver
+assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+[b] This is the size of the corresponding C data type.
+
 Applicable rules (from the pages above and the SQLGetData digest):
 
 - `SQL_C_DEFAULT` asks the driver to choose the default C type from the column's
@@ -688,7 +709,20 @@ Applicable rules (from the pages above and the SQLGetData digest):
   indicator. Binary data converted to a character target renders as uppercase
   hexadecimal text.
 - `SQLGUID` is 16 bytes. A GUID source renders to character as the 36-character
-  canonical text and to `SQL_C_BINARY` as the 16 raw bytes.
+  canonical text and to `SQL_C_BINARY` as the 16 raw bytes. A GUID source has a
+  fixed target size for every conversion: the canonical character form is 36
+  characters plus the NUL terminator, and the raw form is 16 bytes. A GUID
+  source converted to a character target must fit the 36-character form plus
+  the terminator: 37 ANSI bytes for `SQL_C_CHAR`, and 37 `SQLWCHAR` units for
+  `SQL_C_WCHAR`. `BufferLength` is bytes, and `SQL_C_WCHAR` text is UTF-16LE
+  counted in 16-bit `SQLWCHAR` units, so 37 units is 74 bytes of
+  `BufferLength`. Below that (37 bytes for `SQL_C_CHAR`, 74 bytes for
+  `SQL_C_WCHAR`), or below 16 bytes for `SQL_C_BINARY`, the call is
+  `SQL_ERROR`/`22003` and the target and indicator are undefined. `SQL_C_GUID`
+  ignores `BufferLength` and writes the 16-byte structure. The exact-fit
+  success forms stay: 36-character text and 16 raw bytes. This is the
+  GUID-source rule only; non-GUID binary-to-`SQL_C_BINARY` truncation remains
+  `01004` with the available length in the indicator (entrypoint-owned).
 - `SQL_INTERVAL_STRUCT` is 28 bytes: interval type enum (4), interval sign (2),
   and a 20-byte union of leading/trailing fields. `SQLGetData` uses the default
   leading precision 2 and seconds precision 6. A character source that is not a
@@ -910,6 +944,22 @@ Per-scenario classification:
 The coder moves each `PENDING_REPLAY` entry out in the commit that makes it
 green; the staleness test names any entry that is no longer red. Do not delete a
 `match` field to make a deviation pass.
+
+### Coverage note — GUID-source truncation
+
+The reference's GUID-source truncation (`22003`) is host-local conversion
+behavior with no meaningful capture: SQLSRV32 cannot be made to exercise a
+short GUID buffer (the reference leaves the target undefined below the full
+form), and a grep of `tools/sqlserver-baseline/Scenarios/` and this spec finds
+no captured scenario that uses a short GUID buffer. `get_data_guid_target`
+reads `SQL_C_CHAR` with `BufferLength = 40` and `SQL_C_BINARY` with
+`BufferLength = 16` (both at or above the exact fit; `SQL_C_GUID` ignores
+`BufferLength`), `get_data_default_guid_deviation` uses 64,
+`bind_col_guid_target` binds `SQL_C_GUID` with an ignored `BufferLength`, and
+`bind_col_deferred_c_types` binds `SQL_C_GUID` with 64 against a non-GUID
+source. There is therefore no baseline, `function-baselines.json`,
+`REQUIRED_SCENARIOS`, or `PENDING_REPLAY` change; coverage is Rust unit tests
+in `sdk/src/odbc/convert/to_c.rs` (added by the coder).
 
 ### Conflicts / pending
 

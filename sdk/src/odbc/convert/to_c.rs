@@ -4,8 +4,9 @@
 //! known C type is `HY003`, `SQL_C_DEFAULT` resolves to the column's default C
 //! type, and an implemented target with no conversion for the source family is
 //! `07006`. Character targets apply the ODBC buffer-length rules here
-//! (whole-digit loss for numeric sources is `22003`); the entrypoint owns
-//! part-read offsets and the `01004` truncation warning.
+//! (whole-digit loss for numeric sources and a too-short GUID form are
+//! `22003`); the entrypoint owns part-read offsets and the `01004`
+//! truncation warning.
 
 use flex_odbc_proto::Column;
 
@@ -56,8 +57,8 @@ pub struct Conversion {
 /// Convert a decoded SQL value to the C target the application requested.
 ///
 /// `buffer_length` is the caller's `BufferLength` in bytes. It is ignored for
-/// fixed-size targets and used for the numeric-to-character range rules and the
-/// binary target's length.
+/// fixed-size targets and used for the character range rules, including the
+/// GUID source's fixed form, and the binary target's length.
 pub fn convert(
     value: &SqlValue,
     column: &Column,
@@ -83,7 +84,7 @@ pub fn convert(
     }
 
     match target {
-        SQL_C_BINARY => convert_binary(value, column),
+        SQL_C_BINARY => convert_binary(value, column, buffer_length),
         SQL_C_NUMERIC => numeric::to_numeric_struct(value),
         SQL_C_GUID => convert_guid(value, column),
         _ if interval::interval_type(target).is_some() => convert_interval(value, target),
@@ -133,7 +134,16 @@ fn default_c_type(type_code: i32) -> Option<i16> {
 }
 
 /// Binary targets: raw binary data, or a GUID column's `SQLGUID` bytes.
-fn convert_binary(value: &SqlValue, column: &Column) -> Result<Conversion, ConvertError> {
+///
+/// The reference fixes a GUID source's binary form at 16 bytes: a smaller
+/// buffer is `22003` rather than the entrypoint's `01004` part read. A
+/// non-GUID binary source stays variable length and ignores `buffer_length`
+/// here.
+fn convert_binary(
+    value: &SqlValue,
+    column: &Column,
+    buffer_length: isize,
+) -> Result<Conversion, ConvertError> {
     let SqlValue::Binary(bytes) = value else {
         return Err(ConvertError::restricted(format!(
             "SQL data to SQL_C_BINARY has no defined conversion from {}",
@@ -141,6 +151,11 @@ fn convert_binary(value: &SqlValue, column: &Column) -> Result<Conversion, Conve
         )));
     };
     if column.type_code == i32::from(SQL_GUID) {
+        if buffer_length < 16 {
+            return Err(ConvertError::out_of_range(
+                "Numeric value out of range: the buffer cannot hold the 16-byte GUID",
+            ));
+        }
         let guid = guid::sqlguid_bytes(bytes)
             .ok_or_else(|| ConvertError::protocol("a GUID value is not 16 bytes".to_owned()))?;
         return Ok(Conversion {
@@ -266,6 +281,14 @@ fn convert_character(
                 ));
             }
         }
+        CharacterSource::Guid => {
+            // The canonical GUID form is 36 characters plus the terminator.
+            if units < 37 {
+                return Err(ConvertError::out_of_range(
+                    "Numeric value out of range: the buffer cannot hold the GUID",
+                ));
+            }
+        }
     }
 
     let data = if target_type == SQL_C_CHAR {
@@ -288,7 +311,7 @@ mod tests {
     use crate::odbc::convert::types::{
         SQL_C_BINARY, SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
         SQL_C_INTERVAL_MINUTE_TO_SECOND, SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SLONG,
-        SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIMESTAMP,
+        SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
     };
 
     fn column(type_code: i16, decimal_digits: i32) -> Column {
@@ -416,6 +439,67 @@ mod tests {
                 .unwrap_err()
                 .sql_state,
             "07006"
+        );
+    }
+
+    #[test]
+    fn guid_character_buffer_below_the_whole_form_is_22003() {
+        let canonical = SqlValue::Binary(vec![
+            0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ]);
+        // ANSI: the 36-character form plus the terminator is 37 bytes.
+        for buffer in [0, 1, 36] {
+            assert_eq!(
+                convert(&canonical, &column(-11, 0), SQL_C_CHAR, buffer)
+                    .unwrap_err()
+                    .sql_state,
+                "22003",
+                "buffer {buffer}"
+            );
+        }
+        let ansi = convert(&canonical, &column(-11, 0), SQL_C_CHAR, 37).unwrap();
+        assert_eq!(text(ansi), "6F9619FF-8B86-D011-B42D-00C04FC964FF");
+
+        // Wide: 37 SQLWCHAR units is 74 bytes; 72 bytes is only 36 units.
+        assert_eq!(
+            convert(&canonical, &column(-11, 0), SQL_C_WCHAR, 72)
+                .unwrap_err()
+                .sql_state,
+            "22003"
+        );
+        let wide = convert(&canonical, &column(-11, 0), SQL_C_WCHAR, 74).unwrap();
+        assert_eq!(text(wide), "6F9619FF-8B86-D011-B42D-00C04FC964FF");
+    }
+
+    #[test]
+    fn guid_binary_buffer_below_the_raw_form_is_22003() {
+        let canonical = SqlValue::Binary(vec![
+            0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ]);
+        let expected = vec![
+            0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
+            0x64, 0xff,
+        ];
+        for buffer in [0, 15] {
+            assert_eq!(
+                convert(&canonical, &column(-11, 0), SQL_C_BINARY, buffer)
+                    .unwrap_err()
+                    .sql_state,
+                "22003",
+                "buffer {buffer}"
+            );
+        }
+        let exact = convert(&canonical, &column(-11, 0), SQL_C_BINARY, 16).unwrap();
+        assert_eq!(exact.data, TargetData::Binary(expected));
+        // A non-GUID binary source keeps the variable-length behavior.
+        let binary = SqlValue::Binary(vec![0, 1, 0xff]);
+        assert_eq!(
+            convert(&binary, &column(-2, 0), SQL_C_BINARY, 0)
+                .unwrap()
+                .data,
+            TargetData::Binary(vec![0, 1, 0xff])
         );
     }
 
