@@ -305,6 +305,26 @@ Merge rules:
   application supplied it. For every other secret it echoes a value only when
   the application supplied it and never adds a sidecar-supplied or acquired
   secret. `PWD` echo behavior is unchanged, and the echo is never logged.
+- When the incoming (completed) connection string contains `SAVEFILE`
+  (ASCII case-insensitive, presence only; ADR 0014 decision 5),
+  `OutConnectionString` instead **omits** each secret-valued keyword: `PWD`,
+  `OAuth2ClientSecret`, `OAuth2AccessToken`, `OAuth2RefreshToken`, `ApiKey`,
+  `AccessToken`, and every connection keyword the resolved driver's setup
+  schema marks secret. "Omit" means the key, its value, and its separating `;`
+  are removed from the echo; the value is not replaced with `***`. `DRIVER`,
+  `UID`, `DSN`, `SAVEFILE` itself, and every non-secret keyword remain, with
+  their order and format preserved, so the saved file is still a usable file
+  data source. Every other secret-valued keyword keeps the existing `***`
+  redaction (`CertificatePassword` is not in the omission list).
+- The setup schema for the omission is a driver-key registry read only: the
+  driver key is the completed string's `DRIVER` value (ASCII case-insensitive)
+  or `flex-odbc` when absent; there is no DSN resolution and no sidecar spawn.
+  The key's `SetupSchema` value names a JSON document parsed with the setup
+  engine's version-1 schema, and a property the schema marks secret
+  (`Schema::is_secret`: declared `secret: true` or a `password` type) is
+  omitted. `FLEX_ODBC_ODBCINST_ROOT` is the test seam. A missing, unreadable,
+  or malformed schema still omits the seven reserved keys; an unreadable schema
+  never relaxes the omission. The echo is never logged.
 
 ## Mock sidecar auth modes and sample routing defaults
 
@@ -405,6 +425,11 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `out_connection_string_echo_adds_no_secret_the_application_did_not_supply` | An acquired or sidecar-supplied secret is never added to the echo. |
 | `out_connection_string_redacts_oauth2_secrets_to_stars` | A supplied `OAuth2AccessToken`, `OAuth2RefreshToken`, or `OAuth2ClientSecret` is echoed as `***`. |
 | `pwd_echo_is_unchanged` | `PWD` echo behavior is unchanged by the OAuth2 redaction rule. |
+| `savefile_omits_reserved_secret_keys_and_keeps_non_secret_keys` | A `SAVEFILE` string omits the seven reserved keys and their separators; `DRIVER`, `UID`, `DSN`, and non-secret keys remain in order. |
+| `savefile_omits_a_schema_declared_secret_key` | A readable setup schema naming a `secret: true` keyword causes that keyword to be omitted; a non-secret schema keyword remains. |
+| `savefile_with_missing_or_malformed_schema_still_omits_reserved_keys` | An absent, unreadable, or malformed `SetupSchema` never relaxes the reserved-key omission. |
+| `without_savefile_the_echo_keeps_pwd_and_redacts_oauth2_secrets` | Without `SAVEFILE`, `PWD`, `AccessToken`, and `ApiKey` are echoed and the OAuth2 secrets stay `***`. |
+| `savefile_and_secret_keys_match_case_insensitively` | Mixed-case `SAVEFILE`, reserved keys, and a schema-declared secret keyword are all recognized. |
 | `oauth2_secrets_never_appear_in_diagnostics_trace_debug_or_recorded_http_bodies` | The three values are absent from every diagnostic, trace, `Debug`, and recorded HTTP body. |
 
 ### ABI (`sdk/abi-tests/tests/auth_abi.rs`)
@@ -443,6 +468,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `secrets_never_appear_in_the_mock_report_or_diagnostics` | A sentinel token is absent from the mock report, every diagnostic, and each spawned sidecar's stderr tail captured through the test harness's new bounded accessor. The capture is a bounded tail, so a chatty sidecar cannot exhaust the test process; any occurrence of the sentinel anywhere in a captured tail fails the assertion. |
 | `out_connection_string_echoes_application_pwd_and_adds_no_secret` | An application `PWD` is echoed; an acquired secret is not added. |
 | `out_connection_string_redacts_application_supplied_oauth2_secrets` | The `SQLDriverConnect` output string replaces each application-supplied OAuth2 secret with `***`. |
+| `savefile_omits_secret_values_from_the_echo` | Mock `auth-both`; `SQLDriverConnect` with `SAVEFILE` omits `PWD`, `ApiKey`, and `AccessToken` from the output string while keeping `DRIVER`, `DSN`, `UID`, and `SAVEFILE`. |
 
 ## SQLSTATE matrix for this slice
 
@@ -499,3 +525,14 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 - **`success = false` with an empty `sql_state`.** Treat the reply as
   malformed (`HY000`). Rationale: §8 maps a malformed `AuthConfigResponse` to
   `HY000`, and there is no state to surface.
+
+## Resolved decisions (cont.)
+
+- **`CertificatePassword` under `SAVEFILE` keeps the existing redaction.**
+  ADR 0014 decision 5 freezes the omission list at the seven reserved keys plus
+  schema-declared secret keywords, and this slice changes no other echo
+  behavior. Every other secret-valued keyword therefore keeps today's `***`
+  redaction under `SAVEFILE`: `CertificatePassword` appears as
+  `CertificatePassword=***`, never omitted and never echoed raw. It is not
+  added to the omission list because ADR 0014 decision 5 does not name it, and
+  an unreadable setup schema never relaxes the seven.

@@ -2884,6 +2884,177 @@ mod tests {
         assert!(echo.contains("OAuth2ClientSecret=***"), "{echo}");
     }
 
+    // --- SAVEFILE secret omission (ADR 0014 decision 5) ---
+
+    #[cfg(windows)]
+    use crate::config::test_support::TestDriverKey;
+
+    #[cfg(windows)]
+    #[test]
+    fn savefile_omits_reserved_secret_keys_and_keeps_non_secret_keys() {
+        // An empty driver key: the seven reserved keys are omitted without a
+        // readable setup schema.
+        let _key = TestDriverKey::new();
+        let completed = "DRIVER=flex-odbc;UID=u;PWD=pwd-sentinel;DSN=mock;\
+             Server=srv;OAuth2ClientSecret=client-sentinel;\
+             OAuth2AccessToken=access-sentinel;OAuth2RefreshToken=refresh-sentinel;\
+             ApiKey=api-sentinel;AccessToken=bearer-sentinel;\
+             CertificatePassword=cert-sentinel;SAVEFILE=C:/saved.dsn;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo,
+            "DRIVER=flex-odbc;UID=u;DSN=mock;Server=srv;\
+             CertificatePassword=***;SAVEFILE=C:/saved.dsn;",
+            "the seven reserved keys are removed with their separators; \
+             CertificatePassword keeps the existing redaction"
+        );
+        assert!(
+            echo.contains("CertificatePassword=***"),
+            "a non-reserved secret stays redacted, never raw: {echo}"
+        );
+        for secret in [
+            "pwd-sentinel",
+            "client-sentinel",
+            "access-sentinel",
+            "refresh-sentinel",
+            "api-sentinel",
+            "bearer-sentinel",
+            "cert-sentinel",
+        ] {
+            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        }
+
+        // A brace-quoted value may contain `;` and the `}}` escape; the whole
+        // segment and its separator are removed.
+        assert_eq!(
+            echo_connection_string("DSN=mock;PWD={p;w=d}}x};UID=u;SAVEFILE=x.dsn"),
+            "DSN=mock;UID=u;SAVEFILE=x.dsn"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn savefile_omits_a_schema_declared_secret_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema_path = dir.path().join("schema.json");
+        std::fs::write(
+            &schema_path,
+            r#"{"version":1,"groups":[{"name":"Connection","properties":[
+                {"key":"MyToken","label":"Token","type":"string","secret":true},
+                {"key":"Tenant","label":"Tenant","type":"string"}
+            ]}]}"#,
+        )
+        .expect("write the test schema");
+        let key = TestDriverKey::new();
+        key.set(
+            crate::config::REGISTRY_SETUP_SCHEMA,
+            &schema_path.display().to_string(),
+        );
+
+        let completed =
+            "DRIVER=flex-odbc;UID=u;MyToken=token-sentinel;Tenant=acme;SAVEFILE=C:/saved.dsn;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo, "DRIVER=flex-odbc;UID=u;Tenant=acme;SAVEFILE=C:/saved.dsn;",
+            "the schema-declared secret is omitted and a non-secret stays"
+        );
+        assert!(!echo.contains("token-sentinel"), "{echo}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn savefile_with_missing_or_malformed_schema_still_omits_reserved_keys() {
+        let completed =
+            "DRIVER=flex-odbc;UID=u;PWD=pwd-sentinel;ApiKey=api-sentinel;SAVEFILE=x.dsn";
+        let expected = "DRIVER=flex-odbc;UID=u;SAVEFILE=x.dsn";
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // No `SetupSchema` value.
+        {
+            let _key = TestDriverKey::new();
+            assert_eq!(echo_connection_string(completed), expected);
+        }
+
+        // A `SetupSchema` path that does not exist.
+        {
+            let key = TestDriverKey::new();
+            key.set(
+                crate::config::REGISTRY_SETUP_SCHEMA,
+                &dir.path().join("missing.json").display().to_string(),
+            );
+            assert_eq!(echo_connection_string(completed), expected);
+        }
+
+        // A malformed schema document.
+        {
+            let key = TestDriverKey::new();
+            let malformed = dir.path().join("malformed.json");
+            std::fs::write(&malformed, b"{not-json").expect("write the malformed schema");
+            key.set(
+                crate::config::REGISTRY_SETUP_SCHEMA,
+                &malformed.display().to_string(),
+            );
+            assert_eq!(echo_connection_string(completed), expected);
+        }
+    }
+
+    #[test]
+    fn without_savefile_the_echo_keeps_pwd_and_redacts_oauth2_secrets() {
+        // No registry read runs without SAVEFILE, so no test key is needed.
+        let completed = "DSN=mock;UID=u;PWD=pwd-sentinel;AccessToken=bearer-sentinel;\
+             ApiKey=api-sentinel;OAuth2AccessToken=access-sentinel;\
+             OAuth2RefreshToken=refresh-sentinel;OAuth2ClientSecret=client-sentinel;\
+             CertificatePassword=cert-sentinel;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo,
+            "DSN=mock;UID=u;PWD=pwd-sentinel;AccessToken=bearer-sentinel;\
+             ApiKey=api-sentinel;OAuth2AccessToken=***;\
+             OAuth2RefreshToken=***;OAuth2ClientSecret=***;\
+             CertificatePassword=***;",
+            "without SAVEFILE, PWD and the bare values are echoed unchanged"
+        );
+        for secret in [
+            "access-sentinel",
+            "refresh-sentinel",
+            "client-sentinel",
+            "cert-sentinel",
+        ] {
+            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn savefile_and_secret_keys_match_case_insensitively() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema_path = dir.path().join("schema.json");
+        std::fs::write(
+            &schema_path,
+            r#"{"version":1,"groups":[{"name":"Connection","properties":[
+                {"key":"MyToken","label":"Token","type":"string","secret":true}
+            ]}]}"#,
+        )
+        .expect("write the test schema");
+        let key = TestDriverKey::new();
+        key.set(
+            crate::config::REGISTRY_SETUP_SCHEMA,
+            &schema_path.display().to_string(),
+        );
+
+        let completed = "savefile=x.dsn;DRIVER=flex-odbc;uid=u;pWd=p-s;MYTOKEN=t-s;\
+             oAuth2AccessToken=a-s;oAuth2RefreshToken=r-s;oAuth2ClientSecret=c-s;\
+             aPiKeY=k-s;AcCeSsToKeN=b-s;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo, "savefile=x.dsn;DRIVER=flex-odbc;uid=u;",
+            "every mixed-case secret key is omitted and the non-secret stays"
+        );
+        for secret in ["p-s", "t-s", "a-s", "r-s", "c-s", "k-s", "b-s"] {
+            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        }
+    }
+
     #[test]
     fn oauth2_secrets_never_appear_in_diagnostics_trace_debug_or_recorded_http_bodies() {
         const ACCESS: &str = "access-sentinel";
