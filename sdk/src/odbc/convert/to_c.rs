@@ -223,15 +223,19 @@ fn convert_guid(value: &SqlValue, column: &Column) -> Result<Conversion, Convert
     })
 }
 
-/// Interval targets: only a character interval literal converts.
+/// Interval targets: a character interval literal or an exact numeric source
+/// converts; every other source family has no defined conversion (`07006`).
 fn convert_interval(value: &SqlValue, target: i16) -> Result<Conversion, ConvertError> {
-    let SqlValue::Text(text) = value else {
-        return Err(ConvertError::restricted(format!(
+    match value {
+        SqlValue::Text(text) => interval::text_to_fixed(text, target),
+        SqlValue::Integer(_) | SqlValue::Decimal { .. } => {
+            interval::numeric_to_fixed(value, target)
+        }
+        _ => Err(ConvertError::restricted(format!(
             "SQL data to an interval C type has no defined conversion from {}",
             source_name(value)
-        )));
-    };
-    interval::text_to_fixed(text, target)
+        ))),
+    }
 }
 
 fn source_name(value: &SqlValue) -> &'static str {

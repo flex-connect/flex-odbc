@@ -667,7 +667,8 @@ capture is a documented deviation (see Conflicts / pending).
 - [SQL to C: Character](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17)
 - [SQL to C: Binary](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-binary?view=sql-server-ver17)
 - [SQL to C: GUID](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-guid?view=sql-server-ver17)
-- [SQL to C: Interval](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-interval?view=sql-server-ver17)
+- [SQL to C: Year-Month Intervals](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-year-month-intervals?view=sql-server-ver17)
+- [SQL to C: Day-Time Intervals](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-day-time-intervals?view=sql-server-ver17)
 - [C data types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-data-types?view=sql-server-ver17)
 - [SQLBindCol](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17)
 
@@ -727,7 +728,9 @@ Applicable rules (from the pages above and the SQLGetData digest):
   and a 20-byte union of leading/trailing fields. `SQLGetData` uses the default
   leading precision 2 and seconds precision 6. A character source that is not a
   valid interval literal is `22018`; the `22015` leading-field clause applies to
-  exact-numeric and interval sources, not to character text.
+  exact-numeric and interval sources, not to character text. The exact-numeric
+  source rule for the six single-field targets is in "Exact numeric source →
+  single-field interval C targets" below.
 - A character source converted to an exact/approximate numeric target parses the
   text: invalid text is `22018`, fractional loss is `01S07`, whole-part range
   loss is `22003`. A character source converted to a date/time/timestamp
@@ -1350,3 +1353,301 @@ helper, not printed.
   coder/architect resolves the deferred entry, the tester does not edit it.
 - No capture and no `PENDING_REPLAY` entry: the reference defines every value,
   and no SQL Server scenario exercises a mismatched temporal literal.
+
+## Exact numeric source → single-field interval C targets (Phase 2, host-local)
+
+Scope: the six single-field interval C targets (`SQL_C_INTERVAL_YEAR`,
+`MONTH`, `DAY`, `HOUR`, `MINUTE`, `SECOND`) from the exact numeric SQL types
+(`SQL_DECIMAL`, `SQL_NUMERIC`, `SQL_TINYINT`, `SQL_SMALLINT`, `SQL_INTEGER`,
+`SQL_BIGINT`). SQL Server has no interval column, so no capture can exercise
+this pair; the reference is the whole oracle. This is a host-local converter
+contract with unit tests only: no `ScenarioDefinition`, `REQUIRED_SCENARIOS`
+name, baseline, CSV, golden-set, or `PENDING_REPLAY` entry changes.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+  (Returns, SQLSTATE, and argument rules are digested above)
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-interval-structure?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/interval-data-type-precision?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/overriding-default-leading-and-seconds-precision-for-interval-data-types?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-year-month-intervals?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-day-time-intervals?view=sql-server-ver17
+
+### Reference digest
+
+The six single-field interval rows and footnote [c] in the SQL to C: Numeric
+digest above are verbatim and unchanged; this sub-case adds only the interval
+structure, the default precisions, and the unsupported-pair rule. Verbatim from
+the pages above.
+
+Numeric conversion row (single-field targets) and footnote [c], repeated from
+the digest above:
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_INTERVAL\_MONTH[c] SQL\_C\_INTERVAL\_YEAR[c] SQL\_C\_INTERVAL\_DAY[c] SQL\_C\_INTERVAL\_HOUR[c] SQL\_C\_INTERVAL\_MINUTE[c] SQL\_C\_INTERVAL\_SECOND[c] | Data not truncated Fractional seconds portion truncated Whole part of number truncated | Data Truncated data Undefined | Length of data in bytes Length of data in bytes Undefined | n/a 01S07 22015 |
+
+[c] This conversion is supported only for the exact numeric data types
+(SQL\_DECIMAL, SQL\_NUMERIC, SQL\_TINYINT, SQL\_SMALLINT, SQL\_INTEGER, and
+SQL\_BIGINT). It is not supported for the approximate numeric data types
+(SQL\_REAL, SQL\_FLOAT, or SQL\_DOUBLE).
+
+Unsupported pair (Converting Data from SQL to C Data Types):
+
+> If the *TargetType* argument in *SQLBindCol* or *SQLGetData* contains an
+> identifier for an ODBC C data type not shown in the table for a given ODBC
+> SQL data type, *SQLFetch*, *SQLFetchScroll*, or *SQLGetData* returns SQLSTATE
+> 07006 (Restricted data type attribute violation).
+
+C interval structure (C Interval Structure):
+
+```
+typedef struct tagSQL_INTERVAL_STRUCT
+{
+   SQLINTERVAL interval_type;
+   SQLSMALLINT interval_sign;
+   union {
+         SQL_YEAR_MONTH_STRUCT   year_month;
+         SQL_DAY_SECOND_STRUCT   day_second;
+         } intval;
+} SQL_INTERVAL_STRUCT;
+typedef enum
+{
+   SQL_IS_YEAR = 1,
+   SQL_IS_MONTH = 2,
+   SQL_IS_DAY = 3,
+   SQL_IS_HOUR = 4,
+   SQL_IS_MINUTE = 5,
+   SQL_IS_SECOND = 6,
+   SQL_IS_YEAR_TO_MONTH = 7,
+   SQL_IS_DAY_TO_HOUR = 8,
+   SQL_IS_DAY_TO_MINUTE = 9,
+   SQL_IS_DAY_TO_SECOND = 10,
+   SQL_IS_HOUR_TO_MINUTE = 11,
+   SQL_IS_HOUR_TO_SECOND = 12,
+   SQL_IS_MINUTE_TO_SECOND = 13
+} SQLINTERVAL;
+
+typedef struct tagSQL_YEAR_MONTH
+{
+   SQLUINTEGER year;
+   SQLUINTEGER month;
+} SQL_YEAR_MONTH_STRUCT;
+
+typedef struct tagSQL_DAY_SECOND
+{
+   SQLUINTEGER day;
+   SQLUINTEGER hour;
+   SQLUINTEGER minute;
+   SQLUINTEGER second;
+   SQLUINTEGER fraction;
+} SQL_DAY_SECOND_STRUCT;
+```
+
+> The *interval\_type* field of the SQL\_INTERVAL\_STRUCT indicates to the
+> application what structure is held in the union and also what members of the
+> structure are relevant. The *interval\_sign* field has the value SQL\_FALSE
+> if the interval leading field is unsigned; if it is SQL\_TRUE, the leading
+> field is negative. The value in the leading field itself is always unsigned,
+> regardless of the value of *interval\_sign*. The *interval\_sign* field acts
+> as a sign bit.
+
+Default precisions (Interval Data Type Precision):
+
+> Any interval data type that has a SECOND field has a *seconds precision*. This
+> is the number of decimal digits allowed in the fractional part of the seconds
+> value. ... For example, if the seconds precision is set to 6, the number
+> 123456 in the fraction field would be interpreted as .123456 and the number
+> 1230 would be interpreted as .001230.
+
+> When the SQL\_DESC\_CONCISE\_TYPE field is set to an interval data type, the
+> SQL\_DESC\_TYPE field is set to SQL\_INTERVAL and the
+> SQL\_DESC\_DATETIME\_INTERVAL\_CODE is set to the code for the interval data
+> type. The SQL\_DESC\_DATETIME\_INTERVAL\_PRECISION field is automatically set
+> to the default interval leading precision of 2, and the SQL\_DESC\_PRECISION
+> field is automatically set to the default interval seconds precision of 6.
+
+> If the precision of the fractional seconds component of the SQL interval
+> value is greater than what can be held in the C interval structure, it is
+> driver-defined whether the fractional seconds value in the SQL interval is
+> rounded or truncated when converted to the C interval structure.
+
+`SQLGetData` defaults (Overriding Default Leading and Seconds Precision):
+
+> If the application calls **SQLGetData** to return data into a datetime or
+> interval C type, the default interval leading precision and interval seconds
+> precision are used. If either default is not acceptable, the application must
+> call **SQLSetDescField** to set either descriptor field, or **SQLSetDescRec**
+> to set SQL\_DESC\_PRECISION. The call to **SQLGetData** should have a
+> *TargetType* of SQL\_ARD\_TYPE to use the values in the descriptor fields.
+
+The conversion overview also defines the interval truncation outcomes used by
+the SQL to C interval pages: "Trailing fields portion truncated" is `01S07`,
+and "Leading precision of target is not big enough to hold data from source" is
+`22015`.
+
+### Unit-test contract (host-local, no replay scenario)
+
+This contract extends the existing `mod tests` of
+`sdk/src/odbc/convert/interval.rs` and the `convert_interval` dispatch in
+`sdk/src/odbc/convert/to_c.rs`. It is the whole fixture: there is no
+`ScenarioDefinition`, no capture, and no `PENDING_REPLAY` entry. The reference,
+not SQL Server, defines the expected values.
+
+1. **Sources.** Exact numeric sources are `SqlValue::Integer` (`SQL_TINYINT`,
+   `SQL_SMALLINT`, `SQL_INTEGER`, `SQL_BIGINT`) and `SqlValue::Decimal`
+   (`SQL_DECIMAL`, `SQL_NUMERIC`). Approximate numeric (`SqlValue::Double`:
+   `SQL_REAL`, `SQL_FLOAT`, `SQL_DOUBLE`) is not supported by footnote [c]:
+   SQL_ERROR/`07006` with no output. Bit, timestamp, binary, and character
+   sources are unchanged: text keeps the interval-literal parser and the
+   `22018` invalid/mismatched rule; the others stay `07006`.
+2. **Value mapping.** The source's absolute value is the count of the target
+   field's unit. Take the sign from the source first, then compute the
+   magnitude on `abs(unscaled)` in `i128`: with `Decimal { unscaled, scale }`,
+   `whole = abs(unscaled) / 10^scale` and `fraction = abs(unscaled) % 10^scale`
+   (Rust integer division truncates toward zero); with `Integer`,
+   `whole = abs(value)` and `fraction = 0`. A discarded fraction never rounds
+   the magnitude up, so `99.99` is magnitude 99 and fits.
+3. **Sign and slots.** The 28-byte structure is type (bytes 0..4), sign (4..6),
+   two zero padding bytes (6..8), then the 20-byte union (8..28). The type
+   codes are 1..6 in the enum order above, and every byte not listed is zero.
+   The slots are the year-month `year`/`month` and day-second
+   `day`/`hour`/`minute`/`second`/`fraction` members, at union offsets 0, 4, 8,
+   12, and 16 (bytes 8, 12, 16, 20, and 24): `YEAR` and `DAY` use byte 8,
+   `MONTH` and `HOUR` byte 12, `MINUTE` byte 16, `SECOND` byte 20, and the
+   fraction byte 24. `interval_sign` is 0 for a non-negative source and 1 for a
+   negative source whose truncated magnitude is nonzero; the slot value is the
+   unsigned magnitude. A source whose truncated magnitude is zero (for example
+   `-0.5` to `DAY`) writes sign 0, since the reference defines the sign bit for
+   the leading field and a zero leading field is not negative.
+4. **Leading precision 2.** The magnitude must fit the default two digits:
+   0 through 99 succeed. A magnitude of 100 or more is SQL_ERROR/`22015` with
+   undefined output, including `SQL_BIGINT` `-9223372036854775808` (compute in
+   `i128`; `i64::MIN`'s magnitude overflows `i64`). Whole-part overflow wins
+   over fractional truncation: `1234.56` is `22015`, not `01S07`.
+5. **Fraction.** For `YEAR`/`MONTH`/`DAY`/`HOUR`/`MINUTE`, a nonzero fraction is
+   discarded with SQL_SUCCESS_WITH_INFO/`01S07`; a zero fraction succeeds with
+   no warning. For `SECOND`, the default seconds precision 6 keeps the first
+   six digits of the fraction and stores them in the fraction slot as
+   nanoseconds (the six-digit value times `10^(9-6)`): `59.163` → second 59,
+   fraction 163000000; `1.5` → fraction 500000000; `1.2345678` → fraction
+   234567000 with `01S07`. Discarded digits that are only zeros lose nothing and
+   produce no warning, so `1.234567000` is 234567000 with no warning.
+6. **Indicator.** The target is fixed-size: `BufferLength` is ignored and the
+   indicator is 28 (the C structure size). A NULL cell sets `SQL_NULL_DATA`
+   before conversion, unchanged.
+7. **Scope guards.** Character interval literals keep every existing `interval`
+   test (`22018` for an invalid or mismatched literal, and the three-digit
+   leading field). Multi-field interval targets and every other SQL source keep
+   their current responses (see Conflicts / pending). The numeric, temporal,
+   and other conversion tests stay green.
+
+### Required unit tests
+
+One line per test, in the existing `mod tests` of
+`sdk/src/odbc/convert/interval.rs`:
+
+- `numeric_to_interval_field_slots` — INTEGER 63/11/63/12/39/59 to
+  `YEAR`/`MONTH`/`DAY`/`HOUR`/`MINUTE`/`SECOND`; each writes its type code and
+  leading slot below.
+- `numeric_to_interval_decimal_matches_integer` — `Decimal { 6300, 2 }`
+  (63.00) to `YEAR` equals the INTEGER 63 struct with no warning.
+- `numeric_to_interval_leading_boundary` — INTEGER 99 succeeds, INTEGER 100 is
+  `22015`, `Decimal { 9999, 2 }` (99.99) is 99 with `01S07`, and
+  `Decimal { 10000, 2 }` (100.00) is `22015`.
+- `numeric_to_interval_fraction_warns` — `Decimal { 1234, 2 }` (12.34) to
+  `YEAR` and `Decimal { 15, 1 }` (1.5) to `DAY` each discard the fraction with
+  `01S07`; an integer is exact with no warning.
+- `numeric_to_interval_second_fraction` — `Decimal { 59163, 3 }` (59.163) and
+  `Decimal { 15, 1 }` (1.5) succeed with no warning; `Decimal { 12345678, 7 }`
+  (1.2345678) truncates to 234567000 with `01S07`; `Decimal { 1234567000, 9 }`
+  (1.234567000) is 234567000 with no warning.
+- `numeric_to_interval_negative_sign` — INTEGER -63 to `YEAR` sets sign 1 with
+  magnitude 63; `Decimal { -1234, 2 }` (-12.34) sets sign 1 with magnitude 12
+  and `01S07`.
+- `numeric_to_interval_whole_overflow` — INTEGER 100 and 1234,
+  `SQL_BIGINT` `i64::MIN`, and `Decimal { 123456, 2 }` (1234.56) each return
+  SQL_ERROR/`22015` with no output for every single-field target.
+- `numeric_to_interval_approximate_is_07006` — `Double(4.5)` to each
+  single-field target returns SQL_ERROR/`07006` with no output; Bit,
+  Timestamp, and Binary keep `07006`.
+- `numeric_to_interval_scope_guards` — the existing character-literal tests
+  (`every_capture_struct_matches`, `a_three_digit_leading_field_is_invalid`,
+  `unparsable_text_and_a_mismatched_qualifier_are_invalid`) stay green, and an
+  exact numeric to a multi-field target stays `07006` (current behavior; see
+  Conflicts / pending).
+
+### Expected unit-test outcomes
+
+Not replay scenarios: these are Rust `#[test]` cases. Hex is the raw 28-byte
+fixed buffer in native little-endian order, the same layout as the captured
+interval structs above. A successful conversion means SQL_SUCCESS with no
+warning unless the row names `01S07`; the indicator is 28 throughout.
+
+| Unit test | Input | Target | Expected |
+|---|---|---|---|
+| `numeric_to_interval_field_slots` | INTEGER 63 | `SQL_C_INTERVAL_YEAR` | 01000000000000003f00000000000000000000000000000000000000 |
+| same | INTEGER 11 | `SQL_C_INTERVAL_MONTH` | 0200000000000000000000000b000000000000000000000000000000 |
+| same | INTEGER 63 | `SQL_C_INTERVAL_DAY` | 03000000000000003f00000000000000000000000000000000000000 |
+| same | INTEGER 12 | `SQL_C_INTERVAL_HOUR` | 0400000000000000000000000c000000000000000000000000000000 |
+| same | INTEGER 39 | `SQL_C_INTERVAL_MINUTE` | 05000000000000000000000000000000270000000000000000000000 |
+| same | INTEGER 59 | `SQL_C_INTERVAL_SECOND` | 06000000000000000000000000000000000000003b00000000000000 |
+| `numeric_to_interval_decimal_matches_integer` | Decimal 63.00 | `SQL_C_INTERVAL_YEAR` | 01000000000000003f00000000000000000000000000000000000000 |
+| `numeric_to_interval_leading_boundary` | INTEGER 99 | `SQL_C_INTERVAL_YEAR` | 01000000000000006300000000000000000000000000000000000000 |
+| same | INTEGER 100 | any single-field | SQL_ERROR/`22015`; no output |
+| same | Decimal 99.99 | `SQL_C_INTERVAL_YEAR` | `01S07`; 01000000000000006300000000000000000000000000000000000000 |
+| same | Decimal 100.00 | any single-field | SQL_ERROR/`22015`; no output |
+| `numeric_to_interval_fraction_warns` | Decimal 12.34 | `SQL_C_INTERVAL_YEAR` | `01S07`; 01000000000000000c00000000000000000000000000000000000000 |
+| same | Decimal 1.5 | `SQL_C_INTERVAL_DAY` | `01S07`; 03000000000000000100000000000000000000000000000000000000 |
+| `numeric_to_interval_second_fraction` | Decimal 59.163 | `SQL_C_INTERVAL_SECOND` | 06000000000000000000000000000000000000003b000000c02eb709 |
+| same | Decimal 1.5 | `SQL_C_INTERVAL_SECOND` | 0600000000000000000000000000000000000000010000000065cd1d |
+| same | Decimal 1.2345678 | `SQL_C_INTERVAL_SECOND` | `01S07`; 0600000000000000000000000000000000000000010000005835fb0d |
+| same | Decimal 1.234567000 | `SQL_C_INTERVAL_SECOND` | 0600000000000000000000000000000000000000010000005835fb0d |
+| `numeric_to_interval_negative_sign` | INTEGER -63 | `SQL_C_INTERVAL_YEAR` | 01000000010000003f00000000000000000000000000000000000000 |
+| same | Decimal -12.34 | `SQL_C_INTERVAL_YEAR` | `01S07`; 01000000010000000c00000000000000000000000000000000000000 |
+| `numeric_to_interval_whole_overflow` | INTEGER 100, 1234, `i64::MIN`; Decimal 1234.56 | any single-field | SQL_ERROR/`22015`; no output |
+| `numeric_to_interval_approximate_is_07006` | Double 4.5 | any single-field | SQL_ERROR/`07006`; no output |
+| `numeric_to_interval_scope_guards` | character literals; exact numeric to a multi-field target | interval targets | existing tests unchanged; multi-field `07006` |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new; this is a converter unit test.
+- Replay test location and scenario filter: none. The SQL Server baseline
+  replay (`cargo test -p flex-odbc-test-harness -- --test-threads=1` and
+  `--replay`), the golden set pin, `REQUIRED_SCENARIOS`, the baseline JSON, and
+  the CSVs are unaffected.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Classification: host-local unit-test-only; no `replay`/`portability` value is
+  added because no `ScenarioDefinition` exists for this contract.
+- Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::interval`
+  (PowerShell), plus the existing `odbc::convert` tests.
+- Close-out: the architect records any `docs/deferred.md` follow-up; the tester
+  does not edit it.
+
+### Conflicts / pending
+
+- **Multi-field targets.** The SQL to C: Numeric table lists the multi-field
+  interval C types with only "Whole part of number truncated" and `22015`, and
+  no success row, which reads as "a plain numeric has no representation in a
+  multi-field interval". This slice is scoped to the six single-field targets
+  and keeps the current `07006` for multi-field targets, as the plan directs;
+  no test asserts the multi-field pair. The architect can schedule the
+  multi-field rule separately.
+- **Fractional outcome for a non-SECOND single-field target.** The table's
+  warning test says "Fractional seconds portion truncated" although `YEAR`,
+  `MONTH`, `DAY`, `HOUR`, and `MINUTE` have no seconds field. The task decision
+  is to discard any nonzero fraction with `01S07` (the row's only fractional
+  outcome) and to truncate toward zero rather than round, matching the
+  reference's "truncated" wording and the driver-defined rounding note. No
+  capture can exercise it.
+- **C structure fraction units.** The reference does not state the
+  `SQL_DAY_SECOND_STRUCT.fraction` unit; the SQL Server capture writes `.163` as
+  163000000, so the host uses nanoseconds. The Interval Data Type Precision
+  example ("123456 in the fraction field ... .123456") describes the SQL
+  interval type's seconds-precision digits, not the captured C structure.
+- **Negative zero.** A negative source whose truncated magnitude is zero (for
+  example `-0.5` to `DAY`) has no reference-defined sign; the contract writes
+  sign 0 and no test asserts it.
