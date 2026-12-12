@@ -2,6 +2,7 @@
 
 ## Reference
 - https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/unicode-function-arguments?view=sql-server-ver17
 
 ## Reference digest
 Verbatim from the page above. Do not paraphrase.
@@ -60,6 +61,31 @@ unless noted otherwise.
 - *BufferLength* [Input] Number of characters in the \**OutStatementText* buffer. Past versions of this documentation mistakenly implied that this count of characters must be even if the value returned in \**InStatementText* is a Unicode string (when calling **SQLNativeSqlW**). There is no such a restriction. For optimal interoperability, driver writers should expect any count of characters to be passed to this function, while application writers are recommended to always use an even count.
 - *TextLength2Ptr* [Output] Pointer to a buffer in which to return the total number of characters (excluding null-termination) available to return in \**OutStatementText*. If the number of characters available to return is greater than or equal to *BufferLength*, the translated SQL string in \**OutStatementText* is truncated to *BufferLength* minus the length of a null-termination character.
 
+### Count-of-characters (ANSI versus Unicode)
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/unicode-function-arguments?view=sql-server-ver17
+(fetched 2026-12-12); the page lists `SQLNativeSql` among the ODBC API
+functions that support both ANSI and Unicode versions:
+
+> Count-of-characters refers to the number of bytes (octets) for ANSI
+> functions and the number of WCHAR (16-bit words) for UNICODE functions. In
+> particular, a double-byte character sequence (DBCS) or a multibyte character
+> sequence (MBCS) can be composed of multiple bytes. A UTF-16 Unicode
+> character sequence can be composed of multiple WCHARs.
+
+### Settled ANSI length rule
+
+The function page calls `TextLength1`, `BufferLength`, and `TextLength2Ptr`
+"characters". The definition above fixes what that means for the ANSI
+entrypoint: the count is bytes (octets) in the active code page, so a DBCS or
+MBCS character counts as its multiple bytes. `BufferLength` is the byte
+capacity of the `SQLCHAR` buffer (at most `BufferLength - 1` bytes plus a NUL
+terminator), and `TextLength2Ptr` is the untruncated byte count. There is no
+separate code-point count to reconcile: the ANSI byte count is the reference's
+character count. The wide form counts `SQLWCHAR` (16-bit) units and is
+specified in `sql-native-sql-w.md`.
+
 ## Scenarios
 - `native_sql_passthrough` - a plain statement is returned unchanged with `SQL_NTS`.
 - `native_sql_explicit_length_prefix` - an explicit `TextLength1` selects a prefix of the buffer.
@@ -78,8 +104,16 @@ unless noted otherwise.
 - `native_sql_after_free` - a disconnected-then-freed DBC is `SQL_INVALID_HANDLE` (DM).
 - `native_sql_escape_clause` - captures the SQL Server text for an ODBC escape clause (reference-only; the text is not asserted).
 
-ANSI lengths count bytes in the active code page. The captures use ASCII, so
-bytes equal the reference's characters; non-ASCII behavior is not pinned.
+The ANSI lengths are byte counts in the active code page, the reference's ANSI
+count-of-characters (see the settled rule above). The checked-in captures use
+ASCII, where bytes and characters coincide; on a DBCS or MBCS active code page
+a single character spans multiple counted bytes, and truncation keeps the
+first `BufferLength - 1` bytes plus a NUL and may therefore split a multibyte
+sequence at a byte boundary. The capture host runs a single-byte active code
+page ('中' encodes to '?' and the call reports `TextLength2Ptr` 10), so a
+multibyte character is not representable in it and no multibyte capture can
+discriminate the byte count from a code-point count here. The reference fixes
+the rule, so no capture is needed to settle it and no scenario is added for it.
 
 ## Expected outcomes
 | Call | Return | SQLSTATE | Match |
@@ -108,9 +142,9 @@ buffer, and `null` plus `textLength` for the null-output calls. The untruncated
 length for `SELECT 1` is 8.
 
 ## Replay plan
-- `DriverApi` methods needed: `native_sql(handle: SQLHDBC, text: Option<&mut [u8]>, text_length: SQLINTEGER, buffer_length: SQLINTEGER, null_output: bool) -> (SQLRETURN, Option<String>, SQLINTEGER)`. The ANSI DBC call takes the connection handle, the input text, `TextLength1`, `BufferLength`, and the null-output flag, and returns the return code, the decoded text that fits, and the untruncated `TextLength2Ptr`. There is no wide form in this task.
-- Replay test location and scenario filter: `test-harness/src/function_baseline_replay.rs` dispatch arm for `SQLNativeSql`; the `native_sql_*` scenarios run in `--replay` and in `cargo test -p flex-odbc-test-harness`.
-- `PENDING_REPLAY` entries this spec adds or removes (with reasons): none added. `SQLNativeSql` is a known capture call but not in `SUPPORTED_CALLS`, so the 10 flex/portable scenarios auto-pend on the missing entrypoint.
+- `DriverApi` methods needed: `native_sql(handle: SQLHDBC, text: Option<&mut [u8]>, text_length: SQLINTEGER, buffer_length: SQLINTEGER, null_output: bool) -> (SQLRETURN, Option<String>, SQLINTEGER)`. The ANSI DBC call takes the connection handle, the input bytes, `TextLength1`, `BufferLength`, and the null-output flag, and returns the return code, the decoded text that fits, and the untruncated byte `TextLength2Ptr`. The replay passes the JSON string's raw UTF-8 bytes, which equal the capture tool's active-code-page (`AnsiCodePage`) bytes for these ASCII scenarios; a future non-ASCII replay scenario would need the active-code-page encoder before comparing.
+- Replay test location and scenario filter: `test-harness/src/function_baseline_replay.rs` dispatch arm for `SQLNativeSql`; `SQLNativeSql` is in `SUPPORTED_CALLS`, and the `native_sql_*` scenarios run in `--replay` and in `cargo test -p flex-odbc-test-harness`.
+- `PENDING_REPLAY` entries this spec adds or removes (with reasons): none added or removed. All 10 flex/portable scenarios are in the golden `replayable_scenarios_are_the_expected_set` list and replay green against the byte-counting host.
 - Assertions: `step_matches`.
 
 Per-scenario outcome: `native_sql_passthrough`, `native_sql_explicit_length_prefix`,
@@ -118,12 +152,13 @@ Per-scenario outcome: `native_sql_passthrough`, `native_sql_explicit_length_pref
 `native_sql_truncated`, `native_sql_zero_buffer_length`,
 `native_sql_null_output`, `native_sql_negative_buffer_length_null_output`,
 `native_sql_unconnected_connection`, and `native_sql_after_disconnect` are
-flex/portable and auto-pending on the `SQLNativeSql` replay mapping (they turn
-green with the `DriverApi::native_sql` arm and can be removed from the pending
-set). `native_sql_null_input`, `native_sql_negative_text_length`,
-`native_sql_negative_buffer_length`, `native_sql_null_handle`, and
-`native_sql_after_free` are flex/dm and never replay.
-`native_sql_escape_clause` is capture-only/server and never replays.
+flex/portable and golden (green). `native_sql_null_input`,
+`native_sql_negative_text_length`, `native_sql_negative_buffer_length`,
+`native_sql_null_handle`, and `native_sql_after_free` are flex/dm and never
+replay. `native_sql_escape_clause` is capture-only/server and never replays.
+No scenario is added by this revision: the host's single-byte active code page
+cannot represent a multibyte character, so a discriminating capture is not
+possible here.
 
 ## Conflicts / pending
 - The reference's Comments show a SQL Server driver "might return" a translated
@@ -131,8 +166,17 @@ set). `native_sql_null_input`, `native_sql_negative_text_length`,
   (SQLSRV32.DLL 10.00.26100) returned the escape clause unchanged. "Might return"
   is illustrative, not normative, so this is not a conflict; the capture is
   recorded as capture-only/server and its text is never asserted.
-- The reference measures `TextLength1`/`BufferLength` in characters; the ANSI
-  entrypoint's lengths count bytes in the active code page. ASCII captures keep
-  bytes equal to characters, so non-ASCII behavior is not pinned.
-- Pending replay dependency: `DriverApi::native_sql` and its `SQLNativeSql`
-  dispatch arm do not exist yet; the 10 flex/portable scenarios auto-pend.
+- The function page says "characters", but the ODBC Unicode Function Arguments
+  page defines count-of-characters as bytes (octets) for ANSI functions, DBCS
+  and MBCS characters included. The host's ANSI byte counts are therefore the
+  reference behavior, not a deviation; the 2026-12-05 `docs/deferred.md` entry
+  ("ANSI SQLNativeSql lengths are bytes, not the reference's characters") is
+  resolved by that definition and should be closed with no driver change.
+- The capture host runs a single-byte active code page ('中' encodes to '?' and
+  the call reports `TextLength2Ptr` 10), so the requested multibyte capture
+  cannot discriminate bytes from code points here. The reference settles the
+  rule, so this is not a `PENDING_REPLAY` item and no scenario is added. A
+  future DBCS or UTF-8 active-code-page host could add one without changing
+  the host expectation; the replay also passes the JSON input as raw UTF-8
+  bytes today, which would need the active-code-page encoder for such a
+  scenario.
