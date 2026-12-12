@@ -637,13 +637,13 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
 | `connect_attr_forwarded_packet_size` | A pre-connect value stores and reads back; a post-connect set is `HY011`, sends no frame, and leaves the value unchanged. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_quiet_mode` | A pointer-width value round-trips and `BufferLength` is ignored on get. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_catalog` | Set/get `CURRENT_CATALOG` text through the sidecar (report lines); unset get is `SQL_NO_DATA`; null `HY009`; a bad application length `HY090`; an empty string stores and reads back length 0; truncation `01004`; a set with a pending result is host `24000` with no frame. | none / portable | SDK + ABI |
-| `connect_attr_forwarded_autocommit` | `SQL_AUTOCOMMIT_ON` stores and reads back; off is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_txn_isolation` | `SQL_TXN_READ_COMMITTED` stores and reads back; the other defined levels are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_async_enable` | Off stores and reads back; on is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_disconnect_behavior` | `SQL_DRIVER_NOPROMPT` stores and reads back; the other defined modes are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_autocommit` | `SQL_AUTOCOMMIT_ON` stores and reads back; off is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_txn_isolation` | `SQL_TXN_READ_COMMITTED` stores and reads back; the other defined levels are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_async_enable` | Off stores and reads back; on is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_disconnect_behavior` | `SQL_DRIVER_NOPROMPT` stores and reads back; the other defined modes are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_auto_ipd` | Set is `HY092` (read-only); get is 0. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_unsupported` | `METADATA_ID` and the seven trace/trace-file/translation/cursor-library/enlistment ids are `HYC00` on set and get. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_unknown` | An unknown identifier, `SQL_ATTR_QUERY_TIMEOUT` (0), and the other ODBC 2.x statement ids at connection scope are `HY092` on set and get. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_unsupported` | `METADATA_ID` and the seven trace/trace-file/translation/cursor-library/enlistment ids are `HYC00` on set and get. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_unknown` | An unknown identifier, `SQL_ATTR_QUERY_TIMEOUT` (0), and the other ODBC 2.x statement ids at connection scope are `HY092` on set and get. | none / portable | SDK + ABI |
 | `connect_attr_connection_dead_host_owned` | Get is `SQL_CD_FALSE` while connected and `SQL_CD_TRUE` on an allocated-but-unconnected DBC and after disconnect; set is `HY092`; neither adds a report line. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_before_connect_and_after_disconnect` | Forwarded values set on the allocated DBC before `SQLDriverConnect` read back after `SQLDisconnect`; a second connection has an independent store. | none / portable | SDK + ABI |
 | `connect_attr_sidecar_failure_set` | With `MOCK_SIDECAR_MODE=set-attribute-fail`, a host-legal forwarded connection set returns the mock's `SQL_ERROR`/SQLSTATE and message, proving the host maps the reply. | none / portable | SDK |
