@@ -55,6 +55,27 @@ public class CsvBackendTests
     }
 
     [Fact]
+    public void AcceptsTheIntegratedMarker()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+
+        foreach (bool allowUi in new[] { false, true })
+        {
+            OperationResponse reply = backend.Connect(
+                connectionId,
+                "DSN=mock;Trusted_Connection=yes",
+                new AuthMaterial
+                {
+                    Integrated = new IntegratedAuth { AllowUi = allowUi },
+                });
+
+            Assert.True(reply.Success, reply.ErrorMessage);
+            Assert.Equal(allowUi, backend.IntegratedAllowUiForTest(connectionId));
+        }
+    }
+
+    [Fact]
     public void RejectsFailingConnectionString()
     {
         CsvBackend backend = FixtureData.Backend();

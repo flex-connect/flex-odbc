@@ -36,6 +36,9 @@ pub struct Sidecar {
     /// Auth capability bits from the handshake (ADR 0009 decision 4).
     supports_auth_material: AtomicBool,
     supports_auth_config: AtomicBool,
+    /// Whether the sidecar can run the Windows integrated SSPI exchange
+    /// (ADR 0011 decision 4). Meaningful only with `supports_auth_material`.
+    supports_integrated_auth: AtomicBool,
     /// Whether the sidecar understands mid-session `refresh_auth` (ADR 0009
     /// decision 6).
     supports_auth_refresh: AtomicBool,
@@ -70,6 +73,7 @@ impl Sidecar {
             transport,
             supports_auth_material: AtomicBool::new(false),
             supports_auth_config: AtomicBool::new(false),
+            supports_integrated_auth: AtomicBool::new(false),
             supports_auth_refresh: AtomicBool::new(false),
             supports_static_cursor: AtomicBool::new(false),
             supports_output_parameters: AtomicBool::new(false),
@@ -117,6 +121,8 @@ impl Sidecar {
             .store(capabilities.supports_auth_material, Ordering::Release);
         self.supports_auth_config
             .store(capabilities.supports_auth_config, Ordering::Release);
+        self.supports_integrated_auth
+            .store(capabilities.supports_integrated_auth, Ordering::Release);
     }
 
     /// Record whether the handshake reply advertised mid-session refresh.
@@ -135,6 +141,7 @@ impl Sidecar {
         AuthCapabilities {
             supports_auth_material: self.supports_auth_material.load(Ordering::Acquire),
             supports_auth_config: self.supports_auth_config.load(Ordering::Acquire),
+            supports_integrated_auth: self.supports_integrated_auth.load(Ordering::Acquire),
         }
     }
 
@@ -536,6 +543,7 @@ pub fn run_handshake(
             supports_static_cursor: true,
             supports_auth_refresh: true,
             supports_output_parameters: true,
+            supports_integrated_auth: true,
         }),
         deadline,
     );
@@ -548,6 +556,7 @@ pub fn run_handshake(
             sidecar.set_auth_capabilities(AuthCapabilities {
                 supports_auth_material: hello.supports_auth_material,
                 supports_auth_config: hello.supports_auth_config,
+                supports_integrated_auth: hello.supports_integrated_auth,
             });
         }
         Ok(response::Body::Hello(hello)) => {
@@ -929,6 +938,7 @@ mod tests {
             transport: TransportRuntime::from_parts(Box::new(RecordingAbort(aborts)), writer),
             supports_auth_material: std::sync::atomic::AtomicBool::new(false),
             supports_auth_config: std::sync::atomic::AtomicBool::new(false),
+            supports_integrated_auth: std::sync::atomic::AtomicBool::new(false),
             supports_auth_refresh: std::sync::atomic::AtomicBool::new(false),
             supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
             supports_output_parameters: std::sync::atomic::AtomicBool::new(false),

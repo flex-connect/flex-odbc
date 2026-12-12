@@ -132,6 +132,9 @@ public final class CsvBackend implements SidecarBackend {
     private final Set<Long> nocount = new HashSet<>();
     // The access token held per open connection after a refresh.
     private final Map<Long, HeldToken> tokens = new HashMap<>();
+
+    /** The allow_ui value acknowledged from each connection's integrated marker. */
+    private final Map<Long, Boolean> integratedAllowUi = new HashMap<>();
     // Forwarded statement attribute values stored by the sample policy, keyed
     // by statement and raw SQL_ATTR_* identifier.
     private final Map<Key, Map<Integer, Long>> statementAttributes = new HashMap<>();
@@ -240,10 +243,15 @@ public final class CsvBackend implements SidecarBackend {
                 return ResponseFactory.failure("HY000", error);
             }
             if (auth.getKindCase() != AuthMaterial.KindCase.ANONYMOUS
-                    && auth.getKindCase() != AuthMaterial.KindCase.BASIC) {
+                    && auth.getKindCase() != AuthMaterial.KindCase.BASIC
+                    && auth.getKindCase() != AuthMaterial.KindCase.INTEGRATED) {
                 return ResponseFactory.failure(
                     "28000",
-                    "the sample accepts only anonymous or Basic authentication");
+                    "the sample accepts only anonymous, Basic, or integrated authentication");
+            }
+            if (auth.getKindCase() == AuthMaterial.KindCase.INTEGRATED) {
+                // Recorded only: the CSV backend never prompts or runs SSPI.
+                integratedAllowUi.put(connectionId, auth.getIntegrated().getAllowUi());
             }
             connections.put(connectionId, Boolean.TRUE);
             return ResponseFactory.success(connectionId);
@@ -279,6 +287,9 @@ public final class CsvBackend implements SidecarBackend {
             case API_KEY:
                 return material.getApiKey().getValue().isEmpty()
                     ? "ApiKey.value is empty" : null;
+            case INTEGRATED:
+                // The marker is acknowledged, not authenticated: no SSPI.
+                return null;
             case OAUTH2:
                 if (material.getOauth2().getAccessToken().isEmpty()) {
                     return "OAuth2.access_token is empty";
@@ -307,6 +318,7 @@ public final class CsvBackend implements SidecarBackend {
             activeStatement.remove(connectionId);
             nocount.remove(connectionId);
             dropToken(connectionId);
+            integratedAllowUi.remove(connectionId);
             return ResponseFactory.success(connectionId);
         }
         return ResponseFactory.failure("08003", "connection not open");
@@ -324,6 +336,7 @@ public final class CsvBackend implements SidecarBackend {
         nocount.remove(connectionId);
         connectionAttributes.remove(connectionId);
         dropToken(connectionId);
+        integratedAllowUi.remove(connectionId);
         return ResponseFactory.success(connectionId);
     }
 
@@ -350,6 +363,11 @@ public final class CsvBackend implements SidecarBackend {
     /** The held token for a connection; used by tests. */
     HeldToken heldToken(long connectionId) {
         return tokens.get(connectionId);
+    }
+
+    /** The recorded integrated allow_ui value; used by tests. */
+    public Boolean integratedAllowUi(long connectionId) {
+        return integratedAllowUi.get(connectionId);
     }
 
     @Override

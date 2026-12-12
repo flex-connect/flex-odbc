@@ -72,14 +72,17 @@ The harness sets the variable to `test-data` for every sidecar it starts.
 
 ## Data-source authentication
 
-The sidecar advertises `supports_auth_material` and `supports_auth_config` in
-its hello reply (ADR 0009). It answers `auth_config` with anonymous and Basic
-as the accepted methods and no required family, and `connect` accepts
-`AnonymousAuth` or `BasicAuth`; any other received family is rejected with
-`28000`. A malformed `AuthMaterial` (no single kind, an empty required field,
-or a non-`Bearer` token type) is `HY000`. When the host sends no `auth` field,
-the sample parses credentials from the connection string. The sidecar never
-logs the connection string or the material.
+The sidecar advertises `supports_auth_material`, `supports_auth_config`, and
+`supports_integrated_auth` in its hello reply (ADR 0009, ADR 0011). It answers
+`auth_config` with anonymous, Basic, and integrated as the accepted methods
+and no required family, and `connect` accepts `AnonymousAuth`, `BasicAuth`, or
+`IntegratedAuth`; any other received family is rejected with `28000`. The
+integrated marker is acknowledged only: the CSV backend records its `allow_ui`
+value and performs no real SSPI exchange or credential prompt (ADR 0011
+decision 2). A malformed `AuthMaterial` (no single kind, an empty required
+field, or a non-`Bearer` token type) is `HY000`. When the host sends no `auth`
+field, the sample parses credentials from the connection string. The sidecar
+never logs the connection string or the material.
 
 ## Test
 

@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 
 use flex_odbc_proto::{
     AnonymousAuth, ApiKeyAuth, AuthConfigRequest, AuthConfigResponse, AuthMaterial, AuthMethod,
-    BasicAuth, BearerAuth, OAuth2Auth, OAuth2Provider, OAuth2TokenResponseFields, UidOnlyAuth,
-    auth_material,
+    BasicAuth, BearerAuth, IntegratedAuth, OAuth2Auth, OAuth2Provider, OAuth2TokenResponseFields,
+    UidOnlyAuth, auth_material,
 };
 
 use crate::oauth::browser::BrowserLauncher;
@@ -160,6 +160,7 @@ impl AuthError {
 /// The credential family inferred from the connection string.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Family {
+    Integrated,
     OAuth2,
     ApiKey,
     Bearer,
@@ -169,14 +170,18 @@ pub enum Family {
 }
 
 impl Family {
-    /// Whether the family needs a secret the legacy connection-string path
-    /// cannot deliver without `supports_auth_material`.
+    /// Whether the family needs a secret or exchange the legacy
+    /// connection-string path cannot deliver without `supports_auth_material`.
     pub fn requires_auth_material(self) -> bool {
-        matches!(self, Self::OAuth2 | Self::ApiKey | Self::Bearer)
+        matches!(
+            self,
+            Self::Integrated | Self::OAuth2 | Self::ApiKey | Self::Bearer
+        )
     }
 
     pub fn method(self) -> AuthMethod {
         match self {
+            Self::Integrated => AuthMethod::Integrated,
             Self::OAuth2 => AuthMethod::Oauth2,
             Self::ApiKey => AuthMethod::ApiKey,
             Self::Bearer => AuthMethod::Bearer,
@@ -188,6 +193,7 @@ impl Family {
 
     pub fn name(self) -> &'static str {
         match self {
+            Self::Integrated => "integrated",
             Self::OAuth2 => "oauth2",
             Self::ApiKey => "api_key",
             Self::Bearer => "bearer",
@@ -203,6 +209,7 @@ impl Family {
 pub struct AuthCapabilities {
     pub supports_auth_material: bool,
     pub supports_auth_config: bool,
+    pub supports_integrated_auth: bool,
 }
 
 impl AuthCapabilities {
@@ -214,6 +221,12 @@ impl AuthCapabilities {
     /// `ConnectRequest.auth` is gated by the material bit alone.
     pub fn sends_connect_auth(self) -> bool {
         self.supports_auth_material
+    }
+
+    /// `IntegratedAuth` needs both the material bit and the integrated bit; a
+    /// bit set without the material bit is ignored (ADR 0011 decision 4).
+    pub fn sends_integrated_auth(self) -> bool {
+        self.supports_auth_material && self.supports_integrated_auth
     }
 }
 
@@ -238,6 +251,11 @@ pub enum Selection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ResolvedAuth {
     Anonymous,
+    /// Windows integrated authentication: the host sends only the policy flag
+    /// and the sidecar owns the exchange and the identity (ADR 0011 §2).
+    Integrated {
+        allow_ui: bool,
+    },
     Basic {
         user: String,
         password: Secret<String>,
@@ -267,6 +285,9 @@ impl ResolvedAuth {
     pub fn into_material(self) -> AuthMaterial {
         let kind = match self {
             Self::Anonymous => auth_material::Kind::Anonymous(AnonymousAuth {}),
+            Self::Integrated { allow_ui } => {
+                auth_material::Kind::Integrated(IntegratedAuth { allow_ui })
+            }
             Self::Basic { user, password } => auth_material::Kind::Basic(BasicAuth {
                 user,
                 password: password.expose().clone(),
@@ -342,13 +363,113 @@ fn reject_removed_keys(connection_string: &ConnectionString) -> Result<(), AuthE
     Ok(())
 }
 
+/// The two Windows integrated selectors (ADR 0011 decision 1). They are the
+/// same values under either spelling.
+const INTEGRATED_KEYS: [&str; 2] = ["Trusted_Connection", "Integrated Security"];
+
+/// The five recognized certificate selectors (ADR 0011 decisions 1 and 10).
+/// Certificate authentication is deferred, so any of these fails closed.
+const CERTIFICATE_KEYS: [&str; 5] = [
+    "CertificateStore",
+    "CertificateThumbprint",
+    "CertificateFile",
+    "CertificateKeyFile",
+    "CertificatePassword",
+];
+
+/// Whether an integrated selector value is truthy, falsey, or invalid.
+///
+/// Truthy tokens are `yes`, `true`, `sspi`, and `1`; falsey tokens are `no`,
+/// `false`, `0`, and empty. Comparison is ASCII case-insensitive after trimming
+/// ASCII whitespace.
+fn integrated_value(value: &str) -> Option<bool> {
+    match value.trim_matches(|character: char| character.is_ascii_whitespace()) {
+        value if value.eq_ignore_ascii_case("yes") => Some(true),
+        value if value.eq_ignore_ascii_case("true") => Some(true),
+        value if value.eq_ignore_ascii_case("sspi") => Some(true),
+        "1" => Some(true),
+        value if value.eq_ignore_ascii_case("no") => Some(false),
+        value if value.eq_ignore_ascii_case("false") => Some(false),
+        "0" => Some(false),
+        "" => Some(false),
+        _ => None,
+    }
+}
+
+/// Infer Windows integrated authentication from its two selectors.
+///
+/// Returns `Ok(false)` when neither key selects integrated. A recognized key
+/// with an unknown value is `IM001`; a truthy key whose peer is present and
+/// falsey is also `IM001` (the keys disagree). Both truthy agree on integrated;
+/// both falsey or empty are ignored.
+fn infer_integrated(connection_string: &ConnectionString) -> Result<bool, AuthError> {
+    let mut truthy = false;
+    let mut falsey_key: Option<&str> = None;
+    for key in INTEGRATED_KEYS {
+        let Some(value) = connection_string.get(key) else {
+            continue;
+        };
+        let Some(selected) = integrated_value(value) else {
+            return Err(AuthError::config(format!(
+                "the '{key}' value is invalid; use yes, true, sspi, 1, no, false, 0, or an empty value"
+            )));
+        };
+        if selected {
+            truthy = true;
+        } else {
+            falsey_key = Some(key);
+        }
+    }
+    if truthy {
+        if let Some(key) = falsey_key {
+            let other = INTEGRATED_KEYS
+                .iter()
+                .find(|candidate| !candidate.eq_ignore_ascii_case(key))
+                .copied()
+                .unwrap_or(key);
+            return Err(AuthError::config(format!(
+                "'{other}' and '{key}' disagree on Windows integrated authentication"
+            )));
+        }
+        return Ok(true);
+    }
+    Ok(false)
+}
+
+/// Reject the deferred certificate family. Any recognized certificate key is a
+/// configuration defect because certificate authentication is not implemented
+/// (ADR 0011 decisions 1 and 10). It never falls through to a weaker family.
+fn reject_certificate_keys(connection_string: &ConnectionString) -> Result<(), AuthError> {
+    for (key, _) in connection_string.iter() {
+        if let Some(recognized) = CERTIFICATE_KEYS
+            .iter()
+            .find(|candidate| key.eq_ignore_ascii_case(candidate))
+        {
+            return Err(AuthError::config(format!(
+                "certificate authentication is not implemented; '{recognized}' selects the deferred certificate family"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Infer the credential family from a completed connection string.
 ///
 /// Removed credential keys are rejected before inference. Keys are ASCII
 /// case-insensitive and the parser keeps the first occurrence. Empty values
 /// count as absent for the bare credential keys but not for `UID`/`PWD`.
+///
+/// Integrated is the highest-precedence family. Certificate authentication is
+/// deferred and fails closed; that check sits between integrated and OAuth2.
 pub fn infer_family(connection_string: &ConnectionString) -> Result<Family, AuthError> {
     reject_removed_keys(connection_string)?;
+    let integrated = infer_integrated(connection_string)?;
+    // Integrated and certificate are peer identity selectors; the v1 wire
+    // carries one, so both selected is `IM001` (ADR 0011 decision 1).
+    reject_certificate_keys(connection_string)?;
+    if integrated {
+        return Ok(Family::Integrated);
+    }
     if has_non_empty_oauth2_key(connection_string) {
         return Ok(Family::OAuth2);
     }
@@ -408,6 +529,9 @@ pub fn build_material(
 ) -> Result<ResolvedAuth, AuthError> {
     let resolved = match family {
         Family::Anonymous => ResolvedAuth::Anonymous,
+        // The completion mode supplies `allow_ui`; a direct build defaults to
+        // the non-interactive policy it can never violate.
+        Family::Integrated => ResolvedAuth::Integrated { allow_ui: false },
         Family::Basic => ResolvedAuth::Basic {
             user: connection_string.get("UID").unwrap_or_default().to_owned(),
             password: Secret::new(connection_string.get("PWD").unwrap_or_default().to_owned()),
@@ -452,6 +576,15 @@ pub fn build_material(
     Ok(resolved)
 }
 
+/// Build the integrated marker for a connect completion mode.
+///
+/// The completion mode is the only input: the sidecar owns the SSPI exchange
+/// and the identity, so `IntegratedAuth` carries no token, user, or credential
+/// (ADR 0011 decisions 2-3).
+pub fn integrated_material(allow_ui: bool) -> AuthMaterial {
+    ResolvedAuth::Integrated { allow_ui }.into_material()
+}
+
 /// Build, convert, and validate one wire material.
 pub fn build_validated_material(
     family: Family,
@@ -483,6 +616,7 @@ pub fn validate_material(material: &AuthMaterial) -> Result<(), AuthError> {
     };
     match kind {
         auth_material::Kind::Anonymous(_) => Ok(()),
+        auth_material::Kind::Integrated(_) => Ok(()),
         auth_material::Kind::Basic(basic) => require(&basic.user, "Basic.user"),
         auth_material::Kind::UidOnly(uid_only) => require(&uid_only.user, "UidOnly.user"),
         auth_material::Kind::Bearer(bearer) => require(&bearer.token, "Bearer.token"),
@@ -545,6 +679,9 @@ pub fn merge_selection(
 
     match required {
         AuthMethod::Unspecified | AuthMethod::Anonymous => Ok(Selection::Family(Family::Anonymous)),
+        // No application family key and the sidecar requires integrated: the
+        // host selects it and applies the completion-mode `allow_ui` policy.
+        AuthMethod::Integrated => Ok(Selection::Family(Family::Integrated)),
         AuthMethod::Oauth2 => {
             let provider = reply.oauth2.clone().ok_or_else(|| {
                 AuthError::config("the sidecar requires OAuth2 but supplied no provider metadata")
@@ -577,6 +714,7 @@ fn method_name(method: AuthMethod) -> &'static str {
         AuthMethod::Bearer => "bearer",
         AuthMethod::ApiKey => "api_key",
         AuthMethod::Oauth2 => "oauth2",
+        AuthMethod::Integrated => "integrated",
     }
 }
 
@@ -634,14 +772,17 @@ pub fn merge_provider_defaults(
 ///
 /// The host never adds a resolved or sidecar-supplied secret to the echo: the
 /// completed application string is returned with every supplied
-/// `OAuth2AccessToken`, `OAuth2RefreshToken`, and `OAuth2ClientSecret` value
-/// replaced by `***` (key names and separators unchanged). Every other value,
-/// including `PWD`, is echoed unchanged (ADR 0009 decision 9).
+/// `OAuth2AccessToken`, `OAuth2RefreshToken`, `OAuth2ClientSecret`, and
+/// `CertificatePassword` value replaced by `***` (key names and separators
+/// unchanged). Every other value, including `PWD` and the non-secret
+/// integrated selectors, is echoed unchanged (ADR 0009 decision 9, ADR 0011
+/// decision 9).
 pub fn echo_connection_string(completed: &str) -> String {
-    const SECRET_KEYS: [&str; 3] = [
+    const SECRET_KEYS: [&str; 4] = [
         "OAuth2AccessToken",
         "OAuth2RefreshToken",
         "OAuth2ClientSecret",
+        "CertificatePassword",
     ];
     fn is_blank(byte: u8) -> bool {
         matches!(byte, b' ' | b'\t')
@@ -1530,6 +1671,7 @@ mod tests {
     fn material_kind(material: &AuthMaterial) -> &'static str {
         match material.kind.as_ref().expect("kind") {
             auth_material::Kind::Anonymous(_) => "anonymous",
+            auth_material::Kind::Integrated(_) => "integrated",
             auth_material::Kind::Basic(_) => "basic",
             auth_material::Kind::UidOnly(_) => "uid_only",
             auth_material::Kind::Bearer(_) => "bearer",
@@ -1619,6 +1761,214 @@ mod tests {
             auth_material::Kind::Bearer(bearer) => assert_eq!(bearer.token, "first"),
             other => panic!("expected Bearer, got {other:?}"),
         }
+    }
+
+    // --- Windows integrated inference (ADR 0011 decision 1) ---
+
+    #[test]
+    fn integrated_is_the_highest_precedence_family() {
+        let all = cs(
+            "Trusted_Connection=yes;OAuth2AccessToken=t;ApiKey=k;ApiKeyName=x;\
+             AccessToken=b;UID=u;PWD=p",
+        );
+        assert_eq!(infer_family(&all), Ok(Family::Integrated));
+    }
+
+    #[test]
+    fn trusted_connection_and_integrated_security_both_select_integrated() {
+        assert_eq!(
+            infer_family(&cs("Trusted_Connection=yes")),
+            Ok(Family::Integrated)
+        );
+        assert_eq!(
+            infer_family(&cs("Integrated Security=sspi")),
+            Ok(Family::Integrated)
+        );
+    }
+
+    #[test]
+    fn integrated_tokens_are_ascii_case_insensitive_after_trimming() {
+        for token in [" YES ", "True", "SSPI", "1"] {
+            let text = format!("Trusted_Connection={token}");
+            assert_eq!(
+                infer_family(&cs(&text)),
+                Ok(Family::Integrated),
+                "{token:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn falsey_integrated_values_are_not_selectors() {
+        for value in ["no", "false", "0", ""] {
+            let text = format!("Trusted_Connection={value}");
+            assert_eq!(infer_family(&cs(&text)), Ok(Family::Anonymous), "{value:?}");
+        }
+        assert_eq!(
+            infer_family(&cs("Trusted_Connection=no;UID=u;PWD=p")),
+            Ok(Family::Basic)
+        );
+        assert_eq!(
+            infer_family(&cs("Integrated Security=false;UID=u")),
+            Ok(Family::UidOnly)
+        );
+    }
+
+    #[test]
+    fn unknown_integrated_value_is_im001() {
+        for text in ["Trusted_Connection=maybe", "Integrated Security=enabled"] {
+            let error = infer_family(&cs(text)).expect_err(text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+            assert!(
+                text.split('=')
+                    .next()
+                    .is_some_and(|key| error.message.contains(key)),
+                "{text}: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn disagreeing_integrated_keys_are_im001() {
+        for text in [
+            "Trusted_Connection=yes;Integrated Security=no",
+            "Trusted_Connection=0;Integrated Security=sspi",
+        ] {
+            let error = infer_family(&cs(text)).expect_err(text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+        }
+    }
+
+    #[test]
+    fn both_truthy_integrated_keys_agree() {
+        assert_eq!(
+            infer_family(&cs("Trusted_Connection=yes;Integrated Security=true")),
+            Ok(Family::Integrated)
+        );
+    }
+
+    #[test]
+    fn both_falsey_integrated_keys_are_ignored() {
+        assert_eq!(
+            infer_family(&cs("Trusted_Connection=no;Integrated Security=")),
+            Ok(Family::Anonymous)
+        );
+        assert_eq!(
+            infer_family(&cs(
+                "Trusted_Connection=0;Integrated Security=false;UID=u;PWD=p"
+            )),
+            Ok(Family::Basic)
+        );
+    }
+
+    #[test]
+    fn integrated_ignores_lower_family_keys_without_error() {
+        let connection = cs(
+            "Trusted_Connection=yes;UID=ignored-user;PWD=ignored-password;\
+             OAuth2AccessToken=ignored-oauth;OAuth2ClientId=ignored-client;\
+             AccessToken=ignored-bearer;ApiKey=ignored-api;ApiKeyName=ignored-name",
+        );
+        assert_eq!(infer_family(&connection), Ok(Family::Integrated));
+        let material =
+            build_validated_material(Family::Integrated, &connection).expect("integrated material");
+        match material.kind.as_ref().expect("kind") {
+            auth_material::Kind::Integrated(integrated) => assert!(!integrated.allow_ui),
+            other => panic!("expected Integrated, got {other:?}"),
+        }
+        let debug = format!("{material:?}");
+        for ignored in [
+            "ignored-user",
+            "ignored-password",
+            "ignored-oauth",
+            "ignored-bearer",
+            "ignored-api",
+        ] {
+            assert!(!debug.contains(ignored), "{ignored} leaked: {debug}");
+        }
+    }
+
+    #[test]
+    fn vendor_authentication_key_does_not_select_integrated() {
+        assert_eq!(
+            infer_family(&cs("Authentication=ActiveDirectoryIntegrated")),
+            Ok(Family::Anonymous)
+        );
+    }
+
+    #[test]
+    fn empty_integrated_key_value_counts_as_falsey() {
+        assert_eq!(
+            infer_family(&cs("Trusted_Connection=")),
+            Ok(Family::Anonymous)
+        );
+        assert_eq!(
+            infer_family(&cs("Integrated Security=")),
+            Ok(Family::Anonymous)
+        );
+    }
+
+    #[test]
+    fn certificate_keys_without_integrated_are_im001() {
+        for key in [
+            "CertificateStore",
+            "CertificateThumbprint",
+            "CertificateFile",
+            "CertificateKeyFile",
+            "CertificatePassword",
+        ] {
+            for text in [format!("{key}=value"), format!("{key}=")] {
+                let error = infer_family(&cs(&text)).expect_err(&text);
+                assert_eq!(error.sql_state, "IM001", "{text}");
+                assert!(error.message.contains(key), "{text}: {}", error.message);
+                assert!(
+                    error.message.contains("not implemented"),
+                    "{text}: {}",
+                    error.message
+                );
+                assert!(
+                    !error.message.contains("value"),
+                    "{text}: {}",
+                    error.message
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn integrated_plus_a_certificate_key_is_im001() {
+        for key in [
+            "CertificateStore",
+            "CertificateThumbprint",
+            "CertificateFile",
+            "CertificateKeyFile",
+            "CertificatePassword",
+        ] {
+            let text = format!("Trusted_Connection=yes;{key}=secret-value");
+            let error = infer_family(&cs(&text)).expect_err(&text);
+            assert_eq!(error.sql_state, "IM001", "{text}");
+            assert!(!error.message.contains("secret-value"), "{}", error.message);
+        }
+    }
+
+    #[test]
+    fn certificate_rule_recognizes_exactly_the_five_adr_keys() {
+        for key in [
+            "certificatestore",
+            "certificatethumbprint",
+            "certificatefile",
+            "certificatekeyfile",
+            "certificatepassword",
+        ] {
+            let text = format!("{key}=x");
+            let error = infer_family(&cs(&text)).expect_err(&text);
+            assert_eq!(error.sql_state, "IM001", "{key}");
+        }
+        // An unrecognized Certificate* key is an unknown forwarded key.
+        assert_eq!(
+            infer_family(&cs("CertificateFoo=x;UID=u;PWD=p")),
+            Ok(Family::Basic)
+        );
     }
 
     // --- Bare values and removed keys ---
@@ -1884,6 +2234,138 @@ mod tests {
         }
     }
 
+    // --- Integrated wire shape and capability (ADR 0011 decisions 3-4) ---
+
+    #[test]
+    fn integrated_material_builds_the_integrated_arm() {
+        for allow_ui in [false, true] {
+            let material = integrated_material(allow_ui);
+            match material.kind.expect("kind") {
+                auth_material::Kind::Integrated(integrated) => {
+                    assert_eq!(integrated.allow_ui, allow_ui);
+                }
+                other => panic!("expected Integrated, got {other:?}"),
+            }
+        }
+    }
+
+    #[test]
+    fn integrated_material_carries_only_allow_ui() {
+        use prost::Message;
+
+        // `IntegratedAuth` has exactly one field: `allow_ui = 1` is a varint.
+        // `AuthMaterial.integrated = 7` is a length-delimited arm: tag 0x3a,
+        // length 2, then field 1 = true.
+        let encoded = integrated_material(true).encode_to_vec();
+        assert_eq!(encoded, vec![0x3a, 0x02, 0x08, 0x01]);
+        let debug = format!("{:?}", integrated_material(true));
+        assert!(debug.contains("Integrated"));
+        assert!(debug.contains("allow_ui: true"));
+    }
+
+    #[test]
+    fn integrated_material_passes_validation() {
+        for allow_ui in [false, true] {
+            validate_material(&integrated_material(allow_ui)).expect("no required field");
+        }
+    }
+
+    #[test]
+    fn hello_fields_carry_supports_integrated_auth_in_both_directions() {
+        use flex_odbc_proto::{HelloRequest, HelloResponse};
+        use prost::Message;
+
+        for value in [false, true] {
+            let request = HelloRequest {
+                supports_integrated_auth: value,
+                ..Default::default()
+            };
+            let decoded =
+                HelloRequest::decode(request.encode_to_vec().as_slice()).expect("hello request");
+            assert_eq!(decoded.supports_integrated_auth, value);
+
+            let response = HelloResponse {
+                supports_integrated_auth: value,
+                ..Default::default()
+            };
+            let decoded =
+                HelloResponse::decode(response.encode_to_vec().as_slice()).expect("hello reply");
+            assert_eq!(decoded.supports_integrated_auth, value);
+        }
+    }
+
+    #[test]
+    fn protocol_version_remains_one() {
+        assert_eq!(crate::ipc::PROTOCOL_VERSION, 1);
+    }
+
+    #[test]
+    fn integrated_material_is_sent_only_when_both_bits_are_advertised() {
+        let both = AuthCapabilities {
+            supports_auth_material: true,
+            supports_auth_config: false,
+            supports_integrated_auth: true,
+        };
+        assert!(both.sends_connect_auth());
+        assert!(both.sends_integrated_auth());
+
+        let material_only = AuthCapabilities {
+            supports_auth_material: true,
+            supports_auth_config: false,
+            supports_integrated_auth: false,
+        };
+        assert!(material_only.sends_connect_auth());
+        assert!(!material_only.sends_integrated_auth());
+
+        let integrated_only = AuthCapabilities {
+            supports_auth_material: false,
+            supports_auth_config: false,
+            supports_integrated_auth: true,
+        };
+        assert!(!integrated_only.sends_connect_auth());
+        assert!(!integrated_only.sends_integrated_auth());
+    }
+
+    #[test]
+    fn anonymous_candidate_with_required_integrated_selects_integrated() {
+        let reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Integrated as i32],
+            required: AuthMethod::Integrated as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_selection(Family::Anonymous, &reply),
+            Ok(Selection::Family(Family::Integrated))
+        );
+    }
+
+    #[test]
+    fn explicit_family_wins_over_required_integrated() {
+        let reply = AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Integrated as i32],
+            required: AuthMethod::Integrated as i32,
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_selection(Family::Basic, &reply),
+            Ok(Selection::Family(Family::Basic))
+        );
+    }
+
+    #[test]
+    fn empty_methods_list_keeps_host_integrated_inference() {
+        let reply = AuthConfigResponse {
+            success: true,
+            ..Default::default()
+        };
+        assert_eq!(
+            merge_selection(Family::Integrated, &reply),
+            Ok(Selection::Family(Family::Integrated))
+        );
+    }
+
     // --- Capability and merge ---
 
     #[test]
@@ -1891,18 +2373,21 @@ mod tests {
         let both = AuthCapabilities {
             supports_auth_material: true,
             supports_auth_config: true,
+            supports_integrated_auth: false,
         };
         assert!(both.sends_auth_config());
 
         let config_only = AuthCapabilities {
             supports_auth_material: false,
             supports_auth_config: true,
+            supports_integrated_auth: false,
         };
         assert!(!config_only.sends_auth_config());
 
         let material_only = AuthCapabilities {
             supports_auth_material: true,
             supports_auth_config: false,
+            supports_integrated_auth: false,
         };
         assert!(!material_only.sends_auth_config());
     }
@@ -1913,6 +2398,7 @@ mod tests {
             AuthCapabilities {
                 supports_auth_material: true,
                 supports_auth_config: false,
+                supports_integrated_auth: false,
             }
             .sends_connect_auth()
         );
@@ -1920,6 +2406,7 @@ mod tests {
             !AuthCapabilities {
                 supports_auth_material: false,
                 supports_auth_config: true,
+                supports_integrated_auth: false,
             }
             .sends_connect_auth()
         );
@@ -1931,6 +2418,7 @@ mod tests {
         let material_only = AuthCapabilities {
             supports_auth_material: true,
             supports_auth_config: false,
+            supports_integrated_auth: false,
         };
         assert!(material_only.sends_connect_auth());
         assert!(!material_only.sends_auth_config());
@@ -1938,6 +2426,7 @@ mod tests {
         let config_only = AuthCapabilities {
             supports_auth_material: false,
             supports_auth_config: true,
+            supports_integrated_auth: false,
         };
         assert!(!config_only.sends_connect_auth());
         assert!(!config_only.sends_auth_config());
@@ -1948,6 +2437,7 @@ mod tests {
         let capabilities = AuthCapabilities::default();
         assert!(!capabilities.sends_connect_auth());
         assert!(!capabilities.sends_auth_config());
+        assert!(Family::Integrated.requires_auth_material());
         assert!(Family::Bearer.requires_auth_material());
         assert!(Family::ApiKey.requires_auth_material());
         assert!(Family::OAuth2.requires_auth_material());
@@ -2238,6 +2728,77 @@ mod tests {
             "{}",
             error.message
         );
+    }
+
+    #[test]
+    fn integrated_diagnostics_name_the_key_never_the_value() {
+        for (text, key) in [
+            (
+                "Trusted_Connection=integrated-sentinel",
+                "Trusted_Connection",
+            ),
+            (
+                "Integrated Security=integrated-sentinel",
+                "Integrated Security",
+            ),
+        ] {
+            let error = infer_family(&cs(text)).expect_err(text);
+            assert!(error.message.contains(key), "{text}: {}", error.message);
+            assert!(
+                !error.message.contains("integrated-sentinel"),
+                "{text}: {}",
+                error.message
+            );
+        }
+    }
+
+    #[test]
+    fn integrated_material_debug_shows_only_kind_and_allow_ui() {
+        let rendered = format!("{:?}", ResolvedAuth::Integrated { allow_ui: true });
+        assert!(rendered.contains("Integrated"), "{rendered}");
+        assert!(rendered.contains("allow_ui: true"), "{rendered}");
+        assert_eq!(rendered, "Integrated { allow_ui: true }");
+    }
+
+    #[test]
+    fn trusted_connection_and_integrated_security_may_appear_in_a_trace() {
+        let completed = "DSN=mock;Trusted_Connection=yes;Integrated Security=sspi;UID=u;PWD=p;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(echo, completed);
+        assert!(echo.contains("Trusted_Connection=yes"));
+        assert!(echo.contains("Integrated Security=sspi"));
+    }
+
+    #[test]
+    fn certificate_password_stays_in_the_redaction_list() {
+        let completed =
+            "DSN=mock;CertificateFile=client.pfx;CertificatePassword=certificate-sentinel;";
+        let echo = echo_connection_string(completed);
+        assert!(echo.contains("CertificatePassword=***"), "{echo}");
+        assert!(echo.contains("CertificateFile=client.pfx"), "{echo}");
+        assert!(
+            !echo.contains("certificate-sentinel"),
+            "the certificate passphrase is redacted: {echo}"
+        );
+    }
+
+    #[test]
+    fn integrated_sentinel_never_appears_in_diagnostics_or_debug() {
+        let connection =
+            cs("Trusted_Connection=yes;PWD=ignored-sentinel;OAuth2ClientSecret=oauth-sentinel");
+        assert_eq!(infer_family(&connection), Ok(Family::Integrated));
+        let resolved = build_material(Family::Integrated, &connection).expect("integrated");
+        let rendered = format!("{resolved:?}");
+        assert!(!rendered.contains("ignored-sentinel"), "{rendered}");
+        assert!(!rendered.contains("oauth-sentinel"), "{rendered}");
+
+        // A conflicting selector produces a diagnostic without the value.
+        let error = infer_family(&cs(
+            "Trusted_Connection=yes;Integrated Security=no;PWD=pwd-sentinel",
+        ))
+        .expect_err("the keys disagree");
+        assert_eq!(error.sql_state, "IM001");
+        assert!(!error.message.contains("pwd-sentinel"), "{}", error.message);
     }
 
     #[test]

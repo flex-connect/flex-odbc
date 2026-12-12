@@ -1031,6 +1031,7 @@ mod tests {
             supports_static_cursor: true,
             supports_auth_refresh: true,
             supports_output_parameters: true,
+            supports_integrated_auth: true,
         })
     }
 
@@ -1055,6 +1056,7 @@ mod tests {
                 supports_static_cursor: false,
                 supports_auth_refresh: false,
                 supports_output_parameters: false,
+                supports_integrated_auth: false,
             })),
         })
     }

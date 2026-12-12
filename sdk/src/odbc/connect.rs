@@ -391,7 +391,11 @@ pub(in crate::odbc) fn connect_forwarded(
     let mut refresh_context = None;
     let auth = match selection {
         auth::Selection::Family(family) => {
-            if !capabilities.sends_connect_auth() {
+            // Integrated material also needs the separate hello bit; a bit
+            // without `supports_auth_material` is ignored (ADR 0011 §4).
+            let integrated_unavailable =
+                family == auth::Family::Integrated && !capabilities.sends_integrated_auth();
+            if !capabilities.sends_connect_auth() || integrated_unavailable {
                 if family.requires_auth_material() {
                     dbc.diags.set(
                         "IM001",
@@ -422,6 +426,10 @@ pub(in crate::odbc) fn connect_forwarded(
                         return SQL_ERROR;
                     }
                 }
+            } else if family == auth::Family::Integrated {
+                // The completion mode is the whole policy: the sidecar owns the
+                // SSPI exchange and the identity (ADR 0011 decisions 2 and 5).
+                Some(auth::integrated_material(allow_interactive))
             } else {
                 match parsed.as_ref() {
                     Some(connection_string) => {
@@ -655,4 +663,346 @@ fn prompt_error(error: &EngineError) -> (&'static str, String) {
 /// The `08001` message naming the schema-required keys in document order.
 fn missing_required_message(keys: &[String]) -> String {
     format!("Missing required connection values: {}", keys.join(", "))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use flex_odbc_proto::grpc::sidecar_server::Sidecar as SidecarService;
+    use flex_odbc_proto::tonic::Status;
+    use flex_odbc_proto::tonic::codegen::async_trait;
+    use flex_odbc_proto::tonic::{Request as TonicRequest, Response as TonicResponse};
+    use flex_odbc_proto::{
+        AuthConfigResponse, AuthMaterial, AuthMethod, HelloResponse, OperationResponse, Request,
+        Response, auth_material, request, response,
+    };
+
+    use super::*;
+    use crate::ipc::PROTOCOL_VERSION;
+    use crate::ipc::grpc::test_support::{TestServer, WAIT};
+    use crate::oauth::interactive::interactive_allowed;
+    use crate::odbc::handles;
+    use crate::sidecar::Sidecar;
+    use crate::transport::GrpcClientPlan;
+
+    #[derive(Clone, Copy)]
+    struct Caps {
+        material: bool,
+        config: bool,
+        integrated: bool,
+    }
+
+    impl Caps {
+        fn both() -> Self {
+            Self {
+                material: true,
+                config: true,
+                integrated: true,
+            }
+        }
+    }
+
+    #[derive(Default)]
+    struct Recorded {
+        caps: Option<Caps>,
+        auth_config: AuthConfigResponse,
+        auths: Vec<Option<AuthMaterial>>,
+        connection_strings: Vec<String>,
+        hello_integrated: Vec<bool>,
+    }
+
+    struct Recording {
+        state: Arc<Mutex<Recorded>>,
+    }
+
+    #[async_trait]
+    impl SidecarService for Recording {
+        async fn call(
+            &self,
+            request: TonicRequest<Request>,
+        ) -> Result<TonicResponse<Response>, Status> {
+            let request = request.into_inner();
+            let request_id = request.request_id;
+            let body = {
+                let mut state = self.state.lock().expect("state");
+                let caps = state.caps.expect("caps installed");
+                match request.body {
+                    Some(request::Body::Hello(hello)) => {
+                        state.hello_integrated.push(hello.supports_integrated_auth);
+                        response::Body::Hello(HelloResponse {
+                            version: PROTOCOL_VERSION,
+                            implementation: "connect-test".to_owned(),
+                            supports_cancel: false,
+                            supports_auth_material: caps.material,
+                            supports_auth_config: caps.config,
+                            supports_static_cursor: false,
+                            supports_auth_refresh: false,
+                            supports_integrated_auth: caps.integrated,
+                        })
+                    }
+                    Some(request::Body::AuthConfig(_)) => {
+                        response::Body::AuthConfig(state.auth_config.clone())
+                    }
+                    Some(request::Body::Connect(connect)) => {
+                        state.auths.push(connect.auth.clone());
+                        state
+                            .connection_strings
+                            .push(connect.connection_string.clone());
+                        response::Body::Operation(OperationResponse {
+                            success: true,
+                            connection_id: connect.connection_id,
+                            ..Default::default()
+                        })
+                    }
+                    _ => response::Body::Operation(OperationResponse {
+                        success: true,
+                        connection_id: 1,
+                        ..Default::default()
+                    }),
+                }
+            };
+            Ok(TonicResponse::new(Response {
+                protocol_version: PROTOCOL_VERSION,
+                request_id,
+                body: Some(body),
+            }))
+        }
+    }
+
+    struct Fixture {
+        env_id: usize,
+        dbc_id: usize,
+        dbc: Arc<crate::odbc::handles::Connection>,
+        state: Arc<Mutex<Recorded>>,
+        _server: TestServer,
+    }
+
+    impl Fixture {
+        fn new(caps: Caps, mut auth_config: AuthConfigResponse) -> Self {
+            auth_config.success = true;
+            let state = Arc::new(Mutex::new(Recorded {
+                caps: Some(caps),
+                auth_config,
+                ..Default::default()
+            }));
+            let server = TestServer::start(Recording {
+                state: Arc::clone(&state),
+            });
+            let env_id = handles::alloc_env();
+            let env = handles::get_env(env_id).expect("environment");
+            let sidecar = Sidecar::connect_grpc_plaintext(server.endpoint()).expect("sidecar");
+            let next_request_id =
+                crate::sidecar::run_handshake(&sidecar, 0, WAIT).expect("handshake");
+            let plan = GrpcClientPlan {
+                uri_host: "127.0.0.1".to_owned(),
+                port: 1,
+                server_name: "localhost".to_owned(),
+                loopback: true,
+                cert_pem: None,
+                key_pem: None,
+                token: None,
+                token_property: None,
+                idle_timeout: None,
+            };
+            env.install_sidecar(Arc::new(sidecar), plan, next_request_id);
+            let dbc_id = handles::alloc_dbc(env_id, 7).expect("connection");
+            let dbc = handles::get_dbc(dbc_id).expect("connection object");
+            Self {
+                env_id,
+                dbc_id,
+                dbc,
+                state,
+                _server: server,
+            }
+        }
+
+        fn integrated_allow_ui(&self) -> Option<bool> {
+            let state = self.state.lock().expect("state");
+            match state.auths.last()?.as_ref()?.kind.as_ref()? {
+                auth_material::Kind::Integrated(integrated) => Some(integrated.allow_ui),
+                _ => None,
+            }
+        }
+
+        fn connect_count(&self) -> usize {
+            self.state.lock().expect("state").connection_strings.len()
+        }
+
+        fn diagnostic(&self) -> String {
+            self.dbc
+                .diags
+                .records()
+                .first()
+                .map(|record| format!("{}: {}", record.state_str(), record.message))
+                .unwrap_or_default()
+        }
+    }
+
+    impl Drop for Fixture {
+        fn drop(&mut self) {
+            assert_eq!(
+                handles::free(SQL_HANDLE_DBC, handles::to_handle(self.dbc_id)),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                handles::free(SQL_HANDLE_ENV, handles::to_handle(self.env_id)),
+                SQL_SUCCESS
+            );
+        }
+    }
+
+    fn integrated_config() -> AuthConfigResponse {
+        AuthConfigResponse {
+            success: true,
+            methods: vec![AuthMethod::Integrated as i32],
+            required: AuthMethod::Integrated as i32,
+            ..Default::default()
+        }
+    }
+
+    // --- The `allow_ui` policy (ADR 0011 decision 5) ---
+
+    #[test]
+    fn connect_sets_allow_ui_false() {
+        // SQLConnect and SQLConnectW both pass `false` down this path.
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let (return_code, _) = connect(&fixture.dbc, "Trusted_Connection=yes", false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.integrated_allow_ui(), Some(false));
+    }
+
+    #[test]
+    fn driver_connect_noprompt_sets_allow_ui_false() {
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let allow_interactive = interactive_allowed(SQL_DRIVER_NOPROMPT);
+        assert!(!allow_interactive);
+        let (return_code, _) = connect(&fixture.dbc, "Trusted_Connection=yes", allow_interactive);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        assert_eq!(fixture.integrated_allow_ui(), Some(false));
+    }
+
+    #[test]
+    fn driver_connect_prompt_complete_and_complete_required_set_allow_ui_true() {
+        for mode in [
+            SQL_DRIVER_PROMPT,
+            SQL_DRIVER_COMPLETE,
+            SQL_DRIVER_COMPLETE_REQUIRED,
+        ] {
+            let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+            let allow_interactive = interactive_allowed(mode);
+            assert!(allow_interactive, "mode {mode}");
+            let (return_code, _) =
+                connect(&fixture.dbc, "Trusted_Connection=yes", allow_interactive);
+            assert_eq!(return_code, SQL_SUCCESS, "mode {mode}");
+            assert_eq!(fixture.integrated_allow_ui(), Some(true), "mode {mode}");
+        }
+    }
+
+    #[test]
+    fn wide_connect_entrypoints_share_the_allow_ui_policy() {
+        // SQLConnectW passes `false`; SQLDriverConnectW uses the same
+        // `interactive_allowed` mapping as its ANSI form.
+        assert!(!interactive_allowed(SQL_DRIVER_NOPROMPT));
+        for mode in [
+            SQL_DRIVER_PROMPT,
+            SQL_DRIVER_COMPLETE,
+            SQL_DRIVER_COMPLETE_REQUIRED,
+        ] {
+            assert!(interactive_allowed(mode), "wide mode {mode}");
+        }
+    }
+
+    // --- Capability gate and the auth-config merge (ADR 0011 §§4 and 7) ---
+
+    #[test]
+    fn integrated_bit_is_ignored_without_supports_auth_material() {
+        let fixture = Fixture::new(
+            Caps {
+                material: false,
+                config: false,
+                integrated: true,
+            },
+            AuthConfigResponse::default(),
+        );
+        let (return_code, _) = connect(&fixture.dbc, "Trusted_Connection=yes", false);
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("IM001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.connect_count(), 0, "no material may be sent");
+    }
+
+    #[test]
+    fn sidecar_without_the_material_bit_rejects_integrated_im001() {
+        let fixture = Fixture::new(
+            Caps {
+                material: false,
+                config: true,
+                integrated: true,
+            },
+            AuthConfigResponse::default(),
+        );
+        let (return_code, _) = connect(&fixture.dbc, "Trusted_Connection=yes", false);
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("IM001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.connect_count(), 0);
+    }
+
+    #[test]
+    fn required_integrated_without_the_bit_is_im001() {
+        let fixture = Fixture::new(
+            Caps {
+                material: true,
+                config: true,
+                integrated: false,
+            },
+            integrated_config(),
+        );
+        let (return_code, _) = connect(&fixture.dbc, "Server=db", false);
+        assert_eq!(return_code, SQL_ERROR);
+        assert!(
+            fixture.diagnostic().starts_with("IM001"),
+            "{}",
+            fixture.diagnostic()
+        );
+        assert_eq!(fixture.connect_count(), 0);
+    }
+
+    #[test]
+    fn required_integrated_sends_integrated_material_and_applies_completion_policy() {
+        for allow_interactive in [false, true] {
+            let fixture = Fixture::new(Caps::both(), integrated_config());
+            let (return_code, _) = connect(&fixture.dbc, "Server=db", allow_interactive);
+            assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+            assert_eq!(
+                fixture.integrated_allow_ui(),
+                Some(allow_interactive),
+                "allow_ui follows the completion mode"
+            );
+        }
+    }
+
+    #[test]
+    fn connection_string_is_forwarded_unchanged_and_never_logged() {
+        let fixture = Fixture::new(Caps::both(), AuthConfigResponse::default());
+        let text = "Trusted_Connection=yes;PWD=forward-sentinel;Server=db";
+        let (return_code, _) = connect(&fixture.dbc, text, false);
+        assert_eq!(return_code, SQL_SUCCESS, "{}", fixture.diagnostic());
+        let state = fixture.state.lock().expect("state");
+        assert_eq!(state.connection_strings[0], text);
+        let debug = format!("{:?}", state.auths[0]);
+        assert!(!debug.contains("forward-sentinel"), "{debug}");
+        drop(state);
+        assert!(
+            !fixture.diagnostic().contains("forward-sentinel"),
+            "no value reaches a diagnostic"
+        );
+    }
 }

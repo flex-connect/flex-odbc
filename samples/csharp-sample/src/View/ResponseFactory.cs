@@ -142,6 +142,9 @@ public static class ResponseFactory
                 SupportsOutputParameters = true,
                 // The backend holds and replaces one access token per connection.
                 SupportsAuthRefresh = true,
+                // The CSV backend acknowledges the integrated marker; it does
+                // not run real SSPI (ADR 0011 decision 2).
+                SupportsIntegratedAuth = true,
             },
         };
     }
@@ -177,7 +180,9 @@ public static class ResponseFactory
         };
     }
 
-    /// <summary>The sample's auth configuration: anonymous and Basic only.</summary>
+    /// <summary>
+    /// The sample's auth configuration: anonymous, Basic, and integrated.
+    /// </summary>
     public static AuthConfigResponse AuthConfig()
     {
         return new AuthConfigResponse
@@ -188,6 +193,7 @@ public static class ResponseFactory
             {
                 AuthMethod.Anonymous,
                 AuthMethod.Basic,
+                AuthMethod.Integrated,
             },
         };
     }

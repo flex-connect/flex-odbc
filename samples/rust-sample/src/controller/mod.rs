@@ -379,7 +379,8 @@ impl RequestRouter {
 #[cfg(test)]
 mod tests {
     use flex_odbc_proto::{
-        HelloRequest, OAuth2Auth, RefreshAuthRequest, Request, request, response,
+        AuthConfigRequest, AuthMaterial, AuthMethod, ConnectRequest, HelloRequest, IntegratedAuth,
+        OAuth2Auth, RefreshAuthRequest, Request, auth_material, request, response,
     };
 
     use super::RequestRouter;
@@ -414,6 +415,101 @@ mod tests {
                 assert!(hello.supports_cancel);
             }
             other => panic!("expected a hello reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn hello_advertises_supports_integrated_auth() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(1, request::Body::Hello(HelloRequest::default())),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::Hello(hello)) => assert!(hello.supports_integrated_auth),
+            other => panic!("expected a hello reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn auth_config_lists_integrated() {
+        let mut backend = backend();
+        let routed = RequestRouter::route(
+            request(2, request::Body::AuthConfig(AuthConfigRequest::default())),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::AuthConfig(reply)) => assert!(
+                reply.methods.contains(&(AuthMethod::Integrated as i32)),
+                "{:?}",
+                reply.methods
+            ),
+            other => panic!("expected an auth_config reply, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn accepts_the_integrated_marker() {
+        let mut backend = backend();
+        let connection_id = backend.alloc_connect().connection_id;
+        for allow_ui in [false, true] {
+            let routed = RequestRouter::route(
+                request(
+                    3,
+                    request::Body::Connect(ConnectRequest {
+                        connection_id,
+                        connection_string: "DSN=mock;Trusted_Connection=yes".to_owned(),
+                        auth: Some(AuthMaterial {
+                            kind: Some(auth_material::Kind::Integrated(IntegratedAuth {
+                                allow_ui,
+                            })),
+                        }),
+                    }),
+                ),
+                &mut backend,
+                CancelFlag::default(),
+            );
+            match routed.response.body {
+                Some(response::Body::Operation(reply)) => {
+                    assert!(reply.success, "{}", reply.error_message);
+                }
+                other => panic!("expected an operation reply, got {other:?}"),
+            }
+            assert_eq!(backend.integrated_allow_ui(connection_id), Some(allow_ui));
+        }
+    }
+
+    #[test]
+    fn rejects_an_unknown_auth_family() {
+        let mut backend = backend();
+        let connection_id = backend.alloc_connect().connection_id;
+        let routed = RequestRouter::route(
+            request(
+                4,
+                request::Body::Connect(ConnectRequest {
+                    connection_id,
+                    connection_string: "DSN=mock".to_owned(),
+                    auth: Some(AuthMaterial {
+                        kind: Some(auth_material::Kind::Bearer(flex_odbc_proto::BearerAuth {
+                            token: "sentinel".to_owned(),
+                        })),
+                    }),
+                }),
+            ),
+            &mut backend,
+            CancelFlag::default(),
+        );
+
+        match routed.response.body {
+            Some(response::Body::Operation(reply)) => {
+                assert!(!reply.success);
+                assert_eq!(reply.sql_state, "28000");
+            }
+            other => panic!("expected an operation reply, got {other:?}"),
         }
     }
 

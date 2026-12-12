@@ -4500,6 +4500,24 @@ fn auth_bits(mode: &str) -> (bool, bool) {
     }
 }
 
+/// A truthy `MOCK_SIDECAR_*` switch (`1`, `true`, or `yes`).
+fn env_flag(name: &str) -> bool {
+    env_var(name).is_some_and(|value| {
+        matches!(
+            value.trim().to_ascii_lowercase().as_str(),
+            "1" | "true" | "yes"
+        )
+    })
+}
+
+/// The scripted integrated connect outcome.
+fn integrated_outcome() -> String {
+    env_var("MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME")
+        .unwrap_or_else(|| "ok".to_owned())
+        .trim()
+        .to_ascii_lowercase()
+}
+
 /// The state and message a rejected post-connect data operation reports.
 fn late_rejection() -> (String, String) {
     let state =
@@ -4569,6 +4587,7 @@ fn parse_auth_method(name: &str) -> Option<AuthMethod> {
         "bearer" => Some(AuthMethod::Bearer),
         "api_key" | "api-key" => Some(AuthMethod::ApiKey),
         "oauth2" => Some(AuthMethod::Oauth2),
+        "integrated" => Some(AuthMethod::Integrated),
         _ => None,
     }
 }
@@ -4687,6 +4706,7 @@ fn validate_auth(material: &AuthMaterial) -> Result<&'static str, String> {
             }
             Ok("oauth2")
         }
+        auth_material::Kind::Integrated(_) => Ok("integrated"),
     }
 }
 
@@ -4704,6 +4724,9 @@ fn record_auth(material: &AuthMaterial) {
         Some(auth_material::Kind::UidOnly(_)) => "auth uid_only".to_owned(),
         Some(auth_material::Kind::Bearer(_)) => "auth bearer".to_owned(),
         Some(auth_material::Kind::Oauth2(_)) => "auth oauth2".to_owned(),
+        Some(auth_material::Kind::Integrated(integrated)) => {
+            format!("auth integrated allow_ui={}", integrated.allow_ui)
+        }
         Some(auth_material::Kind::ApiKey(api_key)) => {
             let name = if api_key.name.is_empty() {
                 DEFAULT_API_KEY_NAME
@@ -4881,13 +4904,14 @@ fn redact_segment(segment: &str) -> String {
         return segment.to_owned();
     };
     let key = key.trim();
-    const SECRET_KEYS: [&str; 6] = [
+    const SECRET_KEYS: [&str; 7] = [
         "PWD",
         "OAuth2ClientSecret",
         "OAuth2AccessToken",
         "OAuth2RefreshToken",
         "AccessToken",
         "ApiKey",
+        "CertificatePassword",
     ];
     if SECRET_KEYS
         .iter()
@@ -5086,6 +5110,9 @@ impl MockState {
                     PROTOCOL_VERSION
                 };
                 let (supports_auth_material, supports_auth_config) = auth_bits(&mode);
+                let supports_integrated_auth = supports_auth_material
+                    && is_auth_mode(&mode)
+                    && !env_flag("MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT");
                 response(
                     request_id,
                     response::Body::Hello(HelloResponse {
@@ -5093,9 +5120,12 @@ impl MockState {
                         implementation: "mock-sidecar".to_owned(),
                         supports_cancel: mode == "cancel-hang"
                             || mode.starts_with("cancel-")
-                            || mode == "auth-refresh-cancel",
+                            || mode == "auth-refresh-cancel"
+                            || (is_auth_mode(&mode)
+                                && env_flag("MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL")),
                         supports_auth_material,
                         supports_auth_config,
+                        supports_integrated_auth,
                         // `no-static-cursor` omits the capability so the
                         // unsupported path is testable.
                         supports_static_cursor: mode != "no-static-cursor",
@@ -5242,6 +5272,11 @@ impl MockState {
                                     record_auth(material);
                                     let reject = env_var("MOCK_SIDECAR_AUTH_REJECT_FAMILY")
                                         .unwrap_or_else(|| "*".to_owned());
+                                    let outcome = if kind == "integrated" {
+                                        integrated_outcome()
+                                    } else {
+                                        String::new()
+                                    };
                                     if mode == "auth-reject"
                                         && (reject == "*" || reject.eq_ignore_ascii_case(kind))
                                     {
@@ -5253,10 +5288,64 @@ impl MockState {
                                             connect.connection_id,
                                             None,
                                         )
+                                    } else if kind == "integrated" && outcome == "prompt_cancel" {
+                                        // The user cancelled the scripted credential
+                                        // prompt; the host maps NO_DATA to SQL_NO_DATA.
+                                        operation_with_status(
+                                            request_id,
+                                            OperationStatus::NoData,
+                                            "",
+                                            "",
+                                            connect.connection_id,
+                                            None,
+                                            None,
+                                        )
+                                    } else if kind == "integrated" && outcome == "cannot_prompt" {
+                                        operation(
+                                            request_id,
+                                            false,
+                                            "HY000",
+                                            "the sidecar cannot display the allowed credential prompt",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else if kind == "integrated" && outcome == "malformed" {
+                                        // A well-formed failure with no SQLSTATE:
+                                        // the host maps it to HY000, the documented
+                                        // state for a malformed integrated reply.
+                                        operation(
+                                            request_id,
+                                            false,
+                                            "",
+                                            "malformed integrated reply",
+                                            connect.connection_id,
+                                            None,
+                                        )
+                                    } else if kind == "integrated" && outcome == "hold" {
+                                        if held_connect.is_none() {
+                                            held_connect =
+                                                Some((request_id, connect.connection_id));
+                                            skip_reply = true;
+                                        }
+                                        operation(
+                                            request_id,
+                                            true,
+                                            "",
+                                            "",
+                                            connect.connection_id,
+                                            None,
+                                        )
                                     } else if let Some(connected) =
                                         session.connections.get_mut(&connect.connection_id)
                                     {
                                         *connected = true;
+                                        if kind == "integrated" {
+                                            // The mock owns the scripted identity exchange;
+                                            // the host never sends or sees this fixture.
+                                            report_line(
+                                                "integrated identity flex-test-integrated-identity",
+                                            );
+                                        }
                                         if is_refresh_mode(&mode) {
                                             session.reject_remaining =
                                                 env_var("MOCK_SIDECAR_AUTH_REJECT_COUNT")

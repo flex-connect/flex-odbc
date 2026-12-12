@@ -4,6 +4,8 @@ import dev.flexconnect.odbc.backend.CsvBackend;
 import dev.flexconnect.odbc.proto.AllocConnectRequest;
 import dev.flexconnect.odbc.proto.AllocEnvRequest;
 import dev.flexconnect.odbc.proto.AuthConfigRequest;
+import dev.flexconnect.odbc.proto.AuthMaterial;
+import dev.flexconnect.odbc.proto.AuthMethod;
 import dev.flexconnect.odbc.proto.CancelRequest;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.ConnectRequest;
@@ -27,6 +29,7 @@ import dev.flexconnect.odbc.proto.GetStatisticsRequest;
 import dev.flexconnect.odbc.proto.GetTablePrivilegesRequest;
 import dev.flexconnect.odbc.proto.GetTablesRequest;
 import dev.flexconnect.odbc.proto.HelloRequest;
+import dev.flexconnect.odbc.proto.IntegratedAuth;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.PrepareRequest;
 import dev.flexconnect.odbc.proto.RefreshAuthRequest;
@@ -60,6 +63,58 @@ class RequestRouterTest {
         assertEquals(1, result.response().getHello().getVersion());
         assertEquals(5L, result.response().getRequestId());
         assertTrue(result.response().getHello().getSupportsAuthRefresh());
+    }
+
+    @Test
+    void helloAdvertisesSupportsIntegratedAuth() {
+        CsvBackend backend = TestData.backend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(18)
+            .setHello(HelloRequest.getDefaultInstance())
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertEquals(Response.BodyCase.HELLO, result.response().getBodyCase());
+        assertTrue(result.response().getHello().getSupportsIntegratedAuth());
+    }
+
+    @Test
+    void authConfigListsIntegrated() {
+        CsvBackend backend = TestData.backend();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(19)
+            .setAuthConfig(AuthConfigRequest.getDefaultInstance())
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertEquals(Response.BodyCase.AUTH_CONFIG, result.response().getBodyCase());
+        assertTrue(result.response().getAuthConfig().getMethodsList()
+            .contains(AuthMethod.AUTH_METHOD_INTEGRATED));
+    }
+
+    @Test
+    void routesIntegratedConnectRequest() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+        Request request = Request.newBuilder()
+            .setProtocolVersion(1)
+            .setRequestId(20)
+            .setConnect(ConnectRequest.newBuilder()
+                .setConnectionId(connectionId)
+                .setConnectionString("DSN=mock;Trusted_Connection=yes")
+                .setAuth(AuthMaterial.newBuilder()
+                    .setIntegrated(IntegratedAuth.newBuilder().setAllowUi(true))))
+            .build();
+
+        RoutingResult result = RequestRouter.route(request, backend);
+
+        assertEquals(Response.BodyCase.OPERATION, result.response().getBodyCase());
+        assertTrue(result.response().getOperation().getSuccess());
+        assertEquals(true, backend.integratedAllowUi(connectionId));
     }
 
     @Test
