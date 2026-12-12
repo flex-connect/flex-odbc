@@ -26,6 +26,7 @@ const ARG_LABELS: &[&str] = &[
     "PTR",
     "SQLLEN",
     "SQLLEN *",
+    "SQLULEN",
     "SQLSMALLINT",
     "SQLSMALLINT *",
     "SQLPOINTER",
@@ -141,10 +142,10 @@ impl Trace {
     /// Select the last two sessions that execute a table `SELECT`.
     ///
     /// A session is a process/thread pair. "Table SELECT" means an
-    /// `SQLExecDirect` statement that maps to one of the sample queries. When
+    /// `SQLExecDirect` statement that names a quoted `dbo` table. When
     /// `requested` is non-empty it is returned as-is, after validating that the
     /// thread exists.
-    pub fn select_import_sessions(&self, requested: &[String]) -> Result<Vec<String>, String> {
+    pub fn select_sessions(&self, requested: &[String]) -> Result<Vec<String>, String> {
         if !requested.is_empty() {
             for thread in requested {
                 if self.process_for(thread).is_none() {
@@ -577,9 +578,9 @@ Microsoft.Mashu 2222-bbbb	EXIT  SQLExecDirectW  with return code 0 (SQL_SUCCESS)
     }
 
     #[test]
-    fn last_import_sessions_are_selected_in_issue_order() {
+    fn last_table_select_sessions_are_selected_in_issue_order() {
         let trace = Trace::parse(TRACE);
-        let sessions = trace.select_import_sessions(&[]).expect("sessions");
+        let sessions = trace.select_sessions(&[]).expect("sessions");
         assert_eq!(sessions, vec!["1111-aaaa", "2222-bbbb"]);
     }
 
@@ -587,7 +588,7 @@ Microsoft.Mashu 2222-bbbb	EXIT  SQLExecDirectW  with return code 0 (SQL_SUCCESS)
     fn requested_threads_are_validated() {
         let trace = Trace::parse(TRACE);
         let error = trace
-            .select_import_sessions(&["dead-beef".to_owned()])
+            .select_sessions(&["dead-beef".to_owned()])
             .expect_err("missing thread");
         assert!(error.contains("does not appear"), "{error}");
     }

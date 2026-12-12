@@ -12,9 +12,11 @@ The simulator has two halves:
   or built DLL) or through the Driver Manager, and reports PASS / DIFF /
   PENDING / FAIL per call.
 
-The first fixture is Power BI Desktop's Import-mode load of `customers` and
-`orders`. The tool is generic: a DirectQuery capture uses the same schema and
-commands.
+Scenarios are named fixtures in `test-data/power-bi/scenarios.json`. The first
+entry is Power BI Desktop's Import-mode load of `customers` and `orders`; a
+DirectQuery capture adds a second entry pointing at its own fixture. The tool
+is generic: each scenario replays in its own process, so scenarios can run in
+parallel without sharing the process-global sidecar configuration.
 
 ## Capture recipe
 
@@ -35,15 +37,44 @@ commands.
    ```
 
 The extractor selects the **last two sessions that execute a table SELECT**
-unless `--thread <id>` is given. For the checked-in Power BI capture those are
+unless `--thread <id>` is given; `--sessions last-table-selects` names that
+heuristic. For the checked-in Power BI Import capture those are
 `7250-48a4` (orders) and `18f4-66cc` (customers). The session name comes from
 the table in the executed statement.
+
+## Scenarios
+
+`test-data/power-bi/scenarios.json` is the scenario registry:
+
+```json
+{
+  "schemaVersion": 1,
+  "scenarios": [
+    { "name": "power-bi-import", "fixture": "import/power-bi-import.json" }
+  ]
+}
+```
+
+Fixture paths resolve relative to the manifest. Names are non-empty and unique,
+and every fixture must exist; `client-simulator scenarios` lists the validated
+entries and exits non-zero on an invalid manifest.
+
+`scripts/replay-scenarios.ps1` builds the simulator and mock once, then runs
+`client-simulator.exe replay --scenario <name>` once per scenario — one OS
+process per scenario. `-Parallel` starts them together, `-Scenario <name>`
+restricts the run to one entry, `-Manifest <path>` selects another registry, and
+every run writes `target\client-simulator\<name>.log`. The script exits
+non-zero if any replay fails.
 
 ## CLI
 
 ```text
 client-simulator extract --trace <SQL.LOG> [--thread <id>]... \
-    [--sessions last-import] [--application <name>] [--mode <name>] --out <fixture.json>
+    [--sessions last-table-selects] [--application <name>] [--mode <name>] --out <fixture.json>
+
+client-simulator replay --scenario <name> [--manifest <path>] \
+    (--direct --library | --direct --dll <dll>) [--sidecar <cmd>]... \
+    [--summary] [--strict] [--check-data]
 
 client-simulator replay --fixture <fixture.json> \
     (--direct --library | --direct --dll <dll>) [--sidecar <cmd>]... \
@@ -51,13 +82,16 @@ client-simulator replay --fixture <fixture.json> \
 
 client-simulator replay --fixture <fixture.json> --dm --dsn <name> \
     [--summary] [--strict] [--sample-sql]
+
+client-simulator scenarios [--manifest <path>]
 ```
 
-Direct mode is hermetic. `--sidecar` defaults to
-`target\debug\rust-sidecar.exe`; pass any sidecar command line, including the
-mock (`target\debug\flex-odbc-mock-sidecar.exe`), the C# sidecar (`dotnet ...`),
-or the Java sidecar (`java -jar ...`). `--sidecar` may be repeated; the replay
-runs once per command and fails if any run does.
+Direct mode is hermetic. With `--scenario`, `--sidecar` defaults to the mock
+`target\debug\flex-odbc-mock-sidecar.exe`; with `--fixture` it defaults to
+`target\debug\rust-sidecar.exe`. Pass any sidecar command line, including the
+mock, the C# sidecar (`dotnet ...`), or the Java sidecar (`java -jar ...`).
+`--sidecar` may be repeated; the replay runs once per command and fails if any
+run does. `--fixture` and `--scenario` are mutually exclusive.
 
 - `--summary` prints only the counts and grouped pending functions.
 - `--strict` makes a DIFF fail the process (PENDING never fails).
@@ -97,6 +131,14 @@ runs once per command and fails if any run does.
           "args": { "handle": "stmt",
                     "sql": "select \"order_id\", ... from \"flex_odbc_test\".\"dbo\".\"orders\"",
                     "sampleSql": "select order_id, ... from orders order by order_id" },
+          "expect": { "returnCode": 0, "returnName": "SQL_SUCCESS" } },
+        { "id": "015-bind_parameter_1", "call": "SQLBindParameter",
+          "args": { "handle": "stmt", "parameter": 1,
+                    "inputOutputType": 1, "inputOutputTypeName": "SQL_PARAM_INPUT",
+                    "valueType": -16, "valueTypeName": "SQL_C_SLONG",
+                    "parameterType": 4, "parameterTypeName": "SQL_INTEGER",
+                    "columnSize": 10, "decimalDigits": 0, "bufferLength": 8,
+                    "value": { "integer": 0 } },
           "expect": { "returnCode": 0, "returnName": "SQL_SUCCESS" } }
       ]
     }
@@ -110,10 +152,13 @@ Properties:
   addresses are never stored; `Fixture::validate` rejects them.
 - The connection string is always `******`; the extractor never writes a
   credential even if a future trace is not masked.
-- `knownMissingFunctions` lists functions observed anywhere in the raw trace
-  that direct replay does not support (catalog probes happen on Power BI
-  threads outside the two data sessions, so they are documented here rather
-  than as steps).
+- `knownMissingFunctions` lists functions the extractor observed anywhere in
+  the raw trace that direct replay could not dispatch at extraction time
+  (catalog probes happen on Power BI threads outside the data sessions, so they
+  are documented here rather than as steps). The extractor shares its capability
+  source with replay dispatch, so adding a `direct` marker stops new
+  extractions from recording that function. The checked-in Import fixture
+  predates the `SQLMoreResults` marker and keeps its recorded set.
 - A step with no `returnCode` is one whose `ENTER` or `EXIT` line the trace
   lost. The replay still executes it and reports PASS if it succeeds.
 - `synthesized: true` marks an allocation the trace lost entirely (the
@@ -127,18 +172,50 @@ Properties:
   captured call once the direct backend supports it; DM mode executes both as
   captured.
 
+## Parameter bindings
+
+The extractor turns every captured `SQLBindParameter` into a step. The DM trace
+prints the value pointer (`PTR 0x...`), not the bytes it points to, so the
+fixture carries a **synthesized** typed value rather than a capture oracle:
+
+| C value type (`valueType`) | Synthesized `value` | Indicator |
+| --- | --- | --- |
+| `SQL_C_SLONG` (-16) | `{"integer": 0}` | 4 bytes |
+| `SQL_C_DOUBLE` (8) | `{"double": 0.0}` | 8 bytes |
+| `SQL_C_TYPE_TIMESTAMP` (93) | `{"timestamp": "2023-01-01T00:00:00"}` | 16 bytes |
+
+These are the C types the captured DirectQuery binds use with
+`SQL_PARAM_INPUT`. Any other C type fails extraction with a message naming the
+function and the type; the extractor never guesses a value shape. The step
+records `parameter`, `inputOutputType`(+Name), `valueType`(+Name),
+`parameterType`(+Name), `columnSize`, `decimalDigits`, `bufferLength`, and the
+typed `value`. `Fixture::validate` requires those fields, a 1-based parameter
+number, and a value variant that matches `valueType`.
+
+Direct replay builds the retained bind buffer from the value and dispatches
+through the harness's `bind_parameter_value`; `SQLBindParameter` and
+`SQLMoreResults` are both marked `direct`. The fixed C values ignore
+`BufferLength` at the driver boundary, matching the ODBC C ABI.
+
 ## SQL mapping
 
 Power BI sends quoted, three-part SQL
 (`select "order_id", ... from "flex_odbc_test"."dbo"."orders"`). The sample
 catalogs intentionally do not accept it. The fixture keeps the captured text in
 `args.sql` (the trace's CRLF escapes normalized to spaces, with the NTS NUL
-removed) and adds `args.sampleSql` for direct replay:
+removed) and adds `args.sampleSql` **only** for the exact simple import shape:
+one `SELECT` (optionally `TOP n`) of the table's complete column list from one
+three-part `"<catalog>"."dbo"."<table>"` name. The two mapped queries are:
 
 - orders → `select order_id, customer_id, revenue, order_ts, discount_rate,
   quantity, paid from orders order by order_id`
 - customers → `select customer_id, name, country, created_at, credit_limit,
   active, rating from customers order by customer_id`
+
+A statement with a join, `GROUP BY`, an aggregate, `CONVERT`, `CASE`,
+`DISTINCT`, `WHERE`, a second table, or a different column list keeps no
+`sampleSql`, so direct replay sends the captured SQL to the mock. This is what
+lets analytics captures replay without a SQL Server connection.
 
 Direct mode executes `sampleSql` and prints the original SQL in the report. DM
 mode executes `args.sql` as-is, because the point of the DM tier is to exercise
@@ -174,8 +251,8 @@ checked-in `sdk/abi-tests/exported-symbols.txt`, which the ABI export test and
 optional second token `direct` marks a call direct replay dispatches. Blank lines and `#` comment lines are ignored. The
 simulator derives:
 
-- ANSI exports — every symbol not ending in `W` (59 of 89).
-- Dispatch calls — every symbol marked `direct` (16).
+- ANSI exports — every symbol not ending in `W` (61 of 91).
+- Dispatch calls — every symbol marked `direct` (18).
 
 PENDING reasons are reported against this checked-in list, not a runtime DLL
 probe.
@@ -239,7 +316,7 @@ Known limits:
   record (for example 12 of 45 `SQLColAttributeW` per connection, 11/8
   `SQLGetData`, 2/1 `SQLFetch`, 2 `SQLGetInfoW`, and the orders connect). They
   execute but are not asserted, and the summary prints
-  `PASS 220 (53 unasserted: captured EXIT lost)`.
+  `PASS 222 (53 unasserted: captured EXIT lost)  DIFF 0  PENDING 6  FAIL 0`.
 - DLL mode uses the harness's fixed symbol table, so a DLL missing an expected
   export fails at load rather than reporting that call PENDING. All 51 symbols
   the harness's `DllDriver` resolves are present.
@@ -247,22 +324,26 @@ Known limits:
   the trace prints; fixed-target values are reported as bytes/described values.
 - Catalog functions are not replayed (no fixture includes them yet); they are
   reported PENDING and listed in `knownMissingFunctions`.
-- DirectQuery needs its own capture and fixture; the tool and schema are
-  unchanged.
+- The scenario manifest currently names only the Import fixture. DirectQuery
+  needs its own capture and fixture; the schema, bind steps, and runner already
+  support it.
 
 ## Tests
 
 ```powershell
 cargo test -p client-simulator -- --test-threads=1
+.\scripts\replay-scenarios.ps1 -Parallel
 ```
 
 - `src/**` unit tests cover the parser (interleaving, escapes, wrapped lines,
   missing `ENTER`/`EXIT`, diagnostics), the fixture builder (symbolic handles,
-  redaction, sample mapping, synthesis, selection), classification, and the
-  report.
+  redaction, sample mapping, bind extraction, synthesis, selection), the
+  scenario manifest, classification, and the report.
 - `tests/trace_parse.rs` builds a fixture from a synthetic interleaved trace.
 - `tests/replay_direct.rs` replays the checked-in Power BI fixture against the
   mock sidecar and asserts no DIFF/FAIL and the known PENDING set.
+- `scripts/replay-scenarios.ps1` replays every manifest entry in its own
+  process, serially or with `-Parallel`.
 
 The full repository gate builds the crate because it is a workspace member:
 `scripts/test.ps1` runs `cargo test --workspace`.
