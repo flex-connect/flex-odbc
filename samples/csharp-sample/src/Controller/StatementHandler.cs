@@ -81,6 +81,15 @@ internal static class StatementHandler
             bookmarkOffset);
     }
 
+    public static OperationResponse SetPos(
+        ISidecarBackend backend,
+        ulong connectionId,
+        ulong statementId,
+        SetPosRequest request)
+    {
+        return backend.SetPos(connectionId, statementId, request);
+    }
+
     public static OperationResponse MoreResults(
         ISidecarBackend backend,
         ulong connectionId,

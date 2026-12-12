@@ -9,6 +9,8 @@ import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.RefreshAuthResponse;
+import dev.flexconnect.odbc.proto.SetPosRequest;
+import dev.flexconnect.odbc.view.ResponseFactory;
 import java.util.List;
 
 /** The implementer surface for the versioned sidecar protocol. */
@@ -144,6 +146,24 @@ public interface SidecarBackend {
             long startRow,
             long bookmark,
             long bookmarkOffset);
+
+    /**
+     * Whether this backend can position, refresh, update, or delete one row of
+     * a static snapshot. Advertised on the hello reply.
+     */
+    default boolean supportsSetPos() {
+        return false;
+    }
+
+    /**
+     * Position, refresh, update, or delete one row of a static snapshot
+     * (ADR 0010 decision 13). A backend without snapshot mutation answers
+     * {@code HYC00}.
+     */
+    default OperationResponse setPos(
+            long connectionId, long statementId, SetPosRequest request) {
+        return ResponseFactory.failure("HYC00", "SQLSetPos is not supported");
+    }
 
     /**
      * Advance to the next result set or row count of an executed batch,

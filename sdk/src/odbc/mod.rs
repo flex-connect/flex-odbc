@@ -179,6 +179,7 @@ pub const SQL_FETCH_BOOKMARK: SQLSMALLINT = 8;
 pub const SQL_SO_FORWARD_ONLY: SQLUINTEGER = 0x1;
 pub const SQL_SO_STATIC: SQLUINTEGER = 0x10;
 pub const SQL_SCCO_READ_ONLY: SQLUINTEGER = 0x1;
+pub const SQL_SCCO_LOCK: SQLUINTEGER = 0x2;
 pub const SQL_FD_FETCH_NEXT: SQLUINTEGER = 0x1;
 pub const SQL_FD_FETCH_FIRST: SQLUINTEGER = 0x2;
 pub const SQL_FD_FETCH_LAST: SQLUINTEGER = 0x4;
@@ -190,7 +191,15 @@ pub const SQL_CA1_NEXT: SQLUINTEGER = 0x1;
 pub const SQL_CA1_ABSOLUTE: SQLUINTEGER = 0x2;
 pub const SQL_CA1_RELATIVE: SQLUINTEGER = 0x4;
 pub const SQL_CA1_BOOKMARK: SQLUINTEGER = 0x8;
+/// `SQLSetPos` position bits and the one supported `LockType` (ADR 0010
+/// decision 13).
+pub const SQL_CA1_LOCK_NO_CHANGE: SQLUINTEGER = 0x20;
+pub const SQL_CA1_POS_POSITION: SQLUINTEGER = 0x80;
+pub const SQL_CA1_POS_UPDATE: SQLUINTEGER = 0x100;
+pub const SQL_CA1_POS_DELETE: SQLUINTEGER = 0x200;
+pub const SQL_CA1_POS_REFRESH: SQLUINTEGER = 0x400;
 pub const SQL_CA2_READ_ONLY_CONCURRENCY: SQLUINTEGER = 0x1;
+pub const SQL_CA2_LOCK_CONCURRENCY: SQLUINTEGER = 0x2;
 pub const SQL_CA2_MAX_ROWS_SELECT: SQLUINTEGER = 0x80;
 pub const SQL_CA2_MAX_ROWS_CATALOG: SQLUINTEGER = 0x800;
 pub const SQL_CA2_CRC_EXACT: SQLUINTEGER = 0x0000_1000;
@@ -324,6 +333,27 @@ pub const SQL_ROW_SUCCESS: SQLUSMALLINT = 0;
 pub const SQL_ROW_SUCCESS_WITH_INFO: SQLUSMALLINT = 6;
 pub const SQL_ROW_ERROR: SQLUSMALLINT = 5;
 pub const SQL_ROW_NOROW: SQLUSMALLINT = 3;
+pub const SQL_ROW_UPDATED: SQLUSMALLINT = 2;
+pub const SQL_ROW_DELETED: SQLUSMALLINT = 1;
+pub const SQL_ROW_ADDED: SQLUSMALLINT = 4;
+
+/// `SQLSetPos` operations (ADR 0010 decision 13).
+pub const SQL_POSITION: SQLUSMALLINT = 0;
+pub const SQL_REFRESH: SQLUSMALLINT = 1;
+pub const SQL_UPDATE: SQLUSMALLINT = 2;
+pub const SQL_DELETE: SQLUSMALLINT = 3;
+/// Deprecated for ODBC 3.x and deferred to `SQLBulkOperations`; this host
+/// answers `HYC00`.
+pub const SQL_ADD: SQLUSMALLINT = 4;
+
+/// `SQLSetPos` lock types. `SQL_LOCK_EXCLUSIVE` and `SQL_LOCK_UNLOCK` are
+/// unadvertised and answer `HYC00`; `SQL_LOCK_NO_CHANGE` is the supported one.
+pub const SQL_LOCK_NO_CHANGE: SQLUSMALLINT = 0;
+pub const SQL_LOCK_EXCLUSIVE: SQLUSMALLINT = 1;
+pub const SQL_LOCK_UNLOCK: SQLUSMALLINT = 2;
+
+/// The `SQLSetPos` UPDATE length/indicator value that omits a bound column.
+pub const SQL_COLUMN_IGNORE: SQLLEN = -3;
 
 /// `SQLGetInfo` information types implemented by the host and the sidecar.
 ///

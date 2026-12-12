@@ -74,6 +74,37 @@ public static class ResultProjection
         return new Cell { Null = false, Value = value };
     }
 
+    /// <summary>Read one application-supplied SQLSetPos update cell.</summary>
+    public static DataCell ToDataCell(Cell cell)
+    {
+        if (cell.Null || cell.Value is null)
+        {
+            return DataCell.Null;
+        }
+        return cell.Value.KindCase switch
+        {
+            Value.KindOneofCase.Integer => DataCell.FromInteger(cell.Value.Integer),
+            Value.KindOneofCase.DecimalValue => DataCell.FromDecimal(
+                new FlexOdbc.Sidecar.CSharp.Model.DecimalValue(
+                    cell.Value.DecimalValue.Unscaled,
+                    cell.Value.DecimalValue.Scale)),
+            Value.KindOneofCase.DoubleValue => DataCell.FromDouble(cell.Value.DoubleValue),
+            Value.KindOneofCase.Bit => DataCell.FromBit(cell.Value.Bit),
+            Value.KindOneofCase.Text => DataCell.FromText(cell.Value.Text),
+            Value.KindOneofCase.Timestamp => DataCell.FromTimestamp(
+                new FlexOdbc.Sidecar.CSharp.Model.TimestampValue(
+                    cell.Value.Timestamp.Year,
+                    cell.Value.Timestamp.Month,
+                    cell.Value.Timestamp.Day,
+                    cell.Value.Timestamp.Hour,
+                    cell.Value.Timestamp.Minute,
+                    cell.Value.Timestamp.Second,
+                    cell.Value.Timestamp.Nanosecond)),
+            Value.KindOneofCase.Binary => DataCell.FromBinary(cell.Value.Binary.ToByteArray()),
+            _ => DataCell.Null,
+        };
+    }
+
     /// <summary>
     /// Project one row with its 1-based static-snapshot bookmark; 0 means the
     /// row has none (a forward-only row).

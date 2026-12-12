@@ -861,6 +861,15 @@ impl Statement {
         self.prepared.store(false, Ordering::Release);
     }
 
+    /// Whether the connected sidecar advertised positioned update/delete/
+    /// refresh on its static snapshot (ADR 0010 decision 13). A disconnected
+    /// statement reports false.
+    pub fn supports_set_pos(&self) -> bool {
+        super::get_dbc(self.connection)
+            .and_then(|dbc| super::get_env(dbc.env))
+            .is_some_and(|env| env.supports_set_pos())
+    }
+
     /// Return the statement to the state a cursor close leaves it in. A
     /// prepared statement goes back to the prepared state with its prepare-time
     /// IRD restored, so it can be executed again; a directly executed
@@ -921,7 +930,9 @@ impl Statement {
         match ResultSet::with_cursor(result, page, self.attributes.max_rows(), cursor_type) {
             Ok(result_set) => {
                 self.ird.materialize(&columns);
-                self.attributes.substitute_for_open_cursor();
+                self.attributes.substitute_for_open_cursor_with_capability(
+                    cursor_type == CursorType::Static && self.supports_set_pos(),
+                );
                 let mut result_set = result_set;
                 result_set.bookmark_mode = self.attributes.bookmark_mode();
                 *lock(&self.result) = Some(result_set);

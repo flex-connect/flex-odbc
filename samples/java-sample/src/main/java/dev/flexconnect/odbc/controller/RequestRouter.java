@@ -307,6 +307,15 @@ public final class RequestRouter {
                         request.getFetch().getBookmark(),
                         request.getFetch().getBookmarkOffset()));
                 break;
+            case SET_POS:
+                response = ResponseFactory.response(
+                    request.getRequestId(),
+                    StatementHandler.setPos(
+                        backend,
+                        request.getSetPos().getConnectionId(),
+                        request.getSetPos().getStatementId(),
+                        request.getSetPos()));
+                break;
             case MORE_RESULTS:
                 response = ResponseFactory.response(
                     request.getRequestId(),

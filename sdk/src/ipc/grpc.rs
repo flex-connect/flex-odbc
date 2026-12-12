@@ -1033,6 +1033,7 @@ mod tests {
             supports_output_parameters: true,
             supports_integrated_auth: true,
             supports_bookmarks: true,
+            supports_set_pos: true,
         })
     }
 
@@ -1059,6 +1060,7 @@ mod tests {
                 supports_output_parameters: false,
                 supports_integrated_auth: false,
                 supports_bookmarks: false,
+                supports_set_pos: false,
             })),
         })
     }

@@ -13337,3 +13337,89 @@ fn data_at_execution_through_the_dll() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 }
+
+/// `SQLSetPos` through the real DLL: the sequence gate and the capability gate
+/// of ADR 0010 decision 13. `SQL_POSITION` is host-local, so the default mock
+/// answers the no-cursor path before any capability check.
+#[test]
+fn set_pos_through_the_dll() {
+    with_mock(|library| {
+        // SAFETY: symbols resolved with the signatures the driver exports.
+        let alloc: Symbol<'_, AllocHandleFn> =
+            unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+        let free: Symbol<'_, FreeHandleFn> =
+            unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+        let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+            unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+        let driver_connect: Symbol<'_, DriverConnectFn> =
+            unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+        let disconnect: Symbol<'_, DisconnectFn> =
+            unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+        let set_attr: Symbol<'_, SetAttrFn> =
+            unsafe { library.get(b"SQLSetStmtAttr\0") }.expect("SQLSetStmtAttr");
+        let exec_direct: Symbol<'_, ExecDirectFn> =
+            unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+        let fetch: Symbol<'_, FetchFn> = unsafe { library.get(b"SQLFetch\0") }.expect("SQLFetch");
+        let set_pos: Symbol<'_, SetPosFn> =
+            unsafe { library.get(b"SQLSetPos\0") }.expect("SQLSetPos");
+
+        let mut env: SqlHandle = std::ptr::null_mut();
+        let mut dbc: SqlHandle = std::ptr::null_mut();
+        let mut stmt: SqlHandle = std::ptr::null_mut();
+        // SAFETY: the driver owns whatever it allocates and we free it below.
+        unsafe {
+            assert_eq!(
+                alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+                SQL_SUCCESS
+            );
+            assert_eq!(
+                set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+            let mut connect_text = b"DSN=mock;\0".to_vec();
+            let mut connect_output = [0u8; 128];
+            let mut connect_output_length: i16 = 0;
+            assert_eq!(
+                driver_connect(
+                    dbc,
+                    std::ptr::null_mut(),
+                    connect_text.as_mut_ptr(),
+                    -3,
+                    connect_output.as_mut_ptr(),
+                    connect_output.len() as i16,
+                    &mut connect_output_length,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+            // 1. No open cursor: HY010 before the operation is examined.
+            assert_eq!(set_pos(stmt, 1, 0, 0), SQL_ERROR);
+            assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HY010");
+
+            // 2. A positioned static cursor, without the sidecar capability:
+            // the refresh is HYC00 after the row checks pass.
+            assert_eq!(
+                set_attr(
+                    stmt,
+                    SQL_ATTR_CURSOR_TYPE,
+                    SQL_CURSOR_STATIC as *mut c_void,
+                    0,
+                ),
+                SQL_SUCCESS
+            );
+            let mut query = b"select customer_id from customers order by customer_id\0".to_vec();
+            assert_eq!(exec_direct(stmt, query.as_mut_ptr(), -3), SQL_SUCCESS);
+            assert_eq!(fetch(stmt), SQL_SUCCESS);
+            assert_eq!(set_pos(stmt, 1, 1, 0), SQL_ERROR);
+            assert_eq!(diag_state(library, SQL_HANDLE_STMT, stmt), "HYC00");
+
+            assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            assert_eq!(disconnect(dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+            assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+        }
+    });
+}

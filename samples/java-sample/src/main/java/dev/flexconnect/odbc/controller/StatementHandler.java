@@ -5,6 +5,7 @@ import dev.flexconnect.odbc.proto.AttributeResponse;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Parameter;
+import dev.flexconnect.odbc.proto.SetPosRequest;
 import java.util.List;
 
 /** Statement-level operations. */
@@ -63,6 +64,14 @@ public final class StatementHandler {
             long bookmarkOffset) {
         return backend.fetch(
                 connectionId, statementId, maxRows, startRow, bookmark, bookmarkOffset);
+    }
+
+    public static OperationResponse setPos(
+            SidecarBackend backend,
+            long connectionId,
+            long statementId,
+            SetPosRequest request) {
+        return backend.setPos(connectionId, statementId, request);
     }
 
     public static OperationResponse moreResults(

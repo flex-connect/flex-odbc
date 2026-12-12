@@ -197,6 +197,50 @@ public class CsvBackendTests
 
         Assert.True(backend.SupportsStaticCursor);
         Assert.True(backend.SupportsBookmarks);
+        Assert.True(backend.SupportsSetPos);
+    }
+
+    [Fact]
+    public void SetPosUpdatesAndRefreshesTheStaticSnapshot()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+        Assert.True(
+            backend.ExecDirect(
+                connectionId,
+                1,
+                "select customer_id from customers order by customer_id",
+                0,
+                staticCursor: true)
+                .Success);
+
+        var update = new SetPosRequest
+        {
+            ConnectionId = connectionId,
+            StatementId = 1,
+            RowNumber = 1,
+            Operation = SetPosOperation.Update,
+        };
+        update.Values.Add(new SetPosValue
+        {
+            Column = 1,
+            Value = new Cell
+            {
+                Null = false,
+                Value = new Value { Integer = 42 },
+            },
+        });
+        Assert.True(backend.SetPos(connectionId, 1, update).Success);
+
+        var refresh = new SetPosRequest
+        {
+            ConnectionId = connectionId,
+            StatementId = 1,
+            RowNumber = 1,
+            Operation = SetPosOperation.Refresh,
+        };
+        OperationResponse refreshed = backend.SetPos(connectionId, 1, refresh);
+        Assert.True(refreshed.Success);
+        Assert.Equal(42L, refreshed.Page.Rows[0].Cells[0].Value.Integer);
     }
 
     [Fact]

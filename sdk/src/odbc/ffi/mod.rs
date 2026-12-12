@@ -49,7 +49,7 @@ pub use statement::{
     SQLGetTypeInfoW, SQLMoreResults, SQLNumParams, SQLNumResultCols, SQLParamData, SQLPrepare,
     SQLPrepareW, SQLPrimaryKeys, SQLPrimaryKeysW, SQLProcedureColumns, SQLProcedureColumnsW,
     SQLProcedures, SQLProceduresW, SQLPutData, SQLRowCount, SQLSetCursorName, SQLSetCursorNameW,
-    SQLSetDescField, SQLSetDescFieldW, SQLSetDescRec, SQLSetStmtAttr, SQLSetStmtAttrW,
+    SQLSetDescField, SQLSetDescFieldW, SQLSetDescRec, SQLSetPos, SQLSetStmtAttr, SQLSetStmtAttrW,
     SQLSpecialColumns, SQLSpecialColumnsW, SQLStatistics, SQLStatisticsW, SQLTablePrivileges,
     SQLTablePrivilegesW, SQLTables, SQLTablesW,
 };

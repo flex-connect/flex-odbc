@@ -3,13 +3,14 @@ use std::path::Path;
 
 use flex_odbc_proto::{
     AttributeResponse, AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth,
-    OperationResponse, Parameter, RefreshAuthResponse, auth_material, set_attribute_request,
+    OperationResponse, Parameter, RefreshAuthResponse, SetPosOperation, SetPosRequest,
+    auth_material, set_attribute_request,
 };
 
 use crate::data::CsvDataSource;
 use crate::model::{
     CancelFlag, ColumnCatalog, ColumnFilters, ColumnPrivilegeFilters, ColumnPrivilegesCatalog,
-    DataPage, ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog, PrimaryKeyFilters,
+    DataCell, DataPage, ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog, PrimaryKeyFilters,
     ProcedureColumnFilters, ProcedureColumnsCatalog, ProceduresCatalog, ProceduresFilters,
     QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData,
     SpecialColumnFilters, SpecialColumnsCatalog, StatisticsCatalog, StatisticsFilters,
@@ -950,6 +951,67 @@ impl Backend for CsvBackend {
         ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
     }
 
+    fn set_pos(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        request: &SetPosRequest,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        let Some(cursor) = self.cursors.get_mut(&(connection_id, statement_id)) else {
+            return ResponseFactory::failure("HY010", "statement has no cursor");
+        };
+        if request.row_number == 0 {
+            return ResponseFactory::failure("HY109", "row number 0 is not a positioned row");
+        }
+        if cursor.row(request.row_number).is_none() {
+            return ResponseFactory::failure("HY109", "row number is beyond the snapshot");
+        }
+        if cursor.is_deleted(request.row_number) {
+            return ResponseFactory::failure("HY109", "the target row was deleted");
+        }
+        match SetPosOperation::try_from(request.operation) {
+            Ok(SetPosOperation::Refresh) => {
+                let Some(row) = cursor.row(request.row_number).cloned() else {
+                    return ResponseFactory::failure("HY109", "row number is beyond the snapshot");
+                };
+                let page = DataPage {
+                    rows: vec![row],
+                    has_more: false,
+                    first_row: request.row_number,
+                    row_count: cursor.row_count() as u64,
+                };
+                ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
+            }
+            Ok(SetPosOperation::Update) => {
+                for value in &request.values {
+                    let column = usize::try_from(value.column).unwrap_or(usize::MAX);
+                    if column == 0 {
+                        return ResponseFactory::failure("HY090", "invalid column number");
+                    }
+                    let cell = value
+                        .value
+                        .as_ref()
+                        .map(ResultProjection::data_cell)
+                        .unwrap_or(DataCell::Null);
+                    if !cursor.set_cell(request.row_number, column - 1, cell) {
+                        return ResponseFactory::failure("HY090", "invalid column number");
+                    }
+                }
+                ResponseFactory::success(connection_id)
+            }
+            Ok(SetPosOperation::Delete) => {
+                cursor.mark_deleted(request.row_number);
+                ResponseFactory::success(connection_id)
+            }
+            Ok(SetPosOperation::Position) | Ok(SetPosOperation::Unspecified) | Err(_) => {
+                ResponseFactory::failure("HY092", "invalid SQLSetPos operation")
+            }
+        }
+    }
+
     fn get_tables(
         &mut self,
         connection_id: u64,
@@ -1634,8 +1696,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use flex_odbc_proto::{
-        Cell, DecimalValue, OAuth2Auth, OperationResponse, OperationStatus, Parameter, Value,
-        get_info_response, value,
+        Cell, DecimalValue, OAuth2Auth, OperationResponse, OperationStatus, Parameter,
+        SetPosOperation, SetPosRequest, SetPosValue, Value, get_info_response, value,
     };
 
     use super::{
@@ -1716,6 +1778,56 @@ mod tests {
         assert!(page.rows.is_empty());
         assert_eq!(page.first_row, 4);
         assert_eq!(page.row_count, 3);
+    }
+
+    #[test]
+    fn set_pos_updates_and_refreshes_the_static_snapshot() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .exec_direct_with(
+                    id,
+                    1,
+                    "select customer_id from customers order by customer_id",
+                    &[],
+                    0,
+                    true,
+                    0,
+                )
+                .success
+        );
+
+        let update = SetPosRequest {
+            connection_id: id,
+            statement_id: 1,
+            row_number: 1,
+            operation: SetPosOperation::Update as i32,
+            lock_type: 0,
+            values: vec![SetPosValue {
+                column: 1,
+                value: Some(Cell {
+                    null: false,
+                    value: Some(Value {
+                        kind: Some(value::Kind::Integer(42)),
+                    }),
+                }),
+            }],
+        };
+        assert!(backend.set_pos(id, 1, &update).success);
+
+        let refresh = SetPosRequest {
+            connection_id: id,
+            statement_id: 1,
+            row_number: 1,
+            operation: SetPosOperation::Refresh as i32,
+            lock_type: 0,
+            values: Vec::new(),
+        };
+        let reply = backend.set_pos(id, 1, &refresh);
+        assert!(reply.success, "refresh: {}", reply.sql_state);
+        let page = reply.page.expect("page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(kind(&page.rows[0].cells[0]), value::Kind::Integer(42));
     }
 
     #[test]

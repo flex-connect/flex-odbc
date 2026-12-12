@@ -382,7 +382,7 @@ The test tiers are:
 | C# sample | `samples/csharp-sample/test` | 169 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 140 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
-`docs/conformance-matrix.md` maps each of the 91 exports to the SQLSTATEs and
+`docs/conformance-matrix.md` maps each of the 92 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
 
 The Phase 8 authentication tiers have no SQL Server capture; the frozen contract

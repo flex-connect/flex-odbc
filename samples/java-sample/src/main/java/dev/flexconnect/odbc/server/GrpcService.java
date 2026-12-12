@@ -293,6 +293,10 @@ public final class GrpcService extends SidecarGrpc.SidecarImplBase {
                 connectionId = id(request.getFetch().getConnectionId());
                 statementId = id(request.getFetch().getStatementId());
                 break;
+            case SET_POS:
+                connectionId = id(request.getSetPos().getConnectionId());
+                statementId = id(request.getSetPos().getStatementId());
+                break;
             case GET_INFO:
                 connectionId = id(request.getGetInfo().getConnectionId());
                 break;

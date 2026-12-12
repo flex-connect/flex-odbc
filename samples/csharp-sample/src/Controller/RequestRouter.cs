@@ -35,7 +35,8 @@ internal static class RequestRouter
                         request.RequestId,
                         "csharp-sidecar",
                         backend.SupportsStaticCursor,
-                        backend.SupportsBookmarks),
+                        backend.SupportsBookmarks,
+                        backend.SupportsSetPos),
                     Close: false);
             case Request.BodyOneofCase.AllocEnv:
                 return Operation(
@@ -259,6 +260,14 @@ internal static class RequestRouter
                         request.Fetch.StartRow,
                         request.Fetch.Bookmark,
                         request.Fetch.BookmarkOffset));
+            case Request.BodyOneofCase.SetPos:
+                return Operation(
+                    request.RequestId,
+                    StatementHandler.SetPos(
+                        backend,
+                        request.SetPos.ConnectionId,
+                        request.SetPos.StatementId,
+                        request.SetPos));
             case Request.BodyOneofCase.MoreResults:
                 return Operation(
                     request.RequestId,

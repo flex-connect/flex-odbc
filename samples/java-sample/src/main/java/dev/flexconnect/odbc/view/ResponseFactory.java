@@ -124,6 +124,7 @@ public final class ResponseFactory {
                 .setSupportsAuthConfig(true)
                 .setSupportsStaticCursor(true)
                 .setSupportsBookmarks(true)
+                .setSupportsSetPos(true)
                 // The CSV backend returns deterministic output-parameter records.
                 .setSupportsOutputParameters(true)
                 // The backend holds and replaces one access token per connection.
