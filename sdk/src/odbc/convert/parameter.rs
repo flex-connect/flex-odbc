@@ -1058,7 +1058,13 @@ pub unsafe fn write_output_parameters(
             )));
         }
 
-        let cell = output.value.as_ref().expect("a non-NULL output candidate");
+        let Some(cell) = output.value.as_ref() else {
+            // The NULL check above handles `value: None`; reaching here means
+            // the sidecar sent a non-NULL cell with no typed value.
+            return Err(ConvertError::protocol(format!(
+                "output parameter {number} is not NULL but carries no value"
+            )));
+        };
         let mut column = flex_odbc_proto::Column {
             name: format!("parameter {number}"),
             type_code: i32::from(binding.parameter_type),
@@ -1139,6 +1145,24 @@ pub unsafe fn write_output_parameters(
         if truncated {
             warning = warning.or(Some(super::SQL_STATE_STRING_TRUNCATION));
         }
+    }
+
+    // A bound output parameter with no returned record has no value: the
+    // sidecar omits the record when the output is unavailable, so report NULL
+    // rather than leaving a stale indicator. A both-null discard binding has
+    // no indicator to write.
+    for (number, binding) in bindings {
+        if !is_output_capable(binding) || binding.indicator == 0 {
+            continue;
+        }
+        if outputs
+            .iter()
+            .any(|output| usize::try_from(output.number) == Ok(*number))
+        {
+            continue;
+        }
+        // SAFETY: the binding contract makes the indicator writable.
+        unsafe { *(binding.indicator as *mut SQLLEN) = SQL_NULL_DATA };
     }
     Ok(warning)
 }
@@ -1766,5 +1790,61 @@ mod tests {
                 "22018"
             );
         }
+    }
+
+    #[test]
+    fn an_absent_output_record_writes_null_data_and_leaves_the_buffer_untouched() {
+        let mut buffer = b"keep\0".to_vec();
+        let mut indicator: SQLLEN = 5;
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_INPUT_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+
+        // SAFETY: the buffers above outlive the call.
+        let warning = unsafe { write_output_parameters(&[(1, apd)], &[]) }.expect("write back");
+
+        assert_eq!(warning, None);
+        assert_eq!(indicator, SQL_NULL_DATA);
+        assert_eq!(buffer, b"keep\0");
+    }
+
+    #[test]
+    fn a_both_null_output_binding_is_discarded_without_writing() {
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        apd.value = 0;
+        apd.indicator = 0;
+
+        // SAFETY: a both-null discard binding dereferences no pointer.
+        let warning = unsafe { write_output_parameters(&[(1, apd)], &[]) }.expect("discard");
+
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_malformed_output_cell_is_a_protocol_error() {
+        let mut buffer = b"keep\0".to_vec();
+        let mut indicator: SQLLEN = 5;
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let outputs = [OutputParameter {
+            number: 1,
+            value: Some(Cell {
+                null: false,
+                value: None,
+            }),
+        }];
+
+        // SAFETY: the buffers above outlive the call.
+        let error =
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect_err("malformed cell");
+
+        assert_eq!(error.sql_state, "HY000");
+        assert_eq!(buffer, b"keep\0");
     }
 }
