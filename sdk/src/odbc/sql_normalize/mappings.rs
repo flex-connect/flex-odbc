@@ -78,8 +78,11 @@ pub fn normalize_ansi(bytes: &[u8]) -> Vec<u8> {
 ///
 /// Only an integer-literal operand in the outermost `SELECT` is rewritten. A
 /// `PERCENT`, `WITH TIES`, parameter, or expression operand, a top-level
-/// `UNION`, a semicolon batch, and any leading keyword other than `SELECT`
-/// leave the text alone. The host never invents an `ORDER BY`.
+/// `UNION`/`EXCEPT`/`INTERSECT`, a semicolon batch, a trailing line comment, a
+/// top-level `OPTION` or `FOR` clause, and any leading keyword other than
+/// `SELECT` leave the text alone. The host never invents an `ORDER BY`, and the
+/// appended clause never lands inside a line comment or after a trailing
+/// clause that must stay last (ADR 0017 section 2).
 fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
     let after_select = skip_space(units, 0);
     let (select_start, select_end) = word_at(units, after_select);
@@ -137,8 +140,10 @@ fn top_rewrite(units: &[u16]) -> Option<Vec<u16>> {
         }
     }
 
-    // A top-level `UNION` or a semicolon batch is not a single outermost query.
-    if has_top_level_union_or_semicolon(units) {
+    // A top-level set operator, a semicolon batch, a trailing `OPTION`/`FOR`
+    // clause, or a trailing line comment is not a query the appended clause can
+    // follow safely; leave the statement unchanged.
+    if has_top_level_disqualifier(units) || ends_with_line_comment(units) {
         return None;
     }
 
@@ -311,9 +316,10 @@ fn map_escape(units: &[u16], open: usize, after: usize) -> Option<Vec<u16>> {
         }
         let name = &content[name_start..name_end];
         if !word_eq(name, "convert") {
-            // Any other scalar function: drop `{ fn ` and the trailing `}`,
-            // keeping the function name and arguments unchanged.
-            return Some(content[function_start..close].to_vec());
+            // Any other scalar function: drop `{ fn ` and the trailing `}` and
+            // normalize the arguments in this same pass, so brackets and nested
+            // escapes reach the fixed point in one call.
+            return Some(normalize_core(&content[function_start..close]));
         }
 
         let args = &content[paren + 1..close - 1];
@@ -423,8 +429,10 @@ fn find_top_level_comma(units: &[u16], tokens: &[Token], start: usize) -> Option
     None
 }
 
-/// Whether the text contains a top-level `UNION` or a top-level `;`.
-fn has_top_level_union_or_semicolon(units: &[u16]) -> bool {
+/// Whether the text contains something at the top level that disqualifies the
+/// `TOP` rewrite: a `;` batch separator, one of the set operators
+/// `UNION`/`EXCEPT`/`INTERSECT`, or a trailing `OPTION`/`FOR` clause.
+fn has_top_level_disqualifier(units: &[u16]) -> bool {
     let tokens = scan_units(units);
     let mut depth = 0usize;
     let mut index = 0usize;
@@ -444,7 +452,12 @@ fn has_top_level_union_or_semicolon(units: &[u16]) -> bool {
             return true;
         } else if is_ascii_letter(unit) {
             let (word_start, word_end) = word_at(units, index);
-            if depth == 0 && word_eq(&units[word_start..word_end], "union") {
+            let word = &units[word_start..word_end];
+            if depth == 0
+                && ["union", "except", "intersect", "option", "for"]
+                    .iter()
+                    .any(|keyword| word_eq(word, keyword))
+            {
                 return true;
             }
             index = word_end;
@@ -453,6 +466,26 @@ fn has_top_level_union_or_semicolon(units: &[u16]) -> bool {
         index += 1;
     }
     false
+}
+
+/// Whether the last non-whitespace construct in `units` is a `--` line comment.
+///
+/// Appending a clause after such a comment would place it inside the comment,
+/// so the conservative mapping leaves the statement unchanged.
+fn ends_with_line_comment(units: &[u16]) -> bool {
+    let mut end = units.len();
+    while end > 0 && is_space(units[end - 1]) {
+        end -= 1;
+    }
+    if end == 0 {
+        return false;
+    }
+    let tokens = scan_units(units);
+    tokens
+        .iter()
+        .rev()
+        .find(|token| token.start < end)
+        .is_some_and(|token| token.kind == TokenKind::LineComment)
 }
 
 /// The index of the first non-whitespace unit at or after `start`.
@@ -617,6 +650,54 @@ mod tests {
             let input = case_units(case, "input_units");
             let expected = case_units(case, "expected_units");
             assert_eq!(normalize_units(&input), expected, "wide_cases/{name}");
+        }
+    }
+
+    #[test]
+    fn top_with_trailing_line_comment_unchanged() {
+        for input in [
+            "SELECT TOP 3 a FROM t -- note",
+            "SELECT TOP 3 a FROM t -- note\n",
+            "SELECT TOP (3) a FROM t -- note\n",
+        ] {
+            assert_eq!(ansi_roundtrip(input), input, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn top_before_option_or_for_clause_unchanged() {
+        for input in [
+            "SELECT TOP 3 a FROM t OPTION (RECOMPILE)",
+            "SELECT TOP 3 a FROM t FOR JSON PATH",
+            "SELECT TOP (3) a FROM t FOR XML PATH('x')",
+        ] {
+            assert_eq!(ansi_roundtrip(input), input, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn top_with_except_or_intersect_unchanged() {
+        for input in [
+            "SELECT TOP 3 a FROM t EXCEPT SELECT a FROM u",
+            "SELECT TOP 3 a FROM t INTERSECT SELECT a FROM u",
+        ] {
+            assert_eq!(ansi_roundtrip(input), input, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn generic_function_arguments_reach_fixed_point_in_one_pass() {
+        let cases = [
+            ("{fn UCASE([a])}", "UCASE(\"a\")"),
+            (
+                "{fn COALESCE({fn UCASE([a])}, [b])}",
+                "COALESCE(UCASE(\"a\"), \"b\")",
+            ),
+        ];
+        for (input, expected) in cases {
+            let once = ansi_roundtrip(input);
+            assert_eq!(once, expected, "{input}");
+            assert_eq!(ansi_roundtrip(&once), expected, "{input} idempotent");
         }
     }
 }
