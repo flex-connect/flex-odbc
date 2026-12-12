@@ -1,0 +1,333 @@
+<#
+.SYNOPSIS
+Propose flex-odbc task-queue operations with a fresh queue-proposer agent.
+
+.DESCRIPTION
+Proposal-only: this script reads the live queue, runs one `claude -p` process
+that reads `.claude/agents/queue-proposer.md` and follows it, validates the
+proposal it wrote, and prints the proposal path. It never writes `tasks.json`
+and never takes the queue lock. Apply the proposal with
+`scripts/queue-control.ps1 -ApplyProposal`.
+
+A missing queue file is an empty task list. The proposal directory is
+`proposals/` beside the queue (normally `target/queue/proposals/`).
+
+Proposal schema:
+
+  {"version":1,"created_at":"<ISO-8601 Z>","mode":"full"|"adds",
+   "operations":[
+     {"op":"add","task":{...}},
+     {"op":"update","id":"<id>","fields":{...}},
+     {"op":"remove","id":"<id>"}
+   ]}
+
+`add` carries one task record, `update` carries an id and planning fields,
+and `remove` carries an id. In adds-only mode (`-AddsOnly`) the agent emits
+`add` operations only and `mode` is `adds`.
+
+.EXAMPLE
+.\scripts\queue-proposer.ps1
+.\scripts\queue-proposer.ps1 -QueuePath '.\target\queue\tasks.json'
+.\scripts\queue-proposer.ps1 -AddsOnly
+.\scripts\queue-proposer.ps1 -SelfTest
+#>
+[CmdletBinding()]
+param(
+    [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\tasks.json'),
+    [string]$ClaudePath = '',
+    [switch]$AddsOnly,
+    [string]$ProposalPath = '',
+    [switch]$SelfTest
+)
+
+#requires -Version 7
+
+$ErrorActionPreference = 'Stop'
+
+# Dot-sourcing the runner rebinds same-named variables from its own param
+# block, so keep our own bound values first and restore them afterwards.
+$proposerQueuePath = $QueuePath
+$proposerClaudePath = $ClaudePath
+$proposerAddsOnly = [bool]$AddsOnly
+$proposerProposalPath = $ProposalPath
+$proposerSelfTest = [bool]$SelfTest
+
+# Load the queue and IPC helpers from the runner. Its main entrypoint does not
+# run when the file is dot-sourced.
+. (Join-Path $PSScriptRoot 'queue-runner.ps1')
+
+$QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($proposerQueuePath)
+$script:RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
+$script:ClaudePath = $proposerClaudePath
+$AddsOnly = $proposerAddsOnly
+$ProposalPath = $proposerProposalPath
+$SelfTest = $proposerSelfTest
+
+$script:ProposalUpdateFields = @(
+    'title', 'goal', 'phase', 'reference_url', 'spec', 'branch',
+    'depends_on', 'queue', 'touches', 'notes'
+)
+
+function Get-ProposalDirectory([string]$Path) {
+    Join-Path (Split-Path -Parent $Path) 'proposals'
+}
+
+function New-ProposalPath([string]$Path) {
+    $directory = Get-ProposalDirectory $Path
+    $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
+    $candidate = Join-Path $directory ("{0}.json" -f $stamp)
+    $suffix = 1
+    while (Test-Path -LiteralPath $candidate) {
+        $candidate = Join-Path $directory ("{0}-{1}.json" -f $stamp, $suffix)
+        $suffix++
+    }
+    $candidate
+}
+
+# Read the live queue without holding the lock and without writing anything.
+function Read-LiveQueue([string]$Path) {
+    if (-not (Test-Path -LiteralPath $Path)) { return @() }
+    $queue = Get-Content -Raw -LiteralPath $Path | ConvertFrom-Json
+    if ($null -eq $queue -or $null -eq $queue.tasks) { return @() }
+    @($queue.tasks)
+}
+
+function Assert-ProposalTrue {
+    param([bool]$Condition, [string]$Case, [string]$Detail)
+    if (-not $Condition) { throw "FAIL ${Case}: $Detail" }
+}
+
+function Assert-ProposalEqual {
+    param($Actual, $Expected, [string]$Case, [string]$Detail)
+    if ($Actual -ne $Expected) {
+        throw ("FAIL {0}: {1} (expected '{2}', got '{3}')" -f $Case, $Detail, $Expected, $Actual)
+    }
+}
+
+function Write-ProposalJson([string]$Path, $Value) {
+    [System.IO.File]::WriteAllText($Path, ($Value | ConvertTo-Json -Depth 20), [System.Text.UTF8Encoding]::new($false))
+}
+
+# Validate the proposal shape and return its operations. `-AddsOnlyMode` refuses
+# every operation that is not an add. Branch and touches are warned about by the
+# caller; lane and structure are errors.
+function Read-ProposalFile([string]$Path, [bool]$AddsOnlyMode = $false) {
+    if (-not (Test-Path -LiteralPath $Path)) { throw "Proposal not found: $Path" }
+    try {
+        $proposal = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
+    } catch {
+        throw "Could not read proposal JSON from '$Path': $($_.Exception.Message)"
+    }
+    if ($null -eq $proposal -or $proposal -is [array]) {
+        throw 'Proposal must be one JSON object.'
+    }
+    if (-not $proposal.PSObject.Properties['version']) {
+        throw 'Proposal has no version.'
+    }
+    if ([int]$proposal.version -ne 1) {
+        throw "Proposal version must be 1 (got '$($proposal.version)')."
+    }
+    if (-not $proposal.PSObject.Properties['operations']) {
+        throw 'Proposal has no operations array.'
+    }
+    $operations = @($proposal.operations)
+    $index = 0
+    foreach ($op in $operations) {
+        $index++
+        if ($null -eq $op -or $op -is [array] -or $op -isnot [pscustomobject]) {
+            throw "Operation $index is not an object."
+        }
+        $kind = if ($op.PSObject.Properties['op']) { [string]$op.op } else { '' }
+        if ($kind -notin @('add', 'update', 'remove')) {
+            throw "Operation $index has unknown op '$kind'."
+        }
+        if ($AddsOnlyMode -and $kind -ne 'add') {
+            throw "Adds-only mode refuses operation $index ('$kind'); the proposal must contain add operations only."
+        }
+        if ($kind -eq 'add') {
+            $task = $op.task
+            if ($null -eq $task -or $task -is [array] -or $task -isnot [pscustomobject]) {
+                throw "Operation $index (add) has no task object."
+            }
+            $id = if ($task.PSObject.Properties['id']) { [string]$task.id } else { '' }
+            if (-not $id) { throw "Operation $index (add) task record has no id." }
+            [void](Get-TaskLane $task)
+            $status = if ($task.PSObject.Properties['status']) { [string]$task.status } else { 'pending' }
+            if ($status -ne 'pending') {
+                throw "Operation $index (add) adds a pending task (got '$status')."
+            }
+        } elseif ($kind -eq 'update') {
+            $id = if ($op.PSObject.Properties['id']) { [string]$op.id } else { '' }
+            if (-not $id) { throw "Operation $index (update) has no id." }
+            $fields = $op.fields
+            if ($null -eq $fields -or $fields -is [array] -or $fields -isnot [pscustomobject]) {
+                throw "Operation $index (update) has no fields object."
+            }
+            foreach ($name in @($fields.PSObject.Properties.Name)) {
+                if ($name -notin $script:ProposalUpdateFields) {
+                    throw "Operation $index (update) names field '$name', which is not a planning field."
+                }
+            }
+        } else {
+            $id = if ($op.PSObject.Properties['id']) { [string]$op.id } else { '' }
+            if (-not $id) { throw "Operation $index (remove) has no id." }
+        }
+    }
+    [pscustomobject]@{ Proposal = $proposal; Operations = $operations }
+}
+
+function Invoke-ProposerSelfTests {
+    $testDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-proposer-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $testDir -Force | Out-Null
+    try {
+        # --- proposal-path --------------------------------------------------
+        $queuePath = Join-Path $testDir 'target\queue\tasks.json'
+        $expected = Join-Path (Join-Path $testDir 'target\queue') 'proposals'
+        Assert-ProposalEqual (Get-ProposalDirectory $queuePath) $expected 'proposal-path' 'the proposal directory sits beside the queue'
+        $candidate = New-ProposalPath $queuePath
+        Assert-ProposalTrue ($candidate.StartsWith($expected, [StringComparison]::OrdinalIgnoreCase)) 'proposal-path' 'the proposal path is under the proposal directory'
+        Assert-ProposalTrue ($candidate.EndsWith('.json', [StringComparison]::OrdinalIgnoreCase)) 'proposal-path' 'the proposal path is a JSON file'
+        Write-Host 'PASS proposal-path'
+
+        # --- shape-validation ----------------------------------------------
+        $goodPath = Join-Path $testDir 'good.json'
+        Write-ProposalJson $goodPath ([pscustomobject]@{
+                version = 1; created_at = '2026-12-12T00:00:00Z'; mode = 'full'; operations = @(
+                    [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'a'; title = 'A'; branch = 'feat/a'; queue = 1; touches = @('sdk/') } },
+                    [pscustomobject]@{ op = 'update'; id = 'b'; fields = [pscustomobject]@{ title = 'B'; queue = 2 } },
+                    [pscustomobject]@{ op = 'remove'; id = 'c' }
+                )
+            })
+        $validated = Read-ProposalFile $goodPath $false
+        Assert-ProposalEqual (@($validated.Operations).Count) 3 'shape-validation' 'all three operations pass'
+        foreach ($case in @(
+                @{ Name = 'missing-operations'; Body = [pscustomobject]@{ version = 1 } },
+                @{ Name = 'unknown-op'; Body = [pscustomobject]@{ version = 1; operations = @([pscustomobject]@{ op = 'merge' }) } },
+                @{ Name = 'bad-lane'; Body = [pscustomobject]@{ version = 1; operations = @([pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'x'; queue = 3 } }) } },
+                @{ Name = 'disallowed-update-field'; Body = [pscustomobject]@{ version = 1; operations = @([pscustomobject]@{ op = 'update'; id = 'x'; fields = [pscustomobject]@{ status = 'done' } }) } })) {
+            $badPath = Join-Path $testDir ("bad-$($case.Name).json")
+            Write-ProposalJson $badPath $case.Body
+            $threw = $false
+            try { Read-ProposalFile $badPath $false | Out-Null } catch { $threw = $true }
+            Assert-ProposalTrue $threw 'shape-validation' ("a bad proposal is refused: " + $case.Name)
+        }
+        Write-Host 'PASS shape-validation'
+
+        # --- adds-only ------------------------------------------------------
+        $addsPath = Join-Path $testDir 'adds.json'
+        Write-ProposalJson $addsPath ([pscustomobject]@{
+                version = 1; created_at = '2026-12-12T00:00:00Z'; mode = 'adds'; operations = @(
+                    [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'a'; title = 'A'; queue = 1; touches = @('sdk/') } }
+                )
+            })
+        $validated = Read-ProposalFile $addsPath $true
+        Assert-ProposalEqual (@($validated.Operations).Count) 1 'adds-only' 'an add-only proposal passes in adds-only mode'
+        $threw = $false
+        try { Read-ProposalFile $goodPath $true | Out-Null } catch { $threw = $true }
+        Assert-ProposalTrue $threw 'adds-only' 'a non-add operation is refused in adds-only mode'
+        Write-Host 'PASS adds-only'
+
+        # --- live-queue-read-only ------------------------------------------
+        $livePath = Join-Path $testDir 'live.json'
+        Write-ProposalJson $livePath ([pscustomobject]@{
+                version = 1; tasks = @(
+                    [pscustomobject]@{ id = 'live'; title = 'live'; status = 'pending'; stage = 'fixture'; attempts = 0; queue = 1 }
+                )
+            })
+        $before = [System.IO.File]::ReadAllBytes($livePath)
+        $tasks = @(Read-LiveQueue $livePath)
+        Assert-ProposalEqual $tasks.Count 1 'live-queue-read-only' 'the live queue is read'
+        $after = [System.IO.File]::ReadAllBytes($livePath)
+        Assert-ProposalTrue ($before.Length -eq $after.Length) 'live-queue-read-only' 'the live queue keeps its length'
+        for ($i = 0; $i -lt $before.Length; $i++) {
+            if ($before[$i] -ne $after[$i]) { throw 'FAIL live-queue-read-only: the live queue changed' }
+        }
+        $missing = @(Read-LiveQueue (Join-Path $testDir 'missing.json'))
+        Assert-ProposalEqual $missing.Count 0 'live-queue-read-only' 'a missing queue is an empty task list'
+        Assert-ProposalTrue (-not (Test-Path -LiteralPath (Join-Path $testDir 'missing.json'))) 'live-queue-read-only' 'a missing queue is not created'
+        Write-Host 'PASS live-queue-read-only'
+    } finally {
+        if (Test-Path -LiteralPath $testDir) { Remove-Item -Recurse -Force $testDir }
+    }
+    Write-Host 'all queue-proposer self-tests passed'
+}
+
+function Invoke-ProposerMain {
+    $proposalPath = if ($ProposalPath) {
+        $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($ProposalPath)
+    } else {
+        New-ProposalPath $QueuePath
+    }
+    $proposalDirectory = Split-Path -Parent $proposalPath
+    if ($proposalDirectory -and -not (Test-Path -LiteralPath $proposalDirectory)) {
+        New-Item -ItemType Directory -Force -Path $proposalDirectory | Out-Null
+    }
+    Ensure-LogDirectory
+    $script:LogPath = Join-Path (Get-LogDirectory) ("propose-{0}.log" -f (Get-Date).ToString('yyyyMMdd-HHmmss'))
+
+    $liveCount = @(Read-LiveQueue $QueuePath).Count
+    $modeLine = if ($AddsOnly) {
+        'Mode: set "mode": "adds" and emit add operations only.'
+    } else {
+        'Mode: set "mode": "full"; emit add, update, and remove operations as the live queue requires.'
+    }
+    $brief = @"
+Read .claude/agents/queue-proposer.md and follow it exactly.
+Read the live queue at $QueuePath read-only. It currently holds $liveCount task(s). Never write tasks.json and never take its lock.
+Read the roadmap, deferred log, and phase test specs the agent brief names.
+Write exactly this proposal file and no other: $proposalPath
+Do not write under .claude/ or create any other file.
+Proposal schema: {"version":1,"created_at":"<ISO-8601 Z>","mode":"full"|"adds","operations":[{"op":"add","task":{...}},{"op":"update","id":"<id>","fields":{...}},{"op":"remove","id":"<id>"}]}
+$modeLine
+Operations are applied in order. update accepts only title, goal, phase, reference_url, spec, branch, depends_on, queue, touches, and notes; a claimed or otherwise non-pending task keeps its branch and queue.
+Assign lanes by dependency and file overlap, not by phase. The two lanes run concurrently, so two unfinished tasks that may be in flight together must have disjoint touches; overlapping tasks belong on the same lane, where they run in order. Use the phase split only as a tie-breaker when the file sets do not decide: implementation on lane 1, docs/specs on lane 2. A task with no queue field means lane 1; always emit the field.
+Never change queue for a task whose status is not pending: keep its recorded lane so an in-flight claim is not reassigned.
+Every task must carry accurate touches: a JSON array of repo-relative files or directory prefixes the slice will change (for example ["sdk/src/config.rs"]). The runner moves a pending task to the other lane only when its touches are disjoint from every other unfinished task in both lanes; a missing or inaccurate list prevents rebalancing and can put two lanes on the same file.
+Do not implement, commit, push, or run builds.
+"@
+    Write-RunnerLog '==> proposing'
+    $timeout = 90
+    $result = Invoke-Claude $brief $timeout
+    Write-ProcessOutput $result
+    Write-Tail $result.Stdout
+    if ($result.TimedOut) { throw "queue-proposer timed out after $timeout minutes. Log: $script:LogPath" }
+    if ($result.ExitCode -ne 0) { throw "queue-proposer failed (exit $($result.ExitCode)). Log: $script:LogPath" }
+    if (-not (Test-Path -LiteralPath $proposalPath)) {
+        throw "queue-proposer wrote no proposal at $proposalPath. Log: $script:LogPath"
+    }
+    $validated = Read-ProposalFile $proposalPath $AddsOnly
+    $operations = @($validated.Operations)
+    $adds = @($operations | Where-Object { $_.op -eq 'add' })
+    $bad = @($adds | Where-Object { $_.task.branch -and (Get-TaskBranchError ([string]$_.task.branch)) })
+    if ($bad) {
+        Write-Warning "Proposal emitted branches that are neither feat/ nor fix/: $($bad.task.id -join ', ')"
+    }
+    $untouched = @($adds | Where-Object { @(Get-TaskTouches $_.task).Count -eq 0 })
+    if ($untouched) {
+        Write-Warning "Proposal emitted tasks without touches (they will not be rebalanced): $($untouched.task.id -join ', ')"
+    }
+    $updateCount = @($operations | Where-Object { $_.op -eq 'update' }).Count
+    $removeCount = @($operations | Where-Object { $_.op -eq 'remove' }).Count
+    Write-Stamped ("proposal written: {0} ({1} add, {2} update, {3} remove; log: {4})" -f `
+            $proposalPath, $adds.Count, $updateCount, $removeCount, $script:LogPath)
+}
+
+if ($MyInvocation.InvocationName -eq '.') { return }
+
+if ($SelfTest) {
+    try {
+        Invoke-ProposerSelfTests
+        exit 0
+    } catch {
+        Write-Host $_.Exception.Message
+        exit 1
+    }
+}
+
+try {
+    Invoke-ProposerMain
+    exit 0
+} catch {
+    Write-Host $_.Exception.Message
+    exit 1
+}

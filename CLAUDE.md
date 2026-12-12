@@ -131,7 +131,7 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 - Tests come first. See `.claude/skills/odbc-test-author/SKILL.md`.
 
 Roles: scheduler (main session), `task-architect` (one queued task, launched
-as a fresh process), `queue-planner`, `odbc-tester`, `odbc-coder`,
+as a fresh process), `queue-proposer`, `odbc-tester`, `odbc-coder`,
 `odbc-reviewer`.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
 phase.
@@ -199,9 +199,11 @@ Guardrails:
 `target/queue/tasks.json` is local, git-ignored scheduler state. One task is
 one function (D18) and one branch/PR; the branch is `feat/<slug>` for feature
 work or `fix/<slug>` for a tooling hotfix, and the runner refuses any other
-prefix. The main session never implements: it
-runs `.\scripts\queue-runner.ps1` (`/queue init|next|status|unblock`) and
-relays the result. The runner starts a fresh `claude -p` process per task, so
+prefix. The main session never implements: it proposes with
+`.\scripts\queue-proposer.ps1`, applies the proposal and every mutation with
+`.\scripts\queue-control.ps1`, and runs lanes with `.\scripts\queue-runner.ps1`
+(`/queue init|next|status|unblock`), relaying the result. The runner starts a
+fresh `claude -p` process per task, so
 the model context resets every task; that process is the task's architect and
 spawns only `odbc-tester`, `odbc-coder`, and `odbc-reviewer`. Depth stops
 there — no grand-subagents. The architect stops at `stage: reviewed`; the
@@ -210,8 +212,8 @@ is checkpointed to the queue, a stale claim is reclaimed after
 `lease_minutes`, a task is killed after `task_timeout_minutes` (default 90),
 a stage with no queue checkpoint for `stage_timeout_minutes` (default 40) is
 killed and retried, and a `blocked` task never stops the queue; resume one
-with `/queue unblock <id>`. Each attempt logs to `target/queue/logs/`. The
-per-machine, git-ignored
+with `scripts\queue-control.ps1 -Unblock <id>` or `/queue unblock <id>`. Each
+attempt logs to `target/queue/logs/`. The per-machine, git-ignored
 `.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
 `Write`/`Edit`, and `git add`/`commit`/`checkout`/`fetch`/`pull`; `claude -p`
 denies anything else.

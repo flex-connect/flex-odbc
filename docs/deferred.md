@@ -1615,6 +1615,27 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `pr-submitted` event, the unchanged stage, and the merge gate on `reviewed`
   are in `.claude/agents/task-architect.md`. No driver or wire change.
 
+### 2026-12-12 — Queue proposer rename and `.claude/` caller updates wait for the main session — open
+- Found by: architect, while implementing `7-queue-control-split`
+- Observed: the queue scripts now split four jobs — `queue-proposer.ps1`
+  proposes and never writes the live queue, `queue-control.ps1` performs every
+  mutation and checkpoint, `queue-runner.ps1` runs and reports, and the feeder
+  paces. The `.claude/` agent briefs still name the old per-function surface:
+  `queue-planner.md`, `queue-runner.ps1 -Checkpoint`, `-AddTask`, and
+  `-Unblock`.
+- Expected: `.claude/agents/queue-proposer.md` replaces
+  `.claude/agents/queue-planner.md`, and every coder, architect, `/queue`, and
+  document-audit command names `scripts/queue-control.ps1` for mutations and
+  checkpoints and `scripts/queue-proposer.ps1` plus `-ApplyProposal` for
+  planning.
+- Needed: a main-session change applying the two exact proposals in the same
+  commit: `docs/agent-changes/queue-proposer-agent.md` (create the proposer
+  brief, delete the planner file) and
+  `docs/agent-changes/queue-control-callers.md` (the four caller edits). Apply
+  after this PR merges and both lanes are quiet; the feeder task
+  `7-queue-feeder` depends on the rename. No driver, wire, or queue-format
+  change.
+
 ## Configuration (issue #3)
 
 ### 2026-12-06 — The DM path for a config-failure diagnostic is untested — open

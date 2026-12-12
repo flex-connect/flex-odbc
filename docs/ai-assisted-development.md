@@ -66,8 +66,8 @@ surface and a written boundary.
 
 | Role | Responsibility | May it edit implementation? |
 |---|---|---|
-| Scheduler (main session) | Reads the roadmap, chooses the next work, runs the queue runner, relays results. | No |
-| `queue-planner` | Turns the roadmap ledger, deferred log, and phase specs into function-granular queue records and assigns lanes. | No |
+| Scheduler (main session) | Reads the roadmap, chooses the next work, runs the queue proposer, applies its proposal through queue control, runs the queue runner, relays results. | No |
+| `queue-proposer` | Turns the roadmap ledger, deferred log, and phase specs into an ordered proposal of add/update/remove operations; never writes the live queue. | No |
 | `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. | No (with one explicit, reported exception for a one-line fallout fix) |
 | `odbc-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
 | `odbc-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
@@ -90,7 +90,10 @@ Two conventions make the cast work:
 roadmap / deferred log
         |
         v
-  queue-planner  ->  target/queue/tasks.json  (durable, git-ignored)
+  queue-proposer -> target/queue/proposals/*.json  (proposal, no lock)
+        |
+        v
+  queue-control  -> target/queue/tasks.json  (durable, git-ignored)
         |
         v
   lane runner  ->  fresh task-architect process per task
@@ -174,7 +177,7 @@ the last error, the PR URL, and a `progress` list of events. That record is
 what lets a fresh process resume a task without the previous conversation.
 
 Two lanes run in parallel, each in its own linked worktree
-(`.worktrees/lane1`, `.worktrees/lane2`). The planner assigns work so the two
+(`.worktrees/lane1`, `.worktrees/lane2`). The proposer assigns work so the two
 lanes do not touch the same files. Dependencies are evaluated across the whole
 queue, not per lane. When a lane runs dry it may take a runnable task from the
 other lane only if the file sets are disjoint.
@@ -197,7 +200,7 @@ The queue has a small control surface. Run these from the repository root in
 PowerShell, because the build tree and the queue are both local to it.
 
 ```powershell
-# Seed or advance the queue through the planner.
+# Seed or advance the queue through the proposer and queue control.
 /queue init
 /queue next
 
@@ -214,21 +217,30 @@ PowerShell, because the build tree and the queue are both local to it.
 .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
 
 # Health and recovery.
-.\scripts\queue-runner.ps1 -Unblock <task-id>
-.\scripts\queue-runner.ps1 -SetLane <task-id> -QueueNumber 2
-.\scripts\queue-runner.ps1 -Remove <task-id>
+.\scripts\queue-control.ps1 -Unblock <task-id>
+.\scripts\queue-control.ps1 -SetLane <task-id> -QueueNumber 2
+.\scripts\queue-control.ps1 -Remove <task-id>
 ```
 
 Add a task without editing the queue by hand:
 
 ```powershell
-.\scripts\queue-runner.ps1 -AddTask '.\target\queue\my-task.json'
+.\scripts\queue-control.ps1 -AddTask '.\target\queue\my-task.json'
 ```
 
-The queue file is mutated only through the runner's locked commands. Every
-write takes a lock, normalizes the record, writes a temporary file, and moves
-it into place. Hand-editing `tasks.json` is forbidden for the same reason the
-baselines are: a race or a malformed record costs more than the convenience.
+Propose the next work and apply it:
+
+```powershell
+.\scripts\queue-proposer.ps1
+.\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\<timestamp>.json
+```
+
+The proposer reads the live queue without a lock and writes only a proposal
+file. The queue itself is mutated only by the runner's execution transitions
+and `scripts/queue-control.ps1`'s locked commands. Every write takes a lock,
+normalizes the record, writes a temporary file, and moves it into place. Hand-editing `tasks.json` is forbidden
+for the same reason the baselines are: a race or a malformed record costs more
+than the convenience.
 
 The quality gate is one command:
 

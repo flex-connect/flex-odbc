@@ -18,7 +18,9 @@ The script refuses to run while `$env:CLAUDECODE` is set, because a window
 started from a Claude Code tool shell is still inside that session. Run it
 from a normal terminal, or pass `-Force` for scripted use.
 
-The queue file must already exist; run `scripts/queue-planner.ps1` first.
+The queue file must already exist; run `/queue init`, which proposes with
+`scripts/queue-proposer.ps1` and applies the proposal with
+`scripts/queue-control.ps1 -ApplyProposal`.
 
 .PARAMETER Lane
 Lane numbers to start: 1, 2, or both. Defaults to both.
@@ -94,7 +96,7 @@ function Resolve-LaneQueuePath {
     }
     $resolved = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($Path)
     if (-not (Test-Path -LiteralPath $resolved -PathType Leaf)) {
-        throw ("queue file not found: {0}. Run scripts/queue-planner.ps1 first." -f $resolved)
+        throw ("queue file not found: {0}. Run /queue init first." -f $resolved)
     }
     $resolved
 }
