@@ -4376,6 +4376,7 @@ mod tests {
                 "sql_procedure_columns_after_prepare",
                 "sql_procedure_columns_all",
                 "sql_procedure_columns_catalog",
+                "sql_procedure_columns_catalog_empty",
                 "sql_procedure_columns_catalog_no_match",
                 "sql_procedure_columns_catalog_percent_literal",
                 "sql_procedure_columns_column",

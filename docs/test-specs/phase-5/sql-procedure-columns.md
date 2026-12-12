@@ -241,6 +241,39 @@ scenario matches `result` and the fixture never pins a row value.
 - An open cursor is `SQL_ERROR`/`24000` checked before any state change; the
   open cursor is not replaced or closed.
 
+### Empty catalog decision
+
+The reference is explicit that an empty `CatalogName` denotes procedures
+without a catalog:
+
+- Arguments, *CatalogName*: "If a driver supports catalogs for some procedures
+  but not for others, such as when the driver retrieves data from different
+  DBMSs, an empty string ("") denotes those procedures that do not have
+  catalogs. *CatalogName* cannot contain a string search pattern."
+- Result column `PROCEDURE_CAT`: "Procedure catalog name; NULL if not
+  applicable to the data source. If a driver supports catalogs for some
+  procedures but not for others, such as when the driver retrieves data from
+  different DBMSs, it returns an empty string ("") for those procedures that
+  do not have catalogs."
+- [Ordinary Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/ordinary-arguments?view=sql-server-ver17):
+  "When a catalog function string argument is an ordinary argument, it is
+  treated as a literal string. ... If an ordinary argument is set to a null
+  pointer and the argument is not a required argument, the argument's behavior
+  is driver-dependent."
+
+Decision (architect): `CatalogName` is an ordinary literal argument and `""`
+denotes procedures that do not have a catalog, so an empty filter matches a
+backend row whose `PROCEDURE_CAT` is absent (NULL or empty). Null is
+unconstrained; any other literal matches only an equal catalog name. The CSV
+sample catalog has no catalog (`PROCEDURE_CAT` NULL), so `CatalogName=""` must
+select both sample procedures, while `"flex_odbc_test"` and `"fl%"` still
+select none. SQL Server's capture of `""` returns `SQL_SUCCESS` with zero rows
+because every SQL Server procedure has a catalog; that is consistent with the
+rule (there are no catalog-less procedures there), and row counts are
+reference-only and never matched. `SchemaName` remains a search pattern: `""`
+matches only the empty schema, so it still returns no rows (the sample schema
+is `"dbo"`).
+
 ### Result-set columns (reference)
 
 Exactly the reference's 19 columns, in this order: `PROCEDURE_CAT`,
@@ -330,6 +363,11 @@ All scenarios live in `tools/sqlserver-baseline/Scenarios/ProcedureColumnsScenar
   (`SQL_NTS`), rest null: the loaded database's procedure columns.
 - `sql_procedure_columns_catalog_no_match` — `CatalogName`
   `"no_such_catalog_xyz"`: a successful, empty result set.
+- `sql_procedure_columns_catalog_empty` — `CatalogName` `""`: the ordinary
+  literal that denotes procedures without a catalog. SQL Server gives every
+  procedure a catalog, so the capture is a successful empty result; the sample
+  backends report a NULL `PROCEDURE_CAT`, where `""` selects their procedures.
+  Row counts are reference-only and never matched.
 - `sql_procedure_columns_catalog_percent_literal` — `CatalogName` `"fl%"`:
   literal, not a search pattern, so a successful empty result.
 - `sql_procedure_columns_schema` — `SchemaName` `"dbo"`: the sample schema's
@@ -385,6 +423,7 @@ Captured from the SQL Server ODBC driver through the Windows Driver Manager.
 | `sql_procedure_columns_all` | `SQLProcedureColumns` (all null) | `SQL_SUCCESS` | — | return | flex / portable |
 | `sql_procedure_columns_catalog` | `SQLProcedureColumns` (`flex_odbc_test`) | `SQL_SUCCESS` | — | return | flex / portable |
 | `sql_procedure_columns_catalog_no_match` | `SQLProcedureColumns` (bad catalog) | `SQL_SUCCESS` | — | return | flex / portable |
+| `sql_procedure_columns_catalog_empty` | `SQLProcedureColumns` (`""` catalog) | `SQL_SUCCESS` | — | return | flex / portable |
 | `sql_procedure_columns_catalog_percent_literal` | `SQLProcedureColumns` (`fl%`) | `SQL_SUCCESS` | — | return | flex / portable |
 | `sql_procedure_columns_schema` | `SQLProcedureColumns` (`dbo`) | `SQL_SUCCESS` | — | return | flex / portable |
 | `sql_procedure_columns_schema_pattern_percent` | `SQLProcedureColumns` (`d%`) | `SQL_SUCCESS` | — | return | flex / portable |
@@ -425,6 +464,7 @@ Captured values recorded for reference only (never matched):
 |---|---|
 | `sql_procedure_columns_all`, `sql_procedure_columns_catalog`, `sql_procedure_columns_null_vs_empty` (all null) | 20 columns; 9150 rows (the two baseline procedures plus the `sys`-schema system procedures); the kept rows are `usp_customers;1`/`usp_orders;1` `@RETURN_VALUE` |
 | `sql_procedure_columns_catalog_no_match`, `sql_procedure_columns_catalog_percent_literal`, `sql_procedure_columns_schema_no_match`, `sql_procedure_columns_proc_no_match`, `sql_procedure_columns_column_no_match` | 20 columns; 0 rows |
+| `sql_procedure_columns_catalog_empty` | 20 columns; 0 rows (SQL Server gives every procedure a catalog, so no row has a NULL/empty `PROCEDURE_CAT`; row counts are backend-specific and never matched) |
 | `sql_procedure_columns_schema`, `sql_procedure_columns_schema_pattern_percent`, `sql_procedure_columns_proc_pattern_percent` | 20 columns; 2 rows (the sample pair) |
 | `sql_procedure_columns_proc`, `sql_procedure_columns_proc_pattern_underscore`, `sql_procedure_columns_column`, `sql_procedure_columns_column_pattern_percent`, `sql_procedure_columns_column_pattern_underscore` | 20 columns; 1 row (`usp_customers;1` `@RETURN_VALUE`) |
 | `sql_procedure_columns_null_vs_empty` (`""` proc) | 20 columns; 0 rows |
@@ -462,19 +502,18 @@ reference names in order; SQL Server adds `SS_DATA_TYPE` as column 20
   result summary is needed: the fixture matches only `return`/`sql_state`; the
   recorded `result` is reference-only. Later metadata/fetch steps read the
   cursor through the existing methods.
-- **Registry.** `"SQLProcedureColumns"` is added to `KNOWN_CALLS` in
-  `test-harness/src/function_baseline_replay.rs` and is deliberately **not** in
-  `SUPPORTED_CALLS` in the fixture commit. When the entrypoint lands, add it to
-  `SUPPORTED_CALLS` with an `execute_step` arm.
-- **`PENDING_REPLAY`.** No explicit entries are added. The 21 flex/portable
-  scenarios are auto-pending on the missing replay mapping (the
-  `classify_scenario` reason: `SQLProcedureColumns` has no replay mapping yet);
-  the three `dm` scenarios never replay. The harness tests stay green.
-- **Golden list.** When the mapping lands and the 21 scenarios go green, add
-  them to `replayable_scenarios_are_the_expected_set` in
-  `test-harness/src/function_baseline_replay.rs` in the same commit; that test
-  deliberately fails until the new replayable set is acknowledged. The fixture
-  commit leaves the golden list unchanged.
+- **Registry.** `"SQLProcedureColumns"` is in `KNOWN_CALLS` and
+  `SUPPORTED_CALLS` in `test-harness/src/function_baseline_replay.rs` with its
+  `execute_step` arm, so the appended scenario replays through the existing
+  mapping.
+- **`PENDING_REPLAY`.** No explicit entries are added. The 22 flex/portable
+  scenarios replay green now that the `SQLProcedureColumns` replay mapping has
+  landed; the three `dm` scenarios never replay. The harness tests stay green.
+- **Golden list.** The 22 scenarios are listed in
+  `replayable_scenarios_are_the_expected_set` in
+  `test-harness/src/function_baseline_replay.rs`; the appended
+  `sql_procedure_columns_catalog_empty` scenario was added to that list in this
+  capture commit and replays green against the mock.
 - **Assertions.** `step_matches`; `match` is `["return"]` for every successful
   call and `["return", "sql_state"]` for the `HY090`, `24000`, and `HY010`
   errors and for the `SQL_INVALID_HANDLE` after-disconnect step. No `result`
@@ -490,6 +529,7 @@ Per-scenario replay outcome:
 |---|---|---|
 | `sql_procedure_columns_all` | pending (no mapping) | green |
 | `sql_procedure_columns_catalog` | pending | green |
+| `sql_procedure_columns_catalog_empty` | green (fixture appended after the mapping landed; successful empty result, rows never matched) | green |
 | `sql_procedure_columns_catalog_no_match` | pending | green (successful empty result) |
 | `sql_procedure_columns_catalog_percent_literal` | pending | green (successful empty result) |
 | `sql_procedure_columns_schema` | pending | green |
@@ -546,10 +586,11 @@ Per-scenario replay outcome:
   total row counts for behavior no scenario matches, so none is added.
 - **Baseline fixture change.** `ProcedureColumnsScenarios.cs`,
   `ScenarioContext.GetProcedureColumns`/`ProcedureColumnsResult`, the
-  `SQLProcedureColumns` P/Invoke, and `Catalog.All` add the 24 scenarios. The
-  checked-in JSON diff is insertion-only; no existing scenario changed.
-- **Pending replay dependency.** The 21 flex/portable scenarios stay
-  auto-pending until the host entrypoint, replay mapping, mock, and sample
-  backends land. No explicit `PENDING_REPLAY` entry and no `docs/deferred.md`
-  entry are added for them (the `SQLPrimaryKeys`/`SQLForeignKeys`/
-  `SQLStatistics`/`SQLProcedures` fixture precedent).
+  `SQLProcedureColumns` P/Invoke, and `Catalog.All` add the 25 scenarios (24
+  from the original fixture commit plus the appended empty-catalog capture).
+  The checked-in JSON diff is insertion-only; no existing scenario changed.
+- **Pending replay dependency.** None: the host entrypoint, replay mapping,
+  mock, and sample backends have landed, and `sql_procedure_columns_catalog_empty`
+  replays green. Aligning the mock and the three sample backends so that an
+  empty `CatalogName` selects a NULL-catalog row is part of the implementation
+  commit of this PR. No explicit `PENDING_REPLAY` entry is added for it.
