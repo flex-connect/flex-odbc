@@ -3041,7 +3041,7 @@ mod tests {
             echo.contains("CertificatePassword=***"),
             "a non-reserved secret stays redacted, never raw: {echo}"
         );
-        for secret in [
+        for (index, secret) in [
             "pwd-sentinel",
             "client-sentinel",
             "access-sentinel",
@@ -3049,8 +3049,14 @@ mod tests {
             "api-sentinel",
             "bearer-sentinel",
             "cert-sentinel",
-        ] {
-            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                !echo.contains(secret),
+                "a reserved secret value at position {index} leaked into the echo"
+            );
         }
 
         // A brace-quoted value may contain `;` and the `}}` escape; the whole
@@ -3143,13 +3149,19 @@ mod tests {
              CertificatePassword=***;",
             "without SAVEFILE, PWD and the bare values are echoed unchanged"
         );
-        for secret in [
+        for (index, secret) in [
             "access-sentinel",
             "refresh-sentinel",
             "client-sentinel",
             "cert-sentinel",
-        ] {
-            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        ]
+        .iter()
+        .enumerate()
+        {
+            assert!(
+                !echo.contains(secret),
+                "a redacted secret value at position {index} leaked into the echo"
+            );
         }
     }
 
@@ -3179,8 +3191,14 @@ mod tests {
             echo, "savefile=x.dsn;DRIVER=flex-odbc;uid=u;",
             "every mixed-case secret key is omitted and the non-secret stays"
         );
-        for secret in ["p-s", "t-s", "a-s", "r-s", "c-s", "k-s", "b-s"] {
-            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        for (index, secret) in ["p-s", "t-s", "a-s", "r-s", "c-s", "k-s", "b-s"]
+            .iter()
+            .enumerate()
+        {
+            assert!(
+                !echo.contains(secret),
+                "a reserved secret value at position {index} leaked into the echo"
+            );
         }
     }
 
