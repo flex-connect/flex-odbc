@@ -3515,7 +3515,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: reject the mismatched values with `22018` and use the current date;
   no captured scenario exercises them.
 
-### 2026-12-11 — Character to SQL_C_NUMERIC rejects more than 19 digits — open
+### 2026-12-11 — Character to SQL_C_NUMERIC rejects more than 19 digits — resolved (2026-12-12, task `2-c-numeric-full-precision`)
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
 - Observed: `numeric.rs` parses the character magnitude through `i64` and
   returns `22003` above 19 digits, though `SQL_NUMERIC_STRUCT`'s 16-byte
@@ -3524,6 +3524,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   table converts the full precision of the target.
 - Needed: parse the numeric-struct magnitude into `u128`; no captured scenario
   exercises more than 19 digits.
+- Resolved (2026-12-12, task `2-c-numeric-full-precision`): a `SQL_C_NUMERIC`
+  character source now uses its own text parse into a `u128` magnitude (up to
+  `10^38 - 1`, 38 digits); 39 or more digits stay `22003`, invalid text stays
+  `22018`, and a discarded fraction stays `01S07` at target scale 0. The
+  `i64`-bounded exact-decimal path remains for the integer and approximate
+  targets. The unit-test contract is the character section of
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`.
 
 ### 2026-12-11 — Invalid datetime text: SQLGetData 22007 vs SQL-to-C Character 22018 — open (reference conflict)
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
