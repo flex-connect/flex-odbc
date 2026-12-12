@@ -3,7 +3,7 @@
 ## Reference
 
 - [SQLGetInfo function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17)
-  - refetched 2026-12-08; syntax, arguments, return codes, diagnostics, the
+  - refetched 2026-12-12; syntax, arguments, return codes, diagnostics, the
   character-vs-numeric buffer rules, the "Information Types" table, and the
   default values for unsupported or inapplicable information types.
 - [SQLGetData function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17)
@@ -67,6 +67,14 @@ The page is internally inconsistent about `HYC00`: the SQLSTATE table says
 feature not implemented". The captured driver message also uses "feature". The
 SQLSTATE is `HYC00` either way; only the state is asserted.
 
+### Connection requirement (verbatim)
+
+> All calls to **SQLGetInfo** require an open connection, except when the
+> *InfoType* is SQL_ODBC_VER, which returns the version of the Driver Manager.
+
+This agrees with the `08003` row above: of the ODBC-reserved information
+types, only `SQL_ODBC_VER` can be returned without an open connection.
+
 ### Argument rules
 
 - *ConnectionHandle* [Input] Connection handle.
@@ -110,6 +118,19 @@ for a driver that supports C data type extensibility. This driver targets ODBC
 3.5, so its host-owned answer is `"03.50"`. The SQL Server capture (`SQLSRV32`)
 records its own `"03.52"`; that is the captured driver's value, not the host
 expectation.
+
+### SQL_ODBC_VER (verbatim)
+
+| SQL\_ODBC\_VER | 1.0 | A character string with the version of ODBC to which the Driver Manager conforms. The version is of the form ##.##.0000, where the first two digits are the major version and the next two digits are the minor version. This is implemented only in the Driver Manager. |
+
+The reference implements this value only in the Driver Manager. The host is a
+driver, not the Driver Manager, so its direct-FFI answer stays the reference
+default for a defined but inapplicable other-character InfoType: the empty
+string, `StringLengthPtr` 0, and `SQL_SUCCESS`, with no diagnostic. The host
+does not invent a Driver Manager version such as `"03.50.0000"`. The behavior
+change is availability only: `SQL_ODBC_VER` becomes host-owned and is answerable
+on an allocated-but-never-connected DBC and after a later disconnect, where it
+was previously `SQL_ERROR`/`08003`.
 
 ### Output formats
 
@@ -363,7 +384,7 @@ values as ODBC-reserved and undefined (`SQL_ERROR`/`HY096`). Their values
 
 ## Scope of this slice
 
-The host keeps these eight implemented values:
+The host keeps these nine implemented values:
 
 | InfoType | Value | Output | Owner |
 |---|---|---|---|
@@ -371,14 +392,19 @@ The host keeps these eight implemented values:
 | `SQL_MAX_CONCURRENT_ACTIVITIES` | 1 | `SQLUSMALLINT` | host |
 | `SQL_DRIVER_NAME` | 6 | character string | host |
 | `SQL_DRIVER_VER` | 7 | character string | host |
+| `SQL_ODBC_VER` | 10 | character string (empty) | host |
 | `SQL_DBMS_NAME` | 17 | character string | sidecar (forwarded) |
 | `SQL_DBMS_VER` | 18 | character string | sidecar (forwarded) |
 | `SQL_DRIVER_ODBC_VER` | 77 | character string | host |
 | `SQL_GETDATA_EXTENSIONS` | 81 | `SQLUINTEGER` bitmask | host |
 
-The eight information types implemented before this slice keep their current
-values. This slice adds the reference's three-way classification for every
-other `InfoType`:
+The eight information types implemented before this change keep their current
+values and connection rules. `SQL_ODBC_VER` becomes host-owned and is answered
+with the reference default for an inapplicable other-character InfoType: the
+empty string, as recorded in the reference digest above. It is the only value
+answerable without an open connection; the host does not synthesize a Driver
+Manager version. The defaults slice adds the reference's three-way
+classification for every other `InfoType`:
 
 1. **Defined by the supported ODBC version (3.5; the driver reports
    `"03.50"`) but inapplicable** - `SQL_SUCCESS` with the reference default at
@@ -416,8 +442,8 @@ and are appended to `Catalog.All` after `Bind`.
 - `get_info_buffer_length_zero` - `SQL_DRIVER_NAME` with `BufferLength` 0; success with no text and the available length.
 - `get_info_null_info_value` - `SQL_DRIVER_NAME` with a null `InfoValuePtr`; success with only `StringLengthPtr` written.
 - `get_info_invalid_info_type` - InfoType 9999 (driver-specific range); `SQL_ERROR`/`HYC00`.
-- `get_info_before_connect` - allocated but not connected DBC; DM-screened `08003`.
-- `get_info_after_disconnect` - connect, disconnect, then `SQLGetInfo`; DM-screened `08003`.
+- `get_info_before_connect` - allocated but not connected DBC, InfoType 6 (`SQL_DRIVER_NAME`); DM-screened `08003`. Direct FFI answers the host-owned values before connect; see the host-only test.
+- `get_info_after_disconnect` - connect, disconnect, then `SQLGetInfo` InfoType 6; DM-screened `08003`. Direct FFI is `08003` for `SQL_DRIVER_NAME`; only `SQL_ODBC_VER` succeeds after disconnect.
 - `get_info_negative_buffer_length` - `SQL_DRIVER_NAME` with `BufferLength` -1; DM-screened `HY090`.
 - `get_info_invalid_handle` - null connection handle; DM-screened `SQL_INVALID_HANDLE`.
 - `get_info_default_row_updates_yn` - `SQL_ROW_UPDATES` (11), Y/N character category; inapplicable default is `"N"`.
@@ -524,13 +550,18 @@ Values recorded for reference only (never matched):
   terminator, even when `InfoValuePtr` is NULL. On character truncation the
   driver writes `BufferLength - 1` bytes plus a terminator and reports the
   untruncated length with `SQL_SUCCESS_WITH_INFO`/`01004`.
-- **Connection state.** Forwarded values (`SQL_DBMS_NAME`, `SQL_DBMS_VER`)
-  need an open connection; before connect and after disconnect the reference's
-  `08003` applies. Host-owned values are available on an
-  allocated-but-never-connected DBC because the Windows DM probes
-  `SQL_DRIVER_ODBC_VER` before connect to classify the driver as ODBC 3.x;
-  this is a documented DM-required deviation from the reference's
-  open-connection rule. After a later disconnect, `08003` applies again.
+- **Connection state.** `SQL_ODBC_VER` (InfoType 10) is the sole value
+  answerable without an open connection, per the reference: it succeeds with
+  the empty-string default on an allocated-but-never-connected DBC and after a
+  later disconnect. Forwarded values (`SQL_DBMS_NAME`, `SQL_DBMS_VER`), the
+  defaults, and the range errors require an open connection; before connect and
+  after disconnect the reference's `08003` applies. The remaining host-owned
+  values are available only on an allocated-but-never-connected DBC because
+  the Windows DM probes `SQL_DRIVER_ODBC_VER` before connect to classify the
+  driver as ODBC 3.x; this is a documented DM-required deviation from the
+  reference's open-connection rule. After a later disconnect they are `08003`
+  again. In particular `SQL_DRIVER_ODBC_VER` is available only before the first
+  connect.
 - **Error precedence.** A negative `BufferLength` is `HY090` for character
   output with a non-null `InfoValuePtr` (DM-screened); numeric output and a
   null `InfoValuePtr` ignore `BufferLength`. A null handle is
@@ -609,7 +640,7 @@ Per-scenario replay outcome:
 | `get_info_buffer_length_zero` | green | green |
 | `get_info_null_info_value` | green | green |
 | `get_info_invalid_info_type` (9999) | green (`HYC00`) | green (`HYC00`) |
-| `get_info_before_connect` | never replays (dm) | never replays; host-only test pins `08003` |
+| `get_info_before_connect` | never replays (dm) | never replays; the DM answers `08003`, and the host-only test pins the direct-FFI pre-connect success for a host-owned value |
 | `get_info_after_disconnect` | never replays (dm) | never replays; host-only test pins `08003` |
 | `get_info_negative_buffer_length` | never replays (dm) | never replays; host-only test pins `HY090` |
 | `get_info_invalid_handle` | never replays (dm) | never replays; host-only test pins `SQL_INVALID_HANDLE` |
@@ -640,6 +671,20 @@ capture cannot portably assert:
   `StringLengthPtr` 5), `test-harness/src/dm.rs` (exact `"03.50"` through
   `odbc32.dll`), and `sdk/abi-tests/tests/connect.rs` (exact wide `"03.50"`).
   `sdk/src/odbc/info.rs` and `sdk/src/odbc/ffi/env.rs` unit tests follow.
+- `SQL_ODBC_VER` (InfoType 10) becomes host-owned and answerable without an
+  open connection; it returns the reference default empty text, not a
+  synthesized Driver Manager version such as `"03.50.0000"`. Pin in
+  `test-harness/tests/connection_get_info.rs` (ANSI) and
+  `sdk/abi-tests/tests/connect.rs` (wide), with unit tests in
+  `sdk/src/odbc/info.rs` and the FFI adapter:
+  - on an allocated-but-never-connected DBC: `SQL_SUCCESS`,
+    `StringLengthPtr` 0, empty null-terminated text, and no diagnostic;
+  - after a connect and a later `SQLDisconnect`: the same `SQL_SUCCESS`,
+    `StringLengthPtr` 0, and empty text;
+  - `SQL_DRIVER_ODBC_VER` on the after-disconnect DBC: still
+    `SQL_ERROR`/`08003`;
+  - `SQL_DBMS_NAME` on the never-connected and the after-disconnect DBC: still
+    `SQL_ERROR`/`08003` in both states.
 - The coder also registers `DriverODBCVer "03.50"` in `scripts/build-sdk.ps1`
   so the installed driver key mirrors the host value.
 - Defaults per category: `SQL_ROW_UPDATES` -> `"N"` with `StringLengthPtr` 1;
@@ -661,13 +706,14 @@ capture cannot portably assert:
   `SQL_SUCCESS` with the length and no text.
 - Numeric semantics: `BufferLength` is ignored; the buffer is read as
   `SQLUSMALLINT`/`SQLUINTEGER`/`SQLULEN` by InfoType.
-- Direct-FFI error paths the DM screens: forwarded values on an
-  unconnected/after-disconnect connection -> `SQL_ERROR`/`08003`; host-owned
-  values are available before the first connect and are `08003` after a later
-  disconnect; a negative `BufferLength` on character output with a non-null
-  `InfoValuePtr` -> `SQL_ERROR`/`HY090` (numeric output and a null
-  `InfoValuePtr` ignore it); null connection handle ->
-  `SQL_INVALID_HANDLE`.
+- Direct-FFI error paths the DM screens: forwarded values, defaults, and range
+  errors on an unconnected/after-disconnect connection ->
+  `SQL_ERROR`/`08003`; `SQL_ODBC_VER` succeeds in both states with the
+  empty-string default; the other host-owned values are available only before
+  the first connect and are `08003` after a later disconnect; a negative
+  `BufferLength` on character output with a non-null `InfoValuePtr` ->
+  `SQL_ERROR`/`HY090` (numeric output and a null `InfoValuePtr` ignore it);
+  null connection handle -> `SQL_INVALID_HANDLE`.
 
 ## Conflicts / pending
 
@@ -719,10 +765,25 @@ capture cannot portably assert:
   null-`InfoValuePtr` reads report 24 (UTF-16 bytes) where the reference wants
   12 (ANSI bytes). `result` is not matched; the host implements ANSI counts.
   Recorded in `docs/deferred.md`.
-- **DM-screened paths are reference-only.** `08003` (before connect, after
-  disconnect), `HY090` (negative buffer), and `SQL_INVALID_HANDLE` (null
-  handle) are produced by the Windows Driver Manager and never reach the
-  driver; those scenarios are `portability: "dm"` and never replay.
+- **`SQL_ODBC_VER` is Driver Manager-only; the host answers the default.** The
+  reference implements `SQL_ODBC_VER` only in the Driver Manager, and the
+  Windows DM intercepts it, so it never reaches the driver through the DM.
+  There is no capture or replay scenario; the behavior is pinned only by the
+  host-only tests. For direct-FFI callers the host is a driver, not the Driver
+  Manager, so it returns the reference default for a defined but inapplicable
+  other-character InfoType: empty string, `StringLengthPtr` 0, `SQL_SUCCESS`,
+  and no diagnostic. Availability is the only change from the reference's
+  open-connection rule: `SQL_ODBC_VER` answers on an allocated-but-never-
+  connected DBC and after a later disconnect, while the other host-owned
+  values stay pre-connect only. Recorded in the `docs/deferred.md` entry
+  "2026-12-08 — `SQL_ODBC_VER` requires an open connection".
+- **DM-screened paths are reference-only.** Through the DM, `08003` (before
+  connect, after disconnect), `HY090` (negative buffer), and
+  `SQL_INVALID_HANDLE` (null handle) are produced by the Windows Driver Manager
+  and never reach the driver; those scenarios are `portability: "dm"` and never
+  replay. Direct FFI differs for host-owned values: they succeed before the
+  first connect, and `SQL_ODBC_VER` alone also succeeds after a later
+  disconnect.
 - **Captured values are not portable.** The SQL Server file name, versions,
   DBMS name, `SQL_GETDATA_EXTENSIONS` value 4, `SQL_ROW_UPDATES` `"N"`,
   `SQL_SEARCH_PATTERN_ESCAPE` `\`, `SQL_MAX_DRIVER_CONNECTIONS` 0,
