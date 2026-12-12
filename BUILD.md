@@ -283,7 +283,8 @@ target\debug\flex-odbc-test-harness.exe --dll target\test-dll\debug\flex_odbc.dl
 
 Dependency and supply-chain scanning uses `cargo-deny` with the checked-in
 `deny.toml`; it reads `Cargo.lock`, needs no Windows build, and runs in the CI
-`Security scan` job on every pull request and push plus a weekly schedule:
+`Security scan` job on every pull request and push that changes more than
+documentation, plus a weekly schedule:
 
 ```powershell
 cargo install cargo-deny --locked --version 0.22.3   # once per machine
@@ -313,8 +314,10 @@ cargo check --manifest-path fuzz/Cargo.toml          # stable syntax check
 
 The reviewer checklist for authentication, TLS, token, and parser changes is
 [docs/security-review.md](docs/security-review.md). The Rust CodeQL workflow
-analyzes buildlessly (`build-mode: none`) on pull requests, pushes to `main`,
-and weekly, and uploads its SARIF to code scanning; it is not a required check.
+analyzes buildlessly (`build-mode: none`) on pull requests and pushes to `main`
+that change more than documentation, and weekly, and uploads its SARIF to code
+scanning; it is not a required check. Markdown, `docs/`, and `test-data/`
+changes skip it.
 
 `scripts/codeql-alerts.ps1` pulls the open code scanning alerts through
 `gh api` and prints a report grouped by rule and path; it is read-only. The
