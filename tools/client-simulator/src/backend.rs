@@ -4,6 +4,7 @@
 //! classification. A backend only performs calls: the linked/DLL driver in
 //! `direct.rs`, or the Windows Driver Manager in `dm.rs`.
 
+use flex_odbc_test_harness::parameter_baselines::ParameterBinding;
 use flex_odbc_test_harness::{SQLHANDLE, SQLRETURN};
 
 /// An ODBC handle: the driver's opaque token, never dereferenced.
@@ -47,6 +48,12 @@ pub trait Backend {
     fn driver_connect(&mut self, dbc: Handle, connection_string: &str) -> SQLRETURN;
 
     fn exec_direct(&mut self, stmt: Handle, sql: &str) -> SQLRETURN;
+
+    /// `SQLBindParameter(SQL_PARAM_INPUT)` with the fixture's synthesized typed
+    /// value. The backend retains the value buffer for the binding's lifetime.
+    fn bind_parameter(&mut self, _stmt: Handle, _binding: &ParameterBinding) -> SQLRETURN {
+        unreachable!("this backend does not dispatch SQLBindParameter")
+    }
 
     fn num_result_cols(&mut self, stmt: Handle) -> (SQLRETURN, i32);
 

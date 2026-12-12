@@ -103,7 +103,8 @@ failures:
 - `SQLGetFunctions` — now dispatched; its two calls PASS.
 - `SQLSetConnectAttrW` / `SQLSetStmtAttrW` (exported, but direct replay does not
   dispatch the wide forms).
-- `SQLMoreResults`.
+- `SQLMoreResults` — now dispatched; its two captured calls PASS (the fixture
+  predates the dispatch marker and keeps the recorded missing entry).
 - Catalog probes: `SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`,
   `SQLForeignKeysW`, `SQLGetTypeInfo` (the catalog calls are on Power BI's
   metadata threads, not the two data sessions, so they appear in the fixture's
@@ -115,20 +116,21 @@ failures:
 The catalog calls are in the raw trace — `SQLTablesW` 6, `SQLColumnsW` 5,
 `SQLPrimaryKeysW` 4, `SQLForeignKeysW` 7, `SQLGetTypeInfo` 3 occurrences — but
 `extract` selects only the last two threads that execute a table SELECT
-(`Trace::select_import_sessions`), which are the data threads, so the metadata
+(`Trace::select_sessions`, the `--sessions last-table-selects` heuristic),
+which are the data threads, so the metadata
 threads never become sessions. `SQLGetTypeInfo` and `SQLGetDiagRecW` appear
 without a surrounding session (3 and 6 calls), so they could not be replayed
 even if their threads were selected. Extracting the catalog threads is a
 bounded follow-up, not part of this fixture.
 
-`SQLGetInfoW` and `SQLGetFunctions` were in this set when the trace was
-captured; both are now dispatched, so their calls PASS and they were removed
-from the fixture's `knownMissingFunctions`.
+`SQLGetInfoW`, `SQLGetFunctions`, and `SQLMoreResults` were in this set when the
+trace was captured; all three are now dispatched, so their calls PASS. The
+checked-in fixture is frozen and still records the extraction-time set.
 
-The fixture's `knownMissingFunctions` records the functions direct replay still
-does not dispatch: `SQLColumnsW`, `SQLForeignKeysW`, `SQLGetDiagRecW`,
-`SQLGetTypeInfo`, `SQLMoreResults`, `SQLPrimaryKeysW`, `SQLSetConnectAttrW`,
-`SQLSetStmtAttrW`, `SQLTablesW`.
+The fixture's `knownMissingFunctions` records the functions direct replay did
+not dispatch when it was extracted: `SQLColumnsW`, `SQLForeignKeysW`,
+`SQLGetDiagRecW`, `SQLGetTypeInfo`, `SQLMoreResults`, `SQLPrimaryKeysW`,
+`SQLSetConnectAttrW`, `SQLSetStmtAttrW`, `SQLTablesW`.
 
 ## SQL mapping
 
@@ -151,7 +153,7 @@ change is part of this work.
 Direct replay of the checked-in fixture against the Rust sample or the mock
 sidecar reports:
 
-- 220 PASS, of which 53 are **unasserted**: the captured
+- 222 PASS, of which 53 are **unasserted**: the captured
   alloc/env/connect/exec/num-cols/col-attribute/get-info/fetch/get-data/free/
   disconnect sequence, including the `SQL_C_WCHAR` reads. The unasserted calls
   lost their `ENTER`/`EXIT` record in the interleaved trace (for example 12 of
@@ -159,13 +161,13 @@ sidecar reports:
   2 `SQLGetInfoW`; the rest are the orders connect, two `SQLSetEnvAttr` calls,
   the synthesized customers DBC allocation, and the customers
   `SQLNumResultCols`). They execute but are not compared. The summary prints
-  `PASS 220 (53 unasserted: captured EXIT lost)`.
+  `PASS 222 (53 unasserted: captured EXIT lost)`.
 - 0 DIFF and 0 FAIL.
-- 8 PENDING, as of 2026-12-05: 2 `SQLSetConnectAttrW`, 2 `SQLSetStmtAttrW`,
-  2 `SQLMoreResults`, and 2 `SQLSetEnvAttr` (only the
-  `SQL_ATTR_CONNECTION_POOLING` step, which the DM screens). The 14
-  `SQLGetInfoW` calls moved from PENDING to PASS when Phase 4 added
-  `SQLGetInfo`; `SQLGetFunctions` (2) and the `SQL_ATTR_LOGIN_TIMEOUT`
+- 6 PENDING, as of 2026-12-12: 2 `SQLSetConnectAttrW`, 2 `SQLSetStmtAttrW`,
+  and 2 `SQLSetEnvAttr` (only the `SQL_ATTR_CONNECTION_POOLING` step, which the
+  DM screens). The 14 `SQLGetInfoW` calls moved from PENDING to PASS when
+  Phase 4 added `SQLGetInfo`; `SQLGetFunctions` (2),
+  `SQLMoreResults` (2), and the `SQL_ATTR_LOGIN_TIMEOUT`
   `SQLSetConnectAttrW` calls also now PASS.
 
 `--check-data` also passes: the captured row values are the sample fixture

@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 1,
+  "scenarios": [
+    {
+      "name": "power-bi-import",
+      "fixture": "import/power-bi-import.json"
+    }
+  ]
+}

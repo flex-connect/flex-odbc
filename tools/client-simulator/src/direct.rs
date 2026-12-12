@@ -10,6 +10,7 @@
 use std::path::Path;
 use std::sync::LazyLock;
 
+use flex_odbc_test_harness::parameter_baselines::ParameterBinding;
 use flex_odbc_test_harness::{
     DriverApi, DriverMode, SQL_NTS_LEN, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
 };
@@ -133,6 +134,10 @@ impl Backend for DirectBackend {
         text.push(0);
         self.api
             .exec_direct(stmt, Some(&mut text), SQL_NTS_LEN as SQLINTEGER)
+    }
+
+    fn bind_parameter(&mut self, stmt: Handle, binding: &ParameterBinding) -> SQLRETURN {
+        self.api.bind_parameter_value(stmt, binding)
     }
 
     fn num_result_cols(&mut self, stmt: Handle) -> (SQLRETURN, i32) {
@@ -275,8 +280,8 @@ impl Backend for DirectBackend {
         (code, i64::from(value))
     }
 
-    fn more_results(&mut self, _stmt: Handle) -> SQLRETURN {
-        unreachable!("direct replay dispatches SQLMoreResults only when supported")
+    fn more_results(&mut self, stmt: Handle) -> SQLRETURN {
+        self.api.more_results(stmt)
     }
 }
 
@@ -329,7 +334,7 @@ mod tests {
     fn export_list_has_the_documented_counts() {
         assert_eq!(EXPORTS.all.len(), 91);
         assert_eq!(ansi_exports().len(), 61);
-        assert_eq!(EXPORTS.direct.len(), 16);
+        assert_eq!(EXPORTS.direct.len(), 18);
     }
 
     #[test]
@@ -364,13 +369,7 @@ mod tests {
 
     #[test]
     fn derived_lists_cover_the_landed_surface() {
-        for call in [
-            "SQLPrepare",
-            "SQLExecute",
-            "SQLCopyDesc",
-            "SQLCancel",
-            "SQLBindParameter",
-        ] {
+        for call in ["SQLPrepare", "SQLExecute", "SQLCopyDesc", "SQLCancel"] {
             assert!(is_exported(call), "{call} is not exported");
             assert!(!supports_call(call), "{call} should not be dispatched");
         }
@@ -378,7 +377,9 @@ mod tests {
             assert!(is_exported(call), "{call} is not exported");
             assert!(!supports_call(call), "{call} should not be dispatched");
         }
-        assert!(is_exported("SQLMoreResults"));
-        assert!(!supports_call("SQLMoreResults"));
+        for call in ["SQLBindParameter", "SQLMoreResults"] {
+            assert!(is_exported(call), "{call} is not exported");
+            assert!(supports_call(call), "{call} should be dispatched");
+        }
     }
 }

@@ -15,4 +15,5 @@ pub mod dm;
 pub mod fixture;
 pub mod replay;
 pub mod report;
+pub mod scenarios;
 pub mod trace;
