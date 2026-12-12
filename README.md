@@ -103,7 +103,8 @@ truncation, non-ASCII, and free), and `--replay` drives the captured
 scenarios; `--queries` compares the samples' execute/fetch/get-data results with
 `query-baselines.json`. Capability-negotiated cancellation and the
 attribute-derived deadlines, including an unresponsive server, are exercised;
-idle channel reuse (see #22) is not yet covered.
+idle channel reuse (see #22) is covered by the SDK conformance tier, not by
+`--replay`.
 
 Expected query results and function-level ODBC responses are captured from SQL
 Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.

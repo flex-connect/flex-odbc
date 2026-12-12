@@ -337,7 +337,7 @@ Rust or a test. It is the system around the model:
   explicit tool surfaces, and enforced handoffs (tester to coder to reviewer to
   a non-model delivery step) for an 89-entrypoint native ODBC driver with 30
   wide forms and three sidecar implementations (Rust, C#, Java).
-- **Built a durable, deterministic scheduler** (about 3,900 lines of
+- **Built a durable, deterministic scheduler** (about 4,400 lines of
   PowerShell) with two worktree lanes, dependency-aware selection, locked
   state transitions, leases, stage and task timeouts, bounded retries, CI
   waiting, conflict repair, and blocked-task triage.
@@ -355,7 +355,7 @@ Rust or a test. It is the system around the model:
   agent permissions, no self-merge, no hand-edited baselines or queue state,
   no credential or captured-data leakage, and no permission laundering between
   agents.
-- **Documented the operating model** in `CLAUDE.md`, eleven ADRs, path-scoped
+- **Documented the operating model** in `CLAUDE.md`, fourteen ADRs, path-scoped
   rules, four project skills, and this guide, so the workflow is reproducible
   by someone other than its author.
 

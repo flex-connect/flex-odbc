@@ -234,8 +234,7 @@ denies anything else.
 - `SQLAllocHandle(ENV)` opens the channel and runs `hello`/`alloc_env`.
   `SQLDisconnect` leaves the channel up. `SQLFreeHandle(DBC)` sends
   `free_connect`. `SQLFreeHandle(ENV)` sends `free_env` and closes the channel.
-- Follow-ups: idle channel reuse/shutdown (#22), Linux/unixODBC (#4), and
-  async execution (out of scope).
+- Follow-ups: Linux/unixODBC (#4) and async execution (out of scope).
 
 ## Repository map
 
