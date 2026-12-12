@@ -142,9 +142,9 @@ fn statement_attributes() {
         SQL_SUCCESS
     );
 
-    // --- SQL_ATTR_MAX_ROWS limits the rows a result set returns ---
-    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 1), SQL_SUCCESS);
-    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 1));
+    // --- SQL_ATTR_MAX_ROWS tracks the requested and effective limits ---
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 3), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 3));
 
     let mut text = b"select customer_id from customers order by customer_id\0".to_vec();
     assert_eq!(
@@ -157,33 +157,21 @@ fn statement_attributes() {
         (SQL_SUCCESS, 1),
         "the first fetched row is row 1"
     );
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
     assert_eq!(fetch(stmt), SQL_NO_DATA);
     // The cursor ran past the end, so no row is positioned.
     assert_eq!(get_ulen(stmt, SQL_ATTR_ROW_NUMBER).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "row number past the end");
 
-    // The open cursor keeps the limit it was installed with: the new value
-    // applies to later result sets, reported as a substituted option.
+    // The open cursor keeps the limit it was installed with: a set to 5 is a
+    // substituted option and the get still reads back the effective 3.
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_MAX_ROWS, 5),
         SQL_SUCCESS_WITH_INFO
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "open-cursor row limit");
-    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 5));
-
-    // Zero restores the unlimited default: all six customer rows come back.
-    assert_eq!(
-        set_attribute(stmt, SQL_ATTR_MAX_ROWS, 0),
-        SQL_SUCCESS_WITH_INFO
-    );
-    assert_eq!(
-        exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
-        SQL_SUCCESS
-    );
-    for row in 1..=6 {
-        assert_eq!(fetch(stmt), SQL_SUCCESS, "unlimited fetch {row}");
-    }
-    assert_eq!(fetch(stmt), SQL_NO_DATA);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 3));
 
     // The cursor-shaping attributes cannot change while the cursor is open.
     assert_eq!(
@@ -192,7 +180,29 @@ fn statement_attributes() {
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "open cursor");
 
+    // SQLCloseCursor restores the requested 5, and a re-execute installs and
+    // reports it (five of the six customer rows).
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 5));
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 5));
+    for row in 1..=5 {
+        assert_eq!(fetch(stmt), SQL_SUCCESS, "capped fetch {row}");
+    }
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+
+    // SQLFreeStmt(SQL_CLOSE) takes the same restore path.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_MAX_ROWS, 9),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "open-cursor row limit");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 5));
+    assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 9));
 
     // The same cap applies to a sidecar-backed catalog result.
     assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 1), SQL_SUCCESS);
@@ -213,7 +223,51 @@ fn statement_attributes() {
         SQL_SUCCESS_WITH_INFO,
         "the catalog cursor is open"
     );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 1));
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 0));
+
+    // --- SQL_ATTR_KEYSET_SIZE substitution and temporary restore ---
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+    assert_eq!(set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, 0), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+
+    // A positive size is substituted with 0 and warns 01S02.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, 5),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "keyset substitution");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+
+    // The substitute is in effect while the cursor is open.
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+    // SQLCloseCursor restores the requested value.
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 5));
+
+    // A re-execute re-applies the 0 substitute for its cursor.
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+
+    // A negative value is HY024 and leaves the stored value unchanged.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, -1), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative keyset size");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+
+    // SQLFreeStmt(SQL_CLOSE) restores the request too.
+    assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 5));
+    // Zero is applied and stored.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, 0), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
 
     // --- Legal sets and read-backs ---
     assert_eq!(
@@ -747,16 +801,6 @@ fn statement_attributes_forwarded() {
     );
     assert_eq!(get_uinteger(stmt, SQL_ATTR_ASYNC_ENABLE), (SQL_SUCCESS, 0));
 
-    // A positive keyset size is substituted with 0 and warns 01S02.
-    assert_eq!(
-        set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, 3),
-        SQL_SUCCESS_WITH_INFO
-    );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "keyset substitution");
-    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
-    assert_eq!(set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, -1), SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "negative keyset size");
-
     // ENABLE_AUTO_IPD stores 0 and rejects 1.
     assert_eq!(set_attribute(stmt, SQL_ATTR_ENABLE_AUTO_IPD, 1), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "automatic IPD on");
@@ -941,6 +985,12 @@ fn statement_attributes_forwarded_are_reported() {
     assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 1));
     assert_eq!(set_attribute(stmt, SQL_ATTR_QUERY_TIMEOUT, 5), SQL_SUCCESS);
     assert_eq!(get_ulen(stmt, SQL_ATTR_QUERY_TIMEOUT), (SQL_SUCCESS, 5));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, 5),
+        SQL_SUCCESS_WITH_INFO
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
     assert_eq!(
         report_count(&sidecar.reported(), "request set_attribute"),
         set_before

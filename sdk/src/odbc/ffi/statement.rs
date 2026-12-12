@@ -7388,7 +7388,11 @@ unsafe fn set_stmt_attr(
     // Every statement attribute this host accepts is an integer (or a
     // pointer) passed by value in ValuePtr. A static cursor type is accepted
     // only when the connected sidecar advertised it (ADR 0010 decision 2).
-    let cursor_open = attribute == SQL_ATTR_MAX_ROWS && handles::lock(&stmt.result).is_some();
+    // `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_KEYSET_SIZE` record the request but
+    // keep the effective value the open cursor was installed with (ADR 0012
+    // decision 2).
+    let cursor_open = matches!(attribute, SQL_ATTR_MAX_ROWS | SQL_ATTR_KEYSET_SIZE)
+        && handles::lock(&stmt.result).is_some();
     let static_supported =
         handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
     let bookmarks_supported = handles::get_env(dbc.env).is_some_and(|env| env.supports_bookmarks());
@@ -7400,17 +7404,8 @@ unsafe fn set_stmt_attr(
         static_supported,
         bookmarks_supported,
         set_pos_supported,
+        cursor_open,
     ) {
-        Ok(AttributeSet::Applied) if cursor_open => {
-            // The open cursor keeps the limit it was installed with; the
-            // new value applies to later result sets.
-            stmt.diags.push(
-                "01S02",
-                0,
-                "Option value changed: the new row limit applies to later result sets",
-            );
-            SQL_SUCCESS_WITH_INFO
-        }
         Ok(AttributeSet::Applied) => SQL_SUCCESS,
         Ok(AttributeSet::Substituted(message)) => {
             stmt.diags.push("01S02", 0, message);
