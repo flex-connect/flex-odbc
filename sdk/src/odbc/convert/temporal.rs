@@ -69,16 +69,46 @@ pub fn timestamp_to_fixed(
     }
 }
 
+/// The shape of a character date/time literal.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TextKind {
+    /// `YYYY-MM-DD`.
+    Date,
+    /// `HH:MM:SS[.f...]`, with no date part.
+    Time,
+    /// `YYYY-MM-DD HH:MM:SS[.f...]`.
+    Timestamp,
+}
+
 /// Convert character date/time/timestamp text to a date, time, or timestamp
-/// structure. Unparsable or out-of-range text is `22007`.
+/// structure. Unparsable or out-of-range text is `22007`; a valid literal of a
+/// different temporal kind is `22018`.
 pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
-    let timestamp = parse_timestamp_text(text.trim()).ok_or_else(|| {
+    let (kind, mut timestamp) = parse_timestamp_text(text.trim()).ok_or_else(|| {
         ConvertError::invalid_datetime(format!(
             "Invalid datetime value: {text:?} is not a valid date/time/timestamp literal"
         ))
     })?;
     match target {
-        SQL_C_TYPE_DATE | SQL_C_TYPE_TIME | SQL_C_TYPE_TIMESTAMP => {
+        SQL_C_TYPE_DATE => match kind {
+            TextKind::Time => Err(ConvertError::invalid_character(format!(
+                "Time value {text:?} is not a valid date or timestamp value"
+            ))),
+            TextKind::Date | TextKind::Timestamp => timestamp_to_fixed(&timestamp, target),
+        },
+        SQL_C_TYPE_TIME => match kind {
+            TextKind::Date => Err(ConvertError::invalid_character(format!(
+                "Date value {text:?} is not a valid time or timestamp value"
+            ))),
+            TextKind::Time | TextKind::Timestamp => timestamp_to_fixed(&timestamp, target),
+        },
+        SQL_C_TYPE_TIMESTAMP => {
+            if kind == TextKind::Time {
+                let (year, month, day) = super::parameter::current_date();
+                timestamp.year = year;
+                timestamp.month = month;
+                timestamp.day = day;
+            }
             timestamp_to_fixed(&timestamp, target)
         }
         _ => Err(ConvertError::restricted(format!(
@@ -87,11 +117,11 @@ pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError
     }
 }
 
-fn parse_timestamp_text(text: &str) -> Option<TimestampValue> {
-    let (date_part, time_part) = match text.split_once(' ') {
-        Some((date, time)) => (date, Some(time)),
-        None if text.contains(':') => ("1970-01-01", Some(text)),
-        None => (text, None),
+fn parse_timestamp_text(text: &str) -> Option<(TextKind, TimestampValue)> {
+    let (kind, date_part, time_part) = match text.split_once(' ') {
+        Some((date, time)) => (TextKind::Timestamp, date, Some(time)),
+        None if text.contains(':') => (TextKind::Time, "1970-01-01", Some(text)),
+        None => (TextKind::Date, text, None),
     };
     let (year, month, day) = parse_date(date_part)?;
     let (hour, minute, second, nanosecond) = match time_part {
@@ -107,7 +137,7 @@ fn parse_timestamp_text(text: &str) -> Option<TimestampValue> {
         second,
         nanosecond,
     };
-    valid_timestamp(&timestamp).then_some(timestamp)
+    valid_timestamp(&timestamp).then_some((kind, timestamp))
 }
 
 fn parse_date(text: &str) -> Option<(i32, u32, u32)> {
@@ -259,6 +289,71 @@ mod tests {
         let conversion = text_to_fixed("2023-01-15 10:30:00", SQL_C_TYPE_DATE).unwrap();
         assert_eq!(conversion.warning, Some("01S07"));
         assert_eq!(bytes(conversion), [0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00]);
+    }
+
+    #[test]
+    fn character_text_mismatched_temporal_kind_is_22018() {
+        assert_eq!(
+            text_to_fixed("10:30:00", SQL_C_TYPE_DATE)
+                .unwrap_err()
+                .sql_state,
+            "22018"
+        );
+        assert_eq!(
+            text_to_fixed("2023-01-15", SQL_C_TYPE_TIME)
+                .unwrap_err()
+                .sql_state,
+            "22018"
+        );
+    }
+
+    #[test]
+    fn character_timestamp_text_converts_to_every_temporal_target() {
+        let conversion = text_to_fixed("2023-01-15 10:30:00", SQL_C_TYPE_DATE).unwrap();
+        assert_eq!(conversion.warning, Some("01S07"));
+        assert_eq!(bytes(conversion), [0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00]);
+
+        let conversion = text_to_fixed("2023-01-15 10:30:00", SQL_C_TYPE_TIME).unwrap();
+        assert_eq!(conversion.warning, None);
+        assert_eq!(bytes(conversion), [0x0a, 0x00, 0x1e, 0x00, 0, 0]);
+
+        let conversion = text_to_fixed("2023-01-15 10:30:00", SQL_C_TYPE_TIMESTAMP).unwrap();
+        assert_eq!(conversion.warning, None);
+        assert_eq!(
+            bytes(conversion),
+            [
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0x0a, 0x00, 0x1e, 0x00, 0, 0, 0, 0, 0, 0
+            ]
+        );
+    }
+
+    #[test]
+    fn character_time_only_text_to_timestamp_uses_the_current_date() {
+        let (year, month, day) = super::super::parameter::current_date();
+        let mut expected_date = Vec::new();
+        expected_date.extend_from_slice(&(year as i16).to_le_bytes());
+        expected_date.extend_from_slice(&(month as u16).to_le_bytes());
+        expected_date.extend_from_slice(&(day as u16).to_le_bytes());
+
+        let conversion = text_to_fixed("10:30:00", SQL_C_TYPE_TIMESTAMP).unwrap();
+        assert_eq!(conversion.warning, None);
+        let bytes = bytes(conversion);
+        assert_eq!(&bytes[..6], &expected_date[..]);
+        assert_eq!(&bytes[6..12], &[0x0a, 0x00, 0x1e, 0x00, 0, 0]);
+        assert_eq!(&bytes[12..], &[0, 0, 0, 0]);
+        assert_ne!(&bytes[..6], &[0xb2, 0x07, 0x01, 0x00, 0x01, 0x00]);
+    }
+
+    #[test]
+    fn character_date_only_text_to_timestamp_is_midnight() {
+        let conversion = text_to_fixed("2023-01-15", SQL_C_TYPE_TIMESTAMP).unwrap();
+        assert_eq!(conversion.warning, None);
+        assert_eq!(
+            bytes(conversion),
+            [
+                0xe7, 0x07, 0x01, 0x00, 0x0f, 0x00, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+            ]
+        );
     }
 
     #[test]

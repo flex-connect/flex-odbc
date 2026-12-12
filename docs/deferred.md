@@ -3504,7 +3504,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   leading-field loss and `01S07` for fractional truncation.
 - Needed: implement the conversion; no captured scenario exercises it.
 
-### 2026-12-11 — Mismatched date/time text to a temporal struct succeeds with defaults — open
+### 2026-12-11 — Mismatched date/time text to a temporal struct succeeds with defaults — resolved (2026-12-12, task `2-temporal-mismatch-22018`)
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
 - Observed: time-only text to `SQL_C_TYPE_DATE` and date-only text to
   `SQL_C_TYPE_TIME` succeed with default fields; time-only text to
@@ -3514,6 +3514,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   current date for a time-only value.
 - Needed: reject the mismatched values with `22018` and use the current date;
   no captured scenario exercises them.
+- Resolved (2026-12-12, task `2-temporal-mismatch-22018`): `text_to_fixed` now
+  classifies a trimmed literal as date-only, time-only, or full timestamp.
+  Malformed or out-of-range text stays `22007`; a valid literal of the wrong
+  target kind (time-only to `SQL_C_TYPE_DATE`, date-only to `SQL_C_TYPE_TIME`)
+  is `22018`. Time-only text to `SQL_C_TYPE_TIMESTAMP` takes its time fields
+  from the text and its date from the existing UTC `current_date()` helper in
+  `parameter.rs`, now `pub(super)`; date-only to timestamp stays midnight, and
+  the full-timestamp truncation warnings are unchanged. The unit-test contract
+  is the mismatched-kinds section of
+  `docs/test-specs/phase-2/sql-get-data-c-data-types.md`.
 
 ### 2026-12-11 — Character to SQL_C_NUMERIC rejects more than 19 digits — resolved (2026-12-12, task `2-c-numeric-full-precision`)
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
