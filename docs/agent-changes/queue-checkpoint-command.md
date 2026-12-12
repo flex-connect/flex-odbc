@@ -58,7 +58,7 @@ The rest of the bullet, including "Publish progress only through
 
 ## 2. `.claude/agents/task-architect.md:17-28` — before (verbatim)
 
-```markdown
+````markdown
 Checkpoint the queue through the runner's locked command after every stage
 transition and subagent spawn, before you wait:
 
@@ -68,12 +68,14 @@ transition and subagent spawn, before you wait:
 
 It takes the shared queue lock, appends the progress event, refreshes
 `claimed_at`, and updates only this task; it is also how you record the gate
-result (`-Notes`).
-```
+result (`-Notes`). The architect slugs are `tester-start`, `coder-start`,
+`reviewer-start`, and `review-fix-start`, and each stage transition sets
+`-Stage`. Never hand-edit `tasks.json`, and never print progress to stdout.
+````
 
 ## 2. `.claude/agents/task-architect.md:17-28` — after
 
-```markdown
+````markdown
 Checkpoint the queue through queue-control's locked command after every stage
 transition and subagent spawn, before you wait:
 
@@ -83,10 +85,12 @@ transition and subagent spawn, before you wait:
 
 It takes the shared queue lock, appends the progress event, refreshes
 `claimed_at`, and updates only this task; it is also how you record the gate
-result (`-Notes`).
-```
+result (`-Notes`). The architect slugs are `tester-start`, `coder-start`,
+`reviewer-start`, and `review-fix-start`, and each stage transition sets
+`-Stage`. Never hand-edit `tasks.json`, and never print progress to stdout.
+````
 
-The `reviewed` stage text (`:58-69`) needs no command change; it records the
+The `reviewed` stage text (`:58-67`) needs no command change; it records the
 gate result through the same `-Notes` checkpoint.
 
 ## 2b. `.claude/agents/task-architect.md:70-71` — before (verbatim)
