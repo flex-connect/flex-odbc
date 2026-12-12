@@ -419,15 +419,20 @@ substitution. Flex supports only `SQL_CONCUR_READ_ONLY` (the static cursor is
 read-only), so the reference's alternatives are themselves unsupported: the
 `SQL_CONCUR_VALUES` substitute (`SQL_CONCUR_ROWVER`) and the `SQL_CONCUR_LOCK`
 alternatives (`SQL_CONCUR_ROWVER` then `SQL_CONCUR_VALUES`) cannot be provided,
-and the chain terminates at `SQL_CONCUR_READ_ONLY`. Setting `SQL_CONCUR_VALUES`,
-`SQL_CONCUR_ROWVER`, or `SQL_CONCUR_LOCK` returns
-`SQL_SUCCESS_WITH_INFO`/`01S02`, and `SQLGetStmtAttr` reads back
-`SQL_CONCUR_READ_ONLY`; setting `SQL_CONCUR_READ_ONLY` returns `SQL_SUCCESS` and
-reads back unchanged. The substitute is temporary per the reference's `01S02`
-rule: it is valid until the cursor closes, and closing the cursor
-(`SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`) restores the application's
-requested value so `SQLGetStmtAttr` reports it again (ADR 0010 decision 2).
-This is the reference's terminal substitution, not a deviation from it.
+and the driver falls back to `SQL_CONCUR_READ_ONLY`, the only concurrency it
+supports. Setting `SQL_CONCUR_VALUES`, `SQL_CONCUR_ROWVER`, or
+`SQL_CONCUR_LOCK` returns `SQL_SUCCESS_WITH_INFO`/`01S02`, and `SQLGetStmtAttr`
+reads back `SQL_CONCUR_READ_ONLY`; setting `SQL_CONCUR_READ_ONLY` returns
+`SQL_SUCCESS` and reads back unchanged. The reference requires "a different
+concurrency" when the requested one is unsupported and does not name a value
+for the case where no ordered alternative is supported, so read-only is the
+driver-defined fallback under that rule. The substitute is temporary per the
+reference's `01S02` rule: it is valid until the cursor closes, and closing the
+cursor (`SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`) restores the
+application's requested value so `SQLGetStmtAttr` reports it again (ADR 0010
+decision 2). Opening the next cursor re-applies the substitution, so the
+read-back is read-only again while that cursor is open. This is
+reference-permitted, not a deviation from the reference.
 
 Setting `SQL_ATTR_CONCURRENCY`, `SQL_ATTR_CURSOR_TYPE`,
 `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS` while a cursor is open is
@@ -764,15 +769,18 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   descriptor assignment, `HY017` for the implicit APD, and dissociates on
   `SQL_NULL_DESC` and on descriptor free, matching the reference.
 - The perceived ADR 0010-vs-reference `SQL_ATTR_CONCURRENCY` conflict is
-  resolved as the reference's terminal substitution, not a deviation. The
-  reference orders `SQL_CONCUR_VALUES` -> `SQL_CONCUR_ROWVER` and vice versa,
-  and `SQL_CONCUR_LOCK` -> `SQL_CONCUR_ROWVER`/`SQL_CONCUR_VALUES`, but flex
-  supports no optimistic concurrency and no locking, so every alternative is
-  itself unsupported and the chain terminates at `SQL_CONCUR_READ_ONLY`. The
+  resolved without a deviation. The reference orders `SQL_CONCUR_VALUES` ->
+  `SQL_CONCUR_ROWVER` and vice versa, and `SQL_CONCUR_LOCK` ->
+  `SQL_CONCUR_ROWVER`/`SQL_CONCUR_VALUES`, but flex supports no optimistic
+  concurrency and no locking, so every ordered alternative is itself
+  unsupported. The driver then falls back to `SQL_CONCUR_READ_ONLY`, the only
+  concurrency it supports, under the reference's general "substitutes a
+  different concurrency" rule; the reference names no value for this case. The
   host behavior is `SQL_SUCCESS_WITH_INFO`/`01S02` with a read-back of
-  `SQL_CONCUR_READ_ONLY`, and the substitute is restored to the requested value
-  on cursor close. ADR 0010 decision 2 records the ordered chain, the terminal
-  substitution, and the restore rule.
+  `SQL_CONCUR_READ_ONLY` while the substituted cursor is open, and the
+  substitute is restored to the requested value on cursor close. ADR 0010
+  decision 2 records the ordered alternatives, the read-only fallback, and the
+  restore rule.
 - `set_concurrency_values` and `set_concurrency_lock` are a permanent capture
   deviation, never the host expectation: SQLSRV32 accepts both natively
   (`SQL_SUCCESS`, no `01S02`). They stay in `PENDING_REPLAY` with the
@@ -835,7 +843,10 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   `SQL_CONCUR_READ_ONLY`; after a substituted set and an execute, closing the
   cursor (`SQLCloseCursor`, and separately the `SQLFreeStmt(SQL_CLOSE)` path)
   makes the get return the requested value (the `01S02` temporary-substitute
-  rule); the `24000` open-cursor and `HY011` prepared gates are unchanged.
+  rule), and a further execute re-applies the substitute so the get is
+  read-only again while that cursor is open (the reference checks the value's
+  validity at execution time); the `24000` open-cursor and `HY011` prepared
+  gates are unchanged.
 - `test-harness/tests/statement_attributes.rs::statement_attributes_forwarded`
   (new) — the forwarded policy table: `NOSCAN` round-trip; `USE_BOOKMARKS`
   `ON`/`FIXED`/`VARIABLE` `HYC00`; `ASYNC_ENABLE` on `HYC00`; positive

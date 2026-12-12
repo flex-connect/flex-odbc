@@ -128,12 +128,15 @@ driver supports only `SQL_CONCUR_READ_ONLY` (decision 1's static cursor is
 read-only by definition), so the reference's alternatives are themselves
 unavailable: `SQL_CONCUR_VALUES` substitutes `SQL_CONCUR_ROWVER` and vice
 versa, and `SQL_CONCUR_LOCK` substitutes `SQL_CONCUR_ROWVER` or
-`SQL_CONCUR_VALUES`, but none of those can be provided. The chain therefore
-terminates at `SQL_CONCUR_READ_ONLY`: a set of `VALUES`, `ROWVER`, or `LOCK`
-returns `SQL_SUCCESS_WITH_INFO`/`01S02` and reads back read-only. This is the
-reference's terminal substitution, not a deviation from it; the SQLSRV32
-capture's native acceptance of `VALUES` and `LOCK` is the documented capture
-deviation (`docs/deferred.md`).
+`SQL_CONCUR_VALUES`, but none of those can be provided. The driver therefore
+falls back to the only concurrency it supports: a set of `VALUES`, `ROWVER`,
+or `LOCK` returns `SQL_SUCCESS_WITH_INFO`/`01S02` and reads back read-only.
+The reference names the ordered alternatives and requires "a different
+concurrency" when the requested one is unsupported; it does not name a value
+for the case where no ordered alternative is supported, so read-only is the
+driver-defined fallback under that general rule. This is not a deviation from
+the reference; the SQLSRV32 capture's native acceptance of `VALUES` and
+`LOCK` is the documented capture deviation (`docs/deferred.md`).
 
 State gates follow the reference:
 

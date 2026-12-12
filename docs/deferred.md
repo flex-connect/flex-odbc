@@ -5247,15 +5247,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: [SQL_ATTR_CONCURRENCY](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
 - Needed: an architect/user decision on whether to follow the reference's
   substitution order or keep ADR 0010's read-only substitute.
-- Resolution: keep the read-only substitute, because it is the reference's
-  terminal substitution, not a deviation. The reference's ordered alternatives
+- Resolution: keep the read-only substitute as the driver-defined fallback,
+  not a deviation. The reference's ordered alternatives
   (`SQL_CONCUR_ROWVER`/`SQL_CONCUR_VALUES`) are themselves unsupported by this
-  driver, so the chain ends at `SQL_CONCUR_READ_ONLY`: `VALUES`, `ROWVER`, and
-  `LOCK` each return `SQL_SUCCESS_WITH_INFO`/`01S02` and read back read-only.
-  ADR 0010 decision 2 records the order and the temporary-substitute revert;
-  the phase-5 spec pins the behavior in the SDK and ABI tiers. The SQLSRV32
-  native-value capture remains a permanent capture deviation in
-  `PENDING_REPLAY`; no baseline or capture change.
+  driver, and the reference names no value for that case beyond "substitutes a
+  different concurrency", so the driver falls back to the only concurrency it
+  supports: `VALUES`, `ROWVER`, and `LOCK` each return
+  `SQL_SUCCESS_WITH_INFO`/`01S02` and read back read-only. ADR 0010 decision 2
+  records the ordered alternatives, the read-only fallback, and the
+  temporary-substitute revert; the phase-5 spec pins the behavior in the SDK
+  and ABI tiers. The SQLSRV32 native-value capture remains a permanent capture
+  deviation in `PENDING_REPLAY`; no baseline or capture change.
 
 ## SQLGetEnvAttr (Phase 5)
 

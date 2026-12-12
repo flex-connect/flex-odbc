@@ -735,6 +735,7 @@ impl Statement {
         match ResultSet::with_cursor(result, page, self.attributes.max_rows(), cursor_type) {
             Ok(result_set) => {
                 self.ird.materialize(&columns);
+                self.attributes.substitute_for_open_cursor();
                 *lock(&self.result) = Some(result_set);
                 self.mark_executed(row_count);
                 SQL_SUCCESS

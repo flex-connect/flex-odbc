@@ -3974,6 +3974,34 @@ fn attributes_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(concurrency, SQL_CONCUR_ROWVER as u32);
+        // Opening the next cursor re-applies the substitute for its lifetime.
+        assert_eq!(
+            exec_direct(stmt, concurrency_text.as_mut_ptr(), -3),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                std::ptr::addr_of_mut!(concurrency).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(concurrency, SQL_CONCUR_READ_ONLY as u32);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_CONCURRENCY,
+                std::ptr::addr_of_mut!(concurrency).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(concurrency, SQL_CONCUR_ROWVER as u32);
 
         // SQLFreeStmt(SQL_CLOSE) restores it too.
         assert_eq!(

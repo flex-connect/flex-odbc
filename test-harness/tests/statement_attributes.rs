@@ -392,6 +392,10 @@ fn statement_attributes() {
         SQL_SUCCESS
     );
     assert_eq!(
+        get_diag_rec(SQL_HANDLE_STMT, concurrency_stmt, 1),
+        (SQL_NO_DATA, None)
+    );
+    assert_eq!(
         get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),
         (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
     );
@@ -420,6 +424,24 @@ fn statement_attributes() {
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, concurrency_stmt, "24000", "open cursor");
+    assert_eq!(close_cursor(concurrency_stmt), SQL_SUCCESS);
+    assert_eq!(
+        get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),
+        (SQL_SUCCESS, SQL_CONCUR_ROWVER as SQLUINTEGER)
+    );
+    // Opening the next cursor re-applies the substitute for its lifetime.
+    assert_eq!(
+        exec_direct(
+            concurrency_stmt,
+            Some(concurrency_text.as_mut_slice()),
+            SQL_NTS.into(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),
+        (SQL_SUCCESS, SQL_CONCUR_READ_ONLY as SQLUINTEGER)
+    );
     assert_eq!(close_cursor(concurrency_stmt), SQL_SUCCESS);
     assert_eq!(
         get_uinteger(concurrency_stmt, SQL_ATTR_CONCURRENCY),

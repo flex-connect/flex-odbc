@@ -289,6 +289,19 @@ impl StatementAttributes {
         );
     }
 
+    /// Apply the `01S02` concurrency substitute for a cursor that is opening.
+    /// The reference validates the requested value at execution time, so a
+    /// value restored when the previous cursor closed is substituted again for
+    /// this cursor's lifetime.
+    pub fn substitute_for_open_cursor(&self) {
+        let requested = self.requested_concurrency.load(Ordering::Acquire);
+        let effective = match requested {
+            SQL_CONCUR_VALUES | SQL_CONCUR_ROWVER | SQL_CONCUR_LOCK => SQL_CONCUR_READ_ONLY,
+            _ => requested,
+        };
+        self.concurrency.store(effective, Ordering::Release);
+    }
+
     /// Store the effective cursor type and its implied scrollability.
     fn set_effective_cursor_type(&self, cursor_type: isize) {
         self.cursor_type.store(cursor_type, Ordering::Release);
@@ -855,6 +868,17 @@ mod tests {
                     "updatable cursors are not implemented; the concurrency stays read-only"
                 ))
             );
+            assert_eq!(
+                attributes.get(SQL_ATTR_CONCURRENCY),
+                Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
+            );
+            attributes.restore_requested();
+            assert_eq!(
+                attributes.get(SQL_ATTR_CONCURRENCY),
+                Ok(AttributeValue::Integer(requested))
+            );
+            // Opening the next cursor re-applies the substitute.
+            attributes.substitute_for_open_cursor();
             assert_eq!(
                 attributes.get(SQL_ATTR_CONCURRENCY),
                 Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
