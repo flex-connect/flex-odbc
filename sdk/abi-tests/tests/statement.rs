@@ -3,6 +3,7 @@
 mod common;
 
 use common::*;
+use flex_odbc::odbc::SQLULEN;
 
 /// `SQLExecDirectW` through the real DLL: UTF-16 text, `SQLWCHAR`-counted
 /// lengths, the shared validation order, the sidecar round trip, and statement
@@ -3813,7 +3814,7 @@ fn attributes_through_the_dll() {
         // Bookmarks on is capability-gated by the host (ADR 0010 decision 12):
         // 1 (SQL_UB_ON, the ODBC 2.x SQL_UB_FIXED alias) and 2
         // (SQL_UB_VARIABLE) are stored and read back.
-        let mut bookmarks: u32 = 0;
+        let mut bookmarks: SQLULEN = 0;
         assert_eq!(
             set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
             SQL_SUCCESS
@@ -3823,7 +3824,7 @@ fn attributes_through_the_dll() {
                 stmt,
                 SQL_ATTR_USE_BOOKMARKS,
                 std::ptr::addr_of_mut!(bookmarks).cast(),
-                4,
+                std::mem::size_of::<SQLULEN>() as i32,
                 &mut length,
             ),
             SQL_SUCCESS
@@ -3838,7 +3839,7 @@ fn attributes_through_the_dll() {
                 stmt,
                 SQL_ATTR_USE_BOOKMARKS,
                 std::ptr::addr_of_mut!(bookmarks).cast(),
-                4,
+                std::mem::size_of::<SQLULEN>() as i32,
                 &mut length,
             ),
             SQL_SUCCESS
@@ -5572,7 +5573,7 @@ fn wide_attributes_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(noscan, SQL_NOSCAN_ON as u32);
-        let mut bookmarks: u32 = 0;
+        let mut bookmarks: SQLULEN = 0;
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
             SQL_SUCCESS
@@ -5582,7 +5583,7 @@ fn wide_attributes_through_the_dll() {
                 stmt,
                 SQL_ATTR_USE_BOOKMARKS,
                 std::ptr::addr_of_mut!(bookmarks).cast(),
-                4,
+                std::mem::size_of::<SQLULEN>() as i32,
                 &mut length,
             ),
             SQL_SUCCESS
@@ -5597,7 +5598,7 @@ fn wide_attributes_through_the_dll() {
                 stmt,
                 SQL_ATTR_USE_BOOKMARKS,
                 std::ptr::addr_of_mut!(bookmarks).cast(),
-                4,
+                std::mem::size_of::<SQLULEN>() as i32,
                 &mut length,
             ),
             SQL_SUCCESS

@@ -123,7 +123,7 @@ fn statement_attributes() {
         get_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
         (SQL_SUCCESS, std::ptr::null_mut())
     );
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
 
     // A null output pointer is guarded and still succeeds.
     let mut length: SQLINTEGER = 0;
@@ -481,8 +481,8 @@ fn statement_attributes() {
         SQL_SUCCESS
     );
     assert_eq!(
-        get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS),
-        (SQL_SUCCESS, SQL_UB_ON as SQLUINTEGER)
+        get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS),
+        (SQL_SUCCESS, SQL_UB_ON as SQLULEN)
     );
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 1), SQL_ERROR);
@@ -730,12 +730,12 @@ fn statement_attributes_forwarded() {
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
         SQL_SUCCESS
     );
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 1));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 1));
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
         SQL_SUCCESS
     );
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
         SQL_ERROR
@@ -879,8 +879,8 @@ fn stmt_attr_use_bookmarks_round_trips() {
             "bookmarks value {value}"
         );
         assert_eq!(
-            get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS),
-            (SQL_SUCCESS, expected as SQLUINTEGER),
+            get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS),
+            (SQL_SUCCESS, expected as SQLULEN),
             "bookmarks value {value} reads back"
         );
     }
@@ -889,7 +889,7 @@ fn stmt_attr_use_bookmarks_round_trips() {
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
         SQL_SUCCESS
     );
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, 99), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "undefined bookmarks value");

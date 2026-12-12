@@ -5339,8 +5339,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   [SQLExtendedFetch](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17),
   and ADR 0010 decision 12.
 - Needed: nothing for the host's design; flex follows the reference and
-  decision 12, and the scenarios stay `PENDING_REPLAY` (the capture is never
-  the host expectation) until the Phase 9 bookmark implementation lands. The
+  decision 12. The Phase 9 bookmark implementation has landed: the scenarios
+  that match their host behavior replay green, and the listed deviations stay
+  `PENDING_REPLAY` where the capture differs from the host (the capture is
+  never the host expectation). The
   fixed-bookmark success path and the successful fixed-bookmark
   `SQLExtendedFetch` path have no capture: SQLSRV32 rejects every
   fixed-bookmark bind with `HY003` (both `SQL_C_ULONG` and `SQL_C_BINARY` in
