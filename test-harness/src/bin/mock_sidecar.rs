@@ -4769,6 +4769,21 @@ fn auth_bits(mode: &str) -> (bool, bool) {
     }
 }
 
+/// A comma-separated `MOCK_SIDECAR_*` list: each entry trimmed, empty entries
+/// dropped, and an unset or empty variable yields an empty list.
+fn env_list(name: &str) -> Vec<String> {
+    env_var(name)
+        .map(|value| {
+            value
+                .split(',')
+                .map(str::trim)
+                .filter(|entry| !entry.is_empty())
+                .map(str::to_owned)
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 /// A truthy `MOCK_SIDECAR_*` switch (`1`, `true`, or `yes`).
 fn env_flag(name: &str) -> bool {
     env_var(name).is_some_and(|value| {
@@ -5407,6 +5422,10 @@ impl MockState {
                         supports_output_parameters: mode != "no-output-parameters",
                         // Only the `set-pos` mode mutates its static snapshot.
                         supports_set_pos: mode == "set-pos",
+                        // Advertised only when a test opts in (ADR 0017).
+                        supports_normalized_sql: env_flag("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL"),
+                        // Advertised only when a test opts in (ADR 0015).
+                        unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
                 )
             }

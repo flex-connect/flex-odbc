@@ -574,6 +574,8 @@ impl SessionHandler for StubSession {
                 supports_integrated_auth: false,
                 supports_bookmarks: false,
                 supports_set_pos: false,
+                supports_normalized_sql: false,
+                unimplemented_functions: Vec::new(),
             }),
             Some(StubCall::AllocConnect) => response::Body::Operation(OperationResponse {
                 success: true,
@@ -628,6 +630,8 @@ impl SessionHandler for StubSession {
                     supports_integrated_auth: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_normalized_sql: false,
+                    unimplemented_functions: Vec::new(),
                 });
             }
             Some(StubAction::Oversize { .. }) => {

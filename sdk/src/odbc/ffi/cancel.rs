@@ -424,6 +424,8 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_normalized_sql: false,
+                    unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::AllocConnect(_)) => {
                     self.record("alloc_connect", None);

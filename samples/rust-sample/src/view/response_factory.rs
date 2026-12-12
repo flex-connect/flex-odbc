@@ -268,6 +268,9 @@ impl ResponseFactory {
             supports_integrated_auth: true,
             // The CSV backend can update, delete, and refresh a snapshot row.
             supports_set_pos: true,
+            // The sample forwards raw SQL and advertises no function gaps.
+            supports_normalized_sql: false,
+            unimplemented_functions: Vec::new(),
         }
     }
 
