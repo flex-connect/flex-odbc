@@ -26,6 +26,14 @@ regression.
   corrected several citations (the `F15` statement and proto ranges). Nothing
   remained disputed, so the optional second counter-round was not used and no
   finding required a human decision.
+- Intake (2026-12-12): every accepted finding was re-verified at `cda15480`
+  (`origin/main` after #483). **3 queued** — F16
+  `arch-f16-connection-test-orchestration` (lane 1), F17
+  `arch-f17-oauth2-acquire-helper` (lane 1), and F18
+  `arch-f18-setup-unsafe-lint` (lane 2) — and **1 skipped** — F15, already
+  covered by the pending `7-rules-doc-sweep` proposal and requiring the
+  interactive `.claude/` apply recorded in `docs/deferred.md`. No finding was
+  found fixed, withdrawn, or no longer reproducing.
 - Role note: the queue brief permits only `odbc-tester`, `odbc-coder`, and
   `odbc-reviewer` children. The cartographer and evaluator stages therefore ran
   as read-only `odbc-tester` instances against the same briefs, and the
@@ -39,7 +47,8 @@ regression.
   `docs/deferred.md`, because queue briefs cannot write under `.claude/`.
 - No source code, test, spec, baseline, or configuration changed in this task.
   Each accepted finding maps to one reviewable change through the normal roles;
-  F15's rule edit needs an interactive session.
+  F15's rule edit needs an interactive session and is already tracked by the
+  `7-rules-doc-sweep` proposal task.
 
 These are findings, not a rewrite plan. Each is scoped to one reviewable change.
 
@@ -95,6 +104,10 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
   interactive session; a queue task cannot write under `.claude/`
   (`docs/deferred.md`, entry of 2026-12-12). The tracked `doc-code-audit.md`
   correction can ride the same change.
+- Not queued: the pending `7-rules-doc-sweep` task already covers this finding
+  (its goal includes the bind-parameter output behavior and wire-envelope
+  entries), and its apply needs the interactive `.claude/` session recorded in
+  `docs/deferred.md`; queuing a second task would duplicate it.
 - Status: open. Classification: documented-rule violation.
 
 ### F16 — medium — connection-test orchestration lives in the C-ABI adapter and inverts ADR 0003 §4
@@ -136,6 +149,11 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
   `sdk/src/setup_engine/dialog.rs`, and `setup/src/config_dsn.rs`, plus tests.
   No behavior change; the Test button still runs one connect on an explicit
   click.
+- Queued as: `arch-f16-connection-test-orchestration` — branch
+  `feat/connection-test-orchestration`, lane 1 (the pending
+  `fix/sql-odbc-ver-open-connection` also edits
+  `sdk/src/odbc/ffi/connection.rs`). Evidence re-verified at `cda15480`; the
+  task goal carries the current `file:line`.
 - Status: open. Classification: documented-rule violation (ADR 0003 §4) plus
   duplication.
 
@@ -155,6 +173,10 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
   `acquire_oauth2(dbc, parsed, provider, allow_interactive, cancel)` returning
   the material, cache key, and refresh context, and call it from both arms.
 - Scope: one PR in `sdk/src/odbc/connect.rs` plus a unit test; judgment call.
+- Queued as: `arch-f17-oauth2-acquire-helper` — branch
+  `feat/oauth2-acquire-helper`, lane 1 (it shares `sdk/src/odbc/connect.rs`
+  with F16). Evidence re-verified at `cda15480`: the two arms are at
+  `sdk/src/odbc/connect.rs:411-428` and `:448-470`.
 - Status: open. Classification: judgment call (duplication).
 
 ### F18 — low — crate-wide test-time suppression of `undocumented_unsafe_blocks` in the setup DLL
@@ -175,6 +197,8 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
   `#[allow]` like `sdk/src/transport.rs:298`.
 - Scope: one PR in `setup/src/lib.rs`; `cargo clippy --workspace --all-targets
   -- -D warnings` is the verification.
+- Queued as: `arch-f18-setup-unsafe-lint` — branch `feat/setup-unsafe-lint`,
+  lane 2. Evidence re-verified at `cda15480` (`setup/src/lib.rs:10`).
 - Status: open. Classification: judgment call (lint hygiene).
 
 ## Prior findings status (F1–F12)
