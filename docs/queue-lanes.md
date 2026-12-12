@@ -242,8 +242,9 @@ hand-edit:
 ## Commands
 
 Each script has one job: `scripts/queue-runner.ps1` runs lanes and reports,
-`scripts/queue-control.ps1` performs every operator queue mutation, and
-`scripts/queue-proposer.ps1` proposes work without writing the live queue.
+`scripts/queue-control.ps1` performs every operator queue mutation,
+`scripts/queue-proposer.ps1` proposes work without writing the live queue, and
+`scripts/queue-feeder.ps1` tops up a drained lane through that proposal path.
 
 ### Runner
 
@@ -369,13 +370,86 @@ the proposal path. It never writes `tasks.json`; apply the proposal with
 .\scripts\queue-control.ps1 -ApplyProposal (Get-ChildItem .\target\queue\proposals\*.json |
     Sort-Object Name | Select-Object -Last 1).FullName
 
-# Feeder mode: propose adds only for an idle lane.
+# Adds-only mode: propose add operations only for an idle lane.
 .\scripts\queue-proposer.ps1 -AddsOnly
+.\scripts\queue-control.ps1 -ApplyProposal <proposal> -AddsOnly
+
+# Feeder mode: propose at most two adds for lane 2, then apply them.
+.\scripts\queue-proposer.ps1 -Lane 2 -Count 2
 .\scripts\queue-control.ps1 -ApplyProposal <proposal> -AddsOnly
 
 # Deterministic self-tests (no claude, no live queue).
 .\scripts\queue-proposer.ps1 -SelfTest
 ```
+
+`-Lane 1|2` with `-Count <n>` is feeder mode: it implies `-AddsOnly`, tells the
+agent to top up only that lane with at most `-Count` add operations (default
+`2`), and refuses a proposal that names another lane or carries an update or a
+remove. The feeder below runs it this way.
+
+### Queue feeder
+
+`scripts/queue-feeder.ps1` tops up a lane whose runnable pending depth has
+drained. A lane's depth is the number of its `pending` tasks that
+`Test-TaskRunnable` accepts, so claimed, blocked, done, and dependency-blocked
+records do not count. When a lane's depth is at or below `-Threshold` (default
+`2`), the feeder runs `scripts/queue-proposer.ps1 -Lane <n> -Count <count>` and
+applies the result with `scripts/queue-control.ps1 -ApplyProposal <proposal>
+-AddsOnly` under the queue lock. It detects and applies; it never plans.
+
+```powershell
+# One pass over both lanes.
+.\scripts\queue-feeder.ps1 -Once
+
+# Watch one lane and log the decision, writing nothing.
+.\scripts\queue-feeder.ps1 -Lane 2 -Once -DryRun
+
+# Defaults: threshold 2, count 2, 15-minute cooldown, 60-second pass.
+.\scripts\queue-feeder.ps1
+
+# Deterministic self-tests against fixture queues in a temp directory.
+.\scripts\queue-feeder.ps1 -SelfTest
+```
+
+- `-Lane 1|2` restricts a pass to one lane; the default checks both.
+- `-Count <n>` bounds the adds requested per top-up (default `2`), so a drained
+  lane is topped up rather than re-planned.
+- `-CooldownMinutes <n>` (default `15`) suppresses another top-up of the same
+  lane for that long. The cooldown starts when a top-up is attempted, including
+  a failed one, so a persistent failure is not retried every pass; the other
+  lane is unaffected.
+- `-IntervalSeconds <n>` (default `60`) is the delay between passes in watch
+  mode; `-Once` runs exactly one pass and exits.
+- `-DryRun` logs each lane's depth and the decision it would make and runs
+  neither the proposer nor the apply.
+- Each pass appends one timestamped line to `logs/feeder.log` beside the queue
+  and prints it. The line names every managed lane's depth and the action
+  taken; a pass with nothing to do still logs its depths.
+
+The stop sentinel lives beside the queue. `feeder.stop` stops every feeder
+instance, and `feeder<N>.stop` stops only the one watching lane `<N>`. The
+feeder checks the sentinel before each pass, logs `stop sentinel detected;
+exiting`, removes it, and exits; a pass already in progress finishes first, so
+a stop request never interrupts an in-flight proposer or apply.
+
+Safety rules:
+
+- The feeder reads `tasks.json` without the lock and never writes it. Its only
+  write is `scripts/queue-control.ps1 -ApplyProposal -AddsOnly`, under that
+  script's lock.
+- It never updates, removes, or re-lanes an existing record. `-AddsOnly`
+  refuses every operation that is not an add; a proposal carrying any other
+  operation is refused whole and the queue is unchanged.
+- It never plans and never edits a spec, baseline, shadow file, or `.claude/`.
+  The proposer agent writes the proposal; the feeder only decides when to ask
+  and then applies it.
+- One pass runs at a time. A failed proposer or apply is logged in that pass's
+  line, recorded against that lane's cooldown, and retried on a later pass only
+  after the cooldown.
+- The feeder's proposer path needs the proposal-only agent brief that
+  `docs/agent-changes/queue-proposer-agent.md` applies. Until the main session
+  applies it, a top-up attempt fails and the feeder logs it; the next pass
+  retries after the cooldown.
 
 ### Proposals
 
