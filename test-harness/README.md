@@ -6,7 +6,7 @@ ODBC lifecycle against any sidecar command line. The contract the server must
 implement is in [docs/sidecar-guide.md](../docs/sidecar-guide.md).
 
 ```
-cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
+cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--queries] [--parameters] [--sidecar <command>]...
 ```
 
 - `--library` — drive the SDK library linked into the harness.
@@ -18,13 +18,17 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
   `FLEX_ODBC_CONFORMANCE_SIDECARS`.
 - `--replay` — run the captured function-baseline scenarios (see below).
 - `--queries` — run the execute → fetch → `SQLGetData` query tier and compare
-  the rows with `test-data/expected/query-baselines.json`. `--replay` and `--queries`
-  combine.
+  the rows with `test-data/expected/query-baselines.json`.
+- `--parameters` — run the bound-value tier: bind each
+  `test-data/expected/parameter-baselines.json` case's parameters with
+  `SQLBindParameter`, execute, fetch, and compare the rows with
+  `query_baselines::compare_rows`. The `--replay`, `--queries`, and
+  `--parameters` tiers combine.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every
 sidecar it spawns, so the CSV-backed samples read the source fixtures without
-manual environment setup. With neither `--replay` nor `--queries`, it runs the
-fixed connection lifecycle instead.
+manual environment setup. With none of `--replay`, `--queries`, or
+`--parameters`, it runs the fixed connection lifecycle instead.
 
 The command is a full gRPC server command line, so quoted paths and runtimes
 work:
@@ -47,9 +51,11 @@ if any fail.
 `flex-odbc-test-harness` CLI, and the mock sidecar binary. `tests/` is the SDK
 conformance suite (Cargo integration tests) that consumes the harness against
 the mock. Baseline handling is split the same way in both suites:
-`function_baselines.rs`/`query_baselines.rs` load, validate, and compare the
-captured JSON, while `function_baseline_replay.rs`/`query_baseline_replay.rs`
-execute it.
+`function_baselines.rs`/`query_baselines.rs`/`parameter_baselines.rs` load,
+validate, and compare the fixtures, while
+`function_baseline_replay.rs`/`query_baseline_replay.rs`/
+`parameter_baseline_replay.rs` execute them. The parameter runner reuses the
+query tier's fetch loop and row comparison.
 
 ## Library use
 
@@ -79,6 +85,19 @@ CSV-backed samples load from `FLEX_ODBC_SAMPLE_DATA`. The SQL Server capture is 
   keys are `name`, `sql`, `ordered`, `columns`, and `rows`;
   `query_baselines::query_cases()` surfaces `rows` as `QueryCase::expected`;
 - `test-data/expected/*.csv` — generated human-readable views of the same rows.
+
+`test-data/expected/parameter-baselines.json` is a separate, hand-authored,
+schema-version-1 fixture for `--parameters`; it is not a SQL Server capture.
+Each case has `name`, `sql`, `ordered`, `parameters`, `columns`, and `rows`. A
+parameter has `number` (1-based), `valueType` (the ODBC C type, for example
+`SQL_C_CHAR` 1), `parameterType` (the ODBC SQL type, for example `SQL_INTEGER`
+4), `columnSize`, `decimalDigits`, and a typed `value` such as
+`{ "text": "3" }`. The runner encodes `text` in the active code page (UTF-16LE
+for `SQL_C_WCHAR`) plus a NUL, sets the indicator to the byte length without
+the NUL, and includes the NUL in `BufferLength`. The two cases bind `"3"` and
+`"6"` into the one parameterized shape the mock special-cases and every CSV
+sample substitutes (`select name from customers where customer_id = ?`), so a
+reused or cached binding shows up as a `Carol` answer for the `"6"` case.
 
 The test layers read the JSON; they never parse CSV. The mock sidecar
 hard-codes rows mirroring these cases, and `test-harness/tests/query_baseline_replay.rs`
@@ -235,9 +254,10 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll `
 ```
 
 When a function is implemented, its scenarios move out of `PENDING_REPLAY`
-into the replayed set in the same commit as the implementation. `--replay` and
-`--queries` together are the golden suite: they run against the mock in
-`test-harness/tests` and unchanged against the Rust, C#, and Java samples here.
+into the replayed set in the same commit as the implementation. `--replay`,
+`--queries`, and `--parameters` together are the golden suite: they run
+against the mock in `test-harness/tests` and unchanged against the Rust, C#,
+and Java samples here.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 `odbc-tester` agent follows it.
@@ -247,7 +267,11 @@ The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
 The query cases are driven through the `--queries` tier: it allocates an
 environment per case, executes each `query_cases()` SQL, fetches every row,
 reads each column with `SQLGetData`, and compares the text rows with
-`query-baselines.json`. Function-level baselines are captured, schema-validated,
+`query-baselines.json`. The parameter cases are driven through `--parameters`:
+it allocates an environment per case, connects with `DSN=parameters;`, binds
+each fixture value with `SQLBindParameter(SQL_PARAM_INPUT)`, executes with
+`SQLExecDirect`, and uses the same fetch/`SQLGetData` loop and row comparison
+as `--queries`. Function-level baselines are captured, schema-validated,
 and replayed: the connection/environment, `SQLExecDirect`, `SQLFreeStmt`,
 `SQLCloseCursor`, `SQLFetch`, `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`,
 `SQLDescribeCol`, `SQLColAttribute`, `SQLRowCount`, and free-handle scenarios

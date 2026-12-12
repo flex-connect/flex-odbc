@@ -81,6 +81,10 @@ fn dm_conflicts_with_the_golden_tiers() {
         &run(&["--dm", "--dsn", "flex-odbc Test", "--queries"]),
         "--dm cannot be combined with --queries",
     );
+    assert_usage_error(
+        &run(&["--dm", "--dsn", "flex-odbc Test", "--parameters"]),
+        "--dm cannot be combined with --parameters",
+    );
 }
 
 #[test]

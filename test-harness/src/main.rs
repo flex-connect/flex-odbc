@@ -28,6 +28,7 @@ fn run() -> Result<bool, String> {
     let mut test_trust_roots: Option<PathBuf> = None;
     let mut do_replay = false;
     let mut do_queries = false;
+    let mut do_parameters = false;
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -68,6 +69,7 @@ fn run() -> Result<bool, String> {
             }
             "--replay" => do_replay = true,
             "--queries" => do_queries = true,
+            "--parameters" => do_parameters = true,
             "-h" | "--help" => {
                 print_usage();
                 return Ok(true);
@@ -118,6 +120,12 @@ fn run() -> Result<bool, String> {
                 usage()
             ));
         }
+        if do_parameters {
+            return Err(format!(
+                "--dm cannot be combined with --parameters\n\n{}",
+                usage()
+            ));
+        }
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
@@ -147,9 +155,9 @@ fn run() -> Result<bool, String> {
         commands
     };
     if commands.is_empty() {
-        return grpc_conformance::run_cli(&mode, do_replay, do_queries);
+        return grpc_conformance::run_cli(&mode, do_replay, do_queries, do_parameters);
     }
-    grpc_conformance::run_cli_sidecars(&mode, &commands, do_replay, do_queries)
+    grpc_conformance::run_cli_sidecars(&mode, &commands, do_replay, do_queries, do_parameters)
 }
 
 /// Inject the minted server certificate into the DLL the Driver Manager loads.
@@ -201,7 +209,7 @@ fn newest_driver_dll() -> Option<PathBuf> {
 }
 
 fn usage() -> &'static str {
-    "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--sidecar <command>]...
+    "Usage: flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries] [--parameters] [--sidecar <command>]...
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
                               [--test-trust-dll <path> --test-trust-roots <pem>]
 
@@ -209,9 +217,11 @@ Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
 non-ASCII, free) against each sidecar implementation. With --replay, runs the
 captured function-baseline scenarios (the flex/portable subset that is not in
 PENDING_REPLAY). With --queries, runs the execute/fetch/get-data query tier
-against the captured query baselines. Both flags may be combined. With --dm,
-runs the environment/connection lifecycle, the execute/fetch/get-data query
-coverage, and the diagnostics and disconnect/cleanup coverage through the
+against the captured query baselines. With --parameters, runs the bound-value
+tier against the parameter fixture: it binds each case's values with
+SQLBindParameter, executes, and compares the rows. The flags may be combined.
+With --dm, runs the environment/connection lifecycle, the execute/fetch/get-data
+query coverage, and the diagnostics and disconnect/cleanup coverage through the
 Windows Driver Manager against an already-registered driver and DSN; it is
 opt-in and not part of scripts/test.ps1. Without --dm, every tier runs over
 TLS gRPC: without a sidecar command it runs the in-process CSV server, and
@@ -223,13 +233,16 @@ with one it starts each command once as a gRPC server.
   --replay             Replay the captured function baselines (see
                        test-harness/src/function_baseline_replay.rs for the policy and pending list).
   --queries            Run the query tier (query_cases() vs query-baselines.json).
+  --parameters         Run the bound-value tier (parameter_cases() vs
+                       parameter-baselines.json): bind every input parameter,
+                       execute, fetch, and compare the rows.
   --sidecar <command>  gRPC server command line; repeat for multiple
                        implementations. If omitted, reads newline-separated
                        commands from FLEX_ODBC_CONFORMANCE_SIDECARS. Without a
                        command, runs the in-process CSV server (one session per
                        channel). Each command is started once with freshly
-                       minted PKI and a token, and the lifecycle, --replay, and
-                       --queries tiers run against it.
+                       minted PKI and a token, and the lifecycle, --replay,
+                       --queries, and --parameters tiers run against it.
   --dm                 Run the Driver Manager lifecycle through odbc32.dll:
                        allocate the environment, set SQL_ATTR_ODBC_VERSION,
                        allocate and connect the DBC with SQLConnectW, then run
@@ -242,8 +255,8 @@ with one it starts each command once as a gRPC server.
                        disconnect), disconnect, and free. Prints PASS per
                        step, SKIP when the host or the registration is
                        unavailable, and FAIL otherwise. Cannot be combined
-                       with --library, --dll, --replay, --queries, or
-                       --sidecar.
+                       with --library, --dll, --replay, --queries,
+                       --parameters, or --sidecar.
   --dm-config-failure <missing|unusable>
                        With --dm and --dsn, observe the config-failure
                        diagnostic through the Driver Manager for one shape.

@@ -28,13 +28,17 @@ pub mod dm;
 pub mod function_baseline_replay;
 pub mod function_baselines;
 pub mod grpc_conformance;
+pub mod parameter_baseline_replay;
+pub mod parameter_baselines;
 pub mod query_baseline_replay;
 pub mod query_baselines;
 
-use flex_odbc::odbc::convert::types::{SQL_VARCHAR, c_type_size};
+use flex_odbc::odbc::convert::types::{SQL_C_WCHAR, SQL_VARCHAR, c_type_size};
 pub use flex_odbc::odbc::ffi::*;
 pub use flex_odbc::odbc::*;
 use flex_odbc::platform::{decode_ansi, encode_ansi};
+
+use crate::parameter_baselines::ParameterValue;
 
 pub const SQL_NTS_LEN: SQLSMALLINT = -3;
 
@@ -519,6 +523,55 @@ unsafe fn bind_parameter_retained(
     return_code
 }
 
+/// Encode a fixture value for `SQLBindParameter`.
+///
+/// Character values are the active-code-page bytes plus a NUL for `SQL_C_CHAR`
+/// and UTF-16LE plus a NUL for `SQL_C_WCHAR`. The returned indicator is the byte
+/// length without the terminator; `BufferLength` is `data.len()`, which includes
+/// it.
+fn parameter_value_bytes(value: &ParameterValue, value_type: SQLSMALLINT) -> (Vec<u8>, SQLLEN) {
+    let ParameterValue::Text(text) = value;
+    let mut data = if value_type == SQL_C_WCHAR {
+        text.encode_utf16()
+            .flat_map(|unit| unit.to_le_bytes())
+            .collect()
+    } else {
+        encode_ansi(text)
+    };
+    let indicator = data.len() as SQLLEN;
+    data.push(0);
+    if value_type == SQL_C_WCHAR {
+        data.push(0);
+    }
+    (data, indicator)
+}
+
+/// Bind one parameter with its actual value bytes, retaining the buffers on
+/// success.
+///
+/// # Safety
+///
+/// `bind` must be the driver's `SQLBindParameter`, and `stmt` a live statement
+/// handle. The retained buffers are handed to that driver only.
+unsafe fn bind_parameter_value_retained(
+    buffers: &ParamBuffers,
+    bind: impl FnOnce(*mut std::ffi::c_void, SQLLEN, *mut SQLLEN) -> SQLRETURN,
+    stmt: SQLHSTMT,
+    parameter: SQLUSMALLINT,
+    mut data: Vec<u8>,
+    indicator: SQLLEN,
+) -> SQLRETURN {
+    let buffer_length = data.len() as SQLLEN;
+    let data_ptr = data.as_mut_ptr().cast();
+    let mut indicator_value = Box::new(indicator);
+    let indicator_ptr = &mut *indicator_value as *mut SQLLEN;
+    let return_code = bind(data_ptr, buffer_length, indicator_ptr);
+    if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
+        buffers.store(stmt, parameter, data, Some(indicator_value));
+    }
+    return_code
+}
+
 /// The data buffer for a C target: the C type's size for fixed targets and
 /// `BufferLength` bytes for character and deferred targets, plus headroom for a
 /// positive row-wise bind offset.
@@ -828,6 +881,17 @@ pub trait DriverApi {
         value: bool,
         buffer_length: Option<SQLLEN>,
         indicator: Option<SQLLEN>,
+    ) -> SQLRETURN;
+
+    /// `SQLBindParameter` with a fixture's typed value: builds the C buffer from
+    /// the value (active-code-page or UTF-16LE text plus a NUL), sets the
+    /// indicator to the byte length without the terminator, and binds
+    /// `SQL_PARAM_INPUT`. On success the harness retains the buffers so the APD
+    /// pointer fields stay non-null while the binding is in effect.
+    fn bind_parameter_value(
+        &self,
+        stmt: SQLHSTMT,
+        binding: &crate::parameter_baselines::ParameterBinding,
     ) -> SQLRETURN;
 
     /// `SQLGetStmtAttr` with a `SQLHDESC` output buffer: the return code and the
@@ -1582,6 +1646,40 @@ impl DriverApi for LibraryDriver {
                 value_type,
                 value,
                 buffer_length,
+                indicator,
+            )
+        }
+    }
+
+    fn bind_parameter_value(
+        &self,
+        stmt: SQLHSTMT,
+        binding: &crate::parameter_baselines::ParameterBinding,
+    ) -> SQLRETURN {
+        let (data, indicator) = parameter_value_bytes(&binding.value, binding.value_type);
+        let parameter = binding.number;
+        // SAFETY: the statement is live and the buffers are owned by this
+        // driver for as long as the binding exists.
+        unsafe {
+            bind_parameter_value_retained(
+                &self.parameters,
+                |data, length, indicator_ptr| {
+                    bind_parameter(
+                        stmt,
+                        parameter,
+                        SQL_PARAM_INPUT,
+                        binding.value_type,
+                        binding.parameter_type,
+                        binding.column_size,
+                        binding.decimal_digits,
+                        data,
+                        length,
+                        indicator_ptr,
+                    )
+                },
+                stmt,
+                parameter,
+                data,
                 indicator,
             )
         }
@@ -3116,6 +3214,41 @@ impl DriverApi for DllDriver {
                 value_type,
                 value,
                 buffer_length,
+                indicator,
+            )
+        }
+    }
+
+    fn bind_parameter_value(
+        &self,
+        stmt: SQLHSTMT,
+        binding: &crate::parameter_baselines::ParameterBinding,
+    ) -> SQLRETURN {
+        let bind = self.bind_parameter;
+        let (data, indicator) = parameter_value_bytes(&binding.value, binding.value_type);
+        let parameter = binding.number;
+        // SAFETY: the statement is live and the buffers are owned by this
+        // driver for as long as the binding exists.
+        unsafe {
+            bind_parameter_value_retained(
+                &self.parameters,
+                |data, length, indicator_ptr| {
+                    bind(
+                        stmt,
+                        parameter,
+                        SQL_PARAM_INPUT,
+                        binding.value_type,
+                        binding.parameter_type,
+                        binding.column_size,
+                        binding.decimal_digits,
+                        data,
+                        length,
+                        indicator_ptr,
+                    )
+                },
+                stmt,
+                parameter,
+                data,
                 indicator,
             )
         }

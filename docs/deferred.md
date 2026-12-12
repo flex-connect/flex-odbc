@@ -2319,16 +2319,23 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   rebinding, and the mismatch state; a cross-implementation harness scenario is
   tracked below.
 
-### 2026-12-03 — No cross-implementation scenario binds a parameter — open
+### 2026-12-03 — No cross-implementation scenario binds a parameter — resolved
 - Found by: architect, after adding sample substitution
 - Observed: the sample unit tests cover parameter substitution, but the
   cross-implementation harness (`--library`/`--dll`) runs only the golden
   function and query baselines, none of which carries a `?` marker.
 - Expected: the same parameterized statement should return the same row through
   the mock and through every sample.
-- Needed: a harness scenario that prepares or executes a parameterized
-  statement with bound values against `FLEX_ODBC_CONFORMANCE_SIDECARS`; it
-  needs a case format for bound values beyond the baseline JSON.
+- Decision (architect): a new `--parameters` tier consumes the hand-authored
+  `test-data/expected/parameter-baselines.json`, whose case format carries each
+  bound value's C type, SQL type, size, digits, and typed value. The runner
+  binds with `SQLBindParameter(SQL_PARAM_INPUT)`, executes with
+  `SQLExecDirect`, and reuses the query tier's fetch and row comparison. The
+  `customer_lookup_carol` and `customer_lookup_frank` cases target the one
+  parameterized shape the mock and every CSV sample substitute; the expected
+  names come from the captured `customer_types` case.
+- Needed: none. The mock conformance test and the Rust, C#, and Java sample
+  waves run the tier, and `--replay`/`--queries` are unchanged.
 
 ### 2026-12-03 — Parameter conversion covers a subset of the reference matrix — open
 - Found by: architect, while implementing ADR 0004

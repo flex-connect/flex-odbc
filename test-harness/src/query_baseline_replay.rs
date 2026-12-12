@@ -84,33 +84,7 @@ fn run_case(driver: &dyn DriverApi, case: &QueryCase) -> Result<(), String> {
 
         // SQLNumResultCols is not implemented; the captured column descriptor
         // supplies the column count.
-        let columns = case.columns.len();
-        let mut rows: Vec<Vec<String>> = Vec::new();
-        loop {
-            let return_code = driver.fetch(stmt);
-            match return_code {
-                SQL_NO_DATA => break,
-                SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => {}
-                other => {
-                    return Err(format!(
-                        "SQLFetch returned {other}: {}",
-                        driver.diagnostics(SQL_HANDLE_STMT, stmt)
-                    ));
-                }
-            }
-
-            let mut row = Vec::with_capacity(columns);
-            for column in 1..=columns {
-                row.push(read_column(driver, stmt, column as u16)?);
-            }
-            rows.push(row);
-            if rows.len() > case.expected.len() {
-                return Err(format!(
-                    "returned more rows than expected ({})",
-                    case.expected.len()
-                ));
-            }
-        }
+        let rows = fetch_rows(driver, stmt, case.columns.len(), case.expected.len())?;
 
         compare_rows(&rows, &case.expected, case.ordered)
     })();
@@ -127,6 +101,42 @@ fn run_case(driver: &dyn DriverApi, case: &QueryCase) -> Result<(), String> {
     }
 
     result
+}
+
+/// Fetch every row and read each column as text.
+///
+/// `max_rows` bounds the result as the expected row count, so a runaway
+/// sidecar fails early instead of growing without limit.
+pub(crate) fn fetch_rows(
+    driver: &dyn DriverApi,
+    stmt: SQLHANDLE,
+    columns: usize,
+    max_rows: usize,
+) -> Result<Vec<Vec<String>>, String> {
+    let mut rows: Vec<Vec<String>> = Vec::new();
+    loop {
+        let return_code = driver.fetch(stmt);
+        match return_code {
+            SQL_NO_DATA => break,
+            SQL_SUCCESS | SQL_SUCCESS_WITH_INFO => {}
+            other => {
+                return Err(format!(
+                    "SQLFetch returned {other}: {}",
+                    driver.diagnostics(SQL_HANDLE_STMT, stmt)
+                ));
+            }
+        }
+
+        let mut row = Vec::with_capacity(columns);
+        for column in 1..=columns {
+            row.push(read_column(driver, stmt, column as u16)?);
+        }
+        rows.push(row);
+        if rows.len() > max_rows {
+            return Err(format!("returned more rows than expected ({max_rows})"));
+        }
+    }
+    Ok(rows)
 }
 
 fn read_column(driver: &dyn DriverApi, stmt: SQLHANDLE, column: u16) -> Result<String, String> {

@@ -34,7 +34,8 @@ use flex_odbc_test_support::{
 use crate::query_baselines::data_dir;
 use crate::{
     DriverApi, DriverMode, Expectations, LifecycleConfig, function_baseline_replay,
-    function_baselines, query_baseline_replay, query_baselines, run_ok_path,
+    function_baselines, parameter_baseline_replay, parameter_baselines, query_baseline_replay,
+    query_baselines, run_ok_path,
 };
 
 /// The protocol version the envelope carries (ADR 0007; no bump for gRPC).
@@ -703,7 +704,12 @@ pub fn run_lifecycle(driver: &dyn DriverApi, config: &GrpcConfig) {
 
 /// The CLI in-process path: start one CSV server, install its config, and run
 /// the lifecycle or the requested golden tiers once.
-pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<bool, String> {
+pub fn run_cli(
+    mode: &DriverMode,
+    do_replay: bool,
+    do_queries: bool,
+    do_parameters: bool,
+) -> Result<bool, String> {
     let pki = Pki::generate();
     let server = start_csv_server(&pki, Some(LOOPBACK_TOKEN), None);
     let config = GrpcConfig::for_mode(
@@ -717,7 +723,7 @@ pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<b
     )?;
     let driver = mode.driver()?;
 
-    if do_replay || do_queries {
+    if do_replay || do_queries || do_parameters {
         let mut all_passed = true;
         if do_replay {
             let document = function_baselines::load(&function_baselines::baselines_path())?;
@@ -756,6 +762,12 @@ pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<b
             println!("      {passed} passed, {failed} failed");
             all_passed &= failed == 0;
         }
+        if do_parameters {
+            let cases = parameter_baselines::parameter_cases()?;
+            let outcomes = parameter_baseline_replay::run_parameter_cases(driver.as_ref(), &cases);
+            let failed = print_parameter_outcomes(outcomes);
+            all_passed &= failed == 0;
+        }
         return Ok(all_passed);
     }
 
@@ -773,6 +785,28 @@ pub fn run_cli(mode: &DriverMode, do_replay: bool, do_queries: bool) -> Result<b
             Ok(false)
         }
     }
+}
+
+/// Print one parameter tier result per case and return the failure count.
+fn print_parameter_outcomes(
+    outcomes: Vec<crate::parameter_baseline_replay::ParameterOutcome>,
+) -> usize {
+    let mut passed = 0;
+    let mut failed = 0;
+    for outcome in outcomes {
+        match outcome.result {
+            Ok(()) => {
+                println!("PASS  {}", outcome.name);
+                passed += 1;
+            }
+            Err(error) => {
+                println!("FAIL  {}\n      {error}", outcome.name);
+                failed += 1;
+            }
+        }
+    }
+    println!("      {passed} passed, {failed} failed");
+    failed
 }
 
 /// A lifecycle config for a sidecar that has no report or pid file.
@@ -831,6 +865,7 @@ pub fn run_cli_sidecars(
     commands: &[String],
     do_replay: bool,
     do_queries: bool,
+    do_parameters: bool,
 ) -> Result<bool, String> {
     let driver = mode
         .driver()
@@ -845,6 +880,11 @@ pub fn run_cli_sidecars(
     };
     let cases = if do_queries {
         Some(query_baselines::query_cases()?)
+    } else {
+        None
+    };
+    let parameter_cases = if do_parameters {
+        Some(parameter_baselines::parameter_cases()?)
     } else {
         None
     };
@@ -912,6 +952,11 @@ pub fn run_cli_sidecars(
             }
             println!("      {passed} passed, {failed} failed");
             command_passed &= failed == 0;
+        }
+        if let Some(cases) = &parameter_cases {
+            println!("parameters against: {command}");
+            let outcomes = parameter_baseline_replay::run_parameter_cases(driver.as_ref(), cases);
+            command_passed &= print_parameter_outcomes(outcomes) == 0;
         }
         if !command_passed {
             failed_commands += 1;

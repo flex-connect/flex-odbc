@@ -445,6 +445,85 @@ direct execute of a marker with nothing bound is `07002`; and a following
 `SQLNumParams` is `HY010` (the reference's "only after `SQLPrepare`" rule, which
 the Driver Manager screens).
 
+## Cross-implementation parameter scenario
+
+The function and query baselines carry no `?` marker, so `--replay` and
+`--queries` never bind a parameter. `test-data/expected/parameter-baselines.json`
+is a hand-authored, schema-version-1 fixture for a new `--parameters` tier. It
+is not a SQL Server capture and does not touch `function-baselines.json` or
+`query-baselines.json`.
+
+The reference basis is the existing digest above; no new reference page was
+fetched. The C to SQL: Character table governs `SQL_C_CHAR` to `SQL_INTEGER`,
+and the ColumnSize/DecimalDigits argument rules say both are ignored for other
+data types, so the captured `10`/`0` values are inert here.
+
+### File format
+
+The document is `{ "schemaVersion": 1, "cases": [...] }`. Each case has:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `name` | string | unique case name, printed by the tier |
+| `sql` | string | statement text, one `?` per parameter |
+| `ordered` | bool | row-order comparison, same meaning as `query-baselines.json` |
+| `parameters` | array | input bindings, each applied as `SQL_PARAM_INPUT` |
+| `columns` | string[] | result column names; the tier uses the count |
+| `rows` | string[][] | expected text cells, one array per row |
+
+Each parameter object is:
+
+| Field | Type | Meaning |
+|---|---|---|
+| `number` | integer | 1-based `SQLBindParameter` parameter number |
+| `valueType` | integer | ODBC C type id (`SQL_C_CHAR` = 1, `SQL_C_WCHAR` = -8) |
+| `parameterType` | integer | ODBC SQL type id (`SQL_INTEGER` = 4) |
+| `columnSize` | integer | `SQLBindParameter` *ColumnSize* |
+| `decimalDigits` | integer | `SQLBindParameter` *DecimalDigits* |
+| `value` | object | exactly one typed variant; `{ "text": "3" }` today |
+
+The typed `value` names the C value's kind so the runner builds the buffer from
+the value itself, not from a placeholder: `text` is encoded in the active code
+page (UTF-16LE for `SQL_C_WCHAR`) plus a trailing NUL, the indicator is the byte
+length without the NUL, and `BufferLength` includes the NUL. Other variants
+(`integer`, `double`, `bit`, `timestamp`, `binary`) can be added when a case
+needs them; this fixture uses only `text`.
+
+### Cases and oracle
+
+| Case | Bound value | Expected |
+|---|---|---|
+| `customer_lookup_carol` | `SQL_C_CHAR "3"` -> `SQL_INTEGER`, ColumnSize 10, digits 0 | one row `["Carol"]` |
+| `customer_lookup_frank` | `SQL_C_CHAR "6"` -> `SQL_INTEGER`, ColumnSize 10, digits 0 | one row `["Frank"]` |
+
+Both use `select name from customers where customer_id = ?`, the one
+parameterized shape the mock special-cases (`customer_id_literal`) and every
+CSV sample substitutes. The second case returns `Carol` if an implementation
+reuses the first binding, so it catches a shared or cached value.
+
+The oracle is the captured `customer_types` case in
+`test-data/expected/query-baselines.json`: its `customer_id` 3 row has `name`
+`Carol` and its `customer_id` 6 row has `name` `Frank`, consistent with
+`test-data/customers.csv`. The capture tool was neither run nor modified.
+
+### Runner contract
+
+`--parameters` is a new flag alongside `--replay` and `--queries`; those two
+tiers are unchanged. For each case the runner allocates the environment (with
+`SQL_ATTR_ODBC_VERSION` set to `SQL_OV_ODBC3`), connects (`DSN=parameters;`),
+allocates a statement, binds each parameter with `SQL_PARAM_INPUT`, executes
+with `SQLExecDirect`, then uses the `--queries` fetch loop and
+`SQLGetData(SQL_C_CHAR, 256)` part-read. Rows compare with
+`query_baselines::compare_rows(&actual, &case.expected, case.ordered)`, the
+same numeric (`1e-9` tolerance), boolean, and exact-text rules as `--queries`.
+
+The tier runs against the in-process CSV server (no `--sidecar`), the mock
+sidecar through a new `test-harness/tests/parameter_baseline_replay.rs`, and
+every command from repeated `--sidecar` arguments or
+`FLEX_ODBC_CONFORMANCE_SIDECARS`, in both `--library` and `--dll` modes. Like
+`--queries`, it combines with `--replay`/`--queries`, is rejected with `--dm`,
+and does not modify `REQUIRED_SCENARIOS`, the golden set, or `PENDING_REPLAY`.
+
 ## Scenarios
 
 These are direct SDK conformance tests (`test-harness/tests/statement_bind_parameter.rs`),
@@ -633,6 +712,14 @@ only on `return`.
 | `bind_parameter_negative_buffer_length` | flex / dm | not replayed |
 | `bind_parameter_null_value_and_indicator` | flex / dm | not replayed |
 
+- **Cross-implementation parameter fixture.** `parameter-baselines.json` is
+  hand-authored, not a capture, so it adds no `ScenarioDefinition`, no
+  `REQUIRED_SCENARIOS` entry, and no golden-list or `PENDING_REPLAY` change.
+  Its two cases are portable (host binding plus sidecar substitution) and their
+  outcome is green in the new `--parameters` tier against the mock, the
+  in-process CSV server, and every sample sidecar; the runner flag does not
+  exist yet, so the coder adds it before they pass. `--replay` and `--queries`
+  stay unchanged.
 - The separate Phase 0 marker fixture (`docs/test-specs/phase-0/sql-prepare.md`)
   adds seven `ScenarioDefinition`s and `REQUIRED_SCENARIOS` entries; they are
   flex/portable and replay green on the existing `SQLNumParams`/
@@ -784,3 +871,9 @@ only on `return`.
   only character-to-exact-numeric and character-to-timestamp. The dated
   `docs/deferred.md` entry for the conversion subset is addressed by this
   slice; the architect closes it with the implementation.
+- **Cross-implementation parameter gap.** The dated `docs/deferred.md` entry
+  "No cross-implementation scenario binds a parameter — open" is addressed by
+  this fixture and the `--parameters` tier; the architect closes it with the
+  implementation. No reference conflict exists: the cases use only the
+  `SQL_C_CHAR` -> `SQL_INTEGER` conversion and the inert
+  ColumnSize/DecimalDigits values the digest defines.
