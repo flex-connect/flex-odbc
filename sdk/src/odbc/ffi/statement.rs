@@ -13,7 +13,15 @@ use flex_odbc_proto::{
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
 use crate::odbc::convert::parameter;
 use crate::odbc::convert::types::{
-    SQL_C_WCHAR, descriptor_c_type_size, is_character_c_type, is_known_c_type, is_known_sql_type,
+    SQL_BINARY, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT,
+    SQL_INTERVAL_DAY, SQL_INTERVAL_DAY_TO_HOUR, SQL_INTERVAL_DAY_TO_MINUTE,
+    SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR, SQL_INTERVAL_HOUR_TO_MINUTE,
+    SQL_INTERVAL_HOUR_TO_SECOND, SQL_INTERVAL_MINUTE, SQL_INTERVAL_MINUTE_TO_SECOND,
+    SQL_INTERVAL_MONTH, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_INTERVAL_YEAR_TO_MONTH,
+    SQL_LONGVARBINARY, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_TIME, SQL_TIMESTAMP,
+    SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
+    SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size, is_character_c_type, is_known_c_type,
+    is_known_sql_type,
 };
 use crate::odbc::descriptor::{
     ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
@@ -1536,13 +1544,16 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
 /// `InputOutputType` is `SQL_ERROR`/`HY105`; an unknown `ValueType` is
 /// `SQL_ERROR`/`HY003`; an invalid `ParameterType` is `SQL_ERROR`/`HY004`; a
 /// null `StrLen_or_IndPtr`, or a null value with an ordinary indicator, is
-/// `SQL_ERROR`/`HY009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`; a
-/// `ColumnSize` that does not fit the descriptor's `SQLLEN`, or a negative
-/// `DecimalDigits`, is `SQL_ERROR`/`HY104`. `SQL_PARAM_INPUT_OUTPUT` validates
-/// like input; `SQL_PARAM_OUTPUT` validates like input except that both
-/// `ParameterValuePtr` and `StrLen_or_IndPtr` may be null (the value is
-/// discarded). The streamed kinds are `SQL_ERROR`/`HYC00`. The binding is
-/// stored on the APD; a failed bind leaves the earlier binding unchanged.
+/// `SQL_ERROR`/`HY009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`. A
+/// `ColumnSize` that does not fit the descriptor's `SQLLEN` is
+/// `SQL_ERROR`/`HY104` only for a type the reference maps it to, and a
+/// negative `DecimalDigits` is `SQL_ERROR`/`HY104` only for a type the
+/// reference maps it to; both arguments are ignored for every other type.
+/// `SQL_PARAM_INPUT_OUTPUT` validates like input; `SQL_PARAM_OUTPUT` validates
+/// like input except that both `ParameterValuePtr` and `StrLen_or_IndPtr` may
+/// be null (the value is discarded). The streamed kinds are
+/// `SQL_ERROR`/`HYC00`. The binding is stored on the APD; a failed bind leaves
+/// the earlier binding unchanged.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn SQLBindParameter(
@@ -1641,18 +1652,29 @@ pub unsafe extern "system" fn SQLBindParameter(
             return SQL_ERROR;
         }
 
-        // ColumnSize is unsigned, so a negative capacity cannot arrive; a value
-        // this driver cannot represent in a descriptor is out of range. A
-        // negative DecimalDigits is outside the supported scale range.
-        let Some(column_size) = SQLLEN::try_from(column_size).ok() else {
-            stmt.diags.set(
-                "HY104",
-                0,
-                "Invalid precision or scale value: ColumnSize is out of range",
-            );
-            return SQL_ERROR;
+        // ColumnSize maps to SQL_DESC_LENGTH for the character, binary, and
+        // concise datetime/interval types and to SQL_DESC_PRECISION for the
+        // exact and approximate numeric types. Only a mapped type validates
+        // it: this driver's descriptor stores it as `SQLLEN`, so a value that
+        // does not fit is `HY104`. For every other type the argument is
+        // ignored, so an unrepresentable value records a placeholder (0, which
+        // the unused field never reads).
+        let column_size = match SQLLEN::try_from(column_size) {
+            Ok(value) => value,
+            Err(_) if column_size_is_mapped(parameter_type) => {
+                stmt.diags.set(
+                    "HY104",
+                    0,
+                    "Invalid precision or scale value: ColumnSize is out of range",
+                );
+                return SQL_ERROR;
+            }
+            Err(_) => 0,
         };
-        if decimal_digits < 0 {
+        // DecimalDigits maps to the time/interval seconds precision or the
+        // SQL_NUMERIC/SQL_DECIMAL scale; a negative value is `HY104` only for
+        // those types and is ignored for every other type.
+        if decimal_digits < 0 && decimal_digits_is_mapped(parameter_type) {
             stmt.diags.set(
                 "HY104",
                 0,
@@ -1701,6 +1723,67 @@ pub unsafe extern "system" fn SQLBindParameter(
         stmt.ipd.bind_parameter(parameter_number, binding);
         SQL_SUCCESS
     })
+}
+
+/// Whether `SQLBindParameter`'s `ColumnSize` maps to an IPD field for this SQL
+/// type: `SQL_DESC_LENGTH` for the character, binary, and datetime/interval
+/// families, and `SQL_DESC_PRECISION` for the exact and approximate numeric
+/// types. Every other type ignores the argument.
+fn column_size_is_mapped(parameter_type: SQLSMALLINT) -> bool {
+    matches!(
+        parameter_type,
+        SQL_CHAR
+            | SQL_VARCHAR
+            | SQL_LONGVARCHAR
+            | SQL_WCHAR
+            | SQL_WVARCHAR
+            | SQL_WLONGVARCHAR
+            | SQL_BINARY
+            | SQL_VARBINARY
+            | SQL_LONGVARBINARY
+            | SQL_NUMERIC
+            | SQL_DECIMAL
+            | SQL_FLOAT
+            | SQL_REAL
+            | SQL_DOUBLE
+            | SQL_DATE
+            | SQL_TIME
+            | SQL_TIMESTAMP
+            | SQL_TYPE_DATE
+            | SQL_TYPE_TIME
+            | SQL_TYPE_TIMESTAMP
+            | SQL_INTERVAL_YEAR
+            | SQL_INTERVAL_MONTH
+            | SQL_INTERVAL_DAY
+            | SQL_INTERVAL_HOUR
+            | SQL_INTERVAL_MINUTE
+            | SQL_INTERVAL_SECOND
+            | SQL_INTERVAL_YEAR_TO_MONTH
+            | SQL_INTERVAL_DAY_TO_HOUR
+            | SQL_INTERVAL_DAY_TO_MINUTE
+            | SQL_INTERVAL_DAY_TO_SECOND
+            | SQL_INTERVAL_HOUR_TO_MINUTE
+            | SQL_INTERVAL_HOUR_TO_SECOND
+            | SQL_INTERVAL_MINUTE_TO_SECOND
+    )
+}
+
+/// Whether `SQLBindParameter`'s `DecimalDigits` maps to an IPD field for this
+/// SQL type: the seconds precision of the time and seconds-bearing interval
+/// types, or the scale of `SQL_NUMERIC`/`SQL_DECIMAL`. Every other type ignores
+/// the argument.
+fn decimal_digits_is_mapped(parameter_type: SQLSMALLINT) -> bool {
+    matches!(
+        parameter_type,
+        SQL_NUMERIC
+            | SQL_DECIMAL
+            | SQL_TYPE_TIME
+            | SQL_TYPE_TIMESTAMP
+            | SQL_INTERVAL_SECOND
+            | SQL_INTERVAL_DAY_TO_SECOND
+            | SQL_INTERVAL_HOUR_TO_SECOND
+            | SQL_INTERVAL_MINUTE_TO_SECOND
+    )
 }
 
 /// Report the number of parameter markers in the statement's prepared SQL.
@@ -8391,6 +8474,7 @@ unsafe fn write_descriptor_pointer(value_pointer: SQLPOINTER, value: usize) -> S
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::odbc::convert::types::{SQL_C_SLONG, SQL_INTEGER};
 
     #[test]
     fn header_field_ignores_rec_number_on_ard_and_explicit_descriptor() {
@@ -8472,5 +8556,115 @@ mod tests {
         assert_eq!(&buffer[..expected.len()], expected.as_slice());
         assert_eq!(buffer[expected.len()], 0);
         assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+    }
+
+    /// A connected connection with one statement, so `SQLBindParameter` passes
+    /// its connection gate.
+    fn connected_statement() -> (usize, usize, usize) {
+        let env = handles::alloc_env();
+        let dbc = handles::alloc_dbc(env, 1).expect("dbc");
+        handles::get_dbc(dbc)
+            .expect("dbc")
+            .connected
+            .store(true, Ordering::Release);
+        let stmt = handles::alloc_stmt(dbc).expect("stmt");
+        (env, dbc, stmt)
+    }
+
+    fn free_connected_statement(env: usize, dbc: usize, stmt: usize) {
+        assert_eq!(
+            handles::free(SQL_HANDLE_STMT, handles::to_handle(stmt)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc)),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
+            SQL_SUCCESS
+        );
+    }
+
+    /// Bind parameter 1 with a live value buffer and indicator.
+    fn bind_parameter(
+        stmt: usize,
+        value_type: SQLSMALLINT,
+        parameter_type: SQLSMALLINT,
+        column_size: SQLULEN,
+        decimal_digits: SQLSMALLINT,
+    ) -> SQLRETURN {
+        let mut value: i32 = 7;
+        let mut indicator: SQLLEN = 4;
+        // SAFETY: both buffers outlive the call and the statement token is live.
+        unsafe {
+            SQLBindParameter(
+                handles::to_handle(stmt),
+                1,
+                SQL_PARAM_INPUT,
+                value_type,
+                parameter_type,
+                column_size,
+                decimal_digits,
+                std::ptr::addr_of_mut!(value).cast(),
+                std::mem::size_of::<i32>() as SQLLEN,
+                std::ptr::addr_of_mut!(indicator),
+            )
+        }
+    }
+
+    fn first_sql_state(stmt: usize) -> String {
+        handles::get_stmt(stmt)
+            .expect("stmt")
+            .diags
+            .records()
+            .first()
+            .map(|record| record.state_str().to_owned())
+            .unwrap_or_default()
+    }
+
+    #[test]
+    fn bind_parameter_validates_column_size_only_for_mapped_types() {
+        let (env, dbc, stmt) = connected_statement();
+
+        // A character type maps ColumnSize to SQL_DESC_LENGTH, so an
+        // unrepresentable value is HY104.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_CHAR, SQL_VARCHAR, SQLULEN::MAX, 0),
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt), "HY104");
+
+        // SQL_INTEGER ignores ColumnSize: the bind succeeds and records the
+        // unused field's placeholder.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, SQLULEN::MAX, 0),
+            SQL_SUCCESS
+        );
+        let apd = handles::get_stmt(stmt).expect("stmt").effective_apd();
+        assert_eq!(apd.bound_parameters()[0].1.column_size, 0);
+
+        free_connected_statement(env, dbc, stmt);
+    }
+
+    #[test]
+    fn bind_parameter_validates_decimal_digits_only_for_mapped_types() {
+        let (env, dbc, stmt) = connected_statement();
+
+        // SQL_DECIMAL maps DecimalDigits to SQL_DESC_SCALE, so a negative
+        // value is HY104.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_CHAR, SQL_DECIMAL, 10, -1),
+            SQL_ERROR
+        );
+        assert_eq!(first_sql_state(stmt), "HY104");
+
+        // SQL_INTEGER ignores DecimalDigits: the bind succeeds.
+        assert_eq!(
+            bind_parameter(stmt, SQL_C_SLONG, SQL_INTEGER, 10, -1),
+            SQL_SUCCESS
+        );
+
+        free_connected_statement(env, dbc, stmt);
     }
 }
