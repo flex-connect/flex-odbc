@@ -50,6 +50,16 @@ fn fixture_path() -> PathBuf {
         .join("power-bi-import.json")
 }
 
+fn direct_query_fixture_path() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("..")
+        .join("..")
+        .join("test-data")
+        .join("power-bi")
+        .join("direct-query")
+        .join("power-bi-directquery.json")
+}
+
 #[test]
 fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
     let fixture = Fixture::load(&fixture_path()).expect("fixture loads");
@@ -198,6 +208,82 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
                 .contains(&function.to_owned()),
             "fixture still lists the dispatched call {function}"
         );
+    }
+}
+
+/// The checked-in Power BI DirectQuery fixture replays against the mock's
+/// modeled query shapes. The two sessions are one 47-step connection that
+/// counts customers and one 351-step connection that runs the filtered and
+/// unfiltered join shapes, the country/created-at group-bys, and the two count
+/// queries.
+#[test]
+fn checked_in_power_bi_direct_query_fixture_replays_against_the_mock() {
+    let fixture = Fixture::load(&direct_query_fixture_path()).expect("DirectQuery fixture loads");
+    assert_eq!(fixture.sessions.len(), 2, "two captured sessions");
+    let names: Vec<&str> = fixture
+        .sessions
+        .iter()
+        .map(|session| session.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["7980-398c", "25e0-7db0"]);
+    let steps: Vec<usize> = fixture
+        .sessions
+        .iter()
+        .map(|session| session.steps.len())
+        .collect();
+    assert_eq!(steps, vec![47, 351], "the captured step counts drifted");
+
+    let mock = mock_sidecar();
+    let command = format!("\"{}\"", mock.display());
+    let _config = SidecarConfig::from_command(&command);
+    let mut backend = DirectBackend::library();
+    let report = replay::run(&fixture, &mut backend, &Options::default());
+
+    let counts = report.counts();
+    assert_eq!(
+        counts.fail,
+        0,
+        "unexpected failures: {:?}",
+        failures(&report)
+    );
+    assert_eq!(
+        counts.diff,
+        0,
+        "unexpected differences: {:?}",
+        diffs(&report)
+    );
+    assert_eq!(counts.pass, 384, "the documented PASS count drifted");
+    assert_eq!(
+        counts.unasserted, 0,
+        "the documented unasserted count drifted"
+    );
+    assert_eq!(counts.pending, 14, "the documented PENDING count drifted");
+
+    // The PENDING set is the attribute surface direct replay does not dispatch
+    // plus the DM-only connection-pooling attribute.
+    let pending: BTreeSet<String> = report.pending_functions().into_keys().collect();
+    let expected: BTreeSet<String> = ["SQLSetConnectAttrW", "SQLSetEnvAttr", "SQLSetStmtAttrW"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
+    assert_eq!(pending, expected);
+
+    // Every DirectQuery call reaches execute, bind, metadata, fetch, get-data,
+    // and the single-result-set end marker in both sessions.
+    for session in ["7980-398c", "25e0-7db0"] {
+        for call in [
+            "SQLExecDirectW",
+            "SQLBindParameter",
+            "SQLFetch",
+            "SQLGetData",
+            "SQLColAttributeW",
+            "SQLMoreResults",
+        ] {
+            assert!(
+                has_status(&report, session, call, Status::Pass),
+                "{session}: {call} did not pass"
+            );
+        }
     }
 }
 
