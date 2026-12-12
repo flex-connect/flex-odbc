@@ -1303,12 +1303,21 @@ class CsvBackendTest {
         assertTrue(fixture.backend().getProcedureColumns(
             fixture.connectionId(), 1, "flex_odbc_test", null, null, null, 0)
             .getPage().getRowsList().isEmpty());
+        // The connection allows one active statement at a time.
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 1).getSuccess());
         assertTrue(fixture.backend().getProcedureColumns(
             fixture.connectionId(), 2, "fl%", null, null, null, 0)
             .getPage().getRowsList().isEmpty());
-        assertTrue(fixture.backend().getProcedureColumns(
-            fixture.connectionId(), 3, "", null, null, null, 0)
-            .getPage().getRowsList().isEmpty());
+        assertTrue(fixture.backend().freeStmt(fixture.connectionId(), 2).getSuccess());
+        // The empty literal denotes procedures without a catalog, which is
+        // every sample procedure.
+        OperationResponse response = fixture.backend().getProcedureColumns(
+            fixture.connectionId(), 3, "", null, null, null, 0);
+        List<Row> rows = collectColumns(
+            fixture.backend(), fixture.connectionId(), 3, response);
+        assertEquals(2, rows.size());
+        assertEquals("usp_customers", rows.get(0).getCells(2).getValue().getText());
+        assertEquals("usp_orders", rows.get(1).getCells(2).getValue().getText());
     }
 
     @Test

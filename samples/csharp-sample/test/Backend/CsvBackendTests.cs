@@ -1368,8 +1368,14 @@ public class CsvBackendTests
         Assert.Empty(backend.GetProcedureColumns(
             connectionId, 2, "fl%", null, null, null, 0).Page.Rows);
         Assert.True(backend.FreeStmt(connectionId, 2).Success);
-        Assert.Empty(backend.GetProcedureColumns(
-            connectionId, 3, string.Empty, null, null, null, 0).Page.Rows);
+        // The empty literal denotes procedures without a catalog, which is
+        // every sample procedure.
+        OperationResponse response = backend.GetProcedureColumns(
+            connectionId, 3, string.Empty, null, null, null, 0);
+        List<Row> rows = CollectColumns(backend, connectionId, 3, response);
+        Assert.Equal(2, rows.Count);
+        Assert.Equal("usp_customers", rows[0].Cells[2].Value.Text);
+        Assert.Equal("usp_orders", rows[1].Cells[2].Value.Text);
     }
 
     [Fact]

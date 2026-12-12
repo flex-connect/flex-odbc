@@ -343,5 +343,20 @@ internal static partial class Scenarios
                 ["return"],
                 handleName: "null");
         }),
+        new("sql_procedure_columns_catalog_empty", 5, "flex", "portable", context =>
+        {
+            // CatalogName "" is an ordinary literal argument that denotes
+            // procedures without a catalog. SQL Server gives every procedure a
+            // catalog, so its capture is a successful empty result; the sample
+            // backends report a NULL PROCEDURE_CAT, so "" selects their
+            // procedures. Row counts stay reference-only and are never matched.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.GetProcedureColumns(
+                stmt,
+                TableFilter.Nts(""),
+                TableFilter.Null,
+                TableFilter.Null,
+                TableFilter.Null);
+        }),
     ];
 }

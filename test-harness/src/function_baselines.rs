@@ -829,6 +829,7 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "sql_procedure_columns_after_disconnect",
     "sql_procedure_columns_stale_handle",
     "sql_procedure_columns_null_handle",
+    "sql_procedure_columns_catalog_empty",
     "sql_table_privileges_all",
     "sql_table_privileges_catalog",
     "sql_table_privileges_catalog_no_match",

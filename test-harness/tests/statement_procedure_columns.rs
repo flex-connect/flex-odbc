@@ -258,7 +258,7 @@ fn statement_procedure_columns() {
     }
 
     // --- The catalog is a literal value, not a search pattern ---
-    for catalog in ["flex_odbc_test", "fl%", ""] {
+    for catalog in ["flex_odbc_test", "fl%"] {
         assert_eq!(
             call(
                 stmt,
@@ -276,6 +276,25 @@ fn statement_procedure_columns() {
         assert_eq!(row_count(stmt), (SQL_SUCCESS, 0));
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     }
+
+    // The empty literal denotes procedures without a catalog, which is every
+    // sample procedure, so it selects both.
+    assert_eq!(
+        call(
+            stmt,
+            filter(Some("")),
+            FilterArg::null(),
+            FilterArg::null(),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
+    let rows = read_rows(stmt);
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0][2].as_deref(), Some("usp_customers"));
+    assert_eq!(rows[1][2].as_deref(), Some("usp_orders"));
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     // --- A negative length other than SQL_NTS is HY090 ---
     assert_eq!(
