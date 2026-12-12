@@ -568,7 +568,12 @@ documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
 required `E2E tests` job runs over the Driver Manager. It records the
 Unicode-first call sequence, the pre-connect `SQLGetInfo` probe, the remaining
 attribute/catalog gap (with `SQLGetFunctions` now landed), and the missing
-catalog functions; it is the diagnostic starting point for this tier.
+catalog functions; it is the diagnostic starting point for this tier. The
+second is the DirectQuery trace
+(`docs/test-specs/phase-4/power-bi-directquery-trace.md`): nine parameterized
+aggregate statements with SLONG/DOUBLE/TIMESTAMP binds, a left outer join with
+grouping, and fetch/get-data over the modeled result sets, replayed direct
+against the mock.
 
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002, landed over gRPC), ODBCINST.INI configuration (#3),
@@ -803,10 +808,10 @@ If a captured step or the spec is ambiguous or looks wrong, stop and report
 the question instead of guessing; the architect will consult the tester and
 relay the answer. Do not edit the spec or baseline, and never change an
 expectation to make the implementation pass.
-Publish coder sub-stage progress through the runner's locked checkpoint as each
-sub-stage completes. Pass `-QueuePath '<queue path>'` when running in a lane
-worktree:
-`.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -Detail '<one-line text>' -QueuePath '<queue path>'`.
+Publish coder sub-stage progress through queue-control's locked checkpoint as
+each sub-stage completes. Pass `-QueuePath '<queue path>'` when running in a
+lane worktree:
+`.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event <slug> -Detail '<one-line text>' -QueuePath '<queue path>'`.
 Slugs in order:
 `sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
 `sample-java`, `gate-start`, `gate-done`; each marks completion, so the

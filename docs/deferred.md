@@ -1615,6 +1615,27 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `pr-submitted` event, the unchanged stage, and the merge gate on `reviewed`
   are in `.claude/agents/task-architect.md`. No driver or wire change.
 
+### 2026-12-12 — Queue proposer rename and `.claude/` caller updates wait for the main session — open
+- Found by: architect, while implementing `7-queue-control-split`
+- Observed: the queue scripts now split four jobs — `queue-proposer.ps1`
+  proposes and never writes the live queue, `queue-control.ps1` performs every
+  mutation and checkpoint, `queue-runner.ps1` runs and reports, and the feeder
+  paces. The `.claude/` agent briefs still name the old per-function surface:
+  `queue-planner.md`, `queue-runner.ps1 -Checkpoint`, `-AddTask`, and
+  `-Unblock`.
+- Expected: `.claude/agents/queue-proposer.md` replaces
+  `.claude/agents/queue-planner.md`, and every coder, architect, `/queue`, and
+  document-audit command names `scripts/queue-control.ps1` for mutations and
+  checkpoints and `scripts/queue-proposer.ps1` plus `-ApplyProposal` for
+  planning.
+- Needed: a main-session change applying the two exact proposals in the same
+  commit: `docs/agent-changes/queue-proposer-agent.md` (create the proposer
+  brief, delete the planner file) and
+  `docs/agent-changes/queue-control-callers.md` (the four caller edits). Apply
+  after this PR merges and both lanes are quiet; the feeder task
+  `7-queue-feeder` depends on the rename. No driver, wire, or queue-format
+  change.
+
 ## Configuration (issue #3)
 
 ### 2026-12-06 — The DM path for a config-failure diagnostic is untested — open
@@ -2239,7 +2260,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   a catalog call: a PENDING that names the missing function is more honest than
   a PASS that did not execute it.
 
-### 2026-12-02 — DirectQuery trace and fixture are not captured yet — open
+### 2026-12-02 — DirectQuery trace and fixture are not captured yet — resolved (2026-12-12)
 - Found by: coder, while implementing the client simulator
 - Observed: only Import mode is captured. The simulator and fixture schema are
   generic, but there is no DirectQuery `SQL.LOG`, fixture, or expected call
@@ -2249,6 +2270,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: capture a DirectQuery load, extract
   `test-data/power-bi/direct-query/<fixture>.json`, and add it to the simulator
   tests once the capture exists; no code change is expected beyond the fixture.
+- Resolved: the DirectQuery load is captured and extracted to
+  `test-data/power-bi/direct-query/power-bi-directquery.json`; the mock answers
+  its nine statement shapes from `direct-query/direct-query-cases.json`, and
+  `tools/client-simulator/tests/replay_direct.rs` replays it with 0 DIFF and 0
+  FAIL. Bound values are synthesized (the trace prints the value pointer), and
+  the captured row counts are modeled rather than re-evaluated. The
+  catalog/preview threads remain a bounded follow-up, recorded with the Import
+  catalog-thread item above. Spec:
+  `docs/test-specs/phase-4/power-bi-directquery-trace.md`.
 
 ### 2026-12-02 — The DM classifies flex-odbc as ODBC 2.x and remaps date/time/timestamp C types — resolved (pre-connect classification)
 - Found by: architect, while running the first DM-mediated end-to-end demo
@@ -5104,7 +5134,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a later ADR that adds row identity/version and change detection to
   the wire.
 
-### 2026-12-07 — Bookmarks are out of v1 — open
+### 2026-12-07 — Bookmarks are out of v1 — resolved (2026-12-12, task `9-cursor-bookmarks`)
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
 - Observed: `SQL_ATTR_USE_BOOKMARKS` accepts only `SQL_UB_OFF`,
   `SQL_ATTR_FETCH_BOOKMARK_PTR` is `HYC00`, and `SQL_FETCH_BOOKMARK` is
@@ -5112,8 +5142,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: [SQLFetchScroll
   SQLSTATEs](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17)
   (`HY106` for `SQL_FETCH_BOOKMARK` with `SQL_UB_OFF`).
-- Needed: a bookmark design (fixed and variable bookmarks, column 0 binding,
-  `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`) before enabling the attribute.
+- Resolved: ADR 0010 decision 12 enables bookmarks on a static/scrollable
+  cursor with `SQL_UB_ON`/`SQL_UB_VARIABLE`, column-0 binding with
+  `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`, `SQL_ATTR_FETCH_BOOKMARK_PTR`, and
+  `SQL_FETCH_BOOKMARK`, capability-gated on a bookmark-capable sidecar. The
+  bookmark capture deviations remain recorded in the 2026-12-12 entry.
 
 ### 2026-12-07 — Positioned update/delete and bulk operations are out of v1 — open
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
