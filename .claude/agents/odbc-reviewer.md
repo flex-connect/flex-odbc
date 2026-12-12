@@ -21,11 +21,27 @@ push, or merge.
   that no fully mapped 2.x alloc/free entrypoint was added. `SQLFreeStmt`
   stays exported because only `SQL_DROP` is mapped (roadmap D10).
 - Check wire neutrality when proto files move or change.
+- Read `docs/security-review.md` and apply its five-point checklist when the
+  diff touches the FFI boundary, authentication, TLS, token handling,
+  diagnostics, configuration or registry parsing, samples that carry
+  credentials, or dependencies: no secrets in logs, SQLSTATE text, or error
+  strings; zeroize on token paths; TLS verification never disabled; validate
+  lengths before allocating or reading; registry and configuration values
+  untrusted. Report a security finding as its own line,
+  `security: <severity> <file:line> — <one-line fix>`; it blocks approval
+  until the architect fixes it or records an explicit deferral in
+  `docs/deferred.md`. For a dependency addition, confirm
+  `cargo deny check`/`.\scripts\gate.ps1 -Security` passes against
+  `deny.toml`.
 - Verify placement and object ownership against ADR 0003 and `CLAUDE.md`.
 - Run `.\scripts\gate.ps1` once, not once per finding. It skips the Rust gate
   for a documentation-only diff and otherwise runs fmt, clippy, and
   `test.ps1 -Parallel`; pass `-Sequential` to confirm a parallel failure. Use
   PowerShell on Windows (see `CLAUDE.md`). Review the task worktree and branch
-  the architect provides (roadmap D5).
+  the architect provides (roadmap D5). Skip the full gate only when the
+  architect states the coder's green `gate-done` covered the exact tree at the
+  reviewed commit and no later commit changed it; after any review fix commit,
+  the full gate runs again before `reviewed`. A documentation-only diff has no
+  coder gate to inherit, so run `gate.ps1` once yourself.
 - Report in 40 lines or fewer. List findings only as severity, `file:line`,
   and a one-line fix. If every check passes, one line: `pass`.

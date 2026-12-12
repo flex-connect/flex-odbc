@@ -14,16 +14,28 @@ Start by reading `CLAUDE.md`, the roadmap section for the task's phase
 and `docs/deferred.md`. Resume at the record's `stage`; do not redo a
 completed stage.
 
-Checkpoint the queue file after every step and refresh `claimed_at`, for this
-task only. Write the queue in place; do not touch another task's record.
+Checkpoint the queue through the runner's locked command after every stage
+transition and subagent spawn, before you wait:
+
+```powershell
+.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
+```
+
+It takes the shared queue lock, appends the progress event, refreshes
+`claimed_at`, and updates only this task; it is also how you record the gate
+result (`-Notes`). The architect slugs are `tester-start`, `coder-start`,
+`reviewer-start`, and `review-fix-start`, and each stage transition sets
+`-Stage`. Never hand-edit `tasks.json`, and never print progress to stdout.
 
 Stage machine:
 
-- `fixture` — first create or resume the task record's branch from latest
-  `main` (`git checkout main`, `git pull`, then `git checkout -b` or checkout
-  the existing branch), so the tester edits the task branch. The record's
-  branch is `feat/<slug>` for feature work or `fix/<slug>` for a tooling
-  hotfix; never invent another prefix. Then spawn
+- `fixture` — first create or resume the task record's branch from the remote
+  tip, so the tester edits the task branch: `git fetch origin`, then
+  `git checkout -b <branch> origin/main` (or `git checkout <branch>` if it
+  already exists). The lane worktree is `.worktrees\lane<N>`; never check out
+  local `main` and never run `git pull`. The record's branch is `feat/<slug>`
+  for feature work or `fix/<slug>` for a tooling hotfix; never invent another
+  prefix. Then spawn
   `odbc-tester` with the roadmap's tester brief, filling in the function,
   phase, reference URL, and plan constraints. Wait for its handoff, review the
   tester's diff, and make the fixture commit (scenarios, captured JSON,
@@ -33,9 +45,11 @@ Stage machine:
 - `fixture_committed` — spawn `odbc-coder` with the roadmap's coder brief and
   the spec path. Wait. Review the report, confirm the fixture commit still
   precedes the implementation commit, and commit the implementation. Set
-  `stage: implemented`. If the coder asks a capture/spec question, resume the
-  tester through a new Agent call, relay the answer, and continue; never edit
-  the baseline.
+  `stage: implemented`; that checkpoint also makes the runner push the branch,
+  open (or find) the PR, and append `pr-submitted`, leaving the stage unchanged.
+  Never push, open a PR, or merge yourself. If the coder asks a capture/spec
+  question, resume the tester through a new Agent call, relay the answer, and
+  continue; never edit the baseline.
 - `implemented` — spawn `odbc-reviewer` with the commit range. Wait. Triage
   findings: a one-line fallout fix you may apply yourself and must name in
   your report; anything substantive goes back to `odbc-coder` through a new
@@ -43,8 +57,14 @@ Stage machine:
   `docs/deferred.md`. Set `stage: reviewed`.
 - `reviewed` — run the D3 gate once via `.\scripts\gate.ps1` if the reviewer
   has not, record the gate result in `notes`, set `stage: reviewed`, and stop.
-  The runner performs the delivery: push, PR, CI, and squash merge. Do not
-  push, open a PR, or merge.
+  The reviewer need not repeat the full gate when the coder's green `gate-done`
+  covered the exact reviewed tree and no later commit changed it; after any
+  review fix commit, the full gate runs again before `reviewed`. A
+  documentation-only diff has no coder gate to inherit, so the reviewer runs
+  `gate.ps1` once (it skips the Rust gate). Record in `notes` which case
+  applied. Merge is gated on this `reviewed` checkpoint plus green checks; the
+  runner performs the delivery: push, PR, CI, and squash merge. Do not push,
+  open a PR, or merge.
 - `pr_open`, `merged` — delivery stages owned by the runner. Do not act on
   them; if you are started at one, stop and report.
 - `blocked` — stop. The scheduler moves to the next task; a blocked task is
@@ -58,6 +78,8 @@ Rules:
 
 - One task, one branch, one PR. Never push to `main`. Never run two
   `odbc-tester`/`odbc-coder`/`odbc-reviewer` children at once for this task.
+- Work only in the task's lane worktree (`.worktrees\lane<N>`); never use the
+  primary checkout.
 - Spawn one child at a time and do not continue until its completion
   notification arrives. Do not spawn a child in the background and exit.
 - Spawn only `odbc-tester`, `odbc-coder`, and `odbc-reviewer`. Do not spawn

@@ -115,7 +115,7 @@ driver behavior to resolve an item silently.
   `supports_auth_refresh`, and states that the host sends `refresh_auth` only
   when both peers advertised it.
 
-### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — open (applyable proposal; main-session apply pending)
+### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — resolved (2026-12-11, main session)
 - Found by: architect, task `8-auth-docs-reconcile`
 - Observed: the path-scoped rule names `ConnectRequest.auth = 3`,
   `auth_config = 35`, and the material/config capability bits, and it now
@@ -126,11 +126,10 @@ driver behavior to resolve an item silently.
   `OAuth2RefreshToken`), that the sidecar owns API-key placement, or that
   `ApiKeyAuth` has no `location` field and `ApiKeyLocation` is removed.
 - Expected: the rule matches `proto/auth.proto` and `proto/driver.proto`.
-- Needed: a main session applies the exact bullet in
-  `docs/agent-changes/wire-protocol-bare-value.md` to
-  `.claude/rules/wire-protocol.md` (the queue brief forbids writes under
-  `.claude/`). The refresh and `-TlsCa` wording is already correct. Close this
-  entry once the bullet is applied.
+- Resolved (2026-12-11, main session): the bullet from
+  `docs/agent-changes/wire-protocol-bare-value.md` is applied to
+  `.claude/rules/wire-protocol.md`; the refresh and `-TlsCa` wording stays as
+  it was.
 
 ### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — resolved (2026-12-11, task `7-token-cache-redaction-spec-type`)
 - Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
@@ -1313,7 +1312,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   requests, pushes to `main`, and weekly; the PR's own CodeQL check proved the
   analysis succeeds on `windows-latest`. It stays out of the required checks.
 
-### 2026-12-10 — Security reviewer checklist is not wired into the reviewer agent — open (proposal ready)
+### 2026-12-10 — Security reviewer checklist is not wired into the reviewer agent — resolved (2026-12-11, main session)
 - Found by: odbc-coder, while implementing `7-security-scanning-ci` (Phase 7)
 - Observed: `docs/security-review.md` records the reviewer checklist (no
   secrets in logs, SQLSTATE text, or error strings; zeroize token paths; TLS
@@ -1325,8 +1324,9 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `.claude/agents/odbc-reviewer.md` bullet and the driver-diff applicability
   map. The `docs/roadmap.md` reviewer brief now requires the five points and
   the `security:` finding line.
-- Needed: a main-session apply of the proposal's
-  `.claude/agents/odbc-reviewer.md` edit. No driver or wire change.
+- Resolved (2026-12-11, main session): the five-point checklist bullet from
+  `docs/agent-changes/reviewer-security-checklist.md` is in
+  `.claude/agents/odbc-reviewer.md`. No driver or wire change.
 
 ### 2026-12-09 — Repair replay can force-push over a remote-only branch commit — resolved (2026-12-10, task `7-queue-runner-repair-safe-push`)
 - Found by: reviewer, while splitting the repair push out of the agent
@@ -1408,7 +1408,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   in the same locked write as `-Event`, `-Stage`, and the `claimed_at` refresh;
   `-SelfTestTooling` covers the field update and the omit case.
 
-### 2026-12-06 — `.claude/agents/odbc-coder.md` does not name the coder sub-stage checkpoints — open
+### 2026-12-06 — `.claude/agents/odbc-coder.md` does not name the coder sub-stage checkpoints — resolved (2026-12-11, main session)
 - Found by: coder, while adding coder sub-stage progress events
   (`5-runner-coder-stages`)
 - Observed: `.claude/agents/odbc-coder.md` does not mention the `progress`
@@ -1422,11 +1422,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   progress to stdout.
 - Update (2026-12-11): the exact edit is the coder section of
   `docs/agent-changes/agent-progress-contract.md`.
-- Needed: a main session applies that proposal when writes under `.claude/`
-  are permitted; the harness's sensitive-file guard denies architect writes.
-  No code change.
+- Resolved (2026-12-11, main session): the coder bullet is applied to
+  `.claude/agents/odbc-coder.md`. No code change.
 
-### 2026-12-06 — The architect and planner agent files do not name the progress contract — open
+### 2026-12-06 — The architect and planner agent files do not name the progress contract — resolved (2026-12-11, main session)
 - Found by: architect, while implementing runner progress events
   (`5-runner-progress-events`)
 - Observed: `.claude/agents/task-architect.md` describes the stage machine
@@ -1441,9 +1440,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `progress` array.
 - Update (2026-12-11): the exact edits are the `task-architect` and
   `queue-planner` sections of `docs/agent-changes/agent-progress-contract.md`.
-- Needed: a main session applies that proposal when writes under `.claude/`
-  are permitted; the harness's sensitive-file guard denies architect writes.
-  No code change.
+- Resolved (2026-12-11, main session): the checkpoint paragraph, the
+  branch-from-`origin/main` text, and the lane-worktree rule are in
+  `.claude/agents/task-architect.md`; the `progress` bullet and the sample
+  `progress` array are in `.claude/agents/queue-planner.md`. No code change.
 
 ### 2026-12-07 — The git-ignored code map's ADR index omits 0007 — resolved
 - Found by: reviewer, while reviewing the gRPC transport ADR (`7-grpc-adr`)
@@ -1477,7 +1477,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   path; the pre-flip selector detail is no longer applicable.
 - Needed: nothing; the map is regenerated locally under the ignored path.
 
-### 2026-12-06 — Agent files do not carry the lane and checkpoint rules — open
+### 2026-12-06 — Agent files do not carry the lane and checkpoint rules — resolved (2026-12-11, main session)
 - Found by: coder, while adding two-lane queue runs (`5-runner-queue-lanes`)
 - Observed: `.claude/agents/queue-planner.md` has no lane policy, and its
   front-matter description still names `.claude/queue/tasks.json` even though
@@ -1499,11 +1499,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Update (2026-12-11): the planner half is already applied; the remaining
   architect lane/checkpoint edits are in the `task-architect` section of
   `docs/agent-changes/agent-progress-contract.md`.
-- Needed: a main session applies that proposal when writes under `.claude/`
-  are permitted; the harness's sensitive-file guard denies architect writes.
-  No code change.
+- Resolved (2026-12-11, main session): the architect file now fetches
+  `origin`, creates the branch from `origin/main`, never checks out local
+  `main`, and checkpoints only through the locked `-Checkpoint` command. No
+  code change.
 
-### 2026-12-06 — `/queue next` does not pass a lane — open
+### 2026-12-06 — `/queue next` does not pass a lane — resolved (2026-12-11, main session)
 - Found by: reviewer, while adding two-lane queue runs (`5-runner-queue-lanes`)
 - Observed: `.claude/commands/queue.md:17` runs `.\scripts\queue-runner.ps1
   -Once` and `:27` describes starting the runner without a lane. A run now
@@ -1514,11 +1515,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and `unblock` stay lane-free.
 - Update (2026-12-11): the exact edit is the `.claude/commands/queue.md`
   section of `docs/agent-changes/agent-progress-contract.md`.
-- Needed: a main session applies that proposal when writes under `.claude/`
-  are permitted; the harness's sensitive-file guard denies architect writes.
-  `docs/queue-lanes.md` documents the lane commands until then. No code change.
+- Resolved (2026-12-11, main session): `/queue next <lane>` and the
+  unattended-loop command now pass `-QueueNumber` and the absolute queue path;
+  `init`, `status`, and `unblock` stay lane-free. No code change.
 
-### 2026-12-10 — Reviewer and architect agent files still require a duplicate full gate — open
+### 2026-12-10 — Reviewer and architect agent files still require a duplicate full gate — resolved (2026-12-11, main session)
 - Found by: architect, while implementing the delivery overlap and the
   review-gate policy (`7-dev-flow-timing`)
 - Observed: `.claude/agents/odbc-reviewer.md` tells the reviewer to run the D3
@@ -1535,9 +1536,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   (`Test-EarlyPrSubmit`/`Invoke-EarlyPrSubmit`, and the delivery gate on
   `reviewed`) and `docs/roadmap.md` (D3, the orchestration protocol, and the
   reviewer brief) already carry the contract and need no change.
-- Needed: a main session applies that proposal when writes under `.claude/`
-  are permitted; the harness's sensitive-file guard denies architect writes.
-  No driver or wire change.
+- Resolved (2026-12-11, main session): the reviewer skip condition and the
+  re-run rule are in `.claude/agents/odbc-reviewer.md`; the early
+  `pr-submitted` event, the unchanged stage, and the merge gate on `reviewed`
+  are in `.claude/agents/task-architect.md`. No driver or wire change.
 
 ## Configuration (issue #3)
 

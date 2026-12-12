@@ -1,8 +1,7 @@
 # Wire-protocol bare-value auth rule — applyable proposal
 
 - Target: `.claude/rules/wire-protocol.md` (the path-scoped wire-protocol rule)
-- Status: proposal only; not applied. The queue brief forbids writes under
-  `.claude/`, so a main session applies it.
+- Status: applied 2026-12-11 by the main session.
 - Scope: one inserted bullet. No other rule text changes; do not reflow or
   renumber the surrounding bullets.
 
