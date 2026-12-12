@@ -2,8 +2,10 @@
 //!
 //! Target classification precedes conversion: an identifier that is not a
 //! known C type is `HY003`, `SQL_C_DEFAULT` resolves to the column's default C
-//! type, and an implemented target with no conversion for the source family is
-//! `07006`. Character targets apply the ODBC buffer-length rules here
+//! type, and an implemented target with no defined conversion for the source
+//! family is `07006`; a pair the appendix defines but this driver does not
+//! convert (character or numeric to `SQL_C_BINARY`) is `HYC00`. Character
+//! targets apply the ODBC buffer-length rules here
 //! (whole-digit loss for numeric sources and a too-short GUID form are
 //! `22003`); the entrypoint owns part-read offsets and the `01004`
 //! truncation warning.
@@ -135,6 +137,10 @@ fn default_c_type(type_code: i32) -> Option<i16> {
 
 /// Binary targets: raw binary data, or a GUID column's `SQLGUID` bytes.
 ///
+/// Character and numeric sources are `HYC00`: the appendix defines the pair
+/// but this driver implements no byte layout. A source family the appendix
+/// does not map to `SQL_C_BINARY` is `07006`.
+///
 /// The reference fixes a GUID source's binary form at 16 bytes: a smaller
 /// buffer is `22003` rather than the entrypoint's `01004` part read. A
 /// non-GUID binary source stays variable length and ignores `buffer_length`
@@ -144,11 +150,26 @@ fn convert_binary(
     column: &Column,
     buffer_length: isize,
 ) -> Result<Conversion, ConvertError> {
-    let SqlValue::Binary(bytes) = value else {
-        return Err(ConvertError::restricted(format!(
-            "SQL data to SQL_C_BINARY has no defined conversion from {}",
-            source_name(value)
-        )));
+    let bytes = match value {
+        SqlValue::Binary(bytes) => bytes,
+        // The SQL-to-C Character and Numeric tables define these pairs, but
+        // this driver has no byte layout for them.
+        SqlValue::Text(_)
+        | SqlValue::Integer(_)
+        | SqlValue::Decimal { .. }
+        | SqlValue::Double(_) => {
+            return Err(ConvertError::unsupported(format!(
+                "Optional feature not implemented: SQL data to SQL_C_BINARY from {}",
+                source_name(value)
+            )));
+        }
+        // The appendix does not map any other source family to `SQL_C_BINARY`.
+        _ => {
+            return Err(ConvertError::restricted(format!(
+                "SQL data to SQL_C_BINARY has no defined conversion from {}",
+                source_name(value)
+            )));
+        }
     };
     if column.type_code == i32::from(SQL_GUID) {
         if buffer_length < 16 {
@@ -392,6 +413,26 @@ mod tests {
         let error =
             convert(&SqlValue::Integer(1), &column(1234, 0), SQL_C_DEFAULT, 64).unwrap_err();
         assert_eq!(error.sql_state, "HYC00");
+    }
+
+    #[test]
+    fn character_and_numeric_sources_to_binary_are_hyc00() {
+        let cases = [
+            (SqlValue::Text("abc".to_owned()), column(12, 0)),
+            (SqlValue::Integer(1), column(4, 0)),
+            (
+                SqlValue::Decimal {
+                    unscaled: 1234,
+                    scale: 2,
+                },
+                column(3, 2),
+            ),
+            (SqlValue::Double(1.5), column(8, 0)),
+        ];
+        for (value, col) in cases {
+            let error = convert(&value, &col, SQL_C_BINARY, 16).unwrap_err();
+            assert_eq!(error.sql_state, "HYC00", "{value:?}");
+        }
     }
 
     #[test]

@@ -3483,12 +3483,17 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-11 — SQL_C_BINARY accepts only the binary source family — open
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
 - Observed: `SQL_C_BINARY` converts only a `SqlValue::Binary` source; a
-  character or exact-numeric source is `07006`.
+  character or numeric source is `HYC00`, and a source family the appendix does
+  not map to `SQL_C_BINARY` (for example a timestamp or a bit) is `07006`.
 - Expected: the SQL-to-C Character and Numeric tables define character and
-  exact-numeric to `SQL_C_BINARY`; the host should convert them or return
-  `HYC00` for a reference-defined conversion it does not implement.
-- Needed: convert those sources to raw bytes, or return `HYC00`; no captured
-  scenario exercises the pair.
+  numeric (exact and approximate) to `SQL_C_BINARY`; the host should convert
+  them to a defined byte layout.
+- Needed: implement the conversion for character and numeric sources to a
+  defined byte layout; no captured scenario exercises the pair. The deliberate
+  interim scope is `HYC00` for character, exact numeric (`TINYINT` through
+  `BIGINT`, `DECIMAL`, `NUMERIC`), and approximate numeric (`REAL`, `FLOAT`,
+  `DOUBLE`) sources, while `07006` remains for source families the appendix
+  does not map to `SQL_C_BINARY`.
 
 ### 2026-12-11 — Exact numeric to a single-field interval C type is 07006 — open
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
