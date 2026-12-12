@@ -1418,8 +1418,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -QueuePath
   <absolute path>`, with the host-local and wide skip rules, and must not print
   progress to stdout.
-- Needed: apply when writes under `.claude/` are permitted; the harness's
-  sensitive-file guard denies them. No code change.
+- Update (2026-12-11): the exact edit is the coder section of
+  `docs/agent-changes/agent-progress-contract.md`.
+- Needed: a main session applies that proposal when writes under `.claude/`
+  are permitted; the harness's sensitive-file guard denies architect writes.
+  No code change.
 
 ### 2026-12-06 — The architect and planner agent files do not name the progress contract — open
 - Found by: architect, while implementing runner progress events
@@ -1434,8 +1437,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `claimed_at` in the same queue write, and never print progress to stdout;
   the planner's sample record should show the optional, backward-compatible
   `progress` array.
-- Needed: apply both edits when writes under `.claude/` are permitted; the
-  harness's sensitive-file guard denies architect writes. No code change.
+- Update (2026-12-11): the exact edits are the `task-architect` and
+  `queue-planner` sections of `docs/agent-changes/agent-progress-contract.md`.
+- Needed: a main session applies that proposal when writes under `.claude/`
+  are permitted; the harness's sensitive-file guard denies architect writes.
+  No code change.
 
 ### 2026-12-07 — The git-ignored code map's ADR index omits 0007 — resolved
 - Found by: reviewer, while reviewing the gRPC transport ADR (`7-grpc-adr`)
@@ -1488,8 +1494,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `git checkout -b <branch> origin/main`, never checks out local `main`, and
   writes every checkpoint with
   `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath <absolute path>`.
-- Needed: apply these edits when writes under `.claude/` are permitted; the
-  harness's sensitive-file guard denies them. No code change.
+- Update (2026-12-11): the planner half is already applied; the remaining
+  architect lane/checkpoint edits are in the `task-architect` section of
+  `docs/agent-changes/agent-progress-contract.md`.
+- Needed: a main session applies that proposal when writes under `.claude/`
+  are permitted; the harness's sensitive-file guard denies architect writes.
+  No code change.
 
 ### 2026-12-06 — `/queue next` does not pass a lane — open
 - Found by: reviewer, while adding two-lane queue runs (`5-runner-queue-lanes`)
@@ -1500,9 +1510,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the command file's `next` and unattended-loop lines pass a lane
   (`-QueueNumber 1` or `2`), or document `/queue next <lane>`; `init`, `status`,
   and `unblock` stay lane-free.
-- Needed: apply the edit when writes under `.claude/` are permitted; the
-  harness's sensitive-file guard denies it. `docs/queue-lanes.md` documents the
-  lane commands until then. No code change.
+- Update (2026-12-11): the exact edit is the `.claude/commands/queue.md`
+  section of `docs/agent-changes/agent-progress-contract.md`.
+- Needed: a main session applies that proposal when writes under `.claude/`
+  are permitted; the harness's sensitive-file guard denies architect writes.
+  `docs/queue-lanes.md` documents the lane commands until then. No code change.
 
 ### 2026-12-10 — Reviewer and architect agent files still require a duplicate full gate — open
 - Found by: architect, while implementing the delivery overlap and the
