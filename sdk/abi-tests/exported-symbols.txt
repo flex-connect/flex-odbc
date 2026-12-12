@@ -5,8 +5,9 @@
 # lines and `#` comment lines are ignored.
 #
 # This file is the single source for the export surface. client-simulator,
-# sdk/abi-tests/tests/exports.rs, and scripts/test.ps1 all read it instead of
-# keeping private copies. Add a symbol here when an entrypoint lands.
+# sdk/abi-tests/tests/export_table.rs, scripts/test.ps1, and
+# scripts/check-docs-export-surface.ps1 all read it instead of keeping private
+# copies. Add a symbol here when an entrypoint lands.
 SQLAllocHandle direct
 SQLFreeHandle direct
 SQLAllocEnv
