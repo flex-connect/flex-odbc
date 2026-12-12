@@ -501,7 +501,10 @@ These are not phases and have no implementation or capture today:
   engine, `ConfigDSN`/`ConfigDSNW` (headless and generic dialog), all four
   `SQLDriverConnect` completion modes, the dialog Test button, and the opt-in
   `scripts/test-dm.ps1` smoke. Database/schema enumeration and `ConfigDriver`
-  remain deferred (`docs/deferred.md`).
+  remain deferred (`docs/deferred.md`). File DSNs and `SAVEFILE` are decided
+  by ADR 0014: the Driver Manager and `odbccp32` own the `.dsn`, the host reads
+  and writes no file, and `SAVEFILE` omits secret keywords from
+  `OutConnectionString`. Save-password is out of scope per ADR 0013.
 
 ### Driver Manager end-to-end testing (required)
 
@@ -582,6 +585,8 @@ The setup dialog and connect prompting are implemented per ADR 0005 and
 | Pull/unary fetch | Phase 2; ADR 0002 |
 | Driver Manager end-to-end conformance (Windows DM now, unixODBC in #4) | "Driver Manager end-to-end testing"; CI provisioning; Phases 4–5 |
 | Setup dialog and `SQLDriverConnect` prompting | ADR 0005; `docs/setup-dialog-plan.md` |
+| File DSNs and `SAVEFILE` | ADR 0014 (Driver Manager / `odbccp32` owned; no host file surface). SAVEFILE secret omission is an implementation follow-up (`docs/deferred.md`, 2026-12-11) |
+| Save-password and persisted secrets | Out of scope per ADR 0013; a future store needs a named consumer |
 | DM 3.x classification path (pre-connect `SQLGetInfo` probe; 3.x `SQLExecDirect` fault) | resolved (2026-12-08, PR #258); the pre-connect host-owned answer is the DM-required deviation (PR #194); `docs/test-specs/phase-6/dm-3x-classification.md` |
 
 ## Phase 0 specification

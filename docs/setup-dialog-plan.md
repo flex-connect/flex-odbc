@@ -204,9 +204,14 @@ the DSN from HKCU then HKLM, merge (explicit values win), forward.
 ## Out of scope / deferred
 
 - Database/schema enumeration (wire probe; later ADR).
-- `ConfigDriver` (driver installation).
-- File DSNs: `FILEDSN`, `SAVEFILE`, `.dsn`.
-- Save-password and any secret persistence.
+- `ConfigDriver` (driver installation; its own ADR).
+- File DSNs: `FILEDSN`, `SAVEFILE`, `.dsn` — decided by ADR 0014. The Driver
+  Manager resolves and writes the file; the installer DLL (`odbccp32`) owns
+  create/read/write. flex-odbc reads and writes no `.dsn` and adds no export.
+- Save-password and any secret persistence — out of scope per ADR 0013. When
+  `SAVEFILE` is present the host omits secret keywords from
+  `OutConnectionString` (ADR 0014 decision 5; the omission is pending
+  implementation, tracked in `docs/deferred.md`).
 - Async prompting, 32-bit, Linux/unixODBC.
 
 ## Files (anticipated)
