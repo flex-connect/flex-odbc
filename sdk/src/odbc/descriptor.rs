@@ -24,12 +24,14 @@ use std::sync::Mutex;
 use flex_odbc_proto::Column;
 
 use crate::odbc::convert::types::{
-    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_CHAR, SQL_CODE_DATE, SQL_CODE_TIME,
-    SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL, SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER,
-    SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_YEAR, SQL_LONGVARBINARY, SQL_LONGVARCHAR,
-    SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE,
-    SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR,
-    SQL_WVARCHAR, descriptor_c_type_size, is_known_c_type, is_known_sql_type,
+    SQL_BIGINT, SQL_BINARY, SQL_BIT, SQL_C_DEFAULT, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT,
+    SQL_C_STINYINT, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_CHAR,
+    SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATE, SQL_DATETIME, SQL_DECIMAL,
+    SQL_DOUBLE, SQL_FLOAT, SQL_INTEGER, SQL_INTERVAL_DAY_TO_SECOND, SQL_INTERVAL_HOUR_TO_SECOND,
+    SQL_INTERVAL_MINUTE_TO_SECOND, SQL_INTERVAL_SECOND, SQL_INTERVAL_YEAR, SQL_LONGVARBINARY,
+    SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT, SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT,
+    SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP, SQL_VARBINARY, SQL_VARCHAR, SQL_WCHAR,
+    SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size, is_known_c_type, is_known_sql_type,
 };
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::lock;
@@ -95,6 +97,67 @@ fn verbose_type(type_code: SQLSMALLINT) -> SQLSMALLINT {
     } else {
         type_code
     }
+}
+
+/// The `SQL_DESC_DATETIME_INTERVAL_CODE` a concise datetime or interval type
+/// derives: 1/2/3 for date/time/timestamp and 1..13 for the interval types.
+/// Every other type derives 0.
+fn derived_datetime_interval_code(type_code: SQLSMALLINT) -> SQLSMALLINT {
+    match type_code {
+        SQL_TYPE_DATE => SQL_CODE_DATE,
+        SQL_TYPE_TIME => SQL_CODE_TIME,
+        SQL_TYPE_TIMESTAMP => SQL_CODE_TIMESTAMP,
+        type_code if is_interval_type(type_code) => {
+            (type_code - SQL_INTERVAL_YEAR + 1) as SQLSMALLINT
+        }
+        _ => 0,
+    }
+}
+
+/// How the `SQL_DESC_DATA_PTR` consistency check treats `SQL_DESC_SCALE` for one
+/// numeric type.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NumericScale {
+    /// An exact integer type: a declared scale must be 0.
+    Zero,
+    /// A decimal or numeric type: 0..=38 and at most a positive precision.
+    Decimal,
+    /// An approximate numeric type: the scale is undefined and not checked.
+    Unchecked,
+}
+
+/// The maximum `SQL_DESC_PRECISION` and the scale rule for a numeric type the
+/// consistency check recognizes, or `None` for a nonnumeric type. `SQL_BIT` is
+/// not numeric here: a single bit has no precision or scale.
+fn numeric_consistency_bounds(type_code: SQLSMALLINT) -> Option<(SQLLEN, NumericScale)> {
+    let bounds = match type_code {
+        SQL_NUMERIC | SQL_DECIMAL => (38, NumericScale::Decimal),
+        SQL_TINYINT | SQL_C_STINYINT | SQL_C_UTINYINT => (3, NumericScale::Zero),
+        SQL_SMALLINT | SQL_C_SSHORT | SQL_C_USHORT => (5, NumericScale::Zero),
+        SQL_INTEGER | SQL_C_SLONG | SQL_C_ULONG => (10, NumericScale::Zero),
+        SQL_BIGINT | SQL_C_SBIGINT => (19, NumericScale::Zero),
+        SQL_C_UBIGINT => (20, NumericScale::Zero),
+        SQL_REAL => (24, NumericScale::Unchecked),
+        SQL_FLOAT => (53, NumericScale::Unchecked),
+        SQL_DOUBLE => (53, NumericScale::Unchecked),
+        _ => return None,
+    };
+    Some(bounds)
+}
+
+/// Whether a concise type carries a seconds field, whose `SQL_DESC_PRECISION`
+/// is the fractional-seconds count: the time and timestamp types and the
+/// interval types with a `SECOND` component.
+fn has_seconds_precision(type_code: SQLSMALLINT) -> bool {
+    matches!(
+        type_code,
+        SQL_TYPE_TIME
+            | SQL_TYPE_TIMESTAMP
+            | SQL_INTERVAL_SECOND
+            | SQL_INTERVAL_DAY_TO_SECOND
+            | SQL_INTERVAL_HOUR_TO_SECOND
+            | SQL_INTERVAL_MINUTE_TO_SECOND
+    )
 }
 
 /// `SQL_NAMED`: the `SQL_DESC_UNNAMED` value that says the field has a name.
@@ -803,13 +866,8 @@ impl Descriptor {
             ) as SQLSMALLINT;
         }
         match self.effective_type(record) {
-            Some(SQL_TYPE_DATE) => SQL_CODE_DATE,
-            Some(SQL_TYPE_TIME) => SQL_CODE_TIME,
-            Some(SQL_TYPE_TIMESTAMP) => SQL_CODE_TIMESTAMP,
-            Some(type_code) if is_interval_type(type_code) => {
-                (type_code - SQL_INTERVAL_YEAR + 1) as SQLSMALLINT
-            }
-            _ => 0,
+            Some(type_code) => derived_datetime_interval_code(type_code),
+            None => 0,
         }
     }
 
@@ -1237,12 +1295,13 @@ impl Descriptor {
     /// explicitly allocated application descriptor, or IPD; it never runs on an
     /// IRD. The declared type is the record's effective type (an application
     /// write, a `SQLBindCol`/`SQLBindParameter` binding, a copied record, or
-    /// `SQL_C_DEFAULT` when nothing established one), and the declared length is
-    /// the effective `SQL_DESC_OCTET_LENGTH` when a source established one. An
-    /// application descriptor accepts the known C types and the verbose
-    /// datetime/interval codes; an IPD requires a known SQL type. A negative
-    /// length, or a length that disagrees with a fixed-size type, is
-    /// inconsistent.
+    /// `SQL_C_DEFAULT` when nothing established one), and the declared length,
+    /// datetime/interval code, precision, and scale are the record's effective
+    /// fields when a source established them. An application descriptor accepts
+    /// the known C types and the verbose datetime/interval codes; an IPD
+    /// requires a known SQL type. A negative length, a length that disagrees
+    /// with a fixed-size type, or an inconsistent datetime code, precision, or
+    /// scale is `HY021`.
     pub fn check_data_ptr_record(&self, rec_number: i32) -> Result<(), DescriptorSetError> {
         self.check_data_ptr_index(rec_number)?;
         let index = (rec_number as usize) - 1;
@@ -1258,6 +1317,9 @@ impl Descriptor {
         self.check_data_ptr_values(
             self.effective_type(record),
             self.declared_octet_length(record),
+            Some(self.datetime_interval_code(record)),
+            self.declared_precision(record),
+            self.declared_scale(record),
         )
     }
 
@@ -1273,19 +1335,25 @@ impl Descriptor {
         Ok(())
     }
 
-    /// The type and octet-length rules shared by every consistency-check
-    /// trigger. `type_code` and `length` are the declared values: the record's
-    /// effective fields for a `SQL_DESC_DATA_PTR` write, or the incoming `Type`
-    /// and `Length` for `SQLSetDescRec`.
+    /// The value rules shared by every consistency-check trigger: type
+    /// validity, octet length, then the reference's datetime/interval code,
+    /// numeric precision/scale, and seconds-precision bullets, in that order.
+    /// The declared values are the record's effective fields for a
+    /// `SQL_DESC_DATA_PTR` write, or the incoming `Type`/`SubType`/
+    /// `Length`/`Precision`/`Scale` for `SQLSetDescRec`.
     ///
     /// The reference's valid-type rule admits ODBC C or SQL types; the verbose
     /// `SQL_DATETIME`/`SQL_INTERVAL` `SQL_DESC_TYPE` codes are accepted here
     /// rather than widening `is_known_c_type`, whose outcome `SQLBindCol`'s
-    /// `HY003` depends on.
+    /// `HY003` depends on. A declared precision of 0 is the C API's unset
+    /// default and makes no range comparison; an absent value skips its rule.
     fn check_data_ptr_values(
         &self,
         type_code: Option<SQLSMALLINT>,
         length: Option<SQLLEN>,
+        datetime_interval_code: Option<SQLSMALLINT>,
+        precision: Option<SQLLEN>,
+        scale: Option<SQLLEN>,
     ) -> Result<(), DescriptorSetError> {
         let ipd = self.kind == Some(DescriptorKind::Ipd);
         let type_code = match type_code {
@@ -1315,6 +1383,58 @@ impl Descriptor {
                 return Err(DescriptorSetError::InconsistentData);
             }
         }
+        // A stored verbose type reads its code from the declared value (0 when
+        // no source established one); a concise datetime/interval type derives
+        // its code the way `SQLGetDescRec` reports it.
+        let concise_type = if matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE) {
+            concise_type_for_subtype(type_code, datetime_interval_code.unwrap_or(0))
+        } else {
+            type_code
+        };
+        let datetime_interval_code =
+            datetime_interval_code.unwrap_or_else(|| derived_datetime_interval_code(concise_type));
+        let valid_code = match verbose_type(concise_type) {
+            SQL_DATETIME => matches!(
+                datetime_interval_code,
+                SQL_CODE_DATE | SQL_CODE_TIME | SQL_CODE_TIMESTAMP
+            ),
+            SQL_INTERVAL_TYPE_CODE => (1..=13).contains(&datetime_interval_code),
+            _ => true,
+        };
+        if !valid_code {
+            return Err(DescriptorSetError::InconsistentData);
+        }
+        if let Some((max_precision, scale_rule)) = numeric_consistency_bounds(type_code) {
+            if let Some(precision) = precision {
+                if precision < 0 || precision > max_precision {
+                    return Err(DescriptorSetError::InconsistentData);
+                }
+            }
+            if let Some(scale) = scale {
+                match scale_rule {
+                    NumericScale::Zero => {
+                        if scale != 0 {
+                            return Err(DescriptorSetError::InconsistentData);
+                        }
+                    }
+                    NumericScale::Decimal => {
+                        if !(0..=38).contains(&scale)
+                            || precision.is_some_and(|precision| precision > 0 && scale > precision)
+                        {
+                            return Err(DescriptorSetError::InconsistentData);
+                        }
+                    }
+                    NumericScale::Unchecked => {}
+                }
+            }
+        }
+        if has_seconds_precision(concise_type) {
+            if let Some(precision) = precision {
+                if !(0..=9).contains(&precision) {
+                    return Err(DescriptorSetError::InconsistentData);
+                }
+            }
+        }
         Ok(())
     }
 
@@ -1341,6 +1461,37 @@ impl Descriptor {
                     .map_or(parameter.buffer_length, |size| size as SQLLEN)
             }),
             None | Some(DescriptorKind::Ird) | Some(DescriptorKind::Ipd) => None,
+        }
+    }
+
+    /// The record's declared `SQL_DESC_PRECISION` for the consistency check:
+    /// an application field write, else the APD/IPD parameter binding's
+    /// `ColumnSize`, else `None`. The column-derived metadata is not a declared
+    /// value here.
+    fn declared_precision(&self, record: &DescriptorRecord) -> Option<SQLLEN> {
+        if let Some(precision) = record.overrides.precision {
+            return Some(precision);
+        }
+        match self.kind {
+            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
+                record.parameter.map(|parameter| parameter.column_size)
+            }
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Ird) | None => None,
+        }
+    }
+
+    /// The record's declared `SQL_DESC_SCALE` for the consistency check: an
+    /// application field write, else the APD/IPD parameter binding's
+    /// `DecimalDigits`, else `None`.
+    fn declared_scale(&self, record: &DescriptorRecord) -> Option<SQLLEN> {
+        if let Some(scale) = record.overrides.scale {
+            return Some(scale);
+        }
+        match self.kind {
+            Some(DescriptorKind::Apd) | Some(DescriptorKind::Ipd) => {
+                record.parameter.map(|parameter| parameter.decimal_digits)
+            }
+            Some(DescriptorKind::Ard) | Some(DescriptorKind::Ird) | None => None,
         }
     }
 
@@ -1615,9 +1766,19 @@ impl Descriptor {
         indicator_ptr: Option<usize>,
     ) -> Result<(), DescriptorSetError> {
         // Field and index errors precede the consistency check, which uses the
-        // type and length this call declares rather than the stale record.
+        // values this call declares rather than the stale record. `SubType` is
+        // the datetime/interval code only for a verbose datetime/interval
+        // `Type`; every other type derives its code from the concise type.
         self.check_data_ptr_index(rec_number)?;
-        self.check_data_ptr_values(Some(type_code), Some(length))?;
+        let datetime_interval_code =
+            matches!(type_code, SQL_DATETIME | SQL_INTERVAL_TYPE_CODE).then_some(sub_type);
+        self.check_data_ptr_values(
+            Some(type_code),
+            Some(length),
+            datetime_interval_code,
+            Some(SQLLEN::from(precision)),
+            Some(SQLLEN::from(scale)),
+        )?;
         let index = (rec_number as usize) - 1;
         if data_ptr.is_none() && matches!(self.kind, Some(DescriptorKind::Ard) | None) {
             self.unbind_record(index);
@@ -1906,8 +2067,8 @@ mod tests {
         SQL_INTERVAL_YEAR, SQL_TYPE_TIMESTAMP, set_field_value_kind,
     };
     use crate::odbc::convert::types::{
-        SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_SLONG, SQL_CODE_DATE, SQL_CODE_TIME,
-        SQL_CODE_TIMESTAMP, SQL_DATETIME, SQL_INTEGER,
+        SQL_C_BIT, SQL_C_CHAR, SQL_C_DEFAULT, SQL_C_NUMERIC, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP,
+        SQL_CODE_DATE, SQL_CODE_TIME, SQL_CODE_TIMESTAMP, SQL_DATETIME, SQL_INTEGER, SQL_NUMERIC,
     };
     use crate::odbc::*;
 
@@ -3614,6 +3775,174 @@ mod tests {
             Err(DescriptorSetError::InconsistentData)
         );
         assert_eq!(descriptor.record_count(), 0);
+    }
+
+    #[test]
+    fn set_desc_rec_checks_the_datetime_interval_code_bullet() {
+        let descriptor = Descriptor::explicit(1);
+        assert_eq!(
+            descriptor.set_desc_rec(
+                1,
+                SQL_DATETIME,
+                SQL_CODE_TIMESTAMP,
+                16,
+                0,
+                0,
+                Some(1),
+                Some(2),
+                Some(3)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            descriptor.set_desc_rec(1, SQL_DATETIME, 4, 16, 0, 0, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::InconsistentData)
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_checks_the_numeric_precision_scale_bullet() {
+        let descriptor = Descriptor::explicit(1);
+        assert_eq!(
+            descriptor.set_desc_rec(1, SQL_C_NUMERIC, 0, 16, 10, 2, Some(1), Some(2), Some(3)),
+            Ok(())
+        );
+        assert_eq!(
+            descriptor.set_desc_rec(1, SQL_C_NUMERIC, 0, 16, 10, 11, Some(1), Some(2), Some(3)),
+            Err(DescriptorSetError::InconsistentData)
+        );
+    }
+
+    #[test]
+    fn set_desc_rec_checks_the_seconds_precision_bullet() {
+        let descriptor = Descriptor::explicit(1);
+        assert_eq!(
+            descriptor.set_desc_rec(
+                1,
+                SQL_C_TYPE_TIMESTAMP,
+                0,
+                16,
+                3,
+                0,
+                Some(1),
+                Some(2),
+                Some(3)
+            ),
+            Ok(())
+        );
+        assert_eq!(
+            descriptor.set_desc_rec(
+                1,
+                SQL_C_TYPE_TIMESTAMP,
+                0,
+                16,
+                10,
+                0,
+                Some(1),
+                Some(2),
+                Some(3)
+            ),
+            Err(DescriptorSetError::InconsistentData)
+        );
+    }
+
+    #[test]
+    fn data_ptr_record_check_applies_the_datetime_and_precision_bullets() {
+        // Bullet (1): an explicit datetime code override is checked.
+        let datetime = Descriptor::explicit(1);
+        datetime
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_DATETIME)),
+            )
+            .expect("type");
+        datetime
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_CODE_TIMESTAMP)),
+            )
+            .expect("code");
+        assert_eq!(datetime.check_data_ptr_record(1), Ok(()));
+        datetime
+            .set_field(
+                1,
+                SQL_DESC_DATETIME_INTERVAL_CODE,
+                DescriptorFieldValue::Integer(0),
+            )
+            .expect("code");
+        assert_eq!(
+            datetime.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // Bullet (2): explicit precision and scale overrides are checked.
+        let numeric = Descriptor::explicit(2);
+        numeric
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_NUMERIC)),
+            )
+            .expect("type");
+        numeric
+            .set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        numeric
+            .set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(2))
+            .expect("scale");
+        assert_eq!(numeric.check_data_ptr_record(1), Ok(()));
+        numeric
+            .set_field(1, SQL_DESC_SCALE, DescriptorFieldValue::Integer(11))
+            .expect("scale");
+        assert_eq!(
+            numeric.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+
+        // Bullet (2): an APD parameter binding's ColumnSize/DecimalDigits are
+        // the declared precision and scale when no override exists.
+        let apd = Descriptor::implicit(DescriptorKind::Apd, 3);
+        let mut parameter = ParameterBinding {
+            value_type: SQL_C_NUMERIC,
+            parameter_type: SQL_NUMERIC,
+            parameter_kind: SQL_PARAM_INPUT,
+            value: 0x1000,
+            buffer_length: 16,
+            indicator: 0,
+            column_size: 10,
+            decimal_digits: 11,
+        };
+        apd.bind_parameter(1, parameter);
+        assert_eq!(
+            apd.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
+        parameter.decimal_digits = 2;
+        apd.bind_parameter(1, parameter);
+        assert_eq!(apd.check_data_ptr_record(1), Ok(()));
+
+        // Bullet (3): an explicit precision override on a timestamp is checked.
+        let timestamp = Descriptor::explicit(4);
+        timestamp
+            .set_field(
+                1,
+                SQL_DESC_CONCISE_TYPE,
+                DescriptorFieldValue::Integer(SQLLEN::from(SQL_C_TYPE_TIMESTAMP)),
+            )
+            .expect("type");
+        timestamp
+            .set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(3))
+            .expect("precision");
+        assert_eq!(timestamp.check_data_ptr_record(1), Ok(()));
+        timestamp
+            .set_field(1, SQL_DESC_PRECISION, DescriptorFieldValue::Integer(10))
+            .expect("precision");
+        assert_eq!(
+            timestamp.check_data_ptr_record(1),
+            Err(DescriptorSetError::InconsistentData)
+        );
     }
 
     #[test]
