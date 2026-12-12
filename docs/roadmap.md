@@ -721,6 +721,8 @@ scrollable fetch, and wide entrypoints.
      except when the coder's green gate already covers the same tree and the
      review changes nothing; a review fix re-runs the full gate (D3).
      Read/test-only. Findings are severity, `file:line`, and a one-line fix.
+     A security-relevant slice also gets the five-point checklist in
+     `docs/security-review.md`.
 - **Sequencing and consultation.** The tester and coder are sequential for the
   same function: the fixture is the coder's contract and precedes
   implementation (D2). Parallel work is limited to independent functions on
@@ -825,6 +827,16 @@ was hand-edited; replay assertions come from captured Step data and
 step_matches; PENDING_REPLAY is consistent (every entry still fails); wire
 neutrality if proto files moved; and the ODBC reference for disputed
 behavior.
+When the diff touches the FFI boundary, authentication, TLS, token handling,
+diagnostics, configuration or registry parsing, samples, or dependencies,
+read docs/security-review.md and apply its five-point reviewer checklist: no
+secrets in logs, SQLSTATE text, or error strings; zeroize on token paths; TLS
+verification never disabled; validate lengths before allocating or reading;
+registry and configuration values untrusted. Report a security finding as its
+own line, `security: <severity> <file:line> — <one-line fix>`, and treat it as
+blocking until the architect fixes it or records an explicit deferral in
+docs/deferred.md. Dependency additions also run `cargo deny check` via
+`.\scripts\gate.ps1 -Security` against `deny.toml`.
 Run the D3 gate once with PowerShell (`.\scripts\gate.ps1`; not once per
 finding) and the replay CLI
 (--library --replay --sidecar "<mock>"); expected: <passed> passed,
@@ -832,7 +844,8 @@ finding) and the replay CLI
 the coder's green gate covers this exact tree and you change nothing; after
 any fix you make, run the full gate yourself.
 Report in 40 lines or fewer. Findings only: severity, file:line, one-line
-fix. One line if every check passes. Do not edit, commit, push, or merge.
+fix (a security finding is prefixed `security:`). One line if every check
+passes. Do not edit, commit, push, or merge.
 ```
 
 The architect triages the reviewer's findings, applies or defers fixes
