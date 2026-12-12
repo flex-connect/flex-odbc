@@ -91,12 +91,12 @@ SQLGetDiagRec
 SQLGetDiagRecW
 SQLGetDiagField
 SQLGetDiagFieldW
-SQLSetStmtAttr
-SQLSetStmtAttrW
+SQLSetStmtAttr direct
+SQLSetStmtAttrW direct
 SQLGetStmtAttr
 SQLGetStmtAttrW
-SQLSetConnectAttr
-SQLSetConnectAttrW
+SQLSetConnectAttr direct
+SQLSetConnectAttrW direct
 SQLGetConnectAttr
 SQLGetConnectAttrW
 SQLSetPos
