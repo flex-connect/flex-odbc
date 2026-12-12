@@ -4,7 +4,9 @@
   `9-scroll-cursor-wire`, `9-sql-fetch-scroll`, and `9-sql-extended-fetch`
   landed; `SQLFetchScroll` and `SQLExtendedFetch` are exported.
   `9-sql-retrieve-data-off` later landed the `SQL_RD_OFF` fetch gate
-  (decision 5). Decision 10 lists the remaining deferred cursor features.
+  (decision 5). Decision 12 amends the original scope to add static-cursor
+  bookmarks, column 0, and `SQL_FETCH_BOOKMARK` (task `9-cursor-bookmarks`).
+  Decision 10 lists the remaining deferred cursor features.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
   `9-scroll-fetch-adr`)
@@ -85,10 +87,7 @@ status array never reports `SQL_ROW_UPDATED`, `SQL_ROW_DELETED`, or
 `SQL_ROW_ADDED`.
 
 Positioned update/delete and bulk operations (`SQLSetPos`, `SQLBulkOperations`)
-and bookmarks (`SQL_ATTR_USE_BOOKMARKS`, `SQL_ATTR_FETCH_BOOKMARK_PTR`,
-`SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`) stay out of scope. `SQL_ATTR_USE_BOOKMARKS`
-accepts only `SQL_UB_OFF`; the defined `SQL_UB_ON`/`SQL_UB_VARIABLE`/
-`SQL_UB_FIXED` values are `HYC00`, and an undefined value is `HY024`.
+stay out of scope. Bookmarks are supported on a static cursor by decision 12;
 `SQL_FETCH_BOOKMARK` with bookmarks off is `HY106`.
 
 ### 2. Cursor attributes and their implicit consistency
@@ -197,6 +196,13 @@ message FetchRequest {
     uint64 statement_id = 2;
     uint32 max_rows = 3;       // page size
     uint64 start_row = 4;      // 1-based absolute row; 0 = next page
+    uint64 bookmark = 5;       // nonzero = bookmark-positioned fetch (decision 12)
+    int64 bookmark_offset = 6; // FetchOffset added to the bookmark row
+}
+
+message Row {
+    repeated Cell cells = 1;
+    uint64 bookmark = 2;       // stable row id in the static snapshot; 0 = none
 }
 
 message Page {
@@ -208,13 +214,16 @@ message Page {
 }
 
 message HelloRequest {
-    // ... existing fields 1-5 ...
+    // ... existing fields 1-9 ...
     bool supports_static_cursor = 6;
+    bool supports_bookmarks = 10; // the host can send bookmark fields
 }
 
 message HelloResponse {
-    // ... existing fields 1-5 ...
+    // ... existing fields 1-9 ...
     bool supports_static_cursor = 6;
+    bool supports_bookmarks = 10; // the sidecar serves Row.bookmark and
+                                  // bookmark-positioned fetches
 }
 ```
 
@@ -276,7 +285,7 @@ last result row, and `O` = the fetch offset:
 | `SQL_FETCH_ABSOLUTE O` | `O < 0` and `|O| <= L` → `L + O + 1`; `O < 0`, `|O| > L`, and `|O| > R` → before start; `O < 0`, `|O| > L`, and `|O| <= R` → `1` with `01S06`; `O = 0` → before start; `1 <= O <= L` → `O`; `O > L` → after end. |
 | `SQL_FETCH_FIRST` | `1`. |
 | `SQL_FETCH_LAST` | `R <= L` → `L - R + 1`; otherwise `1`. |
-| `SQL_FETCH_BOOKMARK` | `HY106` while bookmarks are off; bookmarks are out of scope. |
+| `SQL_FETCH_BOOKMARK` | BookmarkRow is the position of the row named by `SQL_ATTR_FETCH_BOOKMARK_PTR`; the new rowset start is BookmarkRow + O. BookmarkRow + O < 1 is before start, `1 <= BookmarkRow + O <= L` starts there, and BookmarkRow + O > L is after end (decision 12). With bookmarks off, `HY106`. |
 
 A before-start or after-end result returns `SQL_NO_DATA`, writes `0` to the
 rows-fetched buffer (when set), and leaves the row status array undefined (the
@@ -355,13 +364,14 @@ SQLRETURN SQLFetchScroll(
   page round trip.
 - It follows the reference's SQLSTATEs for the fetch path: `01S06`, `01S07`,
   `01004`, `07006`, `07009`, `08S01`, `22002`, `22003`, `22007`, `22018`,
-  `24000`, `HY000`, `HY001`, `HY010`, `HY090`, `HY106`, and `HYC00`. The
-  reference also lists `22012`/`22015` (division by zero and interval
+  `24000`, `HY000`, `HY001`, `HY010`, `HY090`, `HY106`, `HY111`, and `HYC00`.
+  The reference also lists `22012`/`22015` (division by zero and interval
   overflow); they cannot occur because expressions and interval C types are
   not implemented. `HYT00`/`HYT01` cannot occur because query and connection
   timeouts are not enforced. `HY106` covers an invalid orientation, a non-NEXT
   orientation on a forward-only or non-scrollable cursor, `SQL_FETCH_BOOKMARK`
-  with bookmarks off, and `SQL_FETCH_RESUME`.
+  with bookmarks off, and `SQL_FETCH_RESUME`; `HY111` covers a null or invalid
+  bookmark (decision 12).
 - It writes `SQL_ATTR_ROW_STATUS_PTR` and `SQL_ATTR_ROWS_FETCHED_PTR` when
   those attributes are set; a null pointer writes nothing.
 - It does not return `01S01`; that is an ODBC 2.x `SQLExtendedFetch` quirk.
@@ -401,8 +411,10 @@ SQLRETURN SQLExtendedFetch(
   - **Bind offset.** `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored, as the
     reference requires for `SQLExtendedFetch`; row-wise binding
     (`SQL_ATTR_ROW_BIND_TYPE`) still applies.
-  - **Bookmarks.** `FetchOffset` is a fixed-length bookmark for
-    `SQL_FETCH_BOOKMARK`; bookmarks are off, so the orientation is `HY106`.
+  - **Bookmarks.** `FetchOffset` is a fixed-length (4-byte) bookmark for
+    `SQL_FETCH_BOOKMARK`, not an offset from a bookmark; the driver reads the
+    bookmark from the argument, not from `SQL_ATTR_FETCH_BOOKMARK_PTR`. With
+    bookmarks off it is `HY106`; an invalid bookmark is `HY111` (decision 12).
     `SQL_FETCH_RESUME` and any other unknown orientation are `HY106`.
   - **Error handling.** A per-row warning sets the row status to
     `SQL_ROW_SUCCESS`, not `SQL_ROW_SUCCESS_WITH_INFO`. If every real row in
@@ -432,21 +444,23 @@ trip), like the other host-owned information types.
 | `SQL_SCROLL_OPTIONS` | `SQL_SO_FORWARD_ONLY`, plus `SQL_SO_STATIC` when the sidecar supports static cursors |
 | `SQL_SCROLL_CONCURRENCY` (ODBC 2.x) | `SQL_SCCO_READ_ONLY` |
 | `SQL_ROW_UPDATES` | `"N"` |
-| `SQL_FETCH_DIRECTION` (ODBC 2.x) | `SQL_FD_FETCH_NEXT`, plus `SQL_FD_FETCH_FIRST \| SQL_FD_FETCH_LAST \| SQL_FD_FETCH_PRIOR \| SQL_FD_FETCH_ABSOLUTE \| SQL_FD_FETCH_RELATIVE` when static is supported; never `SQL_FD_FETCH_BOOKMARK` or `SQL_FD_FETCH_RESUME` |
+| `SQL_FETCH_DIRECTION` (ODBC 2.x) | `SQL_FD_FETCH_NEXT`, plus `SQL_FD_FETCH_FIRST \| SQL_FD_FETCH_LAST \| SQL_FD_FETCH_PRIOR \| SQL_FD_FETCH_ABSOLUTE \| SQL_FD_FETCH_RELATIVE` when static is supported, plus `SQL_FD_FETCH_BOOKMARK` when the sidecar also supports bookmarks; never `SQL_FD_FETCH_RESUME` |
+| `SQL_BOOKMARK_PERSISTENCE` | `0` (bookmarks are valid only while the snapshot cursor is open; they do not survive close, transaction, update/delete, or another statement) |
 | `SQL_STATIC_SENSITIVITY` (ODBC 2.x) | `0` (the driver detects no static-cursor additions, deletions, or updates) |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1` | `SQL_CA1_NEXT` |
 | `SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2` | `SQL_CA2_READ_ONLY_CONCURRENCY \| SQL_CA2_MAX_ROWS_SELECT \| SQL_CA2_MAX_ROWS_CATALOG` |
-| `SQL_STATIC_CURSOR_ATTRIBUTES1` | `0L` without static support; otherwise `SQL_CA1_NEXT \| SQL_CA1_ABSOLUTE \| SQL_CA1_RELATIVE` |
+| `SQL_STATIC_CURSOR_ATTRIBUTES1` | `0L` without static support; otherwise `SQL_CA1_NEXT \| SQL_CA1_ABSOLUTE \| SQL_CA1_RELATIVE`, plus `SQL_CA1_BOOKMARK` when the sidecar also supports bookmarks |
 | `SQL_STATIC_CURSOR_ATTRIBUTES2` | `0L` without static support; otherwise `SQL_CA2_READ_ONLY_CONCURRENCY \| SQL_CA2_MAX_ROWS_SELECT \| SQL_CA2_MAX_ROWS_CATALOG \| SQL_CA2_CRC_EXACT` |
 | `SQL_KEYSET_CURSOR_ATTRIBUTES1`, `SQL_KEYSET_CURSOR_ATTRIBUTES2` | `0L` |
 | `SQL_DYNAMIC_CURSOR_ATTRIBUTES1`, `SQL_DYNAMIC_CURSOR_ATTRIBUTES2` | `0L` |
 | `SQL_CURSOR_COMMIT_BEHAVIOR` | `SQL_CB_PRESERVE` (`SQLEndTran` is an autocommit no-op; the cursor survives) |
 | `SQL_CURSOR_ROLLBACK_BEHAVIOR` | `SQL_CB_PRESERVE` |
 
-No lock, position, positioned-update/delete, select-for-update, bulk, bookmark,
+No lock, position, positioned-update/delete, select-for-update, bulk,
 sensitivity, or simulate bits are set: those capabilities are not implemented.
 The static cursor sets `SQL_CA2_CRC_EXACT` because its snapshot knows the exact
-row count; `SQL_CA2_CRC_APPROXIMATE` stays clear everywhere.
+row count; `SQL_CA2_CRC_APPROXIMATE` stays clear everywhere. The bookmark bits
+are set only when the sidecar advertised `supports_bookmarks`.
 `SQL_CA1_ABSOLUTE` covers `FIRST`/`LAST`/`ABSOLUTE`;
 `SQL_CA1_RELATIVE` covers `PRIOR`/`RELATIVE`. The reference's fallback rule for
 an inapplicable information type is `0L` for a bitmask, so an unsupported
@@ -490,8 +504,12 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
 
 - Keyset-driven, dynamic, and mixed cursors, row identity/versions, and live
   change detection.
-- Bookmarks: `SQL_ATTR_USE_BOOKMARKS` on, `SQL_ATTR_FETCH_BOOKMARK_PTR`,
-  `SQL_FETCH_BOOKMARK`, and `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`.
+- The bookmark descriptor record: column 0 in the IRD (`SQLDescribeCol`,
+  `SQLColAttribute`, `SQLGetDescField` with `ColumnNumber`/`RecNumber` 0) and
+  an implicit or explicit ARD record 0 stay `07009`; only `SQLBindCol(0)` and
+  `SQLGetData(0)` expose the bookmark. The bookmark length is the fixed
+  protocol value of 8 bytes (decision 12). The bookmark-record model remains in
+  `docs/deferred.md`.
 - Positioned update/delete and bulk operations (`SQLSetPos`,
   `SQLBulkOperations`, `SQL_ATTR_ROW_OPERATION_PTR`).
 - Static-cursor detection of its own updates/deletes/inserts
@@ -512,13 +530,64 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
 
 - The "Explicitly out of scope / future" bullet becomes **positioned**
   fetch/updates: `SQLSetPos` and `SQLBulkOperations`. Scrollable fetch
-  (`SQLFetchScroll`, `SQLExtendedFetch`) moves to Phase 9; bookmarks remain
-  out of scope.
+  (`SQLFetchScroll`, `SQLExtendedFetch`) moves to Phase 9. Bookmarks moved from
+  out of scope to decision 12 (task `9-cursor-bookmarks`).
 - The ledger gains a Phase 9 row pointing at this ADR and the queued slices.
 - `docs/odbc-support.md` records `SQLFetchScroll` and `SQLExtendedFetch` as
   designed but not yet exported, and notes that `SQLFetch` stays the
   forward-only default.
 - `README.md` links this ADR from the documentation list.
+
+### 12. Bookmarks (amends decisions 1, 3, 4, 6-8)
+
+Bookmarks are supported on a static (scrollable) cursor only. They identify a
+row within the open snapshot; the capability is per environment and requires
+both `supports_static_cursor` and the new `supports_bookmarks` hello bit.
+
+**Attribute.** `SQL_ATTR_USE_BOOKMARKS` becomes host-owned (it shapes the
+result set and the fetch path) and accepts `SQL_UB_OFF` (0, default),
+`SQL_UB_FIXED`/`SQL_UB_ON` (1), and `SQL_UB_VARIABLE` (2; the ODBC 3.x mode).
+Any other value is `HY024`; a non-OFF value when the sidecar does not advertise
+bookmark support is `HYC00`. The open-cursor `24000` and prepared-statement
+`HY011` gates are unchanged, and the effective value is snapshotted into the
+result set when the cursor opens. `SQL_ATTR_FETCH_BOOKMARK_PTR` becomes
+host-owned and stores the application's pointer (default null); it is settable
+at any time and read back as the pointer value.
+
+**Identity and wire.** A bookmark is the row's 1-based position in the static
+snapshot, carried as a `uint64`; it is stable for the cursor's lifetime and
+invalid after the cursor closes. `Row.bookmark = 2` carries it (0 for a
+forward-only row), and the sidecar sets it on every static-snapshot row. The
+variable-length form is an 8-byte little-endian value (the protocol's maximum
+bookmark length); the fixed-length form is the low 4 bytes little-endian.
+`FetchRequest.bookmark = 5` and `bookmark_offset = 6` carry
+`SQL_FETCH_BOOKMARK`; the sidecar positions at bookmark + offset and answers
+with the page starting there. A bookmark outside `1..=row_count` on a static
+snapshot is an `OperationResponse` `HY111` error; a target before the start is
+an empty page with `first_row = 0`, and a target past the end is an empty page
+with `first_row` past `row_count`. The host pre-checks the same range. A
+host-local catalog result set resolves the bookmark from its buffered rows
+without a request.
+
+**Column 0.** `SQLBindCol(0)` requires bookmarks on and the C target that
+matches the mode: `SQL_C_VARBOOKMARK` (`SQL_C_BINARY`) for
+`SQL_UB_VARIABLE`, `SQL_C_BOOKMARK` (`SQL_C_ULONG`) for fixed. A mismatched
+pair is `07006`; bookmarks off stays `07009`; a variable-mode `BufferLength`
+other than 8 is `HY090`. The fetch writes the row's bookmark in the mode's
+width with the indicator set to that width; a forward-only cursor has no
+bookmark, so a bound column 0 receives `SQL_NULL_DATA`. `SQLGetData(0)` reads
+the positioned row's bookmark with the mode's C target (a different target is
+`HY003`; bookmarks off is `07009`). Column 0 is not part of `SQLNumResultCols`
+or the IRD; the descriptor record stays deferred (decision 10).
+
+**Fetching.** `SQLFetchScroll(SQL_FETCH_BOOKMARK, O)` reads the bookmark from
+`SQL_ATTR_FETCH_BOOKMARK_PTR`; a null pointer, a zero bookmark, or one outside
+the snapshot is `HY111`. With bookmarks off it is `HY106`; a forward-only or
+non-scrollable cursor is `HY106`. The new rowset starts at BookmarkRow + O and
+follows the decision 4 table. `SQLExtendedFetch(SQL_FETCH_BOOKMARK, O)` uses
+`O` itself as the 4-byte fixed bookmark and ignores
+`SQL_ATTR_FETCH_BOOKMARK_PTR`, as the 2.x entrypoint's reference requires;
+`O` is not an offset from the bookmark.
 
 ## Alternatives considered
 
@@ -626,6 +695,12 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
     `docs/odbc-support.md`, and adds ABI/conformance tests.
   - `9-sql-extended-fetch` exports `SQLExtendedFetch` with the 2.x output
     buffers and error quirks, updates the export table, and adds tests.
+- **Bookmarks (decision 12), task `9-cursor-bookmarks`:** implements the
+  bookmark hello capability, `Row.bookmark`, `FetchRequest.bookmark`/
+  `bookmark_offset`, host-owned `SQL_ATTR_USE_BOOKMARKS`/
+  `SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQLBindCol(0)`/`SQLGetData(0)`,
+  `SQL_FETCH_BOOKMARK` in both fetch entrypoints, the `SQLGetInfo` bookmark
+  bits, and the mock/sample support.
 - **Later fix (supersedes the deferred note in decisions 4 and 5):**
   `2-sql-fetch-executed-no-result` resolves the `SQLFetch` `HY010`/`24000`
   conflation. `SQLFetch` now reports `SQL_ERROR`/`24000` for an executed

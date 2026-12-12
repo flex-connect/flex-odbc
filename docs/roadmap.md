@@ -494,16 +494,15 @@ review per function) is likely cheaper than sequential driver work, because the
 functions share an identical shape.
 
 Phase 9 is the scrollable-cursor design (ADR 0010): forward-only stays the
-default, static/insensitive scrollable cursors and `SQLExtendedFetch` are
-implemented, and positioned updates and bookmarks stay out of scope.
+default; static/insensitive scrollable cursors, `SQLExtendedFetch`, and
+static-cursor bookmarks (decision 12) are implemented, and positioned updates
+stay out of scope.
 
 ### Explicitly out of scope / future
 
 These are not phases and have no implementation or capture today:
 
 - **Positioned fetch/updates** — `SQLSetPos` and `SQLBulkOperations`.
-- **Bookmarks** — `SQL_ATTR_USE_BOOKMARKS`, `SQL_C_BOOKMARK`/
-  `SQL_C_VARBOOKMARK`, and binding column 0 (currently `07006`).
 - **Setup dialog and connect prompting** — designed in ADR 0005 and
   `docs/setup-dialog-plan.md`, and implemented in phases 1–4: the setup
   engine, `ConfigDSN`/`ConfigDSNW` (headless and generic dialog), all four
@@ -569,12 +568,7 @@ documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
 required `E2E tests` job runs over the Driver Manager. It records the
 Unicode-first call sequence, the pre-connect `SQLGetInfo` probe, the remaining
 attribute/catalog gap (with `SQLGetFunctions` now landed), and the missing
-catalog functions; it is the diagnostic starting point for this tier. The
-second is the DirectQuery trace
-(`docs/test-specs/phase-4/power-bi-directquery-trace.md`): nine parameterized
-aggregate statements with SLONG/DOUBLE/TIMESTAMP binds, a left outer join with
-grouping, and fetch/get-data over the modeled result sets, replayed direct
-against the mock.
+catalog functions; it is the diagnostic starting point for this tier.
 
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002, landed over gRPC), ODBCINST.INI configuration (#3),
@@ -809,10 +803,10 @@ If a captured step or the spec is ambiguous or looks wrong, stop and report
 the question instead of guessing; the architect will consult the tester and
 relay the answer. Do not edit the spec or baseline, and never change an
 expectation to make the implementation pass.
-Publish coder sub-stage progress through queue-control's locked checkpoint as
-each sub-stage completes. Pass `-QueuePath '<queue path>'` when running in a
-lane worktree:
-`.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event <slug> -Detail '<one-line text>' -QueuePath '<queue path>'`.
+Publish coder sub-stage progress through the runner's locked checkpoint as each
+sub-stage completes. Pass `-QueuePath '<queue path>'` when running in a lane
+worktree:
+`.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -Detail '<one-line text>' -QueuePath '<queue path>'`.
 Slugs in order:
 `sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
 `sample-java`, `gate-start`, `gate-done`; each marks completion, so the
@@ -914,7 +908,7 @@ not change the ledger.
 | 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier landed with the 3.x classification pinned) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, overwrite/remove confirmations, and the reference-aligned ConfigDSN Add-name read-only rule; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred.md` (explicit DRIVER with DSN, database/schema enumeration, DM observation of the config-failure record, remaining ConfigDSN Configure/blank-name rules) |
 | 7 | in progress (ADR 0007, ADR 0008; gRPC is the only transport — the pipe, its configuration, the process supervisor, and the `grpc` feature are removed; session fate, TLS/token client authentication, the Rust, C#, and Java server SDKs, end-to-end gRPC conformance, the deployment guide, the server-side authorization decision point (ADR 0007 §4a), and the host idle close with transparent reopen (ADR 0007 §5) landed; the current-facing documentation pass landed (2026-12-09), and credential provisioning and rotation automation is operator-owned tooling outside this repository) | `main` | `docs/deferred.md` (remote audit shipping, per-certificate caller identity) |
 | 8 | done (ADR 0009 implemented: the wire shape and static families (#226), the OAuth2 engine (#240), the interactive flow (#242), the connect integration and SQLSTATE mapping (#243), and the follow-ups — the device authorization grant, cancel-during-connect, reactive mid-session refresh, the DPAPI-protected persistent cache, the bare-value credential surface, sidecar-driven discovery, discovery TTL, custom-scheme redirects, the system-trust-only HTTP policy with `OAuth2Proxy`, ABI coverage, and the docs reconciliation; ADR 0011 is accepted 2026-12-11 and the Windows integrated family is implemented (`8-oauth-integrated-auth`: highest-precedence `Trusted_Connection`/`Integrated Security` inference, `IntegratedAuth { allow_ui }` wire, the dual capability gate, the completion-mode policy, mock outcome modes, three-sample routing, and ABI/SDK/sample tests); certificate authentication remains deferred) | `main` (ADR 0009 #218; test specs #220) | `docs/deferred.md` (vendor OAuth2 presets, proactive mid-session refresh, JWT/token-exchange/DPoP grants, sidecar-supplied token-response field names (contract frozen; `8-oauth-token-response-fields` not landed), certificate data-source authentication (ADR 0011 accepted; the integrated half landed, the certificate half is deferred), encrypted secrets/Credential Manager (ADR 0013 keeps them out of v1), proxy authentication and an `https://` proxy, sidecar-owned remote audit shipping (authorization policy landed for gRPC per ADR 0007 §4a)) |
-| 9 | done (ADR 0010 accepted and implemented: the cursor wire, cursor attributes and `SQLGetInfo` values, `SQLFetchScroll`, `SQLExtendedFetch`, and `SQL_DIAG_CURSOR_ROW_COUNT` with the CRC availability bits landed) | `main` | `docs/deferred.md` (keyset/dynamic/mixed and sensitive/updatable cursors, bookmarks, positioned updates, `SQL_ATTR_SIMULATE_CURSOR`, `SQL_RD_OFF`, static self-update detection, eager snapshot release, per-row diagnostic ordering) |
+| 9 | in progress (ADR 0010 decision 12 bookmarks — the bookmark hello bit, `Row.bookmark`, bookmark-positioned fetch, `SQLBindCol(0)`/`SQLGetData(0)`, `SQL_FETCH_BOOKMARK`, and the `SQLGetInfo` bookmark bits — is the open slice; the cursor wire, cursor attributes and `SQLGetInfo` values, `SQLFetchScroll`, `SQLExtendedFetch`, and `SQL_DIAG_CURSOR_ROW_COUNT` with the CRC availability bits landed) | `feat/cursor-bookmarks` | `docs/deferred.md` (keyset/dynamic/mixed and sensitive/updatable cursors, the bookmark descriptor record, positioned updates, `SQL_ATTR_SIMULATE_CURSOR`, `SQL_RD_OFF`, static self-update detection, eager snapshot release, per-row diagnostic ordering) |
 
 The Phase 3 entry keeps its parameter functions in one branch and PR. That is a
 delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`,
