@@ -138,6 +138,8 @@ public static class ResponseFactory
                 SupportsAuthMaterial = true,
                 SupportsAuthConfig = true,
                 SupportsStaticCursor = supportsStaticCursor,
+                // The CSV backend returns deterministic output-parameter records.
+                SupportsOutputParameters = true,
                 // The backend holds and replaces one access token per connection.
                 SupportsAuthRefresh = true,
             },

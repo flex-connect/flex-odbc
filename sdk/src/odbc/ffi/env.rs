@@ -697,6 +697,7 @@ mod tests {
                     supports_auth_config: false,
                     supports_static_cursor: false,
                     supports_auth_refresh: false,
+                    supports_output_parameters: false,
                 }),
                 Some(request::Body::FreeEnv(_)) => {
                     self.free_env.store(true, Ordering::SeqCst);
@@ -746,6 +747,7 @@ mod tests {
                     supports_auth_config: false,
                     supports_static_cursor: false,
                     supports_auth_refresh: false,
+                    supports_output_parameters: false,
                 }),
                 Some(request::Body::Connect(_)) if !self.reject_hello => {
                     return Err(Status::permission_denied("connect rejected"));
@@ -930,6 +932,7 @@ mod tests {
                     supports_auth_config: false,
                     supports_static_cursor: false,
                     supports_auth_refresh: false,
+                    supports_output_parameters: false,
                 }),
                 Some(request::Body::ExecDirect(_))
                     if !self.delayed.swap(true, Ordering::SeqCst) =>

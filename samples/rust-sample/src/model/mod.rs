@@ -39,7 +39,7 @@ pub use foreign_key_catalog::{ForeignKeyCatalog, ForeignKeyFilters};
 pub use money::Money;
 pub use order::Order;
 pub use page_policy::PagePolicy;
-pub use parameter::{marker_positions, substitute_parameters};
+pub use parameter::{attach_output_parameters, marker_positions, substitute_parameters};
 pub use primary_key_catalog::{PrimaryKeyCatalog, PrimaryKeyFilters};
 pub use procedure_columns_catalog::{ProcedureColumnFilters, ProcedureColumnsCatalog};
 pub use procedures_catalog::{ProceduresCatalog, ProceduresFilters};

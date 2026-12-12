@@ -418,6 +418,7 @@ mod tests {
                     supports_auth_config: self.supports_auth_config,
                     supports_static_cursor: false,
                     supports_auth_refresh: false,
+                    supports_output_parameters: false,
                 }),
                 Some(request::Body::AllocConnect(_)) => {
                     self.record("alloc_connect", None);

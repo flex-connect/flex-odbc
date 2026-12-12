@@ -496,7 +496,7 @@ public final class CsvBackend implements SidecarBackend {
                 prepared.remove(key);
                 directExecuted.put(key, query);
             }
-            return reply;
+            return ParameterSubstitution.attachOutputParameters(reply, query, parameters);
         }
         QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
@@ -513,10 +513,13 @@ public final class CsvBackend implements SidecarBackend {
             cursors.remove(key);
             deactivate(connectionId, statementId);
             directExecuted.put(key, query);
-            return nocount.contains(connectionId)
-                ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
-                : ResponseFactory.successWithAffectedRows(
-                    connectionId, selected.affectedRows());
+            return ParameterSubstitution.attachOutputParameters(
+                nocount.contains(connectionId)
+                    ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
+                    : ResponseFactory.successWithAffectedRows(
+                        connectionId, selected.affectedRows()),
+                query,
+                parameters);
         }
         if (selected.kind() == QueryCatalog.Kind.NO_ROWS_AFFECTED) {
             batchResults.remove(key);
@@ -536,7 +539,8 @@ public final class CsvBackend implements SidecarBackend {
                 nocount.add(connectionId);
             }
             directExecuted.put(key, query);
-            return ResponseFactory.success(connectionId);
+            return ParameterSubstitution.attachOutputParameters(
+                ResponseFactory.success(connectionId), query, parameters);
         }
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
@@ -564,10 +568,13 @@ public final class CsvBackend implements SidecarBackend {
         activate(connectionId, statementId);
         cursors.put(key, cursor);
         directExecuted.put(key, query);
-        return ResponseFactory.success(
-            connectionId,
-            ResultProjection.toResult(selection.schema()),
-            ResultProjection.toPage(page));
+        return ParameterSubstitution.attachOutputParameters(
+            ResponseFactory.success(
+                connectionId,
+                ResultProjection.toResult(selection.schema()),
+                ResultProjection.toPage(page)),
+            query,
+            parameters);
     }
 
     @Override
@@ -597,7 +604,10 @@ public final class CsvBackend implements SidecarBackend {
         String normalized = QueryNormalizer.normalize(substituted);
         List<String> statements = splitStatements(substituted);
         if (statements.size() > 1) {
-            return executeBatch(connectionId, statementId, statements, maxRows);
+            return ParameterSubstitution.attachOutputParameters(
+                executeBatch(connectionId, statementId, statements, maxRows),
+                query,
+                parameters);
         }
         QueryCatalog.Spec selected = QueryCatalog.lookup(normalized);
         if (selected == null) {
@@ -611,10 +621,13 @@ public final class CsvBackend implements SidecarBackend {
             batchResults.remove(key);
             cursors.remove(key);
             deactivate(connectionId, statementId);
-            return nocount.contains(connectionId)
-                ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
-                : ResponseFactory.successWithAffectedRows(
-                    connectionId, selected.affectedRows());
+            return ParameterSubstitution.attachOutputParameters(
+                nocount.contains(connectionId)
+                    ? ResponseFactory.successWithUnavailableAffectedRows(connectionId)
+                    : ResponseFactory.successWithAffectedRows(
+                        connectionId, selected.affectedRows()),
+                query,
+                parameters);
         }
         if (selected.kind() == QueryCatalog.Kind.NO_ROWS_AFFECTED) {
             batchResults.remove(key);
@@ -632,7 +645,8 @@ public final class CsvBackend implements SidecarBackend {
             if (normalized.equals("set nocount on")) {
                 nocount.add(connectionId);
             }
-            return ResponseFactory.success(connectionId);
+            return ParameterSubstitution.attachOutputParameters(
+                ResponseFactory.success(connectionId), query, parameters);
         }
         if (isBusy(connectionId, statementId)) {
             return busyFailure();
@@ -657,10 +671,13 @@ public final class CsvBackend implements SidecarBackend {
         cursors.remove(key);
         activate(connectionId, statementId);
         cursors.put(key, cursor);
-        return ResponseFactory.success(
-            connectionId,
-            ResultProjection.toResult(selection.schema()),
-            ResultProjection.toPage(page));
+        return ParameterSubstitution.attachOutputParameters(
+            ResponseFactory.success(
+                connectionId,
+                ResultProjection.toResult(selection.schema()),
+                ResultProjection.toPage(page)),
+            query,
+            parameters);
     }
 
     @Override

@@ -1,15 +1,20 @@
 # ADR 0004: Parameter values on execute requests
 
-- **Status:** Accepted; input-parameter wire fields, host materialization, and
-  substitution in the mock and the three CSV samples implemented
-- **Date:** 2026-12-03
+- **Status:** Accepted; input parameters, output and input/output parameter
+  direction, returned values, host materialization, and substitution in the mock
+  and the three CSV samples implemented
+- **Date:** 2026-12-03 (output parameters extended 2026-12-11)
 - **Deciders:** project owner
 - **Related:** ADR 0003 (query pipeline; parameter markers deferred there),
   `docs/roadmap.md` Phase 3 and the Tier 2 parameter task, `docs/deferred.md`
 - **Wire impact:** `ExecDirectRequest` gains `repeated Parameter parameters = 5`;
-  `ExecuteRequest` gains `repeated Parameter parameters = 4`. Protocol version
-  stays 1 (proto3 repeated fields default to empty, so an old sidecar decodes an
-  old request unchanged, but cannot execute parameterized SQL).
+  `ExecuteRequest` gains `repeated Parameter parameters = 4`; `Parameter` gains
+  `int32 input_output_type = 4`; `OperationResponse` gains `repeated
+  OutputParameter output_parameters = 11`; the hello exchange gains
+  `supports_output_parameters = 8` on both messages. Protocol version stays 1
+  (proto3 repeated fields default to empty and unknown fields are ignored, so an
+  old sidecar decodes an old request unchanged, but cannot execute parameterized
+  SQL or return output values).
 
 ## Context
 
@@ -39,13 +44,27 @@ Sending the values with the execution request keeps that contract, keeps
 `prepare`'s reply shape unchanged, and avoids a bind frame that would have to
 be invalidated or replayed on every execute.
 
-### 2. Each parameter is a number, an SQL type, and a `Cell`
+Output values return on the same execution reply. `OperationResponse` gains
+`repeated OutputParameter output_parameters`, where each record names the
+1-based parameter number and carries a `Cell` in the binding's SQL type family.
+The host processes the records in ascending number order after a successful
+reply; a NULL cell, or an absent record for a bound output parameter, writes
+`SQL_NULL_DATA`. This keeps output parameters on the existing unary call and
+avoids a follow-up frame that would have to be matched to the execute.
+
+### 2. Each parameter is a number, an SQL type, a direction, and a `Cell`
 
 ```proto
 message Parameter {
-    uint32 number = 1;   // 1-based SQLBindParameter parameter number
-    int32 sql_type = 2;  // the application's ParameterType (ODBC SQL code)
-    Cell value = 3;      // explicit NULL or a typed Value
+    uint32 number = 1;            // 1-based SQLBindParameter parameter number
+    int32 sql_type = 2;           // the application's ParameterType (ODBC SQL code)
+    Cell value = 3;               // explicit NULL or a typed Value
+    int32 input_output_type = 4;  // ODBC InputOutputType; absent/0 = input
+}
+
+message OutputParameter {
+    uint32 number = 1;  // 1-based parameter number
+    Cell value = 2;     // the returned value; a NULL cell means no value
 }
 ```
 
@@ -85,13 +104,28 @@ an out-of-range numeric value is `22003`; an invalid length indicator is
 `HY090`. The `Cell`'s variant always belongs to the SQL type family, the same
 rule the result wire states.
 
-### 4. Data-at-execution and output parameters stay deferred
+### 4. Output values require an advertised capability; streaming stays deferred
 
-`SQLBindParameter` accepts a data-at-execution indicator, as the reference
-allows it. Execution of such a binding reports `HYC00` until `SQLParamData` and
-`SQLPutData` exist; the host must not read a value buffer the application has
-not supplied. Output and input/output parameters are already rejected at bind
-time with `HYC00`.
+`SQLBindParameter` accepts `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT`
+host-locally. Execution writes the returned values back through the same
+SQL-to-C conversion matrix as `SQLGetData`, honoring the bound C type,
+`BufferLength`, and the indicator: a character target truncates with `01004` and
+reports the untruncated length, a fixed target writes the C type's size, and a
+NULL or absent value sets `SQL_NULL_DATA` without touching the data buffer. A
+failed reply writes nothing.
+
+Direction is capability-negotiated: the hello exchange carries
+`supports_output_parameters`. A statement with an output-capable binding whose
+sidecar did not advertise response support is `HYC00` before any execute frame,
+because the host cannot distinguish a sidecar that ignored the direction from
+one that returned no value. Input-only statements never consult the capability,
+so an old sidecar keeps working for input parameters.
+
+`SQL_PARAM_OUTPUT` with both `ParameterValuePtr` and `StrLen_or_IndPtr` null
+binds and discards the value, as the reference defines. The ODBC 3.8 streamed
+kinds and data-at-execution remain `HYC00`: `SQLParamData`/`SQLPutData` are not
+exported, and the host must not read a value buffer the application has not
+supplied.
 
 ### 5. Bindings remain host-local APD state
 
@@ -104,10 +138,12 @@ that `SQLBindParameter` never touches the pipe.
 
 - Sidecars can execute parameterized SQL from typed values without parsing SQL
   literals; the mock and the three samples substitute each marker with the
-  value's literal before routing.
+  value's literal before routing, and return deterministic typed output values
+  for output-capable bindings.
 - A sidecar that ignores `parameters` still speaks the protocol but cannot run
   parameterized statements; this is a backend capability, not a version
-  mismatch.
+  mismatch. A sidecar that does not advertise `supports_output_parameters`
+  keeps input parameters working and gets `HYC00` for output-capable statements.
 - The host's conversion matrix is smaller than the reference's full table; the
   unsupported pairs are explicit SQLSTATEs, recorded in `docs/deferred.md`, not
   silent misbehavior.
@@ -131,11 +167,10 @@ that `SQLBindParameter` never touches the pipe.
 
 ## Follow-ups
 
-- Data-at-execution parameters (`SQLParamData`/`SQLPutData`) as their own task.
+- Data-at-execution parameters (`SQLParamData`/`SQLPutData`) and the streamed
+  output kinds as their own task.
 - Text-to-decimal and text-to-timestamp parameter conversion; date/time SQL
   parameter targets.
-- Sample substitution in Rust, C#, and Java, with a cross-implementation
-  parameter scenario once all three land.
 - `SQLDescribeParam` reporting types that match the bound parameters when a
   backend can infer them; the mock's deterministic metadata is unchanged.
 

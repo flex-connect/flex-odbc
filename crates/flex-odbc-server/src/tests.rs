@@ -145,6 +145,7 @@ impl SessionHandler for TestSession {
                         supports_auth_config: false,
                         supports_static_cursor: false,
                         supports_auth_refresh: false,
+                        supports_output_parameters: false,
                     }),
                 ),
                 close: false,
@@ -264,6 +265,7 @@ fn operation_success(request_id: u64) -> Response {
             status: OperationStatus::Success as i32,
             affected_rows: None,
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }),
     )
 }
@@ -287,6 +289,7 @@ fn hello(request_id: u64) -> Request {
             supports_auth_config: false,
             supports_static_cursor: false,
             supports_auth_refresh: false,
+            supports_output_parameters: false,
         }),
     )
 }

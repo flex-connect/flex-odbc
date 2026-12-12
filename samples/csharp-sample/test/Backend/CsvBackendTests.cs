@@ -689,6 +689,90 @@ public class CsvBackendTests
         Assert.Equal("Bob", second.Page.Rows[0].Cells[0].Value.Text);
     }
 
+    private static Parameter OutputParameter(uint number, int sqlType)
+    {
+        return new Parameter
+        {
+            Number = number,
+            SqlType = sqlType,
+            InputOutputType = 4,
+        };
+    }
+
+    [Fact]
+    public void ExecDirectAttachesDeterministicOutputParameters()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+
+        var inputOutput = new Parameter
+        {
+            Number = 1,
+            SqlType = 4,
+            Value = new Cell { Null = false, Value = new Value { Integer = 1 } },
+            InputOutputType = 2,
+        };
+        OperationResponse response = backend.ExecDirect(
+            connectionId,
+            1,
+            "select name from customers where customer_id = ?",
+            0,
+            new[] { inputOutput });
+
+        Assert.True(response.Success);
+        Assert.Equal("Alice", response.Page.Rows[0].Cells[0].Value.Text);
+        OutputParameter output = Assert.Single(response.OutputParameters);
+        Assert.Equal(1u, output.Number);
+        Assert.Equal(41L, output.Value.Value.Integer);
+
+        OperationResponse inputOnly = backend.ExecDirect(
+            connectionId,
+            1,
+            "select name from customers where customer_id = ?",
+            0,
+            new[] { IntegerParameter(1, 2) });
+        Assert.Empty(inputOnly.OutputParameters);
+    }
+
+    [Fact]
+    public void OutputOnlyBindingsAreNotSubstitutedAndOutputNullIsANullCell()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+        Assert.True(backend.Prepare(
+            connectionId,
+            1,
+            "select name from customers where customer_id = 1").Success);
+
+        OperationResponse response = backend.Execute(
+            connectionId,
+            1,
+            0,
+            new[] { OutputParameter(1, 12) });
+        Assert.True(response.Success);
+        OutputParameter output = Assert.Single(response.OutputParameters);
+        Assert.Equal("output-1", output.Value.Value.Text);
+
+        Assert.True(backend.Prepare(
+            connectionId,
+            1,
+            "select name from customers where customer_id = 1 -- OUTPUT_NULL").Success);
+        OperationResponse nulls = backend.Execute(
+            connectionId,
+            1,
+            0,
+            new[] { OutputParameter(1, 12) });
+        Assert.True(nulls.Success);
+        Assert.True(Assert.Single(nulls.OutputParameters).Value.Null);
+
+        OperationResponse failed = backend.ExecDirect(
+            connectionId,
+            1,
+            "not modeled",
+            0,
+            new[] { OutputParameter(1, 12) });
+        Assert.False(failed.Success);
+        Assert.Empty(failed.OutputParameters);
+    }
+
     [Fact]
     public void AMarkerCountMismatchIs07002()
     {

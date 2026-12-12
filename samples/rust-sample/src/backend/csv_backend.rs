@@ -14,7 +14,7 @@ use crate::model::{
     QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData,
     SpecialColumnFilters, SpecialColumnsCatalog, StatisticsCatalog, StatisticsFilters,
     TableCatalog, TableFilters, TablePrivilegeFilters, TablePrivilegesCatalog,
-    substitute_parameters,
+    attach_output_parameters, substitute_parameters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -577,7 +577,7 @@ impl Backend for CsvBackend {
                 self.direct_executed
                     .insert((connection_id, statement_id), original_query.to_owned());
             }
-            return reply;
+            return attach_output_parameters(reply, original_query, parameters);
         }
         let normalized = QueryNormalizer::normalize(&query);
         let Some(spec) = QueryCatalog::lookup(&normalized) else {
@@ -598,11 +598,15 @@ impl Backend for CsvBackend {
                 self.deactivate(connection_id, statement_id);
                 self.direct_executed
                     .insert((connection_id, statement_id), original_query.to_owned());
-                return if self.nocount.contains(&connection_id) {
-                    ResponseFactory::success_with_unavailable_affected_rows(connection_id)
-                } else {
-                    ResponseFactory::success_with_affected_rows(connection_id, rows)
-                };
+                return attach_output_parameters(
+                    if self.nocount.contains(&connection_id) {
+                        ResponseFactory::success_with_unavailable_affected_rows(connection_id)
+                    } else {
+                        ResponseFactory::success_with_affected_rows(connection_id, rows)
+                    },
+                    original_query,
+                    parameters,
+                );
             }
             QueryKind::NoRowsAffected => {
                 self.batch_results.remove(&(connection_id, statement_id));
@@ -625,7 +629,11 @@ impl Backend for CsvBackend {
             }
             self.direct_executed
                 .insert((connection_id, statement_id), original_query.to_owned());
-            return ResponseFactory::success(connection_id);
+            return attach_output_parameters(
+                ResponseFactory::success(connection_id),
+                original_query,
+                parameters,
+            );
         }
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
@@ -655,10 +663,14 @@ impl Backend for CsvBackend {
         self.cursors.insert((connection_id, statement_id), cursor);
         self.direct_executed
             .insert((connection_id, statement_id), original_query.to_owned());
-        ResponseFactory::success_with_result(
-            connection_id,
-            ResultProjection::result(&selection.schema),
-            ResultProjection::page(&page),
+        attach_output_parameters(
+            ResponseFactory::success_with_result(
+                connection_id,
+                ResultProjection::result(&selection.schema),
+                ResultProjection::page(&page),
+            ),
+            original_query,
+            parameters,
         )
     }
 
@@ -674,16 +686,21 @@ impl Backend for CsvBackend {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
         }
-        let Some(query) = self.prepared.get(&(connection_id, statement_id)).cloned() else {
+        let Some(prepared_query) = self.prepared.get(&(connection_id, statement_id)).cloned()
+        else {
             return ResponseFactory::failure("HY010", "statement is not prepared");
         };
-        let query = match substitute_parameters(&query, parameters) {
+        let query = match substitute_parameters(&prepared_query, parameters) {
             Ok(query) => query,
             Err(error) => return ResponseFactory::failure(error.sql_state, &error.message),
         };
         let statements = split_statements(&query);
         if statements.len() > 1 {
-            return self.execute_batch(connection_id, statement_id, &statements, max_rows);
+            return attach_output_parameters(
+                self.execute_batch(connection_id, statement_id, &statements, max_rows),
+                &prepared_query,
+                parameters,
+            );
         }
         // Executing the prepared statement replaces the statement's catalog
         // cursor, including when the statement is a non-query.
@@ -700,11 +717,15 @@ impl Backend for CsvBackend {
                 self.batch_results.remove(&(connection_id, statement_id));
                 self.cursors.remove(&(connection_id, statement_id));
                 self.deactivate(connection_id, statement_id);
-                return if self.nocount.contains(&connection_id) {
-                    ResponseFactory::success_with_unavailable_affected_rows(connection_id)
-                } else {
-                    ResponseFactory::success_with_affected_rows(connection_id, rows)
-                };
+                return attach_output_parameters(
+                    if self.nocount.contains(&connection_id) {
+                        ResponseFactory::success_with_unavailable_affected_rows(connection_id)
+                    } else {
+                        ResponseFactory::success_with_affected_rows(connection_id, rows)
+                    },
+                    &prepared_query,
+                    parameters,
+                );
             }
             QueryKind::NoRowsAffected => {
                 self.batch_results.remove(&(connection_id, statement_id));
@@ -723,7 +744,11 @@ impl Backend for CsvBackend {
             if normalized == "set nocount on" {
                 self.nocount.insert(connection_id);
             }
-            return ResponseFactory::success(connection_id);
+            return attach_output_parameters(
+                ResponseFactory::success(connection_id),
+                &prepared_query,
+                parameters,
+            );
         }
         if self.is_busy(connection_id, statement_id) {
             return busy_failure();
@@ -751,10 +776,14 @@ impl Backend for CsvBackend {
         self.cursors.remove(&(connection_id, statement_id));
         self.activate(connection_id, statement_id);
         self.cursors.insert((connection_id, statement_id), cursor);
-        ResponseFactory::success_with_result(
-            connection_id,
-            ResultProjection::result(&selection.schema),
-            ResultProjection::page(&page),
+        attach_output_parameters(
+            ResponseFactory::success_with_result(
+                connection_id,
+                ResultProjection::result(&selection.schema),
+                ResultProjection::page(&page),
+            ),
+            &prepared_query,
+            parameters,
         )
     }
 
@@ -1601,6 +1630,7 @@ mod tests {
                     kind: Some(value::Kind::Integer(integer)),
                 }),
             }),
+            input_output_type: 0,
         }
     }
 
@@ -1696,6 +1726,104 @@ mod tests {
             kind(&second.page.expect("page").rows[0].cells[0]),
             value::Kind::Text("Bob".to_owned())
         );
+    }
+
+    fn output_parameter(number: u32, sql_type: i32) -> Parameter {
+        Parameter {
+            number,
+            sql_type,
+            value: None,
+            input_output_type: 4,
+        }
+    }
+
+    #[test]
+    fn exec_direct_attaches_deterministic_output_parameters() {
+        let (mut backend, id) = connected();
+        // An input/output integer both selects the row and returns output 41.
+        let input_output = Parameter {
+            number: 1,
+            sql_type: 4,
+            value: Some(Cell {
+                null: false,
+                value: Some(Value {
+                    kind: Some(value::Kind::Integer(1)),
+                }),
+            }),
+            input_output_type: 2,
+        };
+        let response = backend.exec_direct(
+            id,
+            1,
+            "select name from customers where customer_id = ?",
+            &[input_output],
+            0,
+        );
+        assert!(response.success, "execute: {}", response.sql_state);
+        assert_eq!(
+            kind(&response.page.expect("page").rows[0].cells[0]),
+            value::Kind::Text("Alice".to_owned())
+        );
+        let outputs = response.output_parameters;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(outputs[0].number, 1);
+        assert_eq!(
+            kind(outputs[0].value.as_ref().expect("value")),
+            value::Kind::Integer(41)
+        );
+
+        // An input-only binding supplies a value and returns nothing.
+        let response = backend.exec_direct(
+            id,
+            1,
+            "select name from customers where customer_id = ?",
+            &[integer_parameter(2)],
+            0,
+        );
+        assert!(response.output_parameters.is_empty());
+    }
+
+    #[test]
+    fn output_only_bindings_are_not_substituted_and_output_null_is_a_null_cell() {
+        let (mut backend, id) = connected();
+        // The prepared text carries the OUTPUT_NULL token; an output-only
+        // binding takes no part in marker substitution.
+        assert!(
+            backend
+                .prepare(id, 1, "select name from customers where customer_id = 1")
+                .success
+        );
+        let response = backend.execute(id, 1, &[output_parameter(1, 12)], 0);
+        assert!(response.success, "execute: {}", response.sql_state);
+        let outputs = response.output_parameters;
+        assert_eq!(outputs.len(), 1);
+        assert_eq!(
+            kind(outputs[0].value.as_ref().expect("value")),
+            value::Kind::Text("output-1".to_owned())
+        );
+
+        assert!(
+            backend
+                .prepare(
+                    id,
+                    1,
+                    "select name from customers where customer_id = 1 -- OUTPUT_NULL"
+                )
+                .success
+        );
+        let response = backend.execute(id, 1, &[output_parameter(1, 12)], 0);
+        assert!(response.success, "execute: {}", response.sql_state);
+        let outputs = response.output_parameters;
+        assert_eq!(outputs.len(), 1);
+        assert!(outputs[0].value.as_ref().expect("value").null);
+    }
+
+    #[test]
+    fn a_failed_execute_attaches_no_output_parameters() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct(id, 1, "not modeled", &[output_parameter(1, 12)], 0);
+        assert!(!response.success);
+        assert!(response.output_parameters.is_empty());
     }
 
     #[test]
