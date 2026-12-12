@@ -2670,8 +2670,8 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   data-at-execution as `HYC00`, and its `SQLGetFunctions` bullet gives 61
   supported ids and 89 exported symbols.
 - Expected: the rule should describe the input, input/output, and output kinds,
-  the host-side data-at-execution flow, and the current surface (63 supported
-  ids, 91 exported symbols).
+  the host-side data-at-execution flow, and the current surface (64 supported
+  ids, 92 exported symbols).
 - Needed: a follow-up documentation change; the lane harness forbids writing
   under `.claude/` (the same constraint as the D43–D44 audit entry above).
 
@@ -5148,15 +5148,31 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_FETCH_BOOKMARK`, capability-gated on a bookmark-capable sidecar. The
   bookmark capture deviations remain recorded in the 2026-12-12 entry.
 
-### 2026-12-07 — Positioned update/delete and bulk operations are out of v1 — open
+### 2026-12-07 — Positioned update/delete and bulk operations are out of v1 — resolved in part (2026-12-12)
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
 - Observed: `SQLSetPos`, `SQLBulkOperations`, and `SQL_ATTR_ROW_OPERATION_PTR`
   remain unsupported. A static cursor is read-only, so there is no positioned
   update, delete, refresh, or bulk fetch path.
 - Expected: [SQLSetPos](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetpos-function?view=sql-server-ver17)
   and [SQLBulkOperations](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbulkoperations-function?view=sql-server-ver17).
-- Needed: an updatable-cursor design (concurrency, row identity, simulation)
-  before either entrypoint can land.
+- Resolved in part (2026-12-12, task `9-sqlsetpos-positioned-updates`): ADR
+  0010 decision 13 adds `SQL_POSITION`, `SQL_REFRESH`, `SQL_UPDATE`, and
+  `SQL_DELETE` over a static snapshot, capability-gated on
+  `supports_set_pos` and at `SQL_CONCUR_LOCK` for the write operations.
+- Still open: the bulk operations below.
+
+### 2026-12-12 — Bulk operations are out of v1 — open
+- Found by: architect, while settling ADR 0010 decision 13
+  (`9-sqlsetpos-positioned-updates`)
+- Observed: `SQLBulkOperations`, `SQL_ADD`, `SQL_ATTR_ROW_OPERATION_PTR`, and
+  the `SQLSetPos` `RowNumber = 0` multirow form stay unsupported. A multirow
+  `SQLSetPos` is `HYC00` in this slice; single-row positioned operations land
+  in decision 13.
+- Expected: [SQLBulkOperations](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbulkoperations-function?view=sql-server-ver17)
+  and the `SQLSetPos` multirow rules in the
+  [SQLSetPos reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetpos-function?view=sql-server-ver17).
+- Needed: a row-operation-array design and a multirow wire shape; data-at-execution
+  columns and optimistic concurrency stay deferred separately.
 
 ### 2026-12-07 — `SQL_ATTR_RETRIEVE_DATA = SQL_RD_OFF` is accepted but not honored — resolved
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)

@@ -8,7 +8,7 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 91 entrypoints: environment/connection lifecycle
+- The DLL exports 92 entrypoints: environment/connection lifecycle
   (`SQLSetEnvAttr`/`SQLGetEnvAttr`), connect
   (ANSI/wide), `SQLPrepare(W)`, `SQLExecDirect(W)`, `SQLExecute`,
   `SQLFreeStmt`, `SQLCloseCursor`, `SQLMoreResults`, `SQLFetch`, `SQLGetData`, `SQLNumResultCols`,
@@ -494,15 +494,18 @@ review per function) is likely cheaper than sequential driver work, because the
 functions share an identical shape.
 
 Phase 9 is the scrollable-cursor design (ADR 0010): forward-only stays the
-default; static/insensitive scrollable cursors, `SQLExtendedFetch`, and
-static-cursor bookmarks (decision 12) are implemented, and positioned updates
-stay out of scope.
+default; static/insensitive scrollable cursors, `SQLExtendedFetch`,
+static-cursor bookmarks (decision 12), and positioned
+`SQL_POSITION`/`SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` through `SQLSetPos`
+(decision 13) are implemented. `SQLBulkOperations` stays out of scope.
 
 ### Explicitly out of scope / future
 
 These are not phases and have no implementation or capture today:
 
-- **Positioned fetch/updates** — `SQLSetPos` and `SQLBulkOperations`.
+- **Bulk operations** — `SQLBulkOperations`, `SQL_ADD`, and the multirow
+  `SQLSetPos` row-operation array. `SQLSetPos` positioned update/delete/refresh
+  landed in Phase 9 (ADR 0010 decision 13).
 - **Setup dialog and connect prompting** — designed in ADR 0005 and
   `docs/setup-dialog-plan.md`, and implemented in phases 1–4: the setup
   engine, `ConfigDSN`/`ConfigDSNW` (headless and generic dialog), all four

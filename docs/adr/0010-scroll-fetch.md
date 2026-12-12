@@ -6,6 +6,8 @@
   `9-sql-retrieve-data-off` later landed the `SQL_RD_OFF` fetch gate
   (decision 5). Decision 12 amends the original scope to add static-cursor
   bookmarks, column 0, and `SQL_FETCH_BOOKMARK` (task `9-cursor-bookmarks`).
+  Decision 13 adds positioned `SQL_POSITION`/`SQL_REFRESH`/`SQL_UPDATE`/
+  `SQL_DELETE` (task `9-sqlsetpos-positioned-updates`).
   Decision 10 lists the remaining deferred cursor features.
 - **Date:** 2026-12-07
 - **Deciders:** project owner (delegated to the task architect for queue task
@@ -75,20 +77,19 @@ keyset-driven substitutes a static cursor; dynamic/mixed substitutes a
 keyset-driven or static cursor). `SQL_ATTR_KEYSET_SIZE` accepts only `0`; a
 positive value is substituted with `0` and `01S02`, because no keyset exists.
 
-A static cursor is insensitive and read-only by definition
+A static cursor is insensitive by definition
 ([ODBC Static Cursors](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/odbc-static-cursors?view=sql-server-ver17)),
-so the supported sensitivity is `SQL_SENSITIVITY_INSENSITIVE` and the
-supported concurrency stays `SQL_CONCUR_READ_ONLY`. `SQL_SENSITIVITY_SENSITIVE`
-and the updatable concurrencies are not supported (`HYC00` for a direct
-sensitivity set; `01S02` substitution to `SQL_CONCUR_READ_ONLY` for a
-concurrency set, as today). Static cursors do not detect other applications'
-changes, and this driver does not implement positioned updates, so the row
-status array never reports `SQL_ROW_UPDATED`, `SQL_ROW_DELETED`, or
-`SQL_ROW_ADDED`.
+so the supported sensitivity is `SQL_SENSITIVITY_INSENSITIVE`. The supported
+concurrency is `SQL_CONCUR_READ_ONLY`, plus `SQL_CONCUR_LOCK` when the sidecar
+supports positioned updates (decision 13). `SQL_SENSITIVITY_SENSITIVE` is not
+supported (`HYC00` for a direct sensitivity set). Static cursors do not detect
+other applications' changes, so the row status array never reports
+`SQL_ROW_ADDED`; `SQL_ROW_UPDATED` and `SQL_ROW_DELETED` come only from the
+application's own `SQLSetPos` calls.
 
-Positioned update/delete and bulk operations (`SQLSetPos`, `SQLBulkOperations`)
-stay out of scope. Bookmarks are supported on a static cursor by decision 12;
-`SQL_FETCH_BOOKMARK` with bookmarks off is `HY106`.
+Bookmarks are supported on a static cursor by decision 12; positioned updates
+by decision 13. `SQL_FETCH_BOOKMARK` with bookmarks off is `HY106`.
+`SQLBulkOperations` stays out of scope.
 
 ### 2. Cursor attributes and their implicit consistency
 
@@ -456,8 +457,9 @@ trip), like the other host-owned information types.
 | `SQL_CURSOR_COMMIT_BEHAVIOR` | `SQL_CB_PRESERVE` (`SQLEndTran` is an autocommit no-op; the cursor survives) |
 | `SQL_CURSOR_ROLLBACK_BEHAVIOR` | `SQL_CB_PRESERVE` |
 
-No lock, position, positioned-update/delete, select-for-update, bulk,
-sensitivity, or simulate bits are set: those capabilities are not implemented.
+No select-for-update, bulk, sensitivity, or simulate bits are set. The
+position, refresh, update, delete, and lock bits are set only when the sidecar
+advertises `supports_set_pos` (decision 13); otherwise they stay clear.
 The static cursor sets `SQL_CA2_CRC_EXACT` because its snapshot knows the exact
 row count; `SQL_CA2_CRC_APPROXIMATE` stays clear everywhere. The bookmark bits
 are set only when the sidecar advertised `supports_bookmarks`.
@@ -510,8 +512,9 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
   `SQLGetData(0)` expose the bookmark. The bookmark length is the fixed
   protocol value of 8 bytes (decision 12). The bookmark-record model remains in
   `docs/deferred.md`.
-- Positioned update/delete and bulk operations (`SQLSetPos`,
-  `SQLBulkOperations`, `SQL_ATTR_ROW_OPERATION_PTR`).
+- Bulk operations (`SQLBulkOperations`, `SQL_ADD`, `SQL_ATTR_ROW_OPERATION_PTR`)
+  and the `RowNumber = 0` multirow form; positioned update/delete/refresh is
+  decision 13.
 - Static-cursor detection of its own updates/deletes/inserts
   (`SQL_CA2_SENSITIVITY_*`).
 - Per-row diagnostic record ordering beyond the required `01S01` first record;
@@ -528,8 +531,8 @@ Recorded in `docs/deferred.md`; none is required for the queued Phase 9 slices:
 
 `docs/roadmap.md` changes:
 
-- The "Explicitly out of scope / future" bullet becomes **positioned**
-  fetch/updates: `SQLSetPos` and `SQLBulkOperations`. Scrollable fetch
+- The "Explicitly out of scope / future" bullet keeps `SQLBulkOperations`
+  deferred; `SQLSetPos` lands with decision 13. Scrollable fetch
   (`SQLFetchScroll`, `SQLExtendedFetch`) moves to Phase 9. Bookmarks moved from
   out of scope to decision 12 (task `9-cursor-bookmarks`).
 - The ledger gains a Phase 9 row pointing at this ADR and the queued slices.
@@ -589,6 +592,94 @@ follows the decision 4 table. `SQLExtendedFetch(SQL_FETCH_BOOKMARK, O)` uses
 `SQL_ATTR_FETCH_BOOKMARK_PTR`, as the 2.x entrypoint's reference requires;
 `O` is not an offset from the bookmark.
 
+### 13. Positioned update, delete, refresh, and position (amends decisions 1, 8, 10)
+
+`SQLSetPos` supports `SQL_POSITION`, `SQL_REFRESH`, `SQL_UPDATE`, and
+`SQL_DELETE` on an open static snapshot (task `9-sqlsetpos-positioned-updates`).
+`SQL_ADD` and `SQLBulkOperations` stay separate; the multirow form
+(`RowNumber = 0`) and `SQL_ATTR_ROW_OPERATION_PTR` stay deferred, as do
+data-at-execution columns (`SQLPutData` for a column).
+
+**Capability.** The hello exchange gains `supports_set_pos` (field 11) on both
+`HelloRequest` and `HelloResponse`. The host sends a `SetPosRequest` only when
+the sidecar advertised it; a sidecar without a static snapshot never receives
+one. `SQLSetPos` is exported and reported by `SQLGetFunctions`
+(`SQL_API_SQLSETPOS = 68`) regardless of the capability, because the reference
+has the application probe the cursor-attribute bits.
+
+**Concurrency.** `SQL_CONCUR_READ_ONLY` stays the default. With
+`supports_set_pos`, a static cursor also accepts `SQL_CONCUR_LOCK`; a requested
+`SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER` substitutes `SQL_CONCUR_LOCK` with
+`01S02` (and still substitutes `SQL_CONCUR_READ_ONLY` without the capability).
+The cursor remains insensitive: the snapshot is not re-read by a fetch, and no
+optimistic row-version or value comparison is performed. `SQL_UPDATE` and
+`SQL_DELETE` on an effective `SQL_CONCUR_READ_ONLY` cursor are `HY092`, per the
+reference.
+
+**Validation.** The reference leaves precedence open, so the host validates in
+this fixed order:
+
+1. The statement is not in an executed state with an open cursor: `HY010`.
+2. An invalid `Operation` value or an unknown `LockType` value: `HY092`.
+   `SQL_ADD` is `HYC00` (bulk is separate); `SQL_LOCK_EXCLUSIVE` and
+   `SQL_LOCK_UNLOCK` are `HYC00` (unadvertised lock levels).
+3. No rowset is positioned (the cursor is before the start or past the end):
+   `24000`.
+4. A forward-only cursor: `HY109` for every operation; it cannot be positioned
+   within a rowset.
+5. `RowNumber = 0`: `SQL_POSITION` is `HY109` (the reference is explicit); a
+   multirow `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` is `HYC00` in this slice.
+6. `RowNumber` greater than the rowset size: `HY107`.
+7. The target row's status is `SQL_ROW_NOROW` or `SQL_ROW_DELETED` for
+   `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE`: `HY109`, and the element becomes
+   `SQL_ROW_ERROR`.
+8. `SQL_UPDATE`/`SQL_DELETE` on effective `SQL_CONCUR_READ_ONLY`: `HY092`.
+9. `SQL_REFRESH`/`SQL_UPDATE`/`SQL_DELETE` without `supports_set_pos`: `HYC00`.
+10. For `SQL_UPDATE`, each bound column's length/indicator: `SQL_NULL_DATA`
+    sends a null cell, `SQL_COLUMN_IGNORE` omits the column, and a data pointer
+    with a negative length other than the special values (or a null data
+    pointer with a nonzero length) is `HY090`; a data-at-execution length is
+    `HYC00`. If every column is unbound or `SQL_COLUMN_IGNORE`: `21S02`.
+
+**Status array.** `SQL_POSITION` leaves the element's value alone.
+`SQL_REFRESH` sets it to `SQL_ROW_SUCCESS`; `SQL_UPDATE` to `SQL_ROW_UPDATED`;
+`SQL_DELETE` to `SQL_ROW_DELETED`; every failed operation sets the element to
+`SQL_ROW_ERROR` and posts `SQL_DIAG_ROW_NUMBER`. A null status pointer is not a
+error. `RowNumber` positions the cursor on the target row for every operation
+(so a following `SQLGetData` reads it). Single-row operations return
+`SQL_SUCCESS` or `SQL_ERROR`; refresh truncation warnings (`01004`) and
+fractional truncation (`01S07`) still return `SQL_SUCCESS_WITH_INFO`.
+
+**Wire.** A new `Request.set_pos = 42` carries
+`SetPosRequest { connection_id = 1, statement_id = 2, row_number = 3
+(1-based absolute row in the static snapshot), operation = 4 (enum
+`POSITION`/`REFRESH`/`UPDATE`/`DELETE`), lock_type = 5 (raw `SQL_LOCK_*`),
+repeated SetPosValue values = 6 }`, where
+`SetPosValue { column = 1 (1-based result column), value = 2 (Cell) }`.
+`SQL_POSITION` never crosses the wire. The host maps `RowNumber` to the
+snapshot row `rowset_first_row + RowNumber - 1` and sends the bound column
+values for `SQL_UPDATE`. The reply is the existing `OperationResponse`: a
+`REFRESH` reply carries a one-row `Page` (its `first_row` is the absolute row),
+and an `UPDATE`/`DELETE` reply carries `affected_rows = 1`. A sidecar-side
+failure carries `sql_state`/`error_message`, which the host maps and marks
+`SQL_ROW_ERROR`; a row the sidecar no longer has is `HY109`. The sidecar
+mutates its snapshot in place (an update changes the row's cells; a delete
+tombstones it so a later refresh or fetch of it is `HY109`/not returned).
+
+**Capabilities and attributes.** With `supports_set_pos`,
+`SQL_STATIC_CURSOR_ATTRIBUTES1` adds `SQL_CA1_POSITION | SQL_CA1_REFRESH |
+SQL_CA1_UPDATE | SQL_CA1_DELETE`, `SQL_STATIC_CURSOR_ATTRIBUTES2` adds
+`SQL_CA2_LOCK_CONCURRENCY | SQL_CA2_UPDATEABLE | SQL_CA2_DELETEABLE`, and
+`SQL_SCROLL_CONCURRENCY` adds `SQL_SCCO_LOCK`. Forward-only and capability-less
+static cursors keep their current bits. `SQLConnect`, `SQLGetFunctions`, the
+export table, and the sample dispatchers gain the entrypoint; the Rust, C#, and
+Java CSV backends implement `set_pos` over their in-memory snapshots.
+
+**Deferred.** `SQL_ADD`/`SQLBulkOperations`, `RowNumber = 0` multirow with the
+row-operation array, data-at-execution columns, optimistic concurrency
+(`SQL_CONCUR_VALUES`/`SQL_CONCUR_ROWVER`), and position on a forward-only
+cursor. Recorded in `docs/deferred.md`.
+
 ## Alternatives considered
 
 - **Host-side buffering with a bound.** The host would keep every page it has
@@ -633,9 +724,11 @@ follows the decision 4 table. `SQLExtendedFetch(SQL_FETCH_BOOKMARK, O)` uses
   export-table checks, and conformance coverage. `SQLFetch` and
   `SQLFetchScroll` may be mixed; `SQLExtendedFetch` cannot be mixed with
   either, so the cursor gains a fetch-mode state.
-- Static cursors are read-only and insensitive. Applications that need
-  keyset/dynamic behavior, positioned updates, or bookmarks remain unsupported
-  and must be told so through `SQLGetInfo` and the SQLSTATEs.
+- Static cursors are insensitive; positioned updates exist only when the
+  sidecar advertises `supports_set_pos`, and only at `SQL_CONCUR_LOCK` or as
+  `SQL_POSITION`. Applications that need keyset/dynamic behavior, optimistic
+  concurrency, or bulk operations remain unsupported and are told so through
+  `SQLGetInfo` and the SQLSTATEs.
 - The sidecar now retains one snapshot per statement. The row limit bounds it
   when the application sets one; otherwise the sidecar's cap and `HY001` are
   the backstop. The snapshot is released on the next execute, prepare,
@@ -647,6 +740,9 @@ follows the decision 4 table. `SQLExtendedFetch(SQL_FETCH_BOOKMARK, O)` uses
 
 ## References
 
+- ODBC Programmer's Reference, `SQLSetPos` (operations, row/lock validation,
+  row status, SQLSTATEs):
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetpos-function?view=sql-server-ver17
 - ODBC Programmer's Reference, `SQLFetchScroll` (orientations, positioning
   rules, rowset and status behavior, SQLSTATEs):
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17
