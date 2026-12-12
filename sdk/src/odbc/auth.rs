@@ -3021,7 +3021,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn savefile_omits_reserved_secret_keys_and_keeps_non_secret_keys() {
-        // An empty driver key: the seven reserved keys are omitted without a
+        // An empty driver key: the six reserved keys are omitted without a
         // readable setup schema.
         let _key = TestDriverKey::new();
         let completed = "DRIVER=flex-odbc;UID=u;PWD=pwd-sentinel;DSN=mock;\
@@ -3034,7 +3034,7 @@ mod tests {
             echo,
             "DRIVER=flex-odbc;UID=u;DSN=mock;Server=srv;\
              CertificatePassword=***;SAVEFILE=C:/saved.dsn;",
-            "the seven reserved keys are removed with their separators; \
+            "the six reserved keys are removed with their separators; \
              CertificatePassword keeps the existing redaction"
         );
         assert!(

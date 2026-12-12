@@ -493,12 +493,18 @@ fn read_registry(_location: &RegistryLocation) -> Result<RegistryValues, ConfigE
 /// ODBCINST.INI key (the `flex-odbc` fallback when absent or blank), the key's
 /// `SetupSchema` value names a version-1 JSON document, and the file is read
 /// with the setup engine's size bound. There is no DSN resolution and no
-/// sidecar. A missing, unreadable, or malformed schema is `None`.
+/// sidecar. The path must be absolute, as the setup engine requires (ADR 0008);
+/// a relative value is rejected as unreadable and never resolved against the
+/// process CWD. A missing, unreadable, relative, or malformed schema is `None`.
 pub(crate) fn setup_schema_for_driver(identifier: Option<&str>) -> Option<Schema> {
     let base = RegistryBase::production();
     let location = RegistryLocation::resolve(&base, identifier).ok()?;
     let path = read_setup_schema(&location)?;
-    read_setup_schema_file(Path::new(&path))
+    let path = Path::new(&path);
+    if !path.is_absolute() {
+        return None;
+    }
+    read_setup_schema_file(path)
 }
 
 /// Read only the driver key's `SetupSchema` value. An absent value, or one of
@@ -912,6 +918,24 @@ mod tests {
         let loaded = load(&grpc_key()).expect("load");
         assert_eq!(loaded.config.setup_schema, None);
         assert_eq!(loaded.config.setup_provider, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_schema_for_driver_rejects_a_relative_path() {
+        // A relative value that would resolve to a valid schema from the test
+        // working directory (the `sdk` package root), so removing the
+        // absolute-path guard makes this test fail rather than silently pass.
+        let resolvable = std::env::current_dir()
+            .expect("test working directory")
+            .join("../config/setup-schema.json");
+        assert!(resolvable.is_file(), "{}", resolvable.display());
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_SETUP_SCHEMA, "../config/setup-schema.json");
+        assert!(
+            setup_schema_for_driver(Some("flex-odbc")).is_none(),
+            "a relative SetupSchema is rejected, never resolved against the process CWD"
+        );
     }
 
     #[cfg(windows)]
