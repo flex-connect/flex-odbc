@@ -47,6 +47,7 @@ Every entry is one object:
 | `pr-repair` | runner | a bounded conflict-repair agent succeeded, failed, or was exhausted |
 | `checks-passed` | runner | every PR check completed successfully |
 | `checks-failed` | runner | a check completed with a failure, or checks were still pending at the hard cap; `detail` names them |
+| `codeql-dismissed` | runner | delivery dismissed a test-only `rust/cleartext-logging` code-scanning alert under the standing 2026-12-12 approval; `detail` is `alert #<number> <rule> <path>:<line>` |
 | `branch-updated` | runner | a required check context never reported (a branch cut before a CI job rename); `detail` names it and the runner updates the PR branch |
 | `tip-replayed` | runner | the delivery push was rejected because the reviewed tip was behind or rewritten after the early PR push; `detail` says whether it was fast-forwarded, replayed onto `origin/main`, or left to conflict repair |
 | `triage` | runner | a read-only triage verdict or retry-budget outcome; `detail` starts with `triage <action>` (or `triage retry budget exhausted`) |

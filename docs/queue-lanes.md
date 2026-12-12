@@ -606,6 +606,23 @@ after the update, still fails the delivery; the update is never retried within
 the same delivery, and a missing remote branch or a failed fetch is treated as
 up to date rather than as an update attempt.
 
+The skeleton created by `scripts/queue-control.ps1 -AddTask` or
+`-ApplyProposal` writes `check_wait_minutes = 15` and
+`conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
+There is no per-run CLI override; change the queue settings instead. The
+deterministic helper self-tests need no queue file or network:
+
+```powershell
+.\scripts\queue-runner.ps1 -SelfTestCheckWait
+# thirteen PASS lines, then: all check-wait self-tests passed
+.\scripts\queue-runner.ps1 -SelfTestTooling
+# one PASS line per case, then: all tooling self-tests passed
+.\scripts\queue-runner.ps1 -SelfTestGracefulStop
+# one PASS line per case, then: all graceful-stop self-tests passed
+.\scripts\queue-runner.ps1 -SelfTestTriage
+# one PASS line per case, then: all triage self-tests passed
+```
+
 ### CodeQL test-only alerts
 
 The standing operator approval of 2026-12-12 lets delivery auto-dismiss CodeQL
@@ -635,23 +652,6 @@ alert number, rule, and `path:line`. Delivery then restarts the CodeQL analysis
 wait instead of failing. A refusal, a failed listing or dismissal, or a failed
 restart writes a `triage` event with the reason and keeps the existing behavior:
 `checks-failed` and stop. `scripts/codeql-alerts.ps1` stays read-only.
-
-The skeleton created by `scripts/queue-control.ps1 -AddTask` or
-`-ApplyProposal` writes `check_wait_minutes = 15` and
-`conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
-There is no per-run CLI override; change the queue settings instead. The
-deterministic helper self-tests need no queue file or network:
-
-```powershell
-.\scripts\queue-runner.ps1 -SelfTestCheckWait
-# thirteen PASS lines, then: all check-wait self-tests passed
-.\scripts\queue-runner.ps1 -SelfTestTooling
-# one PASS line per case, then: all tooling self-tests passed
-.\scripts\queue-runner.ps1 -SelfTestGracefulStop
-# one PASS line per case, then: all graceful-stop self-tests passed
-.\scripts\queue-runner.ps1 -SelfTestTriage
-# one PASS line per case, then: all triage self-tests passed
-```
 
 ## Read-only triage on block
 
