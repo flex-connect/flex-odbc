@@ -5,8 +5,10 @@ import dev.flexconnect.odbc.model.Customer;
 import dev.flexconnect.odbc.model.DecimalValue;
 import dev.flexconnect.odbc.model.SampleData;
 import dev.flexconnect.odbc.model.TimestampValue;
+import dev.flexconnect.odbc.proto.AuthMaterial;
 import dev.flexconnect.odbc.proto.Cell;
 import dev.flexconnect.odbc.proto.DescribeParamResponse;
+import dev.flexconnect.odbc.proto.IntegratedAuth;
 import dev.flexconnect.odbc.proto.GetInfoResponse;
 import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
@@ -65,6 +67,24 @@ class CsvBackendTest {
         long connectionId = backend.allocConnect().getConnectionId();
         assertTrue(backend.connect(connectionId, "DSN=mock").getSuccess());
         return new Connected(backend, connectionId);
+    }
+
+    @Test
+    void acceptsTheIntegratedMarker() {
+        CsvBackend backend = TestData.backend();
+        long connectionId = backend.allocConnect().getConnectionId();
+
+        for (boolean allowUi : new boolean[] {false, true}) {
+            OperationResponse reply = backend.connect(
+                connectionId,
+                "DSN=mock;Trusted_Connection=yes",
+                AuthMaterial.newBuilder()
+                    .setIntegrated(IntegratedAuth.newBuilder().setAllowUi(allowUi))
+                    .build());
+
+            assertTrue(reply.getSuccess(), reply.getErrorMessage());
+            assertEquals(allowUi, backend.integratedAllowUi(connectionId));
+        }
     }
 
     /** A token that counts observations and trips at {@code tripAt}. */

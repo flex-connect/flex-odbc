@@ -130,6 +130,9 @@ pub struct CsvBackend {
     /// Forwarded connection attribute values, created with the connection and
     /// cleared by `free_connect`; it survives connect and disconnect.
     connection_attributes: HashMap<u64, ConnectionAttributeStore>,
+    /// The `allow_ui` value each connection acknowledged from an integrated
+    /// marker. The CSV sample records it and runs no SSPI exchange.
+    integrated_allow_ui: HashMap<u64, bool>,
     /// The cancellation check for the operation currently in flight. The
     /// router installs one per call; the default is never cancelled.
     cancel: CancelFlag,
@@ -168,6 +171,7 @@ impl CsvBackend {
             tokens: HashMap::new(),
             statement_attributes: HashMap::new(),
             connection_attributes: HashMap::new(),
+            integrated_allow_ui: HashMap::new(),
             cancel: CancelFlag::default(),
         }
     }
@@ -297,6 +301,11 @@ impl CsvBackend {
             .get(&(connection_id, statement_id))
             .map(String::as_str)
     }
+
+    /// The `allow_ui` value recorded for a connection's integrated marker.
+    pub fn integrated_allow_ui(&self, connection_id: u64) -> Option<bool> {
+        self.integrated_allow_ui.get(&connection_id).copied()
+    }
 }
 
 /// Validate a received `AuthMaterial` exactly as the wire-shape rules do.
@@ -342,6 +351,9 @@ fn validate_material(material: &AuthMaterial) -> Result<(), String> {
             }
             Ok(())
         }
+        // The marker is acknowledged, not authenticated: the CSV sample runs
+        // no SSPI exchange.
+        auth_material::Kind::Integrated(_) => Ok(()),
     }
 }
 
@@ -405,13 +417,22 @@ impl Backend for CsvBackend {
                 return ResponseFactory::failure("HY000", &message);
             }
             match material.kind.as_ref() {
-                Some(auth_material::Kind::Anonymous(_) | auth_material::Kind::Basic(_)) => {}
+                Some(
+                    auth_material::Kind::Anonymous(_)
+                    | auth_material::Kind::Basic(_)
+                    | auth_material::Kind::Integrated(_),
+                ) => {}
                 _ => {
                     return ResponseFactory::failure(
                         "28000",
-                        "the sample accepts only anonymous or Basic authentication",
+                        "the sample accepts only anonymous, Basic, or integrated authentication",
                     );
                 }
+            }
+            if let Some(auth_material::Kind::Integrated(integrated)) = material.kind.as_ref() {
+                // Recorded only: the CSV sample never prompts or runs SSPI.
+                self.integrated_allow_ui
+                    .insert(connection_id, integrated.allow_ui);
             }
             self.connections.insert(connection_id, true);
             return ResponseFactory::success(connection_id);
@@ -446,6 +467,7 @@ impl Backend for CsvBackend {
                 self.clear_active_connection(connection_id);
                 self.nocount.remove(&connection_id);
                 self.tokens.remove(&connection_id);
+                self.integrated_allow_ui.remove(&connection_id);
                 ResponseFactory::success(connection_id)
             }
             _ => ResponseFactory::failure("08003", "connection not open"),
@@ -467,6 +489,7 @@ impl Backend for CsvBackend {
         self.clear_active_connection(connection_id);
         self.nocount.remove(&connection_id);
         self.tokens.remove(&connection_id);
+        self.integrated_allow_ui.remove(&connection_id);
         ResponseFactory::success(connection_id)
     }
 

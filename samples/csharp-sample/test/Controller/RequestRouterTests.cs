@@ -48,6 +48,67 @@ public class RequestRouterTests
     }
 
     [Fact]
+    public void HelloAdvertisesSupportsIntegratedAuth()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 18,
+            Hello = new HelloRequest(),
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
+        Assert.True(result.Response.Hello.SupportsIntegratedAuth);
+    }
+
+    [Fact]
+    public void AuthConfigListsIntegrated()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 19,
+            AuthConfig = new AuthConfigRequest(),
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.Equal(Response.BodyOneofCase.AuthConfig, result.Response.BodyCase);
+        Assert.Contains(AuthMethod.Integrated, result.Response.AuthConfig.Methods);
+    }
+
+    [Fact]
+    public void RoutesIntegratedConnectRequest()
+    {
+        CsvBackend backend = FixtureData.Backend();
+        ulong connectionId = backend.AllocConnect().ConnectionId;
+        var request = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 20,
+            Connect = new ConnectRequest
+            {
+                ConnectionId = connectionId,
+                ConnectionString = "DSN=mock;Trusted_Connection=yes",
+                Auth = new AuthMaterial
+                {
+                    Integrated = new IntegratedAuth { AllowUi = true },
+                },
+            },
+        };
+
+        RoutingResult result = RequestRouter.Route(request, backend);
+
+        Assert.Equal(Response.BodyOneofCase.Operation, result.Response.BodyCase);
+        Assert.True(result.Response.Operation.Success);
+        Assert.True(backend.IntegratedAllowUiForTest(connectionId));
+    }
+
+    [Fact]
     public void DispatchesRefreshAuthToItsOwnReplyBody()
     {
         CsvBackend backend = FixtureData.Backend();

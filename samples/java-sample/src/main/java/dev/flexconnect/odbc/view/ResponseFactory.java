@@ -126,7 +126,10 @@ public final class ResponseFactory {
                 // The CSV backend returns deterministic output-parameter records.
                 .setSupportsOutputParameters(true)
                 // The backend holds and replaces one access token per connection.
-                .setSupportsAuthRefresh(true))
+                .setSupportsAuthRefresh(true)
+                // The CSV backend acknowledges the integrated marker; it does
+                // not run real SSPI (ADR 0011 decision 2).
+                .setSupportsIntegratedAuth(true))
             .build();
     }
 
@@ -157,13 +160,14 @@ public final class ResponseFactory {
             .build();
     }
 
-    /** The sample's auth configuration: anonymous and Basic only. */
+    /** The sample's auth configuration: anonymous, Basic, and integrated. */
     public static AuthConfigResponse authConfig() {
         return AuthConfigResponse.newBuilder()
             .setSuccess(true)
             .setRequired(AuthMethod.AUTH_METHOD_UNSPECIFIED)
             .addMethods(AuthMethod.AUTH_METHOD_ANONYMOUS)
             .addMethods(AuthMethod.AUTH_METHOD_BASIC)
+            .addMethods(AuthMethod.AUTH_METHOD_INTEGRATED)
             .build();
     }
 

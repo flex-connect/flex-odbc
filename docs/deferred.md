@@ -211,20 +211,60 @@ driver behavior to resolve an item silently.
   and outside this repository; a future encrypted-key or certificate-store
   mode needs its own decision.
 
-### 2026-12-09 — Windows integrated and certificate authentication contract proposed; acceptance pending — open
+### 2026-12-09 — Windows integrated and certificate authentication contract proposed; integrated resolved, certificate open — open (certificate)
 - Found by: architect, task `8-auth-integrated-cert-adr`
 - Observed: `Trusted_Connection`/SSPI and certificate-based data-source
   authentication have no family or wire shape. They are separate from the
   gRPC mutual TLS in ADR 0008.
-- Expected: ADR 0011 (proposed) defines the inference keys and precedence, the
+- Expected: ADR 0011 defines the inference keys and precedence, the
   `IntegratedAuth`/`CertificateAuth` variants and hello bits, the sidecar-owned
   multi-round SSPI exchange, the certificate sources and key protection,
   NOPROMPT and prompting behavior, SQLSTATEs, and redaction. The private key
   never crosses the wire; the host sends a store thumbprint or a sidecar-local
   path.
-- Needed: accept ADR 0011, then queue the implementation task (proto arms,
-  host inference and validation, sidecar SSPI and certificate paths, tests).
-  No further design work; do not implement before acceptance.
+- Resolved for integrated: ADR 0011 was accepted 2026-12-11 and
+  `8-oauth-integrated-auth` landed the integrated half — `IntegratedAuth`
+  (`AuthMaterial.integrated = 7`, `allow_ui`), `AUTH_METHOD_INTEGRATED = 7`,
+  `supports_integrated_auth = 8` in both hello directions, highest-precedence
+  `Trusted_Connection`/`Integrated Security` inference, the dual capability
+  gate, the completion-mode policy, mock outcome modes, the three samples'
+  accept-and-route contract, and host unit/ABI/SDK/sample tests
+  (`docs/test-specs/phase-8/integrated-auth.md`).
+- Needed for certificate: a follow-up task lands `CertificateAuth`,
+  `StoreCertificate`/`FileCertificate`, `AUTH_METHOD_CERTIFICATE`,
+  `supports_certificate_auth`, selector validation, and the store/file key
+  paths. Until then the host fails closed `IM001` on any recognized
+  `Certificate*` key and never builds certificate material.
+
+### 2026-12-11 — Integrated HYC00 (no `supports_cancel`) ABI case is infrastructure-bound — open
+- Found by: odbc-coder, task `8-oauth-integrated-auth`; confirmed by the
+  architect after the reviewer flagged the missing test.
+- Observed: the frozen spec names
+  `cancel_handle_without_supports_cancel_reports_hyc00`, but the shared server
+  SDK (`crates/flex-odbc-server/src/service.rs:129-134`) rewrites
+  `HelloResponse.supports_cancel = true` after every hello handler. The ABI
+  tier spawns the mock binary, and the mock binary is built on that same server
+  SDK, so its hello gating never reaches the host either. A focused attempt
+  (outcome `hold`, no `MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL`) returned
+  `SQL_SUCCESS` from `SQLCancelHandle(SQL_HANDLE_DBC, ...)`, not `HYC00`.
+- Expected: the generic no-cancel path is already unit-tested in
+  `sdk/src/odbc/ffi/cancel.rs` (`plan_cancel`); the integrated family shares it.
+- Needed: an ABI-level no-cancel case needs a server SDK mode that can withhold
+  `supports_cancel` (a shared protocol change outside this task), or a test
+  server that bypasses the shared service layer. No integrated-specific
+  behavior is missing.
+
+### 2026-12-11 — CSV samples route `IntegratedAuth` but do not run SSPI — open (by design)
+- Found by: architect, task `8-oauth-integrated-auth`
+- Observed: the three samples are CSV-backed. They advertise
+  `supports_integrated_auth`, list `AUTH_METHOD_INTEGRATED`, and accept and
+  route the marker (recording `allow_ui`), but they perform no Windows SSPI
+  exchange and authenticate no real identity.
+- Expected: a real data-source backend owns the SSPI exchange and the identity
+  (ADR 0011 §2 and §5); the mock scripts every outcome so the default gate
+  stays hermetic.
+- Needed: none for the host contract. A real Windows-auth backend is
+  deployment/backend work, not a driver entrypoint.
 
 ### 2026-12-09 — Static credential file/env sources and API-key placement are removed — resolved
 - Found by: architect, task `8-auth-bare-value-surface`

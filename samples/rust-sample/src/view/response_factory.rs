@@ -262,16 +262,23 @@ impl ResponseFactory {
             supports_auth_refresh: true,
             // The backend returns output values for output-capable bindings.
             supports_output_parameters: true,
+            // The CSV backend acknowledges the integrated marker; it does not
+            // run real SSPI (ADR 0011 decision 2).
+            supports_integrated_auth: true,
         }
     }
 
-    /// The sample's auth configuration: anonymous and Basic only.
+    /// The sample's auth configuration: anonymous, Basic, and integrated.
     pub fn auth_config() -> AuthConfigResponse {
         AuthConfigResponse {
             success: true,
             sql_state: String::new(),
             error_message: String::new(),
-            methods: vec![AuthMethod::Anonymous as i32, AuthMethod::Basic as i32],
+            methods: vec![
+                AuthMethod::Anonymous as i32,
+                AuthMethod::Basic as i32,
+                AuthMethod::Integrated as i32,
+            ],
             required: AuthMethod::Unspecified as i32,
             oauth2: None,
         }

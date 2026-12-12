@@ -21,7 +21,18 @@ message AuthMaterial {
         BearerAuth bearer = 4;
         ApiKeyAuth api_key = 5;
         OAuth2Auth oauth2 = 6;
+        IntegratedAuth integrated = 7;
     }
+}
+
+// Windows integrated authentication marker (ADR 0011 decisions 2-3, 5).
+//
+// The sidecar owns the SSPI exchange and the identity; the host sends only
+// this policy flag and never sees a token, user name, or credential.
+message IntegratedAuth {
+    // True when the completion mode permits the sidecar to show the OS
+    // credential prompt. False for SQLConnect and SQL_DRIVER_NOPROMPT.
+    bool allow_ui = 1;
 }
 
 message AnonymousAuth {}
@@ -84,6 +95,7 @@ enum AuthMethod {
     AUTH_METHOD_BEARER = 4;
     AUTH_METHOD_API_KEY = 5;
     AUTH_METHOD_OAUTH2 = 6;
+    AUTH_METHOD_INTEGRATED = 7;
 }
 
 message OAuth2Provider {

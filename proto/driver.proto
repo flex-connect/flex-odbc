@@ -91,6 +91,7 @@ message HelloRequest {
     bool supports_static_cursor = 6; // the host can ask for a static snapshot
     bool supports_auth_refresh = 7;  // the host can send refresh_auth
     bool supports_output_parameters = 8; // the host can send parameter direction
+    bool supports_integrated_auth = 9; // the host can send IntegratedAuth
 }
 
 message HelloResponse {
@@ -102,6 +103,7 @@ message HelloResponse {
     bool supports_static_cursor = 6; // the sidecar can serve a static snapshot
     bool supports_auth_refresh = 7;  // the sidecar understands refresh_auth
     bool supports_output_parameters = 8; // the sidecar returns OutputParameter records
+    bool supports_integrated_auth = 9; // the sidecar can run the SSPI exchange
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

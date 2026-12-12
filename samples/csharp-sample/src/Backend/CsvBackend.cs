@@ -101,6 +101,8 @@ public sealed class CsvBackend : ISidecarBackend
     private readonly HashSet<ulong> nocount = new();
     // The access token held per open connection after a refresh.
     private readonly Dictionary<ulong, HeldToken> tokens = new();
+    // The allow_ui value acknowledged from each connection's integrated marker.
+    private readonly Dictionary<ulong, bool> integratedAllowUi = new();
     // Forwarded statement attribute values stored by the sample policy, keyed
     // by statement and raw SQL_ATTR_* identifier.
     private readonly Dictionary<(ulong Connection, ulong Statement), Dictionary<int, ulong>>
@@ -203,11 +205,17 @@ public sealed class CsvBackend : ISidecarBackend
                 return ResponseFactory.Failure("HY000", error);
             }
             if (auth.KindCase != AuthMaterial.KindOneofCase.Anonymous
-                && auth.KindCase != AuthMaterial.KindOneofCase.Basic)
+                && auth.KindCase != AuthMaterial.KindOneofCase.Basic
+                && auth.KindCase != AuthMaterial.KindOneofCase.Integrated)
             {
                 return ResponseFactory.Failure(
                     "28000",
-                    "the sample accepts only anonymous or Basic authentication");
+                    "the sample accepts only anonymous, Basic, or integrated authentication");
+            }
+            if (auth.KindCase == AuthMaterial.KindOneofCase.Integrated)
+            {
+                // Recorded only: the CSV backend never prompts or runs SSPI.
+                integratedAllowUi[connectionId] = auth.Integrated.AllowUi;
             }
             connections[connectionId] = true;
             return ResponseFactory.Success(connectionId);
@@ -243,6 +251,9 @@ public sealed class CsvBackend : ISidecarBackend
                 return material.Bearer.Token.Length == 0 ? "Bearer.token is empty" : null;
             case AuthMaterial.KindOneofCase.ApiKey:
                 return material.ApiKey.Value.Length == 0 ? "ApiKey.value is empty" : null;
+            case AuthMaterial.KindOneofCase.Integrated:
+                // The marker is acknowledged, not authenticated: no SSPI.
+                return null;
             case AuthMaterial.KindOneofCase.Oauth2:
                 if (material.Oauth2.AccessToken.Length == 0)
                 {
@@ -278,6 +289,7 @@ public sealed class CsvBackend : ISidecarBackend
             activeStatement.Remove(connectionId);
             nocount.Remove(connectionId);
             DropToken(connectionId);
+            integratedAllowUi.Remove(connectionId);
             return ResponseFactory.Success(connectionId);
         }
         return ResponseFactory.Failure("08003", "connection not open");
@@ -295,6 +307,7 @@ public sealed class CsvBackend : ISidecarBackend
         activeStatement.Remove(connectionId);
         nocount.Remove(connectionId);
         DropToken(connectionId);
+        integratedAllowUi.Remove(connectionId);
         return ResponseFactory.Success(connectionId);
     }
 
@@ -317,6 +330,14 @@ public sealed class CsvBackend : ISidecarBackend
     internal HeldToken? HeldTokenForTest(ulong connectionId)
     {
         return tokens.TryGetValue(connectionId, out HeldToken? token) ? token : null;
+    }
+
+    /// <summary>The recorded integrated allow_ui value; used by tests.</summary>
+    internal bool? IntegratedAllowUiForTest(ulong connectionId)
+    {
+        return integratedAllowUi.TryGetValue(connectionId, out bool allowUi)
+            ? allowUi
+            : null;
     }
 
     public OperationResponse FreeCursor(ulong connectionId, ulong statementId)

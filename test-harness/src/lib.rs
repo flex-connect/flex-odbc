@@ -150,6 +150,9 @@ impl SidecarConfig {
             "MOCK_SIDECAR_AUTH_OAUTH2_CLIENT_ID",
             "MOCK_SIDECAR_AUTH_REJECT_FAMILY",
             "MOCK_SIDECAR_AUTH_LATE_REJECT_SQLSTATE",
+            "MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT",
+            "MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME",
+            "MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL",
         ] {
             env.remove(name);
         }

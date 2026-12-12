@@ -1,6 +1,7 @@
 # ADR 0011: Windows integrated and certificate data-source authentication
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-11); the integrated family is implemented and
+  the certificate family is still deferred (see Implementation status)
 - **Date:** 2026-12-09
 - **Deciders:** project owner (delegated to the task architect for queue task
   `8-auth-integrated-cert-adr`)
@@ -21,9 +22,10 @@
 - **Wire impact:** additive to protocol version 1. `AuthMaterial` gains
   `integrated = 7` and `certificate = 8`; `AuthMethod` gains
   `AUTH_METHOD_INTEGRATED = 7` and `AUTH_METHOD_CERTIFICATE = 8`; the `hello`
-  handshake gains `supports_integrated_auth = 8` and
-  `supports_certificate_auth = 9` in both directions; field `7` is already
-  reserved by ADR 0009 decision 6 for `supports_auth_refresh`. No new request/reply
+  handshake gains `supports_integrated_auth = 9` and
+  `supports_certificate_auth = 10` in both directions; field `7` is already
+  reserved by ADR 0009 decision 6 for `supports_auth_refresh`, and field `8` is
+  the SQLBindParameter `supports_output_parameters` bit. No new request/reply
   exchange, no existing field change, and no `PROTOCOL_VERSION` bump.
 
 ## Context
@@ -223,14 +225,16 @@ enum CertificateStore {
 
 ```proto
 message HelloRequest {
-    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh
-    bool supports_integrated_auth = 8;   // host can send IntegratedAuth
-    bool supports_certificate_auth = 9;  // host can send CertificateAuth
+    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh,
+    // field 8 is supports_output_parameters
+    bool supports_integrated_auth = 9;   // host can send IntegratedAuth
+    bool supports_certificate_auth = 10; // host can send CertificateAuth
 }
 message HelloResponse {
-    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh
-    bool supports_integrated_auth = 8;   // sidecar can run SSPI
-    bool supports_certificate_auth = 9;  // sidecar can load a certificate
+    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh,
+    // field 8 is supports_output_parameters
+    bool supports_integrated_auth = 9;   // sidecar can run SSPI
+    bool supports_certificate_auth = 10; // sidecar can load a certificate
 }
 ```
 
@@ -556,14 +560,24 @@ establishment is `08001`.
 
 ## Implementation status
 
-- **Proposed; not implemented.** This task (`8-auth-integrated-cert-adr`) is
-  docs-only: it writes this ADR and updates `docs/deferred.md` and
-  `docs/roadmap.md`. There is no code, proto, test, or sample change.
-- The contract is frozen for a follow-up implementation only after the ADR is
-  accepted. A follow-up task would add the proto arms, enum values, and hello
-  bits; host inference and validation; the sidecar SSPI and certificate paths
-  (at least the Rust sample and the mock modes); the SQLSTATE and redaction
-  tests; the setup-schema `secret` marking; and a sidecar-guide section. It is
-  not queued yet.
+- **Accepted 2026-12-11. The integrated family is implemented; the certificate
+  family is deferred.** Queue task `8-oauth-integrated-auth` landed the
+  integrated half: `AuthMaterial.integrated = 7` (`IntegratedAuth { allow_ui }`),
+  `AUTH_METHOD_INTEGRATED = 7`, `supports_integrated_auth = 9` in both hello
+  directions, highest-precedence `Trusted_Connection`/`Integrated Security`
+  inference with its truthiness and disagreement rules, the dual capability
+  gate, the completion-mode `allow_ui` policy, the mock outcome modes, and the
+  three samples' accept-and-route contract. Host unit, ABI, SDK-conformance,
+  and sample routing tests cover it (`docs/test-specs/phase-8/integrated-auth.md`).
+- **Certificate implementation is deferred.** No `CertificateAuth`,
+  `StoreCertificate`, `FileCertificate`, `CertificateStore`,
+  `AUTH_METHOD_CERTIFICATE`, or `supports_certificate_auth` for the data-source
+  identity is implemented. The host fails closed: any recognized
+  `Certificate*` key is `IM001`, and an integrated selector together with a
+  certificate key is `IM001` (the peer-selector rule). The certificate
+  contract in decisions 3, 6, 7, and 10 remains the target for that follow-up.
+- The three samples are CSV-backed and do not run real SSPI; they accept and
+  route `IntegratedAuth`. A real data-source backend owns the SSPI exchange.
+  The mock scripts the exchange outcomes, so the default gate stays hermetic.
 - ADR 0008 and the gRPC transport are unchanged; this ADR does not add
   certificate-store support to the host→sidecar transport.
