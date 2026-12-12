@@ -419,7 +419,10 @@ pub fn is_table_select(sql: &str) -> bool {
 /// filters, or a different column list — keep their captured SQL so direct
 /// replay sends it to the mock unchanged.
 pub fn sample_sql_for(sql: &str) -> Option<&'static str> {
+    // The trace keeps the argument's trailing NUL and its CRLF line breaks;
+    // callers may pass the raw text or the normalized text.
     let normalized = sql
+        .trim_end_matches(|character: char| character == '\0' || character.is_whitespace())
         .split_whitespace()
         .collect::<Vec<_>>()
         .join(" ")
@@ -451,12 +454,26 @@ pub fn sample_sql_for(sql: &str) -> Option<&'static str> {
     if from.contains(" from ") {
         return None;
     }
-    let table = qualified_table(from)?;
+    let mut tail = from.split_whitespace();
+    let table_reference = tail.next()?;
+    let trailing: Vec<&str> = tail.collect();
+    let table = qualified_table(table_reference)?;
     let expected = match table {
         "orders" => ORDERS_COLUMNS,
         "customers" => CUSTOMERS_COLUMNS,
         _ => return None,
     };
+    // The import statement ends with `order by "<first column>"`; any other
+    // clause keeps the captured SQL for direct replay.
+    let primary_key = format!("\"{}\"", expected[0]);
+    let ends_with_primary_key_order = trailing.is_empty()
+        || (trailing.len() == 3
+            && trailing[0] == "order"
+            && trailing[1] == "by"
+            && trailing[2] == primary_key.as_str());
+    if !ends_with_primary_key_order {
+        return None;
+    }
     let selected: Vec<&str> = columns
         .split(',')
         .map(|column| column.trim().trim_matches('"'))
@@ -1143,6 +1160,47 @@ mod tests {
             Some(ORDERS_SAMPLE_SQL)
         );
         assert_eq!(sample_sql_for("select 1"), None);
+    }
+
+    #[test]
+    fn sample_sql_maps_the_captured_order_by_shape() {
+        // The trace's argument is one line ending with the primary-key order
+        // and a trailing NUL.
+        let orders = "select \"order_id\",     \"customer_id\",     \"revenue\",     \
+                      \"order_ts\",     \"discount_rate\",     \"quantity\",     \"paid\" \
+                      from \"flex_odbc_test\".\"dbo\".\"orders\" order by \"order_id\"\0";
+        assert_eq!(sample_sql_for(orders), Some(ORDERS_SAMPLE_SQL));
+
+        let customers = "select \"customer_id\",     \"name\",     \"country\",     \
+                         \"created_at\",     \"credit_limit\",     \"active\",     \"rating\" \
+                         from \"flex_odbc_test\".\"dbo\".\"customers\" order by \"customer_id\"\0";
+        assert_eq!(sample_sql_for(customers), Some(CUSTOMERS_SAMPLE_SQL));
+
+        // The raw text may still carry the trace's CRLF line breaks.
+        let multiline = "select \"order_id\",     \"customer_id\",     \"revenue\",     \
+                         \"order_ts\",     \"discount_rate\",     \"quantity\",     \"paid\"\r\n\
+                         from \"flex_odbc_test\".\"dbo\".\"orders\"\r\n\
+                         order by \"order_id\"\0";
+        assert_eq!(sample_sql_for(multiline), Some(ORDERS_SAMPLE_SQL));
+
+        for sql in [
+            // The order key is not the table's primary key.
+            "select \"order_id\", \"customer_id\", \"revenue\", \"order_ts\", \"discount_rate\", \
+             \"quantity\", \"paid\" from \"flex_odbc_test\".\"dbo\".\"orders\" \
+             order by \"customer_id\"",
+            // A second order key.
+            "select \"order_id\", \"customer_id\", \"revenue\", \"order_ts\", \"discount_rate\", \
+             \"quantity\", \"paid\" from \"flex_odbc_test\".\"dbo\".\"orders\" \
+             order by \"order_id\", \"customer_id\"",
+            // A clause after the table.
+            "select \"order_id\", \"customer_id\", \"revenue\", \"order_ts\", \"discount_rate\", \
+             \"quantity\", \"paid\" from \"flex_odbc_test\".\"dbo\".\"orders\" with (nolock)",
+            // A trailing WHERE.
+            "select \"order_id\", \"customer_id\", \"revenue\", \"order_ts\", \"discount_rate\", \
+             \"quantity\", \"paid\" from \"flex_odbc_test\".\"dbo\".\"orders\" where 1 = 1",
+        ] {
+            assert_eq!(sample_sql_for(sql), None, "{sql}");
+        }
     }
 
     #[test]
