@@ -55,7 +55,8 @@ server trust comes from the Windows system store only (see
 
 ### Values
 
-All values are `REG_SZ` under the driver key.
+All values are strings under the driver key: `REG_SZ`, or `REG_EXPAND_SZ` with
+its `%VAR%` references expanded by the host.
 
 | Value | Required | Shape |
 |---|---|---|

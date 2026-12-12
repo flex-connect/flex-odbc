@@ -421,6 +421,9 @@ test is SDK-conformance, not a `--replay` scenario). No high or medium finding
 was withdrawn or left disputed, and no code finding was accepted, so no task
 was queued.
 
+Resolved after the round (2026-12-12): D38 and D41 — see the Decision record at
+the end of this document.
+
 ## Prior findings (D1–D45)
 
 | ID | Status | Evidence |
@@ -462,10 +465,10 @@ was queued.
 | D35 | fixed | `docs/odbc-support.md:81`. |
 | D36 | fixed | `docs/grpc-deployment.md` has no pipe-wire bullet. |
 | D37 | fixed (partial) | Nine agents, four skills, `gate.ps1`; new counts are D51/D52. |
-| D38 | ambiguous | `sdk/src/platform.rs:832,854` accepts `REG_EXPAND_SZ`; `BUILD.md:85` requires `REG_SZ`. |
+| D38 | decided | `REG_EXPAND_SZ` is supported; docs updated 2026-12-12 (Decision record). |
 | D39 | fixed | `docs/odbcinst-config-plan.md:9-11` carries the superseded note. |
 | D40 | fixed | `docs/roadmap.md:22-24` lists the four catalog families with `W`. |
-| D41 | ambiguous | `docs/adr/0003-odbc-object-model.md:29` says no `Query` object while `:68-69` introduces one; no `struct Query` in `sdk/src`. |
+| D41 | decided | No distinct `Query` type; `Statement`-owned lifecycle; ADR 0003 amended 2026-12-12 (Decision record). |
 | D42 | fixed | `DEVELOPMENT.md:1022-1026` lists the cartographer/evaluator agents and four skills. |
 | D43 | fixed | `.claude/rules/wire-protocol.md:31-34,40,58-76`. |
 | D44 | fixed | `.claude/rules/odbc-behavior.md` closes both paths with `free_cursor`, has the `SQLMoreResults` bullet, and uses 61 ids/89 symbols. |
@@ -488,7 +491,7 @@ was queued.
 None. Neither stage classified a code-deviation finding; D38 and D41 are
 questions, not accepted code issues. No task was queued.
 
-## Disputed — human decision required
+## Disputed — human decision required (resolved 2026-12-12)
 
 ### D38 — is `REG_EXPAND_SZ` part of the driver-key contract?
 
@@ -500,8 +503,14 @@ questions, not accepted code issues. No task was queued.
 - **Question:** Is `REG_EXPAND_SZ` part of the supported driver-key contract
   (then ADR 0007 decision 1a and BUILD/DEVELOPMENT must say so), or is `REG_SZ`
   the contract and `sdk/src/platform.rs:832-858` the defect?
-- **Status:** carried from round 2; both stages agree it is ambiguous and no
-  document edit was applied.
+- **Status (2026-12-12):** decided — `REG_EXPAND_SZ` is part of the contract.
+  The host accepts `REG_SZ` and `REG_EXPAND_SZ` for every recognized string
+  value and expands `%VAR%` references; an unresolved reference stays as
+  written, an empty value (including one that expands to empty) is absent, and
+  any other registry type is `IM001` (`sdk/src/platform.rs:811-859`,
+  `sdk/src/error.rs:99-120`). `BUILD.md`, `DEVELOPMENT.md`, ADR 0007, ADR 0008,
+  and `docs/grpc-deployment.md` now say so; no code change. See the Decision
+  record.
 
 ### D41 — does ADR 0003 require a distinct `Query` type?
 
@@ -518,8 +527,14 @@ questions, not accepted code issues. No task was queued.
   `Query` owned by `Statement`; if not, mark the ADR wording as design intent.
   The ADR is also internally inconsistent between `:29` and `:68-69`, which
   must be reconciled either way.
-- **Status:** carried from round 2; both stages agree it is ambiguous and no
-  document edit was applied.
+- **Status (2026-12-12):** decided — no distinct `Query` type is required.
+  The Direct/Prepared/Executed lifecycle is statement-owned state
+  (`Statement.prepared`, `prepared_query`, `direct_executed_query`,
+  `prepared_columns`; `sdk/src/odbc/handles/statement.rs:391-412,603-706`), and
+  `ResultSet`/`Cursor` own result behavior. ADR 0003 decision 2 carries the
+  amendment, its context bullet is past tense, decision 7 and the sequencing
+  item no longer name a `Query` object, and `CLAUDE.md` matches; no code
+  change. See the Decision record.
 
 ## Withdrawn (low, with evidence)
 
@@ -568,3 +583,46 @@ and `design-review.md` remain untracked and ignored (D23).
 - No `docs/deferred.md` entry was closed or added: D46/D47's entry was already
   resolved, and D38/D41 stay recorded in this deliverable.
 - Changed no source code, test, spec, baseline, or configuration.
+
+## Decision record — D38 and D41 (2026-12-12)
+
+The two carried questions were decided by the project owner (main session),
+and the stale side of each contract was updated. No source code, test, spec,
+baseline, or configuration changed.
+
+### D38 — `REG_EXPAND_SZ` is part of the driver-key contract
+
+- **Decision:** the host accepts `REG_SZ` and `REG_EXPAND_SZ` for every
+  recognized string value. A `REG_EXPAND_SZ` value has its `%VAR%` references
+  expanded on read; an unresolved reference stays as written. An empty value,
+  including one that expands to empty, counts as absent. Any other registry
+  type is present-but-unusable (`ConfigError::RegistryType` → `IM001`).
+- **Evidence:** `sdk/src/platform.rs:811-859` reads only the two string kinds
+  and calls `ExpandEnvironmentStringsW` for the expandable one;
+  `sdk/src/config.rs:366-402` treats an empty value as absent;
+  `sdk/src/error.rs:99-120` maps a type error to `IM001`.
+  `docs/sidecar-guide.md:556-557` already stated the contract.
+- **Docs updated:** `BUILD.md:85`, `DEVELOPMENT.md:68`, ADR 0007 decision 1
+  (`:82`) and decision 1a (`:120`), ADR 0007's idle-timeout value (`:384`),
+  ADR 0008 decision 1 (`:65`), and `docs/grpc-deployment.md:58`.
+- **Rationale:** the code path is deliberate and already documented in the
+  sidecar guide; removing expansion would regress a working behavior for no
+  contract benefit.
+
+### D41 — no distinct `Query` type is required
+
+- **Decision:** the Direct/Prepared/Executed lifecycle is `Statement`-owned
+  state, not a separate `Query` type. `ResultSet` and `Cursor` own result
+  behavior; the statement owns its query state, result state, and four
+  implicit descriptors.
+- **Evidence:** `sdk/src/odbc/handles/statement.rs:391-412` declares
+  `prepared`, `prepared_query`, `direct_executed_query`, and
+  `prepared_columns`, and `:603-706` implements the prepare/execute/close
+  transitions over them; there is no `struct Query` in `sdk/src`.
+- **Docs updated:** ADR 0003's context bullet (`:29`) is past tense, decision 2
+  names the query lifecycle as statement-owned and carries the 2026-12-12
+  amendment (`:70-99`), decision 7's parser-error sentence (`:184`), the
+  sequencing item (`:214`), and `CLAUDE.md:263`.
+- **Rationale:** extracting a type would be a no-behavior refactor across the
+  execute/fetch paths; the reviewed split already keeps query lifecycle,
+  result behavior, and descriptor state in separate objects.

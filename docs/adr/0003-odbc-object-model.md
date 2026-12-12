@@ -26,8 +26,10 @@ The host currently has handle objects but no object model for execution:
   `Page`, `Row`, `Cell`, `Column`) directly.
 - `SQLGetData` logic lives in a free-function state machine
   (`sdk/src/odbc/get_data.rs`) that takes `&mut Cursor`.
-- There is no `Query` object. `SQLExecDirect` reads the SQL text and sends it
-  verbatim in `ExecDirectRequest`; `SQLPrepare`/`SQLExecute` are unimplemented.
+- There was no `Query` object when this ADR was accepted: `SQLExecDirect` read
+  the SQL text and sent it verbatim in `ExecDirectRequest`, and
+  `SQLPrepare`/`SQLExecute` were unimplemented. Decision 2's query lifecycle is
+  now `Statement`-owned state (amendment, 2026-12-12).
 - There are no descriptor objects. `SQL_HANDLE_DESC` and `SQLHDESC` exist only
   as constants/aliases; `SQLAllocHandle(SQL_HANDLE_DESC)` is `SQL_ERROR`, and
   the descriptor functions are absent.
@@ -65,13 +67,14 @@ diagnostics and parent token.
 
 ### 2. Domain objects own the behavior
 
-- **`Query`** — the SQL text plus lifecycle state (`Direct`, `Prepared`,
-  `Executed`). `SQLExecDirect` creates a direct query and executes it;
-  `SQLPrepare` creates a prepared query; `SQLExecute` executes it. The query is
-  introduced with the `SQLPrepare`/`SQLExecute` work, not in the foundation
-  change. A future parser error is carried in the query and surfaced at
-  execute, matching the capture that `SQLPrepare` may succeed where
-  `SQLExecute` fails.
+- **Query lifecycle** — the SQL text plus lifecycle state (`Direct`,
+  `Prepared`, `Executed`), owned by `Statement` as its execution state rather
+  than a separate `Query` type. `SQLExecDirect` records and executes a direct
+  query; `SQLPrepare` records the prepared text and its IRD; `SQLExecute`
+  re-runs the prepared text. A direct execution retains its text only while its
+  cursor is live, so `SQLDescribeParam` can parse its markers. A future parser
+  error is carried in the prepared state and surfaced at execute, matching the
+  capture that `SQLPrepare` may succeed where `SQLExecute` fails.
 - **`ResultSet`** — owns the execution's result state: the cursor and the
   shared implementation row descriptor.
 - **`Cursor`** — owns the current `Page`, row position, exhaustion, and the
@@ -84,9 +87,16 @@ diagnostics and parent token.
   are registry handles and can later be bound as a statement's ARD/APD.
 - **`SqlValue` and `convert/`** — the value/type layer, unchanged in role.
 
-`Statement` owns its `Query` (when it exists), its `ResultSet`, and its four
-implicit `Descriptor`s. `Environment` owns the sidecar process; `Connection`
-owns its statements and explicit descriptors.
+`Statement` owns its query lifecycle state (the direct or prepared text and
+the executed flag), its `ResultSet`, and its four implicit `Descriptor`s.
+`Environment` owns the sidecar process; `Connection` owns its statements and
+explicit descriptors.
+
+**Amendment (2026-12-12).** A distinct `Query` type is not required. The
+Direct/Prepared/Executed lifecycle is statement-owned state in
+`sdk/src/odbc/handles/statement.rs`; `ResultSet` and `Cursor` own result
+behavior. The ownership split in this decision — the statement owns its query
+state, result state, and four implicit descriptors — is unchanged.
 
 ### 3. Hybrid data representation
 
@@ -171,8 +181,9 @@ the sidecar. The first form is:
 - Parse and rewrite on the host with a third-party parser, then **re-emit SQL
   text** in `ExecDirectRequest`/`ExecuteRequest`. Sidecars remain SQL
   executors; no protocol change.
-- Parser errors must be carried in the `Query` and surfaced at `SQLExecute`
-  where the capture shows execution-time failure, not at `SQLPrepare`.
+- Parser errors must be carried in the statement's prepared query state and
+  surfaced at `SQLExecute` where the capture shows execution-time failure, not
+  at `SQLPrepare`.
 - Sidecar catalogs currently match normalized SQL text; either the rewritten
   text stays within what they accept or the samples are taught the rewritten
   forms. The golden query tier detects any mismatch.
@@ -200,9 +211,10 @@ later parameter work.
    attributes, one function per PR. The project owner places binding before
    the query lifecycle so bound-column retrieval is complete on the direct
    path first.
-4. **Query lifecycle PRs** — `SQLPrepare` and `SQLExecute` via the `Query`
-   object, the horizontal counterpart to `SQLExecDirect`; `SQLExecDirect`
-   remains the direct path.
+4. **Query lifecycle PRs** — `SQLPrepare` and `SQLExecute` via statement-owned
+   query state (no separate `Query` type; see the amendment in decision 2), the
+   horizontal counterpart to `SQLExecDirect`; `SQLExecDirect` remains the direct
+   path.
 5. **Host SQL pipeline** — parse/rewrite/optimize with SQL-text re-emission,
    after the object model and metadata work; the protobuf-plan alternative is
    a follow-up.

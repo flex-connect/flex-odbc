@@ -260,8 +260,9 @@ entry points); the harness CLI drives the compiled Rust sample. C# tests are in
   `cargo clippy --workspace --all-targets -- -D warnings` must pass.
 - Place host code by object and domain, not by function (ADR 0003):
   `sdk/src/odbc/ffi/` is a thin C-ABI adapter; `Env`/`Dbc`/`Stmt`/`Desc` own
-  identity, lifetime, and diagnostics; `Query`/`ResultSet`/`Cursor` own
-  behavior; conversion is `sdk/src/odbc/convert/`. No module per entrypoint
+  identity, lifetime, and diagnostics; a statement owns its query lifecycle and
+  `ResultSet`/`Cursor` own result behavior; conversion is
+  `sdk/src/odbc/convert/`. No module per entrypoint
   and no object per function — add a method on the owning object and a thin
   FFI adapter. Tests stay flat and domain-named (D16).
 - Do not add the mapped ODBC 2.x alloc/free exports (`SQLAllocEnv`,

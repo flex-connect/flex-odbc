@@ -82,7 +82,10 @@ from the resolved registry driver entry, which is the only source:
   `<dll>\driver.properties`, and no property-file parser. The process current
   directory is never searched.
 
-Every value is `REG_SZ` and an empty string counts as absent:
+Every value is a string: `REG_SZ`, or `REG_EXPAND_SZ` with its `%VAR%`
+references expanded by the host. An empty string (including one that expands to
+empty) counts as absent, and any other registry type makes the configuration
+present-but-unusable (`IM001`):
 
 | Value | Meaning |
 |---|---|
