@@ -246,6 +246,10 @@ jobs:
       - name: Client simulator tests
         run: cargo test -p client-simulator -- --test-threads=1
 
+      - name: Scenario replays
+        shell: pwsh
+        run: .\scripts\replay-scenarios.ps1 -Parallel
+
       - name: E2E replay over the Driver Manager
         shell: pwsh
         run: .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup -ClientSimulator

@@ -2239,7 +2239,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   a catalog call: a PENDING that names the missing function is more honest than
   a PASS that did not execute it.
 
-### 2026-12-02 — DirectQuery trace and fixture are not captured yet — open
+### 2026-12-02 — DirectQuery trace and fixture are not captured yet — resolved (2026-12-12)
 - Found by: coder, while implementing the client simulator
 - Observed: only Import mode is captured. The simulator and fixture schema are
   generic, but there is no DirectQuery `SQL.LOG`, fixture, or expected call
@@ -2249,6 +2249,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: capture a DirectQuery load, extract
   `test-data/power-bi/direct-query/<fixture>.json`, and add it to the simulator
   tests once the capture exists; no code change is expected beyond the fixture.
+- Resolved: the DirectQuery load is captured and extracted to
+  `test-data/power-bi/direct-query/power-bi-directquery.json`; the mock answers
+  its nine statement shapes from `direct-query/direct-query-cases.json`, and
+  `tools/client-simulator/tests/replay_direct.rs` replays it with 0 DIFF and 0
+  FAIL. Bound values are synthesized (the trace prints the value pointer), and
+  the captured row counts are modeled rather than re-evaluated. The
+  catalog/preview threads remain a bounded follow-up, recorded with the Import
+  catalog-thread item above. Spec:
+  `docs/test-specs/phase-4/power-bi-directquery-trace.md`.
 
 ### 2026-12-02 — The DM classifies flex-odbc as ODBC 2.x and remaps date/time/timestamp C types — resolved (pre-connect classification)
 - Found by: architect, while running the first DM-mediated end-to-end demo

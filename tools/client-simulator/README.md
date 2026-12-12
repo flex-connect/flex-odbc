@@ -12,9 +12,10 @@ The simulator has two halves:
   or built DLL) or through the Driver Manager, and reports PASS / DIFF /
   PENDING / FAIL per call.
 
-Scenarios are named fixtures in `test-data/power-bi/scenarios.json`. The first
-entry is Power BI Desktop's Import-mode load of `customers` and `orders`; a
-DirectQuery capture adds a second entry pointing at its own fixture. The tool
+Scenarios are named fixtures in `test-data/power-bi/scenarios.json`. The
+registry holds Power BI Desktop's Import-mode load of `customers` and `orders`
+(`power-bi-import`) and its DirectQuery analytics workload
+(`power-bi-direct-query`, nine parameterized aggregate statements). The tool
 is generic: each scenario replays in its own process, so scenarios can run in
 parallel without sharing the process-global sidecar configuration.
 
@@ -39,8 +40,10 @@ parallel without sharing the process-global sidecar configuration.
 The extractor selects the **last two sessions that execute a table SELECT**
 unless `--thread <id>` is given; `--sessions last-table-selects` names that
 heuristic. For the checked-in Power BI Import capture those are
-`7250-48a4` (orders) and `18f4-66cc` (customers). The session name comes from
-the table in the executed statement.
+`7250-48a4` (orders) and `18f4-66cc` (customers); the session name comes from
+the table in the executed statement. For the DirectQuery capture they are
+`7980-398c` and `25e0-7db0`; no statement matches the simple import shape, so
+the session name stays the thread id.
 
 ## Scenarios
 
@@ -50,7 +53,9 @@ the table in the executed statement.
 {
   "schemaVersion": 1,
   "scenarios": [
-    { "name": "power-bi-import", "fixture": "import/power-bi-import.json" }
+    { "name": "power-bi-import", "fixture": "import/power-bi-import.json" },
+    { "name": "power-bi-direct-query",
+      "fixture": "direct-query/power-bi-directquery.json" }
   ]
 }
 ```
@@ -222,6 +227,24 @@ mode executes `args.sql` as-is, because the point of the DM tier is to exercise
 the real driver path; `--sample-sql` opts into the mapping when the target is
 the CSV sample catalog rather than SQL Server.
 
+## DirectQuery scenario
+
+`test-data/power-bi/direct-query/direct-query-cases.json` models the nine
+DirectQuery statements for the mock sidecar. Each entry has a `name`, a list of
+lowercase `contains` fragments, reference-style `columns`
+(`name`, `typeCode`, `columnSize`, `decimalDigits`, `nullable`), and `rows` of
+cell text. The mock compiles the file in with `include_str!`, normalizes the
+received SQL (lowercase, whitespace collapsed, parameters substituted), and
+answers with the first entry whose fragments all appear; entries are ordered
+most-specific first. Characters the trace prints (`SQLGetData` text such as the
+country revenue sums) are mirrored; fixed numeric values are not printed by the
+DM trace and use the values the sample CSVs produce for the same aggregates.
+No DirectQuery statement maps to `sampleSql`, so the captured SQL reaches the
+mock unchanged and `--check-data` is not used for this scenario.
+
+See `docs/test-specs/phase-4/power-bi-directquery-trace.md` for the captured
+sequence, the two selected threads, and the query table.
+
 ## Wide entrypoints
 
 The capture is Unicode-first: `SQLDriverConnectW`, `SQLExecDirectW`,
@@ -322,11 +345,11 @@ Known limits:
   the harness's `DllDriver` resolves are present.
 - Row-value comparison is opt-in (`--check-data`) and only covers the values
   the trace prints; fixed-target values are reported as bytes/described values.
-- Catalog functions are not replayed (no fixture includes them yet); they are
-  reported PENDING and listed in `knownMissingFunctions`.
-- The scenario manifest currently names only the Import fixture. DirectQuery
-  needs its own capture and fixture; the schema, bind steps, and runner already
-  support it.
+- Catalog functions are not replayed (no fixture includes them as steps); they
+  are reported PENDING and listed in `knownMissingFunctions`.
+- The DirectQuery fixture models its result sets in the mock; the raw trace's
+  catalog/preview threads are not extracted, and bound parameter values are
+  synthesized because the trace prints the value pointer, not the bytes.
 
 ## Tests
 
@@ -340,8 +363,8 @@ cargo test -p client-simulator -- --test-threads=1
   redaction, sample mapping, bind extraction, synthesis, selection), the
   scenario manifest, classification, and the report.
 - `tests/trace_parse.rs` builds a fixture from a synthetic interleaved trace.
-- `tests/replay_direct.rs` replays the checked-in Power BI fixture against the
-  mock sidecar and asserts no DIFF/FAIL and the known PENDING set.
+- `tests/replay_direct.rs` replays both checked-in Power BI fixtures against the
+  mock sidecar and asserts no DIFF/FAIL and each scenario's known PENDING set.
 - `scripts/replay-scenarios.ps1` replays every manifest entry in its own
   process, serially or with `-Parallel`.
 

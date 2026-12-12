@@ -240,9 +240,13 @@ denies anything else.
 
 See `DEVELOPMENT.md` for the tree. `tools/client-simulator/` builds a
 credential-free fixture from a Driver Manager `SQL.LOG` and replays it (direct
-library/DLL, or opt-in `--dm`). Power BI Import:
-`test-data/power-bi/import/power-bi-import.json`
-(`docs/test-specs/phase-4/power-bi-import-trace.md`). Samples share `model` /
+library/DLL, or opt-in `--dm`). Power BI scenarios live in
+`test-data/power-bi/scenarios.json`: Import
+(`test-data/power-bi/import/power-bi-import.json`) and DirectQuery
+(`test-data/power-bi/direct-query/power-bi-directquery.json`, modeled for the
+mock by `direct-query-cases.json`), specified by
+`docs/test-specs/phase-4/power-bi-import-trace.md` and
+`docs/test-specs/phase-4/power-bi-directquery-trace.md`. Samples share `model` /
 `data` / `view` / `backend` / `controller` / `transport` / `server`. Rust is a
 `src/lib.rs` plus `src/main.rs` (`Program.cs` and the Java `Main` are the other
 entry points); the harness CLI drives the compiled Rust sample. C# tests are in

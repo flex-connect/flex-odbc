@@ -377,8 +377,8 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/test_isolation.rs` | 1 | The `ODBC.INI`/driver-key fixture restores its registry root |
 | gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 20 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and CLI usage |
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
-| Client simulator | `tools/client-simulator/src/**` | 51 | Trace parsing, fixture building, scenario manifest, bind extraction, dispatch, SQL selection, classification, report |
-| Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
+| Client simulator | `tools/client-simulator/src/**` | 52 | Trace parsing, fixture building, scenario manifest, bind extraction, dispatch, SQL selection, classification, report |
+| Client simulator | `tools/client-simulator/tests` | 10 | Synthetic interleaved trace and hermetic Power BI Import and DirectQuery fixture replays |
 | C# sample | `samples/csharp-sample/test` | 169 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 140 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
@@ -555,18 +555,21 @@ mock and with `--parameters` against each sidecar.
 
 The client simulator (`tools/client-simulator`) is a separate workspace
 member. `extract` turns a Windows DM `SQL.LOG` into a compact,
-credential-free fixture (see `tools/client-simulator/README.md` and
-`docs/test-specs/phase-4/power-bi-import-trace.md`); `replay` drives the
+credential-free fixture (see `tools/client-simulator/README.md`,
+`docs/test-specs/phase-4/power-bi-import-trace.md`, and
+`docs/test-specs/phase-4/power-bi-directquery-trace.md`); `replay` drives the
 captured sequence directly (linked library or `flex_odbc.dll`) or through
 `odbc32.dll`. Direct replay is hermetic and reuses `SidecarConfig`; missing
 functions and DM-screened calls are PENDING, not failures. The checked-in
-fixture is `test-data/power-bi/import/power-bi-import.json`; the scenario
-registry is `test-data/power-bi/scenarios.json`, and
+fixtures are `test-data/power-bi/import/power-bi-import.json` and
+`test-data/power-bi/direct-query/power-bi-directquery.json`; the mock answers
+the DirectQuery statements from `direct-query/direct-query-cases.json`. The
+scenario registry is `test-data/power-bi/scenarios.json`, and
 `scripts/replay-scenarios.ps1` replays every entry in its own process (serially
-or with `-Parallel`). `tests/replay_direct.rs` replays the Import fixture
-against the mock. DM mode needs a
+or with `-Parallel`). `tests/replay_direct.rs` replays both fixtures against
+the mock. DM mode needs a
 pre-registered DSN; the `E2E tests` job provisions one with
-`scripts/test-dm.ps1 -ClientSimulator` and replays the fixture with
+`scripts/test-dm.ps1 -ClientSimulator` and replays the Import fixture with
 `--sample-sql --strict`. Run the crate tests with
 `cargo test -p client-simulator -- --test-threads=1`.
 

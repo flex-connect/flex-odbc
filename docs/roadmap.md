@@ -569,7 +569,12 @@ documented in `docs/test-specs/phase-4/power-bi-import-trace.md` and replayed by
 required `E2E tests` job runs over the Driver Manager. It records the
 Unicode-first call sequence, the pre-connect `SQLGetInfo` probe, the remaining
 attribute/catalog gap (with `SQLGetFunctions` now landed), and the missing
-catalog functions; it is the diagnostic starting point for this tier.
+catalog functions; it is the diagnostic starting point for this tier. The
+second is the DirectQuery trace
+(`docs/test-specs/phase-4/power-bi-directquery-trace.md`): nine parameterized
+aggregate statements with SLONG/DOUBLE/TIMESTAMP binds, a left outer join with
+grouping, and fetch/get-data over the modeled result sets, replayed direct
+against the mock.
 
 Tracked separately, not in this plan: read timeouts and out-of-band cancellation
 (#1; ADR 0002, landed over gRPC), ODBCINST.INI configuration (#3),
