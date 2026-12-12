@@ -105,7 +105,7 @@ Re-verified 2026-12-12 (finding F15): decision 4's deferral is superseded.
 `supports_output_parameters`, and writes returned cells back through
 `convert::parameter::write_output_parameters` — and #485 shipped
 data-at-execution input through `SQLParamData`/`SQLPutData`. Line numbers in
-this row and note are the 2026-12-12 `origin/main` tree. Only the ODBC 3.8
+this row and note are at base `c1a417c2`, the 2026-12-12 branch point. Only the ODBC 3.8
 streamed kinds (`SQL_PARAM_INPUT_OUTPUT_STREAM`/`SQL_PARAM_OUTPUT_STREAM`) stay
 `HYC00`. The `.claude/rules` half remains open in the 2026-12-12 deferred entry
 (F15) and is covered by the queued proposal
