@@ -737,6 +737,8 @@ queue path.
 and `.claude/commands/queue.md` are harness-guarded. The proposer file carries
 the lane and `touches` rules once the main session applies the rename; the
 remaining progress, lane/worktree, and `/queue next <lane>` edits are in
-`docs/agent-changes/agent-progress-contract.md`, which a main session applies
+`docs/agent-changes/agent-progress-contract.md`, and the checkpoint,
+`-AddTask`, and `-Unblock` retargeting is in
+`docs/agent-changes/queue-checkpoint-command.md`. A main session applies them
 under `.claude/`. The runner briefs and this file carry the contract until
 then, and `docs/deferred.md` keeps the entries open.

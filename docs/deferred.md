@@ -1631,10 +1631,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a main-session change applying the two exact proposals in the same
   commit: `docs/agent-changes/queue-proposer-agent.md` (create the proposer
   brief, delete the planner file) and
-  `docs/agent-changes/queue-control-callers.md` (the four caller edits). Apply
-  after this PR merges and both lanes are quiet; the feeder task
-  `7-queue-feeder` depends on the rename. No driver, wire, or queue-format
-  change.
+  `docs/agent-changes/queue-checkpoint-command.md` (the four caller edits;
+  rechecked against `origin/main` on 2026-12-12 by task
+  `7-agent-queue-command-proposal`, which superseded the
+  `queue-control-callers.md` stub). Apply after this PR merges and both lanes
+  are quiet; the feeder task `7-queue-feeder` depends on the rename. No driver,
+  wire, or queue-format change.
 
 ## Configuration (issue #3)
 

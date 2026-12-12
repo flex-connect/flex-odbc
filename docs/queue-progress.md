@@ -425,10 +425,13 @@ temp-file-plus-move keeps each read valid while the architect writes.
 `.claude/agents/odbc-coder.md`, and `.claude/commands/queue.md` are
 harness-guarded, so the runner brief in `scripts/queue-runner.ps1` and the
 coder brief in `docs/roadmap.md` carry the instruction to the agents, and this
-file is the contract. `docs/agent-changes/agent-progress-contract.md` holds the
-exact before/after edits for those four files (the progress checkpoint, the
-coder sub-stage events, the lane/worktree rules, and the `/queue next <lane>`
-invocation); a main session applies it under `.claude/`, and until then
-`docs/deferred.md` records the entries as open. The proposer rename itself is
+file is the contract. `docs/agent-changes/agent-progress-contract.md` records
+the 2026-12-11 change (the progress checkpoint, the coder sub-stage events, the
+lane/worktree rules, and the `/queue next <lane>` invocation);
+`docs/agent-changes/queue-checkpoint-command.md` is the open record that
+supersedes its command-name sections and holds the checkpoint, `-AddTask`, and
+`-Unblock` retargeting. A main session applies `queue-checkpoint-command.md`
+under `.claude/`, and until then `docs/deferred.md` records that entry as
+open. The proposer rename itself is
 `docs/agent-changes/queue-proposer-agent.md`; until the main session applies it,
 `.claude/agents/queue-planner.md` remains in place.
