@@ -172,7 +172,7 @@ replay that conflicts with `origin/main` is abandoned and the amended tip is
 pushed unchanged, leaving main integration to conflict repair. Every
 replacement records a `tip-replayed` event.
 
-`-SelfTestCheckWait` runs the eleven check-wait self-tests (no queue file or
+`-SelfTestCheckWait` runs the thirteen check-wait self-tests (no queue file or
 network) and exits 0 on success, 1 on failure. `-SelfTestRebalance` runs the
 lane-rebalance self-tests the same way, `-SelfTestLaneWorktree` runs the
 lane-worktree self-tests against a throwaway repo under `%TEMP%`,
@@ -211,7 +211,11 @@ branch's required check contexts with the checks the PR reports. A branch cut
 before a `ci.yml` job rename reports the old names, so the required contexts
 never appear and GitHub holds the PR BLOCKED while every reported check passes;
 delivery then updates the branch once, waits for the new run, and fails with
-the absent context names if they still never report.
+the absent context names if they still never report. Separately, when a check
+fails on a branch that does not contain `origin/main` (its merge-ref run
+predates a main fix), delivery updates the branch once, fast-forwards the lane
+worktree, and waits for the fresh run; an update that fails, or a failure
+after the update, still fails the delivery.
 
 The per-machine, git-ignored `.claude/settings.local.json` must allow Agent,
 Skill, repo-scoped Write/Edit, and git add/commit/checkout/fetch/pull. The
@@ -2009,6 +2013,100 @@ function Sync-DeliveryBranch([string]$Branch) {
     }
 }
 
+# True when the fetched PR head (origin/<branch>) does not contain origin/main.
+# A failed fetch or a missing remote branch is "not behind": there is nothing
+# to update, so it is never treated as an update attempt.
+function Test-BranchBehindBase {
+    param(
+        [string]$Branch,
+        [scriptblock]$Fetch = $null,
+        [scriptblock]$ContainsProbe = $null
+    )
+    if (-not $Fetch) {
+        $Fetch = {
+            [pscustomobject]@{
+                Output = @(& git -C $script:RepoRoot fetch --quiet origin 2>&1)
+                Code   = $LASTEXITCODE
+            }
+        }
+    }
+    if (-not $ContainsProbe) {
+        $ContainsProbe = {
+            param([string]$BranchName)
+            $head = [string](@(& git -C $script:RepoRoot rev-parse --verify --quiet "refs/remotes/origin/$BranchName" 2>$null) | Select-Object -First 1)
+            $base = [string](@(& git -C $script:RepoRoot rev-parse --verify --quiet 'refs/remotes/origin/main' 2>$null) | Select-Object -First 1)
+            if (-not $head -or -not $base) { return $false }
+            & git -C $script:RepoRoot merge-base --is-ancestor 'origin/main' "origin/$BranchName" 2>$null
+            return ($LASTEXITCODE -eq 1)
+        }
+    }
+    $fetched = & $Fetch
+    if ($null -eq $fetched -or [int]$fetched.Code -ne 0) { return $false }
+    return [bool](& $ContainsProbe $Branch)
+}
+
+# A check failure on a branch that does not contain origin/main is a stale
+# base, not a branch failure: GitHub does not re-run a PR's merge-ref checks
+# when main moves. Update the branch once per delivery; an up-to-date branch,
+# or a second failure after an update, is a genuine failure with no update.
+function Get-StaleBaseRefreshDecision {
+    param(
+        [bool]$Behind,
+        [int]$AttemptsUsed,
+        [int]$Limit = 1
+    )
+    if (-not $Behind) {
+        return [pscustomobject]@{ Action = 'fail'; Update = $false; Reason = 'the branch contains origin/main' }
+    }
+    if ($AttemptsUsed -ge $Limit) {
+        return [pscustomobject]@{ Action = 'fail'; Update = $false; Reason = 'the stale-base update was already attempted for this delivery' }
+    }
+    [pscustomobject]@{ Action = 'update'; Update = $true; Reason = '' }
+}
+
+# Run one stale-base refresh: update the PR branch server-side, then
+# fast-forward the lane worktree so the local tip matches the new remote head.
+# Both probes are injected so a failure is deterministic in the self-tests.
+function Invoke-StaleBaseRefresh {
+    param(
+        [string]$PrNumber,
+        [string]$Branch,
+        [scriptblock]$UpdateProbe = $null,
+        [scriptblock]$FastForward = $null
+    )
+    if (-not $UpdateProbe) {
+        $UpdateProbe = {
+            [pscustomobject]@{
+                Output = @(gh pr update-branch $PrNumber 2>&1)
+                Code   = $LASTEXITCODE
+            }
+        }
+    }
+    if (-not $FastForward) {
+        $FastForward = {
+            [pscustomobject]@{
+                Output = @(& git -C $script:RepoRoot pull --ff-only origin $Branch 2>&1)
+                Code   = $LASTEXITCODE
+            }
+        }
+    }
+    $update = & $UpdateProbe
+    if ($null -eq $update -or [int]$update.Code -ne 0) {
+        $text = if ($update) { ((@($update.Output) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ' } else { '' }
+        return [pscustomobject]@{ Ok = $false; Message = ('gh pr update-branch {0} failed: {1}' -f $PrNumber, $text) }
+    }
+    $pull = & $FastForward
+    if ($null -eq $pull -or [int]$pull.Code -ne 0) {
+        $text = if ($pull) { ((@($pull.Output) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })) -join ' ' } else { '' }
+        return [pscustomobject]@{ Ok = $false; Message = ('the lane worktree could not fast-forward to origin/{0}: {1}' -f $Branch, $text) }
+    }
+    [pscustomobject]@{
+        Ok      = $true
+        Message = ''
+        Detail  = ('PR #{0} was behind origin/main: updated the branch and fast-forwarded the lane' -f $PrNumber)
+    }
+}
+
 function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -2086,6 +2184,23 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
             $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
             if ($verdict.Failures.Count -gt 0) {
                 $names = ($verdict.Failures -join ', ')
+                # A failure on a branch that does not contain origin/main is a
+                # stale base, not a branch failure. Update the branch once,
+                # fast-forward the lane, and wait for the fresh merge-ref run.
+                $behind = Test-BranchBehindBase $branch
+                $decision = Get-StaleBaseRefreshDecision -Behind $behind -AttemptsUsed ([int]$script:StaleBaseRefreshesUsed)
+                if ($decision.Update) {
+                    $script:StaleBaseRefreshesUsed = [int]$script:StaleBaseRefreshesUsed + 1
+                    $refresh = Invoke-StaleBaseRefresh -PrNumber $PrNumber -Branch $branch
+                    if (-not $refresh.Ok) {
+                        Write-RunnerLog ('    PR #{0}: checks failed - {1}; stale-base update failed: {2}' -f $PrNumber, $names, $refresh.Message)
+                        Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}; stale-base update failed: {2}' -f $PrNumber, $names, $refresh.Message)
+                        return $false
+                    }
+                    Write-RunnerLog ('    PR #{0}: {1}' -f $PrNumber, $refresh.Detail)
+                    Add-DeliveryProgress $TaskId 'branch-updated' $refresh.Detail
+                    break
+                }
                 Write-RunnerLog ('    PR #{0}: checks failed - {1}' -f $PrNumber, $names)
                 Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $names)
                 return $false
@@ -2304,6 +2419,8 @@ Generated by the task queue.
             if ($opened) { Write-RunnerLog ('    PR #{0} opened' -f $prNumber) }
             Write-RunnerLog ('pr-submitted - PR #{0} submitted' -f $prNumber)
 
+            # One stale-base refresh per delivery, shared by both waits below.
+            $script:StaleBaseRefreshesUsed = 0
             if (-not (Wait-ForChecks $prNumber $TaskId)) { throw "checks failed for PR #$prNumber" }
 
             $missing = @(Get-MissingRequiredChecks $prNumber)
@@ -3087,6 +3204,40 @@ function Invoke-CheckWaitSelfTests {
     $missing = @(Get-MissingCheckContexts -Required @('Build') -Reported @())
     Assert-CwEqual ($missing -join ',') 'Build' 'required-contexts-compared' 'an empty rollup misses every context'
     Write-Host 'PASS required-contexts-compared'
+
+    # --- stale-base-refresh-decision ---------------------------------------
+    $decision = Get-StaleBaseRefreshDecision -Behind $true -AttemptsUsed 0
+    Assert-CwEqual $decision.Action 'update' 'stale-base-refresh-decision' 'behind and not attempted updates'
+    Assert-CwTrue ([bool]$decision.Update) 'stale-base-refresh-decision' 'behind and not attempted must set Update'
+    $decision = Get-StaleBaseRefreshDecision -Behind $false -AttemptsUsed 0
+    Assert-CwEqual $decision.Action 'fail' 'stale-base-refresh-decision' 'up to date fails without an update'
+    Assert-CwTrue (-not $decision.Update) 'stale-base-refresh-decision' 'up to date must not update'
+    $decision = Get-StaleBaseRefreshDecision -Behind $true -AttemptsUsed 1
+    Assert-CwEqual $decision.Action 'fail' 'stale-base-refresh-decision' 'a second failure fails without a second update'
+    Assert-CwTrue (-not $decision.Update) 'stale-base-refresh-decision' 'an already-attempted branch must not update again'
+    Write-Host 'PASS stale-base-refresh-decision'
+
+    # --- stale-base-update-fails -------------------------------------------
+    $calls = @{ Update = 0; FastForward = 0 }
+    $updateProbe = { $calls.Update = $calls.Update + 1; [pscustomobject]@{ Output = @('update-branch: boom'); Code = 1 } }
+    $fastForward = { $calls.FastForward = $calls.FastForward + 1; [pscustomobject]@{ Output = @(); Code = 0 } }
+    $refresh = Invoke-StaleBaseRefresh -PrNumber '42' -Branch 'fix/stale' -UpdateProbe $updateProbe -FastForward $fastForward
+    Assert-CwTrue (-not $refresh.Ok) 'stale-base-update-fails' 'a failed update fails the refresh'
+    Assert-CwTrue ($refresh.Message -match 'boom') 'stale-base-update-fails' 'the update error is carried'
+    Assert-CwEqual $calls.Update 1 'stale-base-update-fails' 'the update probe runs once, no retry'
+    Assert-CwEqual $calls.FastForward 0 'stale-base-update-fails' 'no fast-forward after a failed update'
+    $calls = @{ Update = 0; FastForward = 0 }
+    $updateProbe = { $calls.Update = $calls.Update + 1; [pscustomobject]@{ Output = @('updated'); Code = 0 } }
+    $fastForward = { $calls.FastForward = $calls.FastForward + 1; [pscustomobject]@{ Output = @('cannot fast-forward'); Code = 1 } }
+    $refresh = Invoke-StaleBaseRefresh -PrNumber '42' -Branch 'fix/stale' -UpdateProbe $updateProbe -FastForward $fastForward
+    Assert-CwTrue (-not $refresh.Ok) 'stale-base-update-fails' 'a failed fast-forward fails the refresh'
+    Assert-CwTrue ($refresh.Message -match 'cannot fast-forward') 'stale-base-update-fails' 'the fast-forward error is carried'
+    Assert-CwEqual $calls.Update 1 'stale-base-update-fails' 'the update probe runs once, no retry'
+    Assert-CwEqual $calls.FastForward 1 'stale-base-update-fails' 'the fast-forward runs once, no retry'
+    $refresh = Invoke-StaleBaseRefresh -PrNumber '42' -Branch 'fix/stale' -UpdateProbe { [pscustomobject]@{ Output = @(); Code = 0 } } -FastForward { [pscustomobject]@{ Output = @(); Code = 0 } }
+    Assert-CwTrue ($refresh.Ok) 'stale-base-update-fails' 'a clean update succeeds'
+    Assert-CwTrue ($refresh.Detail -match 'behind origin/main') 'stale-base-update-fails' 'the success detail names the stale base'
+    Write-Host 'PASS stale-base-update-fails'
 }
 
 # Deterministic rebalance cases: no queue file or network.
