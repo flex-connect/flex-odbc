@@ -3121,7 +3121,8 @@ impl DriverApi for DllDriver {
         string_length: SQLINTEGER,
     ) -> SQLRETURN {
         // SAFETY: the statement handle is live and ValuePtr is forwarded as
-        // captured; SQLSetStmtAttr ignores the trailing length pointer.
+        // captured; the trailing pointer is the harness's shared five-argument
+        // StmtAttrFn convention, not an SQLSetStmtAttr length argument.
         unsafe { (self.set_stmt_attr)(stmt, attribute, value, string_length, std::ptr::null_mut()) }
     }
 

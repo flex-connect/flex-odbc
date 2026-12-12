@@ -432,7 +432,7 @@ fn dispatch(
             let dbc = handle(state, &step.args.handle)?;
             Ok(Actual::code(backend.disconnect(dbc)))
         }
-        "SQLSetConnectAttrW" => {
+        "SQLSetConnectAttr" | "SQLSetConnectAttrW" => {
             let dbc = handle(state, &step.args.handle)?;
             let attribute = step
                 .args
@@ -444,7 +444,7 @@ fn dispatch(
                 backend.set_connect_attr(dbc, attribute, value, length),
             ))
         }
-        "SQLSetStmtAttrW" => {
+        "SQLSetStmtAttr" | "SQLSetStmtAttrW" => {
             let stmt = handle(state, &step.args.handle)?;
             let attribute = step
                 .args
@@ -1024,7 +1024,7 @@ mod tests {
     fn pending_reasons_distinguish_missing_exports_from_wide_thunks() {
         // Exported but direct replay does not dispatch it, ANSI or wide.
         assert!(pending_reason("SQLCopyDesc").contains("not dispatched"));
-        assert!(pending_reason("SQLSetConnectAttrW").contains("not dispatched"));
+        assert!(pending_reason("SQLGetDiagRecW").contains("not dispatched"));
         assert!(pending_reason("SQLTablesW").contains("SQLTablesW"));
         assert!(pending_reason("SQLMoreResults").contains("not dispatched"));
         // The W form is absent but its ANSI base is exported.

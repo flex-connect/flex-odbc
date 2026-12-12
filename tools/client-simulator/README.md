@@ -274,8 +274,8 @@ checked-in `sdk/abi-tests/exported-symbols.txt`, which the ABI export test and
 optional second token `direct` marks a call direct replay dispatches. Blank lines and `#` comment lines are ignored. The
 simulator derives:
 
-- ANSI exports — every symbol not ending in `W` (61 of 91).
-- Dispatch calls — every symbol marked `direct` (18).
+- ANSI exports — every symbol not ending in `W` (62 of 92).
+- Dispatch calls — every symbol marked `direct` (22).
 
 PENDING reasons are reported against this checked-in list, not a runtime DLL
 probe.
@@ -339,7 +339,7 @@ Known limits:
   record (for example 12 of 45 `SQLColAttributeW` per connection, 11/8
   `SQLGetData`, 2/1 `SQLFetch`, 2 `SQLGetInfoW`, and the orders connect). They
   execute but are not asserted, and the summary prints
-  `PASS 222 (53 unasserted: captured EXIT lost)  DIFF 0  PENDING 6  FAIL 0`.
+  `PASS 226 (53 unasserted: captured EXIT lost)  DIFF 0  PENDING 2  FAIL 0`.
 - DLL mode uses the harness's fixed symbol table, so a DLL missing an expected
   export fails at load rather than reporting that call PENDING. All 51 symbols
   the harness's `DllDriver` resolves are present.
