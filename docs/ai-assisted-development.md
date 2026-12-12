@@ -266,9 +266,14 @@ The repository is public and the workflow has to be safe by construction.
   resolved or explicitly deferred. The model never merges its own work.
 - **Permissions are an allowlist.** A `claude -p` process may use only the
   tools allowed in `.claude/settings.local.json`: `Agent`, `Skill`,
-  repo-scoped `Write`/`Edit`, and `git add`/`commit`/`checkout`/`fetch`/`pull`.
-  Anything else, including `git push`, is denied. Mechanically, that is why the
-  runner does delivery from the shell.
+  repo-scoped `Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, and
+  the queue scripts it calls, named in both spellings Claude Code matches
+  literally: `PowerShell(.\scripts\queue-control.ps1:*)` and
+  `PowerShell(scripts\queue-control.ps1:*)` for the architect's checkpoints and
+  the operator's mutations, plus `PowerShell(.\scripts\queue-proposer.ps1:*)`
+  and `PowerShell(scripts\queue-proposer.ps1:*)` for proposals. Anything else,
+  including `git push`, is denied. Mechanically, that is why the runner does
+  delivery from the shell.
 - **A denied action is not laundered.** If one agent is denied an operation,
   it comes back to me as a question. It is never forwarded to another agent or
   another session to perform on its behalf.
