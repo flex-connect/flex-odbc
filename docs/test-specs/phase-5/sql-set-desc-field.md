@@ -372,15 +372,16 @@ the shared character-field path in a way that changes `SQLSetDescFieldW`.
 
 ## Host rule: `SQL_DESC_DATA_PTR` consistency check (`HY021`)
 
-Scope: this slice implements only the check triggered by a
-`SQL_DESC_DATA_PTR` write, and only its type and octet-length parts. The
-SQLSetDescRec list's datetime/interval-code, precision, and scale bullets are
-out of scope for this slice even though the host record carries precision and
-scale; they remain recorded in `docs/deferred.md`. The check belongs to the
-descriptor's
-set path, not to one export: `SQLSetDescField` and `SQLSetDescFieldW` pointer
-writes share it, and the later `SQLSetDescRec` and `SQLCopyDesc` tasks reuse
-the same helper.
+Scope: the check triggered by a `SQL_DESC_DATA_PTR` write, and by a
+`SQLCopyDesc` target record that presents one, now covers the type and
+octet-length rules plus three of the SQLSetDescRec "Consistency Checks"
+bullets: the datetime/interval code, numeric precision/scale, and seconds
+precision. The fourth bullet (interval leading precision) has no effective
+value in this host and cannot fire (below). `SQLSetDescRec` runs the same value
+rules on its incoming `Type`/`SubType`/`Length`/`Precision`/`Scale`. The check
+belongs to the descriptor's set path, not to one export: `SQLSetDescField` and
+`SQLSetDescFieldW` pointer writes share the record path, `SQLSetDescRec` calls
+the value core directly, and `SQLCopyDesc` reuses the record path.
 
 Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
 
@@ -417,6 +418,93 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
   `OCTET_LENGTH` is unset, no length comparison is made. SQLSRV32 accepts the
   mismatch, so this part is a host interpretation pinned by the host-only
   oracle (conflict 9).
+- **Check order.** The type-validity rule and the octet-length rule run first,
+  in that order. The new bullets then run in the reference's listed order:
+  (1) datetime/interval code, (2) numeric precision/scale, (3) seconds
+  precision, (4) interval leading precision (not enforceable, below). Every
+  failure is `HY021`; the first failing rule decides the outcome, and the
+  record is undefined afterwards.
+- **Consistency bullet (1): datetime/interval code.** Applies when the
+  effective `SQL_DESC_TYPE` reads as `SQL_DATETIME` (9) or `SQL_INTERVAL`
+  (10) - a stored/effective type of 9 or 10, or a concise datetime/interval
+  type (91, 92, 93, 101-113) whose verbose type is 9 or 10. The declared code
+  is the record's `SQL_DESC_DATETIME_INTERVAL_CODE` override; for
+  `SQLSetDescRec`, the incoming `SubType` is the declared value when `Type` is
+  9 or 10; otherwise the code the host already derives from the effective
+  concise type (91/92/93 -> 1/2/3; 101-113 -> 1..13). A stored type of 9 or 10
+  with no source derives 0, so the code is never absent and is never skipped.
+  `SQL_DATETIME` accepts only `SQL_CODE_DATE` (1), `SQL_CODE_TIME` (2), and
+  `SQL_CODE_TIMESTAMP` (3). `SQL_INTERVAL` accepts only `SQL_CODE_YEAR` (1)
+  through `SQL_CODE_YEAR_TO_MONTH` (13). Any other code, including 0, is
+  `HY021`. The reference does not require the code to match the concise
+  datetime type; only membership is checked.
+- **Consistency bullet (2): numeric precision and scale.** Applies when the
+  declared type (the effective concise type on the record path, the incoming
+  `Type` for `SQLSetDescRec`) is an exact or approximate numeric type. The
+  declared precision is the record's `SQL_DESC_PRECISION` override, else the
+  APD/IPD parameter binding's `ColumnSize`, else absent; for `SQLSetDescRec`,
+  the incoming `Precision` is the declared value. The declared scale is the
+  record's `SQL_DESC_SCALE` override, else the APD/IPD parameter binding's
+  `DecimalDigits`, else absent; for `SQLSetDescRec`, the incoming `Scale` is
+  the declared value. A declared precision of 0 is the C API's unset/default
+  value (the host's records and bindings use it when the application names no
+  precision), so it is accepted for every numeric type and makes no range
+  comparison; a negative precision is `HY021`. An absent value is skipped,
+  exactly as the length rule skips an unset `OCTET_LENGTH`.
+  Recognized numeric types and ranges (precision; scale):
+  - `SQL_NUMERIC` (2), `SQL_DECIMAL` (3), `SQL_C_NUMERIC` (2): 1..=38;
+    0..=38 and scale <= precision.
+  - `SQL_TINYINT` (-6), `SQL_C_STINYINT` (-26), `SQL_C_UTINYINT` (-28):
+    1..=3; 0.
+  - `SQL_SMALLINT` (5), `SQL_C_SSHORT` (-15), `SQL_C_USHORT` (-17): 1..=5; 0.
+  - `SQL_INTEGER` (4), `SQL_C_SLONG` (-16), `SQL_C_ULONG` (-18): 1..=10; 0.
+  - `SQL_BIGINT` (-5), `SQL_C_SBIGINT` (-25): 1..=19; 0.
+  - `SQL_C_UBIGINT` (-27): 1..=20; 0.
+  - `SQL_REAL` (7), `SQL_C_FLOAT` (7): 1..=24 (binary precision); the scale
+    is undefined and not checked.
+  - `SQL_FLOAT` (6): 1..=53 (the reference lets the driver choose 24 or 53);
+    the scale is undefined and not checked.
+  - `SQL_DOUBLE` (8), `SQL_C_DOUBLE` (8): 1..=53 (binary precision); the
+    scale is undefined and not checked.
+  - `SQL_BIT` (-7) and `SQL_C_BIT` (-7) are not numeric for this rule:
+    `SQL_DESC_PRECISION`/`SQL_DESC_SCALE` are undefined for a single bit, so
+    neither field is checked.
+  A positive precision above the type's maximum, a negative precision, a
+  decimal/numeric scale below 0 or above 38, a decimal/numeric scale above a
+  positive precision, and a nonzero scale on an exact integer type are
+  `HY021`. The bounds are grounded in the reference and the driver's declared
+  catalog: 38 is the `SQLGetTypeInfo` DECIMAL column size and maximum scale
+  (the reference marks the decimal maximum driver-defined); 19/20 are the
+  reference's signed/unsigned `SQL_BIGINT` precision; 24/53 are the
+  `SQL_REAL`/`SQL_DOUBLE` binary precisions and the `SQL_FLOAT` 24-or-53
+  choice; 3/5/10 are the `SQL_TINYINT`/`SQL_SMALLINT`/`SQL_INTEGER` digit
+  counts; 0 is the raw unset precision. No wider decimal or bigint value is
+  accepted.
+- **Consistency bullet (3): seconds precision.** Applies when the effective
+  concise type is a time or timestamp type, or an interval type with a
+  seconds component: `SQL_TYPE_TIME`/`SQL_C_TYPE_TIME` (92),
+  `SQL_TYPE_TIMESTAMP`/`SQL_C_TYPE_TIMESTAMP` (93), `SQL_INTERVAL_SECOND`
+  (106), `SQL_INTERVAL_DAY_TO_SECOND` (110), `SQL_INTERVAL_HOUR_TO_SECOND`
+  (112), and `SQL_INTERVAL_MINUTE_TO_SECOND` (113). The declared value is the
+  same effective `SQL_DESC_PRECISION` source as bullet (2) (the incoming
+  `Precision` for `SQLSetDescRec`); an absent value is skipped. The valid
+  seconds precision is 0..=9; any value outside it is `HY021`. The reference
+  gives a default of 6 but no explicit maximum, and the C
+  `TIMESTAMP_STRUCT.fraction` / `SQL_INTERVAL_STRUCT.fraction` member is a
+  32-bit unsigned integer, so nine fractional digits is the narrowest
+  reference-grounded bound; a wider value is rejected rather than accepted.
+  Interval types without a `SECOND` field (YEAR through MINUTE,
+  `DAY_TO_HOUR`, `DAY_TO_MINUTE`, `HOUR_TO_MINUTE`) have no seconds precision
+  and are not checked.
+- **Consistency bullet (4): interval leading precision - not enforceable.**
+  The reference verifies `SQL_DESC_DATETIME_INTERVAL_PRECISION` when the
+  concise type is an interval. In this host that field's identifier is 26,
+  which is classified as the `SQL_DESC_ROWS_PROCESSED_PTR` header (conflict
+  18): no record stores a leading precision, and `SQLSetDescRec` has no
+  leading-precision argument. The bullet therefore has no effective value and
+  can never fire. This slice does not add the field, change identifier 26, or
+  widen any check to compensate; the residual is narrowed to this
+  unenforceable bullet in `docs/deferred.md`.
 - **Null pointer.** A null `DATA_PTR` is still a write and runs the check
   ("whenever an application passes in a value"); a fresh record
   (`SQL_C_DEFAULT`, no declared length) passes. The ARD unbind and the
@@ -431,6 +519,43 @@ Shared-helper contract (`Descriptor` method, e.g. `check_data_ptr_record`):
 - **Wide.** `SQLSetDescFieldW` pointer writes reach the same set path, so the
   check applies there with identical rules. No character-field behavior of the
   landed `SQLSetDescFieldW` changes.
+
+### Executable oracle: shared-helper unit tests
+
+No new capture: SQLSRV32 accepts an inconsistent record, so the
+reference-derived bullets have a host-only oracle. The coder adds one valid
+and one invalid case per enforceable bullet to `sdk/src/odbc/descriptor.rs`.
+Each case uses an explicitly allocated application descriptor so the
+type-validity and octet-length rules pass; each expected failure is
+`DescriptorSetError::InconsistentData` (`HY021`). The calls pass `Some(1)` for
+the data pointer, `Some(2)` for the octet-length pointer, and `Some(3)` for
+the indicator pointer.
+
+| Case | `set_desc_rec` arguments | Expected |
+| --- | --- | --- |
+| bullet-1 valid | `1, SQL_DATETIME, SQL_CODE_TIMESTAMP, 16, 0, 0` | `Ok(())` |
+| bullet-1 invalid | `1, SQL_DATETIME, 4, 16, 0, 0` | `Err(InconsistentData)` |
+| bullet-2 valid | `1, SQL_C_NUMERIC, 0, 16, 10, 2` | `Ok(())` |
+| bullet-2 invalid | `1, SQL_C_NUMERIC, 0, 16, 10, 11` | `Err(InconsistentData)` |
+| bullet-3 valid | `1, SQL_C_TYPE_TIMESTAMP, 0, 16, 3, 0` | `Ok(())` |
+| bullet-3 invalid | `1, SQL_C_TYPE_TIMESTAMP, 0, 16, 10, 0` | `Err(InconsistentData)` |
+| bullet-4 | no case | never fires |
+
+The existing helper tests stay green unchanged, because none of them
+establishes a value the new bullets reject:
+`set_desc_rec_writes_the_record_fields_and_grows_the_count` (C_CHAR, not
+numeric), `set_desc_rec_stores_numeric_precision_and_scale` (numeric 10/2),
+`set_desc_rec_null_data_ptr_unbinds_and_drops_the_count` (C_CHAR),
+`set_desc_rec_accepts_a_consistent_fixed_length_record` (C_SLONG with the
+accepted unset precision 0 and scale 0),
+`set_desc_rec_rejects_inconsistent_type_and_length` (type/length errors run
+first), `set_desc_rec_accepts_verbose_datetime_and_interval_type_codes`
+(9/3 and 10/1), `set_desc_rec_stores_and_derives_datetime_and_interval_subtypes`,
+`set_desc_rec_ignores_subtype_for_a_non_datetime_type`,
+`set_desc_rec_checks_ipd_records_and_does_not_store_data_ptr` (SQL_INTEGER,
+unset precision, scale 0), and the `data_ptr_check_*` / `copying_*` helper
+tests (no precision or scale is established on their records, so bullets (2)
+and (3) are skipped).
 
 ## Host rule: writable record fields (field-set extension)
 

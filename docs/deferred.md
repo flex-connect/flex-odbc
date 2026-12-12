@@ -4074,10 +4074,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `2-sql-copy-desc-usable-binding`): the copy runs the same
   `check_data_ptr_record` helper on each copied record that presents
   `SQL_DESC_DATA_PTR`, after the target IRD `HY016` and source IRD `HY007`
-  gates. The SQLSetDescRec consistency list's datetime/interval-code,
-  precision, and scale bullets are still deferred: the host record carries
-  precision and scale, but the check implements only the type and octet-length
-  parts.
+  gates.
+- Resolved for the consistency bullets (2026-12-12): the shared value core
+  implements the datetime/interval code, numeric precision/scale, and seconds
+  precision rules for the record path and `SQLSetDescRec`, in the reference's
+  listed order after the type and octet-length rules. The fourth bullet
+  (interval leading precision) stays unenforceable: identifier 26 is the
+  `SQL_DESC_ROWS_PROCESSED_PTR` header (conflict 18), no record stores a leading
+  precision, and `SQLSetDescRec` has no such argument. Only that bullet is
+  deferred.
 
 ## SQLSetDescFieldW (Phase 5)
 
