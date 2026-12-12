@@ -88,8 +88,12 @@ public final class ResultProjection {
         throw new IllegalStateException("unknown cell type: " + cell);
     }
 
-    public static Row toRow(DataRow row) {
-        Row.Builder projected = Row.newBuilder();
+    /**
+     * Project one row with its 1-based static-snapshot bookmark; 0 means the
+     * row has none (a forward-only row).
+     */
+    public static Row toRow(DataRow row, long bookmark) {
+        Row.Builder projected = Row.newBuilder().setBookmark(bookmark);
         for (DataCell cell : row.cells()) {
             projected.addCells(toCell(cell));
         }
@@ -101,8 +105,9 @@ public final class ResultProjection {
             .setHasMore(page.hasMore())
             .setFirstRow(page.firstRow())
             .setRowCount(page.rowCount());
-        for (DataRow row : page.rows()) {
-            projected.addRows(toRow(row));
+        for (int index = 0; index < page.rows().size(); index++) {
+            long bookmark = page.firstRow() > 0 ? page.firstRow() + index : 0;
+            projected.addRows(toRow(page.rows().get(index), bookmark));
         }
         return projected.build();
     }

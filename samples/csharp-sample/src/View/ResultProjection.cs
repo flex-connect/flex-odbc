@@ -74,9 +74,13 @@ public static class ResultProjection
         return new Cell { Null = false, Value = value };
     }
 
-    public static Row ToRow(DataRow row)
+    /// <summary>
+    /// Project one row with its 1-based static-snapshot bookmark; 0 means the
+    /// row has none (a forward-only row).
+    /// </summary>
+    public static Row ToRow(DataRow row, ulong bookmark)
     {
-        var projected = new Row();
+        var projected = new Row { Bookmark = bookmark };
         foreach (DataCell cell in row.Cells)
         {
             projected.Cells.Add(ToCell(cell));
@@ -92,9 +96,12 @@ public static class ResultProjection
             FirstRow = page.FirstRow,
             RowCount = page.RowCount,
         };
-        foreach (DataRow row in page.Rows)
+        for (int index = 0; index < page.Rows.Count; index++)
         {
-            projected.Rows.Add(ToRow(row));
+            ulong bookmark = page.FirstRow > 0
+                ? page.FirstRow + (ulong)index
+                : 0;
+            projected.Rows.Add(ToRow(page.Rows[index], bookmark));
         }
         return projected;
     }

@@ -119,6 +119,8 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
 fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> {
     let static_supported =
         handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
+    let bookmarks_supported =
+        static_supported && handles::get_env(dbc.env).is_some_and(|env| env.supports_bookmarks());
     let static_bits = if static_supported { SQL_SO_STATIC } else { 0 };
     let fetch_direction = SQL_FD_FETCH_NEXT
         | if static_supported {
@@ -127,6 +129,19 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
                 | SQL_FD_FETCH_PRIOR
                 | SQL_FD_FETCH_ABSOLUTE
                 | SQL_FD_FETCH_RELATIVE
+        } else {
+            0
+        }
+        | if bookmarks_supported {
+            SQL_FD_FETCH_BOOKMARK
+        } else {
+            0
+        };
+    let cursor_attributes1 = SQL_CA1_NEXT
+        | SQL_CA1_ABSOLUTE
+        | SQL_CA1_RELATIVE
+        | if bookmarks_supported {
+            SQL_CA1_BOOKMARK
         } else {
             0
         };
@@ -141,7 +156,7 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
         SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 => InfoValue::Integer(SQL_CA1_NEXT),
         SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 => InfoValue::Integer(cursor_attributes2),
         SQL_STATIC_CURSOR_ATTRIBUTES1 => InfoValue::Integer(if static_supported {
-            SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE
+            cursor_attributes1
         } else {
             0
         }),

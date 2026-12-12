@@ -1568,7 +1568,7 @@ All are appended to `FetchScenarios.cs`, are `flex` / `portable`, and use
 | `bind_bookmark_variable_short_length` | A VARIABLE bookmark buffer other than 8 bytes is `HY090` | `SQL_ERROR`/`HY090` at bind | bind `SQL_SUCCESS`; fetch `22001` (deviation) |
 | `bind_bookmark_variable_forward_only` | A forward-only cursor has no bookmark: the bound cell is `SQL_NULL_DATA` | `SQL_SUCCESS`; indicator `SQL_NULL_DATA` | `SQL_ERROR`/`07009` (deviation) |
 | `fetch_scroll_static_bookmark_roundtrip` | Bind column 0, fetch row 1 for its bookmark, point `FETCH_BOOKMARK_PTR` at it, fetch by bookmark, get row 1 | `SQL_SUCCESS` twice; `SQLGetData(1)` = "1" | same |
-| `fetch_scroll_static_bookmark_offset` | Bookmark row 1 + offset 1 starts row 2 (rowset 2) | `SQL_SUCCESS`; `SQLGetData(1)` = "2" | same |
+| `fetch_scroll_static_bookmark_offset` | Bookmark row 1 + offset 1 starts row 2 (rowset 2) | `SQL_SUCCESS`; `SQLGetData(1)` = `HYC00` (block rowset, `SQL_GD_BLOCK` unadvertised) | `SQL_SUCCESS`; `SQLGetData(1)` = "2" (deviation) |
 | `fetch_scroll_static_bookmark_null_ptr` | A null `FETCH_BOOKMARK_PTR` is `HY111` | `SQL_ERROR`/`HY111` | same |
 | `fetch_scroll_static_bookmark_zero` | Bookmark 0 is `HY111` | `SQL_ERROR`/`HY111` | same |
 | `fetch_scroll_static_bookmark_out_of_range` | Bookmark 99 is `HY111` | `SQL_ERROR`/`HY111` | same |
@@ -1588,24 +1588,20 @@ cell). The capture and the replay record only `{column, indicator}` for a
 column-0 binding, because the bookmark bytes and length are driver-defined.
 `set_use_bookmarks_on` was widened to set VARIABLE and read the value back.
 
-Replayed green today (3):
+Replayed (11). These match the capture and run green:
 
 - `set_use_bookmarks_prepared` — `HY011` on both.
 - `get_data_bookmark_off` — `07009` on both.
 - `get_info_bookmark_support` — all three calls succeed on both; the values
   are driver-specific and are not matched.
+- `set_use_bookmarks_on`, `set_use_bookmarks_fixed`,
+  `fetch_scroll_static_bookmark_roundtrip`, `fetch_scroll_static_bookmark_null_ptr`,
+  `fetch_scroll_static_bookmark_zero`, `fetch_scroll_static_bookmark_out_of_range`,
+  `get_data_bookmark_variable`, `extended_fetch_bookmark_invalid` — the capture
+  agrees with the flex expectation in each.
 
-`PENDING_REPLAY` (17), with each scenario's outcome:
-
-- Pending the Phase 9 implementation (the mock does not yet advertise
-  bookmarks): `set_use_bookmarks_on`, `set_use_bookmarks_fixed`,
-  `fetch_scroll_static_bookmark_roundtrip`, `fetch_scroll_static_bookmark_offset`,
-  `fetch_scroll_static_bookmark_null_ptr`, `fetch_scroll_static_bookmark_zero`,
-  `fetch_scroll_static_bookmark_out_of_range`, `get_data_bookmark_variable`,
-  `extended_fetch_bookmark_invalid`. The capture agrees with the flex
-  expectation in each.
-- Pending the implementation plus a capture deviation (the capture is never
-  the host expectation):
+`PENDING_REPLAY` (9), each a capture deviation because the capture is never
+the host expectation:
 
 | Scenario | Flex outcome | Capture outcome |
 | --- | --- | --- |
@@ -1616,11 +1612,15 @@ Replayed green today (3):
 | `bind_bookmark_variable_short_length` | bind `HY090` | bind `SQL_SUCCESS`, fetch `22001` |
 | `bind_bookmark_variable_forward_only` | fetch writes `SQL_NULL_DATA` | fetch `07009` |
 | `fetch_scroll_static_bookmark_forward_only` | `HY106` | `HY111` |
+| `fetch_scroll_static_bookmark_offset` | `SQLFetchScroll` `SQL_SUCCESS`; `SQLGetData(1)` `HYC00` (block rowset, `SQL_GD_BLOCK` unadvertised) | `SQL_SUCCESS`; `SQLGetData(1)` = "2" |
 | `get_data_bookmark_wrong_target` | `HY003` | `07006` |
 
 `PENDING_REPLAY` is checked before the call-mapping and capture policy, so
 these stay pending deliberately; none is an expected-outcome change to make
-code pass.
+code pass. The offset scenario is the same ADR 0010 decision 5 gap as
+`fetch_scroll_get_data_scrollable_rowset_two`: SQLSRV32 supports block
+`SQLGetData` on a scrollable rowset, while flex keeps `SQL_GD_BLOCK`
+unadvertised and returns `HYC00`.
 
 ### Conflicts and coverage gaps
 
@@ -1646,16 +1646,30 @@ code pass.
   orientation on a forward-only cursor and `HY111` for an invalid bookmark.
   SQLSRV32 validates the literal bookmark first and returns `HY111`; flex
   returns `HY106` (orientation gate before the pointer), per decision 12.
+- **Block `SQLGetData` on the offset scenario.**
+  `fetch_scroll_static_bookmark_offset` uses a rowset of 2 and then
+  `SQLGetData(1)`. SQLSRV32 supports block `SQLGetData` on a scrollable
+  rowset; flex keeps `SQL_GD_BLOCK` unadvertised and returns `HYC00` (ADR 0010
+  decision 5), the same deviation as
+  `fetch_scroll_get_data_scrollable_rowset_two`.
 - **Broader variable-bookmark truncation.** The SQLGetData comment says a
   variable bookmark truncated by `SQLGetData` warns `01004`, while one
   truncated by `SQLFetch`/`SQLFetchScroll` is `SQL_ERROR`/`22001`. No scenario
   binds a max-length bookmark and then truncates a longer one, because the
-  bookmark is the protocol's 8-byte maximum; this is host-only coverage.
+  bookmark is the protocol's 8-byte maximum; host-only coverage is in
+  `test-harness/tests/statement_bookmarks.rs`.
 - **Fixed-bookmark success and `SQLExtendedFetch` success.** SQLSRV32 rejects
   every fixed-bookmark bind (both `SQL_C_ULONG` and `SQL_C_BINARY` in fixed
   mode return `HY003`), so neither a fixed roundtrip nor the 2.x
   fixed-bookmark success path can be captured. `extended_fetch_bookmark_invalid`
-  covers only the invalid `HY111` path. Host-only coverage deferred.
+  covers only the invalid `HY111` path. Host-only coverage is in
+  `test-harness/tests/statement_bookmarks.rs` (fixed bind and fetch,
+  `SQLExtendedFetch` by value, forward-only `SQL_NULL_DATA`, truncation).
+- **Host-local catalog bookmarks.** `SQLGetTypeInfo` builds its result in the
+  host. A static cursor over it resolves `SQL_FETCH_BOOKMARK` from the
+  buffered page without a request, and its rows carry their 1-based position
+  as the bookmark. No capture covers a catalog cursor; host-only coverage is
+  in `test-harness/tests/statement_bookmarks.rs`.
 - **Bookmark bytes and length.** The captured indicator is 8 for VARIABLE and
   the SQLGetData bytes are the row id little-endian (`0100000000000000` for row
   1), but flex's bytes are driver-defined protocol values. No scenario asserts

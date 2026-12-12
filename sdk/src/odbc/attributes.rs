@@ -25,7 +25,7 @@ use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use crate::odbc::descriptor::Descriptor;
-use crate::odbc::result_set::CursorType;
+use crate::odbc::result_set::{BookmarkMode, CursorType};
 use crate::odbc::*;
 
 impl AttributeError {
@@ -102,6 +102,7 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
         | SQL_ATTR_ROW_ARRAY_SIZE
         | SQL_ATTR_KEYSET_SIZE
         | SQL_ATTR_ROW_NUMBER
+        | SQL_ATTR_USE_BOOKMARKS
         | SQL_ATTR_APP_ROW_DESC
         | SQL_ATTR_APP_PARAM_DESC
         | SQL_ATTR_IMP_ROW_DESC
@@ -109,7 +110,8 @@ pub fn value_width(attribute: SQLINTEGER) -> usize {
         SQL_ATTR_QUIET_MODE
         | SQL_ATTR_ROW_BIND_OFFSET_PTR
         | SQL_ATTR_ROW_STATUS_PTR
-        | SQL_ATTR_ROWS_FETCHED_PTR => std::mem::size_of::<SQLPOINTER>(),
+        | SQL_ATTR_ROWS_FETCHED_PTR
+        | SQL_ATTR_FETCH_BOOKMARK_PTR => std::mem::size_of::<SQLPOINTER>(),
         _ => std::mem::size_of::<SQLUINTEGER>(),
     }
 }
@@ -197,6 +199,12 @@ pub struct StatementAttributes {
     requested_concurrency: AtomicIsize,
     /// `SQL_ATTR_QUERY_TIMEOUT` in seconds; 0 means no deadline.
     query_timeout: AtomicIsize,
+    /// The effective `SQL_ATTR_USE_BOOKMARKS` mode, snapshotted into the result
+    /// set when the cursor opens (ADR 0010 decision 12).
+    bookmark_mode: AtomicIsize,
+    /// `SQL_ATTR_FETCH_BOOKMARK_PTR`, the application's bookmark cell address;
+    /// 0 is the default null pointer.
+    fetch_bookmark_ptr: AtomicUsize,
 }
 
 impl StatementAttributes {
@@ -211,6 +219,8 @@ impl StatementAttributes {
             concurrency: AtomicIsize::new(SQL_CONCUR_READ_ONLY),
             requested_concurrency: AtomicIsize::new(SQL_CONCUR_READ_ONLY),
             query_timeout: AtomicIsize::new(0),
+            bookmark_mode: AtomicIsize::new(SQL_UB_OFF),
+            fetch_bookmark_ptr: AtomicUsize::new(0),
         }
     }
 
@@ -237,12 +247,29 @@ impl StatementAttributes {
                 | SQL_ATTR_IMP_ROW_DESC
                 | SQL_ATTR_IMP_PARAM_DESC
                 | SQL_ATTR_ROW_NUMBER
+                | SQL_ATTR_USE_BOOKMARKS
+                | SQL_ATTR_FETCH_BOOKMARK_PTR
         )
     }
 
     /// The `SQL_ATTR_MAX_ROWS` limit; 0 means unlimited.
     pub fn max_rows(&self) -> usize {
         self.max_rows.load(Ordering::Acquire)
+    }
+
+    /// The effective bookmark mode. A non-OFF mode is stored only when the
+    /// sidecar advertised bookmark support (ADR 0010 decision 12).
+    pub fn bookmark_mode(&self) -> BookmarkMode {
+        match self.bookmark_mode.load(Ordering::Acquire) {
+            SQL_UB_VARIABLE => BookmarkMode::Variable,
+            SQL_UB_ON => BookmarkMode::Fixed,
+            _ => BookmarkMode::Off,
+        }
+    }
+
+    /// `SQL_ATTR_FETCH_BOOKMARK_PTR`; 0 is the default null pointer.
+    pub fn fetch_bookmark_ptr(&self) -> usize {
+        self.fetch_bookmark_ptr.load(Ordering::Acquire)
     }
 
     /// `SQL_ATTR_RETRIEVE_DATA`: `true` for `SQL_RD_ON` (the default) and
@@ -331,6 +358,19 @@ impl StatementAttributes {
         attribute: SQLINTEGER,
         value: isize,
         static_supported: bool,
+    ) -> Result<AttributeSet, AttributeError> {
+        self.set_with_cursor_capabilities(attribute, value, static_supported, false)
+    }
+
+    /// Record one attribute with both cursor capabilities: `static_supported`
+    /// gates `SQL_ATTR_CURSOR_TYPE`, and `bookmarks_supported` gates a non-OFF
+    /// `SQL_ATTR_USE_BOOKMARKS` (ADR 0010 decision 12).
+    pub fn set_with_cursor_capabilities(
+        &self,
+        attribute: SQLINTEGER,
+        value: isize,
+        static_supported: bool,
+        bookmarks_supported: bool,
     ) -> Result<AttributeSet, AttributeError> {
         match attribute {
             SQL_ATTR_MAX_ROWS => {
@@ -479,6 +519,27 @@ impl StatementAttributes {
                     "SQL_ATTR_CURSOR_SENSITIVITY does not accept {value}"
                 ))),
             },
+            SQL_ATTR_USE_BOOKMARKS => match value {
+                SQL_UB_OFF => {
+                    self.bookmark_mode.store(SQL_UB_OFF, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
+                SQL_UB_ON | SQL_UB_VARIABLE if bookmarks_supported => {
+                    self.bookmark_mode.store(value, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
+                SQL_UB_ON | SQL_UB_VARIABLE => Err(AttributeError::Unsupported(
+                    "bookmarks are not supported by this sidecar",
+                )),
+                _ => Err(AttributeError::InvalidValue(format!(
+                    "SQL_ATTR_USE_BOOKMARKS does not accept {value}"
+                ))),
+            },
+            SQL_ATTR_FETCH_BOOKMARK_PTR => {
+                self.fetch_bookmark_ptr
+                    .store(value as usize, Ordering::Release);
+                Ok(AttributeSet::Applied)
+            }
             SQL_ATTR_ROW_NUMBER => Err(AttributeError::ReadOnly(
                 "SQL_ATTR_ROW_NUMBER is a read-only attribute",
             )),
@@ -504,6 +565,10 @@ impl StatementAttributes {
             SQL_ATTR_CONCURRENCY => integer(self.concurrency.load(Ordering::Acquire)),
             SQL_ATTR_CURSOR_SCROLLABLE => integer(self.scrollable.load(Ordering::Acquire)),
             SQL_ATTR_CURSOR_SENSITIVITY => integer(self.sensitivity.load(Ordering::Acquire)),
+            SQL_ATTR_USE_BOOKMARKS => integer(self.bookmark_mode.load(Ordering::Acquire)),
+            SQL_ATTR_FETCH_BOOKMARK_PTR => {
+                integer(self.fetch_bookmark_ptr.load(Ordering::Acquire) as isize)
+            }
             SQL_ATTR_APP_ROW_DESC
             | SQL_ATTR_APP_PARAM_DESC
             | SQL_ATTR_IMP_ROW_DESC
@@ -673,14 +738,12 @@ mod tests {
         // to the sidecar.
         for attribute in [
             SQL_ATTR_NOSCAN,
-            SQL_ATTR_USE_BOOKMARKS,
             SQL_ATTR_ASYNC_ENABLE,
             SQL_ATTR_KEYSET_SIZE,
             SQL_ATTR_ENABLE_AUTO_IPD,
             SQL_ATTR_METADATA_ID,
             SQL_ATTR_MAX_LENGTH,
             SQL_ATTR_SIMULATE_CURSOR,
-            SQL_ATTR_FETCH_BOOKMARK_PTR,
             SQL_ATTR_PARAMSET_SIZE,
         ] {
             assert!(!StatementAttributes::owns(attribute), "{attribute}");
@@ -1088,6 +1151,79 @@ mod tests {
         assert_eq!(
             value_width(SQL_ATTR_QUIET_MODE),
             std::mem::size_of::<SQLPOINTER>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_USE_BOOKMARKS),
+            std::mem::size_of::<SQLULEN>()
+        );
+        assert_eq!(
+            value_width(SQL_ATTR_FETCH_BOOKMARK_PTR),
+            std::mem::size_of::<SQLPOINTER>()
+        );
+    }
+
+    #[test]
+    fn bookmark_mode_and_pointer_are_stored_with_their_capability() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(attributes.bookmark_mode(), BookmarkMode::Off);
+        assert_eq!(attributes.fetch_bookmark_ptr(), 0);
+
+        // A non-OFF mode needs the advertised capability.
+        assert_eq!(
+            attributes.set_with_cursor_capabilities(
+                SQL_ATTR_USE_BOOKMARKS,
+                SQL_UB_VARIABLE,
+                true,
+                false
+            ),
+            Err(AttributeError::Unsupported(
+                "bookmarks are not supported by this sidecar"
+            ))
+        );
+        assert_eq!(attributes.bookmark_mode(), BookmarkMode::Off);
+
+        assert_eq!(
+            attributes.set_with_cursor_capabilities(
+                SQL_ATTR_USE_BOOKMARKS,
+                SQL_UB_VARIABLE,
+                true,
+                true
+            ),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(attributes.bookmark_mode(), BookmarkMode::Variable);
+        assert_eq!(
+            attributes.get(SQL_ATTR_USE_BOOKMARKS),
+            Ok(AttributeValue::Integer(SQL_UB_VARIABLE))
+        );
+
+        assert_eq!(
+            attributes.set_with_cursor_capabilities(SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON, false, true),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(attributes.bookmark_mode(), BookmarkMode::Fixed);
+
+        // An out-of-set value is invalid whatever the capability.
+        assert!(matches!(
+            attributes.set_with_cursor_capabilities(SQL_ATTR_USE_BOOKMARKS, 99, true, true),
+            Err(AttributeError::InvalidValue(_))
+        ));
+        assert_eq!(attributes.bookmark_mode(), BookmarkMode::Fixed);
+
+        let pointer = 0x1234usize;
+        assert_eq!(
+            attributes.set_with_cursor_capabilities(
+                SQL_ATTR_FETCH_BOOKMARK_PTR,
+                pointer as isize,
+                false,
+                false
+            ),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(attributes.fetch_bookmark_ptr(), pointer);
+        assert_eq!(
+            attributes.get(SQL_ATTR_FETCH_BOOKMARK_PTR),
+            Ok(AttributeValue::Integer(pointer as isize))
         );
     }
 }

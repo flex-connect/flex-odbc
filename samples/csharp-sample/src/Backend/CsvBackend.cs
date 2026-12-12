@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
 using FlexConnect.Odbc.Proto;
@@ -11,6 +12,8 @@ namespace FlexOdbc.Sidecar.CSharp.Backend;
 public sealed class CsvBackend : ISidecarBackend
 {
     public bool SupportsStaticCursor => true;
+
+    public bool SupportsBookmarks => true;
 
     // The cancellation check for the operation currently in flight. The router
     // installs one per call; the default is never cancelled.
@@ -724,7 +727,9 @@ public sealed class CsvBackend : ISidecarBackend
         ulong connectionId,
         ulong statementId,
         uint maxRows,
-        ulong startRow = 0)
+        ulong startRow = 0,
+        ulong bookmark = 0,
+        long bookmarkOffset = 0)
     {
         if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
         {
@@ -733,9 +738,41 @@ public sealed class CsvBackend : ISidecarBackend
         DataPage? page;
         if (cursors.TryGetValue((connectionId, statementId), out RowCursor? cursor))
         {
-            page = startRow > 0
-                ? cursor.TryTakeStaticPage(maxRows, startRow, (ulong)cursor.RowCount, cancel)
-                : cursor.TryTakePage(maxRows, cancel);
+            ulong total = (ulong)cursor.RowCount;
+            if (bookmark != 0 && bookmark > total)
+            {
+                return ResponseFactory.Failure("HY111", "invalid bookmark value");
+            }
+            if (bookmark != 0)
+            {
+                System.Int128 target = (System.Int128)bookmark + bookmarkOffset;
+                if (target < 1)
+                {
+                    page = new DataPage(
+                        Array.Empty<DataRow>(),
+                        false,
+                        0,
+                        total);
+                }
+                else if (target > (System.Int128)total)
+                {
+                    page = new DataPage(
+                        Array.Empty<DataRow>(),
+                        false,
+                        (ulong)target,
+                        total);
+                }
+                else
+                {
+                    page = cursor.TryTakeStaticPage(maxRows, (ulong)target, total, cancel);
+                }
+            }
+            else
+            {
+                page = startRow > 0
+                    ? cursor.TryTakeStaticPage(maxRows, startRow, total, cancel)
+                    : cursor.TryTakePage(maxRows, cancel);
+            }
         }
         else
         {

@@ -50,4 +50,7 @@ message TimestampValue {
 
 message Row {
     repeated Cell cells = 1;
+    // The row's 1-based absolute position in a static snapshot, carried when
+    // the sidecar serves bookmarks. 0 means no bookmark (a forward-only row).
+    uint64 bookmark = 2;
 }

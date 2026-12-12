@@ -145,16 +145,20 @@ pub trait Backend {
 
     /// Return the next page of rows for a statement's open cursor.
     fn fetch(&mut self, connection_id: u64, statement_id: u64, max_rows: u32) -> OperationResponse {
-        self.fetch_at(connection_id, statement_id, max_rows, 0)
+        self.fetch_at(connection_id, statement_id, max_rows, 0, 0, 0)
     }
 
-    /// Return the page starting at a 1-based absolute row; 0 is the next page.
+    /// Return the page a fetch names. `start_row` is a 1-based absolute row (0
+    /// is the next page); a non-zero `bookmark` names a static-snapshot row and
+    /// `bookmark_offset` moves the rowset start relative to it.
     fn fetch_at(
         &mut self,
         connection_id: u64,
         statement_id: u64,
         max_rows: u32,
         start_row: u64,
+        bookmark: u64,
+        bookmark_offset: i64,
     ) -> OperationResponse;
 
     /// Return the tables matching the four catalog filters, replacing the

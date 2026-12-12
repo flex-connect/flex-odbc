@@ -93,6 +93,10 @@ message FetchRequest {
     uint32 max_rows = 3; // page size; 0 asks the sidecar for its default
     // 1-based absolute row to start the page at; 0 = the existing next page.
     uint64 start_row = 4;
+    // SQL_FETCH_BOOKMARK: the 1-based bookmark row; 0 = not a bookmark fetch.
+    // The sidecar positions at bookmark + bookmark_offset.
+    uint64 bookmark = 5;
+    int64 bookmark_offset = 6;
 }
 
 message FreeStmtRequest {

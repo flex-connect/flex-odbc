@@ -232,6 +232,43 @@ class CsvBackendTest {
         assertFalse(second.getPage().getHasMore());
     }
 
+    @Test
+    void staticPagesCarryBookmarksAndFetchByBookmark() {
+        Connected fixture = connected();
+
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id",
+            List.of(),
+            2,
+            true,
+            0);
+        assertTrue(response.getSuccess());
+        assertEquals(1L, response.getPage().getFirstRow());
+        assertEquals(1L, response.getPage().getRows(0).getBookmark());
+        assertEquals(2L, response.getPage().getRows(1).getBookmark());
+
+        // A bookmark fetch resolves the named row plus its offset.
+        OperationResponse byBookmark =
+            fixture.backend().fetch(fixture.connectionId(), 1, 2, 0, 2, 0);
+        assertTrue(byBookmark.getSuccess());
+        assertEquals(2L, byBookmark.getPage().getFirstRow());
+        assertEquals(2L, byBookmark.getPage().getRows(0).getBookmark());
+
+        OperationResponse offset =
+            fixture.backend().fetch(fixture.connectionId(), 1, 2, 0, 1, 1);
+        assertTrue(offset.getSuccess());
+        assertEquals(2L, offset.getPage().getFirstRow());
+        assertEquals(2L, offset.getPage().getRows(0).getBookmark());
+
+        // A bookmark past the snapshot is the reference's invalid bookmark.
+        OperationResponse past =
+            fixture.backend().fetch(fixture.connectionId(), 1, 2, 0, 99, 0);
+        assertFalse(past.getSuccess());
+        assertEquals("HY111", past.getSqlState());
+    }
+
     private static Parameter integerParameter(long integer) {
         return Parameter.newBuilder()
             .setNumber(1)

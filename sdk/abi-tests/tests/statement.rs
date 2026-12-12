@@ -3810,25 +3810,40 @@ fn attributes_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(noscan, SQL_NOSCAN_ON as u32);
-        // Bookmarks on is optional feature not implemented. SQL_UB_FIXED is
-        // the ODBC 2.x alias of SQL_UB_ON (1), and SQL_UB_VARIABLE (2) is the
-        // other defined on value.
+        // Bookmarks on is capability-gated by the host (ADR 0010 decision 12):
+        // 1 (SQL_UB_ON, the ODBC 2.x SQL_UB_FIXED alias) and 2
+        // (SQL_UB_VARIABLE) are stored and read back.
+        let mut bookmarks: u32 = 0;
         assert_eq!(
             set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
-            SQL_ERROR
+            SQL_SUCCESS
         );
         assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"HYC00"
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_USE_BOOKMARKS,
+                std::ptr::addr_of_mut!(bookmarks).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
         );
+        assert_eq!(bookmarks, 1);
         assert_eq!(
             set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, 2usize as *mut c_void, 0),
-            SQL_ERROR
+            SQL_SUCCESS
         );
         assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"HYC00"
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_USE_BOOKMARKS,
+                std::ptr::addr_of_mut!(bookmarks).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
         );
+        assert_eq!(bookmarks, 2);
         // An undefined bookmarks value is an illegal value.
         assert_eq!(
             set_stmt_attr(stmt, SQL_ATTR_USE_BOOKMARKS, 99usize as *mut c_void, 0),
@@ -5538,8 +5553,9 @@ fn wide_attributes_through_the_dll() {
             set_stmt_attr_w(stmt, SQL_ATTR_QUERY_TIMEOUT, std::ptr::null_mut(), 0,),
             SQL_SUCCESS
         );
-        // The forwarded policy is shared with ANSI: NOSCAN round-trips,
-        // bookmarks on is HYC00, and an unimplemented get is HYC00.
+        // The host-owned bookmark gate is shared with ANSI (ADR 0010 decision
+        // 12): 1 and 2 round-trip. NOSCAN round-trips and an unimplemented get
+        // is HYC00.
         let mut noscan: u32 = u32::MAX;
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_NOSCAN, SQL_NOSCAN_ON as *mut c_void, 0),
@@ -5556,22 +5572,37 @@ fn wide_attributes_through_the_dll() {
             SQL_SUCCESS
         );
         assert_eq!(noscan, SQL_NOSCAN_ON as u32);
+        let mut bookmarks: u32 = 0;
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON as *mut c_void, 0),
-            SQL_ERROR
+            SQL_SUCCESS
         );
         assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"HYC00"
+            get_stmt_attr_w(
+                stmt,
+                SQL_ATTR_USE_BOOKMARKS,
+                std::ptr::addr_of_mut!(bookmarks).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
         );
+        assert_eq!(bookmarks, 1);
         assert_eq!(
             set_stmt_attr_w(stmt, SQL_ATTR_USE_BOOKMARKS, 2usize as *mut c_void, 0),
-            SQL_ERROR
+            SQL_SUCCESS
         );
         assert_eq!(
-            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            *b"HYC00"
+            get_stmt_attr_w(
+                stmt,
+                SQL_ATTR_USE_BOOKMARKS,
+                std::ptr::addr_of_mut!(bookmarks).cast(),
+                4,
+                &mut length,
+            ),
+            SQL_SUCCESS
         );
+        assert_eq!(bookmarks, 2);
         assert_eq!(
             get_stmt_attr_w(
                 stmt,

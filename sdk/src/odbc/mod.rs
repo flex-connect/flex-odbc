@@ -156,6 +156,8 @@ pub const SQL_CONCUR_ROWVER: isize = 3;
 pub const SQL_CONCUR_VALUES: isize = 4;
 pub const SQL_UB_OFF: isize = 0;
 pub const SQL_UB_ON: isize = 1;
+/// The ODBC 3.x variable-length bookmark mode.
+pub const SQL_UB_VARIABLE: isize = 2;
 pub const SQL_NONSCROLLABLE: isize = 0;
 pub const SQL_SCROLLABLE: isize = 1;
 pub const SQL_SENSITIVITY_UNSPECIFIED: isize = 0;
@@ -183,9 +185,11 @@ pub const SQL_FD_FETCH_LAST: SQLUINTEGER = 0x4;
 pub const SQL_FD_FETCH_PRIOR: SQLUINTEGER = 0x8;
 pub const SQL_FD_FETCH_ABSOLUTE: SQLUINTEGER = 0x10;
 pub const SQL_FD_FETCH_RELATIVE: SQLUINTEGER = 0x20;
+pub const SQL_FD_FETCH_BOOKMARK: SQLUINTEGER = 0x80;
 pub const SQL_CA1_NEXT: SQLUINTEGER = 0x1;
 pub const SQL_CA1_ABSOLUTE: SQLUINTEGER = 0x2;
 pub const SQL_CA1_RELATIVE: SQLUINTEGER = 0x4;
+pub const SQL_CA1_BOOKMARK: SQLUINTEGER = 0x8;
 pub const SQL_CA2_READ_ONLY_CONCURRENCY: SQLUINTEGER = 0x1;
 pub const SQL_CA2_MAX_ROWS_SELECT: SQLUINTEGER = 0x80;
 pub const SQL_CA2_MAX_ROWS_CATALOG: SQLUINTEGER = 0x800;
@@ -212,6 +216,9 @@ pub const SQL_DRIVER_COMPLETE_REQUIRED: SQLUSMALLINT = 3;
 
 /// C target type for character data (`SQLGetData`).
 pub use convert::SQL_C_CHAR;
+pub use convert::types::SQL_C_BINARY as SQL_C_VARBOOKMARK;
+/// The fixed-length bookmark C target; the same value as `SQL_C_ULONG`.
+pub use convert::types::SQL_C_ULONG as SQL_C_BOOKMARK;
 
 /// `SQLFreeStmt` options.
 pub const SQL_CLOSE: SQLUSMALLINT = 0;

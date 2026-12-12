@@ -92,6 +92,7 @@ message HelloRequest {
     bool supports_auth_refresh = 7;  // the host can send refresh_auth
     bool supports_output_parameters = 8; // the host can send parameter direction
     bool supports_integrated_auth = 9; // the host can send IntegratedAuth
+    bool supports_bookmarks = 10; // the host can send bookmark fetches and reads Row.bookmark
 }
 
 message HelloResponse {
@@ -104,6 +105,7 @@ message HelloResponse {
     bool supports_auth_refresh = 7;  // the sidecar understands refresh_auth
     bool supports_output_parameters = 8; // the sidecar returns OutputParameter records
     bool supports_integrated_auth = 9; // the sidecar can run the SSPI exchange
+    bool supports_bookmarks = 10; // the sidecar can serve bookmark fetches (with static)
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).

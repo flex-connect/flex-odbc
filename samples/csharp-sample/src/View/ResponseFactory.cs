@@ -122,7 +122,8 @@ public static class ResponseFactory
     public static Response Hello(
         ulong requestId,
         string implementation,
-        bool supportsStaticCursor)
+        bool supportsStaticCursor,
+        bool supportsBookmarks)
     {
         return new Response
         {
@@ -138,6 +139,7 @@ public static class ResponseFactory
                 SupportsAuthMaterial = true,
                 SupportsAuthConfig = true,
                 SupportsStaticCursor = supportsStaticCursor,
+                SupportsBookmarks = supportsBookmarks,
                 // The CSV backend returns deterministic output-parameter records.
                 SupportsOutputParameters = true,
                 // The backend holds and replaces one access token per connection.

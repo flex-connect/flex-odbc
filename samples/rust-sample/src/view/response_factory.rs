@@ -256,8 +256,9 @@ impl ResponseFactory {
             supports_auth_material: true,
             supports_auth_config: true,
             // The CSV sample retains rows per statement and can serve a static
-            // snapshot.
+            // snapshot, with its 1-based row positions as bookmarks.
             supports_static_cursor: true,
+            supports_bookmarks: true,
             // The backend holds and replaces one access token per connection.
             supports_auth_refresh: true,
             // The backend returns output values for output-capable bindings.

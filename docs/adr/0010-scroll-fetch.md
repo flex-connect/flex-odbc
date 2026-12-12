@@ -695,12 +695,16 @@ follows the decision 4 table. `SQLExtendedFetch(SQL_FETCH_BOOKMARK, O)` uses
     `docs/odbc-support.md`, and adds ABI/conformance tests.
   - `9-sql-extended-fetch` exports `SQLExtendedFetch` with the 2.x output
     buffers and error quirks, updates the export table, and adds tests.
-- **Bookmarks (decision 12), task `9-cursor-bookmarks`:** implements the
-  bookmark hello capability, `Row.bookmark`, `FetchRequest.bookmark`/
+- **Bookmarks (decision 12), task `9-cursor-bookmarks`:** landed the bookmark
+  hello capability, `Row.bookmark`, `FetchRequest.bookmark`/
   `bookmark_offset`, host-owned `SQL_ATTR_USE_BOOKMARKS`/
   `SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQLBindCol(0)`/`SQLGetData(0)`,
   `SQL_FETCH_BOOKMARK` in both fetch entrypoints, the `SQLGetInfo` bookmark
-  bits, and the mock/sample support.
+  bits, and the mock/sample support. A host-local catalog result set
+  (`SQLGetTypeInfo`) carries its 1-based row positions as bookmarks and
+  resolves a bookmark fetch from its buffered page without a request. The
+  fixed-bookmark and 2.x success paths that SQLSRV32 cannot capture are
+  covered host-only in `test-harness/tests/statement_bookmarks.rs`.
 - **Later fix (supersedes the deferred note in decisions 4 and 5):**
   `2-sql-fetch-executed-no-result` resolves the `SQLFetch` `HY010`/`24000`
   conflation. `SQLFetch` now reports `SQL_ERROR`/`24000` for an executed

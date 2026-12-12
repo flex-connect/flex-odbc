@@ -61,15 +61,30 @@ impl ResultProjection {
         })
     }
 
-    pub fn row(row: &DataRow) -> Row {
+    /// Project one row with its 1-based static-snapshot bookmark; 0 means the
+    /// row has none (a forward-only page).
+    fn row_at(row: &DataRow, bookmark: u64) -> Row {
         Row {
             cells: row.cells.iter().map(Self::cell).collect(),
+            bookmark,
         }
     }
 
     pub fn page(page: &DataPage) -> Page {
         Page {
-            rows: page.rows.iter().map(Self::row).collect(),
+            rows: page
+                .rows
+                .iter()
+                .enumerate()
+                .map(|(index, row)| {
+                    let bookmark = if page.first_row > 0 {
+                        page.first_row + index as u64
+                    } else {
+                        0
+                    };
+                    Self::row_at(row, bookmark)
+                })
+                .collect(),
             has_more: page.has_more,
             first_row: page.first_row,
             row_count: page.row_count,

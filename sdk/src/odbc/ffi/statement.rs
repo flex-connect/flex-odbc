@@ -193,6 +193,8 @@ fn install_result(
     match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
         Ok(result_set) => {
             stmt.attributes.substitute_for_open_cursor();
+            let mut result_set = result_set;
+            result_set.bookmark_mode = stmt.attributes.bookmark_mode();
             *handles::lock(&stmt.result) = Some(result_set);
             SQL_SUCCESS
         }
@@ -1928,19 +1930,75 @@ pub unsafe extern "system" fn SQLBindCol(
         stmt.diags.clear();
 
         // The reference ignores TargetType and BufferLength when the target
-        // pointer is null: the call unbinds the column.
+        // pointer is null: the call unbinds the column. Column 0 releases the
+        // bookmark binding.
         let ard = stmt.effective_ard();
         if target_value.is_null() {
-            ard.unbind_column(column_number);
+            if column_number == 0 {
+                ard.unbind_bookmark();
+            } else {
+                ard.unbind_column(column_number);
+            }
             return SQL_SUCCESS;
         }
 
-        // Column 0 is the bookmark column and bookmarks are not enabled. A
-        // number past the result's columns is an invalid descriptor index;
-        // before an execute the count is unknown, so the check is deferred.
+        // Column 0 is the bookmark column. It is valid only with bookmarks
+        // enabled and takes the C target its mode names (ADR 0010 decision 12).
         if column_number == 0 {
-            stmt.diags.set("07009", 0, "Invalid descriptor index");
-            return SQL_ERROR;
+            if !is_known_c_type(target_type) {
+                stmt.diags.set(
+                    "HY003",
+                    0,
+                    format!("Invalid application buffer type: C type {target_type}"),
+                );
+                return SQL_ERROR;
+            }
+            if buffer_length < 0 {
+                stmt.diags
+                    .set("HY090", 0, "Invalid string or buffer length");
+                return SQL_ERROR;
+            }
+            match stmt.attributes.bookmark_mode() {
+                result_set::BookmarkMode::Off => {
+                    stmt.diags.set("07009", 0, "Invalid descriptor index");
+                    return SQL_ERROR;
+                }
+                result_set::BookmarkMode::Variable => {
+                    if target_type != SQL_C_VARBOOKMARK {
+                        stmt.diags.set(
+                            "07006",
+                            0,
+                            "Restricted data type attribute violation: a variable bookmark requires SQL_C_VARBOOKMARK",
+                        );
+                        return SQL_ERROR;
+                    }
+                    if buffer_length != 8 {
+                        stmt.diags.set(
+                            "HY090",
+                            0,
+                            "Invalid string or buffer length: a variable bookmark buffer must be 8 bytes",
+                        );
+                        return SQL_ERROR;
+                    }
+                }
+                result_set::BookmarkMode::Fixed => {
+                    if target_type != SQL_C_BOOKMARK {
+                        stmt.diags.set(
+                            "07006",
+                            0,
+                            "Restricted data type attribute violation: a fixed bookmark requires SQL_C_BOOKMARK",
+                        );
+                        return SQL_ERROR;
+                    }
+                }
+            }
+            ard.bind_bookmark(ColumnBinding {
+                target_type,
+                target_value: target_value as usize,
+                buffer_length,
+                indicator: length_or_indicator as usize,
+            });
+            return SQL_SUCCESS;
         }
         if let Some(count) = stmt.num_result_cols() {
             if usize::from(column_number) > usize::try_from(count).unwrap_or(0) {
@@ -2016,6 +2074,8 @@ impl FetchContract {
 struct BindLayout {
     bind_type: SQLLEN,
     bind_offset: isize,
+    /// The column-0 bookmark binding, when the application bound one.
+    bookmark: Option<ColumnBinding>,
 }
 
 /// Write one row's bound columns and collect its diagnostics.
@@ -2045,6 +2105,7 @@ unsafe fn write_row(
                 &stmt.diags,
                 row,
                 bindings,
+                layout.bookmark,
                 layout.bind_type,
                 layout.bind_offset,
                 row_index,
@@ -2058,6 +2119,7 @@ unsafe fn write_row(
             &row_diags,
             row,
             bindings,
+            layout.bookmark,
             layout.bind_type,
             layout.bind_offset,
             row_index,
@@ -2108,6 +2170,7 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
         let status_pointer = contract.row_status_pointer(&stmt);
         let rows_fetched_pointer = contract.row_count_pointer(&stmt);
         let bindings = ard.bound_columns();
+        let bookmark_binding = ard.bookmark_binding();
         let bind_type = ard.bind_type();
         // `SQL_RD_OFF` positions without retrieving data, so no bound buffer
         // (and not even the bind-offset cell) is read or written.
@@ -2179,6 +2242,7 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
                                         BindLayout {
                                             bind_type,
                                             bind_offset,
+                                            bookmark: bookmark_binding,
                                         },
                                         row_index,
                                         contract.is_extended(),
@@ -2233,6 +2297,8 @@ unsafe fn fetch_forward_only(statement_handle: SQLHSTMT, contract: FetchContract
                         // The host drives bulk reads with a bounded page size.
                         max_rows: PAGE_SIZE,
                         start_row: next_start_row,
+                        bookmark: 0,
+                        bookmark_offset: 0,
                     })
                 },
                 query_deadline,
@@ -2454,11 +2520,21 @@ unsafe fn fetch_rowset(
     // A statement that has not executed is HY010. An executed statement
     // without a result set (a successful non-query) is 24000, per the
     // reference's invalid-cursor-state row.
-    let (cursor_open, cursor_type, fetch_mode) = {
+    let (cursor_open, cursor_type, fetch_mode, bookmark_mode) = {
         let result_set = handles::lock(&stmt.result);
         match result_set.as_ref() {
-            Some(result_set) => (true, result_set.cursor_type, result_set.fetch_mode),
-            None => (false, CursorType::ForwardOnly, FetchMode::None),
+            Some(result_set) => (
+                true,
+                result_set.cursor_type,
+                result_set.fetch_mode,
+                result_set.bookmark_mode,
+            ),
+            None => (
+                false,
+                CursorType::ForwardOnly,
+                FetchMode::None,
+                result_set::BookmarkMode::Off,
+            ),
         }
     };
     if !cursor_open {
@@ -2502,12 +2578,69 @@ unsafe fn fetch_rowset(
         SQL_FETCH_ABSOLUTE => FetchOrientation::Absolute(offset),
         SQL_FETCH_RELATIVE => FetchOrientation::Relative(offset),
         SQL_FETCH_BOOKMARK => {
-            stmt.diags.set(
-                "HY106",
-                0,
-                "Fetch type out of range: SQL_FETCH_BOOKMARK requires bookmarks",
-            );
-            return SQL_ERROR;
+            // The orientation gate precedes the bookmark read: a forward-only
+            // cursor or bookmarks off is HY106 whatever the pointer holds
+            // (ADR 0010 decision 12).
+            if cursor_type == CursorType::ForwardOnly
+                || bookmark_mode == result_set::BookmarkMode::Off
+            {
+                stmt.diags.set(
+                    "HY106",
+                    0,
+                    "Fetch type out of range: SQL_FETCH_BOOKMARK requires a static cursor with bookmarks",
+                );
+                return SQL_ERROR;
+            }
+            let bookmark = if contract.is_extended() {
+                // `SQLExtendedFetch` takes the fixed bookmark by value in
+                // FetchOffset; a non-positive value is invalid.
+                match u64::try_from(offset) {
+                    Ok(value) if value > 0 => value,
+                    _ => {
+                        stmt.diags.set("HY111", 0, "Invalid bookmark value");
+                        return SQL_ERROR;
+                    }
+                }
+            } else {
+                let pointer = stmt.attributes.fetch_bookmark_ptr();
+                if pointer == 0 {
+                    stmt.diags.set(
+                        "HY111",
+                        0,
+                        "Invalid bookmark value: the bookmark pointer is null",
+                    );
+                    return SQL_ERROR;
+                }
+                match bookmark_mode {
+                    result_set::BookmarkMode::Variable => {
+                        // SAFETY: `SQL_ATTR_FETCH_BOOKMARK_PTR` names an
+                        // application-owned 8-byte bookmark cell.
+                        unsafe { (pointer as *const u64).read_unaligned() }
+                    }
+                    result_set::BookmarkMode::Fixed => {
+                        // SAFETY: a fixed bookmark is a 4-byte SQL_C_BOOKMARK
+                        // cell owned by the application.
+                        unsafe { u64::from((pointer as *const u32).read_unaligned()) }
+                    }
+                    result_set::BookmarkMode::Off => unreachable!(),
+                }
+            };
+            let last_result_row = handles::lock(&stmt.result)
+                .as_ref()
+                .map_or(0, |result_set| result_set.cursor.last_result_row);
+            if bookmark == 0 || bookmark > last_result_row as u64 {
+                stmt.diags.set("HY111", 0, "Invalid bookmark value");
+                return SQL_ERROR;
+            }
+            let bookmark_offset = if contract.is_extended() {
+                0
+            } else {
+                offset as i64
+            };
+            FetchOrientation::Bookmark {
+                bookmark,
+                offset: bookmark_offset,
+            }
         }
         _ => {
             stmt.diags.set(
@@ -2559,6 +2692,7 @@ unsafe fn fetch_static(
     let status_pointer = contract.row_status_pointer(stmt);
     let rows_fetched_pointer = contract.row_count_pointer(stmt);
     let bindings = ard.bound_columns();
+    let bookmark_binding = ard.bookmark_binding();
     let bind_type = ard.bind_type();
     // `SQL_RD_OFF` positions without retrieving data, so no bound buffer (and
     // not even the bind-offset cell) is read or written.
@@ -2571,6 +2705,10 @@ unsafe fn fetch_static(
     };
 
     // Resolve the new rowset start from the positioned state.
+    let bookmark_request = match orientation {
+        FetchOrientation::Bookmark { bookmark, offset } => Some((bookmark, offset)),
+        _ => None,
+    };
     let (outcome, last_result_row) = {
         let result_set = handles::lock(&stmt.result);
         let Some(result_set) = result_set.as_ref() else {
@@ -2640,6 +2778,9 @@ unsafe fn fetch_static(
     let mut outcomes: Vec<RowOutcome> = Vec::with_capacity(rowset_size.min(64));
     let mut first_row: Option<Row> = None;
     let mut next = start;
+    // A bookmark fetch names its bookmark on the first page request; later
+    // pages of the rowset use the absolute start row.
+    let mut first_request = true;
     if host_local {
         let mut result_set = handles::lock(&stmt.result);
         let Some(result_set) = result_set.as_mut() else {
@@ -2668,6 +2809,7 @@ unsafe fn fetch_static(
                         BindLayout {
                             bind_type,
                             bind_offset,
+                            bookmark: bookmark_binding,
                         },
                         outcomes.len(),
                         contract.is_extended(),
@@ -2695,6 +2837,11 @@ unsafe fn fetch_static(
         };
         while outcomes.len() < rowset_size && next <= last_result_row {
             let query_deadline = stmt.attributes.query_timeout();
+            let (bookmark, bookmark_offset) = match bookmark_request {
+                Some((bookmark, offset)) if first_request => (bookmark, offset),
+                _ => (0, 0),
+            };
+            let start_row = if bookmark != 0 { 0 } else { next as u64 };
             let page = match env.request_with_refresh(
                 dbc,
                 |connection_id| {
@@ -2702,7 +2849,9 @@ unsafe fn fetch_static(
                         connection_id,
                         statement_id: stmt_id as u64,
                         max_rows: PAGE_SIZE,
-                        start_row: next as u64,
+                        start_row,
+                        bookmark,
+                        bookmark_offset,
                     })
                 },
                 query_deadline,
@@ -2739,6 +2888,7 @@ unsafe fn fetch_static(
                     );
                 }
             };
+            first_request = false;
 
             let mut result_set = handles::lock(&stmt.result);
             let Some(result_set) = result_set.as_mut() else {
@@ -2780,6 +2930,7 @@ unsafe fn fetch_static(
                             BindLayout {
                                 bind_type,
                                 bind_offset,
+                                bookmark: bookmark_binding,
                             },
                             outcomes.len(),
                             contract.is_extended(),
@@ -3581,6 +3732,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             // The catalog was built in the host; a static cursor serves it from
             // the buffered page and never requests a sidecar snapshot.
             result_set.host_local = true;
+            result_set.bookmark_mode = stmt.attributes.bookmark_mode();
             stmt.ird.materialize(&columns);
             stmt.attributes.substitute_for_open_cursor();
             *handles::lock(&stmt.result) = Some(result_set);
@@ -6712,10 +6864,13 @@ unsafe fn set_stmt_attr(
     let cursor_open = attribute == SQL_ATTR_MAX_ROWS && handles::lock(&stmt.result).is_some();
     let static_supported =
         handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
-    match stmt
-        .attributes
-        .set_with_capability(attribute, value_pointer as isize, static_supported)
-    {
+    let bookmarks_supported = handles::get_env(dbc.env).is_some_and(|env| env.supports_bookmarks());
+    match stmt.attributes.set_with_cursor_capabilities(
+        attribute,
+        value_pointer as isize,
+        static_supported,
+        bookmarks_supported,
+    ) {
         Ok(AttributeSet::Applied) if cursor_open => {
             // The open cursor keeps the limit it was installed with; the
             // new value applies to later result sets.

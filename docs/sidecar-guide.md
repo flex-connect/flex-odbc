@@ -163,7 +163,7 @@ endpoint fails fast. That internal bound is not an ODBC session deadline.
 # 5. Capability negotiation and authentication material
 
 The host sends `HelloRequest` with `min_version` and `max_version` set to 1 and
-with all five capability flags set to `true` because it can send each form.
+with every capability flag set to `true` because it can send each form.
 `HelloResponse.version` must be 1; another version is an establish-time
 transport failure and leaves a host-only environment whose connect reports
 `08001`.
@@ -175,6 +175,9 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_auth_config` | The sidecar understands the `auth_config` request |
 | `supports_static_cursor` | The sidecar can retain a bounded snapshot and serve position-addressed pages |
 | `supports_auth_refresh` | The sidecar understands the `refresh_auth` request |
+| `supports_output_parameters` | The sidecar returns `OutputParameter` records |
+| `supports_integrated_auth` | The sidecar can run the integrated (SSPI) exchange |
+| `supports_bookmarks` | The sidecar sets `Row.bookmark` and resolves `FetchRequest.bookmark`; meaningful only with `supports_static_cursor` |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
@@ -406,7 +409,9 @@ rows without resending descriptors.
   cursor-type flag. A static snapshot uses them with the request's `start_row`.
 - `Page.rows` holds `Row` messages with one `Cell` per result column. The cell
   count must match the column count; the host rejects a short row with
-  `HY000`.
+  `HY000`. `Row.bookmark` is the row's 1-based absolute position in a static
+  snapshot when the sidecar advertises `supports_bookmarks`; it is 0 for a
+  forward-only or catalog row.
 - `Cell.null` is explicit. A NULL cell carries no value. A non-NULL cell
   carries exactly one typed `Value`.
 
@@ -415,6 +420,15 @@ page only when the current page reports `has_more`. A sidecar must return at
 most `max_rows` rows and must set `has_more` correctly. It may return fewer
 rows than `max_rows` before the end, but an incorrect `has_more` either
 truncates the result or causes an unnecessary call.
+
+When the sidecar advertised `supports_bookmarks`, the host may send
+`FetchRequest.bookmark` (a 1-based snapshot row) and `bookmark_offset`
+(signed). The sidecar positions at `bookmark + bookmark_offset` and answers
+with the page starting there: a target before the first row is an empty page
+with `first_row = 0`, and a target past the last row is an empty page with
+`first_row` past `row_count`. A bookmark outside the snapshot is an
+`OperationResponse` error `HY111`. A sidecar that does not advertise bookmarks
+never receives these fields.
 
 A non-NULL `Value` variant must belong to the SQL type family of the column's
 `type_code`:

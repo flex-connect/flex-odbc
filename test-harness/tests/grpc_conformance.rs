@@ -647,6 +647,7 @@ fn has_more_integer_page() -> (flex_odbc_proto::Result, flex_odbc_proto::Page) {
                 kind: Some(value::Kind::Integer(1)),
             }),
         }],
+        bookmark: 0,
     };
     (
         Result {

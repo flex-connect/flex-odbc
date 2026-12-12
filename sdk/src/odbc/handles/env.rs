@@ -112,6 +112,15 @@ impl Environment {
             .is_some_and(|sidecar| sidecar.supports_static_cursor())
     }
 
+    /// Whether the connected sidecar advertised bookmarks on its static
+    /// snapshot. A host-only or idle-closed environment has no channel and
+    /// reports false.
+    pub fn supports_bookmarks(&self) -> bool {
+        self.channel
+            .sidecar()
+            .is_some_and(|sidecar| sidecar.supports_bookmarks())
+    }
+
     /// Whether the connected sidecar advertised output-parameter support. A
     /// host-only or idle-closed environment has no channel and reports false.
     pub fn supports_output_parameters(&self) -> bool {

@@ -303,7 +303,9 @@ public final class RequestRouter {
                         request.getFetch().getConnectionId(),
                         request.getFetch().getStatementId(),
                         request.getFetch().getMaxRows(),
-                        request.getFetch().getStartRow()));
+                        request.getFetch().getStartRow(),
+                        request.getFetch().getBookmark(),
+                        request.getFetch().getBookmarkOffset()));
                 break;
             case MORE_RESULTS:
                 response = ResponseFactory.response(

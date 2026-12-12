@@ -700,7 +700,12 @@ public final class CsvBackend implements SidecarBackend {
 
     @Override
     public OperationResponse fetch(
-            long connectionId, long statementId, int maxRows, long startRow) {
+            long connectionId,
+            long statementId,
+            int maxRows,
+            long startRow,
+            long bookmark,
+            long bookmarkOffset) {
         if (!Boolean.TRUE.equals(connections.get(connectionId))) {
             return ResponseFactory.failure("08003", "connection not open");
         }
@@ -708,10 +713,30 @@ public final class CsvBackend implements SidecarBackend {
         DataPage page;
         if (cursor == null) {
             page = DataPage.EMPTY;
-        } else if (startRow > 0) {
-            page = cursor.tryTakeStaticPage(maxRows, startRow, cursor.rowCount(), cancel);
         } else {
-            page = cursor.tryTakePage(maxRows, cancel);
+            long total = cursor.rowCount();
+            if (bookmark != 0 && (bookmark < 0 || bookmark > total)) {
+                return ResponseFactory.failure("HY111", "invalid bookmark value");
+            }
+            if (bookmark != 0) {
+                long target;
+                try {
+                    target = Math.addExact(bookmark, bookmarkOffset);
+                } catch (ArithmeticException overflow) {
+                    target = bookmarkOffset > 0 ? Long.MAX_VALUE : Long.MIN_VALUE;
+                }
+                if (target < 1) {
+                    page = new DataPage(List.of(), false, 0, total);
+                } else if (target > total) {
+                    page = new DataPage(List.of(), false, target, total);
+                } else {
+                    page = cursor.tryTakeStaticPage(maxRows, target, total, cancel);
+                }
+            } else if (startRow > 0) {
+                page = cursor.tryTakeStaticPage(maxRows, startRow, total, cancel);
+            } else {
+                page = cursor.tryTakePage(maxRows, cancel);
+            }
         }
         if (page == null) {
             return ResponseFactory.cancelled();

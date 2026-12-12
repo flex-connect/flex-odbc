@@ -5320,6 +5320,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   - `set_use_bookmarks_open_cursor` - the second set (an undefined value 99)
     returns `HY024` from the Driver Manager (the value check precedes the
     cursor gate); decision 12 returns `24000` before any value check.
+  - `fetch_scroll_static_bookmark_offset` - the scenario uses a rowset of 2
+    and then `SQLGetData(1)`; SQLSRV32 supports block `SQLGetData` on a
+    scrollable rowset and succeeds, while flex keeps `SQL_GD_BLOCK`
+    unadvertised and returns `HYC00` (ADR 0010 decision 5), the same gap as
+    `fetch_scroll_get_data_scrollable_rowset_two`. The bookmark fetch itself
+    matches.
   - `get_info_bookmark_support` - SQL Server's bookmark values are its own
     (`STATIC_CURSOR_ATTRIBUTES1` 528975, `FETCH_DIRECTION` 191,
     `BOOKMARK_PERSISTENCE` 82); flex reports the capability-gated ADR 0010
@@ -5338,9 +5344,10 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   fixed-bookmark success path and the successful fixed-bookmark
   `SQLExtendedFetch` path have no capture: SQLSRV32 rejects every
   fixed-bookmark bind with `HY003` (both `SQL_C_ULONG` and `SQL_C_BINARY` in
-  fixed mode). Host-only coverage is deferred. The bookmark descriptor record
-  (column 0 in the IRD, `SQLDescribeCol(0)`, `SQLColAttribute(0)`) remains
-  `07009` and deferred (decision 10).
+  fixed mode); the fixed bind/fetch and `SQLExtendedFetch` success paths are
+  covered host-only in `test-harness/tests/statement_bookmarks.rs`. The
+  bookmark descriptor record (column 0 in the IRD, `SQLDescribeCol(0)`,
+  `SQLColAttribute(0)`) remains `07009` and deferred (decision 10).
 
 ### 2026-12-08 — SQLSRV32 keeps `SQL_ROWSET_SIZE` separate from `SQL_ATTR_ROW_ARRAY_SIZE` — open
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
