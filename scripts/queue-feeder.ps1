@@ -26,9 +26,11 @@ and prints it. The line names every managed lane's depth and the action taken;
 a pass with nothing to do still logs its depths.
 
 The stop sentinel lives beside the queue. `feeder.stop` stops every feeder
-instance, and `feeder<N>.stop` stops the watcher of lane `<N>`. The feeder
-checks before each pass, logs `stop sentinel detected; exiting`, removes the
-sentinel, and exits; a pass already in progress finishes first.
+instance. `feeder<N>.stop` stops only an instance started with `-Lane <N>`;
+a both-lane instance ignores it and leaves it in place for the lane
+instance. The feeder checks before each pass, logs `stop sentinel detected;
+exiting`, removes the sentinel it consumed, and exits; a pass already in
+progress finishes first.
 
 .EXAMPLE
 .\scripts\queue-feeder.ps1 -Once
@@ -253,14 +255,14 @@ function Get-FeederStopPath([string]$Path, [int]$Lane) {
     Join-Path $directory ('feeder{0}.stop' -f $Lane)
 }
 
-# Every sentinel that stops this instance: the global file, then one per
-# managed lane. A per-lane sentinel for a lane this instance does not manage is
-# left in place.
-function Find-FeederStopSentinel([string]$Path, [int[]]$Lanes) {
+# Every sentinel that stops this instance: the global file always, plus the
+# per-lane file only when the instance was started for that explicit lane. A
+# both-lane instance leaves `feeder<N>.stop` in place for the lane instance.
+function Find-FeederStopSentinel([string]$Path, [int]$Lane) {
     $found = [System.Collections.Generic.List[string]]::new()
     $global = Get-FeederStopPath $Path 0
     if (Test-Path -LiteralPath $global) { $found.Add($global) }
-    foreach ($Lane in $Lanes) {
+    if ($Lane -ne 0) {
         $lanePath = Get-FeederStopPath $Path $Lane
         if (Test-Path -LiteralPath $lanePath) { $found.Add($lanePath) }
     }
@@ -278,7 +280,7 @@ function Remove-FeederStopSentinel([string[]]$Paths) {
 function Invoke-FeederMain {
     $lanes = @(Get-FeederManagedLanes $Lane)
     while ($true) {
-        $sentinels = @(Find-FeederStopSentinel $QueuePath $lanes)
+        $sentinels = @(Find-FeederStopSentinel $QueuePath $Lane)
         if ($sentinels.Count -gt 0) {
             $line = '{0} stop sentinel detected; exiting' -f (Get-FeederTimestamp)
             Write-FeederPassLine $QueuePath $line
@@ -412,22 +414,35 @@ function Invoke-FeederSelfTests {
         New-Item -ItemType Directory -Force -Path $sentinelDir | Out-Null
         $sentinelQueue = Join-Path $sentinelDir 'tasks.json'
         Write-FeederJson $sentinelQueue ([pscustomobject]@{ version = 1; tasks = @() })
+        $lane1Stop = Get-FeederStopPath $sentinelQueue 1
         $lane2Stop = Get-FeederStopPath $sentinelQueue 2
-        New-Item -ItemType File -Path $lane2Stop | Out-Null
-        Assert-FeederEqual (@(Find-FeederStopSentinel $sentinelQueue @(1))).Count 0 `
-            'stop-sentinel' 'a lane-2 sentinel does not stop a lane-1 watcher'
-        $found = @(Find-FeederStopSentinel $sentinelQueue @(2))
+        New-Item -ItemType File -Path $lane1Stop, $lane2Stop | Out-Null
+        Assert-FeederEqual (@(Find-FeederStopSentinel $sentinelQueue 0)).Count 0 `
+            'stop-sentinel' 'a both-lane watcher ignores per-lane sentinels'
+        Assert-FeederTrue ((Test-Path -LiteralPath $lane1Stop) -and (Test-Path -LiteralPath $lane2Stop)) `
+            'stop-sentinel' 'a both-lane watcher leaves per-lane sentinels in place'
+        $found = @(Find-FeederStopSentinel $sentinelQueue 2)
         Assert-FeederEqual $found.Count 1 'stop-sentinel' 'a lane-2 watcher finds its own sentinel'
         Assert-FeederEqual $found[0] $lane2Stop 'stop-sentinel' 'the lane-2 sentinel path sits beside the queue'
+        Remove-FeederStopSentinel $found
+        Assert-FeederTrue (-not (Test-Path -LiteralPath $lane2Stop)) `
+            'stop-sentinel' 'a lane-2 watcher removes its own sentinel'
+        Assert-FeederTrue (Test-Path -LiteralPath $lane1Stop) `
+            'stop-sentinel' 'a lane-2 watcher leaves the other lane sentinel in place'
+        Assert-FeederEqual (@(Find-FeederStopSentinel $sentinelQueue 1)).Count 1 `
+            'stop-sentinel' 'a lane-1 watcher finds its own sentinel'
         $globalStop = Get-FeederStopPath $sentinelQueue 0
         New-Item -ItemType File -Path $globalStop | Out-Null
-        Assert-FeederEqual (@(Find-FeederStopSentinel $sentinelQueue @(1))).Count 1 `
-            'stop-sentinel' 'the global sentinel stops a lane-1 watcher'
-        $all = @(Find-FeederStopSentinel $sentinelQueue @(1, 2))
-        Assert-FeederEqual $all.Count 2 'stop-sentinel' 'every applicable sentinel is found'
-        Remove-FeederStopSentinel $all
-        Assert-FeederEqual (@(Find-FeederStopSentinel $sentinelQueue @(1, 2))).Count 0 `
+        $bothGlobal = @(Find-FeederStopSentinel $sentinelQueue 0)
+        Assert-FeederEqual $bothGlobal.Count 1 'stop-sentinel' 'a both-lane watcher finds the global sentinel'
+        Assert-FeederEqual $bothGlobal[0] $globalStop 'stop-sentinel' 'the global sentinel sits beside the queue'
+        $lane1Both = @(Find-FeederStopSentinel $sentinelQueue 1)
+        Assert-FeederEqual $lane1Both.Count 2 'stop-sentinel' 'a lane watcher finds the global and its own sentinel'
+        Remove-FeederStopSentinel $lane1Both
+        Assert-FeederEqual (@(Find-FeederStopSentinel $sentinelQueue 1)).Count 0 `
             'stop-sentinel' 'detected sentinels are removed'
+        Assert-FeederTrue (-not (Test-Path -LiteralPath $globalStop)) `
+            'stop-sentinel' 'the global sentinel is removed by any instance'
         Write-Host 'PASS stop-sentinel'
     } finally {
         $script:FeederLastAttempt = @{}
