@@ -3518,7 +3518,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   and 100 or more is `22015`, taking precedence over `01S07`. `SECOND` keeps the
   first six fractional digits as nanoseconds; every other single-field target
   discards a nonzero fraction with `01S07`. A negative source with a nonzero
-  magnitude sets the sign byte. Multi-field targets, `SqlValue::Double`, and the
+  leading-field magnitude sets the sign byte. Multi-field targets, `SqlValue::Double`, and the
   bit, timestamp, and binary sources stay `07006`; character interval literals
   keep the existing parser and `22018`. The `convert_interval` dispatch in
   `sdk/src/odbc/convert/to_c.rs` routes the two exact numeric variants. SQL

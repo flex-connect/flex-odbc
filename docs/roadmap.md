@@ -176,7 +176,7 @@ same commit that completes a phase.
   sources render as uppercase hexadecimal and canonical GUID text. Fixed
   targets ignore `BufferLength`; character and binary targets part-read and
   return `01004` with the remaining length; conversion failures use `HY003`,
-  `07006`, `22018`, `22007`, `22003`, and `01S07`. NULL cells return
+  `07006`, `22018`, `22007`, `22003`, `01S07`, and `22015`. NULL cells return
   `SQL_NULL_DATA`, and a consumed column returns `SQL_NO_DATA`. A
   never-executed or prepared-not-executed statement is `HY010`; an executed
   statement with no result set, or with no fetched row, is `24000`; column
