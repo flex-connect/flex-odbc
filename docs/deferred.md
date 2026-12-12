@@ -1530,10 +1530,14 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: the reviewer file carries the skip condition and the fix rule; the
   architect file names the early `pr-submitted` event, the unchanged stage,
   and the merge gate on `reviewed`.
-- Needed: apply when writes under `.claude/` are permitted; the harness's
-  sensitive-file guard denies the queue. The runner brief in
-  `scripts/queue-runner.ps1` and `docs/roadmap.md` carry the contract until
-  then. No driver or wire change.
+- Update (2026-12-11): the exact agent-file edits are in
+  `docs/agent-changes/reviewer-duplicate-gate.md`. `scripts/queue-runner.ps1`
+  (`Test-EarlyPrSubmit`/`Invoke-EarlyPrSubmit`, and the delivery gate on
+  `reviewed`) and `docs/roadmap.md` (D3, the orchestration protocol, and the
+  reviewer brief) already carry the contract and need no change.
+- Needed: a main session applies that proposal when writes under `.claude/`
+  are permitted; the harness's sensitive-file guard denies architect writes.
+  No driver or wire change.
 
 ## Configuration (issue #3)
 
