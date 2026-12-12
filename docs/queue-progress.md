@@ -51,6 +51,7 @@ Every entry is one object:
 | `tip-replayed` | runner | the delivery push was rejected because the reviewed tip was behind or rewritten after the early PR push; `detail` says whether it was fast-forwarded, replayed onto `origin/main`, or left to conflict repair |
 | `triage` | runner | a read-only triage verdict or retry-budget outcome; `detail` starts with `triage <action>` (or `triage retry budget exhausted`) |
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage |
+| `architect-repair` | runner | a triage `repair` verdict routed a delivery-stage block back to the architect; `detail` is `architect repair <n>/<limit>: <reason>` |
 | `blocked` | operator command | `-Block` records an operator block; `detail` is `operator: <reason>` |
 | `done` | operator command | `-Done` marks a task merged; `detail` is `marked done by operator` |
 | `merged` | runner | the squash merge succeeded |
@@ -102,6 +103,13 @@ gate result in the task record without hand-editing the queue. `-QueuePath`
 selects the queue when it is not the default. It prints one line
 (`id - status - stage - claimed_at`) and exits; no `-QueueNumber` is needed.
 Do not hand-edit `tasks.json`.
+
+On a triage `repair` route the runner claims the task at stage `implemented` and
+runs the delivery-repair brief instead of the fixture flow. That architect
+merge-forwards `origin/main`, spawns one `odbc-coder` for the minimal
+compile/test fix, runs the full D3 gate once, commits, and checkpoints
+`reviewed` with `-Notes` recording the repair and the gate result. It does not
+push, open a PR, or merge; the runner delivers after `reviewed`.
 
 ## Operator block and done
 
