@@ -178,10 +178,20 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_output_parameters` | The sidecar returns `OutputParameter` records |
 | `supports_integrated_auth` | The sidecar can run the integrated (SSPI) exchange |
 | `supports_bookmarks` | The sidecar sets `Row.bookmark` and resolves `FetchRequest.bookmark`; meaningful only with `supports_static_cursor` |
+| `supports_normalized_sql` | The sidecar accepts the normalized ANSI subset in §5b, so the host normalizes SQL text before the wire |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
 degraded cursor.
+
+`HelloResponse.unimplemented_functions` is an additive, non-boolean field: the
+list of ODBC functions this sidecar does not implement. A starter sample
+declares its gaps there; the mock and the Java sample declare nothing and run
+strict. The list does not change which requests the host sends—the host calls
+every function it supports, and the sidecar answers a declared gap with
+`HYC00` (never `IM001`, which is the Driver Manager's "function not supported"
+classification). The harness reads the list for skip attribution only (§11).
+A version-1 sidecar that predates the field simply omits it.
 
 The data-source authentication exchange (ADR 0009) is gated by the same
 handshake:
@@ -317,6 +327,116 @@ pre-authorization behavior. Remote audit-log shipping is operator-owned.
 The policy is synchronous and in-process, and must be cheap and non-blocking;
 an external decision service is out of scope. The SDKs ship no policy language,
 role model, or configuration file.
+
+# 5b. SQL text on the wire: native dialect and normalized ANSI
+
+SQL text is negotiated by capability, not by a protocol version bump (ADR
+0017). `HelloResponse.supports_normalized_sql` is an additive version-1 bool
+that selects one of two dialect modes:
+
+- **Native (default).** When the bit is absent or false, `ExecDirectRequest.query`
+  and `PrepareRequest.query` carry the application's text byte for byte,
+  exactly as written. Every version-1 sidecar that does not advertise the bit
+  keeps working unchanged and sees whatever dialect the application sent.
+- **Normalized ANSI.** When the bit is true, the host normalizes the SQL before
+  it builds the request, so the wire carries the ANSI subset below.
+  `SQLNativeSql` returns that same normalized text; it stays host-local with no
+  round trip.
+
+There is no driver-key opt-in. Advertising the bit means "I accept this
+subset"; a sidecar built against ANSI advertises it from the start. The end
+state is unconditional normalization: the capability and the raw branch are
+removed once no capability-absent sidecar ships (ADR 0017 §7).
+
+## What the host normalizes
+
+Every SQL-bearing host entrypoint normalizes its text before building a
+request: `SQLExecDirect`/`SQLExecDirectW`, `SQLPrepare`/`SQLPrepareW`,
+`SQLNativeSql`/`SQLNativeSqlW`, and any future path that forwards SQL text.
+
+The normalizer is conservative, not a translator or validator:
+
+- It rewrites only the constructs in the tables below. Anything it does not
+  recognize passes through unchanged, byte for byte; it never rejects or
+  short-circuits a statement because the text does not parse.
+- It is idempotent: normalized ANSI in produces identical text out.
+- String literals, double-quoted and bracketed identifiers, and `--` / `/* */`
+  comments are preserved lexically, and `?` parameter markers stay in place and
+  in order.
+- It does no type analysis and no semantic rewriting. Where a rewrite would
+  need type information, the text is left alone.
+- Bracket-identifier escaping is decoded and re-encoded, not copied: `]]`
+  inside `[...]` denotes a literal `]`, written as `""` inside the ANSI
+  double-quoted identifier, and an embedded `"` in an already double-quoted
+  identifier is doubled.
+- The ANSI entrypoints normalize decoded characters: `SQLExecDirect` and
+  `SQLPrepare` text is in the process ANSI code page, so the host decodes it,
+  normalizes, and re-encodes `CP_ACP`. The wide entrypoints normalize on the
+  UTF-16 code-unit sequence and preserve lone surrogates; they never round-trip
+  through a Rust `String`.
+
+Rewrites:
+
+| Input | Output | Notes |
+|---|---|---|
+| `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT`. Appended to that query; the host never invents an `ORDER BY`. |
+| `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules above. |
+| `{ fn CONVERT(expr, sql_type) }` | `CAST(expr AS <ANSI type>)` | Explicit type map below. |
+| `{ fn name(args) }` (any other function) | `name(args)` | Braces and the `fn` keyword dropped; name and arguments unchanged. |
+| `{ d 'yyyy-mm-dd' }` | `DATE 'yyyy-mm-dd'` | |
+| `{ t 'hh:mm:ss[.f...]' }` | `TIME 'hh:mm:ss[.f...]'` | |
+| `{ ts 'yyyy-mm-dd hh:mm:ss[.f...]' }` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` | |
+| `{ oj <joined-table> }` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. |
+| `{ interval '...' <qualifier> }` | `INTERVAL '...' <qualifier>` | The braced form is the ODBC interval escape; the unbraced interval literal is ANSI. |
+| `catalog.schema.table` | Unchanged | Already ANSI. |
+
+`{fn CONVERT}` uses this type map, matched case-insensitively:
+
+| ODBC `sql_type` | ANSI target type |
+|---|---|
+| `SQL_CHAR` / `SQL_VARCHAR` / `SQL_LONGVARCHAR` | `CHAR` / `VARCHAR` / `CLOB` |
+| `SQL_WCHAR` / `SQL_WVARCHAR` / `SQL_WLONGVARCHAR` | `NCHAR` / `NVARCHAR` / `NCLOB` |
+| `SQL_DECIMAL` / `SQL_NUMERIC` | `DECIMAL` / `NUMERIC` |
+| `SQL_SMALLINT` / `SQL_INTEGER` / `SQL_BIGINT` | `SMALLINT` / `INTEGER` / `BIGINT` |
+| `SQL_REAL` / `SQL_FLOAT` / `SQL_DOUBLE` | `REAL` / `DOUBLE PRECISION` / `DOUBLE PRECISION` |
+| `SQL_BIT` | `BOOLEAN` |
+| `SQL_BINARY` / `SQL_VARBINARY` / `SQL_LONGVARBINARY` | `BINARY` / `VARBINARY` / `BLOB` |
+| `SQL_DATE` / `SQL_TIME` / `SQL_TIMESTAMP` | `DATE` / `TIME` / `TIMESTAMP` |
+
+A `sql_type` outside this map leaves the whole `{fn CONVERT(...)}` text
+unchanged.
+
+Passed through unchanged and owned by the sidecar: `{call ...}`,
+`{escape 'c'}`, and `{guid '...'}`. Translating `{call}` needs the database's
+procedure-call syntax, and translating `{escape}` means rewriting the
+associated `LIKE` predicate into an `ESCAPE` clause; the conservative
+normalizer does neither. `{guid '...'}` is supported only when the data source
+supports the GUID type.
+
+Deliberately not rewritten: `+` for string concatenation (it is also numeric
+addition and needs types); `SET NOCOUNT`, `GO`, and other session or batch
+directives; vendor functions and `NVARCHAR` literals; and `TOP` forms other
+than plain `TOP n` / `TOP (n)` with an integer-literal operand—`TOP (n)
+PERCENT`, `TOP (n) WITH TIES`, `TOP (@n)` or another expression, and `TOP` in a
+nested, `UNION`, `UPDATE`, or `DELETE` context. `ISNULL(a, b)` and `GETDATE()`
+are not rewritten either: `COALESCE` changes NULL and type behavior and
+`CURRENT_TIMESTAMP` changes evaluation semantics.
+
+A sidecar that cannot execute a construct that passed through answers `HYC00`
+(unsupported) or `HY000` with a diagnostic. Normalized mode is not a promise
+that the text is valid ANSI; the host is not a validator.
+
+## Exact-text consumers must be rekeyed
+
+A sidecar that matches query text exactly—a query catalog, a dispatched case, a
+golden fixture—keys on the text for the dialect mode it advertises. There is
+one catalog per dialect mode, and no lookup falls back from one mode's text to
+the other's. The consumers rekeyed together are the mock's `REPLAY_CASES` and
+`GOLDEN_CASES`, the DirectQuery case fragments
+(`test-data/power-bi/direct-query/direct-query-cases.json`), all three sample
+catalogs, and this guide. The capture itself is unchanged. A sidecar that
+advertises `supports_normalized_sql` must therefore key on normalized shapes,
+not on the application's original T-SQL.
 
 # 6. The request and response contract for every operation
 
@@ -674,6 +794,19 @@ flex-odbc-test-harness [--library | --dll <path>] [--replay] [--queries]
 - `--dm` runs an opt-in tier through the Windows Driver Manager against an
   already-registered driver and DSN. It cannot be combined with `--library`,
   `--dll`, `--sidecar`, `--replay`, `--queries`, or `--parameters`.
+- `--allow-unsupported` is legal only for a starter sample (ADR 0015). A
+  starter advertises its gaps in `HelloResponse.unimplemented_functions`
+  (§5); the harness skips a scenario only when the function is declared and
+  the call the baseline expects to succeed returns `HYC00` or `IM001`. It
+  never turns a wrong value, SQLSTATE, return code, or message into a skip, and
+  it never attributes a host-generated `HYC00` to a backend: an undeclared
+  function's `HYC00` fails even with the flag. A stale declaration must be
+  exercised and must actually fail once, so a function that starts working
+  cannot silently stay on the skip list. The flag also prints a coverage table
+  (function → implemented / not implemented), which is the implementer's to-do
+  list. Query cases for a starter are selected with `--case <name>` rather than
+  skipped by SQLSTATE. The mock and the Java sample declare no unimplemented
+  functions and reject the flag; they run strict.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every sidecar it
 starts. The CSV samples load their fixtures lazily, once per accepted channel;
@@ -803,6 +936,12 @@ points for a Rust server.
   call and a matching `oneof` body.
 - Advertise only implemented capabilities. A false capability is safe; a false
   `supports_auth_material` makes bearer, API-key, and OAuth2 families `IM001`.
+- Advertise `supports_normalized_sql` only if you accept the normalized ANSI
+  subset in §5b, and key any exact-text lookup on the normalized text for that
+  dialect mode; never fall back to the raw application text.
+- A starter declares `unimplemented_functions` and answers a declared gap with
+  `HYC00`; the mock and the Java sample declare nothing and run strict (§5,
+  §11).
 - Set `status` on every operation response and keep `success` consistent.
   Use `SUCCESS_WITH_INFO` for a warning and `NO_DATA` for a zero-row DML.
 - Return typed cells only for the column's SQL type family. Check integer
