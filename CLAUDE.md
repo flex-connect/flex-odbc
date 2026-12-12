@@ -215,8 +215,14 @@ killed and retried, and a `blocked` task never stops the queue; resume one
 with `scripts\queue-control.ps1 -Unblock <id>` or `/queue unblock <id>`. Each
 attempt logs to `target/queue/logs/`. The per-machine, git-ignored
 `.claude/settings.local.json` must allow `Agent`, `Skill`, repo-scoped
-`Write`/`Edit`, and `git add`/`commit`/`checkout`/`fetch`/`pull`; `claude -p`
-denies anything else.
+`Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, and the queue
+scripts each process calls, named in both spellings Claude Code matches
+literally: `PowerShell(.\scripts\queue-control.ps1:*)` and
+`PowerShell(scripts\queue-control.ps1:*)` for the architect's checkpoints, and
+the primary checkout's rules also list those two plus
+`PowerShell(.\scripts\queue-proposer.ps1:*)` and
+`PowerShell(scripts\queue-proposer.ps1:*)` for proposals; `claude -p` denies
+anything else.
 
 ## Configuration and lifecycle
 

@@ -168,8 +168,15 @@ Start them with `scripts/start-lanes.ps1` (see
 The lane worktree is seeded with the primary checkout's
 `.claude/settings.local.json`, because a linked worktree is its own Claude Code
 project root and `claude -p` denies anything the local allow rules do not
-cover; a stale copy is overwritten from the primary. Logs and the lock file
-live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share them.
+cover; a stale copy is overwritten from the primary. The rules must name both
+spellings Claude Code matches literally,
+`PowerShell(.\scripts\queue-control.ps1:*)` and
+`PowerShell(scripts\queue-control.ps1:*)`, because the architect checkpoints
+through `queue-control.ps1`; the primary copy also carries those two for
+operator mutations and `PowerShell(.\scripts\queue-proposer.ps1:*)` with
+`PowerShell(scripts\queue-proposer.ps1:*)` for proposals. Logs and the lock
+file live beside that queue (`logs/`, `tasks.json.lock`), so both lanes share
+them.
 
 ## Starting the lanes
 
