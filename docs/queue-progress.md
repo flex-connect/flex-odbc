@@ -91,7 +91,7 @@ the previous event is that sub-stage's duration. Every checkpoint refreshes
 ```powershell
 .\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event coder-start `
     -Detail 'spawned odbc-coder at stage fixture_committed' `
-    -Stage fixture_committed
+    -Stage fixture_committed -QueuePath '<absolute queue path>'
 ```
 
 `-Checkpoint` takes `tasks.json.lock`, re-reads the shared queue, appends one
@@ -412,10 +412,12 @@ temp-file-plus-move keeps each read valid while the architect writes.
 
 ## Agent files
 
-`.claude/agents/task-architect.md`, `.claude/agents/queue-planner.md`, and
-`.claude/agents/odbc-coder.md` are harness-guarded, so the runner brief in
-`scripts/queue-runner.ps1` and the coder brief in `docs/roadmap.md` carry the
-instruction to the agents, and this file is the contract. The pending agent
-file updates (the progress checkpoint, the coder sub-stage events, the lane
-rules, and the stale `.claude/queue/tasks.json` path) are recorded in
-`docs/deferred.md`.
+`.claude/agents/task-architect.md`, `.claude/agents/queue-planner.md`,
+`.claude/agents/odbc-coder.md`, and `.claude/commands/queue.md` are
+harness-guarded, so the runner brief in `scripts/queue-runner.ps1` and the
+coder brief in `docs/roadmap.md` carry the instruction to the agents, and this
+file is the contract. `docs/agent-changes/agent-progress-contract.md` holds the
+exact before/after edits for those four files (the progress checkpoint, the
+coder sub-stage events, the lane/worktree rules, and the `/queue next <lane>`
+invocation); a main session applies it under `.claude/`, and until then
+`docs/deferred.md` records the entries as open.

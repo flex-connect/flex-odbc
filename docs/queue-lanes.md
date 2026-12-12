@@ -613,7 +613,10 @@ repo-relative files or directory prefixes the slice will change. A task without
 architect brief carries the task's lane, the branch-from-`origin/main` rule,
 and the `-Checkpoint` command against the absolute queue path.
 
-`.claude/agents/queue-planner.md` and `.claude/agents/task-architect.md` are
-harness-guarded, so their planned lane edits are recorded in
-`docs/deferred.md`; the runner briefs and this file carry the contract until
-writes under `.claude/` are permitted.
+`.claude/agents/queue-planner.md`, `.claude/agents/task-architect.md`, and
+`.claude/commands/queue.md` are harness-guarded. The planner file already
+carries the lane and `touches` rules; the remaining progress, lane/worktree,
+and `/queue next <lane>` edits are in
+`docs/agent-changes/agent-progress-contract.md`, which a main session applies
+under `.claude/`. The runner briefs and this file carry the contract until
+then, and `docs/deferred.md` keeps the entries open.
