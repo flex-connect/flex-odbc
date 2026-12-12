@@ -5,7 +5,8 @@ reduction, not a new ODBC entrypoint. There is no SQL Server capture, no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry,
 and nothing under `tools/sqlserver-baseline/` or `test-data/expected/` changes.
 The Rust sample is cut to the existing `customer_types` all-types query plus an
-`HYC00` default, and its gaps are advertised through
+`HYC00` default, except `prepare`/`describe_param`, which the harness lifecycle
+tier probes and the starter retains. Its gaps are advertised through
 `HelloResponse.unimplemented_functions`.
 
 ## Normative sources
@@ -116,9 +117,9 @@ configuration) are not the backend's.
 | `get_info` any other type | `SQL_ERROR`/`HYC00` with a diagnostic (unchanged). |
 | `exec_direct` of the `customer_types` SQL | Success; 7-column `Result` and a `Page` of 2 rows, then `fetch` serves pages until `has_more = false`. |
 | `exec_direct` of any other text | `SQL_ERROR`/`HYC00` with a diagnostic (today it is `HY000` "unknown query"). |
-| `prepare` | `SQL_ERROR`/`HYC00` with a diagnostic, for every text (today it succeeds for known and unknown text). |
-| `describe_param` | `SQL_ERROR`/`HYC00` with a diagnostic. |
-| `execute` | `SQL_ERROR`/`HYC00` with a diagnostic (nothing is ever prepared). |
+| `prepare` | Success for any text; records the `?` markers. Kept because the lifecycle tier probes it. |
+| `describe_param` | One record per marker: `SQL_VARCHAR`, size `10 * n`, 0 decimals, `SQL_NULLABLE`; a number past the marker count is `SQL_ERROR`/`07009`. Kept because the lifecycle tier probes it. |
+| `execute` | `SQL_ERROR`/`HYC00` with a diagnostic (the reduced starter never executes prepared text; the lifecycle never probes it). |
 | `fetch` with an open `customer_types` cursor | Next page; success, `has_more` according to `PagePolicy`. |
 | `fetch` with no cursor | `SQL_ERROR`/`HYC00` with a diagnostic. |
 | `get_tables`, `get_columns`, `get_primary_keys`, `get_foreign_keys`, `get_statistics`, `get_special_columns`, `get_procedures`, `get_procedure_columns`, `get_table_privileges`, `get_column_privileges` | `SQL_ERROR`/`HYC00` with a diagnostic (today they return catalog rows). |
@@ -127,25 +128,38 @@ configuration) are not the backend's.
 | `free_stmt`, `free_cursor` | Success; release state. These are cleanup, not optional features, and the host's close/free paths send them. |
 | `more_results` | Success/no-data (no batch). |
 
-The declared list names only the #530 classifier's `Sidecar` calls. It must
+### Why `prepare` and `describe_param` survive
+
+`run_ok_path` (`test-harness/src/lib.rs:6811-6844`) runs on every sidecar in the
+base invocation and again before the query tier
+(`test-harness/src/grpc_conformance.rs:1074`). It unconditionally prepares
+`select customer_id from customers where customer_id = ? and name = ?` and
+expects SQL_SUCCESS, then expects `SQLDescribeParam(1)` =
+`(SQL_VARCHAR, 10, 0, SQL_NULLABLE)`, `(2)` size 20, and `(3)`
+`SQL_ERROR`/`07009`. A starter returning `HYC00` from either fails the lifecycle
+itself (observed against the reduced starter:
+`SQLPrepare with markers returned -1 (expected success)`). `execute` of a
+prepared statement is never probed and stays `HYC00`.
+
+## Declared `unimplemented_functions` (exact)
+
+The declared list names only the #530 classifier's `Sidecar` calls that the
+starter declines; `SQLPrepare` and `SQLDescribeParam` are sidecar-attributed but
+are retained for the lifecycle probe, so they are not declared. The list must
 never name a `HostLocal` or `HostPreRoundTrip` call (`SQLExecDirect`,
 `SQLExecute`, `SQLFetch`, `SQLGetInfo`, the connect entrypoints); the harness
 names such a declaration stale.
 
-## Declared `unimplemented_functions` (exact)
-
-Exactly these 16 strings, lexicographically sorted (order is not semantically
+Exactly these 14 strings, lexicographically sorted (order is not semantically
 significant; the test pins it for determinism). No wide (`...W`) names: the
 declaration names are the ANSI call names in the classifier.
 
 ```text
 SQLColumnPrivileges
 SQLColumns
-SQLDescribeParam
 SQLForeignKeys
 SQLGetConnectAttr
 SQLGetStmtAttr
-SQLPrepare
 SQLPrimaryKeys
 SQLProcedureColumns
 SQLProcedures
@@ -240,10 +254,10 @@ All are sample unit tests except the script probe. `test_support::backend()` and
 
 | Test id | Location | Assertion |
 |---|---|---|
-| `hello_declares_the_starter_gaps` | `samples/rust-sample/src/controller/mod.rs` tests (or `view/response_factory.rs` tests) | The routed `HelloResponse.unimplemented_functions` equals the exact 16-name list above; `supports_normalized_sql` stays `false` and the other capability bits are unchanged. |
+| `hello_declares_the_starter_gaps` | `samples/rust-sample/src/controller/mod.rs` tests (or `view/response_factory.rs` tests) | The routed `HelloResponse.unimplemented_functions` equals the exact 14-name list above; `supports_normalized_sql` stays `false` and the other capability bits are unchanged. |
 | `customer_types_result_matches_the_query_baseline` | `samples/rust-sample/src/backend/csv_backend.rs` tests | `exec_direct` of the exact SQL returns success with the 7 columns and metadata below; pages are 2 + 2 + 2 rows with `has_more` true, true, false, then an empty page; row 1 and row 6 cells are as below. |
 | `exec_direct_unknown_query_is_hyc00` | same | `exec_direct(..., "select * from nowhere", ...)` is `!success`, `sql_state == "HYC00"`, non-empty `error_message` (never `IM001`, never `HY000`). |
-| `prepare_is_hyc00_for_any_query` | same | `prepare` of the `customer_types` SQL and of an unknown text both return `HYC00` with a diagnostic. |
+| `prepare_and_describe_param_report_markers` | same | `prepare` of `select customer_id from customers where customer_id = ? and name = ?` and of arbitrary text both succeed; `describe_param(1)` is `(SQL_VARCHAR, 10, 0, SQL_NULLABLE)`, `(2)` succeeds with size 20, and `(3)` is `SQL_ERROR`/`07009`; preparing markerless text and then `describe_param(1)` is `07009`. |
 | `catalog_calls_are_hyc00` | same | Each of the ten catalog methods with default filters returns `HYC00` with a non-empty message. |
 | `forwarded_attributes_are_hyc00` | same | Statement and connection `set`/`get` attribute handlers return `HYC00` with a non-empty message. |
 | `fetch_without_a_cursor_is_hyc00` | same | A fresh connected statement's `fetch` is `HYC00`. |
@@ -268,7 +282,7 @@ through `(6, Frank, US, 2023-06-30 23:59:59, 0.00, false, 1.0)`, ordered by
 
 | Invocation | Sidecar | Expected |
 |---|---|---|
-| lifecycle (`--library`/`--dll`, no tier flags) | reduced Rust starter | success |
+| lifecycle (`--library`/`--dll`, no tier flags) | reduced Rust starter | success, including the `prepare`/`describe_param` marker probe |
 | `--queries --case customer_types` | reduced Rust starter | `PASS  customer_types`; 6 rows, 0 failed |
 | `--allow-unsupported` with no `--replay` | reduced Rust starter | accepted, no effect |
 | `--replay --allow-unsupported` | reduced Rust starter | non-zero (HostPreRoundTrip scenarios fail); not a gate (C1) |
@@ -297,9 +311,9 @@ through `(6, Frank, US, 2023-06-30 23:59:59, 0.00, false, 1.0)`, ordered by
   modules answer the catalog calls, and `backend/csv_backend.rs` implements
   `get_tables` (1015), `set_attribute` (1325), `get_info` (1386), and the rest.
   `exec_direct_rejects_unknown_queries` (`csv_backend.rs:2160-2166`) expects
-  `HY000`, and `prepare_succeeds_without_metadata_for_a_non_query_or_unknown_sql`
-  (`csv_backend.rs:2436`) expects success, so the new `HYC00` tests are red
-  first.
+  `HY000`, so the new `HYC00` test is red first. The existing `prepare` success
+  and `describe_param` marker behavior (`prepare` at 518, `describe_param` at
+  546) is retained, not changed; the lifecycle tier requires it.
 - `action.yml` has no starter inputs: only `sidecar-prefix` and `sidecar-path`
   (lines 4-11), and the single run line passes only those (line 21).
 - `scripts/sample-conformance.ps1` runs the replay wave for every sample:
@@ -374,7 +388,9 @@ non-zero and is not acceptance (C1).
 ### C3 — the declaration is not exercised by the starter gate
 
 - With no replay wave, the harness never measures skip coverage or raises a
-  stale declaration for the 16 names. Their honesty is pinned by the
-  `hello_declares_the_starter_gaps` unit test, not by the coverage table. If a
-  later task makes the wave a gate again, re-check stale coverage; no
-  `PENDING_REPLAY` change is implied now.
+  stale declaration for the 14 names. Their honesty is pinned by the
+  `hello_declares_the_starter_gaps` unit test, not by the coverage table.
+  `SQLPrepare` and `SQLDescribeParam` are deliberately absent: the lifecycle
+  probes them and the starter implements them (see "Why `prepare` and
+  `describe_param` survive"). If a later task makes the wave a gate again,
+  re-check stale coverage; no `PENDING_REPLAY` change is implied now.
