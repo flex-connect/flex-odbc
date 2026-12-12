@@ -2440,13 +2440,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   unsigned 64-bit range), approximate, bit, and timestamp C values to character,
   integer, approximate, bit, decimal, and timestamp SQL targets, with the
   reference's truncation states. Date/time SQL targets, approximate-to-decimal,
-  and binary values are `HYC00`; data-at-execution is `HYC00`.
+  and binary values are `HYC00`.
 - Expected: the [SQLBindParameter
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17)
   defines the full C-to-SQL conversion table, including the date/time targets.
 - Needed: pin the remaining date/time-target, approximate-to-decimal, and binary
-  conversions (a SQL Server capture is preferable); `SQLParamData`/`SQLPutData`
-  cover data-at-execution.
+  conversions (a SQL Server capture is preferable).
 
 ### 2026-12-02 — No SQL Server capture for the Phase 3 functions — resolved
 - Found by: tester, while writing `docs/test-specs/phase-3/sql-bind-parameter.md`
@@ -2540,7 +2539,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   host-defined: the reference defines `HY009` only for both null pointers and is
   otherwise silent.
 
-### 2026-12-02 — Output parameters and data-at-execution are not implemented — output values resolved; data-at-execution and streamed kinds open
+### 2026-12-02 — Output parameters and data-at-execution are not implemented — output values and data-at-execution resolved; streamed kinds open
 - Found by: tester, while writing the Phase 3 spec
 - Observed: `SQL_PARAM_OUTPUT`, `SQL_PARAM_INPUT_OUTPUT`, and the ODBC 3.8
   streamed kinds return `SQL_ERROR`/`HYC00`. A `SQL_PARAM_INPUT` with a null
@@ -2566,8 +2565,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `HYC00` before any frame. `bind_parameter_output_kind` and
   `bind_parameter_input_output_kind` are now golden; the streamed kinds remain
   `PENDING_REPLAY` (DM `HY105`, host `HYC00`).
-- Needed: the streamed kinds and data-at-execution still depend on
-  `SQLParamData`/`SQLPutData`, which are not exported; they stay `HYC00`.
+- Resolved (2026-12-12, `feat/param-data-put-data`): `SQLParamData` and
+  `SQLPutData` are exported. A bound input parameter with `SQL_DATA_AT_EXEC` or
+  `SQL_LEN_DATA_AT_EXEC` makes `SQLExecDirect`/`SQLExecute` return
+  `SQL_NEED_DATA` with no request; the host assembles the chunks and sends the
+  ordinary parameter snapshot on the final `SQLParamData`. The scenario set is
+  golden except `put_data_null_then_data`, which stays `PENDING_REPLAY` for the
+  documented capture deviation below.
+- Needed: the ODBC 3.8 streamed parameter kinds still return `HYC00`; they are
+  a separate surface from data-at-execution.
 
 ### 2026-12-11 — SQLBindParameter validates DecimalDigits/ColumnSize where the reference ignores them — open
 - Found by: tester, reconciling the SQL Server capture
@@ -2617,15 +2623,27 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQL_NEED_DATA` on SQLSRV32 (`put_data_null_then_data`), not an error.
 - Expected: the [SQLPutData
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlputdata-function?view=sql-server-ver17)
-  is explicit: `HY020` is "a call to `SQLPutData` with a *DataPtr* argument of
-  a NULL pointer and a *StrLen_or_IndPtr* argument greater than 0 was made
-  after a call to `SQLPutData` with a NULL value using `SQL_NULL_DATA` to
-  indicate the NULL data value" — i.e. sending data after a NULL chunk is
-  `HY020`. The reference decides, so the host must return `HY020`.
+  is explicit: `HY020` is "**SQLPutData** was called more than once since the
+  call that returned SQL_NEED_DATA, and in one of those calls, the
+  *StrLen_or_Ind* argument contained SQL_NULL_DATA or SQL_DEFAULT_PARAM" — i.e.
+  sending data after a NULL chunk is `HY020`. The reference decides, so the
+  host must return `HY020`.
 - Needed: none beyond following the reference. The scenario is
   `PENDING_REPLAY` because the captured oracle is `SQL_NEED_DATA`; the host
   returns `HY020` and the replay entry records the deviation
   (`docs/test-specs/phase-3/sql-param-data-put-data.md`).
+
+### 2026-12-12 — `.claude/rules/odbc-behavior.md` still describes data-at-execution as `HYC00` — open (lane documentation lock)
+- Found by: coder, while implementing `SQLParamData`/`SQLPutData`
+- Observed: the path-scoped behavior rule still says `SQLBindParameter`
+  implements only `SQL_PARAM_INPUT`, with output/input-output and
+  data-at-execution as `HYC00`, and its `SQLGetFunctions` bullet gives 61
+  supported ids and 89 exported symbols.
+- Expected: the rule should describe the input, input/output, and output kinds,
+  the host-side data-at-execution flow, and the current surface (63 supported
+  ids, 91 exported symbols).
+- Needed: a follow-up documentation change; the lane harness forbids writing
+  under `.claude/` (the same constraint as the D43–D44 audit entry above).
 
 ## SQLBindCol (Phase 2)
 

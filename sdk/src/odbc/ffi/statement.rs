@@ -1213,15 +1213,19 @@ fn put_data_chunk(
             "a default parameter has no procedure default value",
         ));
     }
-    if length < 0 && length != SQLLEN::from(SQL_NTS) {
-        return Err(ConvertError::invalid_length(format!(
-            "invalid SQLPutData length {length}"
-        )));
-    }
+    // The reference's HY009 conditions on a null `DataPtr` whatever the
+    // length's sign: it applies whenever the length is not 0,
+    // `SQL_DEFAULT_PARAM`, or `SQL_NULL_DATA` (the last two handled above).
+    // The negative-length HY090 rule is stated only for a non-null pointer.
     if data_ptr.is_null() && length != 0 {
         return Err(ConvertError::null_pointer(
             "Invalid use of null pointer: DataPtr is null with a non-zero length",
         ));
+    }
+    if length < 0 && length != SQLLEN::from(SQL_NTS) {
+        return Err(ConvertError::invalid_length(format!(
+            "invalid SQLPutData length {length}"
+        )));
     }
     if state.is_null() {
         return Err(ConvertError::concatenate_null(
