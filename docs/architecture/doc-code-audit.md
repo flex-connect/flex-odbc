@@ -96,8 +96,21 @@ bullet were refreshed with the status line.
 | 1. Values travel with execution | implemented | `proto/statement.proto:59,71` (both execute requests carry `parameters`). |
 | 2. Number, SQL type, `Cell` | implemented | `proto/statement.proto:49`; `proto/row.proto:13,22`. |
 | 3. Host converts C to SQL at execute | implemented | `sdk/src/odbc/convert/parameter.rs`. |
-| 4. Data-at-execution and output parameters deferred | accurate | `SQLBindParameter` rejects output/streamed kinds (`sdk/src/odbc/ffi/statement.rs`); `docs/deferred.md`. |
+| 4. Data-at-execution and output parameters deferred | implemented — deferral superseded | Output and input/output binds carry `Parameter.input_output_type` and return `OperationResponse.output_parameters` (`proto/statement.proto:47-65`, `proto/driver.proto:93,106,189`; accepted at `sdk/src/odbc/ffi/statement.rs:1586-1597`, written back by `sdk/src/odbc/convert/parameter.rs:1219`); data-at-execution input is assembled host-side by `SQLParamData`/`SQLPutData` (`sdk/src/odbc/ffi/statement.rs:1094,1338`). Only the ODBC 3.8 streamed kinds remain `HYC00`. |
 | 5. Bindings are host-local APD state | implemented | `sdk/src/odbc/handles/statement.rs:416`. |
+
+Re-verified 2026-12-12 (finding F15): decision 4's deferral is superseded.
+#479 shipped output and input/output parameter binds — the host sends
+`Parameter.input_output_type`, gates them on the sidecar's
+`supports_output_parameters`, and writes returned cells back through
+`convert::parameter::write_output_parameters` — and #485 shipped
+data-at-execution input through `SQLParamData`/`SQLPutData`. Line numbers in
+this row and note are the 2026-12-12 `origin/main` tree. Only the ODBC 3.8
+streamed kinds (`SQL_PARAM_INPUT_OUTPUT_STREAM`/`SQL_PARAM_OUTPUT_STREAM`) stay
+`HYC00`. The `.claude/rules` half remains open in the 2026-12-12 deferred entry
+(F15) and is covered by the queued proposal
+`docs/agent-changes/rules-doc-sweep.md` (task `7-rules-doc-sweep`, "Docs: one
+applyable rule-file sweep for the landed and in-flight slices").
 
 ## ADR 0005 — setup dialog and `SQLDriverConnect` prompting
 
