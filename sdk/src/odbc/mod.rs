@@ -19,6 +19,7 @@ pub mod info;
 pub mod parameters;
 pub mod response;
 pub mod result_set;
+pub mod sql_normalize;
 pub mod type_info;
 
 pub use functions::*;

@@ -1,0 +1,126 @@
+{
+  "version": 1,
+  "engine": {
+    "cases": [
+      {
+        "name": "string_literal_with_doubled_quote_preserved",
+        "input": "SELECT 'it''s a [test]' FROM t",
+        "expected": "SELECT 'it''s a [test]' FROM t"
+      },
+      {
+        "name": "double_quoted_identifier_preserved",
+        "input": "SELECT \"a\"\"b\", \"c]d\" FROM \"t\"",
+        "expected": "SELECT \"a\"\"b\", \"c]d\" FROM \"t\""
+      },
+      {
+        "name": "line_comment_preserved",
+        "input": "SELECT 1 -- [not] an identifier\nFROM t",
+        "expected": "SELECT 1 -- [not] an identifier\nFROM t"
+      },
+      {
+        "name": "block_comment_preserved",
+        "input": "SELECT 1 /* [x] */ FROM t",
+        "expected": "SELECT 1 /* [x] */ FROM t"
+      },
+      {
+        "name": "nested_block_comment_preserved",
+        "input": "SELECT 1 /* a /* [b] */ c */ FROM t",
+        "expected": "SELECT 1 /* a /* [b] */ c */ FROM t"
+      },
+      {
+        "name": "marker_inside_literal_and_comment_not_rewritten",
+        "input": "SELECT '?', ? /* ? */ FROM t WHERE x = ?",
+        "expected": "SELECT '?', ? /* ? */ FROM t WHERE x = ?"
+      },
+      {
+        "name": "bracket_identifier_simple",
+        "input": "SELECT [col] FROM [t]",
+        "expected": "SELECT \"col\" FROM \"t\""
+      },
+      {
+        "name": "bracket_identifier_doubled_close",
+        "input": "SELECT [a]]b] FROM t",
+        "expected": "SELECT \"a\"\"b\" FROM t"
+      },
+      {
+        "name": "bracket_identifier_embedded_quote",
+        "input": "SELECT [a\"b] FROM [t]",
+        "expected": "SELECT \"a\"\"b\" FROM \"t\""
+      },
+      {
+        "name": "bracket_identifier_and_markers_preserved_in_place",
+        "input": "UPDATE [t] SET [a] = ? WHERE [b] = ?",
+        "expected": "UPDATE \"t\" SET \"a\" = ? WHERE \"b\" = ?"
+      },
+      {
+        "name": "marker_inside_bracket_identifier_preserved",
+        "input": "SELECT [a?b] FROM [t]",
+        "expected": "SELECT \"a?b\" FROM \"t\""
+      },
+      {
+        "name": "unterminated_string_preserved",
+        "input": "SELECT 'abc [x]",
+        "expected": "SELECT 'abc [x]"
+      },
+      {
+        "name": "unterminated_quoted_identifier_preserved",
+        "input": "SELECT \"abc [x]",
+        "expected": "SELECT \"abc [x]"
+      },
+      {
+        "name": "unterminated_bracket_identifier_preserved",
+        "input": "SELECT [abc \"x\" FROM t",
+        "expected": "SELECT [abc \"x\" FROM t"
+      },
+      {
+        "name": "unterminated_block_comment_preserved",
+        "input": "SELECT 1 /* abc [x]",
+        "expected": "SELECT 1 /* abc [x]"
+      },
+      {
+        "name": "mapping_constructs_pass_through",
+        "input": "SELECT TOP 3 [a], GETDATE() FROM [t]",
+        "expected": "SELECT TOP 3 \"a\", GETDATE() FROM \"t\""
+      },
+      {
+        "name": "ansi_cp_acp_roundtrip_non_ascii",
+        "input": "SELECT [café], 'naïve €' FROM t",
+        "expected": "SELECT \"café\", 'naïve €' FROM t"
+      }
+    ],
+    "ansi_cases": [
+      {
+        "name": "already_normalized_ansi_preserved",
+        "input": "SELECT \"a\", \"b\"\"c\", 'it''s' FROM \"t\" -- [note]\n/* block */ WHERE x = ?",
+        "expected": "SELECT \"a\", \"b\"\"c\", 'it''s' FROM \"t\" -- [note]\n/* block */ WHERE x = ?"
+      },
+      {
+        "name": "bracket_rewrite_output_is_idempotent",
+        "input": "SELECT \"a\"\"b\", \"c\" FROM \"t\"",
+        "expected": "SELECT \"a\"\"b\", \"c\" FROM \"t\""
+      },
+      {
+        "name": "bracket_embedded_quote_output_is_idempotent",
+        "input": "SELECT \"a\"\"b\" FROM \"t\"",
+        "expected": "SELECT \"a\"\"b\" FROM \"t\""
+      }
+    ],
+    "wide_cases": [
+      {
+        "name": "wide_bracket_identifier_and_marker",
+        "input_units": [83, 69, 76, 69, 67, 84, 32, 91, 99, 111, 108, 93, 44, 32, 63, 32, 70, 82, 79, 77, 32, 91, 116, 93],
+        "expected_units": [83, 69, 76, 69, 67, 84, 32, 34, 99, 111, 108, 34, 44, 32, 63, 32, 70, 82, 79, 77, 32, 34, 116, 34]
+      },
+      {
+        "name": "wide_lone_surrogate_in_text_preserved",
+        "input_units": [83, 69, 76, 69, 67, 84, 32, 55296, 32, 65, 83, 32, 99, 32, 70, 82, 79, 77, 32, 116],
+        "expected_units": [83, 69, 76, 69, 67, 84, 32, 55296, 32, 65, 83, 32, 99, 32, 70, 82, 79, 77, 32, 116]
+      },
+      {
+        "name": "wide_lone_surrogate_in_bracket_identifier",
+        "input_units": [83, 69, 76, 69, 67, 84, 32, 91, 55296, 97, 93, 32, 70, 82, 79, 77, 32, 116],
+        "expected_units": [83, 69, 76, 69, 67, 84, 32, 34, 55296, 97, 34, 32, 70, 82, 79, 77, 32, 116]
+      }
+    ]
+  }
+}
