@@ -15,6 +15,9 @@ use flex_odbc_proto::{
     FreeEnvRequest, HelloRequest, OAuth2Auth, RefreshAuthRequest, Request, Response, request,
     response,
 };
+use flex_odbc_test_harness::function_baseline_replay::{
+    CallAttribution, baseline_expects_success, call_attribution, skip_for_unsupported,
+};
 use flex_odbc_test_harness::grpc_conformance::{
     GrpcConfig, GrpcConfigOptions, Pki, StubCall, StubFactory, WAIT, start_csv_server,
     wait_for_live,
@@ -22,8 +25,9 @@ use flex_odbc_test_harness::grpc_conformance::{
 use flex_odbc_test_harness::{
     DriverApi, LibraryDriver, SQL_ATTR_LOGIN_TIMEOUT, SQL_ATTR_ODBC_VERSION,
     SQL_ATTR_QUERY_TIMEOUT, SQL_C_CHAR, SQL_ERROR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT,
-    SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS, SQLSetConnectAttr, SQLSetStmtAttr,
-    function_baseline_replay, function_baselines, query_baseline_replay, query_baselines,
+    SQL_NO_DATA, SQL_NTS, SQL_NULL_DATA, SQL_OV_ODBC3, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO,
+    SQLSetConnectAttr, SQLSetStmtAttr, function_baseline_replay, function_baselines,
+    query_baseline_replay, query_baselines,
 };
 
 const TOKEN: &str = "matrix-token";
@@ -828,6 +832,39 @@ fn run_cli(args: &[&str]) -> (bool, String) {
     )
 }
 
+/// The mock's `--sidecar` argument: one quoted command-line element.
+fn mock_sidecar() -> String {
+    format!("\"{}\"", env!("CARGO_BIN_EXE_flex-odbc-mock-sidecar"))
+}
+
+/// Run the harness with a clean mock-control environment plus `envs`.
+///
+/// The controls are process-global to the spawned sidecar; the harness itself
+/// must ignore them and learn the declaration list from the hello reply.
+fn run_cli_with_env(args: &[&str], envs: &[(&str, &str)]) -> (bool, String) {
+    let mut command = Command::new(env!("CARGO_BIN_EXE_flex-odbc-test-harness"));
+    command.args(args);
+    for name in [
+        "MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS",
+        "MOCK_SIDECAR_MODE",
+        "MOCK_SIDECAR_SQLSTATE",
+    ] {
+        command.env_remove(name);
+    }
+    for (name, value) in envs {
+        command.env(name, value);
+    }
+    let output = command.output().expect("spawn the harness");
+    (
+        output.status.success(),
+        format!(
+            "{}{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        ),
+    )
+}
+
 #[test]
 fn cli_rejects_the_retired_grpc_flag() {
     let (success, output) = run_cli(&["--grpc"]);
@@ -1204,4 +1241,379 @@ fn cli_starts_each_sidecar_once_over_grpc() {
         output.contains("0 failed"),
         "the replay and query waves should have no failures: {output}"
     );
+}
+
+// -------------------------------------------------------------------------
+// `--case` (query-only bisection) and `--allow-unsupported` (starters)
+// -------------------------------------------------------------------------
+
+#[test]
+fn cli_case_selects_one_query_case() {
+    let cases = query_baselines::query_cases().expect("query cases");
+    assert!(
+        cases.len() >= 2,
+        "the fixture needs at least two query cases"
+    );
+    let first = cases[0].name.clone();
+    let second = cases[1].name.clone();
+
+    let (success, output) = run_cli(&["--library", "--queries", "--case", &first]);
+    assert!(success, "one selected case failed: {output}");
+    assert_eq!(
+        output.matches("PASS  ").count(),
+        1,
+        "only the selected case runs: {output}"
+    );
+    assert!(
+        output.contains(&format!("PASS  {first}")),
+        "the selected case should pass: {output}"
+    );
+    assert!(
+        output.contains("1 passed, 0 failed"),
+        "the query summary counts the selection: {output}"
+    );
+
+    // Argument order does not change fixture order.
+    let (success, output) = run_cli(&[
+        "--library",
+        "--queries",
+        "--case",
+        &second,
+        "--case",
+        &first,
+    ]);
+    assert!(success, "the reversed selection failed: {output}");
+    let second_at = output
+        .find(&format!("PASS  {second}"))
+        .expect("second case");
+    let first_at = output.find(&format!("PASS  {first}")).expect("first case");
+    assert!(
+        first_at < second_at,
+        "selected cases keep fixture order: {output}"
+    );
+    assert!(
+        output.contains("2 passed, 0 failed"),
+        "both selected cases pass: {output}"
+    );
+}
+
+#[test]
+fn cli_unknown_case_is_an_error_naming_it() {
+    let (success, output) = run_cli(&["--library", "--queries", "--case", "no-such-case"]);
+    assert!(!success, "an unknown case must fail the run");
+    assert!(
+        output.contains("no-such-case"),
+        "the error must name the unknown case: {output}"
+    );
+    assert!(
+        output.to_ascii_lowercase().contains("unknown"),
+        "the error must say the case is unknown: {output}"
+    );
+    assert!(
+        !output.contains("PASS  "),
+        "nothing runs after an unknown case: {output}"
+    );
+}
+
+#[test]
+fn cli_case_requires_the_query_wave() {
+    let cases = query_baselines::query_cases().expect("query cases");
+    let name = cases[0].name.as_str();
+
+    for args in [
+        vec!["--library", "--case", name],
+        vec!["--library", "--replay", "--case", name],
+        vec!["--library", "--parameters", "--case", name],
+    ] {
+        let (success, output) = run_cli(&args);
+        assert!(!success, "--case outside --queries must fail: {output}");
+        assert!(
+            output.contains("--case") && output.contains("--queries"),
+            "the error must name --case and --queries: {output}"
+        );
+    }
+
+    let (success, output) = run_cli(&["--library", "--queries", "--case", name]);
+    assert!(success, "--case with --queries must run: {output}");
+}
+
+#[test]
+fn cli_allow_unsupported_requires_a_replayed_function_wave() {
+    // No function wave: accepted and inert.
+    let (success, output) = run_cli_with_env(&["--library", "--allow-unsupported"], &[]);
+    assert!(success, "the flag is inert without --replay: {output}");
+    assert!(
+        output.contains("PASS  grpc lifecycle"),
+        "the lifecycle still runs: {output}"
+    );
+
+    // The in-process CSV server is strict, so a function wave rejects the flag.
+    let (success, output) =
+        run_cli_with_env(&["--library", "--replay", "--allow-unsupported"], &[]);
+    assert!(
+        !success,
+        "the strict in-process server must reject the flag"
+    );
+    assert!(
+        output.contains("declares no unimplemented functions"),
+        "the error must name the strict sidecar: {output}"
+    );
+    assert!(
+        output.contains("--allow-unsupported"),
+        "the error must name the flag: {output}"
+    );
+}
+
+#[test]
+fn cli_allow_unsupported_rejects_a_strict_sidecar() {
+    let sidecar = mock_sidecar();
+    let (success, output) = run_cli_with_env(
+        &[
+            "--library",
+            "--sidecar",
+            &sidecar,
+            "--replay",
+            "--allow-unsupported",
+        ],
+        &[],
+    );
+    assert!(
+        !success,
+        "the mock declares nothing and must reject the flag"
+    );
+    assert!(
+        output.contains("declares no unimplemented functions"),
+        "the error must name the strict sidecar: {output}"
+    );
+    assert!(
+        output.contains("--allow-unsupported"),
+        "the error must name the flag: {output}"
+    );
+}
+
+#[test]
+fn cli_declared_function_hyc00_skips_and_reports_coverage() {
+    let sidecar = mock_sidecar();
+    let (success, output) = run_cli_with_env(
+        &[
+            "--library",
+            "--sidecar",
+            &sidecar,
+            "--replay",
+            "--allow-unsupported",
+        ],
+        &[("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLColumns")],
+    );
+    assert!(
+        success,
+        "declared SQLColumns scenarios should skip: {output}"
+    );
+    assert!(
+        output.contains("SKIP  "),
+        "a declared function's HYC00 is a skip: {output}"
+    );
+    assert!(
+        output.contains("SQLColumns") && output.contains("HYC00"),
+        "the skip names the function and SQLSTATE: {output}"
+    );
+    assert!(
+        output.contains("declared unimplemented by the sidecar"),
+        "the skip explains the attribution: {output}"
+    );
+    assert!(
+        output.contains("COVERAGE  SQLColumns  not implemented"),
+        "the coverage table lists the declared gap: {output}"
+    );
+    assert!(
+        output.contains(" skipped,"),
+        "the replay summary counts skips: {output}"
+    );
+    assert!(
+        output.contains("0 failed"),
+        "no scenario fails when a declared function is the only failure: {output}"
+    );
+}
+
+#[test]
+fn cli_declared_host_local_function_is_stale() {
+    let sidecar = mock_sidecar();
+    let (success, output) = run_cli_with_env(
+        &[
+            "--library",
+            "--sidecar",
+            &sidecar,
+            "--replay",
+            "--allow-unsupported",
+        ],
+        &[("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLGetData")],
+    );
+    assert!(!success, "a declaration that keeps working is stale");
+    assert!(
+        output.contains("stale declaration") && output.contains("SQLGetData"),
+        "the stale declaration is named: {output}"
+    );
+    assert!(
+        output.contains("COVERAGE  SQLGetData  implemented"),
+        "a host-local function keeps working and is reported: {output}"
+    );
+    assert!(
+        !output.contains("SKIP  "),
+        "a host-local call is never attributed to the sidecar: {output}"
+    );
+}
+
+#[test]
+fn cli_stale_declaration_for_an_unexercised_function_fails() {
+    let sidecar = mock_sidecar();
+    let (success, output) = run_cli_with_env(
+        &[
+            "--library",
+            "--sidecar",
+            &sidecar,
+            "--replay",
+            "--allow-unsupported",
+        ],
+        &[("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLSetConnectAttr")],
+    );
+    assert!(!success, "an unexercised declaration is stale");
+    assert!(
+        output.contains("stale declaration") && output.contains("SQLSetConnectAttr"),
+        "the unexercised declaration is named: {output}"
+    );
+    assert!(
+        output.contains("COVERAGE  SQLSetConnectAttr  not exercised"),
+        "the coverage table reports the missing exercise: {output}"
+    );
+}
+
+#[test]
+fn cli_undeclared_hyc00_fails_even_with_the_flag() {
+    let sidecar = mock_sidecar();
+    let (success, output) = run_cli_with_env(
+        &[
+            "--library",
+            "--sidecar",
+            &sidecar,
+            "--replay",
+            "--allow-unsupported",
+        ],
+        &[
+            ("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS", "SQLColumns"),
+            ("MOCK_SIDECAR_MODE", "exec-fail"),
+            ("MOCK_SIDECAR_SQLSTATE", "HYC00"),
+        ],
+    );
+    assert!(!success, "an undeclared HYC00 must fail the run");
+    assert!(
+        output.contains("SKIP  sql_columns_table"),
+        "the declared catalog scenario still skips: {output}"
+    );
+    assert!(
+        !output.contains("SQLExecDirect returned"),
+        "an undeclared function's HYC00 is never attributed to the sidecar: {output}"
+    );
+    assert!(
+        output.contains("FAIL  "),
+        "an undeclared HYC00 produces a scenario failure: {output}"
+    );
+}
+
+#[test]
+fn skip_predicate_attribution_and_state() {
+    use CallAttribution::{HostLocal, HostPreRoundTrip, Sidecar};
+
+    assert_eq!(call_attribution("SQLColumns"), Sidecar);
+    assert_eq!(call_attribution("SQLPrepare"), Sidecar);
+    assert_eq!(call_attribution("SQLDescribeParam"), Sidecar);
+    assert_eq!(call_attribution("SQLSetStmtAttr"), Sidecar);
+    assert_eq!(call_attribution("SQLGetData"), HostLocal);
+    assert_eq!(call_attribution("SQLBindCol"), HostLocal);
+    assert_eq!(call_attribution("SQLGetFunctions"), HostLocal);
+    assert_eq!(call_attribution("SQLGetTypeInfo"), HostLocal);
+    assert_eq!(call_attribution("SQLBrowseConnect"), HostLocal);
+    assert_eq!(call_attribution("SQLExecDirect"), HostPreRoundTrip);
+    assert_eq!(call_attribution("SQLExecute"), HostPreRoundTrip);
+    assert_eq!(call_attribution("SQLFetch"), HostPreRoundTrip);
+    assert_eq!(call_attribution("SQLGetInfo"), HostPreRoundTrip);
+    assert_eq!(call_attribution("SQLDriverConnect"), HostPreRoundTrip);
+
+    assert!(baseline_expects_success(SQL_SUCCESS));
+    assert!(baseline_expects_success(SQL_SUCCESS_WITH_INFO));
+    assert!(!baseline_expects_success(SQL_ERROR));
+    assert!(!baseline_expects_success(SQL_NO_DATA));
+
+    let columns = vec!["SQLColumns".to_owned()];
+    assert!(skip_for_unsupported(
+        &columns,
+        "SQLColumns",
+        true,
+        SQL_ERROR,
+        Some("HYC00")
+    ));
+    assert!(skip_for_unsupported(
+        &columns,
+        "SQLColumns",
+        true,
+        SQL_ERROR,
+        Some("IM001")
+    ));
+    assert!(!skip_for_unsupported(
+        &columns,
+        "SQLTables",
+        true,
+        SQL_ERROR,
+        Some("HYC00")
+    ));
+    assert!(!skip_for_unsupported(
+        &columns,
+        "SQLColumns",
+        false,
+        SQL_ERROR,
+        Some("HYC00")
+    ));
+    assert!(!skip_for_unsupported(
+        &columns,
+        "SQLColumns",
+        true,
+        SQL_SUCCESS,
+        Some("HYC00")
+    ));
+    assert!(!skip_for_unsupported(
+        &columns,
+        "SQLColumns",
+        true,
+        SQL_ERROR,
+        Some("HY000")
+    ));
+    assert!(!skip_for_unsupported(
+        &columns,
+        "SQLColumns",
+        true,
+        SQL_ERROR,
+        None
+    ));
+    assert!(!skip_for_unsupported(
+        &columns,
+        "SQLColumns",
+        true,
+        SQL_ERROR,
+        Some("hyc00")
+    ));
+
+    let get_data = vec!["SQLGetData".to_owned()];
+    assert!(!skip_for_unsupported(
+        &get_data,
+        "SQLGetData",
+        true,
+        SQL_ERROR,
+        Some("HYC00")
+    ));
+    let exec_direct = vec!["SQLExecDirect".to_owned()];
+    assert!(!skip_for_unsupported(
+        &exec_direct,
+        "SQLExecDirect",
+        true,
+        SQL_ERROR,
+        Some("HYC00")
+    ));
 }
