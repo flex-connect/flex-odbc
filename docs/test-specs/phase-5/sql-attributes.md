@@ -633,23 +633,30 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
 | Scenario | Proves | Replay / portability | Test |
 |---|---|---|---|
 | `connect_attr_forwarded_access_mode` | Default `READ_WRITE`; `READ_ONLY` stores and reads back through the sidecar; 99 is `HY024`. The report lists `request set_attribute`/`request get_attribute`. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_timeouts` | `LOGIN_TIMEOUT` and `CONNECTION_TIMEOUT` store and read back; a negative value is `HY024` and leaves the prior value and the host deadline mirror unchanged. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_timeouts` | `LOGIN_TIMEOUT` and `CONNECTION_TIMEOUT` store and read back; a negative value is `HY024` and leaves the prior stored value unchanged. | none / portable | SDK + ABI + samples |
 | `connect_attr_forwarded_packet_size` | A pre-connect value stores and reads back; a post-connect set is `HY011`, sends no frame, and leaves the value unchanged. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_quiet_mode` | A pointer-width value round-trips and `BufferLength` is ignored on get. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_catalog` | Set/get `CURRENT_CATALOG` text through the sidecar (report lines); unset get is `SQL_NO_DATA`; null `HY009`; a bad application length `HY090`; an empty string stores and reads back length 0; truncation `01004`; a set with a pending result is host `24000` with no frame. | none / portable | SDK + ABI |
-| `connect_attr_forwarded_autocommit` | `SQL_AUTOCOMMIT_ON` stores and reads back; off is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_txn_isolation` | `SQL_TXN_READ_COMMITTED` stores and reads back; the other defined levels are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_async_enable` | Off stores and reads back; on is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_disconnect_behavior` | `SQL_DRIVER_NOPROMPT` stores and reads back; the other defined modes are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_autocommit` | `SQL_AUTOCOMMIT_ON` stores and reads back; off is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_txn_isolation` | `SQL_TXN_READ_COMMITTED` stores and reads back; the other defined levels are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_async_enable` | Off stores and reads back; on is `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_disconnect_behavior` | `SQL_DRIVER_NOPROMPT` stores and reads back; the other defined modes are `HYC00`; an undefined value is `HY024`. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_auto_ipd` | Set is `HY092` (read-only); get is 0. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_unsupported` | `METADATA_ID` and the seven trace/trace-file/translation/cursor-library/enlistment ids are `HYC00` on set and get. | none / portable | SDK + ABI + samples |
-| `connect_attr_forwarded_unknown` | An unknown identifier, `SQL_ATTR_QUERY_TIMEOUT` (0), and the other ODBC 2.x statement ids at connection scope are `HY092` on set and get. | none / portable | SDK + ABI + samples |
+| `connect_attr_forwarded_unsupported` | `METADATA_ID` and the seven trace/trace-file/translation/cursor-library/enlistment ids are `HYC00` on set and get. | none / portable | SDK + ABI |
+| `connect_attr_forwarded_unknown` | An unknown identifier, `SQL_ATTR_QUERY_TIMEOUT` (0), and the other ODBC 2.x statement ids at connection scope are `HY092` on set and get. | none / portable | SDK + ABI |
 | `connect_attr_connection_dead_host_owned` | Get is `SQL_CD_FALSE` while connected and `SQL_CD_TRUE` on an allocated-but-unconnected DBC and after disconnect; set is `HY092`; neither adds a report line. | none / portable | SDK + ABI |
 | `connect_attr_forwarded_before_connect_and_after_disconnect` | Forwarded values set on the allocated DBC before `SQLDriverConnect` read back after `SQLDisconnect`; a second connection has an independent store. | none / portable | SDK + ABI |
 | `connect_attr_sidecar_failure_set` | With `MOCK_SIDECAR_MODE=set-attribute-fail`, a host-legal forwarded connection set returns the mock's `SQL_ERROR`/SQLSTATE and message, proving the host maps the reply. | none / portable | SDK |
 | `connect_attr_sidecar_failure_get` | With `MOCK_SIDECAR_MODE=get-attribute-fail`, a host-legal forwarded connection get returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
 | `connect_attr_transport_failure` | A sidecar that dies during a forwarded connection attribute call is `SQL_ERROR`/`08S01` and shuts the sidecar down. | none / portable | SDK |
 | `connect_attr_invalid_handles` | Null, wrong-type, freed, and stale DBC handles are `SQL_INVALID_HANDLE` with no diagnostic. | none / dm (reference-only; the DM also screens invalid handles) | SDK + ABI |
+
+In the connection-scope table, `samples` means the per-sample connection-policy
+unit tests — `samples/rust-sample/src/controller/connection_handler.rs`
+`#[cfg(test)]`, `samples/csharp-sample/test/Controller/ConnectionPolicyTests.cs`,
+and `samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/ConnectionPolicyTest.java`
+— not the cross-implementation harness, whose lifecycle and replay scenarios
+call no connection-attribute entrypoint.
 
 ## Expected outcomes
 
@@ -699,7 +706,7 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
 | `SQLSetConnectAttr(ACCESS_MODE, SQL_MODE_READ_ONLY)` and get | `SQL_SUCCESS` | — | return, value 1; report has `request set_attribute` and `request get_attribute` |
 | `SQLSetConnectAttr(ACCESS_MODE, 99)` | `SQL_ERROR` | `HY024` | return, sql_state |
 | `SQLSetConnectAttr(LOGIN_TIMEOUT, 30)` and get | `SQL_SUCCESS` | — | return, value 30 |
-| `SQLSetConnectAttr(CONNECTION_TIMEOUT, -1)` | `SQL_ERROR` | `HY024` | return, sql_state; prior value and the deadline mirror unchanged |
+| `SQLSetConnectAttr(CONNECTION_TIMEOUT, -1)` | `SQL_ERROR` | `HY024` | return, sql_state; prior stored value unchanged (the host deadline mirror is not observable) |
 | `SQLSetConnectAttr(PACKET_SIZE, 4096)` pre-connect and get | `SQL_SUCCESS` | — | return, value 4096 |
 | `SQLSetConnectAttr(PACKET_SIZE, 8192)` connected | `SQL_ERROR` | `HY011` | return, sql_state; no report line; value stays 4096 |
 | `SQLSetConnectAttr(QUIET_MODE, 0x1234)` and get | `SQL_SUCCESS` | — | return; `SQLPOINTER` 0x1234; `BufferLength` ignored |
@@ -815,8 +822,8 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   and the reference is explicit for the `HY024`/`HYC00`/`HY092`/`HY009`/
   `HY090`/`24000` states. The capture is not an oracle, and the existing
   `test-harness/tests/connection_attributes.rs` and
-  `sdk/abi-tests/tests/statement.rs::attributes_through_the_dll` pin today's
-  outcomes; this slice moves where they are produced, not what they are.
+  `sdk/abi-tests/tests/connect.rs::connection_attributes_through_the_dll` pin
+  today's outcomes; this slice moves where they are produced, not what they are.
 - Null `ValuePtr` versus a bad application length for `CURRENT_CATALOG` is not
   a reference conflict: a null pointer is the `null` oneof and the sidecar's
   `HY009`; a non-null pointer with a negative or odd length cannot be decoded
@@ -886,11 +893,13 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   — the statement policy through `StatementHandler` and the router
   (unchanged).
 - Cross-implementation: `flex-odbc-test-harness` with `--library` or `--dll`
-  and `FLEX_ODBC_CONFORMANCE_SIDECARS` runs the ANSI attribute surface against
-  each sample; the samples answer the statement messages with the existing
-  policy table and the connection messages with the table above.
+  and `FLEX_ODBC_CONFORMANCE_SIDECARS` runs the shared connection lifecycle and
+  the golden `--replay`/`--queries` tiers against each sample; the samples
+  answer the statement-attribute messages with the existing policy table. The
+  lifecycle and the replay scenarios call no connection-attribute entrypoint,
+  so this tier does not exercise the connection forms.
 - `sdk/abi-tests/tests/connect.rs::connection_attributes_through_the_dll`
-  (new/relocated) — the connection policy through the real DLL: the defaults
+  (new/relocated) — the ABI tier through the real DLL and C ABI: the defaults
   and forwarded round-trips, `CURRENT_CATALOG` text and truncation,
   `SQL_NO_DATA` before set, the host `24000`/`HY011`/`HY092` gates, the
   `HY024`/`HYC00`/`HY092` maps, `SQL_ATTR_CONNECTION_DEAD`, pre-connect and
@@ -911,9 +920,10 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   `samples/java-sample/src/main/java/dev/flexconnect/odbc/controller/{ConnectionHandler.java,RequestRouter.java}`,
   the backend store, and
   `src/test/java/dev/flexconnect/odbc/controller/ConnectionPolicyTest.java`
-  (new). Cross-implementation runs cover the connection forms against each
-  sample.
-- `test-harness/tests/connection_attributes.rs` (extended) — the host-owned
+  (new). Those per-sample unit tests pin the connection policy; the
+  cross-implementation tiers do not reach it.
+- `test-harness/tests/connection_attributes.rs` (extended) — the SDK
+  conformance tier against the mock sidecar: the host-owned
   gates (`24000`, post-connect `HY011`, `SQL_ATTR_CONNECTION_DEAD`, invalid
   handles), every forwarded connection attribute's round-trip and error map,
   pre-connect and post-disconnect reads, independent per-connection stores,
@@ -921,9 +931,16 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   `set-attribute-fail`/`get-attribute-fail` mapping, and the transport
   failure. The old "host-local and unchanged" assertions are updated to the
   split.
-- `sdk/src/odbc/attributes.rs` unit tests pin the host-owned tables, the output
-  widths, and the `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` deadline mirror (a
-  rejected set leaves it unchanged).
+- `sdk/src/odbc/attributes.rs` unit tests pin the host-owned tables and the
+  output widths. The deadline mirror is pinned by
+  `connection_deadline_mirror_records_successful_timeout_sets` (a successful
+  `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` set stores the deadline and `0` clears
+  it) and `connection_deadline_mirror_ignores_other_attributes` (another
+  identifier leaves it unchanged). The rejected-set path is a guard in
+  `sdk/src/odbc/ffi/connection.rs` that records the timeout only when the
+  forwarded set returns success; no test observes it because the mirror is not
+  directly observable, and the ABI rejected-value check reads the sidecar
+  store, not the mirror.
 - `test-harness/tests/connection_get_functions.rs` reports the four functions
   as supported and keeps the whole supported-function surface pinned.
 
