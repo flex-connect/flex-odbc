@@ -1,11 +1,11 @@
-//! Panic firewalls and response handling shared by the entrypoints.
+//! Panic firewalls, attribute reply mapping, and request helpers shared by the
+//! entrypoints.
 
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::time::Duration;
 
-use flex_odbc_proto::{AttributeResponse, OperationResponse, OperationStatus, request, response};
+use flex_odbc_proto::{AttributeResponse, OperationStatus, request, response};
 
-use crate::error::IpcError;
 use crate::odbc::attributes::{AttributeValue, value_width};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::handles::{self, HandleObject};
@@ -221,104 +221,10 @@ pub(super) fn set_attribute_error(
     SQL_ERROR
 }
 
-/// The reply's explicit status, or `UNSPECIFIED` when a protocol-v1 sidecar
-/// omitted it (or sent a value this host does not know).
-pub(super) fn operation_status(operation: &OperationResponse) -> OperationStatus {
-    OperationStatus::try_from(operation.status).unwrap_or(OperationStatus::Unspecified)
-}
-
-/// Whether the reply is a successful outcome whose payload the caller should
-/// install. An `UNSPECIFIED` status falls back to `success`.
-pub(super) fn operation_succeeded(operation: &OperationResponse) -> bool {
-    match operation_status(operation) {
-        OperationStatus::Success | OperationStatus::SuccessWithInfo => true,
-        OperationStatus::NoData | OperationStatus::Error => false,
-        OperationStatus::Unspecified => operation.success,
-    }
-}
-
-/// Map a failed request onto `SQL_ERROR` and its diagnostic.
-///
-/// A missed deadline is not a transport failure: it posts `timeout_state`
-/// (`HYT00` for a query or login deadline, `HYT01` for a connection deadline).
-/// A server-reported per-request failure posts `HY000`: the channel is intact
-/// and the peer rejected this one request. Any other failure posts
-/// `transport_state` (`08S01` after establishment, `08001` while establishing)
-/// and shuts the sidecar down unless the transport already applied the error's
-/// fate.
-pub(super) fn handle_request_failure(
-    diags: &DiagSink,
-    env: &handles::Environment,
-    error: &IpcError,
-    timeout_state: &'static str,
-    transport_state: &'static str,
-    context: &str,
-) -> SQLRETURN {
-    let state = if matches!(error, IpcError::Timeout { .. }) {
-        timeout_state
-    } else if error.is_server_failure() {
-        "HY000"
-    } else {
-        transport_state
-    };
-    diags.set(state, 0, format!("{context}: {error}"));
-    if !error.transport_applied_fate() {
-        env.shutdown();
-    }
-    SQL_ERROR
-}
-
-/// Map a sidecar operation result onto an ODBC return code and diagnostics.
-///
-/// `SUCCESS` posts no record, `SUCCESS_WITH_INFO` posts the reply's SQLSTATE
-/// (default `01000`) and message, `NO_DATA` posts no record, and `ERROR` posts
-/// its SQLSTATE (default `HY000`) and message. `UNSPECIFIED` keeps the
-/// protocol-v1 behavior derived from `success`.
-pub(super) fn handle_operation(diags: &DiagSink, operation: OperationResponse) -> SQLRETURN {
-    handle_operation_ref(diags, &operation)
-}
-
-/// [`handle_operation`] for a caller that still holds the reply to install its
-/// `Result`/`Page` from.
-pub(super) fn handle_operation_ref(diags: &DiagSink, operation: &OperationResponse) -> SQLRETURN {
-    match operation_status(operation) {
-        OperationStatus::Success => SQL_SUCCESS,
-        OperationStatus::SuccessWithInfo => {
-            let state = if operation.sql_state.is_empty() {
-                "01000"
-            } else {
-                operation.sql_state.as_str()
-            };
-            diags.push(state, 0, operation.error_message.clone());
-            SQL_SUCCESS_WITH_INFO
-        }
-        OperationStatus::NoData => SQL_NO_DATA,
-        OperationStatus::Error => operation_error(diags, operation),
-        OperationStatus::Unspecified => {
-            if operation.success {
-                SQL_SUCCESS
-            } else {
-                operation_error(diags, operation)
-            }
-        }
-    }
-}
-
-/// Post an error reply's diagnostic and return `SQL_ERROR`.
-fn operation_error(diags: &DiagSink, operation: &OperationResponse) -> SQLRETURN {
-    let state = if operation.sql_state.is_empty() {
-        "HY000"
-    } else {
-        operation.sql_state.as_str()
-    };
-    let message = if operation.error_message.is_empty() {
-        "The sidecar rejected the operation"
-    } else {
-        operation.error_message.as_str()
-    };
-    diags.set(state, 0, message);
-    SQL_ERROR
-}
+pub(super) use crate::odbc::response::{
+    handle_operation, handle_operation_ref, handle_request_failure, operation_status,
+    operation_succeeded,
+};
 
 /// The reply's explicit attribute status, or `UNSPECIFIED` when the sidecar
 /// omitted it (or sent a value this host does not know).

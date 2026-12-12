@@ -473,7 +473,7 @@ mod tests {
     /// A host-only DBC whose connect failed because its environment could not
     /// load the driver configuration.
     fn dbc_with_config_failure() -> (usize, usize) {
-        use crate::odbc::ffi::connection;
+        use crate::odbc::connect;
         let env_id = handles::alloc_env();
         let env = handles::get_env(env_id).expect("env");
         env.record_config_failure(&crate::error::ConfigError::NotFound {
@@ -481,7 +481,7 @@ mod tests {
         });
         let dbc_id = handles::alloc_dbc(env_id, 0).expect("dbc");
         let dbc = handles::get_dbc(dbc_id).expect("dbc");
-        let (return_code, _) = connection::connect(&dbc, "DSN=missing", false);
+        let (return_code, _) = connect::connect(&dbc, "DSN=missing", false);
         assert_eq!(return_code, SQL_ERROR);
         (env_id, dbc_id)
     }

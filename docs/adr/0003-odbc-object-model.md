@@ -114,6 +114,13 @@ validation, and pointer marshalling. It calls methods on the handle/domain
 objects. There is no object per function: `get_data.rs`'s policy moves onto the
 cursor/result object, leaving only the C-shaped buffer work at the boundary.
 
+Connection-open behavior follows the same rule. The completion-mode plan, DSN
+resolution, prompt run, and forwarded `connect` live in
+`sdk/src/odbc/connect.rs`; the C-ABI entrypoints validate handles and arguments,
+call that module, and write the echoed connection string. Sidecar
+operation-reply mapping lives in `sdk/src/odbc/response.rs`, which both the
+domain and adapter layers use, so the domain never depends on an `ffi/` module.
+
 ### 5. Descriptors: minimal foundation now, field API with binding
 
 The first foundation change introduces the descriptor **object model and
