@@ -22,8 +22,10 @@ bullet below immediately after it, before the bullet that begins
   crosses the wire. The sidecar owns API-key placement, so `ApiKeyAuth` is
   `{ name = 1, value = 2 }` (`name` may be empty, which means the sidecar's
   configured default), it has no `location` field, and the `ApiKeyLocation`
-  enum is removed. A connection string that still sets a removed file/env or
-  placement key is `IM001` naming the replacement.
+  enum is removed. A connection string that still sets a removed credential key
+  (a file/env key, `BearerToken`, or `ApiKeyLocation`) is `IM001`: a file/env
+  key's diagnostic names the replacement, and `ApiKeyLocation`'s states that
+  the sidecar owns placement.
 ```
 
 ## Before (verbatim, for context)

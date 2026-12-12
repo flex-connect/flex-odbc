@@ -115,7 +115,7 @@ driver behavior to resolve an item silently.
   `supports_auth_refresh`, and states that the host sends `refresh_auth` only
   when both peers advertised it.
 
-### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — applyable proposal; main-session apply pending
+### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — open (applyable proposal; main-session apply pending)
 - Found by: architect, task `8-auth-docs-reconcile`
 - Observed: the path-scoped rule names `ConnectRequest.auth = 3`,
   `auth_config = 35`, and the material/config capability bits, and it now
