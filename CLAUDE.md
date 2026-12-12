@@ -180,8 +180,9 @@ Guardrails:
   branch because they hand off commits in order; agents running at the same
   time use disjoint worktrees and branches. Delete the branch and remove the
   worktree once the PR is merged (`scripts/cleanup-local.ps1` previews this
-  with `-WhatIf`). Queue-runner tasks run in their dedicated
-  `.worktrees\lane1` and `.worktrees\lane2` worktrees (D5).
+  with `-WhatIf`). The persistent queue-runner worktrees `.worktrees\lane1`
+  and `.worktrees\lane2` are the only worktrees that outlive a merge: their
+  worktrees stay, while their merged branches are still deleted (D5).
 - The architect approves the change once the gate is green, review findings
   are resolved or explicitly deferred, and the branch is clean. Do not ask for
   a merge go-ahead. Outside the queue, the agent that opened the PR owns it to
