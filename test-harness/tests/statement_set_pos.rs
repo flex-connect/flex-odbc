@@ -10,6 +10,10 @@
 //! `SQL_LOCK_*`/`SQL_ROW_*`/`SQL_COLUMN_IGNORE` constants, and the `set-pos`
 //! mock mode.
 
+// The host reads several length/indicator buffers through the raw pointer bound
+// earlier, so the assignment to the local is never read again by this crate.
+#![allow(unused_assignments)]
+
 use std::ffi::c_void;
 
 use flex_odbc::odbc::convert::types::{SQL_C_CHAR, SQL_C_SLONG};
@@ -150,15 +154,30 @@ fn set_pos_update_then_refresh_reads_new_value() {
         ),
         SQL_SUCCESS
     );
-    assert_eq!(exec_query(stmt), SQL_SUCCESS, "{}", diagnostics(SQL_HANDLE_STMT, stmt));
-    assert_eq!(fetch(stmt), SQL_SUCCESS, "{}", diagnostics(SQL_HANDLE_STMT, stmt));
+    assert_eq!(
+        exec_query(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(
+        fetch(stmt),
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
     assert_eq!(data, 1);
     assert_eq!(status, [SQL_ROW_SUCCESS]);
 
     data = 42;
     indicator = 0;
     assert_eq!(
-        set_pos(stmt, 1, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_SUCCESS,
         "update: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
@@ -167,7 +186,12 @@ fn set_pos_update_then_refresh_reads_new_value() {
 
     // The sidecar mutated its snapshot; a refresh returns the new value.
     assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_SUCCESS,
         "refresh: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
@@ -207,7 +231,12 @@ fn set_pos_refresh_preserves_value_and_sets_success() {
     assert_eq!(status, [SQL_ROW_SUCCESS]);
 
     assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_SUCCESS
     );
     assert_eq!(status, [SQL_ROW_SUCCESS]);
@@ -246,7 +275,12 @@ fn set_pos_delete_then_refresh_is_hy109() {
     assert_eq!(status, [SQL_ROW_SUCCESS]);
 
     assert_eq!(
-        set_pos(stmt, 1, SQL_DELETE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_SUCCESS,
         "delete: {}",
         diagnostics(SQL_HANDLE_STMT, stmt)
@@ -255,7 +289,12 @@ fn set_pos_delete_then_refresh_is_hy109() {
 
     // The row was deleted; a refresh of it is HY109 and marks the status error.
     assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "refresh deleted row");
@@ -290,7 +329,12 @@ fn set_pos_position_succeeds_without_capability() {
     assert_eq!(status, [SQL_ROW_SUCCESS]);
 
     assert_eq!(
-        set_pos(stmt, 1, SQL_POSITION as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_SUCCESS
     );
     // The position operation leaves the status untouched.
@@ -310,7 +354,12 @@ fn set_pos_position_succeeds_without_capability() {
             &mut indicator,
         )
     };
-    assert_eq!(return_code, SQL_SUCCESS, "{}", diagnostics(SQL_HANDLE_STMT, stmt));
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
     assert_eq!(value, 1);
 
     teardown(env, dbc, stmt);
@@ -332,7 +381,12 @@ fn set_pos_position_zero_is_hy109() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
 
     assert_eq!(
-        set_pos(stmt, 0, SQL_POSITION as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            0,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "position row zero");
@@ -358,12 +412,22 @@ fn set_pos_multirow_without_bulk_is_hyc00() {
 
     // RowNumber 0 is the bulk form; this slice defers it.
     assert_eq!(
-        set_pos(stmt, 0, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            0,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "multirow refresh");
     assert_eq!(
-        set_pos(stmt, 0, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            0,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "multirow update");
@@ -388,7 +452,12 @@ fn set_pos_row_number_beyond_rowset_is_hy107() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
 
     assert_eq!(
-        set_pos(stmt, 3, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            3,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY107", "row beyond rowset");
@@ -411,12 +480,22 @@ fn set_pos_forward_only_is_hy109() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
 
     assert_eq!(
-        set_pos(stmt, 1, SQL_POSITION as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "forward-only position");
     assert_eq!(
-        set_pos(stmt, 1, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "forward-only update");
@@ -436,7 +515,12 @@ fn set_pos_no_cursor_is_hy010() {
 
     // Never executed: no open cursor.
     assert_eq!(
-        set_pos(stmt, 1, SQL_POSITION as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_POSITION as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY010", "no cursor");
@@ -459,18 +543,33 @@ fn set_pos_before_start_and_after_end_are_24000() {
     assert_eq!(exec_query(stmt), SQL_SUCCESS);
     // Executed but never fetched: the cursor is before the start.
     assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "before start");
 
     // Fetch all six rows plus the NO_DATA call so the cursor is past the end.
     for expected in [SQL_SUCCESS; 6] {
-        assert_eq!(fetch(stmt), expected, "{}", diagnostics(SQL_HANDLE_STMT, stmt));
+        assert_eq!(
+            fetch(stmt),
+            expected,
+            "{}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
     }
     assert_eq!(fetch(stmt), SQL_NO_DATA);
     assert_eq!(
-        set_pos(stmt, 1, SQL_DELETE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "24000", "after end");
@@ -497,10 +596,7 @@ fn set_pos_invalid_operation_and_lock_are_hy092() {
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "invalid operation");
-    assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, 99),
-        SQL_ERROR
-    );
+    assert_eq!(set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, 99), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "invalid lock");
 
     teardown(env, dbc, stmt);
@@ -520,12 +616,22 @@ fn set_pos_unsupported_locks_are_hyc00() {
     assert_eq!(exec_query(stmt), SQL_SUCCESS);
 
     assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_EXCLUSIVE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_EXCLUSIVE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "exclusive lock");
     assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_UNLOCK as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_UNLOCK as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unlock");
@@ -547,7 +653,12 @@ fn set_pos_add_is_hyc00() {
     assert_eq!(exec_query(stmt), SQL_SUCCESS);
 
     assert_eq!(
-        set_pos(stmt, 1, SQL_ADD as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_ADD as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "add");
@@ -571,12 +682,22 @@ fn set_pos_update_delete_read_only_concurrency_is_hy092() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
 
     assert_eq!(
-        set_pos(stmt, 1, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "update read-only");
     assert_eq!(
-        set_pos(stmt, 1, SQL_DELETE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_DELETE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY092", "delete read-only");
@@ -599,7 +720,12 @@ fn set_pos_refresh_without_capability_is_hyc00() {
     assert_eq!(fetch(stmt), SQL_SUCCESS);
 
     assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "refresh without capability");
@@ -625,7 +751,12 @@ fn set_pos_update_no_updatable_columns_is_21s02() {
 
     // No columns bound: nothing is updatable.
     assert_eq!(
-        set_pos(stmt, 1, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "21S02", "no columns");
@@ -635,7 +766,12 @@ fn set_pos_update_no_updatable_columns_is_21s02() {
     let mut indicator: SQLLEN = SQL_COLUMN_IGNORE;
     assert_eq!(bind_slong(stmt, &mut data, &mut indicator), SQL_SUCCESS);
     assert_eq!(
-        set_pos(stmt, 1, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "21S02", "ignored column");
@@ -659,7 +795,12 @@ fn set_pos_update_negative_length_is_hy090() {
     let mut data = [0u8; 8];
     let mut indicator: SQLLEN = 0;
     assert_eq!(
-        bind_char(stmt, data.as_mut_ptr(), data.len() as SQLLEN, &mut indicator),
+        bind_char(
+            stmt,
+            data.as_mut_ptr(),
+            data.len() as SQLLEN,
+            &mut indicator
+        ),
         SQL_SUCCESS
     );
     assert_eq!(exec_query(stmt), SQL_SUCCESS);
@@ -669,7 +810,12 @@ fn set_pos_update_negative_length_is_hy090() {
     // -7 is not a special length/indicator value.
     indicator = -7;
     assert_eq!(
-        set_pos(stmt, 1, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY090", "negative length");
@@ -693,7 +839,12 @@ fn set_pos_update_data_at_execution_length_is_hyc00() {
     let mut data = [0u8; 8];
     let mut indicator: SQLLEN = 0;
     assert_eq!(
-        bind_char(stmt, data.as_mut_ptr(), data.len() as SQLLEN, &mut indicator),
+        bind_char(
+            stmt,
+            data.as_mut_ptr(),
+            data.len() as SQLLEN,
+            &mut indicator
+        ),
         SQL_SUCCESS
     );
     assert_eq!(exec_query(stmt), SQL_SUCCESS);
@@ -702,7 +853,12 @@ fn set_pos_update_data_at_execution_length_is_hyc00() {
     // SQL_LEN_DATA_AT_EXEC(0) == -100: data-at-execution columns are deferred.
     indicator = -100;
     assert_eq!(
-        set_pos(stmt, 1, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "data-at-execution length");
@@ -733,13 +889,23 @@ fn set_pos_null_status_pointer_succeeds() {
     data = 42;
     indicator = 0;
     assert_eq!(
-        set_pos(stmt, 1, SQL_UPDATE as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_UPDATE as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_SUCCESS,
         "{}",
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
     assert_eq!(
-        set_pos(stmt, 1, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            1,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_SUCCESS
     );
     assert_eq!(data, 42);
@@ -786,7 +952,12 @@ fn set_pos_row_status_norow_target_is_hy109() {
 
     // Target a NOROW element: it was not fetched, so it cannot be refreshed.
     assert_eq!(
-        set_pos(stmt, 3, SQL_REFRESH as SQLUSMALLINT, SQL_LOCK_NO_CHANGE as SQLUSMALLINT),
+        set_pos(
+            stmt,
+            3,
+            SQL_REFRESH as SQLUSMALLINT,
+            SQL_LOCK_NO_CHANGE as SQLUSMALLINT
+        ),
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY109", "not-fetched row");
