@@ -7,7 +7,9 @@ import java.util.List;
  * The sample data source's procedure-column catalog. It has no catalog, so
  * {@code PROCEDURE_CAT} is NULL and the two procedures live in the
  * {@code dbo} schema. Each procedure contributes one {@code @RETURN_VALUE}
- * return-value column. The catalog filter is literal; the schema,
+ * return-value column. The catalog filter is literal: a null catalog is
+ * unconstrained and the empty string denotes procedures without a catalog, so
+ * both match the sample; any other literal does not. The schema,
  * procedure-name, and column-name filters are search patterns.
  */
 public final class ProcedureColumnsCatalog {
@@ -54,8 +56,10 @@ public final class ProcedureColumnsCatalog {
 
     /** Apply the literal and pattern filters to the sample catalog. */
     public static List<DataRow> rows(ProcedureColumnsFilters filters) {
-        // The sample has no catalog, so only a null catalog matches.
-        if (filters.catalog() != null) {
+        // The sample has no catalog: a null catalog is unconstrained and the
+        // empty literal denotes procedures without a catalog, so both match.
+        // Any other literal names a catalog the sample does not have.
+        if (filters.catalog() != null && !filters.catalog().isEmpty()) {
             return List.of();
         }
         if (!patternMatches(filters.column(), RETURN_VALUE_COLUMN)) {

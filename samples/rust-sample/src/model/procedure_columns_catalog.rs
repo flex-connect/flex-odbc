@@ -2,12 +2,14 @@
 //!
 //! The catalog has no catalog, so `PROCEDURE_CAT` is NULL and the sample's two
 //! procedures live in the `dbo` schema. `catalog` is a literal value argument:
-//! a null filter is unconstrained and any non-null value matches no procedure
-//! (the sample has no catalog). `schema`, `proc`, and `column` are string search
-//! patterns: a null filter is unconstrained, a zero-length pattern matches only
-//! the empty name, and `%`/`_` are wildcards. Each procedure contributes one
-//! `@RETURN_VALUE` return-value column. Rows are ordered by `PROCEDURE_CAT`,
-//! `PROCEDURE_SCHEM`, `PROCEDURE_NAME`, and `COLUMN_TYPE`.
+//! a null filter is unconstrained and the empty literal denotes procedures
+//! without a catalog, so both match the sample; any other non-null value names
+//! a catalog the sample does not have. `schema`, `proc`, and `column` are
+//! string search patterns: a null filter is unconstrained, a zero-length
+//! pattern matches only the empty name, and `%`/`_` are wildcards. Each
+//! procedure contributes one `@RETURN_VALUE` return-value column. Rows are
+//! ordered by `PROCEDURE_CAT`, `PROCEDURE_SCHEM`, `PROCEDURE_NAME`, and
+//! `COLUMN_TYPE`.
 
 use crate::model::table_catalog::like;
 use crate::model::{ColumnSpec, DataCell, DataRow, ResultSchema};
@@ -80,8 +82,14 @@ impl ProcedureColumnsCatalog {
     }
 
     pub fn rows(filters: &ProcedureColumnFilters) -> Vec<DataRow> {
-        // The sample has no catalog, so only a null catalog matches.
-        if filters.catalog.is_some() {
+        // The sample has no catalog: a null catalog is unconstrained and the
+        // empty literal denotes procedures without a catalog, so both match.
+        // Any other literal names a catalog the sample does not have.
+        if filters
+            .catalog
+            .as_deref()
+            .is_some_and(|catalog| !catalog.is_empty())
+        {
             return Vec::new();
         }
         if !pattern_matches(filters.column.as_deref(), RETURN_VALUE_COLUMN) {
@@ -180,13 +188,21 @@ mod tests {
             names(&filters()),
             ["usp_customers".to_owned(), "usp_orders".to_owned()]
         );
-        for catalog in ["flex_odbc_test", "fl%", ""] {
+        for catalog in ["flex_odbc_test", "fl%"] {
             let catalog = ProcedureColumnFilters {
                 catalog: Some(catalog.to_owned()),
                 ..filters()
             };
             assert!(names(&catalog).is_empty(), "catalog {catalog:?}");
         }
+        let empty = ProcedureColumnFilters {
+            catalog: Some(String::new()),
+            ..filters()
+        };
+        assert_eq!(
+            names(&empty),
+            ["usp_customers".to_owned(), "usp_orders".to_owned()]
+        );
     }
 
     #[test]

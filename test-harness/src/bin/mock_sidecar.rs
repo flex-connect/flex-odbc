@@ -1570,6 +1570,16 @@ fn catalog_or_schema_matches(filter: &Option<String>) -> bool {
     filter.is_none()
 }
 
+/// The mock's procedures have no catalog, so a null catalog and the empty
+/// literal (which denotes procedures without a catalog) match; any other
+/// literal does not.
+fn procedure_catalog_matches(filter: &Option<String>) -> bool {
+    match filter {
+        None => true,
+        Some(value) => value.is_empty(),
+    }
+}
+
 /// Whether a table type is selected by the value-list filter. A null filter is
 /// unconstrained and an empty list applies no restriction; otherwise the list
 /// is comma-separated and each item may be single-quoted.
@@ -2302,17 +2312,19 @@ fn procedure_column_row(procedure: &SampleProcedure) -> Row {
 
 /// Apply the `SQLProcedureColumns` filters to the sample catalog.
 ///
-/// The catalog is a literal value; the sample has no catalog, so only a null
-/// filter matches. The schema, procedure, and column names are search patterns:
-/// a null filter is unconstrained and an empty pattern matches only the empty
-/// name. Each sample procedure contributes one `@RETURN_VALUE` column.
+/// The catalog is a literal value; the sample has no catalog, so a null filter
+/// is unconstrained and the empty literal (which denotes procedures without a
+/// catalog) also matches, while any other literal does not. The schema,
+/// procedure, and column names are search patterns: a null filter is
+/// unconstrained and an empty pattern matches only the empty name. Each sample
+/// procedure contributes one `@RETURN_VALUE` column.
 fn filtered_procedure_columns(
     catalog: &Option<String>,
     schema: &Option<String>,
     proc: &Option<String>,
     column: &Option<String>,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(catalog) {
+    if !procedure_catalog_matches(catalog) {
         return Vec::new();
     }
     SAMPLE_PROCEDURES

@@ -9147,15 +9147,15 @@ fn procedure_columns_w_through_the_dll() {
         assert_eq!(read_row(stmt), orders_row);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // 3. Catalog filters are forwarded and match nothing in the
-        // NULL-catalog sample; null is unconstrained.
-        let mut empty = wide("");
+        // 3. Catalog filters are forwarded; a non-empty literal matches
+        // nothing in the NULL-catalog sample, the empty literal denotes
+        // procedures without a catalog (both sample procedures), and null is
+        // unconstrained.
         let mut catalog_name = wide("flex_odbc_test");
         let mut catalog_percent = wide("fl%");
         for (pointer, length) in [
             (catalog_name.as_mut_ptr(), -3),
             (catalog_percent.as_mut_ptr(), -3),
-            (empty.as_mut_ptr(), 0),
         ] {
             assert_eq!(
                 procedure_columns_w(
@@ -9178,6 +9178,29 @@ fn procedure_columns_w_through_the_dll() {
             assert_eq!(rows, 0);
             assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         }
+        let mut empty = wide("");
+        assert_eq!(
+            procedure_columns_w(
+                stmt,
+                empty.as_mut_ptr(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 19);
+        assert_eq!(read_row(stmt), customers_row);
+        assert_eq!(read_row(stmt), orders_row);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
+        assert_eq!(rows, -1);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         assert_eq!(
             procedure_columns_w(
                 stmt,
@@ -9375,8 +9398,8 @@ fn procedure_columns_w_through_the_dll() {
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // 8. A null pointer is unconstrained; an empty string matches only the
-        // empty name.
+        // 8. A null pointer is unconstrained; an empty pattern matches only
+        // the empty name.
         assert_eq!(
             procedure_columns_w(
                 stmt,
@@ -9415,22 +9438,6 @@ fn procedure_columns_w_through_the_dll() {
                 std::ptr::null_mut(),
                 0,
                 empty.as_mut_ptr(),
-                0,
-                std::ptr::null_mut(),
-                0,
-                std::ptr::null_mut(),
-                0,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(fetch(stmt), SQL_NO_DATA);
-        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
-        assert_eq!(
-            procedure_columns_w(
-                stmt,
-                empty.as_mut_ptr(),
-                0,
-                std::ptr::null_mut(),
                 0,
                 std::ptr::null_mut(),
                 0,
