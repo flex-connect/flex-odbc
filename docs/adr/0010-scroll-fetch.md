@@ -149,17 +149,19 @@ State gates follow the reference:
   an open cursor they change only the next cursor; the open cursor keeps its
   snapshot. Their implicit change to `SQL_ATTR_CURSOR_TYPE` is driver-internal
   and does not count as an application set of the type attribute.
-- `SQL_ATTR_MAX_ROWS` keeps its existing rule: setting it on an open cursor is
-  `SQL_SUCCESS_WITH_INFO`/`01S02`, the open cursor keeps its limit, and the new
-  value applies to later result sets.
+- `SQL_ATTR_MAX_ROWS` reports `SQL_SUCCESS_WITH_INFO`/`01S02` when set on an
+  open cursor. The open cursor keeps the limit it was installed with and
+  `SQLGetStmtAttr` reports that effective limit until the cursor closes; the
+  requested value is then restored and applies to later result sets.
 
 The reference makes an `01S02` substitute valid only until the cursor closes,
 then reverts the attribute to its previous value. The statement-attribute
-store tracks the requested and effective values for `SQL_ATTR_CURSOR_TYPE` and
-`SQL_ATTR_CONCURRENCY` and restores the requested value when the cursor closes
-(`SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`). Attributes whose substitution
-is owned by the sidecar (`SQL_ATTR_KEYSET_SIZE` and the rest of the forwarded
-`01S02` set) are not restored by the host.
+store tracks the requested and effective values for `SQL_ATTR_CURSOR_TYPE`,
+`SQL_ATTR_CONCURRENCY`, `SQL_ATTR_MAX_ROWS`, and `SQL_ATTR_KEYSET_SIZE` and
+restores the requested value when the cursor closes (`SQLCloseCursor` or
+`SQLFreeStmt(SQL_CLOSE)`). Those four are host-owned precisely because the
+host observes its own cursor close; a sidecar cannot. Every attribute whose
+`01S02` substitute this driver performs is therefore restored by the host.
 
 ### 3. Wire model: a sidecar-owned static snapshot with position-addressed pages
 

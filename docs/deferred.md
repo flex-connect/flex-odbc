@@ -5282,7 +5282,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`; pinned by the concurrency
   substitution test and the existing cursor-type test. Attributes whose
   substitution the sidecar owns stay with the sidecar and are not restored by
-  the host.
+  the host. Updated (2026-12-12, task `5-substitute-revert-on-close`):
+  `SQL_ATTR_KEYSET_SIZE` moves from the forwarded set to the host-owned set for
+  the same lifetime reason (the host observes its own cursor close), so its
+  `01S02` substitute is restored on close; the wire messages and the
+  substitution policy are unchanged.
 
 
 ### 2026-12-07 — `SQL_DIAG_CURSOR_ROW_COUNT` and the CRC bits are not implemented — resolved

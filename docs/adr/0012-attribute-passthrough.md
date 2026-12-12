@@ -58,7 +58,8 @@ frame for it:
 
 | Attribute | Why the host owns it |
 |---|---|
-| `SQL_ATTR_MAX_ROWS` | The host trims result pages to this limit and reports `01S02` on a set while a cursor is open. |
+| `SQL_ATTR_MAX_ROWS` | The host trims result pages to this limit. It tracks the requested limit and the effective limit the open cursor was installed with, reports `01S02` on a set while a cursor is open, and restores the requested value when the cursor closes. |
+| `SQL_ATTR_KEYSET_SIZE` | The host-local cursor close restores the requested value after the `01S02` substitute, which a sidecar cannot observe; a positive size is substituted with 0 for the cursor's lifetime. |
 | `SQL_ATTR_QUERY_TIMEOUT` | The host derives the per-operation deadline from it. |
 | `SQL_ATTR_RETRIEVE_DATA` | The host's fetch path reads it to suppress bound-column retrieval. |
 | `SQL_ATTR_CURSOR_TYPE`, `SQL_ATTR_CURSOR_SCROLLABLE`, `SQL_ATTR_CURSOR_SENSITIVITY`, `SQL_ATTR_CONCURRENCY` | The effective value shapes the host's static-snapshot request (ADR 0010 decision 2) and follows the consistency table; a `01S02` substitute is restored to the requested value when the cursor closes, and the sidecar cannot observe a host-local close (`docs/deferred.md`, 2026-12-07). |
@@ -74,14 +75,12 @@ for the connection form, and each attribute's output width.
 ### 3. Forwarded attributes
 
 `SQL_ATTR_NOSCAN`, `SQL_ATTR_USE_BOOKMARKS`, `SQL_ATTR_ASYNC_ENABLE`,
-`SQL_ATTR_KEYSET_SIZE`, `SQL_ATTR_ENABLE_AUTO_IPD`, `SQL_ATTR_METADATA_ID`,
+`SQL_ATTR_ENABLE_AUTO_IPD`, `SQL_ATTR_METADATA_ID`,
 `SQL_ATTR_MAX_LENGTH`, `SQL_ATTR_SIMULATE_CURSOR`, the parameter-array and
 bookmark-pointer attributes, and any unknown identifier are forwarded. The
 sidecar owns the reference-derived policy and reproduces the host's current
 outcomes: `HYC00` for a valid but unsupported attribute or value, `HY024` for a
-discrete-set value outside its set, `01S02` (`SUCCESS_WITH_INFO`) with the
-substituted value for a positive keyset size, and `HY092` for an unknown
-identifier. `SQL_ATTR_ASYNC_ENABLE` is forwarded like any other attribute; ODBC
+discrete-set value outside its set, and `HY092` for an unknown identifier. `SQL_ATTR_ASYNC_ENABLE` is forwarded like any other attribute; ODBC
 asynchronous execution stays out of scope, so the sidecar rejects the on value.
 
 The host does not pre-check a forwarded value. A sidecar rejection is mapped

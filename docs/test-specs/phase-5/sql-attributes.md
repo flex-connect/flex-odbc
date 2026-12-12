@@ -254,7 +254,8 @@ The host answers these locally and sends no frame. Identifiers are the
 
 | Attribute (id) | Why the host owns it |
 |---|---|
-| `SQL_ATTR_MAX_ROWS` (1) | The host trims result pages to this limit and reports `01S02` on a set while a cursor is open. |
+| `SQL_ATTR_MAX_ROWS` (1) | The host trims result pages to this limit. It tracks the requested value and the effective limit the open cursor was installed with: a set while the cursor is open reports `01S02`, a get reports the effective limit, and closing the cursor restores the requested value for the next execute. |
+| `SQL_ATTR_KEYSET_SIZE` (8) | The host-local cursor close restores the requested value after the `01S02` substitute, which a sidecar cannot observe; the host stores the request, applies the substituted 0 while the cursor is open, and restores it on close (ADR 0012 decision 2). |
 | `SQL_ATTR_QUERY_TIMEOUT` (0) | The host derives the per-operation deadline from it. |
 | `SQL_ATTR_RETRIEVE_DATA` (11) | The host's fetch path reads it to suppress bound-column retrieval. |
 | `SQL_ATTR_CURSOR_TYPE` (6), `SQL_ATTR_CURSOR_SCROLLABLE` (-1), `SQL_ATTR_CURSOR_SENSITIVITY` (-2), `SQL_ATTR_CONCURRENCY` (7) | The effective value shapes the host's static-snapshot request (ADR 0010 decision 2) and follows the consistency table; a `01S02` substitute is restored to the requested value when the cursor closes, and the sidecar cannot observe a host-local close (`docs/deferred.md`, 2026-12-07). |
@@ -280,7 +281,6 @@ attribute is character-valued). The sidecar owns the policy below.
 | `SQL_ATTR_NOSCAN` (2) | `SQL_NOSCAN_OFF`/`ON` stored; any other value `HY024` | the stored value |
 | `SQL_ATTR_USE_BOOKMARKS` (12) | `SQL_UB_OFF` stored; the defined bookmarks-on values `SQL_UB_ON` (1, with the ODBC 2.x alias `SQL_UB_FIXED`, also 1) and `SQL_UB_VARIABLE` (2) are `HYC00`; any undefined value (for example 99) is `HY024` | `SQL_UB_OFF` |
 | `SQL_ATTR_ASYNC_ENABLE` (4) | `SQL_ASYNC_ENABLE_OFF` stored; `SQL_ASYNC_ENABLE_ON` `HYC00`; any other value `HY024` | `SQL_ASYNC_ENABLE_OFF` |
-| `SQL_ATTR_KEYSET_SIZE` (8) | 0 stored; a positive value `SQL_SUCCESS_WITH_INFO`/`01S02` substituted with 0; a negative value `HY024` | 0 (the substituted value) |
 | `SQL_ATTR_ENABLE_AUTO_IPD` (15) | 0 stored; 1 `HYC00`; any other value `HY024` | 0 |
 | `SQL_ATTR_METADATA_ID` (10014) | `HYC00` | `HYC00` |
 | `SQL_ATTR_MAX_LENGTH` (3) | `HYC00` | `HYC00` |
@@ -292,8 +292,9 @@ The mock and the three samples reproduce this table exactly. "The same errors
 on get" means the attributes that error on set (`METADATA_ID`, `MAX_LENGTH`,
 `SIMULATE_CURSOR`, the parameter-array/bookmark-pointer group, and an unknown
 identifier) return the same `HYC00`/`HY092` on get; the value attributes
-(`NOSCAN`, `KEYSET_SIZE`, `ENABLE_AUTO_IPD`, `USE_BOOKMARKS`, `ASYNC_ENABLE`)
-return their stored/default value. `HY024` is a set-side value check.
+(`NOSCAN`, `ENABLE_AUTO_IPD`, `USE_BOOKMARKS`, `ASYNC_ENABLE`) return their
+stored/default value. `HY024` is a set-side value check. `SQL_ATTR_KEYSET_SIZE`
+is host-owned and is never forwarded (see the host-owned table above).
 
 ### Wire contract (ADR 0012)
 
@@ -369,15 +370,33 @@ statement reads and writes route through the associated descriptor:
 
 ### Stored host-owned attributes
 
-`SQL_ATTR_MAX_ROWS` is the one stored attribute with behavior: a result set
-returns at most that many rows, including the catalog results installed by
-`SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`. The cap is applied when the
+`SQL_ATTR_MAX_ROWS` caps a result set, including the catalog results installed
+by `SQLGetTypeInfo`, `SQLTables`, and `SQLColumns`. The cap is applied when the
 result is installed and again whenever a later page arrives, so it holds across
 `SQLFetch` page boundaries; reaching the cap turns the next fetch into
-`SQL_NO_DATA` without asking the sidecar for another page. Setting
-`SQL_ATTR_MAX_ROWS` while a cursor is open returns
-`SQL_SUCCESS_WITH_INFO`/`01S02`: the open cursor keeps the limit it was
-installed with, and the new value applies to later result sets.
+`SQL_NO_DATA` without asking the sidecar for another page. It tracks two
+values: the application's requested limit and the effective limit the open
+cursor was installed with. A set with no cursor open is `SQL_SUCCESS`, is
+stored as the request, and applies to the next result set. A set while a cursor
+is open returns `SQL_SUCCESS_WITH_INFO`/`01S02`: the open cursor keeps the
+effective limit it was installed with, `SQLGetStmtAttr` reports that effective
+limit (not the newly requested one) while the cursor is open, and the requested
+value is recorded. Closing the cursor restores the requested value, so the get
+reports it again; both `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` take this
+path. The next execute installs the requested limit, and a set made while that
+new cursor is open substitutes again. A negative value is `SQL_ERROR`/`HY024`
+and leaves both values unchanged.
+
+`SQL_ATTR_KEYSET_SIZE` is host-owned for the same lifetime reason: the host
+observes its own cursor close, which a sidecar cannot. Setting it is accepted at
+any time; it is not one of the four cursor-shaping attributes, so it is never
+`24000` or `HY011`. Zero is applied and stored. A positive value returns
+`SQL_SUCCESS_WITH_INFO`/`01S02` with the substitute 0, whether or not a cursor
+is open: while that substitute is in effect `SQLGetStmtAttr` reports 0 and the
+cursor uses 0, and the requested positive value is recorded. Closing the cursor
+(`SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`) restores the requested positive
+value, and the next execute re-applies the 0 substitute for that cursor. A
+negative value is `SQL_ERROR`/`HY024` and leaves both values unchanged.
 
 `SQL_ATTR_QUERY_TIMEOUT` accepts every non-negative value and stores it (0
 means no deadline). A negative value is `HY024` and leaves the stored value
@@ -392,14 +411,13 @@ stored header unchanged. There is no `01S02` substitution because the driver
 defines no maximum rowset size; the reference's substitution clause is
 conditional on exceeding the data source's maximum.
 
-Integer output widths: `SQL_ATTR_MAX_ROWS`, `SQL_ATTR_ROW_ARRAY_SIZE`, and
-`SQL_ATTR_ROW_NUMBER` are `SQLULEN`; `SQL_ATTR_QUIET_MODE` and
-`SQL_ATTR_ROW_BIND_OFFSET_PTR` are `SQLPOINTER`; the rest
-(`SQL_ATTR_ROW_BIND_TYPE` included) are `SQLUINTEGER`. The four descriptor
+Integer output widths: `SQL_ATTR_MAX_ROWS`, `SQL_ATTR_KEYSET_SIZE`,
+`SQL_ATTR_ROW_ARRAY_SIZE`, and `SQL_ATTR_ROW_NUMBER` are `SQLULEN`;
+`SQL_ATTR_QUIET_MODE` and `SQL_ATTR_ROW_BIND_OFFSET_PTR` are `SQLPOINTER`; the
+rest (`SQL_ATTR_ROW_BIND_TYPE` included) are `SQLUINTEGER`. The four descriptor
 attributes write an `SQLHDESC` (pointer-width) value. For a forwarded get the
-host keeps the same width map (`KEYSET_SIZE` is `SQLULEN`; `NOSCAN`,
-`USE_BOOKMARKS`, `ASYNC_ENABLE`, and `ENABLE_AUTO_IPD` are `SQLUINTEGER`). The
-widths are pinned by unit tests.
+host keeps the same width map (`NOSCAN`, `USE_BOOKMARKS`, `ASYNC_ENABLE`, and
+`ENABLE_AUTO_IPD` are `SQLUINTEGER`). The widths are pinned by unit tests.
 
 `SQL_ATTR_ROW_BIND_TYPE` stores the associated ARD's header field
 `SQL_DESC_BIND_TYPE` and `SQL_ATTR_ROW_BIND_OFFSET_PTR` stores its
@@ -433,6 +451,14 @@ application's requested value so `SQLGetStmtAttr` reports it again (ADR 0010
 decision 2). Opening the next cursor re-applies the substitution, so the
 read-back is read-only again while that cursor is open. This is
 reference-permitted, not a deviation from the reference.
+
+`SQL_ATTR_CURSOR_SCROLLABLE` and `SQL_ATTR_CURSOR_SENSITIVITY` do not
+`01S02`-substitute on their own: an unsupported value is `SQL_ERROR`/`HYC00`
+per ADR 0010. Their effective values follow the cursor-type/concurrency
+consistency table and are restored with it when the cursor closes.
+`SQL_ATTR_QUERY_TIMEOUT` and `SQL_ATTR_ROW_ARRAY_SIZE` do not substitute in this
+driver because it defines no data-source bounds, and `SQL_ATTR_MAX_LENGTH` stays
+forwarded `HYC00`.
 
 Setting `SQL_ATTR_CONCURRENCY`, `SQL_ATTR_CURSOR_TYPE`,
 `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS` while a cursor is open is
@@ -600,11 +626,12 @@ no default. Setting it to an empty string is a legal set: the get then returns
 The five explicit-descriptor scenarios below are the only captured
 `ScenarioDefinition`s; they are unchanged and remain host-owned. The
 forwarded-policy rows, for both statement and connection scope, and the
-host-owned `SQL_ATTR_CONCURRENCY` row are direct-FFI host/ABI
-scenarios with no `ScenarioDefinition`, so the mechanical replay
-classification does not apply to them; they are `none`/`portable` (host-defined)
-and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
-`KNOWN_CALLS` entry changes for the connection slice.
+host-owned `SQL_ATTR_MAX_ROWS`, `SQL_ATTR_KEYSET_SIZE`, and
+`SQL_ATTR_CONCURRENCY` rows are direct-FFI host/ABI scenarios with no
+`ScenarioDefinition`, so the mechanical replay classification does not apply to
+them; they are `none`/`portable` (host-defined) and none is pending. No
+baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or `KNOWN_CALLS` entry
+changes for this slice.
 
 | Scenario | Proves | Replay / portability | Test |
 |---|---|---|---|
@@ -616,13 +643,14 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
 | `stmt_attr_forwarded_noscan_round_trip` | `NOSCAN` off/on is stored and read back through the sidecar; the report lists `request set_attribute` and `request get_attribute`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_use_bookmarks_on` | `USE_BOOKMARKS` `SQL_UB_ON`, `SQL_UB_FIXED`, and `SQL_UB_VARIABLE` are `HYC00`; `SQL_UB_OFF` stores and reads back 0; an undefined value (99) is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_async_enable_on` | `ASYNC_ENABLE` on is `HYC00`; off stores and reads back 0. | none / portable | SDK + ABI |
-| `stmt_attr_forwarded_keyset_size_positive` | A positive keyset size is `SQL_SUCCESS_WITH_INFO`/`01S02` and reads back 0; a negative value is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_enable_auto_ipd_on` | `ENABLE_AUTO_IPD` 1 is `HYC00`; 0 stores and reads back 0. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_unsupported` | `METADATA_ID`, `MAX_LENGTH`, and `SIMULATE_CURSOR` are `HYC00` on set and get. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_param_bookmark` | The eight parameter-array/bookmark-pointer attributes are `HYC00` on set and get. | none / portable | SDK + ABI |
-| `stmt_attr_forwarded_invalid_discrete` | An out-of-set value for `NOSCAN`, `USE_BOOKMARKS` (an undefined value such as 99), `ASYNC_ENABLE`, `KEYSET_SIZE`, or `ENABLE_AUTO_IPD` is `HY024`. | none / portable | SDK + ABI |
+| `stmt_attr_forwarded_invalid_discrete` | An out-of-set value for `NOSCAN`, `USE_BOOKMARKS` (an undefined value such as 99), `ASYNC_ENABLE`, or `ENABLE_AUTO_IPD` is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_unknown` | An unknown identifier is `HY092` on set and get. | none / portable | SDK + ABI |
-| `stmt_attr_host_owned_sends_no_frame` | A `MAX_ROWS` set/get and a `QUERY_TIMEOUT` set/get add no report line. | none / portable | SDK |
+| `stmt_attr_host_owned_sends_no_frame` | A `MAX_ROWS`, `KEYSET_SIZE`, or `QUERY_TIMEOUT` set/get adds no report line. | none / portable | SDK |
+| `stmt_attr_max_rows_substitution_lifetime` | A set while a cursor is open is `SQL_SUCCESS_WITH_INFO`/`01S02`; get reports the effective limit the cursor was installed with; `SQLCloseCursor` and separately `SQLFreeStmt(SQL_CLOSE)` restore the requested value; the next execute installs it. | none / portable | SDK + ABI |
+| `stmt_attr_keyset_size_substitution_lifetime` | A positive set is `SQL_SUCCESS_WITH_INFO`/`01S02` and reads back the substituted 0; closing the cursor restores the requested positive value; the next execute re-applies 0; a negative value is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_concurrency_substitution_order` | `VALUES`, `ROWVER`, and `LOCK` each return `SQL_SUCCESS_WITH_INFO`/`01S02` and read back `SQL_CONCUR_READ_ONLY`; `READ_ONLY` returns `SQL_SUCCESS` and reads back read-only; closing the cursor restores the requested value. | none / portable | SDK + ABI |
 | `stmt_attr_sidecar_failure_set` | With `MOCK_SIDECAR_MODE=set-attribute-fail`, a host-legal `NOSCAN` on set returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
 | `stmt_attr_sidecar_failure_get` | With `MOCK_SIDECAR_MODE=get-attribute-fail`, a `NOSCAN` get returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
@@ -687,8 +715,11 @@ call no connection-attribute entrypoint.
 | `SQLSetStmtAttr(USE_BOOKMARKS, 99)` (undefined value) | `SQL_ERROR` | `HY024` | return, sql_state |
 | `SQLSetStmtAttr(ASYNC_ENABLE, ON)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLGetStmtAttr(ASYNC_ENABLE)` | `SQL_SUCCESS` | — | return, value 0 |
-| `SQLSetStmtAttr(KEYSET_SIZE, 5)` | `SQL_SUCCESS_WITH_INFO` | `01S02` | return, sql_state |
-| `SQLGetStmtAttr(KEYSET_SIZE)` | `SQL_SUCCESS` | — | return, value 0 |
+| `SQLSetStmtAttr(KEYSET_SIZE, 0)` and get | `SQL_SUCCESS` | — | return, value 0; no report line |
+| `SQLSetStmtAttr(KEYSET_SIZE, 5)` | `SQL_SUCCESS_WITH_INFO` | `01S02` | return, sql_state; get reads back 0; no report line |
+| `SQLGetStmtAttr(KEYSET_SIZE)` after the cursor closes | `SQL_SUCCESS` | — | value 5 (requested restored) |
+| `SQLGetStmtAttr(KEYSET_SIZE)` after a re-execute | `SQL_SUCCESS` | — | value 0 (substitute re-applied) |
+| `SQLSetStmtAttr(KEYSET_SIZE, -1)` | `SQL_ERROR` | `HY024` | return, sql_state; stored value unchanged |
 | `SQLSetStmtAttr(ENABLE_AUTO_IPD, 1)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLGetStmtAttr(ENABLE_AUTO_IPD)` | `SQL_SUCCESS` | — | return, value 0 |
 | `SQLSetStmtAttr(METADATA_ID / MAX_LENGTH / SIMULATE_CURSOR, any)` | `SQL_ERROR` | `HYC00` | return, sql_state |
@@ -697,7 +728,10 @@ call no connection-attribute entrypoint.
 | `SQLGetStmtAttr(param/bookmark attribute)` | `SQL_ERROR` | `HYC00` | return, sql_state |
 | `SQLSetStmtAttr(NOSCAN, 2)` (invalid discrete value) | `SQL_ERROR` | `HY024` | return, sql_state |
 | `SQLSetStmtAttr(unknown)` / `SQLGetStmtAttr(unknown)` | `SQL_ERROR` | `HY092` | return, sql_state |
-| `SQLSetStmtAttr(MAX_ROWS, 3)` and get | `SQL_SUCCESS` | — | return, value 3; no report line |
+| `SQLSetStmtAttr(MAX_ROWS, 3)` with no cursor open and get | `SQL_SUCCESS` | — | return, value 3; no report line |
+| `SQLSetStmtAttr(MAX_ROWS, 5)` with the cursor open (installed at 3) | `SQL_SUCCESS_WITH_INFO` | `01S02` | return, sql_state; get reads back the effective limit 3 |
+| `SQLGetStmtAttr(MAX_ROWS)` after `SQLCloseCursor` / `SQLFreeStmt(SQL_CLOSE)` | `SQL_SUCCESS` | — | value 5 (requested restored) |
+| `SQLGetStmtAttr(MAX_ROWS)` after a re-execute | `SQL_SUCCESS` | — | value 5; the cursor caps at 5 rows |
 | `SQLSetStmtAttr(QUERY_TIMEOUT, 5)` and get | `SQL_SUCCESS` | — | return, value 5; no report line |
 | mock `set-attribute-fail`, `SQLSetStmtAttr(NOSCAN, ON)` | `SQL_ERROR` | `HY000` (mock `MOCK_SIDECAR_SQLSTATE`) | return, sql_state, mock message |
 | mock `get-attribute-fail`, `SQLGetStmtAttr(NOSCAN)` | `SQL_ERROR` | `HY000` | return, sql_state, mock message |
@@ -761,10 +795,14 @@ call no connection-attribute entrypoint.
   `portability: portable` (the invalid-handle row is `none`/`dm`), is not
   replayed by `--replay`, and is not pending. No connection scenario is green
   or red in the captured replay set because none enters it. The host-owned
-  `stmt_attr_concurrency_substitution_order` row is `replay: none` /
-  `portability: portable` (host-defined, ADR 0012 decision 2), is not replayed
-  by `--replay`, and is not pending; it is pinned directly by the SDK and ABI
-  tests below.
+  `stmt_attr_concurrency_substitution_order`,
+  `stmt_attr_max_rows_substitution_lifetime`, and
+  `stmt_attr_keyset_size_substitution_lifetime` rows are `replay: none` /
+  `portability: portable` (host-defined, ADR 0012 decision 2), are not replayed
+  by `--replay`, and are not pending; they are pinned directly by the SDK and
+  ABI tests below. `SQL_ATTR_KEYSET_SIZE` is now host-owned, so it adds no
+  forwarding scenario or report-line requirement; this spec adds no
+  `REQUIRED_SCENARIOS` entry and changes no baseline.
 - Assertions: `step_matches` over return, SQLSTATE, and the recorded `result`
   values for the captured scenarios; direct `assert_eq!` and
   `expect_sqlstate` for the host/ABI rows, plus `SidecarConfig::reported()` for
@@ -793,6 +831,20 @@ call no connection-attribute entrypoint.
   (`SQL_SUCCESS`, no `01S02`). They stay in `PENDING_REPLAY` with the
   `docs/deferred.md` 2026-12-08 reason; no baseline or capture change is made
   here.
+- The reference's `01S02` lifetime rule is the authority for
+  `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_KEYSET_SIZE`: the substitute is valid until
+  the cursor closes, then the statement attribute reverts to its previous
+  (requested) value. The MAX_ROWS `01S02` sentence and the KEYSET_SIZE
+  "substitutes that size" sentence are reference-explicit, so no capture is an
+  oracle and no deviation is recorded.
+- Moving `SQL_ATTR_KEYSET_SIZE` from the forwarded set to the host-owned set
+  changes no wire message and no substitution policy (0 applied, positive
+  `01S02` + 0, negative `HY024`); it changes only the owner and the lifetime
+  restoration. `SetAttributeRequest`/`GetAttributeRequest` and the sidecar
+  store are unchanged, and the host simply never sends the identifier.
+- The stale `.claude/rules/odbc-behavior.md` sentence that lists keyset size as
+  sidecar-owned is outside this task's edits; task `7-rules-doc-sweep` covers
+  it. Do not edit `.claude/` here.
 - No new SQL Server capture is expected. The forwarded attribute values are
   driver-defined; the reference is explicit for the `HYC00`/`HY024`/`01S02`/
   `HY092` states, so it decides them and the mock's report/fault mode is the
@@ -841,31 +893,41 @@ call no connection-attribute entrypoint.
   — the host-owned defaults, read-backs, the `SQL_ATTR_MAX_ROWS` cursor cap
   (within a page, restored to unlimited, and the `01S02` set on an open cursor),
   the `01S02` cursor substitutions, the `24000`/`HY011` sequencing gates, and
-  every host-owned error path in the table. Exact `SQL_ATTR_CONCURRENCY`
-  assertions: the default get returns `(SQL_SUCCESS, SQL_CONCUR_READ_ONLY)`;
-  each of `SQL_CONCUR_VALUES`, `SQL_CONCUR_ROWVER`, and `SQL_CONCUR_LOCK` set
-  returns `SQL_SUCCESS_WITH_INFO` with diagnostic `01S02`, and the next get
-  returns `(SQL_SUCCESS, SQL_CONCUR_READ_ONLY)`; `SQL_CONCUR_READ_ONLY` set
-  returns `SQL_SUCCESS` with no diagnostic and the get returns
-  `SQL_CONCUR_READ_ONLY`; after a substituted set and an execute, closing the
-  cursor (`SQLCloseCursor`, and separately the `SQLFreeStmt(SQL_CLOSE)` path)
-  makes the get return the requested value (the `01S02` temporary-substitute
-  rule), and a further execute re-applies the substitute so the get is
-  read-only again while that cursor is open (the reference checks the value's
-  validity at execution time); the `24000` open-cursor and `HY011` prepared
-  gates are unchanged.
+  every host-owned error path in the table. Exact `SQL_ATTR_MAX_ROWS`
+  assertions: a set with no cursor open is `SQL_SUCCESS` and reads back the
+  request; with the cursor open at a limit of 3, a set to 5 is
+  `SQL_SUCCESS_WITH_INFO` with diagnostic `01S02` and the get still reads back 3
+  (the effective limit); `SQLCloseCursor` and separately
+  `SQLFreeStmt(SQL_CLOSE)` restore the requested 5, and a re-execute uses and
+  reports 5. Exact `SQL_ATTR_KEYSET_SIZE` assertions: the default get is
+  `(SQL_SUCCESS, 0)`; a positive set is `SQL_SUCCESS_WITH_INFO` with `01S02`
+  and reads back 0; closing the cursor restores the requested positive value;
+  a re-execute re-applies the 0 substitute; a negative set is
+  `SQL_ERROR`/`HY024` and leaves the value unchanged. Exact
+  `SQL_ATTR_CONCURRENCY` assertions: the default get returns
+  `(SQL_SUCCESS, SQL_CONCUR_READ_ONLY)`; each of `SQL_CONCUR_VALUES`,
+  `SQL_CONCUR_ROWVER`, and `SQL_CONCUR_LOCK` set returns
+  `SQL_SUCCESS_WITH_INFO` with diagnostic `01S02`, and the next get returns
+  `(SQL_SUCCESS, SQL_CONCUR_READ_ONLY)`; `SQL_CONCUR_READ_ONLY` set returns
+  `SQL_SUCCESS` with no diagnostic and the get returns `SQL_CONCUR_READ_ONLY`;
+  after a substituted set and an execute, closing the cursor (`SQLCloseCursor`,
+  and separately the `SQLFreeStmt(SQL_CLOSE)` path) makes the get return the
+  requested value (the `01S02` temporary-substitute rule), and a further
+  execute re-applies the substitute so the get is read-only again while that
+  cursor is open (the reference checks the value's validity at execution
+  time); the `24000` open-cursor and `HY011` prepared gates are unchanged.
 - `test-harness/tests/statement_attributes.rs::statement_attributes_forwarded`
-  (new) — the forwarded policy table: `NOSCAN` round-trip; `USE_BOOKMARKS`
-  `ON`/`FIXED`/`VARIABLE` `HYC00`; `ASYNC_ENABLE` on `HYC00`; positive
-  `KEYSET_SIZE` `01S02` and reads back 0;
+  (updated) — the forwarded policy table: `NOSCAN` round-trip; `USE_BOOKMARKS`
+  `ON`/`FIXED`/`VARIABLE` `HYC00`; `ASYNC_ENABLE` on `HYC00`;
   `ENABLE_AUTO_IPD` 1 `HYC00`; `METADATA_ID`/`MAX_LENGTH`/`SIMULATE_CURSOR`
   `HYC00` on set and get; the eight parameter-array/bookmark-pointer attributes
   `HYC00` on set and get; invalid discrete values `HY024`; unknown `HY092` on
-  set and get.
+  set and get. The keyset-size assertions move out of this test to the
+  host-owned `statement_attributes` body.
 - `test-harness/tests/statement_attributes.rs::statement_attributes_forwarded_are_reported`
   (new) — `MOCK_SIDECAR_REPORT` contains `request set_attribute` and
   `request get_attribute` for a `NOSCAN` round-trip, and no such line for a
-  host-owned `MAX_ROWS`/`QUERY_TIMEOUT` round-trip.
+  host-owned `MAX_ROWS`/`KEYSET_SIZE`/`QUERY_TIMEOUT` round-trip.
 - `test-harness/tests/statement_attributes.rs::statement_attributes_sidecar_failure_is_mapped`
   (new) — with `MOCK_SIDECAR_MODE=set-attribute-fail` and `get-attribute-fail`,
   a host-legal `NOSCAN` set/get returns `SQL_ERROR` with the mock's
@@ -882,8 +944,13 @@ call no connection-attribute entrypoint.
   ABI parity for `SQL_ATTR_CONCURRENCY`: `VALUES`/`ROWVER`/`LOCK` each
   `SQL_SUCCESS_WITH_INFO`/`01S02` and read back `SQL_CONCUR_READ_ONLY`;
   `READ_ONLY` `SQL_SUCCESS` and reads back unchanged; a substituted value is
-  restored after the cursor closes. The prepared-statement `HY011` gate stays
-  as already pinned.
+  restored after the cursor closes. ABI parity for `SQL_ATTR_MAX_ROWS`: a set
+  while the cursor is open is `01S02`, the get returns the effective old limit,
+  and both close paths restore the requested value for the re-execute. ABI
+  parity for `SQL_ATTR_KEYSET_SIZE`: a positive set is `01S02` and reads back 0,
+  the close restores the request, the re-execute re-applies 0, and a negative
+  value is `HY024`; neither host-owned attribute sends an attribute frame. The
+  prepared-statement `HY011` gate stays as already pinned.
 - `sdk/abi-tests/tests/statement.rs::{set_stmt_attr_row_bind_type_through_the_dll, set_stmt_attr_row_bind_offset_ptr_through_the_dll, fetch_applies_bind_offset_through_the_dll}` — the two host-owned attributes and the fetch address arithmetic through the DLL.
 - `samples/rust-sample/src/controller/statement_handler.rs` `#[cfg(test)]`
   `set_attribute_policy` / `get_attribute_policy` — the statement policy table
@@ -932,7 +999,18 @@ call no connection-attribute entrypoint.
   failure. The old "host-local and unchanged" assertions are updated to the
   split.
 - `sdk/src/odbc/attributes.rs` unit tests pin the host-owned tables and the
-  output widths. The deadline mirror is pinned by
+  output widths. Statement lifetime unit tests: extend
+  `statement_max_rows_is_stored_and_negative_is_rejected` with the
+  requested/effective split and the close restore; add
+  `max_rows_set_while_open_reads_back_the_effective_limit` and
+  `keyset_size_substitution_is_restored_on_cursor_close` (both exercise the
+  effective readback while open, the close restore, and the re-execute
+  re-substitution through the attribute store's cursor-close hook, which both
+  FFI close paths call); update `statement_defaults_are_reported` (keyset
+  default 0), `forwarded_attributes_are_not_host_owned` (keyset is no longer
+  forwarded), `statement_unhonored_values_are_substituted`, and
+  `value_widths_match_the_reference` (keyset is host-owned `SQLULEN`). The
+  deadline mirror is pinned by
   `connection_deadline_mirror_records_successful_timeout_sets` (a successful
   `LOGIN_TIMEOUT`/`CONNECTION_TIMEOUT` set stores the deadline and `0` clears
   it) and `connection_deadline_mirror_ignores_other_attributes` (another
@@ -967,3 +1045,9 @@ call no connection-attribute entrypoint.
   it is not accepted (the sidecar returns `HY092`, as for any unknown id).
 - `SQL_ATTR_ASYNC_ENABLE`/`SQL_ATTR_QUERY_TIMEOUT` behavior awaits cancellation
   and timeouts (#1, ADR 0002); the timeout is still the request deadline.
+- `SQL_ATTR_KEYSET_SIZE` is host-owned (moved out of the forwarded set) so the
+  host can observe its own cursor close: it stores the requested value, applies
+  the 0 substitute while a cursor is open, and restores the request on
+  `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`. The wire messages and the
+  substitution policy are unchanged; only ownership and the `01S02` lifetime
+  move host-side.
