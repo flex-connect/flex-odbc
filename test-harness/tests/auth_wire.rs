@@ -514,3 +514,34 @@ fn out_connection_string_redacts_application_supplied_oauth2_secrets() {
     }
     free(env, dbc);
 }
+
+#[test]
+fn savefile_omits_secret_values_from_the_echo() {
+    let sidecar = config();
+    sidecar.set_mode("auth-both");
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+
+    // The API-key family is selected and accepted, so the connect succeeds and
+    // the echo is the SAVEFILE form: the reserved secrets are removed rather
+    // than redacted, and the non-secret keys (including SAVEFILE itself)
+    // remain in order for the Driver Manager to write the file.
+    let input = "DRIVER=flex-odbc;DSN=mock;UID=u;PWD=pwd-sentinel;\
+         ApiKey=api-sentinel;AccessToken=bearer-sentinel;SAVEFILE=C:/saved.dsn;";
+    let (return_code, echoed) = connect_ansi(dbc, input);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let echoed = text(&echoed);
+    assert_eq!(
+        echoed, "DRIVER=flex-odbc;DSN=mock;UID=u;SAVEFILE=C:/saved.dsn;",
+        "the reserved secrets must be omitted, not replaced with stars"
+    );
+    for secret in ["pwd-sentinel", "api-sentinel", "bearer-sentinel"] {
+        assert!(!echoed.contains(secret), "leaked {secret}: {echoed}");
+    }
+    free(env, dbc);
+}

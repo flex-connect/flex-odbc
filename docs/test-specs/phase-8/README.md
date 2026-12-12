@@ -378,6 +378,15 @@ From ADR 0009 §9:
   application supplied it. For every other secret it echoes a value only when
   the application supplied it and never adds one the application did not
   supply. `PWD` echo behavior is unchanged, and the echo is never logged.
+- When the incoming connection string contains `SAVEFILE`, the echo instead
+  omits `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
+  `OAuth2RefreshToken`, `ApiKey`, `AccessToken`, and every keyword the
+  resolved driver's setup schema marks secret, removing the key, value, and
+  separator rather than replacing the value with `***`. `DRIVER`, `UID`,
+  `DSN`, `SAVEFILE`, and non-secret keywords remain so the Driver Manager can
+  write a usable file data source. The schema is a driver-key registry read
+  with no sidecar spawn and no DSN resolution, and a missing or unreadable
+  schema never relaxes the reserved-key omission (ADR 0014 decision 5).
 - Token cache entries and the `code_verifier` are zeroized when dropped.
 
 ## Deferred items (ADR 0009 §10, one line each)
