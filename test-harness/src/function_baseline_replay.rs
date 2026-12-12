@@ -242,6 +242,11 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLSetDescFieldW",
     "SQLSetDescRec",
     "SQLCopyDesc",
+    // Data-at-execution input parameters: known call names the catalog may
+    // contain. They have no replay mapping yet, so a flex/portable scenario
+    // that uses them stays pending until the entrypoints land.
+    "SQLParamData",
+    "SQLPutData",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
@@ -545,6 +550,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "bind_parameter_column_size_ignored_for_integer",
         "capture/host deviation: the reference ignores ColumnSize for SQL_INTEGER so SQLSRV32 binds; the host reports HY104 when ColumnSize does not fit SQLLEN (docs/deferred.md)",
+    ),
+    (
+        "put_data_null_then_data",
+        "capture deviation: the second SQLPutData after a SQL_NULL_DATA chunk returns SQL_NEED_DATA on SQLSRV32; the reference defines HY020, which the host follows (docs/deferred.md)",
     ),
 ];
 

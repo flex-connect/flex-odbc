@@ -13,6 +13,7 @@ internal static class Odbc
 
     internal const short SQL_SUCCESS = 0;
     internal const short SQL_SUCCESS_WITH_INFO = 1;
+    internal const short SQL_NEED_DATA = 99;
     internal const short SQL_NO_DATA = 100;
     internal const short SQL_ERROR = -1;
     internal const short SQL_INVALID_HANDLE = -2;
@@ -86,6 +87,7 @@ internal static class Odbc
     internal const short SQL_INTEGER = 4;
     internal const short SQL_NUMERIC = 2;
     internal const short SQL_VARBINARY = -3;
+    internal const short SQL_LONGVARCHAR = -1;
     internal const short SQL_DOUBLE = 8;
     internal const short SQL_VARCHAR = 12;
     internal const short SQL_TYPE_TIMESTAMP = 93;
@@ -126,8 +128,12 @@ internal static class Odbc
 
     internal const long SQL_NULL_DATA = -1;
     internal const long SQL_NO_TOTAL = -4;
-    // The data-at-execution indicator from um/sql.h.
+    // The data-at-execution indicators from um/sql.h. SQL_LEN_DATA_AT_EXEC
+    // declares the total byte count; SQL_DATA_AT_EXEC leaves it unknown.
     internal const long SQL_DATA_AT_EXEC = -2;
+    internal const long SQL_LEN_DATA_AT_EXEC_OFFSET = -100;
+    internal static long SQL_LEN_DATA_AT_EXEC(long length) =>
+        SQL_LEN_DATA_AT_EXEC_OFFSET - length;
 
     internal const short SQL_DIAG_NUMBER = 2;
     // The cursor row-count header field (um/sqlext.h). It is an SQLLEN and its
@@ -838,6 +844,30 @@ internal static class Odbc
         IntPtr parameterValuePtr,
         nint bufferLength,
         IntPtr strLenOrIndPtr);
+
+    /// <summary>
+    /// Return the application token of the next data-at-execution parameter (or
+    /// column) and, when no more data is needed, complete the execution.
+    /// <c>ValuePtrPtr</c> is an output pointer to an application pointer-sized
+    /// cell; the caller passes it explicitly so the null-pointer capture can
+    /// pass a null value.
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLParamData(
+        IntPtr statementHandle,
+        IntPtr valuePtrPtr);
+
+    /// <summary>
+    /// Send one chunk of a data-at-execution parameter or column value.
+    /// <c>DataPtr</c> is a caller-marshalled buffer and <c>StrLen_or_Ind</c> is
+    /// SQLLEN, so SQL_NTS, SQL_NULL_DATA, and an explicit length can all be
+    /// passed (including the null-pointer and negative-length error probes).
+    /// </summary>
+    [DllImport(Dll, CallingConvention = CallingConvention.Winapi)]
+    internal static extern short SQLPutData(
+        IntPtr statementHandle,
+        IntPtr dataPtr,
+        nint strLenOrInd);
 
     /// <summary>
     /// Bind a result-set column to an application buffer and length/indicator

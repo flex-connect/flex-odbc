@@ -1242,7 +1242,256 @@ internal static partial class Scenarios
             context.Execute(stmt);
             context.CloseCursor(stmt);
         }),
+        // SQLParamData / SQLPutData data-at-execution input parameters (Phase
+        // 3). SQLExecDirect/SQLExecute returns SQL_NEED_DATA without sending a
+        // request; SQLParamData returns the next parameter's bind token in
+        // ascending parameter order, SQLPutData supplies the chunks, and the
+        // call after the last chunk performs the execution. The captured
+        // returns and SQLSTATEs follow the reference; the insert scenario
+        // verifies the server-stored value and is capture-only.
+        new("param_data_length_known_multi_chunk", 3, "flex", "portable", context =>
+        {
+            // SQL_LEN_DATA_AT_EXEC(2) with two one-byte chunks. The final
+            // SQLParamData assembles "01", executes, and returns SQL_SUCCESS.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_LONGVARCHAR, 2, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_LEN_DATA_AT_EXEC(2),
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataSelect, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, "0", match: ["return"]);
+            context.PutData(stmt, "1", match: ["return"]);
+            context.ParamData(stmt, match: ["return"]);
+        }),
+        new("param_data_unknown_length", 3, "flex", "portable", context =>
+        {
+            // SQL_DATA_AT_EXEC leaves the total length unknown; SQL_NTS chunk
+            // lengths are used and the final SQLParamData executes.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataSelect, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, "2", strLenOrInd: Odbc.SQL_NTS, match: ["return"]);
+            context.ParamData(stmt, match: ["return"]);
+        }),
+        new("param_data_two_parameters_order", 3, "flex", "portable", context =>
+        {
+            // Two data-at-execution parameters: SQLParamData returns the first
+            // parameter's token, then the second's, in ascending number order.
+            // Each is one chunk; the third SQLParamData executes.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 11);
+            context.BindParameter(
+                stmt, 2, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 22);
+            context.ExecDirect(stmt, ParamDataTwoParameterSelect, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, "1", match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, "2", match: ["return"]);
+            context.ParamData(stmt, match: ["return"]);
+        }),
+        new("param_data_prepared_path", 3, "flex", "portable", context =>
+        {
+            // SQLPrepare then SQLExecute enters SQL_NEED_DATA exactly like the
+            // direct path; the final SQLParamData returns the execution code.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.Prepare(stmt, ParamDataSelect, match: ["return"]);
+            context.Execute(stmt, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, "3", match: ["return"]);
+            context.ParamData(stmt, match: ["return"]);
+        }),
+        new("param_data_null_value_ptr", 3, "flex", "dm", context =>
+        {
+            // The reference page's SQLSTATE table omits a null ValuePtrPtr;
+            // the general argument rule makes a required output pointer null an
+            // error. The capture goes through the Driver Manager and returns
+            // SQL_NEED_DATA instead, so this is a flex/dm reference gap
+            // (docs/deferred.md), not a host expectation.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataSelect, match: ["return"]);
+            context.ParamDataNullOutput(stmt);
+        }),
+        new("param_data_zero_row_searched_dml", 3, "flex", "portable", context =>
+        {
+            // The searched UPDATE compares the data-at-execution value to 0, so
+            // a value of 1 affects no rows; the final SQLParamData returns
+            // SQL_NO_DATA rather than SQL_SUCCESS.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataZeroRowUpdate, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutDataInteger(stmt, 1, match: ["return"]);
+            context.ParamData(stmt);
+        }),
+        new("param_data_wrong_state", 3, "flex", "portable", context =>
+        {
+            // No preceding execute returned SQL_NEED_DATA, so SQLParamData is
+            // a function sequence error (HY010).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ParamData(stmt);
+        }),
+        new("put_data_null_value", 3, "flex", "portable", context =>
+        {
+            // SQLPutData with SQL_NULL_DATA supplies a NULL parameter value.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataSelect, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, string.Empty, nullData: true, match: ["return"]);
+            context.ParamData(stmt, match: ["return"]);
+        }),
+        new("put_data_negative_length", 3, "flex", "portable", context =>
+        {
+            // A negative StrLen_or_Ind other than SQL_NTS or SQL_NULL_DATA is
+            // HY090 (not DM; the reference assigns the check to the driver).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataSelect, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, "x", strLenOrInd: -7);
+        }),
+        new("put_data_null_data_ptr", 3, "flex", "dm", context =>
+        {
+            // A null DataPtr with a non-null, non-SQL_NULL_DATA length is the
+            // reference's HY009 (DM).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataSelect, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutDataNullPointer(stmt, 1);
+        }),
+        new("put_data_multiple_non_character", 3, "flex", "portable", context =>
+        {
+            // Multiple SQLPutData calls are allowed only for character or
+            // binary C data; a second call for a fixed-width SQL_C_SLONG
+            // parameter is HY019.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_SLONG, Odbc.SQL_INTEGER, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataZeroRowUpdate, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutDataInteger(stmt, 1, match: ["return"]);
+            context.PutDataInteger(stmt, 2);
+        }),
+        new("put_data_null_then_data", 3, "flex", "portable", context =>
+        {
+            // More than one SQLPutData since SQL_NEED_DATA where one of them was
+            // SQL_NULL_DATA is HY020 (attempt to concatenate a null value).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_VARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_DATA_AT_EXEC,
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataSelect, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, string.Empty, nullData: true, match: ["return"]);
+            context.PutData(stmt, "x", strLenOrInd: 1);
+        }),
+        new("put_data_wrong_state", 3, "flex", "portable", context =>
+        {
+            // No preceding SQLParamData or SQLPutData, so SQLPutData is a
+            // function sequence error (HY010).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.PutData(stmt, "x", strLenOrInd: 1);
+        }),
+        new("put_data_insert_multi_chunk_verified", 3, "capture-only", "server", context =>
+        {
+            // A chunked insert into a connection-scoped temp table, then a
+            // SELECT that verifies the server stored the concatenated value.
+            // The stored value is server state, so the scenario is
+            // capture-only.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, ParamDataCreateTemp, match: ["return"]);
+            context.BindParameter(
+                stmt, 1, Odbc.SQL_C_CHAR, Odbc.SQL_LONGVARCHAR, 10, 0,
+                ["return"],
+                indicatorValue: Odbc.SQL_LEN_DATA_AT_EXEC(10),
+                bufferLength: 0,
+                valueToken: 1);
+            context.ExecDirect(stmt, ParamDataInsertTemp, match: ["return"]);
+            context.ParamData(stmt, match: ["return", "result"]);
+            context.PutData(stmt, "abcdefgh", match: ["return"]);
+            context.PutData(stmt, "ij", match: ["return"]);
+            context.ParamData(stmt, match: ["return"]);
+            context.ExecDirect(stmt, ParamDataSelectTemp, match: ["return"]);
+            context.BindCol(stmt, 1, Odbc.SQL_C_CHAR, 64);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
     ];
+
+    // The data-at-execution probe statements. The SELECT substitutes the
+    // assembled character value into a numeric comparison; the searched UPDATE
+    // compares an integer data-at-execution value to 0, so a value of 1
+    // affects no rows (the final SQLParamData is SQL_NO_DATA). The temp table
+    // is connection-scoped and is created by the capture-only insert scenario.
+    private const string ParamDataSelect =
+        "select name from customers where cast(customer_id as varchar(10)) = cast(? as varchar(10))";
+    private const string ParamDataTwoParameterSelect =
+        "select name from customers where cast(customer_id as varchar(10)) in (?, ?)";
+    private const string ParamDataZeroRowUpdate =
+        "update customers set name = name where ? = 0";
+    private const string ParamDataCreateTemp =
+        "create table #param_data_temp (id int not null, name varchar(64) null)";
+    private const string ParamDataInsertTemp =
+        "insert into #param_data_temp (id, name) values (1, ?)";
+    private const string ParamDataSelectTemp =
+        "select name from #param_data_temp where id = 1";
 
     // A two-result-set batch: the second SELECT has different column metadata
     // (three columns) and a different row count (three rows) from the first.

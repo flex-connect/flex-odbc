@@ -2592,6 +2592,41 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: validate each argument only for the SQL types that map it. The two
   ignored-type scenarios are `PENDING_REPLAY` (`docs/test-specs/phase-3/sql-bind-parameter.md`).
 
+## SQLParamData / SQLPutData (Phase 3)
+
+### 2026-12-12 — SQLParamData with a null ValuePtrPtr: page omits HY009 — open (reference gap)
+- Found by: tester, while writing the Phase 3 data-at-execution spec
+- Observed: `SQLParamData(stmt, NULL)` returns `SQL_NEED_DATA` through the
+  legacy SQLSRV32 Driver Manager (`param_data_null_value_ptr`); it does not
+  report an error for the null output pointer.
+- Expected: the [SQLParamData
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlparamdata-function?view=sql-server-ver17)
+  SQLSTATE table defines `HY009` only for an invalid use of a null pointer and
+  does not name a null `ValuePtrPtr`; the general ODBC rule treats an output
+  pointer that the driver must dereference as `HY009` when null. Because the
+  page is silent, this is a reference gap, not a capture contradiction.
+- Needed: no host change is implied. The scenario is `flex/dm`: the Driver
+  Manager owns output-pointer validation and the direct-FFI host is not
+  replayed for it, so it stays out of the golden replay. Documented so a later
+  host decision starts from the general rule.
+
+### 2026-12-12 — SQLPutData after a SQL_NULL_DATA chunk: HY020 vs SQL_NEED_DATA — open (capture deviation)
+- Found by: tester, while writing the Phase 3 data-at-execution spec
+- Observed: after a first `SQLPutData` with `SQL_NULL_DATA` for a character
+  data-at-execution parameter, a second `SQLPutData` with data returns
+  `SQL_NEED_DATA` on SQLSRV32 (`put_data_null_then_data`), not an error.
+- Expected: the [SQLPutData
+  reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlputdata-function?view=sql-server-ver17)
+  is explicit: `HY020` is "a call to `SQLPutData` with a *DataPtr* argument of
+  a NULL pointer and a *StrLen_or_IndPtr* argument greater than 0 was made
+  after a call to `SQLPutData` with a NULL value using `SQL_NULL_DATA` to
+  indicate the NULL data value" — i.e. sending data after a NULL chunk is
+  `HY020`. The reference decides, so the host must return `HY020`.
+- Needed: none beyond following the reference. The scenario is
+  `PENDING_REPLAY` because the captured oracle is `SQL_NEED_DATA`; the host
+  returns `HY020` and the replay entry records the deviation
+  (`docs/test-specs/phase-3/sql-param-data-put-data.md`).
+
 ## SQLBindCol (Phase 2)
 
 ### 2026-12-02 — SQLBindCol before execute and the ARD field API are not captured — partially resolved (pre-execute capture open)

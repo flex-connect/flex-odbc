@@ -5371,8 +5371,10 @@ internal sealed class ScenarioContext
     /// variable-length, deferred, or unknown C target gets a representative
     /// buffer. <paramref name="nullValue"/>/<paramref name="nullIndicator"/>
     /// pass the reference's null pointers, and <paramref name="indicatorValue"/>
-    /// seeds the indicator cell (for example SQL_NULL_DATA). An ordinary bind
-    /// reports the buffer length and a zeroed indicator.
+    /// seeds the indicator cell (for example SQL_NULL_DATA or a data-at-
+    /// execution indicator). <paramref name="valueToken"/> binds a data-at-
+    /// execution parameter: its value pointer is the application token that
+    /// SQLParamData returns, so no value buffer is allocated.
     /// </summary>
     internal short BindParameter(
         IntPtr statement,
@@ -5388,14 +5390,28 @@ internal sealed class ScenarioContext
         bool nullValue = false,
         bool nullIndicator = false,
         long? indicatorValue = null,
-        nint? bufferLength = null)
+        nint? bufferLength = null,
+        long? valueToken = null)
     {
         int valueSize = ParameterProbeSize(valueType);
         IntPtr data = IntPtr.Zero;
-        if (!nullValue)
+        string valueKind;
+        if (valueToken is long token)
+        {
+            // Data-at-execution: ParameterValuePtr is an application-defined
+            // token returned through SQLParamData, never dereferenced.
+            data = new IntPtr(token);
+            valueKind = "token";
+        }
+        else if (!nullValue)
         {
             data = AllocateZeroed(valueSize);
             allocations.Add(data);
+            valueKind = "buffer";
+        }
+        else
+        {
+            valueKind = "null";
         }
         IntPtr indicator = IntPtr.Zero;
         if (!nullIndicator)
@@ -5404,7 +5420,7 @@ internal sealed class ScenarioContext
             allocations.Add(indicator);
             Marshal.WriteIntPtr(indicator, (IntPtr)(indicatorValue ?? 0));
         }
-        if (initialValue is int initial && !nullValue)
+        if (initialValue is int initial && !nullValue && valueToken is null)
         {
             // Seed a SQL_C_SLONG parameter buffer and report its length, so a
             // later copy from another descriptor's binding is distinguishable
@@ -5415,7 +5431,8 @@ internal sealed class ScenarioContext
                 Marshal.WriteIntPtr(indicator, (IntPtr)valueSize);
             }
         }
-        nint length = bufferLength ?? (nint)(nullValue ? 0 : valueSize);
+        nint length = bufferLength
+            ?? (nint)(nullValue || valueToken is not null ? 0 : valueSize);
         List<(string Key, object? Value)> args =
         [
             ("handle", NameOf(statement)),
@@ -5425,9 +5442,13 @@ internal sealed class ScenarioContext
             ("parameterType", DataTypeName(parameterType)),
             ("columnSize", (ulong)columnSize),
             ("decimalDigits", (int)decimalDigits),
-            ("value", nullValue ? "null" : "buffer"),
+            ("value", valueKind),
             ("indicator", nullIndicator ? "null" : "buffer"),
         ];
+        if (valueToken is long applicationToken)
+        {
+            args.Add(("token", applicationToken));
+        }
         if (!nullIndicator && indicatorValue is long seeded)
         {
             args.Add(("indicatorValue", seeded));
@@ -5453,6 +5474,182 @@ internal sealed class ScenarioContext
                 data,
                 length,
                 indicator),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
+    /// Ask SQLParamData which data-at-execution parameter to supply next. The
+    /// output cell is kept alive for the scenario. On SQL_NEED_DATA the step
+    /// records the returned application token in <c>result.valuePtr</c>, so a
+    /// two-parameter scenario asserts the ascending return order; on the final
+    /// call the token is undefined and is not recorded.
+    /// </summary>
+    internal short ParamData(
+        IntPtr statement,
+        string role = "assert",
+        string[]? match = null,
+        string handleName = "stmt")
+    {
+        IntPtr valuePtr = AllocateZeroed(IntPtr.Size);
+        allocations.Add(valuePtr);
+        long token = 0;
+        short code = 0;
+        return Run(
+            "param_data",
+            "SQLParamData",
+            Args(("handle", handleName)),
+            role,
+            match ?? ["return", "sql_state"],
+            () =>
+            {
+                code = Odbc.SQLParamData(statement, valuePtr);
+                token = Marshal.ReadIntPtr(valuePtr).ToInt64();
+                return code;
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement,
+            step =>
+            {
+                if (code == Odbc.SQL_NEED_DATA)
+                {
+                    step.Result = new Dictionary<string, object?>
+                    {
+                        ["valuePtr"] = token,
+                    };
+                }
+            });
+    }
+
+    /// <summary>
+    /// Call SQLParamData with a null <c>ValuePtrPtr</c>. The reference page's
+    /// SQLSTATE table omits it, but the general argument rule makes a required
+    /// output pointer null an error (the Driver Manager screens it as HY009).
+    /// </summary>
+    internal short ParamDataNullOutput(
+        IntPtr statement,
+        string[]? match = null)
+    {
+        return Run(
+            "param_data_null_output",
+            "SQLParamData",
+            Args(("handle", NameOf(statement)), ("valuePtrPtr", "null")),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLParamData(statement, IntPtr.Zero),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
+    /// Send one chunk of a character data-at-execution value. <c>data</c> is
+    /// recorded as text; <paramref name="strLenOrInd"/> is passed unchanged
+    /// (default: the text's byte count), so SQL_NTS can be authored, and
+    /// <paramref name="nullData"/> passes a null DataPtr with SQL_NULL_DATA.
+    /// The buffer always carries a trailing NUL, as SQL_NTS requires.
+    /// </summary>
+    internal short PutData(
+        IntPtr statement,
+        string text,
+        long? strLenOrInd = null,
+        bool nullData = false,
+        string role = "assert",
+        string[]? match = null)
+    {
+        // Ansi() appends the SQL_NTS terminator; the data length excludes it.
+        byte[]? bytes = nullData ? null : Ansi(text);
+        long dataLength = bytes is null ? 0 : bytes.Length - 1;
+        long length = nullData
+            ? Odbc.SQL_NULL_DATA
+            : strLenOrInd ?? dataLength;
+        return Run(
+            "put_data",
+            "SQLPutData",
+            Args(
+                ("handle", NameOf(statement)),
+                ("data", nullData ? null : text),
+                ("length", length)),
+            role,
+            match ?? ["return", "sql_state"],
+            () =>
+            {
+                if (bytes is null)
+                {
+                    return Odbc.SQLPutData(statement, IntPtr.Zero, (nint)length);
+                }
+                IntPtr buffer = AllocateZeroed(bytes.Length);
+                try
+                {
+                    Marshal.Copy(bytes, 0, buffer, bytes.Length);
+                    return Odbc.SQLPutData(statement, buffer, (nint)length);
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
+    /// Send one fixed-width C value through SQLPutData. For a non-character C
+    /// type the driver ignores <c>StrLen_or_Ind</c> and sends the whole C
+    /// value, so a second call for the same parameter is HY019.
+    /// </summary>
+    internal short PutDataInteger(
+        IntPtr statement,
+        int value,
+        string role = "assert",
+        string[]? match = null)
+    {
+        return Run(
+            "put_data",
+            "SQLPutData",
+            Args(
+                ("handle", NameOf(statement)),
+                ("data", "integer"),
+                ("value", value),
+                ("length", (long)sizeof(int))),
+            role,
+            match ?? ["return", "sql_state"],
+            () =>
+            {
+                IntPtr buffer = AllocateZeroed(sizeof(int));
+                try
+                {
+                    Marshal.WriteInt32(buffer, value);
+                    return Odbc.SQLPutData(statement, buffer, sizeof(int));
+                }
+                finally
+                {
+                    Marshal.FreeHGlobal(buffer);
+                }
+            },
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
+    /// Call SQLPutData with a null DataPtr and an explicit non-null length.
+    /// The reference marks HY009 (DM) unless the length is 0, SQL_DEFAULT_PARAM,
+    /// or SQL_NULL_DATA.
+    /// </summary>
+    internal short PutDataNullPointer(
+        IntPtr statement,
+        long length,
+        string[]? match = null)
+    {
+        return Run(
+            "put_data_null_pointer",
+            "SQLPutData",
+            Args(
+                ("handle", NameOf(statement)),
+                ("data", "null"),
+                ("length", length)),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLPutData(statement, IntPtr.Zero, (nint)length),
             Odbc.SQL_HANDLE_STMT,
             statement);
     }
@@ -6271,6 +6468,7 @@ internal sealed class ScenarioContext
         {
             Odbc.SQL_SUCCESS => "SQL_SUCCESS",
             Odbc.SQL_SUCCESS_WITH_INFO => "SQL_SUCCESS_WITH_INFO",
+            Odbc.SQL_NEED_DATA => "SQL_NEED_DATA",
             Odbc.SQL_NO_DATA => "SQL_NO_DATA",
             Odbc.SQL_ERROR => "SQL_ERROR",
             Odbc.SQL_INVALID_HANDLE => "SQL_INVALID_HANDLE",
@@ -6847,6 +7045,7 @@ internal sealed class ScenarioContext
             92 => "SQL_TYPE_TIME",
             93 => "SQL_TYPE_TIMESTAMP",
             101 => "SQL_INTERVAL_YEAR",
+            -1 => "SQL_LONGVARCHAR",
             -2 => "SQL_BINARY",
             -3 => "SQL_VARBINARY",
             -4 => "SQL_LONGVARBINARY",

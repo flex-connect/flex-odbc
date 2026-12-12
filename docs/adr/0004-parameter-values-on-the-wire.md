@@ -1,8 +1,9 @@
 # ADR 0004: Parameter values on execute requests
 
 - **Status:** Accepted; input parameters, output and input/output parameter
-  direction, returned values, host materialization, and substitution in the mock
-  and the three CSV samples implemented
+  direction, returned values, host materialization, substitution in the mock
+  and the three CSV samples, and data-at-execution input parameters
+  (host-side chunk assembly, no wire change) implemented
 - **Date:** 2026-12-03 (output parameters extended 2026-12-11)
 - **Deciders:** project owner
 - **Related:** ADR 0003 (query pipeline; parameter markers deferred there),
@@ -11,7 +12,9 @@
   `ExecuteRequest` gains `repeated Parameter parameters = 4`; `Parameter` gains
   `int32 input_output_type = 4`; `OperationResponse` gains `repeated
   OutputParameter output_parameters = 11`; the hello exchange gains
-  `supports_output_parameters = 8` on both messages. Protocol version stays 1
+  `supports_output_parameters = 8` on both messages. Data-at-execution input
+  parameters add no wire field: the host assembles their chunks into the same
+  `repeated Parameter` entries. Protocol version stays 1
   (proto3 repeated fields default to empty and unknown fields are ignored, so an
   old sidecar decodes an old request unchanged, but cannot execute parameterized
   SQL or return output values).
@@ -127,7 +130,19 @@ kinds and data-at-execution remain `HYC00`: `SQLParamData`/`SQLPutData` are not
 exported, and the host must not read a value buffer the application has not
 supplied.
 
-### 5. Bindings remain host-local APD state
+### 5. Data-at-execution values are assembled host-side before execution
+
+`SQL_DATA_AT_EXEC` and `SQL_LEN_DATA_AT_EXEC(length)` are host-local APD state.
+`SQLExecute`/`SQLExecDirect` returns `SQL_NEED_DATA` without a frame; each
+`SQLPutData` appends the chunk to the current parameter; the `SQLParamData` after
+the last chunk assembles every value and sends the normal execute frame with the
+same `repeated Parameter` entries. No chunk frame, per-chunk request, or wire
+field is added: a sidecar cannot observe that a value arrived in pieces. The two
+entrypoints are ANSI-only because the reference defines no wide form. Chunking
+is limited to character C data to a character SQL target, the reference's own
+rule; other C types accept exactly one chunk (`HY019`).
+
+### 6. Bindings remain host-local APD state
 
 No wire message changes when a parameter is bound, reset, or rebound; only the
 execute request snapshots the current bindings. `SQL_RESET_PARAMS` clears them,
@@ -167,8 +182,8 @@ that `SQLBindParameter` never touches the pipe.
 
 ## Follow-ups
 
-- Data-at-execution parameters (`SQLParamData`/`SQLPutData`) and the streamed
-  output kinds as their own task.
+- The ODBC 3.8 streamed output kinds (`SQL_PARAM_DATA_AVAILABLE` and
+  `SQLGetData` on an output parameter) as their own task.
 - Text-to-decimal and text-to-timestamp parameter conversion; date/time SQL
   parameter targets.
 - `SQLDescribeParam` reporting types that match the bound parameters when a
