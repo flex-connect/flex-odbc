@@ -43,9 +43,9 @@ accepted, so GPL/AGPL and any new copyleft license fail the check. A yanked or
 vulnerable crate is updated, never ignored; an unavoidable advisory is recorded
 in `docs/deferred.md` and ignored explicitly.
 
-CI runs the same scan in the `Security scan` job on every pull request and push,
-and weekly on a schedule. The fuzz targets run on a weekly/manual schedule, not
-on a pull request:
+CI runs the same scan in the `Security scan` job on every pull request and push
+that changes more than documentation, and weekly on a schedule. The fuzz
+targets run on a weekly/manual schedule, not on a pull request:
 
 ```powershell
 cargo +nightly fuzz run protobuf   # version-1 envelope decode, both directions
@@ -53,7 +53,8 @@ cargo +nightly fuzz run config     # ODBCINST-free config parsers
 ```
 
 The CodeQL workflow analyzes Rust buildlessly (`build-mode: none`) on pull
-requests, pushes to `main`, and weekly; see `docs/deferred.md`.
+requests and pushes to `main` that change more than documentation, and weekly;
+see `docs/deferred.md`.
 
 PR delivery auto-dismisses test-only `rust/cleartext-logging` alerts under the
 standing operator approval of 2026-12-12 (see `docs/queue-lanes.md`). Every

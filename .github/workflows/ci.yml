@@ -4,8 +4,10 @@ on:
   push:
     branches: [main]
   pull_request:
-  # The security job also runs weekly. Every other job is guarded with
-  # `github.event_name != 'schedule'` so the sweep does not rebuild the world.
+  # The security job also runs weekly; change detection runs there too so it
+  # can report the sweep as having no documentation-only diff. Every other job
+  # is guarded with `github.event_name != 'schedule'` so the sweep does not
+  # rebuild the world.
   schedule:
     - cron: "17 4 * * 1"
 
@@ -25,7 +27,6 @@ env:
 jobs:
   changes:
     name: Change detection
-    if: github.event_name != 'schedule'
     runs-on: ubuntu-latest
     outputs:
       docs_only: ${{ steps.classify.outputs.docs_only }}
@@ -78,6 +79,11 @@ jobs:
 
   security:
     name: Security scan
+    needs: changes
+    # A documentation-only diff cannot change Cargo.lock. The weekly sweep has
+    # no diff base, so change detection reports it as code and the scan runs.
+    # A skipped required check counts as a pass for branch protection.
+    if: needs.changes.outputs.docs_only != 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
