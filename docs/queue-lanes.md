@@ -623,6 +623,36 @@ deterministic helper self-tests need no queue file or network:
 # one PASS line per case, then: all triage self-tests passed
 ```
 
+### CodeQL test-only alerts
+
+The standing operator approval of 2026-12-12 lets delivery auto-dismiss CodeQL
+`rust/cleartext-logging` alerts that are provably test-only; every other rule
+and location still needs human triage, and a test is never weakened to silence
+the scanner. The path engages only when the rollup's only failure is the
+code-scanning `CodeQL` check (the check run named `CodeQL` with no Actions
+workflow; the workflow's `Analyze Rust` job is a different check). Delivery then
+lists the PR's open alerts with
+`gh api --paginate 'repos/{owner}/{repo}/code-scanning/alerts?state=open&pr=<pr>'`
+and dismisses nothing unless every listed alert:
+
+- is attributable to this PR (`refs/pull/<pr>/merge` or `refs/pull/<pr>/head` in
+  `most_recent_instance.ref`; anything else is ambiguous and refused);
+- has rule id exactly `rust/cleartext-logging`;
+- is test-only: a path under `test-harness/tests/` or `sdk/abi-tests/tests/`, or
+  a `sdk/` line inside an enclosing `#[cfg(test)] mod ... { ... }` block resolved
+  conservatively from the lane worktree.
+
+A missing file, line 0 or a line past the end of the file, brace tracking that
+cannot be resolved (an open string or comment, unbalanced braces), a path in
+neither category, another rule, or another PR's ref refuses the whole set. Each
+qualifying alert is dismissed with reason `used in tests` and a comment naming
+the standing approval; each writes a `codeql-dismissed` progress event with the
+alert number, rule, and `path:line`. Delivery then restarts the CodeQL analysis
+(`gh run rerun --failed`, falling back to a full rerun) and resumes the check
+wait instead of failing. A refusal, a failed listing or dismissal, or a failed
+restart writes a `triage` event with the reason and keeps the existing behavior:
+`checks-failed` and stop. `scripts/codeql-alerts.ps1` stays read-only.
+
 ## Read-only triage on block
 
 Triage is on by default; `-NoTriageOnBlock` opts out for a deterministic run.
