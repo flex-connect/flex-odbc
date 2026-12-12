@@ -4928,7 +4928,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   roadmap D21 records the rule. Spec:
   `docs/test-specs/phase-7/sample-conformance-quoting.md`.
 
-### 2026-12-11 — Local sample tiers still pre-quote `--sidecar` through native marshalling — open
+### 2026-12-11 — Local sample tiers still pre-quote `--sidecar` through native marshalling — resolved (2026-12-12, task `7-sample-conformance-sidecar-quoting`)
 - Found by: reviewer, while reviewing `7-sample-conformance-quoting` (Phase 7)
 - Observed: `scripts/test.ps1`'s local sample tiers still pass a pre-quoted
   value through PowerShell's native `&` marshalling: the sequential
@@ -4942,9 +4942,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   so CI is unaffected.
 - Expected: the local tiers should deliver the quoted `--sidecar` value through
   both parses on any workspace path, like `scripts/sample-conformance.ps1`.
-- Needed: route the local tiers' harness launches through the same CRT-escaped
-  `ProcessStartInfo` path (for example a shared helper), in a separate tooling
-  PR. No driver, wire, sample, or baseline change.
+- Resolved: the construction and launch helpers moved out of
+  `scripts/sample-conformance.ps1` into a shared `scripts/harness-invocation.ps1`
+  dot-sourced by both scripts. The local sequential tiers call
+  `Invoke-SampleHarness` and the `Invoke-ParallelJobs` `Start-Job` runner calls
+  `Invoke-Process`, both of which hand one CRT-escaped command line to
+  `ProcessStartInfo`, so the quoted `--sidecar` value survives any workspace path
+  under every `$PSNativeCommandArgumentPassing` mode. Tier names, arguments,
+  ordering, and observable output are unchanged; no driver, wire, sample, or
+  baseline change.
 
 ### 2026-12-06 — A failed mode hides the other mode's conformance log — resolved
 - Found by: reviewer, while restructuring the sample conformance CI jobs

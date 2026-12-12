@@ -4,6 +4,8 @@
 # The `--sidecar` argument is a command line: the harness splits it once more
 # with CommandLineToArgvW before spawning. Quote the executable path so a
 # workspace path that contains spaces stays one token through that second parse.
+# The construction and invocation helpers live in scripts/harness-invocation.ps1,
+# shared with the local sample tiers in scripts/test.ps1.
 #
 # `-SelfTest` exercises the same construction and invocation against the
 # mock sidecar staged under a path that contains spaces, under every
@@ -25,116 +27,9 @@ param(
 
 $ErrorActionPreference = 'Stop'
 
-# Build the single `--sidecar` argv element: the prefix (for example `dotnet`)
-# followed by the quoted executable path. The harness re-splits this value, so
-# the quotes keep a path with spaces as one token.
-function New-SidecarCommandLine {
-    param([string]$Prefix, [string]$Path)
-    if ($Prefix) { $Prefix + ' "' + $Path + '"' } else { '"' + $Path + '"' }
-}
-
-# Escape one argument token with the C runtime's command-line quoting rules so
-# the child sees exactly this string as one argv element. A token with no
-# whitespace or quote passes through unchanged; otherwise it is wrapped in
-# quotes and its embedded quotes are backslash-escaped (backslashes before a
-# quote doubled). For example `"C:\a b\x.exe"` becomes `"\"C:\a b\x.exe\""`,
-# which CommandLineToArgvW reads back as the quoted path.
-function ConvertTo-CommandLineArgument {
-    param([AllowEmptyString()][string]$Argument)
-    if ($Argument -notmatch '[\s"]') { return $Argument }
-    $builder = New-Object System.Text.StringBuilder
-    [void]$builder.Append('"')
-    $backslashes = 0
-    foreach ($character in $Argument.ToCharArray()) {
-        if ($character -eq '\') {
-            $backslashes++
-            continue
-        }
-        if ($character -eq '"') {
-            [void]$builder.Append([char]'\', (2 * $backslashes + 1))
-            [void]$builder.Append('"')
-            $backslashes = 0
-            continue
-        }
-        if ($backslashes -gt 0) {
-            [void]$builder.Append([char]'\', $backslashes)
-            $backslashes = 0
-        }
-        [void]$builder.Append($character)
-    }
-    if ($backslashes -gt 0) {
-        [void]$builder.Append([char]'\', (2 * $backslashes))
-    }
-    [void]$builder.Append('"')
-    return $builder.ToString()
-}
-
-# The one invocation, shared by the CI run and the self-test so the test locks
-# the real path. It assembles one prepopulated command-line string and hands it
-# to ProcessStartInfo, so the first parse does not depend on the host's
-# `$PSNativeCommandArgumentPassing` mode. Returns the child's exit code; without
-# redirection the child inherits this console and its output flows live.
-function Invoke-SampleHarness {
-    param(
-        [Parameter(Mandatory)][string]$Harness,
-        [Parameter(Mandatory)][ValidateSet('library', 'dll')][string]$Mode,
-        [string]$Dll,
-        [Parameter(Mandatory)][string]$SidecarCommand,
-        [string[]]$ExtraArgs = @(),
-        [string]$ArgumentPassingMode,
-        [string]$RedirectStandardOutput,
-        [string]$RedirectStandardError
-    )
-    # Pin the mode the self-test asked for, so the probe still means what it
-    # says on a host that has the preference. The invocation below never uses
-    # PowerShell's native `&` marshalling, so the value cannot change the result.
-    if ($ArgumentPassingMode -and (Get-Variable -Name PSNativeCommandArgumentPassing -ErrorAction SilentlyContinue)) {
-        $PSNativeCommandArgumentPassing = $ArgumentPassingMode
-    }
-
-    $argv = New-Object System.Collections.Generic.List[string]
-    if ($Mode -eq 'dll') {
-        $argv.Add('--dll')
-        $argv.Add($Dll)
-    } else {
-        $argv.Add('--library')
-    }
-    foreach ($extra in $ExtraArgs) { $argv.Add($extra) }
-    $argv.Add('--sidecar')
-    $argv.Add($SidecarCommand)
-    $arguments = ($argv | ForEach-Object { ConvertTo-CommandLineArgument $_ }) -join ' '
-
-    $startInfo = New-Object System.Diagnostics.ProcessStartInfo
-    $startInfo.FileName = $Harness
-    $startInfo.Arguments = $arguments
-    $startInfo.UseShellExecute = $false
-    $startInfo.CreateNoWindow = $true
-    if ($RedirectStandardOutput) {
-        $startInfo.RedirectStandardOutput = $true
-        $startInfo.StandardOutputEncoding = [System.Text.Encoding]::UTF8
-    }
-    if ($RedirectStandardError) {
-        $startInfo.RedirectStandardError = $true
-        $startInfo.StandardErrorEncoding = [System.Text.Encoding]::UTF8
-    }
-
-    $process = New-Object System.Diagnostics.Process
-    $process.StartInfo = $startInfo
-    [void]$process.Start()
-    # Drain both pipes concurrently so a large stream cannot block the child.
-    $stdoutTask = if ($RedirectStandardOutput) { $process.StandardOutput.ReadToEndAsync() } else { $null }
-    $stderrTask = if ($RedirectStandardError) { $process.StandardError.ReadToEndAsync() } else { $null }
-    $process.WaitForExit()
-    if ($RedirectStandardOutput) {
-        [System.IO.File]::WriteAllText($RedirectStandardOutput, $stdoutTask.Result)
-    }
-    if ($RedirectStandardError) {
-        [System.IO.File]::WriteAllText($RedirectStandardError, $stderrTask.Result)
-    }
-    $exitCode = $process.ExitCode
-    $process.Dispose()
-    return $exitCode
-}
+# `New-SidecarCommandLine`, `ConvertTo-CommandLineArgument`, and
+# `Invoke-SampleHarness` are shared with the local sample tiers in test.ps1.
+. (Join-Path $PSScriptRoot 'harness-invocation.ps1')
 
 function Invoke-SelfTest {
     $repoRoot = Split-Path -Parent $PSScriptRoot
