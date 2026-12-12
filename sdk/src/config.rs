@@ -16,11 +16,13 @@
 //! arbitrary host applications, and a document folder should never be able to
 //! supply the driver's configuration.
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::ConfigError;
 use crate::platform;
+use crate::setup_engine::schema::{self, Schema};
 use crate::transport::TransportEndpoint;
 
 /// The test/deployment registry-base override, relative to `HKCU`.
@@ -482,6 +484,47 @@ fn read_registry(location: &RegistryLocation) -> Result<RegistryValues, ConfigEr
 #[cfg(not(windows))]
 fn read_registry(_location: &RegistryLocation) -> Result<RegistryValues, ConfigError> {
     Ok(RegistryValues::default())
+}
+
+/// The setup schema of the resolved driver key, for the `SQLDriverConnect`
+/// echo's `SAVEFILE` secret omission.
+///
+/// This is a driver-key registry read only: `identifier` selects the
+/// ODBCINST.INI key (the `flex-odbc` fallback when absent or blank), the key's
+/// `SetupSchema` value names a version-1 JSON document, and the file is read
+/// with the setup engine's size bound. There is no DSN resolution and no
+/// sidecar. A missing, unreadable, or malformed schema is `None`.
+pub(crate) fn setup_schema_for_driver(identifier: Option<&str>) -> Option<Schema> {
+    let base = RegistryBase::production();
+    let location = RegistryLocation::resolve(&base, identifier).ok()?;
+    let path = read_setup_schema(&location)?;
+    read_setup_schema_file(Path::new(&path))
+}
+
+/// Read only the driver key's `SetupSchema` value. An absent value, or one of
+/// the wrong registry type, is `None`.
+#[cfg(windows)]
+fn read_setup_schema(location: &RegistryLocation) -> Option<String> {
+    let key = platform::registry::open(location.root, &location.path).ok()??;
+    platform::registry::read_string(&key, REGISTRY_SETUP_SCHEMA)
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(not(windows))]
+fn read_setup_schema(_location: &RegistryLocation) -> Option<String> {
+    None
+}
+
+/// Read and parse a setup schema within the engine's size bound.
+fn read_setup_schema_file(path: &Path) -> Option<Schema> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(schema::MAX_SCHEMA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Schema::parse_bytes(&bytes).ok()
 }
 
 /// Test-only driver key used by the SDK unit tests.

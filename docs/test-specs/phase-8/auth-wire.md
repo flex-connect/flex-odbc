@@ -323,7 +323,7 @@ Merge rules:
   engine's version-1 schema, and a property the schema marks secret
   (`Schema::is_secret`: declared `secret: true` or a `password` type) is
   omitted. `FLEX_ODBC_ODBCINST_ROOT` is the test seam. A missing, unreadable,
-  or malformed schema still omits the seven reserved keys; an unreadable schema
+  or malformed schema still omits the six reserved keys; an unreadable schema
   never relaxes the omission. The echo is never logged.
 
 ## Mock sidecar auth modes and sample routing defaults
@@ -425,7 +425,7 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 | `out_connection_string_echo_adds_no_secret_the_application_did_not_supply` | An acquired or sidecar-supplied secret is never added to the echo. |
 | `out_connection_string_redacts_oauth2_secrets_to_stars` | A supplied `OAuth2AccessToken`, `OAuth2RefreshToken`, or `OAuth2ClientSecret` is echoed as `***`. |
 | `pwd_echo_is_unchanged` | `PWD` echo behavior is unchanged by the OAuth2 redaction rule. |
-| `savefile_omits_reserved_secret_keys_and_keeps_non_secret_keys` | A `SAVEFILE` string omits the seven reserved keys and their separators; `DRIVER`, `UID`, `DSN`, and non-secret keys remain in order. |
+| `savefile_omits_reserved_secret_keys_and_keeps_non_secret_keys` | A `SAVEFILE` string omits the six reserved keys and their separators; `DRIVER`, `UID`, `DSN`, and non-secret keys remain in order. |
 | `savefile_omits_a_schema_declared_secret_key` | A readable setup schema naming a `secret: true` keyword causes that keyword to be omitted; a non-secret schema keyword remains. |
 | `savefile_with_missing_or_malformed_schema_still_omits_reserved_keys` | An absent, unreadable, or malformed `SetupSchema` never relaxes the reserved-key omission. |
 | `without_savefile_the_echo_keeps_pwd_and_redacts_oauth2_secrets` | Without `SAVEFILE`, `PWD`, `AccessToken`, and `ApiKey` are echoed and the OAuth2 secrets stay `***`. |
@@ -529,10 +529,10 @@ Redaction (new `sdk/src/odbc/auth.rs`; `sdk/src/config.rs`; `sdk/src/secret.rs`)
 ## Resolved decisions (cont.)
 
 - **`CertificatePassword` under `SAVEFILE` keeps the existing redaction.**
-  ADR 0014 decision 5 freezes the omission list at the seven reserved keys plus
+  ADR 0014 decision 5 freezes the omission list at the six reserved keys plus
   schema-declared secret keywords, and this slice changes no other echo
   behavior. Every other secret-valued keyword therefore keeps today's `***`
   redaction under `SAVEFILE`: `CertificatePassword` appears as
   `CertificatePassword=***`, never omitted and never echoed raw. It is not
   added to the omission list because ADR 0014 decision 5 does not name it, and
-  an unreadable setup schema never relaxes the seven.
+  an unreadable setup schema never relaxes the six.
