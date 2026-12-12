@@ -86,9 +86,9 @@ the iterations setting. Outliers are not discarded; the fixed iteration count
 is the sample.
 
 The gated metric is p95 per phase. Throughput is reported and compared, not
-gated. `--compare <baseline.json>` compares against a baseline with a matching
-machine tag, and `-Enforce` exits non-zero when a phase's p95 is more than 30%
-slower than the baseline. The tolerance is 30% to absorb runner jitter and is
+gated. The tool's `--compare <baseline.json>` compares against a baseline with
+a matching machine tag, and the script's `-Enforce` switch makes the run exit
+non-zero when a phase's p95 is more than 30% slower than the baseline. The tolerance is 30% to absorb runner jitter and is
 tightened only after the promotion criteria in §5 are met.
 
 The machine tag records at least the OS build, CPU model, logical core count,
@@ -110,15 +110,15 @@ direct commits to `main` stay forbidden.
 - On demand: the full matrix and comparison report.
 
 The benchmark is not part of `scripts/gate.ps1`. It runs from
-`scripts/perf.ps1`, which is report-only by default: `-Compare <baseline>`
-compares and `-Enforce` exits non-zero on a regression. The gate uses
-`--dll --local`.
+`scripts/perf.ps1`, which is report-only by default: its `-Compare <baseline>`
+switch passes `--compare` to the tool, and `-Enforce` makes a regression exit
+non-zero. The gate uses `--dll --local`.
 
-The CI `perf` job starts non-required. It is promoted to a required check only
-after 20 consecutive green enforced runs across at least two runner images;
-the nightly Driver Manager run is promoted to per-push by the same criterion.
-Promotion and any tolerance change are owner decisions recorded in
-`docs/deferred.md`.
+The CI `perf` job starts non-required and is promoted to a required check only
+after 20 consecutive green enforced runs across at least two runner images.
+The nightly Driver Manager run stays reported, not gated; whether it ever
+gates is an owner decision recorded in `docs/deferred.md`, together with the
+promotion and any tolerance change.
 
 ### 6. Dependency policy
 

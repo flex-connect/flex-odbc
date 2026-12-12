@@ -199,7 +199,10 @@ replacement:
 - **Java-only deviations.** Java may not add a global `PENDING_REPLAY` entry.
   An unavoidable Java-only deviation goes to a separate `JAVA_PENDING` list
   with a coverage test, while the global list stays
-  capture-versus-reference only.
+  capture-versus-reference only. `JAVA_PENDING` is a visibility list, not a
+  skip mechanism: it starts empty, and any entry covering one of the 722
+  fails the acceptance run, so a deviation is owner-approved rather than a
+  silent skip.
 - **Unsupported-function capability.** A starter advertises its gaps through
   `HelloResponse.unimplemented_functions`; the mock and Java advertise nothing
   and reject `--allow-unsupported`. A stale declaration must be exercised and
@@ -250,8 +253,9 @@ replacement:
 
 - This ADR incorporates the 2026-12-12 grill review
   (`docs/adr/0015-0017-grill-notes.md`).
-- The H2 execution floor, the Java default-flip timing, the `JAVA_PENDING`
-  policy, and the deferred `ConnectionFactory` ADR are owner decisions
-  recorded in `docs/deferred.md`.
+- The H2 execution floor, the Java default-flip timing, and the deferred
+  `ConnectionFactory` ADR are owner decisions recorded in `docs/deferred.md`.
+  The `JAVA_PENDING` policy is stated in §8 and needs the owner's approval
+  before Java may rely on it.
 - The Java sample's demo profile (generic JDBC URL) is a possible later
   addition, not part of this decision.

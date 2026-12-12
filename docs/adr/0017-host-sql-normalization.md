@@ -92,18 +92,22 @@ compatibility" (§7) and `docs/deferred.md`.
 | `{ ts 'yyyy-mm-dd hh:mm:ss[.f...]' }` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` | |
 | `{ oj <joined-table> }` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. |
 | `{ interval '...' <qualifier> }` | `INTERVAL '...' <qualifier>` | The braced form is the ODBC interval escape (`{interval-literal}`); the unbraced interval literal is ANSI. |
+| `{ guid '...' }` | Unchanged | ANSI has no GUID literal; sidecar-owned, like `{call}` / `{escape}`. |
 | `catalog.schema.table` | Unchanged | Already ANSI. |
 
-`{call ...}` and `{escape 'c'}` are passed through unchanged and are
-sidecar-owned. Translating them needs the database's procedure-call syntax and
-the column types that govern the escape character; the host has neither, and
-`docs/sidecar-guide.md` documents the pass-through. The braced `{interval}`
-form is the ODBC escape per the reference ("Interval Escape Sequences"), not
-ordinary SQL; the unbraced `INTERVAL '1' DAY` is the ordinary SQL form the
-normalizer emits.
+`{call ...}`, `{escape 'c'}`, and `{guid '...'}` are passed through unchanged
+and are sidecar-owned. Translating `{call}` needs the database's
+procedure-call syntax, and translating `{escape}` means rewriting the
+associated `LIKE` predicate into an `ESCAPE` clause; the conservative
+normalizer does neither. `{guid '...'}` is supported only when the data source
+supports the GUID type, per the reference. `docs/sidecar-guide.md` documents
+these pass-throughs. The braced `{interval}` form is the ODBC escape per the
+reference ("Interval Escape Sequences"), not ordinary SQL; the unbraced
+`INTERVAL '1' DAY` is the ordinary SQL form the normalizer emits.
 
-`{fn CONVERT}` uses this explicit type map (case-insensitive; the captured
-corpus writes lowercase `sql_float`):
+`{fn CONVERT}` uses this explicit type map, matched case-insensitively: the
+DirectQuery trace writes `SQL_FLOAT` and the modeled case fragments write
+`sql_float`.
 
 | ODBC `sql_type` | ANSI target type |
 |---|---|
@@ -198,10 +202,10 @@ silent default flip:
   (`test-data/power-bi/direct-query/direct-query-cases.json`), all three
   sample catalogs, and `docs/sidecar-guide.md`. There is one catalog per
   dialect mode; no lookup falls back from one mode's text to the other's.
-- **The captured corpus is not ANSI.** Captures use lowercase
-  `{ fn convert(..., sql_float) }`; the `CONVERT` type map in §3 is what makes
-  the normalized text executable, so the map and its golden cases land with
-  the normalizer, not later.
+- **The corpus is not ANSI.** The DirectQuery trace and the modeled case
+  fragments both carry `{ fn convert(..., SQL_FLOAT/sql_float) }`; the
+  `CONVERT` type map in §3 is what makes the normalized text executable, so
+  the map and its golden cases land with the normalizer, not later.
 - **Stage 2 — end state.** Once no capability-absent sidecar ships, the raw
   branch and the capability are removed and normalization is unconditional,
   as the owner directed. That removal is a separate owner-approved change;
