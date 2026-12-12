@@ -496,23 +496,34 @@ def sql_server_odbc_driver():
 def load_baseline_fixture(dotnet):
     """Create flex_odbc_test and load its fixture through the baseline tool."""
     print("🚀 Loading the SQL Server baseline fixture...")
-    result = subprocess.run(
-        [
-            dotnet,
-            "run",
-            "--project",
-            BASELINE_TOOL_PROJECT,
-            "-c",
-            "Release",
-            "--",
-            "load",
-        ],
-        capture_output=True,
-        text=True,
-        cwd=REPO_ROOT,
-    )
+    try:
+        result = subprocess.run(
+            [
+                dotnet,
+                "run",
+                "--project",
+                BASELINE_TOOL_PROJECT,
+                "-c",
+                "Release",
+                "--",
+                "load",
+            ],
+            capture_output=True,
+            text=True,
+            errors="replace",
+            cwd=REPO_ROOT,
+        )
+    except OSError as error:
+        print(f"❌ Could not start the baseline loader: {error}")
+        print("   Fix the error above, then re-run setup-env.py --with-sqlserver.")
+        return False
+
     if result.returncode != 0:
-        details = (result.stderr or result.stdout or "").strip()
+        details = "\n".join(
+            part.strip()
+            for part in (result.stderr, result.stdout)
+            if part and part.strip()
+        )
         print(f"❌ Baseline fixture load failed (exit {result.returncode}): {details}")
         print("   Fix the error above, then re-run setup-env.py --with-sqlserver.")
         return False
