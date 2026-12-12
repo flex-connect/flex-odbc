@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
-use flex_odbc::odbc::ffi::HostConnectionTester;
+use flex_odbc::odbc::connect::HostConnectionTester;
 use flex_odbc::platform::registry as platform_registry;
 use flex_odbc::setup_engine::dialog::{
     ConnectionTester, DialogModel, TestOutcome, TestRequest, TestStatus,

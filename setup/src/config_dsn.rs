@@ -10,6 +10,7 @@ use std::collections::BTreeMap;
 
 use flex_odbc::config::DriverConfig;
 use flex_odbc::error::ConfigError;
+use flex_odbc::odbc::connect::HostConnectionTester;
 use flex_odbc::setup_engine::dsn;
 use flex_odbc::setup_engine::engine::{
     Confirmation, EngineError, Mode, Outcome, PWD_KEY, RunOptions, SetupConfirm, SetupDialog,
@@ -86,7 +87,10 @@ pub fn config_dsn(
 ) -> Result<(), ConfigDsnError> {
     match hwnd {
         Some(handle) => {
-            let mut dialog = flex_odbc::setup_engine::dialog::Win32Dialog::new(handle);
+            let mut dialog = flex_odbc::setup_engine::dialog::Win32Dialog::new(
+                handle,
+                Box::new(HostConnectionTester::new()),
+            );
             let mut confirm = crate::confirm::Win32Confirm::new(handle);
             config_dsn_with(
                 hwnd,

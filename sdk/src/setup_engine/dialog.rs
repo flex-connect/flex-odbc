@@ -518,18 +518,27 @@ fn is_blank(value: &str) -> bool {
 /// destroys one dialog window owned by `owner`.
 pub struct Win32Dialog {
     owner: isize,
+    tester: Box<dyn ConnectionTester>,
 }
 
 impl Win32Dialog {
-    /// `owner` is the installer-supplied parent `HWND` as an isize.
-    pub fn new(owner: isize) -> Self {
-        Self { owner }
+    /// `owner` is the installer-supplied parent `HWND` as an isize; `tester`
+    /// runs each Test click against the live host path.
+    pub fn new(owner: isize, tester: Box<dyn ConnectionTester>) -> Self {
+        Self { owner, tester }
+    }
+
+    /// Run the model's Test against this dialog's injected tester. The Win32
+    /// handler reaches the same tester through `DialogState::test_connection`.
+    #[cfg(test)]
+    fn test_model(&mut self, model: &mut DialogModel) -> TestStatus {
+        model.test_connection(self.tester.as_mut()).clone()
     }
 }
 
 impl SetupDialog for Win32Dialog {
     fn run(&mut self, plan: &DialogPlan) -> DialogOutcome {
-        win32::run(self.owner, plan)
+        win32::run(self.owner, plan, self.tester.as_mut())
     }
 }
 
@@ -555,10 +564,9 @@ mod win32 {
     };
 
     use super::{
-        ControlKind, DialogModel, DialogOutcome, DialogPlan, ES_AUTOHSCROLL, ROW_HEIGHT, WS_BORDER,
-        control_kind, control_style,
+        ConnectionTester, ControlKind, DialogModel, DialogOutcome, DialogPlan, ES_AUTOHSCROLL,
+        ROW_HEIGHT, TestStatus, WS_BORDER, control_kind, control_style,
     };
-    use crate::odbc::ffi::HostConnectionTester;
 
     // Window styles and messages; pinned so the adapter does not depend on the
     // SDK header spellings.
@@ -663,8 +671,9 @@ mod win32 {
         input: HWND,
     }
 
-    struct DialogState {
+    struct DialogState<'a> {
         model: DialogModel,
+        tester: &'a mut dyn ConnectionTester,
         outcome: Option<DialogOutcome>,
         done: bool,
         tab: HWND,
@@ -683,10 +692,23 @@ mod win32 {
         font_is_stock: bool,
     }
 
-    pub fn run(owner: isize, plan: &DialogPlan) -> DialogOutcome {
+    impl<'a> DialogState<'a> {
+        /// Run the model's Test against the injected tester; the dialog never
+        /// chooses a tester of its own.
+        fn test_connection(&mut self) -> &TestStatus {
+            self.model.test_connection(self.tester)
+        }
+    }
+
+    pub fn run(
+        owner: isize,
+        plan: &DialogPlan,
+        tester: &mut dyn ConnectionTester,
+    ) -> DialogOutcome {
         register_windows();
         let mut state = Box::new(DialogState {
             model: DialogModel::new(plan),
+            tester,
             outcome: None,
             done: false,
             tab: ptr::null_mut(),
@@ -739,7 +761,7 @@ mod win32 {
             SetWindowLongPtrW(
                 hwnd,
                 GWLP_USERDATA,
-                &mut *state as *mut DialogState as isize,
+                &mut *state as *mut DialogState<'_> as isize,
             );
             init_ui(hwnd, &mut state);
             ShowWindow(hwnd, SW_SHOW);
@@ -884,7 +906,7 @@ mod win32 {
     }
 
     /// Delete the owned font once; the stock fallback is left to the system.
-    fn release_font(state: &mut DialogState) {
+    fn release_font(state: &mut DialogState<'_>) {
         if !state.font.is_null() && !state.font_is_stock {
             // SAFETY: the handle came from `CreateFontIndirectW` and is not
             // selected into any live control at this point.
@@ -925,7 +947,7 @@ mod win32 {
 
     // SAFETY: the caller passes a live window and a `state` that owns the
     // model; every control created here is parented to that window.
-    unsafe fn init_ui(hwnd: HWND, state: &mut DialogState) {
+    unsafe fn init_ui(hwnd: HWND, state: &mut DialogState<'_>) {
         let (font, font_is_stock) = ui_font();
         state.font = font;
         state.font_is_stock = font_is_stock;
@@ -1033,7 +1055,7 @@ mod win32 {
 
     // SAFETY: the caller passes a live window and a `state` whose control
     // handles are either live children of it or null.
-    unsafe fn rebuild_fields(hwnd: HWND, state: &mut DialogState) {
+    unsafe fn rebuild_fields(hwnd: HWND, state: &mut DialogState<'_>) {
         for control in state.controls.drain(..) {
             // SAFETY: each handle was created by `child` and is destroyed once.
             unsafe {
@@ -1144,7 +1166,7 @@ mod win32 {
 
     // SAFETY: the caller passes a live window and a `state` whose child
     // handles are live or null.
-    unsafe fn relayout(hwnd: HWND, state: &mut DialogState) {
+    unsafe fn relayout(hwnd: HWND, state: &mut DialogState<'_>) {
         // SAFETY: `RECT` is plain-old data and zero is a valid bit pattern.
         let mut rect: RECT = unsafe { std::mem::zeroed() };
         // SAFETY: `hwnd` is live and `rect` is a valid out-parameter.
@@ -1244,7 +1266,7 @@ mod win32 {
 
     // SAFETY: `state` owns live control handles parented to the caller's
     // window; no handle is used after destruction.
-    unsafe fn layout_controls(state: &mut DialogState) {
+    unsafe fn layout_controls(state: &mut DialogState<'_>) {
         let (rows, content) = state.model.layout();
         let offset = state.model.scroll_offset();
         let field_top = state.field_top;
@@ -1366,7 +1388,7 @@ mod win32 {
         lparam: LPARAM,
     ) -> LRESULT {
         // SAFETY: `hwnd` is the live window Win32 is calling for.
-        let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut DialogState;
+        let state_ptr = unsafe { GetWindowLongPtrW(hwnd, GWLP_USERDATA) } as *mut DialogState<'_>;
         if state_ptr.is_null() {
             // SAFETY: no dialog state is attached, so the default handler owns
             // the message.
@@ -1435,7 +1457,7 @@ mod win32 {
 
     // SAFETY: `hwnd` is live and `state` owns the controls the command came
     // from.
-    unsafe fn handle_command(hwnd: HWND, state: &mut DialogState, wparam: WPARAM) {
+    unsafe fn handle_command(hwnd: HWND, state: &mut DialogState<'_>, wparam: WPARAM) {
         let id = (wparam & 0xffff) as i32;
         let notification = ((wparam >> 16) & 0xffff) as u32;
         match id {
@@ -1483,7 +1505,7 @@ mod win32 {
     }
 
     // SAFETY: `hwnd` is live and `state` owns its controls and model.
-    unsafe fn submit(hwnd: HWND, state: &mut DialogState) {
+    unsafe fn submit(hwnd: HWND, state: &mut DialogState<'_>) {
         // SAFETY: the controls are live children of `hwnd`.
         unsafe {
             sync_all(state);
@@ -1517,16 +1539,15 @@ mod win32 {
         }
     }
 
-    // SAFETY: `state` owns the live controls and model. The tester allocates
-    // and frees its own handles; the dialog holds no handle or registry lock
-    // across the call.
-    unsafe fn test_connection(state: &mut DialogState) {
+    // SAFETY: `state` owns the live controls and model. The injected tester
+    // allocates and frees its own handles; the dialog holds no handle or
+    // registry lock across the call.
+    unsafe fn test_connection(state: &mut DialogState<'_>) {
         // SAFETY: the controls are live children of the dialog window.
         unsafe {
             sync_all(state);
         }
-        let mut tester = HostConnectionTester::new();
-        let _ = state.model.test_connection(&mut tester);
+        let _ = state.test_connection();
         // SAFETY: the status area is a live child of the dialog window.
         unsafe {
             show_test_status(state);
@@ -1536,7 +1557,7 @@ mod win32 {
     /// Render the inline Test status and any validation problems.
     ///
     /// SAFETY: `state.status` is a live control of the dialog window.
-    unsafe fn show_test_status(state: &DialogState) {
+    unsafe fn show_test_status(state: &DialogState<'_>) {
         let mut text = state.model.test_status_text();
         for problem in state.model.problems() {
             if !text.is_empty() {
@@ -1553,7 +1574,7 @@ mod win32 {
     }
 
     // SAFETY: every control handle in `state` is live and owned by the dialog.
-    unsafe fn sync_all(state: &mut DialogState) {
+    unsafe fn sync_all(state: &mut DialogState<'_>) {
         for index in 0..state.controls.len() {
             // SAFETY: the indexed control is live and owned by `state`.
             unsafe {
@@ -1569,7 +1590,7 @@ mod win32 {
 
     // SAFETY: `index` addresses a control owned by `state`, whose handle is
     // live.
-    unsafe fn sync_control(state: &mut DialogState, index: usize) {
+    unsafe fn sync_control(state: &mut DialogState<'_>, index: usize) {
         let (key, kind, choices, input) = {
             let control = &state.controls[index];
             (
@@ -1604,7 +1625,7 @@ mod win32 {
     }
 
     // SAFETY: `hwnd` is live and `state` owns its controls.
-    unsafe fn handle_vscroll(hwnd: HWND, state: &mut DialogState, wparam: WPARAM) {
+    unsafe fn handle_vscroll(hwnd: HWND, state: &mut DialogState<'_>, wparam: WPARAM) {
         let code = wparam & 0xffff;
         let page = state.field_page;
         match code {
@@ -1630,7 +1651,7 @@ mod win32 {
     }
 
     // SAFETY: `state` owns live controls and its model's offset is clamped.
-    unsafe fn scroll_by(_hwnd: HWND, state: &mut DialogState, delta: i32) {
+    unsafe fn scroll_by(_hwnd: HWND, state: &mut DialogState<'_>, delta: i32) {
         let content = state.model.layout().1;
         let page = state.field_page;
         state.model.scroll_by(delta, content, page);
@@ -1642,7 +1663,7 @@ mod win32 {
     }
 
     // SAFETY: `state` owns live controls and its model's offset is clamped.
-    unsafe fn set_offset(_hwnd: HWND, state: &mut DialogState, offset: i32) {
+    unsafe fn set_offset(_hwnd: HWND, state: &mut DialogState<'_>, offset: i32) {
         let content = state.model.layout().1;
         let page = state.field_page;
         state.model.set_scroll_offset(offset, content, page);
@@ -1659,7 +1680,7 @@ mod win32 {
     ///
     /// SAFETY: every handle used is a live control or null, and `state`
     /// outlives the call.
-    unsafe fn focus_initial(state: &DialogState) {
+    unsafe fn focus_initial(state: &DialogState<'_>) {
         if let Some(control) = state.controls.iter().find(|control| !control.disabled) {
             // SAFETY: the input is a live child of the dialog window.
             unsafe { SetFocus(control.input) };
@@ -1680,7 +1701,7 @@ mod win32 {
     ///
     /// SAFETY: `state` owns live controls, and `GetFocus` returns this thread's
     /// focused window or null.
-    unsafe fn reveal_focus(state: &mut DialogState) {
+    unsafe fn reveal_focus(state: &mut DialogState<'_>) {
         // SAFETY: GetFocus returns this thread's focused window or null.
         let focused = unsafe { GetFocus() };
         let Some(index) = state
@@ -1720,7 +1741,7 @@ mod win32 {
     ///
     /// SAFETY: `state` owns live controls, and `GetFocus` returns this thread's
     /// focused window or null.
-    unsafe fn refocus_off_page_field(state: &DialogState) {
+    unsafe fn refocus_off_page_field(state: &DialogState<'_>) {
         // SAFETY: GetFocus returns this thread's focused window or null.
         let focused = unsafe { GetFocus() };
         let Some(index) = state
@@ -1744,7 +1765,7 @@ mod win32 {
     }
 
     // SAFETY: `hwnd` is a live dialog window and `state` outlives it.
-    unsafe fn finish(hwnd: HWND, state: &mut DialogState, outcome: DialogOutcome) {
+    unsafe fn finish(hwnd: HWND, state: &mut DialogState<'_>, outcome: DialogOutcome) {
         state.outcome = Some(outcome);
         state.done = true;
         // SAFETY: `hwnd` is the live dialog window; `WM_DESTROY` sets `done`.
@@ -2481,6 +2502,42 @@ mod tests {
         let text = model.test_status_text();
         assert!(!text.is_empty());
         assert!(!text.contains("hunter2"), "{text}");
+    }
+
+    #[test]
+    fn the_win32_dialog_uses_the_tester_injected_at_construction() {
+        use std::cell::RefCell;
+        use std::rc::Rc;
+
+        struct SharedTester(Rc<RefCell<ScriptedConnectionTester>>);
+
+        impl ConnectionTester for SharedTester {
+            fn test(&mut self, request: &TestRequest) -> TestOutcome {
+                self.0.borrow_mut().test(request)
+            }
+        }
+
+        let scripted = Rc::new(RefCell::new(ScriptedConnectionTester::new([
+            TestOutcome::Success,
+        ])));
+        let mut dialog = Win32Dialog::new(0, Box::new(SharedTester(scripted.clone())));
+        let mut model = model_with(
+            Mode::Add,
+            Some("Sales"),
+            &[("Server", "db"), ("PWD", "hunter2")],
+        );
+
+        assert_eq!(dialog.test_model(&mut model), TestStatus::Success);
+        let observed = scripted.borrow();
+        assert_eq!(observed.observed().len(), 1);
+        assert_eq!(
+            observed.observed()[0].values.get("Server"),
+            Some(&"db".to_owned())
+        );
+        assert_eq!(
+            observed.observed()[0].values.get("PWD"),
+            Some(&"hunter2".to_owned())
+        );
     }
 
     fn field_of(kind: schema::PropertyType, secret: bool) -> DialogField {
