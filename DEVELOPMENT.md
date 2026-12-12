@@ -65,13 +65,16 @@ then a matching `Driver` DLL path — and falls back to the constant `flex-odbc`
 Only `HKLM` is read. There is no `FLEX_ODBC_CONFIG`, no `driver.properties`, and
 no property-file parser.
 
-The values are `REG_SZ`: `ProtocolType`, `TransportEndpoint`, the
-`TransportTls*` material paths, `TransportTokenFile`, and the setup-only
-`SetupSchema`/`SetupProvider`. An empty value counts as absent. The optional
-setup-only values never satisfy the connection configuration; a key with no
-connection values is `IM002`. Material paths resolve against the DLL directory.
-Unknown values, including a stale `TransportType`, `SidecarCommand`, or
-`IpcTimeoutMs`, are ignored and do not count.
+The values are strings: `REG_SZ`, or `REG_EXPAND_SZ` with `%VAR%` references
+expanded by the host: `ProtocolType`, `TransportEndpoint`, the `TransportTls*`
+material paths, `TransportTokenFile`, and the setup-only
+`SetupSchema`/`SetupProvider`. An empty value (including one that expands to
+empty) counts as absent, and any other registry type is present-but-unusable
+(`IM001`). The optional setup-only values never satisfy the connection
+configuration; a key with no connection values is `IM002`. Material paths
+resolve against the DLL directory. Unknown values, including a stale
+`TransportType`, `SidecarCommand`, or `IpcTimeoutMs`, are ignored and do not
+count.
 
 The loader reads the production `HKLM` base. `FLEX_ODBC_ODBCINST_ROOT` is a
 test/deployment override naming a registry path relative to `HKCU`, mirroring

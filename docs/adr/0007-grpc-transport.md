@@ -79,8 +79,9 @@ kill. This is finding G2.
 `TransportType` selects the transport, and a pipe configuration is fully
 specified by `SidecarCommand` and `ProtocolType` (ADR 0002 §7, roadmap D12).
 A remote transport is selected by the same value. All values are read from the
-resolved `ODBCINST.INI` driver key as `REG_SZ` strings; an empty value counts
-as absent:
+resolved `ODBCINST.INI` driver key as strings: `REG_SZ`, or `REG_EXPAND_SZ`
+whose `%VAR%` references are expanded on read. An empty value counts as
+absent:
 
 ```text
 TransportType      = pipe        # default when absent
@@ -116,7 +117,8 @@ ProtocolType       = protobuf
 
 The resolved driver key is the sole production configuration source. There is
 no `driver.properties`, no `FLEX_ODBC_CONFIG`, and no property-file parser.
-Every former property key is a `REG_SZ` value under that key:
+Every former property key is a string value (`REG_SZ`, or `REG_EXPAND_SZ`
+with `%VAR%` references expanded) under that key:
 
 | Registry value | Former property key |
 |---|---|
@@ -378,8 +380,9 @@ For gRPC:
 - The host closes an idle channel and transparently re-establishes it. When no
   request is in flight (data, cancel, or auth refresh) and no connection under
   the environment is connected, the environment's idle thread closes the
-  channel after `TransportIdleTimeoutMs`. The value is a `REG_SZ` decimal
-  millisecond count read once at `SQLAllocHandle(ENV)`: absent or empty is
+  channel after `TransportIdleTimeoutMs`. The value is a `REG_SZ` (or
+  `REG_EXPAND_SZ`) decimal millisecond count read once at
+  `SQLAllocHandle(ENV)`: absent or empty is
   300000 (300 s, matching the server SDKs' default), `0` disables the close,
   and an unusable value is the existing present-but-unusable configuration
   (`IM001` at a connect entrypoint). An idle close sends no `free_env`; the

@@ -62,8 +62,9 @@ provisioning and rotation are settled by decision 10.
 ### 1. Property keys and applicability
 
 All authentication values live under the resolved `ODBCINST.INI` driver key
-(ADR 0007 decision 1a), alongside the transport values. They are `REG_SZ`
-strings and apply to the gRPC transport, which is the only transport; a stale
+(ADR 0007 decision 1a), alongside the transport values. They are strings
+(`REG_SZ`, or `REG_EXPAND_SZ` with `%VAR%` references expanded) and apply to
+the gRPC transport, which is the only transport; a stale
 `TransportType` value is not configuration (ADR 0007 decision 6).
 
 | Registry value | Former property key | Required | Shape |
