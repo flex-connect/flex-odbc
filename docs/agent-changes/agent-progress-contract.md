@@ -3,10 +3,16 @@
 - Target: `.claude/agents/odbc-coder.md`, `.claude/agents/task-architect.md`,
   `.claude/agents/queue-planner.md`, `.claude/commands/queue.md`
 - Status: applied 2026-12-11 by the main session.
+- Update (2026-12-12): the live checkpoint and mutation commands moved to
+  `scripts/queue-control.ps1`, and the planner is proposal-only at
+  `scripts/queue-proposer.ps1` (see `queue-proposer-agent.md`). This record
+  keeps its before/after shapes with the new command names.
 - Contract: `docs/queue-progress.md` (event table, coder sub-stage order,
   checkpoint command) and `docs/queue-lanes.md` (lane model, branch rule,
-  delivery). `scripts/queue-runner.ps1` is the executable authority; every
-  instruction below is checked against it in [Verification](#verification).
+  delivery). `scripts/queue-control.ps1` is the executable authority for the
+  checkpoint and mutation shapes, and `scripts/queue-runner.ps1` owns the run
+  and delivery behavior; every instruction below is checked against them in
+  [Verification](#verification).
 
 ## Apply step
 
@@ -22,11 +28,11 @@ command shape and the lane rule must stay consistent across them.
 4. `.claude/commands/queue.md`: change the usage line, the `next` command, and
    the unattended-loop paragraph.
 
-Every checkpoint uses the runner's exact shape, and no agent hand-edits
+Every checkpoint uses queue-control's exact shape, and no agent hand-edits
 `tasks.json`:
 
 ```powershell
-.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
+.\scripts\queue-control.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 ```
 
 Every run is lane-scoped:
@@ -47,9 +53,9 @@ Every run is lane-scoped:
 ### Text to insert
 
 ```markdown
-- Publish coder sub-stage progress through the runner's locked checkpoint as
-  each sub-stage completes, passing the absolute queue path:
-  `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -Detail
+- Publish coder sub-stage progress through queue-control's locked checkpoint
+  as each sub-stage completes, passing the absolute queue path:
+  `.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event <slug> -Detail
   '<one-line text>' -QueuePath '<absolute queue path>'`. Slugs in order:
   `sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
   `sample-java`, `gate-start`, `gate-done`; each marks completion of that
@@ -75,11 +81,11 @@ task only. Write the queue in place; do not touch another task's record.
 ### 2a. Checkpoint paragraph — after
 
 ````markdown
-Checkpoint the queue through the runner's locked command after every stage
+Checkpoint the queue through queue-control's locked command after every stage
 transition and subagent spawn, before you wait:
 
 ```powershell
-.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
+.\scripts\queue-control.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 ```
 
 It takes the shared queue lock, appends the progress event, refreshes
@@ -185,10 +191,10 @@ description: Task-queue control surface. Usage: /queue init | next <lane> | stat
 ### 4b. Command list — after
 
 ```markdown
-- `init`: `.\scripts\queue-planner.ps1`
+- `init`: `.\scripts\queue-proposer.ps1`, then apply with `.\scripts\queue-control.ps1 -ApplyProposal <proposal>`
 - `next <lane>` (1 or 2): `.\scripts\queue-runner.ps1 -QueueNumber <lane> -Once`
 - `status` (default): `.\scripts\queue-runner.ps1 -Status`
-- `unblock <id>`: `.\scripts\queue-runner.ps1 -Unblock <id>`
+- `unblock <id>`: `.\scripts\queue-control.ps1 -Unblock <id>`
 
 `next` needs a lane because every run is lane-scoped; `init`, `status`, and
 `unblock` stay lane-free.

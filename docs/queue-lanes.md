@@ -51,15 +51,15 @@ instead of exiting. A task is eligible only when:
 A move records a `rebalanced` progress event, sets the task's `queue` to the
 target lane, and claims it in the same locked write. Tasks without `touches`,
 or whose siblings do not declare them, are never moved: the runner cannot prove
-they are conflict-free. The planner emits `touches` for every task, and
-`scripts/queue-planner.ps1` warns when one is missing.
+they are conflict-free. The queue proposer emits `touches` for every task, and
+`scripts/queue-proposer.ps1` warns when one is missing.
 
 ## Idle watching
 
 A lane runner with no runnable task does not exit. It sleeps 30 seconds,
 re-reads the queue, and claims the next task that becomes runnable — a
 dependency reaching `done`, a `-SetLane` move into the lane, an `-Unblock`, or
-a task the planner adds. It logs the lane's own counts (not the whole queue)
+a task `scripts/queue-control.ps1` adds. It logs the lane's own counts (not the whole queue)
 whenever done, blocked, pending, or running changes, so the idle line stays
 short and a change is never missed. When the lane has nothing running, the line
 ends with `checking every 30 seconds`. `-Once` runs at most one task and exits;
@@ -196,8 +196,10 @@ primary checkout:
 - `-Lane 1`, `-Lane 2`, or both (the default).
 - `-QueuePath` defaults to the primary checkout's
   `target\queue\tasks.json` and must be absolute. Every window receives it,
-  so both lanes and every `-Checkpoint` share one queue. The file must
-  already exist; run `scripts/queue-planner.ps1` first.
+  so both lanes and every `scripts/queue-control.ps1` write share one queue.
+  The file must already exist; run `scripts/queue-proposer.ps1` and apply its
+  proposal with `scripts/queue-control.ps1 -ApplyProposal`, or use
+  `/queue init`.
 - Each window runs
   `pwsh -NoExit -File <primary>\scripts\queue-runner.ps1 -QueueNumber <N> -QueuePath <absolute>`
   with the primary checkout as its working directory. The default launch
@@ -239,11 +241,16 @@ hand-edit:
 
 ## Commands
 
-`-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Status`,
-`-Progress`, `-Unblock`, `-Block`, `-Done`, `-Remove`, `-AddTask`, and
-`-Checkpoint` work without it. `-Progress -QueueNumber N` filters the report to
-one lane. `-StopAfterCurrent` and `-GracefullyStop` need `-QueueNumber` and only
-write that lane's sentinel; they do not start a run.
+Each script has one job: `scripts/queue-runner.ps1` runs lanes and reports,
+`scripts/queue-control.ps1` performs every operator queue mutation, and
+`scripts/queue-proposer.ps1` proposes work without writing the live queue.
+
+### Runner
+
+`-QueueNumber 1|2` is required for a run, `-StopAfterCurrent`, and
+`-GracefullyStop`; `-Status` and `-Progress` work without it.
+`-Progress -QueueNumber N` filters the report to one lane. The stop sentinels
+write only that lane's sentinel; they do not start a run.
 
 ```powershell
 # Run one lane (all runnable tasks) or a single task.
@@ -257,9 +264,6 @@ write that lane's sentinel; they do not start a run.
 # Run without read-only triage; triage is on by default.
 .\scripts\queue-runner.ps1 -QueueNumber 1 -NoTriageOnBlock
 
-# Plan: the planner assigns queue per the policy above.
-.\scripts\queue-planner.ps1
-
 # Show unfinished tasks with their lane; -All includes finished tasks.
 .\scripts\queue-runner.ps1 -Status
 .\scripts\queue-runner.ps1 -Status -All
@@ -269,31 +273,56 @@ write that lane's sentinel; they do not start a run.
 .\scripts\queue-runner.ps1 -Status -Diagram
 .\scripts\queue-runner.ps1 -Status -Diagram -All
 
+# Deterministic recovery self-tests (no queue file, network, gh, or claude).
+.\scripts\queue-runner.ps1 -SelfTestCheckWait
+.\scripts\queue-runner.ps1 -SelfTestRebalance
+.\scripts\queue-runner.ps1 -SelfTestLaneWorktree
+.\scripts\queue-runner.ps1 -SelfTestRepair
+.\scripts\queue-runner.ps1 -SelfTestTooling
+.\scripts\queue-runner.ps1 -SelfTestGracefulStop
+.\scripts\queue-runner.ps1 -SelfTestTriage
+```
+
+### Queue control
+
+`scripts/queue-control.ps1` is the only operator mutation surface. Every
+command takes the shared queue lock, re-reads the queue, and saves through the
+same temp-file-plus-move path as the runner. `-QueueNumber` is required only
+for `-SetLane`.
+
+```powershell
 # Retry a blocked task.
-.\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
+.\scripts\queue-control.ps1 -Unblock 5-sqlgetcursornamew
 
 # Block a pending or blocked task with an operator reason; triage skips it.
-.\scripts\queue-runner.ps1 -Block 5-sqlgetcursornamew -Reason 'waiting on a decision'
+.\scripts\queue-control.ps1 -Block 5-sqlgetcursornamew -Reason 'waiting on a decision'
 # blocked 5-sqlgetcursornamew: waiting on a decision
 
 # Mark a pending or blocked task merged without a delivery.
-.\scripts\queue-runner.ps1 -Done 5-sqlgetcursornamew
+.\scripts\queue-control.ps1 -Done 5-sqlgetcursornamew
 # done 5-sqlgetcursornamew
 
 # Drop a task record under the queue lock. A claimed task is refused.
-.\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
+.\scripts\queue-control.ps1 -Remove 5-sqlgetcursornamew
 # removed 5-sqlgetcursornamew (was pending/fixture)
 
 # Move one task to the other lane; prints the old and new value.
-.\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
+.\scripts\queue-control.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 # 5-sqlgetcursornamew: queue 1 (absent) -> 2
 
+# Add one task record; creates the default queue skeleton when none exists.
+.\scripts\queue-control.ps1 -AddTask .\target\queue\new-task.json
+
 # Locked checkpoint used by the architect; prints a one-line summary.
-.\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder at stage fixture_committed'
+.\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder at stage fixture_committed'
 # 5-sqlgetcursornamew - claimed - stage fixture_committed - claimed_at 2026-12-06T...
 
-# Deterministic recovery self-tests (no queue file, network, gh, or claude).
-.\scripts\queue-runner.ps1 -SelfTestTriage
+# Apply an ordered proposal; -AddsOnly refuses anything but add operations.
+.\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\20261212-101500.json
+.\scripts\queue-control.ps1 -ApplyProposal .\target\queue\proposals\20261212-101500.json -AddsOnly
+
+# Deterministic self-tests (no live queue, network, gh, or claude).
+.\scripts\queue-control.ps1 -SelfTest
 ```
 
 `-Remove <id>` takes the queue lock, refuses a `claimed` task with an error
@@ -324,10 +353,61 @@ of the chains. By default the diagram shows unfinished tasks plus the
 dependencies they transitively wait on; `-All` includes finished tasks, and
 `-QueueNumber N` draws only lane N's chains.
 
-`scripts/queue-planner.ps1` is a single planner pass: it instructs the planner
-to assign lanes and validates the result afterwards, but it does not select or
-run a lane. It writes the shared queue directly, so do not run it while a lane
-is running.
+### Queue proposer
+
+`scripts/queue-proposer.ps1` is proposal-only. It reads the live queue without
+taking the lock, runs one `claude -p` process that follows
+`.claude/agents/queue-proposer.md`, validates the proposal it wrote, and prints
+the proposal path. It never writes `tasks.json`; apply the proposal with
+`scripts/queue-control.ps1 -ApplyProposal`.
+
+```powershell
+# Propose the next unlanded work; the agent writes one proposal file.
+.\scripts\queue-proposer.ps1
+
+# Apply it under one queue lock.
+.\scripts\queue-control.ps1 -ApplyProposal (Get-ChildItem .\target\queue\proposals\*.json |
+    Sort-Object Name | Select-Object -Last 1).FullName
+
+# Feeder mode: propose adds only for an idle lane.
+.\scripts\queue-proposer.ps1 -AddsOnly
+.\scripts\queue-control.ps1 -ApplyProposal <proposal> -AddsOnly
+
+# Deterministic self-tests (no claude, no live queue).
+.\scripts\queue-proposer.ps1 -SelfTest
+```
+
+### Proposals
+
+The proposer writes one JSON file under `target/queue/proposals/`:
+
+```json
+{"version":1,"created_at":"2026-12-12T10:15:00Z","mode":"full",
+ "operations":[
+   {"op":"add","task":{}},
+   {"op":"update","id":"5-sqlgetcursornamew","fields":{"queue":2}},
+   {"op":"remove","id":"7-stale-task"}
+ ]}
+```
+
+`add` carries one pending task record, `update` carries an id and planning
+fields, and `remove` carries an id. Full reconciliation and a lane top-up share
+the same shape: `mode` is `full` for add, update, and remove, or `adds` for the
+feeder's add-only pass. `-AddsOnly` on `-ApplyProposal` refuses every
+non-`add` operation.
+
+`-ApplyProposal` validates the whole proposal before writing anything. `add`
+skips an id that is already live or repeated earlier in the proposal;
+`update` and `remove` refuse an unknown id; `remove` refuses a claimed task.
+`update` accepts only `title`, `goal`, `phase`, `reference_url`, `spec`,
+`branch`, `depends_on`, `queue`, `touches`, and `notes`; it always preserves
+`status`, `stage`, `pr`, `attempts`, the claimed fields, `progress`, and
+`finished_at`, and it keeps `branch` and `queue` when the live task is not
+`pending`. The proposal is applied in order under one queue lock and saved
+once.
+
+The proposer never touches the live queue, so it can run while lanes are
+active. Apply the proposal with queue-control, which takes the lock.
 
 ## CI check wait
 
@@ -445,7 +525,8 @@ after the update, still fails the delivery; the update is never retried within
 the same delivery, and a missing remote branch or a failed fetch is treated as
 up to date rather than as an update attempt.
 
-The `queue-planner.ps1` skeleton writes `check_wait_minutes = 15` and
+The skeleton created by `scripts/queue-control.ps1 -AddTask` or
+`-ApplyProposal` writes `check_wait_minutes = 15` and
 `conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
 There is no per-run CLI override; change the queue settings instead. The
 deterministic helper self-tests need no queue file or network:
@@ -540,29 +621,32 @@ verdict and triage stdout is appended to the task's attempt log, or to
 
 ## Locking contract
 
-`target/queue/tasks.json` is one file shared by both lane runners, the
-architect's checkpoints, and `scripts/queue-planner.ps1`. Every
+`target/queue/tasks.json` is one file shared by both lane runners and every
+operator or architect write through `scripts/queue-control.ps1`. Every
 read-modify-write takes
 `Enter-QueueLock`, an exclusive lock file (`tasks.json.lock`) beside the
 queue, and re-reads the file after acquiring it:
 
 - the claim loop (stale-claim reset, attempt exhaustion, lane selection, claim);
-- `-Checkpoint`, `-SetLane`, `-Unblock`, `-Block`, `-Done`, and `-Remove`;
+- every `scripts/queue-control.ps1` mutation: `-AddTask`, `-ApplyProposal`,
+  `-Checkpoint`, `-SetLane`, `-Unblock`, `-Block`, `-Done`, and `-Remove`;
 - the delivery writes (`pr-submitted`, `stage: pr_open`, merged, delivery
   failure);
-- `Set-TaskFailure` and the delivery progress events;
-- the initial skeleton create and the post-plan read in
-  `scripts/queue-planner.ps1`.
+- `Set-TaskFailure` and the delivery progress events.
+
+`scripts/queue-proposer.ps1` reads the live queue without the lock and never
+writes it.
 
 The lock is never held across `git`, `gh`, or a `claude -p` call. Functions
 called with the lock already held do not take it again. Every `Save-Queue`
 write is temp-file-plus-move, so a reader sees either the previous or the next
 complete file; with the lock, a lost update between the lanes is not possible.
-(The one direct write is the initial empty-queue skeleton in
-`scripts/queue-planner.ps1`, which runs under the lock.)
+The initial empty-queue skeleton is created under the lock by
+`scripts/queue-control.ps1`.
 
-Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, `-Unblock`,
-`-Block`, `-Done`, and `-Remove`.
+Do not hand-edit `tasks.json`; use `scripts/queue-control.ps1 -Checkpoint`,
+`-SetLane`, `-Unblock`, `-Block`, `-Done`, `-Remove`, `-AddTask`, or
+`-ApplyProposal`.
 
 ## Task order
 
@@ -637,20 +721,22 @@ The early event keeps the stage unchanged on purpose: a task that dies during
 review stays at `implemented` and can never be merged without reaching
 `reviewed`.
 
-## Planner and architect instructions
+## Proposer and architect instructions
 
-The planner assigns `queue: 1` to implementation work (Phases 5, 7, and 8
+The proposer assigns `queue: 1` to implementation work (Phases 5, 7, and 8
 code) and `queue: 2` to Phase 6 setup or Driver Manager work and Phase 8
 documentation/test-spec tasks. It also emits `touches` for every task: the
 repo-relative files or directory prefixes the slice will change. A task without
 `touches`, or with a sibling that lacks them, is never rebalanced. The run-mode
 architect brief carries the task's lane, the branch-from-`origin/main` rule,
-and the `-Checkpoint` command against the absolute queue path.
+and the `scripts/queue-control.ps1 -Checkpoint` command against the absolute
+queue path.
 
-`.claude/agents/queue-planner.md`, `.claude/agents/task-architect.md`, and
-`.claude/commands/queue.md` are harness-guarded. The planner file already
-carries the lane and `touches` rules; the remaining progress, lane/worktree,
-and `/queue next <lane>` edits are in
+`.claude/agents/queue-proposer.md` (proposed in
+`docs/agent-changes/queue-proposer-agent.md`), `.claude/agents/task-architect.md`,
+and `.claude/commands/queue.md` are harness-guarded. The proposer file carries
+the lane and `touches` rules once the main session applies the rename; the
+remaining progress, lane/worktree, and `/queue next <lane>` edits are in
 `docs/agent-changes/agent-progress-contract.md`, which a main session applies
 under `.claude/`. The runner briefs and this file carry the contract until
 then, and `docs/deferred.md` keeps the entries open.

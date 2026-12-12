@@ -18,11 +18,12 @@ linked worktree, `.worktrees\lane<N>`, created detached at `origin/main` when
 missing; the primary checkout is never used for lane work. Both lanes take the
 same absolute `-QueuePath`, because each worktree has its own `target/`. Every
 queue read-modify-write the runner performs takes `Enter-QueueLock`, so the
-lanes and the architect's `-Checkpoint` calls cannot lose an update. A run
-with nothing runnable sleeps 30 seconds and re-reads the
+lanes and the architect's `scripts/queue-control.ps1 -Checkpoint` calls cannot
+lose an update. A run with nothing runnable sleeps 30 seconds and re-reads the
 queue, so a lane stays up until it is stopped and picks up tasks that become
-runnable later (a dependency completing, an `-Unblock`, a `-SetLane` move, or
-a newly planned task); `-Once` exits after one task. A run
+runnable later (a dependency completing, an unblock or lane move from
+`scripts/queue-control.ps1`, or a newly proposed and applied task); `-Once`
+exits after one task. A run
 stops cleanly with a lane-scoped `lane<N>.stop` sentinel beside the queue file
 (written from another shell by `-StopAfterCurrent` or `-GracefullyStop`) or
 Ctrl+C: it finishes the in-flight task and its delivery before exiting. See
@@ -34,10 +35,10 @@ no queue checkpoint for `stage_timeout_minutes` is killed earlier. Each attempt
 writes a log under `target/queue/logs/`.
 
 Progress is published through each task's optional `progress` array: the
-architect appends an event after every stage transition through `-Checkpoint`,
-odbc-coder appends its sub-stage events the same way, and the runner prints new
-entries during its 15-second poll and appends its own delivery events. See
-docs/queue-progress.md.
+architect appends an event after every stage transition through
+`scripts/queue-control.ps1 -Checkpoint`, odbc-coder appends its sub-stage events
+the same way, and the runner prints new entries during its 15-second poll and
+appends its own delivery events. See docs/queue-progress.md.
 
 `-Progress` prints an offline timing report: every interval between consecutive
 progress events, the fixture/coder/review/delivery totals, and whether the
@@ -51,10 +52,10 @@ current-context failure), plus a `checks summary:` line that separates
 first-run real failures from retries and flakes.
 
 .NOTES
-`-QueueNumber 1|2` is required for a run, `-SetLane`, `-StopAfterCurrent`, and
-`-GracefullyStop`; `-Status`, `-Progress`, `-Unblock`, `-Block`, `-Done`,
-`-Remove`, `-Checkpoint`, and `-AddTask` work without it. Run
-`scripts/queue-planner.ps1` to plan.
+`-QueueNumber 1|2` is required for a run and for `-StopAfterCurrent` and
+`-GracefullyStop`; `-Status` and `-Progress` work without it. Propose work with
+`scripts/queue-proposer.ps1` and mutate the queue with
+`scripts/queue-control.ps1`.
 A run resolves lane N under `.worktrees\lane<N>` of the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
 include finished tasks. `-Status -QueueNumber N` filters to one lane;
@@ -63,31 +64,16 @@ draw each lane as a vertical dependency chain with status badges, plus a
 cross-lane edge list; without `-All` it shows unfinished tasks and the
 dependencies they transitively wait on.
 
-`-Remove <task-id>` takes the queue lock and drops a task record, refusing a
-claimed task and printing the removed status. `-Block <task-id> -Reason <text>`
-takes the lock and blocks a pending or blocked task with an `operator block:`
-marker that triage never retries; `-Done <task-id>` marks a pending or blocked
-task merged under the same lock. Both refuse a done or claimed task before
-writing. They are the locked alternatives to hand-editing `tasks.json`; use
-`-Unblock` to clear an operator block or retry, or `-SetLane` to move a task.
-
-`-AddTask <file>` reads one JSON task record and appends it under the queue
-lock, refusing an existing id, any status other than `pending`, and a `branch`
-that is neither `feat/<slug>` nor `fix/<slug>`. It applies
-the new-task defaults (`stage` fixture, zero attempts, no claim, no PR) and
-saves through the same normalizer, so the record lands at the bottom of its
-lane unless a `depends_on` moves it. A record without `touches` is never
-rebalanced.
+Every operator queue write outside a run lives in `scripts/queue-control.ps1`:
+`-AddTask`, `-ApplyProposal`, `-Remove`, `-SetLane`, `-Block`, `-Unblock`,
+`-Done`, and `-Checkpoint`. Each takes the shared lock, re-reads the queue,
+updates only what it owns, and saves atomically. `-AddTask` and
+`-ApplyProposal` create the default queue skeleton when the file is missing.
+Do not hand-edit `tasks.json`.
 
 When an attempt ends, the runner prints its wall-clock runtime and the same
 setup/fixture/coder/review/delivery totals as `-Progress`, computed by one
 shared helper.
-
-Use `-Checkpoint <task-id> [-Event <slug>] [-Detail <text>] [-Stage <stage>]
-[-Notes <text>]` for every queue write outside a run: it takes the shared lock,
-re-reads the queue, updates only that task, and saves atomically. `-Notes` sets
-the record's `notes` field in the same locked write, so the architect records
-the gate result without hand-editing the queue. Do not hand-edit `tasks.json`.
 
 Pass the same absolute `-QueuePath` from every lane worktree. It selects the
 shared queue file, its `tasks.json.lock`, and its `logs/` directory; a relative
@@ -96,7 +82,7 @@ launched from either checkout (lane N is resolved from the primary checkout via
 `git rev-parse --git-common-dir`), but an omitted `-QueuePath` defaults to the
 queue beside the script, which in a lane worktree is that worktree's own
 `target/`. Always pass the absolute primary-checkout path so both lanes and
-every `-Checkpoint` see one queue.
+every `scripts/queue-control.ps1` write see one queue.
 
 Start the lanes with `scripts/start-lanes.ps1`, the supported method: one
 standalone `pwsh` or Windows Terminal window per lane from the primary
@@ -111,7 +97,7 @@ architect with it, leaving the task claimed. Start Claude Code itself with
 claim orphaned by a killed architect needs no hand-edit: every lane iteration's
 `Reset-StaleClaims` resets it once the runner PID in `claimed_by_pid` is gone
 (or after `lease_minutes`), returning the task to `pending`; a task left
-`blocked` is retried with `-Unblock <id>`.
+`blocked` is retried with `scripts/queue-control.ps1 -Unblock <id>`.
 
 Delivery waits for CI in two sequential budgets: first for a queued check run
 to register, then a fresh budget for it to finish. Each is
@@ -235,7 +221,6 @@ The progress event contract is docs/queue-progress.md; the runner brief carries
 it to the task architect.
 
 .EXAMPLE
-.\scripts\queue-planner.ps1
 .\scripts\queue-runner.ps1 -QueueNumber 1
 .\scripts\queue-runner.ps1 -QueueNumber 2 -Once
 .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
@@ -246,13 +231,6 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -Status -Diagram
 .\scripts\queue-runner.ps1 -Progress
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
-.\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
-.\scripts\queue-runner.ps1 -Block 5-sqlgetcursornamew -Reason 'waiting on a decision'
-.\scripts\queue-runner.ps1 -Done 5-sqlgetcursornamew
-.\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
-.\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
-.\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder' -Notes 'gate green: 61 targets, 88 exports'
-.\scripts\queue-runner.ps1 -AddTask .\new-task.json
 .\scripts\queue-runner.ps1 -QueueNumber 1 -NoTriageOnBlock
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
 .\scripts\queue-runner.ps1 -SelfTestRepair
@@ -279,21 +257,7 @@ param(
     [switch]$Status,
     [switch]$All,
     [switch]$Diagram,
-    [switch]$Progress,
-    [string]$Unblock,
-    [string]$Block,
-    [string]$Reason,
-    [string]$Done,
-    [string]$Remove,
-    [string]$SetLane,
-    [string]$AddTask,
-    [string]$Checkpoint,
-    [string]$Event,
-    [string]$Detail,
-    [string]$Stage,
-    # Untyped on purpose: an unbound [string] coerces to '' and would make an
-    # omitted -Notes indistinguishable from -Notes ''.
-    $Notes
+    [switch]$Progress
 )
 
 #requires -Version 7
@@ -524,7 +488,7 @@ function Write-ProcessOutput($Result) {
 
 function Read-Queue {
     if (-not (Test-Path -LiteralPath $QueuePath)) {
-        throw "Queue not found: $QueuePath. Run scripts/queue-planner.ps1 first."
+        throw "Queue not found: $QueuePath. Create it with scripts/queue-control.ps1 -AddTask or -ApplyProposal, or plan with scripts/queue-proposer.ps1."
     }
     $queue = Get-Content -Raw -LiteralPath $QueuePath | ConvertFrom-Json
     if ($null -eq $queue.tasks) {
@@ -768,7 +732,7 @@ function Add-QueueTaskRecord($queue, $record) {
         if ($branchError) { throw "-AddTask $branchError." }
     }
     if (Find-Task $queue $id) {
-        throw "Task '$id' already exists; use -Checkpoint to update it or -Remove first."
+        throw "Task '$id' already exists; use scripts/queue-control.ps1 -Checkpoint to update it or -Remove first."
     }
     $status = if ($record.PSObject.Properties['status']) { [string]$record.status } else { 'pending' }
     if ($status -ne 'pending') {
@@ -1215,7 +1179,7 @@ stage '$stage' because its branch merges origin/main textually cleanly but the
 merged tree does not build or pass its tests. Make only the minimal code fix.
 
 Read and checkpoint the task record at: $QueuePath
-Checkpoint with: .\scripts\queue-runner.ps1 -Checkpoint '$($Task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
+Checkpoint with: .\scripts\queue-control.ps1 -Checkpoint '$($Task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json and do not write under .claude/.
 
 Repair procedure, in $script:RepoRoot:
@@ -4281,30 +4245,6 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $bare.notes 'created' 'checkpoint-notes' 'a record without notes gains the property'
     Write-Host 'PASS checkpoint-notes'
 
-    # --- checkpoint-notes-cli ----------------------------------------------
-    # Exercise the real -Checkpoint path against a throwaway queue, so the
-    # omitted-versus-empty -Notes decision is covered where it is bound.
-    $cliDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-checkpoint-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $cliDir -Force | Out-Null
-    $cliQueue = Join-Path $cliDir 'tasks.json'
-    $queueJson = '{"version":1,"updated_at":"2026-12-10T00:00:00Z","tasks":[{"id":"note-cli","title":"note-cli","status":"claimed","stage":"fixture","attempts":1,"queue":2,"notes":null,"claimed_at":"2026-12-10T00:00:00Z"}]}'
-    [System.IO.File]::WriteAllText($cliQueue, $queueJson, [System.Text.UTF8Encoding]::new($false))
-    try {
-        & $PSCommandPath -Checkpoint 'note-cli' -QueuePath $cliQueue -Event 'gate-done' `
-            -Detail 'gate green' -Stage 'reviewed' -Notes 'gate green: 61 targets' | Out-Null
-        $saved = Get-Content -Raw -LiteralPath $cliQueue | ConvertFrom-Json
-        Assert-TlEqual $saved.tasks[0].notes 'gate green: 61 targets' 'checkpoint-notes-cli' '-Notes reaches the saved record'
-        Assert-TlEqual $saved.tasks[0].stage 'reviewed' 'checkpoint-notes-cli' '-Stage reaches the saved record'
-        & $PSCommandPath -Checkpoint 'note-cli' -QueuePath $cliQueue -Event 'reviewer-start' `
-            -Detail 'spawned reviewer' | Out-Null
-        $saved = Get-Content -Raw -LiteralPath $cliQueue | ConvertFrom-Json
-        Assert-TlEqual $saved.tasks[0].notes 'gate green: 61 targets' 'checkpoint-notes-cli' 'omitting -Notes keeps the saved notes'
-        Assert-TlEqual (@($saved.tasks[0].progress).Count) 2 'checkpoint-notes-cli' 'both progress events are saved'
-    } finally {
-        Remove-Item -Recurse -Force $cliDir
-    }
-    Write-Host 'PASS checkpoint-notes-cli'
-
     # --- early-pr-submit ---------------------------------------------------
     $early = [pscustomobject]@{ id = 'early'; status = 'claimed'; stage = 'implemented'; pr = $null; branch = 'feat/early' }
     Assert-TlTrue (Test-EarlyPrSubmit $early $false) 'early-pr-submit' 'claimed/implemented with no PR qualifies'
@@ -4396,51 +4336,6 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-TaskNeedsTriage $operatorBlocked)) 'operator-block-triage' 'triage skips an operator block'
     Assert-TlTrue (Test-TaskNeedsTriage $runnerBlocked) 'operator-block-triage' 'triage still handles a runner block'
     Write-Host 'PASS operator-block-triage'
-
-    # --- status-cli --------------------------------------------------------
-    # Exercise the real -Block, -Done, and -Unblock paths against a throwaway
-    # queue, including a refused transition that must write nothing.
-    $statusDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-status-' + [guid]::NewGuid().ToString('N'))
-    New-Item -ItemType Directory -Path $statusDir -Force | Out-Null
-    $statusQueue = Join-Path $statusDir 'tasks.json'
-    $statusJson = '{"version":1,"updated_at":"2026-12-10T00:00:00Z","tasks":[' +
-        '{"id":"status-cli","title":"status-cli","status":"pending","stage":"fixture","attempts":1,"queue":2,"last_error":null,"claimed_at":"2026-12-10T00:00:00Z","claimed_by_pid":4242},' +
-        '{"id":"already-done","title":"already-done","status":"done","stage":"merged","attempts":1,"queue":2,"finished_at":"2026-12-09T00:00:00Z"}]}'
-    [System.IO.File]::WriteAllText($statusQueue, $statusJson, [System.Text.UTF8Encoding]::new($false))
-    try {
-        & $PSCommandPath -Block 'status-cli' -Reason 'needs a decision' -QueuePath $statusQueue | Out-Null
-        $saved = Get-Content -Raw -LiteralPath $statusQueue | ConvertFrom-Json
-        $cliTask = @($saved.tasks | Where-Object { $_.id -eq 'status-cli' })[0]
-        Assert-TlEqual $cliTask.status 'blocked' 'status-cli' '-Block reaches the saved record'
-        Assert-TlEqual $cliTask.last_error 'operator block: needs a decision' 'status-cli' 'the saved record carries the operator prefix'
-        Assert-TlEqual $cliTask.claimed_at $null 'status-cli' '-Block clears the claim'
-        Assert-TlEqual $cliTask.progress[0].event 'blocked' 'status-cli' '-Block saves the progress event'
-
-        $threw = $false
-        try { & $PSCommandPath -Block 'already-done' -Reason 'x' -QueuePath $statusQueue | Out-Null } catch { $threw = $true }
-        Assert-TlTrue $threw 'status-cli' 'blocking a done task is refused'
-        $saved = Get-Content -Raw -LiteralPath $statusQueue | ConvertFrom-Json
-        $doneRecord = @($saved.tasks | Where-Object { $_.id -eq 'already-done' })[0]
-        Assert-TlEqual $doneRecord.status 'done' 'status-cli' 'a refused block writes nothing'
-
-        & $PSCommandPath -Done 'status-cli' -QueuePath $statusQueue | Out-Null
-        $saved = Get-Content -Raw -LiteralPath $statusQueue | ConvertFrom-Json
-        $cliTask = @($saved.tasks | Where-Object { $_.id -eq 'status-cli' })[0]
-        Assert-TlEqual $cliTask.status 'done' 'status-cli' '-Done reaches the saved record'
-        Assert-TlEqual $cliTask.stage 'merged' 'status-cli' '-Done forces the merged stage'
-        Assert-TlTrue ([bool]$cliTask.finished_at) 'status-cli' '-Done saves finished_at'
-        Assert-TlEqual $cliTask.last_error $null 'status-cli' '-Done clears last_error'
-        Assert-TlEqual (@($cliTask.progress | Where-Object { $_.event -eq 'done' }).Count) 1 'status-cli' '-Done saves the progress event'
-
-        & $PSCommandPath -Unblock 'status-cli' -QueuePath $statusQueue | Out-Null
-        $saved = Get-Content -Raw -LiteralPath $statusQueue | ConvertFrom-Json
-        $cliTask = @($saved.tasks | Where-Object { $_.id -eq 'status-cli' })[0]
-        Assert-TlEqual $cliTask.status 'pending' 'status-cli' '-Unblock clears an operator block'
-        Assert-TlEqual $cliTask.last_error $null 'status-cli' '-Unblock leaves no last_error'
-    } finally {
-        Remove-Item -Recurse -Force $statusDir
-    }
-    Write-Host 'PASS status-cli'
 
 }
 
@@ -4702,8 +4597,9 @@ Done.
     Write-Host 'PASS triage-log-path'
 }
 
-# The runner entrypoint. scripts/queue-planner.ps1 dot-sources this file for the
-# queue and IPC helpers and relies on this function not running on a dot-source.
+# The runner entrypoint. scripts/queue-control.ps1 and scripts/queue-proposer.ps1
+# dot-source this file for the queue and IPC helpers and rely on this function
+# not running on a dot-source.
 function Invoke-QueueRunnerMain {
 $script:RepoRoot = (Resolve-Path -LiteralPath $RepoRoot).Path
 $script:ClaudePath = $ClaudePath
@@ -4827,76 +4723,6 @@ if ($Progress) {
     return
 }
 
-if ($Unblock) {
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-        $task = Find-Task $queue $Unblock
-        if (-not $task) { throw "No task with id '$Unblock'." }
-        $task.status = 'pending'
-        $task.attempts = 0
-        $task.claimed_at = $null
-        $task.claimed_by_pid = $null
-        $task.last_error = $null
-        Save-Queue $queue
-    } finally {
-        $lock.Dispose()
-    }
-    Write-Host "unblocked $Unblock"
-    return
-}
-
-if ($Block) {
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-        $task = Find-Task $queue $Block
-        if (-not $task) { throw "No task with id '$Block'." }
-        Set-TaskBlocked -Task $task -Reason $Reason
-        Save-Queue $queue
-    } finally {
-        $lock.Dispose()
-    }
-    Write-Host ("blocked {0}: {1}" -f $Block, $Reason)
-    return
-}
-
-if ($Done) {
-    $now = Get-UtcNow
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-        $task = Find-Task $queue $Done
-        if (-not $task) { throw "No task with id '$Done'." }
-        Set-TaskDone -Task $task -Now $now
-        Save-Queue $queue
-    } finally {
-        $lock.Dispose()
-    }
-    Write-Host "done $Done"
-    return
-}
-
-if ($Remove) {
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-        $task = Find-Task $queue $Remove
-        if (-not $task) { throw "No task with id '$Remove'." }
-        if ($task.status -eq 'claimed') {
-            throw "Task '$Remove' is claimed (attempt $($task.attempts)); wait for the runner to release it before removing."
-        }
-        $removedStatus = [string]$task.status
-        $removedStage = [string]$task.stage
-        $queue.tasks = @(Get-Tasks $queue | Where-Object { $_.id -ne $Remove })
-        Save-Queue $queue
-    } finally {
-        $lock.Dispose()
-    }
-    Write-Host ('removed {0} (was {1}/{2})' -f $Remove, $removedStatus, $removedStage)
-    return
-}
-
 if ($StopAfterCurrent -or $GracefullyStop) {
     if (-not $script:QueueNumberSet) {
         throw '-QueueNumber 1 or 2 is required with -StopAfterCurrent or -GracefullyStop.'
@@ -4907,68 +4733,8 @@ if ($StopAfterCurrent -or $GracefullyStop) {
     return
 }
 
-if ($SetLane) {
-    if (-not $script:QueueNumberSet) {
-        throw '-QueueNumber 1 or 2 is required with -SetLane.'
-    }
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-        $task = Find-Task $queue $SetLane
-        if (-not $task) { throw "No task with id '$SetLane'." }
-        $old = if ($task.PSObject.Properties['queue'] -and $null -ne $task.queue) { [string]$task.queue } else { '1 (absent)' }
-        if ($task.PSObject.Properties['queue']) {
-            $task.queue = $QueueNumber
-        } else {
-            $task | Add-Member -NotePropertyName queue -NotePropertyValue $QueueNumber -Force
-        }
-        Save-Queue $queue
-    } finally {
-        $lock.Dispose()
-    }
-    Write-Host ("{0}: queue {1} -> {2}" -f $task.id, $old, $QueueNumber)
-    return
-}
-
-if ($Checkpoint) {
-    $now = Get-UtcNow
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-        $task = Find-Task $queue $Checkpoint
-        if (-not $task) { throw "No task with id '$Checkpoint'." }
-        Set-TaskCheckpoint -Task $task -Now $now -Event $Event -Detail $Detail -Stage $Stage `
-            -Notes $Notes -SetNotes ($null -ne $Notes)
-        Save-Queue $queue
-    } finally {
-        $lock.Dispose()
-    }
-    Write-Host ("{0} - {1} - stage {2} - claimed_at {3}" -f $task.id, $task.status, $task.stage, $task.claimed_at)
-    return
-}
-
-if ($AddTask) {
-    $record = $null
-    try {
-        $record = Get-Content -LiteralPath $AddTask -Raw | ConvertFrom-Json
-    } catch {
-        throw "Could not read -AddTask JSON from '$AddTask': $($_.Exception.Message)"
-    }
-    $lock = Enter-QueueLock
-    try {
-        $queue = Read-Queue
-        $added = Add-QueueTaskRecord $queue $record
-        Save-Queue $queue
-    } finally {
-        $lock.Dispose()
-    }
-    Write-Host ("added {0} to lane {1} - {2}/{3} in {4}" -f `
-            $added.id, (Get-TaskLane $added), $added.status, $added.stage, $QueuePath)
-    return
-}
-
 if (-not $script:QueueNumberSet) {
-    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Status, -Progress, -Unblock, -Block, -Done, -Remove, -Checkpoint, -AddTask, or -SetLane for the other modes.'
+    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Status or -Progress for a read-only report; use scripts/queue-control.ps1 for queue mutations and checkpoints.'
 }
 
 # A first Ctrl+C drains and a second aborts. The handler only sets flags and
@@ -4997,7 +4763,7 @@ try {
     Use-LaneWorktree $QueueNumber
 
     $queue = Read-Queue
-    if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run scripts/queue-planner.ps1 or /queue init.' }
+    if ((Get-Tasks $queue).Count -eq 0) { throw 'Queue is empty. Run scripts/queue-proposer.ps1 and apply its proposal, or /queue init.' }
     foreach ($task in (Get-Tasks $queue)) { [void](Get-TaskLane $task) }
     $timeout = Get-TaskTimeout $queue
     $stageTimeout = Get-StageTimeout $queue
@@ -5135,10 +4901,10 @@ try {
 You are the task architect for queued task '$($task.id)' on queue lane $QueueNumber.
 Read .claude/agents/task-architect.md and follow it, except where this brief overrides it.
 Read and checkpoint the task record at: $QueuePath
-Checkpoint with: .\scripts\queue-runner.ps1 -Checkpoint '$($task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
+Checkpoint with: .\scripts\queue-control.ps1 -Checkpoint '$($task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json.
 Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($task.branch)' origin/main (or git checkout '$($task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
-Publish progress after every stage transition and subagent spawn through -Checkpoint; it also refreshes claimed_at in the same locked write.
+Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
 Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 The runner submits the PR automatically when you checkpoint stage 'implemented'; do not push or open a PR yourself.

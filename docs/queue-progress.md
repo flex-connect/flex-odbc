@@ -52,12 +52,12 @@ Every entry is one object:
 | `triage` | runner | a read-only triage verdict or retry-budget outcome; `detail` starts with `triage <action>` (or `triage retry budget exhausted`) |
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage |
 | `architect-repair` | runner | a triage `repair` verdict routed a delivery-stage block back to the architect; `detail` is `architect repair <n>/<limit>: <reason>` |
-| `blocked` | operator command | `-Block` records an operator block; `detail` is `operator: <reason>` |
-| `done` | operator command | `-Done` marks a task merged; `detail` is `marked done by operator` |
+| `blocked` | queue-control | `-Block` records an operator block; `detail` is `operator: <reason>` |
+| `done` | queue-control | `-Done` marks a task merged; `detail` is `marked done by operator` |
 | `merged` | runner | the squash merge succeeded |
 
 The architect appends an entry after every stage transition and subagent
-spawn through the runner's locked checkpoint command. It updates only this
+spawn through `scripts/queue-control.ps1 -Checkpoint`. It updates only this
 task's record and never reorders or drops another task's entries. The queue is
 shared by two lane runners, so every write takes the queue lock; see
 `docs/queue-lanes.md`.
@@ -69,7 +69,7 @@ each sub-stage completes (pass `-QueuePath` with the absolute shared queue path
 when the coder runs in a lane worktree):
 
 ```powershell
-.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> `
+.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event <slug> `
     -Detail '<one-line text>' -QueuePath '<absolute queue path>'
 ```
 
@@ -90,7 +90,7 @@ the previous event is that sub-stage's duration. Every checkpoint refreshes
 ## Architect checkpoint
 
 ```powershell
-.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event coder-start `
+.\scripts\queue-control.ps1 -Checkpoint <task-id> -Event coder-start `
     -Detail 'spawned odbc-coder at stage fixture_committed' `
     -Stage fixture_committed -QueuePath '<absolute queue path>'
 ```
@@ -114,8 +114,8 @@ push, open a PR, or merge; the runner delivers after `reviewed`.
 ## Operator block and done
 
 ```powershell
-.\scripts\queue-runner.ps1 -Block <task-id> -Reason '<one line>'
-.\scripts\queue-runner.ps1 -Done <task-id>
+.\scripts\queue-control.ps1 -Block <task-id> -Reason '<one line>'
+.\scripts\queue-control.ps1 -Done <task-id>
 ```
 
 Both take the queue lock, re-read the queue, update only that task, and save;
@@ -127,8 +127,9 @@ before writing anything. It sets `status` to `blocked`, records `last_error` as
 `operator block: <reason>`, clears the claim, appends a `blocked` progress
 event, and leaves `stage` and `attempts` unchanged. The `operator block:`
 prefix makes the block visible to the triage guard, which skips an
-operator-blocked task; only `-Unblock <id>` returns it to the queue (it also
-resets attempts and clears `last_error`), and `-Done` can finish it instead.
+operator-blocked task; only `scripts/queue-control.ps1 -Unblock <id>` returns
+it to the queue (it also resets attempts and clears `last_error`), and `-Done`
+can finish it instead.
 
 `-Done` is valid for a `pending` or `blocked` task, including one an operator
 blocked, and refuses a `done` or `claimed` task before writing. It sets
@@ -173,7 +174,7 @@ sets `finished_at`, and appends a `done` progress event.
 A lane runner that finds nothing runnable does not exit. It sleeps 30 seconds,
 re-reads the shared queue, and claims the next
 task that becomes runnable — a dependency reaching `done`, a `-SetLane` move
-into the lane, an `-Unblock`, or a task the planner adds. It logs only its own lane's counts, not the whole queue, and only
+into the lane, an `-Unblock`, or a task `scripts/queue-control.ps1` adds. It logs only its own lane's counts, not the whole queue, and only
 when one of them changes:
 
 ```text
@@ -420,7 +421,7 @@ temp-file-plus-move keeps each read valid while the architect writes.
 
 ## Agent files
 
-`.claude/agents/task-architect.md`, `.claude/agents/queue-planner.md`,
+`.claude/agents/task-architect.md`, `.claude/agents/queue-proposer.md`,
 `.claude/agents/odbc-coder.md`, and `.claude/commands/queue.md` are
 harness-guarded, so the runner brief in `scripts/queue-runner.ps1` and the
 coder brief in `docs/roadmap.md` carry the instruction to the agents, and this
@@ -428,4 +429,6 @@ file is the contract. `docs/agent-changes/agent-progress-contract.md` holds the
 exact before/after edits for those four files (the progress checkpoint, the
 coder sub-stage events, the lane/worktree rules, and the `/queue next <lane>`
 invocation); a main session applies it under `.claude/`, and until then
-`docs/deferred.md` records the entries as open.
+`docs/deferred.md` records the entries as open. The proposer rename itself is
+`docs/agent-changes/queue-proposer-agent.md`; until the main session applies it,
+`.claude/agents/queue-planner.md` remains in place.

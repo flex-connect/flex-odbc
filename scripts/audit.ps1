@@ -20,7 +20,7 @@ the guard passes. Review the commit before handing it off.
 
 .PARAMETER Queue
 The default: accepted code findings are added with
-`scripts/queue-runner.ps1 -AddTask` under `target/audit-queue/`. Kept for
+`scripts/queue-control.ps1 -AddTask` under `target/audit-queue/`. Kept for
 explicitness; `-NoQueue` suppresses it. Disputed findings are never queued.
 
 .PARAMETER NoQueue
@@ -75,7 +75,7 @@ if ($LASTEXITCODE -ne 0 -or -not $base) { $base = 'origin/main' }
 $base = ($base | Select-Object -First 1).Trim()
 
 $queueLine = if ($auditQueue) {
-    'Add accepted code findings to the local queue with scripts/queue-runner.ps1 -AddTask, under target/audit-queue/. Never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
+    'Add accepted code findings to the local queue with scripts/queue-control.ps1 -AddTask, under target/audit-queue/. Never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
 } else {
     'Do not modify target/queue/tasks.json. Print the ready-to-run -AddTask commands and task JSON for accepted code findings instead.'
 }
