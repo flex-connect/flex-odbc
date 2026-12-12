@@ -731,7 +731,10 @@ Applicable rules (from the pages above and the SQLGetData digest):
 - A character source converted to an exact/approximate numeric target parses the
   text: invalid text is `22018`, fractional loss is `01S07`, whole-part range
   loss is `22003`. A character source converted to a date/time/timestamp
-  structure parses the text: invalid text is `22007`.
+  structure parses the text: text that is not a valid date, time, or timestamp
+  literal at all is `22007`, while a valid literal of a different temporal kind
+  (time-only text to `SQL_C_TYPE_DATE`, date-only text to `SQL_C_TYPE_TIME`) is
+  `22018` (see "Character source → temporal targets: mismatched kinds" below).
 - Numeric and temporal sources rendered to character use the canonical forms in
   the earlier fixture: exact scale for DECIMAL, the shortest round-trip form for
   FLOAT/DOUBLE, and `YYYY-MM-DD HH:MM:SS[.f...]` at the column's fractional
@@ -1145,3 +1148,205 @@ scale byte is 0 always, and sign is byte 2.
   `numeric` module tests.
 - Close-out: the architect updates `docs/deferred.md` to mark the 2026-12-11
   open item resolved; the tester does not edit it.
+
+## Character source → temporal targets: mismatched kinds (Phase 2, host-local)
+
+Resolves the `docs/deferred.md` item of 2026-12-11, "Mismatched date/time text to
+a temporal struct succeeds with defaults — open". This is a host-local
+conversion fix with a unit-test-only contract. No baseline scenario exercises a
+mismatched temporal literal, so a SQL Server capture is not the oracle and this
+task adds none; the reference defines the behavior. No
+`tools/sqlserver-baseline` scenario, `REQUIRED_SCENARIOS` name, capture,
+`PENDING_REPLAY` entry, golden replay-set entry, `test-data/expected/*`, proto,
+wire, export, or sample changes.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+  (Returns, SQLSTATE, and argument rules are already digested above; the
+  `22007` and `22018` rows are not repeated here)
+
+### Reference digest
+
+Verbatim from
+[SQL to C: Character](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-character?view=sql-server-ver17).
+The page has no separate Returns or SQLSTATE section; its conversion table's
+`SQLSTATE` column is the reference table for this conversion. Do not
+paraphrase. Only the three temporal target rows and the page's footnotes are
+copied; the character and numeric rows are already digested above and are not
+repeated.
+
+| C type identifier | Test | TargetValuePtr | StrLen\_or\_IndPtr | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_TYPE\_DATE | Data value is a valid *date-value*[a] Data value is a valid *timestamp-value*; time portion is zero[a] Data value is a valid *timestamp-value*; time portion is nonzero[a],[c] Data value is not a valid *date-value* or *timestamp-value*[a] | Data Data Truncated data Undefined | 6[b] 6[b] 6[b] Undefined | n/a n/a 01S07 22018 |
+| SQL\_C\_TYPE\_TIME | Data value is a valid *time-value and the fractional seconds value is 0*[a] Data value is a valid *timestamp-value or a valid time-value*; fractional seconds portion is zero[a],[d] Data value is a valid *timestamp-value*; fractional seconds portion is nonzero[a],[d],[e] Data value is not a valid *time-value* or *timestamp-value*[a] | Data Data Truncated data Undefined | 6[b] 6[b] 6[b] Undefined | n/a n/a 01S07 22018 |
+| SQL\_C\_TYPE\_TIMESTAMP | Data value is a valid *timestamp-value or a valid time-value*; fractional seconds portion not truncated[a] Data value is a valid *timestamp-value or a valid time-value*; fractional seconds portion truncated[a] Data value is a valid *date-value*[a] Data value is a valid *time-value*[a] Data value is not a valid *date-value*, *time-value*, or *timestamp-value*[a] | Data Truncated data Data[f] Data[g] Undefined | 16[b] 16[b] 16[b] 16[b] Undefined | n/a 01S07 n/a n/a 22018 |
+
+[a] The value of *BufferLength* is ignored for this conversion. The driver assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+[b] This is the size of the corresponding C data type.
+
+[c] The time portion of the *timestamp-value* is truncated.
+
+[d] The date portion of the *timestamp-value* is ignored.
+
+[e] The fractional seconds portion of the timestamp is truncated.
+
+[f] The time fields of the timestamp structure are set to zero.
+
+[g] The date fields of the timestamp structure are set to the current date.
+
+**Extra spaces**
+
+Leading and trailing spaces are ignored when SQL character data is converted to any of the following types:
+
+- date
+- numeric
+- time
+- timestamp
+- interval C data
+
+Applicable rules (from the table, its footnotes, and the SQLGetData digest
+above):
+
+- The source is character text. `text_to_fixed` trims leading and trailing
+  spaces ("Extra spaces"), then classifies the literal as date-only
+  (`YYYY-MM-DD`), time-only (`HH:MM:SS[.f...]`, no date part), or full timestamp
+  (`YYYY-MM-DD HH:MM:SS[.f...]`). Text whose date or time component is out of
+  range (for example `2023-13-45`, `2023-02-29`, `25:00:00`) or that matches no
+  shape (`not a date`) is not a valid literal of any kind.
+- A value that is not a valid literal at all is the SQLGetData SQLSTATE table's
+  "invalid date, time, or timestamp" case, `22007` (unchanged). A value that is
+  a valid literal of a different temporal kind is the Character table's
+  "not a valid ...-value" case, `22018`. See Conflicts / pending for the
+  recorded `22007`-vs-`22018` reference conflict.
+- Footnote [c]: a `SQL_C_TYPE_DATE` target truncates a timestamp with a nonzero
+  time to its date and warns `01S07`.
+- Footnotes [d] and [e]: a `SQL_C_TYPE_TIME` target ignores the date of a
+  timestamp and truncates a nonzero fractional second, warning `01S07`.
+- Footnote [f]: date-only text to `SQL_C_TYPE_TIMESTAMP` sets the time fields to
+  zero, with no warning.
+- Footnote [g]: time-only text to `SQL_C_TYPE_TIMESTAMP` sets the date fields to
+  the current date, with no warning.
+
+### Unit-test contract (host-local, no replay scenario)
+
+This contract is implemented in the existing `mod tests` of
+`sdk/src/odbc/convert/temporal.rs`, driving `text_to_fixed(text, target)` with
+the `SQL_C_TYPE_DATE`, `SQL_C_TYPE_TIME`, and `SQL_C_TYPE_TIMESTAMP` targets. It
+is the whole fixture: there is no `ScenarioDefinition`, no capture, and no
+`PENDING_REPLAY` entry. The reference, not SQL Server, defines the expected
+values.
+
+1. **Literal kinds.** After trimming, classify the text into date-only
+   (`YYYY-MM-DD`), time-only (`HH:MM:SS[.f...]`, no date part), or full
+   timestamp (`YYYY-MM-DD HH:MM:SS[.f...]`). A literal whose date or time
+   component is out of range (for example `2023-13-45`, `2023-02-29`,
+   `25:00:00`) or that matches no shape (`not a date`) is an invalid literal
+   of every kind.
+2. **Invalid literal stays `22007`.** Text that is not a valid literal of any
+   kind stays SQL_ERROR/`22007` for all three temporal targets. This is the
+   SQLGetData SQLSTATE table's "invalid date, time, or timestamp" answer and is
+   unchanged; the Character table's `22018` for the same case is the recorded
+   reference conflict below.
+3. **Wrong target kind is `22018`.** A valid literal of a different temporal
+   kind is SQL_ERROR/`22018`: time-only text to `SQL_C_TYPE_DATE` (a time-value
+   is not a valid date-value or timestamp-value) and date-only text to
+   `SQL_C_TYPE_TIME` (a date-value is not a valid time-value or
+   timestamp-value). The target is undefined on the error.
+4. **Time-only text to `SQL_C_TYPE_TIMESTAMP` uses the current date.** It
+   succeeds: the time fields come from the text and the date fields are the
+   current date (footnote [g]), not 1970-01-01. The conversion takes the current
+   date from one internal helper (the existing UTC `current_date()` in
+   `parameter.rs`, reused or moved to a shared location, or an equivalent). The
+   reference says only "the current date" and does not distinguish local from
+   UTC; the task allows either, and the existing UTC helper is the consistent
+   choice. The unit test derives the expected date prefix by calling that same
+   helper — never a hardcoded date — so a midnight or time-zone boundary cannot
+   make the expectation stale.
+5. **Full timestamp to every temporal target.** A valid timestamp literal still
+   converts to all three: `SQL_C_TYPE_TIMESTAMP` keeps every field,
+   `SQL_C_TYPE_DATE` keeps the date and warns `01S07` only when the time is
+   nonzero (footnote [c]), and `SQL_C_TYPE_TIME` ignores the date (footnote
+   [d]) and keeps the time, warning `01S07` only when the fraction is nonzero
+   (footnote [e]).
+6. **Date-only text to `SQL_C_TYPE_TIMESTAMP` stays valid at midnight.** The
+   time fields are zero and there is no warning (footnote [f]); unchanged.
+7. **Every other target and conversion is unchanged.** A non-temporal target is
+   still `07006`; `timestamp_to_fixed`, the numeric path, and the
+   character/interval paths do not change.
+
+### Required unit tests
+
+One line per test, in the existing `mod tests` of
+`sdk/src/odbc/convert/temporal.rs`:
+
+- `character_text_mismatched_temporal_kind_is_22018` — `text_to_fixed("10:30:00",
+  SQL_C_TYPE_DATE)` and `text_to_fixed("2023-01-15", SQL_C_TYPE_TIME)` each
+  return SQL_ERROR/`22018`; the mismatch does not fall back to default fields.
+- `character_timestamp_text_converts_to_every_temporal_target` — `"2023-01-15
+  10:30:00"` converts to `SQL_C_TYPE_DATE` (`SQL_SUCCESS_WITH_INFO`/`01S07`),
+  `SQL_C_TYPE_TIME` (`SQL_SUCCESS`), and `SQL_C_TYPE_TIMESTAMP` (`SQL_SUCCESS`)
+  with the bytes below.
+- `character_time_only_text_to_timestamp_uses_the_current_date` —
+  `text_to_fixed("10:30:00", SQL_C_TYPE_TIMESTAMP)` succeeds; `bytes[0..6]`
+  equals the date helper's `(year, month, day)` encoded little-endian and
+  `bytes[6..12]` is the text's time with a zero fraction. Explicitly assert the
+  date prefix is not 1970-01-01 (`b2 07 01 00 01 00`).
+- `character_date_only_text_to_timestamp_is_midnight` — `"2023-01-15"` to
+  `SQL_C_TYPE_TIMESTAMP` succeeds with no warning, the date `e70701000f00` and
+  six zero time/fraction bytes.
+- `invalid_character_datetime_text_is_22007` (existing) — stays green with
+  `2023-13-45`, `2023-02-29`, `25:00:00`, and `not a date`; the SQLSTATE is
+  `22007`, not `22018`.
+- Existing `character_text_parses_to_each_structure` and the
+  `timestamp_to_fixed` tests stay green unchanged (scope guard, contract 7).
+
+### Expected unit-test outcomes
+
+Not replay scenarios: these are Rust `#[test]` cases. Hex is the raw fixed
+buffer in native little-endian byte order; DATE and TIME are 6 bytes, TIMESTAMP
+is 16 bytes. The time-only timestamp's date prefix is compared against the
+helper, not printed.
+
+| Unit test | Input | Target | Expected |
+|---|---|---|---|
+| `character_text_mismatched_temporal_kind_is_22018` | `"10:30:00"` | `SQL_C_TYPE_DATE` | SQL_ERROR/`22018`; no output |
+| same | `"2023-01-15"` | `SQL_C_TYPE_TIME` | SQL_ERROR/`22018`; no output |
+| `character_timestamp_text_converts_to_every_temporal_target` | `"2023-01-15 10:30:00"` | `SQL_C_TYPE_DATE` | SQL_SUCCESS_WITH_INFO/`01S07`; `e70701000f00` |
+| same | same | `SQL_C_TYPE_TIME` | SQL_SUCCESS; `0a001e000000` |
+| same | same | `SQL_C_TYPE_TIMESTAMP` | SQL_SUCCESS; `e70701000f000a001e00000000000000` |
+| `character_time_only_text_to_timestamp_uses_the_current_date` | `"10:30:00"` | `SQL_C_TYPE_TIMESTAMP` | SQL_SUCCESS; date prefix = helper date, time `0a001e000000`, fraction 0; not `b20701000100` |
+| `character_date_only_text_to_timestamp_is_midnight` | `"2023-01-15"` | `SQL_C_TYPE_TIMESTAMP` | SQL_SUCCESS; `e70701000f00` then six zero bytes; no warning |
+| `invalid_character_datetime_text_is_22007` | `"2023-13-45"`, `"2023-02-29"`, `"25:00:00"`, `"not a date"` | the three temporal targets | SQL_ERROR/`22007`; no output |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new; this is a converter unit test.
+- Replay test location and scenario filter: none. The SQL Server baseline
+  replay (`cargo test -p flex-odbc-test-harness -- --test-threads=1` and
+  `--replay`), the golden set pin, and `PENDING_REPLAY` are unaffected.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Classification: host-local unit-test-only; no `replay`/`portability` value is
+  added because no `ScenarioDefinition` exists for this contract.
+- Validation: `cargo test -q -p flex-odbc --lib -- odbc::convert::temporal --
+  --test-threads=1` (PowerShell) covers the `temporal` module tests.
+- Close-out: the architect/coder updates `docs/deferred.md` to mark the
+  2026-12-11 "Mismatched date/time text ..." item resolved; the tester does not
+  edit it.
+
+### Conflicts / pending
+
+- **Invalid temporal text: SQLGetData `22007` vs SQL-to-C Character `22018`.**
+  The SQLGetData SQLSTATE table names `22007` (invalid datetime format) when a
+  character column bound to a date, time, or timestamp structure holds an
+  invalid value; the Character table names `22018` ("not a valid ...-value")
+  for the same case. This is the existing `docs/deferred.md` entry of
+  2026-12-11. The contract keeps `22007` for a malformed literal (the
+  SQLGetData-specific answer, unchanged) and uses `22018` for a valid literal
+  of the wrong target kind (the Character table agrees on that case). No
+  behavior change for the malformed case unless the reference is clarified; the
+  coder/architect resolves the deferred entry, the tester does not edit it.
+- No capture and no `PENDING_REPLAY` entry: the reference defines every value,
+  and no SQL Server scenario exercises a mismatched temporal literal.

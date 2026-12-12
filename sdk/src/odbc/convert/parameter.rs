@@ -1195,8 +1195,9 @@ fn fractional_truncation(message: impl Into<String>) -> ConvertError {
     }
 }
 
-/// The current UTC date, used for an ODBC-time-literal's driver-defined date.
-fn current_date() -> (i32, u32, u32) {
+/// The current UTC date, used for an ODBC-time-literal's driver-defined date
+/// and for the date of time-only text converted to a timestamp.
+pub(super) fn current_date() -> (i32, u32, u32) {
     let days = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|elapsed| (elapsed.as_secs() / 86_400) as i64)
