@@ -410,8 +410,8 @@ Evidence: spec `docs/test-specs/phase-9/sql-fetch-scroll.md:1328-1338,1583-1680`
   (decision 10). `SQLGetInfo` adds the bookmark bits (see the `SQLGetInfo`
   bullet), and a bookmark is valid only while the snapshot cursor is open
   (`SQL_BOOKMARK_PERSISTENCE` 0). `SQLCloseCursor` and
-  `SQLFreeStmt(SQL_CLOSE)` end the snapshot; a later bookmark fetch is
-  `HY111` because the position is gone.
+  `SQLFreeStmt(SQL_CLOSE)` end the snapshot; a later fetch is `HY010` (no
+  open cursor) before any bookmark read.
 ```
 
 ## 10. SQLGetData — full C-target matrix, binary part reads, column 0 ([lines 598–630])
@@ -665,7 +665,7 @@ Evidence: `proto/driver.proto:55-71`; spec
   `SQL_POSITION` and catalog bookmarks never cross the wire).
 ```
 
-## 16. Parameters — direction, output write-back, data-at-execution ([lines 51–57])
+## 16. Parameters — direction, output write-back, data-at-execution ([lines 51–58])
 
 Evidence: `proto/statement.proto:45-65`, `proto/driver.proto:97,111,195`;
 spec `docs/test-specs/phase-3/sql-bind-parameter.md:583-635` and
@@ -703,7 +703,7 @@ spec `docs/test-specs/phase-3/sql-bind-parameter.md:583-635` and
   reject a count mismatch with `07002`.
 ```
 
-## 17. Output parameters and capability bits — new bullet ([insert after line 57])
+## 17. Output parameters and capability bits — new bullet ([insert after line 89])
 
 Evidence: `proto/driver.proto:97-100,111-114,195`,
 `proto/statement.proto:59-65`; spec
@@ -712,8 +712,8 @@ capabilities in `proto/driver.proto:99-100,113-114`.
 
 **Before**: none.
 
-**After** (insert immediately after the parameter bullet, before the
-authentication bullet):
+**After** (insert immediately after the envelope bullet, after line 89 and
+before the authentication bullet at line 90):
 
 ```markdown
 - Output parameters, bookmarks, and positioned updates are additive
@@ -728,7 +728,7 @@ authentication bullet):
   `supports_bookmarks` (with `supports_static_cursor`) enables bookmark fetches
   and reads of `Row.bookmark`; `supports_set_pos` enables `SetPosRequest`
   (below). A sidecar that advertises none of them never receives the
-  direction-bearing parameter, a bookmark fit, or a set-pos call.
+  direction-bearing parameter, a bookmark fetch, or a set-pos call.
 ```
 
 ## 18. Scroll and bookmark fields ([lines 109–112])
@@ -812,3 +812,6 @@ spec `docs/test-specs/phase-9/sqlsetpos.md:215-221`.
 3. Close the two `docs/deferred.md` entries narrowed by this task (the
    2026-12-12 output-parameters/wire entry and the 2026-12-12
    data-at-execution/`HYC00` entry).
+4. Correct the stale `docs/architecture/doc-code-audit.md:99` row
+   ("Data-at-execution and output parameters deferred") in the same change,
+   as the output-parameters deferred entry requires.
