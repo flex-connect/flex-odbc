@@ -1668,8 +1668,10 @@ mod tests {
         ConnectionString::parse(text).expect("connection string")
     }
 
-    fn material_kind(material: &AuthMaterial) -> &'static str {
-        match material.kind.as_ref().expect("kind") {
+    // The oneof arm name, never its value: `Kind` carries credential arms, so
+    // formatting it with `Debug` would print a secret (`rust/cleartext-logging`).
+    fn kind_name(kind: &auth_material::Kind) -> &'static str {
+        match kind {
             auth_material::Kind::Anonymous(_) => "anonymous",
             auth_material::Kind::Integrated(_) => "integrated",
             auth_material::Kind::Basic(_) => "basic",
@@ -1678,6 +1680,10 @@ mod tests {
             auth_material::Kind::ApiKey(_) => "api_key",
             auth_material::Kind::Oauth2(_) => "oauth2",
         }
+    }
+
+    fn material_kind(material: &AuthMaterial) -> &'static str {
+        kind_name(material.kind.as_ref().expect("kind"))
     }
 
     // --- Inference ---
@@ -1874,7 +1880,7 @@ mod tests {
             build_validated_material(Family::Integrated, &connection).expect("integrated material");
         match material.kind.as_ref().expect("kind") {
             auth_material::Kind::Integrated(integrated) => assert!(!integrated.allow_ui),
-            other => panic!("expected Integrated, got {other:?}"),
+            other => panic!("expected Integrated, got {}", kind_name(other)),
         }
         let debug = format!("{material:?}");
         for ignored in [
@@ -2244,7 +2250,7 @@ mod tests {
                 auth_material::Kind::Integrated(integrated) => {
                     assert_eq!(integrated.allow_ui, allow_ui);
                 }
-                other => panic!("expected Integrated, got {other:?}"),
+                other => panic!("expected Integrated, got {}", kind_name(&other)),
             }
         }
     }
