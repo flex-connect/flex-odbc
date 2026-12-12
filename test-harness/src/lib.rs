@@ -859,6 +859,28 @@ pub trait DriverApi {
     /// `SQLSetEnvAttr`.
     fn set_env_attr(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN;
 
+    /// `SQLSetConnectAttr`: `value` is the raw `ValuePtr`, forwarded as the
+    /// pointer value itself (never dereferenced), and `string_length` is the
+    /// application's `SQLINTEGER`.
+    fn set_connect_attr(
+        &self,
+        dbc: SQLHDBC,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN;
+
+    /// `SQLSetStmtAttr`: `value` is the raw `ValuePtr`, forwarded as the
+    /// pointer value itself (never dereferenced), and `string_length` is the
+    /// application's `SQLINTEGER`.
+    fn set_stmt_attr(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN;
+
     /// `SQLDriverConnect`.
     fn driver_connect(
         &self,
@@ -1556,6 +1578,26 @@ impl DriverApi for LibraryDriver {
 
     fn set_env_attr(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
         set_env_attr(env, attribute, value)
+    }
+
+    fn set_connect_attr(
+        &self,
+        dbc: SQLHDBC,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        set_connect_attr(dbc, attribute, value, string_length)
+    }
+
+    fn set_stmt_attr(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        set_stmt_attr(stmt, attribute, value, string_length)
     }
 
     fn driver_connect(
@@ -2403,6 +2445,8 @@ type CancelHandleFn = unsafe extern "system" fn(SQLSMALLINT, SQLHANDLE) -> SQLRE
 type CancelFn = unsafe extern "system" fn(SQLHANDLE) -> SQLRETURN;
 type SetEnvAttrFn =
     unsafe extern "system" fn(SQLHENV, SQLINTEGER, SQLPOINTER, SQLINTEGER) -> SQLRETURN;
+type SetConnectAttrFn =
+    unsafe extern "system" fn(SQLHDBC, SQLINTEGER, SQLPOINTER, SQLINTEGER) -> SQLRETURN;
 type DriverConnectFn = unsafe extern "system" fn(
     SQLHDBC,
     SQLHWND,
@@ -2746,6 +2790,7 @@ pub struct DllDriver {
     cancel_handle: CancelHandleFn,
     cancel: CancelFn,
     set_env_attr: SetEnvAttrFn,
+    set_connect_attr: SetConnectAttrFn,
     driver_connect: DriverConnectFn,
     connect: SqlConnectFn,
     disconnect: DisconnectFn,
@@ -2823,6 +2868,8 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLCancel: {error}"))?;
         let set_env_attr = *unsafe { library.get::<SetEnvAttrFn>(b"SQLSetEnvAttr\0") }
             .map_err(|error| format!("missing SQLSetEnvAttr: {error}"))?;
+        let set_connect_attr = *unsafe { library.get::<SetConnectAttrFn>(b"SQLSetConnectAttr\0") }
+            .map_err(|error| format!("missing SQLSetConnectAttr: {error}"))?;
         let driver_connect = *unsafe { library.get::<DriverConnectFn>(b"SQLDriverConnect\0") }
             .map_err(|error| format!("missing SQLDriverConnect: {error}"))?;
         let connect = *unsafe { library.get::<SqlConnectFn>(b"SQLConnect\0") }
@@ -2945,6 +2992,7 @@ impl DllDriver {
             cancel_handle,
             cancel,
             set_env_attr,
+            set_connect_attr,
             driver_connect,
             connect,
             disconnect,
@@ -3052,6 +3100,30 @@ impl DriverApi for DllDriver {
     fn set_env_attr(&self, env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRETURN {
         // SAFETY: the handle is live and ValuePtr is the integer value itself.
         unsafe { (self.set_env_attr)(env, attribute, value as SQLPOINTER, 0) }
+    }
+
+    fn set_connect_attr(
+        &self,
+        dbc: SQLHDBC,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        // SAFETY: the handle is live and ValuePtr is forwarded as captured.
+        unsafe { (self.set_connect_attr)(dbc, attribute, value, string_length) }
+    }
+
+    fn set_stmt_attr(
+        &self,
+        stmt: SQLHSTMT,
+        attribute: SQLINTEGER,
+        value: SQLPOINTER,
+        string_length: SQLINTEGER,
+    ) -> SQLRETURN {
+        // SAFETY: the statement handle is live and ValuePtr is forwarded as
+        // captured; the trailing pointer is the harness's shared five-argument
+        // StmtAttrFn convention, not an SQLSetStmtAttr length argument.
+        unsafe { (self.set_stmt_attr)(stmt, attribute, value, string_length, std::ptr::null_mut()) }
     }
 
     fn driver_connect(
@@ -4702,6 +4774,18 @@ pub fn set_env_attr(env: SQLHENV, attribute: SQLINTEGER, value: SQLLEN) -> SQLRE
     unsafe { SQLSetEnvAttr(env, attribute, value as SQLPOINTER, 0) }
 }
 
+/// `SQLSetConnectAttr` with the raw `ValuePtr` and `StringLength`.
+pub fn set_connect_attr(
+    dbc: SQLHDBC,
+    attribute: SQLINTEGER,
+    value: SQLPOINTER,
+    string_length: SQLINTEGER,
+) -> SQLRETURN {
+    // SAFETY: the handle is live and ValuePtr is forwarded as captured; the
+    // caller owns whatever it points at.
+    unsafe { SQLSetConnectAttr(dbc, attribute, value, string_length) }
+}
+
 /// `SQLGetDiagField` for `SQL_DIAG_NUMBER`.
 pub fn get_diag_field(handle_type: SQLSMALLINT, handle: SQLHANDLE) -> (SQLRETURN, i32) {
     let mut count: SQLINTEGER = 0;
@@ -5462,6 +5546,18 @@ fn extended_fetch_outcome(
 fn set_stmt_attr_pointer(stmt: SQLHSTMT, attribute: SQLINTEGER, pointer: SQLPOINTER) -> SQLRETURN {
     // SAFETY: the statement handle is live and `pointer` is a retained cell.
     unsafe { SQLSetStmtAttr(stmt, attribute, pointer, 0) }
+}
+
+/// `SQLSetStmtAttr` with the raw `ValuePtr` and `StringLength`.
+pub fn set_stmt_attr(
+    stmt: SQLHSTMT,
+    attribute: SQLINTEGER,
+    value: SQLPOINTER,
+    string_length: SQLINTEGER,
+) -> SQLRETURN {
+    // SAFETY: the statement handle is live and ValuePtr is forwarded as
+    // captured; the caller owns whatever it points at.
+    unsafe { SQLSetStmtAttr(stmt, attribute, value, string_length) }
 }
 
 /// `SQLNumResultCols`: the return code and the reported column count.

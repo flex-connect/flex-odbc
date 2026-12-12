@@ -90,12 +90,12 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
         "unexpected differences: {:?}",
         diffs(&report)
     );
-    assert_eq!(counts.pass, 222, "the documented PASS count drifted");
+    assert_eq!(counts.pass, 226, "the documented PASS count drifted");
     assert_eq!(
         counts.unasserted, 53,
         "the documented unasserted count drifted"
     );
-    assert_eq!(counts.pending, 6, "the documented PENDING count drifted");
+    assert_eq!(counts.pending, 2, "the documented PENDING count drifted");
 
     // Wide calls that replay through ANSI are labelled with the thunk.
     assert!(
@@ -145,14 +145,11 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
     }
 
     // The PENDING set is the known missing surface for these two sessions.
-    // SQLGetFunctions and SQLMoreResults now dispatch through the direct
-    // backend, so the remaining PENDING surface is the unimplemented
-    // attributes plus the DM-only connection-pooling attribute.
+    // SQLGetFunctions, SQLMoreResults, SQLSetConnectAttrW, and SQLSetStmtAttrW
+    // now dispatch through the direct backend, so the remaining PENDING surface
+    // is the DM-only connection-pooling attribute.
     let pending: BTreeSet<String> = report.pending_functions().into_keys().collect();
-    let expected: BTreeSet<String> = ["SQLSetConnectAttrW", "SQLSetEnvAttr", "SQLSetStmtAttrW"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let expected: BTreeSet<String> = ["SQLSetEnvAttr"].into_iter().map(str::to_owned).collect();
     assert_eq!(pending, expected);
     for session in ["orders", "customers"] {
         assert!(
@@ -252,20 +249,17 @@ fn checked_in_power_bi_direct_query_fixture_replays_against_the_mock() {
         "unexpected differences: {:?}",
         diffs(&report)
     );
-    assert_eq!(counts.pass, 384, "the documented PASS count drifted");
+    assert_eq!(counts.pass, 396, "the documented PASS count drifted");
     assert_eq!(
         counts.unasserted, 0,
         "the documented unasserted count drifted"
     );
-    assert_eq!(counts.pending, 14, "the documented PENDING count drifted");
+    assert_eq!(counts.pending, 2, "the documented PENDING count drifted");
 
-    // The PENDING set is the attribute surface direct replay does not dispatch
-    // plus the DM-only connection-pooling attribute.
+    // The PENDING set is only the DM-only connection-pooling attribute; the
+    // wide attribute calls now dispatch through the direct backend.
     let pending: BTreeSet<String> = report.pending_functions().into_keys().collect();
-    let expected: BTreeSet<String> = ["SQLSetConnectAttrW", "SQLSetEnvAttr", "SQLSetStmtAttrW"]
-        .into_iter()
-        .map(str::to_owned)
-        .collect();
+    let expected: BTreeSet<String> = ["SQLSetEnvAttr"].into_iter().map(str::to_owned).collect();
     assert_eq!(pending, expected);
 
     // Every DirectQuery call reaches execute, bind, metadata, fetch, get-data,

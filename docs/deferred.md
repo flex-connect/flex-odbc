@@ -2312,7 +2312,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   observations are confirmed consistent. The direct-FFI host rules, the wide
   diagnostics contract, and every host state are unchanged.
 
-### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — open
+### 2026-12-02 — Power BI Import trace pins the Phase 4/5 gap as PENDING, not failure — resolved (2026-12-12)
 - Found by: coder, while implementing `tools/client-simulator`
 - Observed: the captured Power BI Desktop Import sessions
   (`test-data/power-bi/import/power-bi-import.json`, threads `7250-48a4` and
@@ -2348,6 +2348,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   select catalog threads and mapping Power BI's catalog queries onto the sample
   catalog is option B, a bounded follow-up only if the metadata path should be
   exercised for real.
+- Resolved (2026-12-12, task `7-simulator-attribute-replay`): direct replay now
+  dispatches `SQLSetConnectAttrW` and `SQLSetStmtAttrW`, forwarding the captured
+  `ValuePtr` as the pointer value itself with the captured `StringLength`, so
+  the Import fixture reports 226 PASS (53 unasserted: the lost EXIT record),
+  0 DIFF, 0 FAIL, and 2 PENDING; the PENDING set is only the two DM-screened
+  `SQLSetEnvAttr(SQL_ATTR_CONNECTION_POOLING)` calls. The DirectQuery fixture
+  reports 396 PASS / 0 unasserted / 2 PENDING the same way. The fixtures stay
+  frozen and `knownMissingFunctions` still names the wide calls; both trace
+  specs pin the counts. The catalog-thread follow-up below remains open.
 - Option B outline (if taken): (1) let `extract` take the catalog-thread ids
   `164c-8b08`, `763c-3604`, `b14-7548`, `58e0-7334`, `6434-42b0`, `4e34-2f38`,
   `7f44-7100`, `818c-4128` (they are all `Microsoft.Mashu`); (2) add catalog

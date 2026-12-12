@@ -432,7 +432,7 @@ fn dispatch(
             let dbc = handle(state, &step.args.handle)?;
             Ok(Actual::code(backend.disconnect(dbc)))
         }
-        "SQLSetConnectAttrW" => {
+        "SQLSetConnectAttr" | "SQLSetConnectAttrW" => {
             let dbc = handle(state, &step.args.handle)?;
             let attribute = step
                 .args
@@ -444,7 +444,7 @@ fn dispatch(
                 backend.set_connect_attr(dbc, attribute, value, length),
             ))
         }
-        "SQLSetStmtAttrW" => {
+        "SQLSetStmtAttr" | "SQLSetStmtAttrW" => {
             let stmt = handle(state, &step.args.handle)?;
             let attribute = step
                 .args
@@ -566,11 +566,11 @@ fn default_handle_symbol(handle_type: i32) -> String {
 fn diagnostic_target<'a>(call: &str, step: &'a Step) -> Option<(i32, &'a str)> {
     let handle_type = match call {
         "SQLSetEnvAttr" => SQL_HANDLE_ENV,
-        "SQLDriverConnect" | "SQLDriverConnectW" | "SQLDisconnect" | "SQLSetConnectAttrW"
-        | "SQLGetInfo" | "SQLGetInfoW" | "SQLGetFunctions" => SQL_HANDLE_DBC,
+        "SQLDriverConnect" | "SQLDriverConnectW" | "SQLDisconnect" | "SQLSetConnectAttr"
+        | "SQLSetConnectAttrW" | "SQLGetInfo" | "SQLGetInfoW" | "SQLGetFunctions" => SQL_HANDLE_DBC,
         "SQLExecDirect" | "SQLExecDirectW" | "SQLNumResultCols" | "SQLColAttribute"
-        | "SQLColAttributeW" | "SQLFetch" | "SQLGetData" | "SQLSetStmtAttrW" | "SQLMoreResults"
-        | "SQLBindParameter" => SQL_HANDLE_STMT,
+        | "SQLColAttributeW" | "SQLFetch" | "SQLGetData" | "SQLSetStmtAttr" | "SQLSetStmtAttrW"
+        | "SQLMoreResults" | "SQLBindParameter" => SQL_HANDLE_STMT,
         _ => return None,
     };
     step.args
@@ -840,7 +840,7 @@ fn call_detail(step: &Step) -> Option<String> {
                 .or_else(|| args.attribute.map(|value| value.to_string()))
                 .unwrap_or_default(),
         ),
-        "SQLSetConnectAttrW" | "SQLSetStmtAttrW" => Some(
+        "SQLSetConnectAttr" | "SQLSetConnectAttrW" | "SQLSetStmtAttr" | "SQLSetStmtAttrW" => Some(
             args.attribute_name
                 .clone()
                 .or_else(|| args.attribute.map(|value| value.to_string()))
@@ -1024,7 +1024,7 @@ mod tests {
     fn pending_reasons_distinguish_missing_exports_from_wide_thunks() {
         // Exported but direct replay does not dispatch it, ANSI or wide.
         assert!(pending_reason("SQLCopyDesc").contains("not dispatched"));
-        assert!(pending_reason("SQLSetConnectAttrW").contains("not dispatched"));
+        assert!(pending_reason("SQLGetDiagRecW").contains("not dispatched"));
         assert!(pending_reason("SQLTablesW").contains("SQLTablesW"));
         assert!(pending_reason("SQLMoreResults").contains("not dispatched"));
         // The W form is absent but its ANSI base is exported.

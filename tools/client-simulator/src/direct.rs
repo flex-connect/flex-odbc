@@ -12,7 +12,7 @@ use std::sync::LazyLock;
 
 use flex_odbc_test_harness::parameter_baselines::ParameterBinding;
 use flex_odbc_test_harness::{
-    DriverApi, DriverMode, SQL_NTS_LEN, SQLINTEGER, SQLLEN, SQLRETURN, SQLSMALLINT,
+    DriverApi, DriverMode, SQL_NTS_LEN, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT,
 };
 
 use crate::backend::{Backend, DiagnosticRecord, Handle};
@@ -201,22 +201,24 @@ impl Backend for DirectBackend {
 
     fn set_connect_attr(
         &mut self,
-        _dbc: Handle,
-        _attribute: i32,
-        _value: i64,
-        _string_length: i32,
+        dbc: Handle,
+        attribute: i32,
+        value: i64,
+        string_length: i32,
     ) -> SQLRETURN {
-        unreachable!("direct replay dispatches SQLSetConnectAttr only when supported")
+        self.api
+            .set_connect_attr(dbc, attribute, value as usize as SQLPOINTER, string_length)
     }
 
     fn set_stmt_attr(
         &mut self,
-        _stmt: Handle,
-        _attribute: i32,
-        _value: i64,
-        _string_length: i32,
+        stmt: Handle,
+        attribute: i32,
+        value: i64,
+        string_length: i32,
     ) -> SQLRETURN {
-        unreachable!("direct replay dispatches SQLSetStmtAttr only when supported")
+        self.api
+            .set_stmt_attr(stmt, attribute, value as usize as SQLPOINTER, string_length)
     }
 
     fn get_info(
@@ -309,8 +311,6 @@ mod tests {
     #[test]
     fn missing_functions_are_not_supported() {
         for call in [
-            "SQLSetConnectAttrW",
-            "SQLSetStmtAttrW",
             "SQLTablesW",
             "SQLColumnsW",
             "SQLPrimaryKeysW",
@@ -334,7 +334,7 @@ mod tests {
     fn export_list_has_the_documented_counts() {
         assert_eq!(EXPORTS.all.len(), 92);
         assert_eq!(ansi_exports().len(), 62);
-        assert_eq!(EXPORTS.direct.len(), 18);
+        assert_eq!(EXPORTS.direct.len(), 22);
     }
 
     #[test]
@@ -373,9 +373,13 @@ mod tests {
             assert!(is_exported(call), "{call} is not exported");
             assert!(!supports_call(call), "{call} should not be dispatched");
         }
-        for call in ["SQLSetConnectAttrW", "SQLTablesW"] {
+        for call in ["SQLTablesW", "SQLGetDiagRecW"] {
             assert!(is_exported(call), "{call} is not exported");
             assert!(!supports_call(call), "{call} should not be dispatched");
+        }
+        for call in ["SQLSetConnectAttrW", "SQLSetStmtAttrW"] {
+            assert!(is_exported(call), "{call} is not exported");
+            assert!(supports_call(call), "{call} should be dispatched");
         }
         for call in ["SQLBindParameter", "SQLMoreResults"] {
             assert!(is_exported(call), "{call} is not exported");

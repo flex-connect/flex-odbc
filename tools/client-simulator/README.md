@@ -250,14 +250,14 @@ sequence, the two selected threads, and the query table.
 The capture is Unicode-first: `SQLDriverConnectW`, `SQLExecDirectW`,
 `SQLColAttributeW`, `SQLGetInfoW`, `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and
 catalog `...W` calls. flex-odbc exports the wide forms of those calls; direct
-replay dispatches only the four it normalizes to ANSI.
+replay dispatches only the six it normalizes to ANSI.
 
 - Direct replay normalizes a wide call to its ANSI export when the call is
   marked `direct` in the export list and records the thunk in the report.
 - A call in the checked-in export list that is not marked `direct` is PENDING
   with the reason "in the checked-in flex-odbc export list but not dispatched
   by this replay backend", including exported wide forms such as
-  `SQLSetConnectAttrW` and `SQLTablesW`.
+  `SQLTablesW` and `SQLColumnsW`.
 - A wide call whose W form is absent from the export list but whose ANSI base
   is present is PENDING with the reason "W entrypoint not in the checked-in
   flex-odbc export list".
@@ -274,8 +274,8 @@ checked-in `sdk/abi-tests/exported-symbols.txt`, which the ABI export test and
 optional second token `direct` marks a call direct replay dispatches. Blank lines and `#` comment lines are ignored. The
 simulator derives:
 
-- ANSI exports — every symbol not ending in `W` (61 of 91).
-- Dispatch calls — every symbol marked `direct` (18).
+- ANSI exports — every symbol not ending in `W` (62 of 92).
+- Dispatch calls — every symbol marked `direct` (22).
 
 PENDING reasons are reported against this checked-in list, not a runtime DLL
 probe.
@@ -339,7 +339,7 @@ Known limits:
   record (for example 12 of 45 `SQLColAttributeW` per connection, 11/8
   `SQLGetData`, 2/1 `SQLFetch`, 2 `SQLGetInfoW`, and the orders connect). They
   execute but are not asserted, and the summary prints
-  `PASS 222 (53 unasserted: captured EXIT lost)  DIFF 0  PENDING 6  FAIL 0`.
+  `PASS 226 (53 unasserted: captured EXIT lost)  DIFF 0  PENDING 2  FAIL 0`.
 - DLL mode uses the harness's fixed symbol table, so a DLL missing an expected
   export fails at load rather than reporting that call PENDING. All 51 symbols
   the harness's `DllDriver` resolves are present.

@@ -747,14 +747,14 @@ fn build_step(
             args.value = arg_integer(call, 2).map(|value| json!(value));
             dm_only = args.attribute == Some(201);
         }
-        "SQLSetConnectAttrW" => {
+        "SQLSetConnectAttr" | "SQLSetConnectAttrW" => {
             args.handle = symbol_for(call, 0, handles);
             args.attribute = arg_integer(call, 1).and_then(|value| i32::try_from(value).ok());
             args.attribute_name = arg_angle_name(call, 1);
             args.value = attribute_value(call, 2);
             args.string_length = arg_integer(call, 3);
         }
-        "SQLSetStmtAttrW" => {
+        "SQLSetStmtAttr" | "SQLSetStmtAttrW" => {
             args.handle = symbol_for(call, 0, handles);
             args.attribute = arg_integer(call, 1).and_then(|value| i32::try_from(value).ok());
             args.attribute_name = arg_angle_name(call, 1);
