@@ -54,6 +54,10 @@ pub struct Sidecar {
     /// Whether the sidecar serves positioned update/delete/refresh on its
     /// static snapshot (ADR 0010 decision 13).
     supports_set_pos: AtomicBool,
+    /// Whether the sidecar accepts normalized ANSI SQL text (ADR 0017).
+    supports_normalized_sql: AtomicBool,
+    /// ODBC functions the sidecar advertised as unimplemented (ADR 0015).
+    unimplemented_functions: Mutex<Vec<String>>,
 }
 
 impl Sidecar {
@@ -85,6 +89,8 @@ impl Sidecar {
             supports_bookmarks: AtomicBool::new(false),
             supports_output_parameters: AtomicBool::new(false),
             supports_set_pos: AtomicBool::new(false),
+            supports_normalized_sql: AtomicBool::new(false),
+            unimplemented_functions: Mutex::new(Vec::new()),
         }
     }
 
@@ -146,6 +152,28 @@ impl Sidecar {
     pub fn supports_set_pos(&self) -> bool {
         self.supports_set_pos
             .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Record whether the handshake reply advertised normalized ANSI SQL text.
+    pub fn set_supports_normalized_sql(&self, supported: bool) {
+        self.supports_normalized_sql
+            .store(supported, Ordering::Release);
+    }
+
+    /// Whether the handshake reply advertised normalized ANSI SQL text.
+    pub fn supports_normalized_sql(&self) -> bool {
+        self.supports_normalized_sql.load(Ordering::Acquire)
+    }
+
+    /// Record the ODBC functions the handshake reply advertised as
+    /// unimplemented.
+    pub fn set_unimplemented_functions(&self, functions: Vec<String>) {
+        *lock(&self.unimplemented_functions) = functions;
+    }
+
+    /// The ODBC functions the handshake reply advertised as unimplemented.
+    pub fn unimplemented_functions(&self) -> Vec<String> {
+        lock(&self.unimplemented_functions).clone()
     }
 
     /// Record the auth capability bits the handshake reply advertised.
@@ -590,6 +618,8 @@ pub fn run_handshake(
             sidecar.set_supports_auth_refresh(hello.supports_auth_refresh);
             sidecar.set_supports_output_parameters(hello.supports_output_parameters);
             sidecar.set_supports_set_pos(hello.supports_set_pos);
+            sidecar.set_supports_normalized_sql(hello.supports_normalized_sql);
+            sidecar.set_unimplemented_functions(hello.unimplemented_functions.clone());
             sidecar.set_auth_capabilities(AuthCapabilities {
                 supports_auth_material: hello.supports_auth_material,
                 supports_auth_config: hello.supports_auth_config,
@@ -981,6 +1011,8 @@ mod tests {
             supports_bookmarks: std::sync::atomic::AtomicBool::new(false),
             supports_output_parameters: std::sync::atomic::AtomicBool::new(false),
             supports_set_pos: std::sync::atomic::AtomicBool::new(false),
+            supports_normalized_sql: std::sync::atomic::AtomicBool::new(false),
+            unimplemented_functions: Mutex::new(Vec::new()),
         };
         (sidecar, requests)
     }

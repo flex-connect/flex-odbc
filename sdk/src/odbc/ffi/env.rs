@@ -701,6 +701,8 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_normalized_sql: false,
+                    unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::FreeEnv(_)) => {
                     self.free_env.store(true, Ordering::SeqCst);
@@ -754,6 +756,8 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_normalized_sql: false,
+                    unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::Connect(_)) if !self.reject_hello => {
                     return Err(Status::permission_denied("connect rejected"));
@@ -942,6 +946,8 @@ mod tests {
                     supports_output_parameters: false,
                     supports_bookmarks: false,
                     supports_set_pos: false,
+                    supports_normalized_sql: false,
+                    unimplemented_functions: Vec::new(),
                 }),
                 Some(request::Body::ExecDirect(_))
                     if !self.delayed.swap(true, Ordering::SeqCst) =>
