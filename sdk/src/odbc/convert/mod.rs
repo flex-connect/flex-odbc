@@ -66,6 +66,15 @@ impl ConvertError {
         }
     }
 
+    /// An exact numeric magnitude that does not fit the interval target's
+    /// default leading precision: `22015`.
+    pub fn interval_field_overflow(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "22015",
+            message: message.into(),
+        }
+    }
+
     /// The source and target families have no defined conversion: `07006`.
     pub fn restricted(message: impl Into<String>) -> Self {
         Self {
