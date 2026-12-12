@@ -43,7 +43,7 @@ accepted, so GPL/AGPL and any new copyleft license fail the check. A yanked or
 vulnerable crate is updated, never ignored; an unavoidable advisory is recorded
 in `docs/deferred.md` and ignored explicitly.
 
-CI runs the same scan in the `Security scan` job on every pull request and push
+CI runs the same scan in the `Dependency scan` job on every pull request and push
 that changes more than documentation, and weekly on a schedule. The fuzz
 targets run on a weekly/manual schedule, not on a pull request:
 

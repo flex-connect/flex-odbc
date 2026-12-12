@@ -283,7 +283,7 @@ target\debug\flex-odbc-test-harness.exe --dll target\test-dll\debug\flex_odbc.dl
 
 Dependency and supply-chain scanning uses `cargo-deny` with the checked-in
 `deny.toml`; it reads `Cargo.lock`, needs no Windows build, and runs in the CI
-`Security scan` job on every pull request and push that changes more than
+`Dependency scan` job on every pull request and push that changes more than
 documentation, plus a weekly schedule:
 
 ```powershell
