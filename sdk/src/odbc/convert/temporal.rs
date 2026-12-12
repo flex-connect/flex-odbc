@@ -327,21 +327,32 @@ mod tests {
         );
     }
 
+    fn date_prefix(date: (i32, u32, u32)) -> Vec<u8> {
+        let (year, month, day) = date;
+        let mut prefix = Vec::with_capacity(6);
+        prefix.extend_from_slice(&(year as i16).to_le_bytes());
+        prefix.extend_from_slice(&(month as u16).to_le_bytes());
+        prefix.extend_from_slice(&(day as u16).to_le_bytes());
+        prefix
+    }
+
     #[test]
     fn character_time_only_text_to_timestamp_uses_the_current_date() {
-        let (year, month, day) = super::super::parameter::current_date();
-        let mut expected_date = Vec::new();
-        expected_date.extend_from_slice(&(year as i16).to_le_bytes());
-        expected_date.extend_from_slice(&(month as u16).to_le_bytes());
-        expected_date.extend_from_slice(&(day as u16).to_le_bytes());
-
+        // The conversion reads the clock itself, so accept the date captured
+        // on either side of the call; a midnight crossing cannot flake.
+        let before = super::super::parameter::current_date();
         let conversion = text_to_fixed("10:30:00", SQL_C_TYPE_TIMESTAMP).unwrap();
+        let after = super::super::parameter::current_date();
         assert_eq!(conversion.warning, None);
         let bytes = bytes(conversion);
-        assert_eq!(&bytes[..6], &expected_date[..]);
+        let prefix = &bytes[..6];
+        assert!(
+            prefix == &date_prefix(before)[..] || prefix == &date_prefix(after)[..],
+            "date prefix {prefix:?} is neither {before:?} nor {after:?}"
+        );
         assert_eq!(&bytes[6..12], &[0x0a, 0x00, 0x1e, 0x00, 0, 0]);
         assert_eq!(&bytes[12..], &[0, 0, 0, 0]);
-        assert_ne!(&bytes[..6], &[0xb2, 0x07, 0x01, 0x00, 0x01, 0x00]);
+        assert_ne!(prefix, &[0xb2, 0x07, 0x01, 0x00, 0x01, 0x00]);
     }
 
     #[test]
