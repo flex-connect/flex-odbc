@@ -4538,7 +4538,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## IPC and concurrency (cross-cutting)
 
-### 2026-12-11 — C# listener setup leaks TLS material when a pre-start step throws — open
+### 2026-12-11 — C# listener setup leaks TLS material when a pre-start step throws — resolved (2026-12-12, task `7-csharp-listener-tls-disposal`)
 - Found by: odbc-reviewer, while reviewing `7-grpc-server-chain-loading` (Phase 7)
 - Observed: `samples/csharp-sample/src/Server/GrpcServer.cs` `Bind` creates the
   leaf certificate, the intermediate chain, and the client-CA collection
@@ -4550,6 +4550,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: widen the try/catch to cover material creation through startup, or
   hold the material in a disposable that owns all three collections. A small
   separate fix with no observable behavior change.
+- Resolved (2026-12-12, task `7-csharp-listener-tls-disposal`): a private
+  `ListenerMaterial` owner now holds the leaf, the intermediate chain, and the
+  client-CA roots. `Bind` creates it immediately after `config.Validate()` and
+  covers material creation, builder construction, `Build`, `MapGrpcService`,
+  and `StartAsync` with one try/catch that disposes the material exactly once
+  on failure. Success transfers ownership to `GrpcBoundServer`, whose `Stop`
+  remains the only disposer on the normal path, so the failure path and the
+  successful owner never overlap. The success path and TLS behavior are
+  unchanged.
 
 ### 2026-12-09 — `SQLDisconnect` connection-timeout expiry posts `08S01`, not the reference's `HYT01` — resolved
 - Found by: architect, while landing `arch-f1-teardown-deadline` (Phase 7,
