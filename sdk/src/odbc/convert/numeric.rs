@@ -285,8 +285,10 @@ fn digit_count(mut value: u128) -> u8 {
 }
 
 /// Convert character numeric text to an exact or approximate numeric target.
-/// Invalid text is `22018`; whole-part loss is `22003`; a discarded fraction is
-/// `01S07`.
+/// `SQL_C_NUMERIC` parses the magnitude into `u128` so its 16-byte field holds
+/// the full 38 digits; the integer and approximate targets stay bounded by
+/// `i64`. Invalid text is `22018`; whole-part loss is `22003`; a discarded
+/// fraction is `01S07`.
 pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError> {
     let trimmed = text.trim();
     if !plausible_number(trimmed) {
@@ -299,20 +301,19 @@ pub fn text_to_fixed(text: &str, target: i16) -> Result<Conversion, ConvertError
         }
         return double_to_fixed(value, target);
     }
+    if target == SQL_C_NUMERIC {
+        let (magnitude, negative, lost_fraction) =
+            parse_numeric_text_magnitude(trimmed).map_err(|error| match error {
+                DecimalParseError::Syntax => invalid_number(text),
+                DecimalParseError::Range => range_error(text),
+            })?;
+        let warning = lost_fraction.then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
+        return Ok(numeric_struct(magnitude, negative, warning));
+    }
     let (unscaled, scale) = parse_exact_decimal(trimmed).map_err(|error| match error {
         DecimalParseError::Syntax => invalid_number(text),
         DecimalParseError::Range => range_error(text),
     })?;
-    if target == SQL_C_NUMERIC {
-        let value = i128::from(unscaled);
-        let divisor = 10_i128.pow(scale as u32);
-        let warning = (value % divisor != 0).then_some(SQL_STATE_FRACTIONAL_TRUNCATION);
-        return Ok(numeric_struct(
-            (value / divisor).unsigned_abs(),
-            value < 0,
-            warning,
-        ));
-    }
     decimal_to_fixed(unscaled, scale, target)
 }
 
@@ -438,6 +439,131 @@ fn parse_exact_decimal(text: &str) -> Result<(i64, i32), DecimalParseError> {
         unscaled = -unscaled;
     }
     Ok((unscaled, scale as i32))
+}
+
+/// The largest magnitude a `SQL_NUMERIC_STRUCT` field holds: `10^38 - 1`.
+const MAX_NUMERIC_MAGNITUDE: u128 = 99_999_999_999_999_999_999_999_999_999_999_999_999;
+
+/// Parse character numeric text into a `SQL_C_NUMERIC` magnitude, sign, and
+/// whether a nonzero fraction was discarded at target scale 0. The accepted
+/// literal shape matches [`parse_exact_decimal`]; the magnitude is `u128` so
+/// the 16-byte field holds up to `10^38 - 1`.
+fn parse_numeric_text_magnitude(text: &str) -> Result<(u128, bool, bool), DecimalParseError> {
+    let mut chars = text.chars().peekable();
+    let negative = match chars.peek() {
+        Some('-') => {
+            chars.next();
+            true
+        }
+        Some('+') => {
+            chars.next();
+            false
+        }
+        _ => false,
+    };
+
+    let mut digits = String::new();
+    let mut fraction_digits: i64 = 0;
+    let mut seen_dot = false;
+    let mut seen_digit = false;
+    while let Some(&character) = chars.peek() {
+        if character.is_ascii_digit() {
+            chars.next();
+            digits.push(character);
+            seen_digit = true;
+            if seen_dot {
+                fraction_digits += 1;
+            }
+        } else if character == '.' && !seen_dot {
+            chars.next();
+            seen_dot = true;
+        } else {
+            break;
+        }
+    }
+    if !seen_digit {
+        return Err(DecimalParseError::Syntax);
+    }
+
+    let mut exponent: i64 = 0;
+    if matches!(chars.peek(), Some('e') | Some('E')) {
+        chars.next();
+        let exponent_negative = match chars.peek() {
+            Some('-') => {
+                chars.next();
+                true
+            }
+            Some('+') => {
+                chars.next();
+                false
+            }
+            _ => false,
+        };
+        let mut exponent_text = String::new();
+        while let Some(&character) = chars.peek() {
+            if !character.is_ascii_digit() {
+                return Err(DecimalParseError::Syntax);
+            }
+            exponent_text.push(character);
+            chars.next();
+        }
+        if exponent_text.is_empty() {
+            return Err(DecimalParseError::Syntax);
+        }
+        exponent = exponent_text
+            .parse()
+            .map_err(|_| DecimalParseError::Range)?;
+        if exponent_negative {
+            exponent = -exponent;
+        }
+    }
+    if chars.next().is_some() {
+        return Err(DecimalParseError::Syntax);
+    }
+
+    let significant = digits.trim_start_matches('0');
+    if significant.is_empty() {
+        return Ok((0, negative, false));
+    }
+    let shift = exponent
+        .checked_sub(fraction_digits)
+        .ok_or(DecimalParseError::Range)?;
+    if shift >= 0 {
+        let shift = u32::try_from(shift).map_err(|_| DecimalParseError::Range)?;
+        let width = u32::try_from(significant.len())
+            .map_err(|_| DecimalParseError::Range)?
+            .checked_add(shift)
+            .ok_or(DecimalParseError::Range)?;
+        if width > 38 {
+            return Err(DecimalParseError::Range);
+        }
+        let magnitude: u128 = significant.parse().map_err(|_| DecimalParseError::Range)?;
+        let magnitude = magnitude
+            .checked_mul(10_u128.pow(shift))
+            .ok_or(DecimalParseError::Range)?;
+        if magnitude > MAX_NUMERIC_MAGNITUDE {
+            return Err(DecimalParseError::Range);
+        }
+        Ok((magnitude, negative, false))
+    } else {
+        let dropped = usize::try_from(shift.checked_neg().ok_or(DecimalParseError::Range)?)
+            .map_err(|_| DecimalParseError::Range)?;
+        let (whole, fraction) = if dropped >= significant.len() {
+            ("", significant)
+        } else {
+            significant.split_at(significant.len() - dropped)
+        };
+        let lost_fraction = fraction.bytes().any(|byte| byte != b'0');
+        let magnitude: u128 = if whole.is_empty() {
+            0
+        } else {
+            whole.parse().map_err(|_| DecimalParseError::Range)?
+        };
+        if magnitude > MAX_NUMERIC_MAGNITUDE {
+            return Err(DecimalParseError::Range);
+        }
+        Ok((magnitude, negative, lost_fraction))
+    }
 }
 
 #[cfg(test)]
@@ -756,5 +882,70 @@ mod tests {
         let encoded = bytes(to_numeric_struct(&SqlValue::Bit(true)).unwrap());
         assert_eq!(encoded[2], 1);
         assert_eq!(encoded[3], 1);
+    }
+
+    #[test]
+    fn character_text_to_numeric_struct_keeps_full_precision() {
+        for (text, magnitude, precision) in [
+            ("1234567890123456789", 1_234_567_890_123_456_789_u128, 19_u8),
+            ("12345678901234567890", 12_345_678_901_234_567_890_u128, 20),
+            (
+                "99999999999999999999999999999999999999",
+                MAX_NUMERIC_MAGNITUDE,
+                38,
+            ),
+            ("0", 0, 1),
+        ] {
+            let conversion = text_to_fixed(text, SQL_C_NUMERIC).unwrap();
+            assert_eq!(conversion.warning, None, "{text}");
+            let encoded = bytes(conversion);
+            assert_eq!(encoded.len(), 19, "{text}");
+            assert_eq!(encoded[0], precision, "{text}");
+            assert_eq!(encoded[1], 0, "{text}");
+            assert_eq!(encoded[2], 1, "{text}");
+            assert_eq!(
+                encoded[3..19].to_vec(),
+                magnitude.to_le_bytes().to_vec(),
+                "{text}"
+            );
+        }
+
+        for (text, sign) in [("1234.56", 1_u8), ("-1234.56", 0_u8)] {
+            let conversion = text_to_fixed(text, SQL_C_NUMERIC).unwrap();
+            assert_eq!(conversion.warning, Some("01S07"), "{text}");
+            let encoded = bytes(conversion);
+            assert_eq!(encoded[0], 4, "{text}");
+            assert_eq!(encoded[1], 0, "{text}");
+            assert_eq!(encoded[2], sign, "{text}");
+            assert_eq!(
+                encoded[3..19].to_vec(),
+                1234_u128.to_le_bytes().to_vec(),
+                "{text}"
+            );
+        }
+
+        // The struct path reaches the same character parse.
+        let conversion =
+            to_numeric_struct(&SqlValue::Text("12345678901234567890".to_owned())).unwrap();
+        assert_eq!(conversion.warning, None);
+        let encoded = bytes(conversion);
+        assert_eq!(encoded[0], 20);
+        assert_eq!(encoded[2], 1);
+        assert_eq!(
+            encoded[3..19].to_vec(),
+            12_345_678_901_234_567_890_u128.to_le_bytes().to_vec()
+        );
+    }
+
+    #[test]
+    fn character_text_to_numeric_struct_rejects_more_than_38_digits() {
+        let error = text_to_fixed("100000000000000000000000000000000000000", SQL_C_NUMERIC)
+            .expect_err("10^38 exceeds the 38-digit field");
+        assert_eq!(error.sql_state, "22003");
+
+        for text in ["12x", ""] {
+            let error = text_to_fixed(text, SQL_C_NUMERIC).expect_err("invalid text");
+            assert_eq!(error.sql_state, "22018", "{text}");
+        }
     }
 }

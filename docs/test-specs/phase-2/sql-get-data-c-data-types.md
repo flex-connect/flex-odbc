@@ -981,3 +981,167 @@ in `sdk/src/odbc/convert/to_c.rs` (added by the coder).
   the host advertises `SQL_GD_ANY_ORDER` and follows the reference's
   column-switch reset (`get_data_read_state_column_switch`). Recorded in
   `docs/deferred.md`.
+
+## Character source → SQL_C_NUMERIC full precision (Phase 2, host-local)
+
+Resolves the `docs/deferred.md` item of 2026-12-11, "Character to
+SQL_C_NUMERIC rejects more than 19 digits — open". This is a host-local
+conversion fix with a unit-test-only contract. No baseline scenario exercises a
+character magnitude longer than 19 digits, so the SQL Server capture is not the
+oracle and this task adds none; the reference below defines the behavior. No
+`tools/sqlserver-baseline` scenario, `REQUIRED_SCENARIOS` name, capture,
+`PENDING_REPLAY` entry, golden replay-set entry, `test-data/expected/*`, proto,
+wire, export, or sample changes.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+  (Returns, SQLSTATE, and argument rules are already digested above)
+
+### Reference digest
+
+Verbatim from
+[SQL to C: Numeric](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/sql-to-c-numeric?view=sql-server-ver17).
+The page has no separate Returns or SQLSTATE section; its conversion table's
+`SQLSTATE` column is the reference table for this conversion. Do not
+paraphrase.
+
+The identifiers for the numeric ODBC SQL data types are the following:
+
+- SQL\_DECIMAL
+- SQL\_BIGINT
+- SQL\_NUMERIC
+- SQL\_REAL
+- SQL\_TINYINT
+- SQL\_FLOAT
+- SQL\_SMALLINT
+- SQL\_DOUBLE SQL\_INTEGER
+
+The following table shows the ODBC C data types to which numeric SQL data may
+be converted. For an explanation of the columns and terms in the table, see
+[Converting Data from SQL to C Data Types](https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17).
+
+| C type identifier | Test | \**TargetValuePtr* | \**StrLen\_or\_IndPtr* | SQLSTATE |
+| --- | --- | --- | --- | --- |
+| SQL\_C\_CHAR | Character byte length < *BufferLength* Number of whole (as opposed to fractional) digits < *BufferLength* Number of whole (as opposed to fractional) digits >= *BufferLength* | Data Truncated data Undefined | Length of data in bytes Length of data in bytes Undefined | n/a 01004 22003 |
+| SQL\_C\_WCHAR | Character length < *BufferLength* Number of whole (as opposed to fractional) digits < *BufferLength* Number of whole (as opposed to fractional) digits >= *BufferLength* | Data Truncated data Undefined | Length of data in characters Length of data in characters Undefined | n/a 01004 22003 |
+| SQL\_C\_STINYINT SQL\_C\_UTINYINT SQL\_C\_TINYINT SQL\_C\_SBIGINT SQL\_C\_UBIGINT SQL\_C\_SSHORT SQL\_C\_USHORT SQL\_C\_SHORT SQL\_C\_SLONG SQL\_C\_ULONG SQL\_C\_LONG SQL\_C\_NUMERIC | Data converted without truncation[a] Data converted with truncation of fractional digits[a] Conversion of data would result in loss of whole (as opposed to fractional) digits[a] | Data Truncated data Undefined | Size of the C data type Size of the C data type Undefined | n/a 01S07 22003 |
+| SQL\_C\_FLOAT SQL\_C\_DOUBLE | Data is within the range of the data type to which the number is being converted[a] Data is outside the range of the data type to which the number is being converted[a] | Data Undefined | Size of the C data type Undefined | n/a 22003 |
+| SQL\_C\_BIT | Data is 0 or 1[a] Data is greater than 0, less than 2, and not equal to 1[a] Data is less than 0 or greater than or equal to 2[a] | Data Truncated data Undefined | 1[b] 1[b] Undefined | n/a 01S07 22003 |
+| SQL\_C\_BINARY | Byte length of data <= *BufferLength* Byte length of data > *BufferLength* | Data Undefined | Length of data Undefined | n/a 22003 |
+| SQL\_C\_INTERVAL\_MONTH[c] SQL\_C\_INTERVAL\_YEAR[c] SQL\_C\_INTERVAL\_DAY[c] SQL\_C\_INTERVAL\_HOUR[c] SQL\_C\_INTERVAL\_MINUTE[c] SQL\_C\_INTERVAL\_SECOND[c] | Data not truncated Fractional seconds portion truncated Whole part of number truncated | Data Truncated data Undefined | Length of data in bytes Length of data in bytes Undefined | n/a 01S07 22015 |
+| SQL\_C\_INTERVAL\_YEAR\_TO\_MONTH SQL\_C\_INTERVAL\_DAY\_TO\_HOUR SQL\_C\_INTERVAL\_DAY\_TO\_MINUTE SQL\_C\_INTERVAL\_DAY\_TO\_SECOND SQL\_C\_INTERVAL\_HOUR\_TO\_MINUTE SQL\_C\_INTERVAL\_HOUR\_TO\_SECOND | Whole part of number truncated | Undefined | Undefined | 22015 |
+
+[a] The value of *BufferLength* is ignored for this conversion. The driver
+assumes that the size of \**TargetValuePtr* is the size of the C data type.
+
+[b] This is the size of the corresponding C data type.
+
+[c] This conversion is supported only for the exact numeric data types
+(SQL\_DECIMAL, SQL\_NUMERIC, SQL\_TINYINT, SQL\_SMALLINT, SQL\_INTEGER, and
+SQL\_BIGINT). It is not supported for the approximate numeric data types
+(SQL\_REAL, SQL\_FLOAT, or SQL\_DOUBLE).
+
+#### SQL_C_NUMERIC and SQLSetDescField
+
+Verbatim from the same page:
+
+> The [SQLSetDescField Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetdescfield-function?view=sql-server-ver17)
+> is required to perform manual binding with SQL\_C\_NUMERIC values. (Note that
+> SQLSetDescField was added in ODBC 3.0.) To perform manual binding, you must
+> first get the descriptor handle.
+
+The page's code sample then sets `SQL_DESC_TYPE` to `SQL_C_NUMERIC`,
+`SQL_DESC_PRECISION`, `SQL_DESC_SCALE`, and `SQL_DESC_DATA_PTR` through
+`SQLSetDescField`, with the comment "special processing required for NUMERIC
+to get right scale & precision". `SQLGetData` supplies no target precision or
+scale, so the host writes the source's digit count and scale 0.
+
+Applicable argument rules (from the table, its footnotes, and the SQLGetData
+digest above): `SQL_C_NUMERIC` is in the table's integer-target row;
+`BufferLength` is ignored for it; the indicator is the size of the C data type
+(`SQL_NUMERIC_STRUCT`, 19 bytes); untruncated data is n/a, a discarded fraction
+is `01S07`, and loss of whole digits is `22003`. The struct layout is the one
+already digested above: precision (1, driver-defined), signed scale (1), sign
+(1: 1 positive, 0 negative), and a 16-byte little-endian scaled integer. A
+character source that is not a valid numeric literal is `22018` (SQLGetData
+digest).
+
+### Unit-test contract (host-local, no replay scenario)
+
+This contract is implemented in the existing `mod tests` of
+`sdk/src/odbc/convert/numeric.rs`, driving
+`text_to_fixed(text, SQL_C_NUMERIC)` (and
+`to_numeric_struct(&SqlValue::Text(..))`, which must reach the same path). It is
+the whole fixture: there is no `ScenarioDefinition`, no capture, and no
+`PENDING_REPLAY` entry. The reference, not SQL Server, defines the expected
+values.
+
+1. **Magnitude width.** `SQL_NUMERIC_STRUCT` is 19 bytes: precision (byte 0),
+   signed scale (byte 1), sign (byte 2), and a 16-byte little-endian magnitude
+   (bytes 3..19). It holds up to 38 decimal digits (`10^38 - 1`). The current
+   character path routes through `parse_exact_decimal`, whose magnitude is
+   bounded by `i64` (19 digits); that bound must not bound `SQL_C_NUMERIC`.
+2. **Parse.** Parse the significant digits (leading zeros dropped; all-zero
+   text is zero) into `u128`. The accepted literal shape is unchanged from the
+   current character path: optional `+`/`-`, digits with an optional decimal
+   point, and an optional decimal exponent. Only the magnitude width changes.
+3. **Success shape.** A successful conversion returns exactly 19 bytes:
+   precision byte = the decimal digit count of the magnitude (1 for zero),
+   signed scale byte 0 (SQLGetData supplies no target scale), sign byte 1 for
+   non-negative and 0 for negative, and bytes 3..19 =
+   `magnitude.to_le_bytes()`.
+4. **Boundary.** 19-, 20-, and 38-digit magnitudes succeed, for example
+   `1234567890123456789`, `12345678901234567890`, and
+   `99999999999999999999999999999999999999` (`10^38 - 1`). Any significant
+   magnitude greater than `10^38 - 1` — equivalently 39 or more digits, for
+   example `100000000000000000000000000000000000000` (`10^38`) — is
+   SQL_ERROR/`22003`, even though `10^38` also fits `u128`.
+5. **Invalid text.** Non-numeric text stays SQL_ERROR/`22018`.
+6. **Fraction.** The target scale is 0, so a discarded fraction returns the
+   whole part with warning `01S07` (SQL_SUCCESS_WITH_INFO): `"1234.56"` →
+   magnitude 1234, precision 4, sign 1, scale 0, warning `01S07`.
+7. **Sign.** A negative value keeps the magnitude and sets the sign byte to 0:
+   `"-1234.56"` → magnitude 1234, precision 4, sign 0, scale 0, warning
+   `01S07`.
+8. **Scope guard.** The `i64`-bounded exact-decimal path stays for the integer
+   targets (`SQL_C_STINYINT` … `SQL_C_UBIGINT`) and the approximate targets
+   (`SQL_C_FLOAT`, `SQL_C_DOUBLE`); only `SQL_C_NUMERIC` gets the `u128` parse.
+   Existing expectations are unchanged: `"1234.56"` → `SQL_C_SLONG` 1234 with
+   `01S07`, `"1234.56"` → `SQL_C_STINYINT` `22003`, `"12x"` → `22018`, and
+   `character_numeric_text_handles_signs_and_exponents` keeps passing.
+
+### Expected unit-test outcomes
+
+Not replay scenarios: these are Rust `#[test]` cases. `val` below is the
+16-byte magnitude in bytes 3..19; the assertion is
+`encoded[3..19] == magnitude.to_le_bytes()`. Precision is byte 0, the signed
+scale byte is 0 always, and sign is byte 2.
+
+| Unit test | Input | Expected |
+|---|---|---|
+| `character_text_to_numeric_struct_keeps_full_precision` | `"1234567890123456789"` (19 digits) | SQL_SUCCESS; precision 19, sign 1, `val` = 1234567890123456789 |
+| same | `"12345678901234567890"` (20 digits) | SQL_SUCCESS; precision 20, sign 1, `val` = 12345678901234567890 |
+| same | `"99999999999999999999999999999999999999"` (`10^38 - 1`, 38 digits) | SQL_SUCCESS; precision 38, sign 1, `val` = 10^38 - 1 |
+| same | `"0"` | SQL_SUCCESS; precision 1, sign 1, `val` = 0 |
+| same | `"1234.56"` | SQL_SUCCESS_WITH_INFO/`01S07`; precision 4, sign 1, `val` = 1234 |
+| same | `"-1234.56"` | SQL_SUCCESS_WITH_INFO/`01S07`; precision 4, sign 0, `val` = 1234 |
+| `character_text_to_numeric_struct_rejects_more_than_38_digits` | `"100000000000000000000000000000000000000"` (`10^38`, 39 digits) | SQL_ERROR/`22003`; no output |
+| same or existing invalid-text test | `"12x"`, `""` | SQL_ERROR/`22018`; no output |
+| existing `character_numeric_text_parses_to_each_target` | `"1234.56"` → `SQL_C_SLONG`; → `SQL_C_STINYINT`; `"12x"` → `SQL_C_SLONG` | unchanged: 1234 + `01S07`; `22003`; `22018` |
+| existing `character_numeric_text_handles_signs_and_exponents` | `" -42 "`, `"1.5e2"`, `"1e3"` | unchanged |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new; this is a converter unit test.
+- Replay test location and scenario filter: none. The SQL Server baseline
+  replay (`cargo test -p flex-odbc-test-harness -- --test-threads=1` and
+  `--replay`), the golden set pin, and `PENDING_REPLAY` are unaffected.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Classification: host-local unit-test-only; no `replay`/`portability` value is
+  added because no `ScenarioDefinition` exists for this contract.
+- Validation: `cargo test -q -p flex-odbc --lib` (PowerShell) covers the
+  `numeric` module tests.
+- Close-out: the architect updates `docs/deferred.md` to mark the 2026-12-11
+  open item resolved; the tester does not edit it.
