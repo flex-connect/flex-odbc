@@ -1694,7 +1694,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   contract, the mapping table, and every host state are unchanged; no
   direct-FFI state is aligned to an unverified DM substitution.
 
-### 2026-12-11 — SAVEFILE secret omission is decided but not implemented — open
+### 2026-12-11 — SAVEFILE secret omission is decided but not implemented — resolved (2026-12-12 closeout)
 - Found by: architect, while writing ADR 0014
 - Observed: the host has no `SAVEFILE` special case. `OutConnectionString`
   echoes an application `PWD` (ADR 0005 §7) and redacts only
@@ -1711,6 +1711,13 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: implement the omission in the `SQLDriverConnect` echo path, add an
   SDK conformance case (and update the phase-8 auth-wire spec), and keep the
   default gate DM-free.
+- Resolved (2026-12-12): when the completed string carries `SAVEFILE`, the
+  echo omits the six reserved keys and every setup-schema secret keyword,
+  reading only the driver key's `SetupSchema` value with no DSN resolution and
+  no sidecar; a missing or unreadable schema still omits the reserved keys, and
+  the non-`SAVEFILE` echo is unchanged (`CertificatePassword` keeps its `***`
+  redaction). Covered by the phase-8 `auth-wire` unit and SDK conformance
+  tests; see `docs/test-specs/phase-8/auth-wire.md` §5.
 
 ### 2026-12-06 — `.claude/rules/odbc-behavior.md` is stale after the config-failure change — resolved (2026-12-09 closeout)
 - Found by: architect, while implementing `6-config-bad-driver-diagnostic`
