@@ -316,7 +316,7 @@ done.
 4. Never hand-edit `function-baselines.json`, `query-baselines.json`, or
    `test-data/expected/*.csv`. Change a scenario and re-capture.
 5. Never hand-edit `target/queue/tasks.json`. Use `-AddTask`, `-Checkpoint`,
-   `-SetLane`, `-Unblock`, and `-Remove`.
+   `-SetLane`, `-Block`, `-Done`, `-Unblock`, and `-Remove`.
 6. When a task blocks, read `last_error`, the progress events, and the log
    under `target/queue/logs/` before unblocking it.
 7. Keep the reference and the capture separate in your head. The reference

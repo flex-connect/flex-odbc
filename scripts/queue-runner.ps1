@@ -52,8 +52,9 @@ first-run real failures from retries and flakes.
 
 .NOTES
 `-QueueNumber 1|2` is required for a run, `-SetLane`, `-StopAfterCurrent`, and
-`-GracefullyStop`; `-Status`, `-Progress`, `-Unblock`, `-Remove`, `-Checkpoint`,
-and `-AddTask` work without it. Run `scripts/queue-planner.ps1` to plan.
+`-GracefullyStop`; `-Status`, `-Progress`, `-Unblock`, `-Block`, `-Done`,
+`-Remove`, `-Checkpoint`, and `-AddTask` work without it. Run
+`scripts/queue-planner.ps1` to plan.
 A run resolves lane N under `.worktrees\lane<N>` of the primary checkout.
 `-Status` lists unfinished tasks (pending, claimed, blocked); add `-All` to
 include finished tasks. `-Status -QueueNumber N` filters to one lane;
@@ -63,8 +64,12 @@ cross-lane edge list; without `-All` it shows unfinished tasks and the
 dependencies they transitively wait on.
 
 `-Remove <task-id>` takes the queue lock and drops a task record, refusing a
-claimed task and printing the removed status. It is the locked alternative to
-hand-editing `tasks.json`; use `-Unblock` to retry or `-SetLane` to move a task.
+claimed task and printing the removed status. `-Block <task-id> -Reason <text>`
+takes the lock and blocks a pending or blocked task with an `operator block:`
+marker that triage never retries; `-Done <task-id>` marks a pending or blocked
+task merged under the same lock. Both refuse a done or claimed task before
+writing. They are the locked alternatives to hand-editing `tasks.json`; use
+`-Unblock` to clear an operator block or retry, or `-SetLane` to move a task.
 
 `-AddTask <file>` reads one JSON task record and appends it under the queue
 lock, refusing an existing id, any status other than `pending`, and a `branch`
@@ -230,6 +235,8 @@ it to the task architect.
 .\scripts\queue-runner.ps1 -Progress
 .\scripts\queue-runner.ps1 -Progress -QueueNumber 1
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
+.\scripts\queue-runner.ps1 -Block 5-sqlgetcursornamew -Reason 'waiting on a decision'
+.\scripts\queue-runner.ps1 -Done 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
 .\scripts\queue-runner.ps1 -SetLane 5-sqlgetcursornamew -QueueNumber 2
 .\scripts\queue-runner.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder' -Notes 'gate green: 61 targets, 88 exports'
@@ -262,6 +269,9 @@ param(
     [switch]$Diagram,
     [switch]$Progress,
     [string]$Unblock,
+    [string]$Block,
+    [string]$Reason,
+    [string]$Done,
     [string]$Remove,
     [string]$SetLane,
     [string]$AddTask,
@@ -430,6 +440,43 @@ function Set-TaskCheckpoint($Task, [string]$Now, [string]$Event, [string]$Detail
         $Task | Add-Member -NotePropertyName notes -NotePropertyValue $Notes -Force
     }
     $Task | Add-Member -NotePropertyName claimed_at -NotePropertyValue $Now -Force
+}
+
+# An operator block and an operator done are explicit queue writes. The
+# transitions are pure and lock-free; the caller holds the queue lock, finds
+# the task, and saves the queue. An `operator block:` last_error marks the
+# block so triage never retries it; only -Unblock clears it.
+function Set-TaskBlocked($Task, [string]$Reason) {
+    if ([string]::IsNullOrWhiteSpace($Reason)) {
+        throw '-Block needs a non-empty -Reason.'
+    }
+    if ($Task.status -eq 'done') {
+        throw "Task '$($Task.id)' is done and cannot be blocked."
+    }
+    if ($Task.status -eq 'claimed') {
+        throw "Task '$($Task.id)' is claimed (attempt $($Task.attempts)); wait for the runner to release it before blocking it."
+    }
+    $Task.status = 'blocked'
+    $Task | Add-Member -NotePropertyName last_error -NotePropertyValue ("operator block: {0}" -f $Reason) -Force
+    $Task | Add-Member -NotePropertyName claimed_at -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName claimed_by_pid -NotePropertyValue $null -Force
+    Add-TaskProgressEvent $Task 'blocked' ("operator: {0}" -f $Reason)
+}
+
+function Set-TaskDone($Task, [string]$Now) {
+    if ($Task.status -eq 'done') {
+        throw "Task '$($Task.id)' is already done."
+    }
+    if ($Task.status -eq 'claimed') {
+        throw "Task '$($Task.id)' is claimed (attempt $($Task.attempts)); wait for the runner to release it before marking it done."
+    }
+    $Task.status = 'done'
+    $Task.stage = 'merged'
+    $Task | Add-Member -NotePropertyName last_error -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName claimed_at -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName claimed_by_pid -NotePropertyValue $null -Force
+    $Task | Add-Member -NotePropertyName finished_at -NotePropertyValue $Now -Force
+    Add-TaskProgressEvent $Task 'done' 'marked done by operator'
 }
 
 function Add-DeliveryProgress([string]$TaskId, [string]$Event, [string]$Detail) {
@@ -1047,6 +1094,8 @@ function Test-LastProgressTriage($Task) {
 
 function Test-TaskNeedsTriage($Task) {
     if ([string]$Task.status -ne 'blocked') { return $false }
+    # An operator block is never triaged; only -Unblock clears it.
+    if ([string]$Task.last_error -match '^operator block:') { return $false }
     -not (Test-LastProgressTriage $Task)
 }
 
@@ -3904,6 +3953,134 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-EarlyPrSubmit $early $true)) 'early-pr-submit' 'an already submitted task does not qualify'
     Write-Host 'PASS early-pr-submit'
 
+    # --- status-block ------------------------------------------------------
+    $blockTask = [pscustomobject]@{
+        id = 'block-me'; status = 'pending'; stage = 'fixture'; attempts = 2
+        claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 4242; last_error = $null
+    }
+    Set-TaskBlocked -Task $blockTask -Reason 'waiting on a spec'
+    Assert-TlEqual $blockTask.status 'blocked' 'status-block' 'a pending task becomes blocked'
+    Assert-TlEqual $blockTask.last_error 'operator block: waiting on a spec' 'status-block' 'the operator block prefix is recorded'
+    Assert-TlEqual $blockTask.claimed_at $null 'status-block' 'the claim timestamp is cleared'
+    Assert-TlEqual $blockTask.claimed_by_pid $null 'status-block' 'the claim pid is cleared'
+    Assert-TlEqual $blockTask.stage 'fixture' 'status-block' 'the stage is unchanged'
+    Assert-TlEqual $blockTask.attempts 2 'status-block' 'the attempt count is unchanged'
+    Assert-TlEqual (@($blockTask.progress).Count) 1 'status-block' 'one progress event is appended'
+    Assert-TlEqual $blockTask.progress[0].event 'blocked' 'status-block' 'the event is blocked'
+    Assert-TlEqual $blockTask.progress[0].detail 'operator: waiting on a spec' 'status-block' 'the detail names the operator reason'
+    Set-TaskBlocked -Task $blockTask -Reason 'still waiting'
+    Assert-TlEqual $blockTask.status 'blocked' 'status-block' 'a blocked task can be re-blocked'
+    Assert-TlEqual $blockTask.last_error 'operator block: still waiting' 'status-block' 're-blocking updates the reason'
+    Assert-TlEqual (@($blockTask.progress).Count) 2 'status-block' 're-blocking appends another event'
+    Write-Host 'PASS status-block'
+
+    # --- status-done -------------------------------------------------------
+    $doneTask = [pscustomobject]@{
+        id = 'done-me'; status = 'blocked'; stage = 'reviewed'; attempts = 2
+        claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 4242
+        last_error = 'operator block: waiting on a spec'
+    }
+    Set-TaskDone -Task $doneTask -Now '2026-12-11T00:02:00.0000000Z'
+    Assert-TlEqual $doneTask.status 'done' 'status-done' 'a blocked task can be marked done'
+    Assert-TlEqual $doneTask.stage 'merged' 'status-done' 'the stage is forced to merged'
+    Assert-TlEqual $doneTask.finished_at '2026-12-11T00:02:00.0000000Z' 'status-done' 'finished_at is the supplied time'
+    Assert-TlEqual $doneTask.last_error $null 'status-done' 'last_error is cleared'
+    Assert-TlEqual $doneTask.claimed_at $null 'status-done' 'the claim timestamp is cleared'
+    Assert-TlEqual $doneTask.claimed_by_pid $null 'status-done' 'the claim pid is cleared'
+    Assert-TlEqual (@($doneTask.progress).Count) 1 'status-done' 'one progress event is appended'
+    Assert-TlEqual $doneTask.progress[0].event 'done' 'status-done' 'the event is done'
+    Assert-TlTrue ([string]$doneTask.progress[0].detail).StartsWith('marked done by operator') 'status-done' 'the detail marks the operator action'
+    Write-Host 'PASS status-done'
+
+    # --- status-refused ----------------------------------------------------
+    function New-StatusTask([string]$Status) {
+        [pscustomobject]@{
+            id = 'refused'; status = $Status; stage = 'fixture'; attempts = 1
+            claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 4242; last_error = 'kept'
+        }
+    }
+    foreach ($case in @(
+            @{ Status = 'done'; Label = 'blocking a done task' },
+            @{ Status = 'claimed'; Label = 'blocking a claimed task' })) {
+        $refused = New-StatusTask $case.Status
+        $threw = $false
+        try { Set-TaskBlocked -Task $refused -Reason 'x' } catch { $threw = $true }
+        Assert-TlTrue $threw 'status-refused' $case.Label
+        Assert-TlEqual $refused.status $case.Status 'status-refused' ('the status is unchanged for ' + $case.Label)
+        Assert-TlEqual $refused.last_error 'kept' 'status-refused' ('last_error is unchanged for ' + $case.Label)
+        Assert-TlTrue (-not $refused.PSObject.Properties['progress']) 'status-refused' ('no progress is appended for ' + $case.Label)
+    }
+    foreach ($case in @(
+            @{ Status = 'done'; Label = 'marking a done task done' },
+            @{ Status = 'claimed'; Label = 'marking a claimed task done' })) {
+        $refused = New-StatusTask $case.Status
+        $threw = $false
+        try { Set-TaskDone -Task $refused -Now '2026-12-11T00:04:00.0000000Z' } catch { $threw = $true }
+        Assert-TlTrue $threw 'status-refused' $case.Label
+        Assert-TlEqual $refused.status $case.Status 'status-refused' ('the status is unchanged for ' + $case.Label)
+        Assert-TlEqual $refused.stage 'fixture' 'status-refused' ('the stage is unchanged for ' + $case.Label)
+        Assert-TlTrue (-not $refused.PSObject.Properties['finished_at']) 'status-refused' ('no finished_at is set for ' + $case.Label)
+    }
+    $emptyReason = New-StatusTask 'pending'
+    $threw = $false
+    try { Set-TaskBlocked -Task $emptyReason -Reason '   ' } catch { $threw = $true }
+    Assert-TlTrue $threw 'status-refused' 'an empty -Reason is refused'
+    Assert-TlEqual $emptyReason.status 'pending' 'status-refused' 'a refused empty reason leaves the status unchanged'
+    Assert-TlEqual $emptyReason.last_error 'kept' 'status-refused' 'a refused empty reason leaves last_error unchanged'
+    Write-Host 'PASS status-refused'
+
+    # --- operator-block-triage ---------------------------------------------
+    $operatorBlocked = [pscustomobject]@{ id = 'op'; status = 'blocked'; last_error = 'operator block: waiting on a spec'; progress = @() }
+    $runnerBlocked = [pscustomobject]@{ id = 'run'; status = 'blocked'; last_error = 'attempts exhausted'; progress = @() }
+    Assert-TlTrue (-not (Test-TaskNeedsTriage $operatorBlocked)) 'operator-block-triage' 'triage skips an operator block'
+    Assert-TlTrue (Test-TaskNeedsTriage $runnerBlocked) 'operator-block-triage' 'triage still handles a runner block'
+    Write-Host 'PASS operator-block-triage'
+
+    # --- status-cli --------------------------------------------------------
+    # Exercise the real -Block, -Done, and -Unblock paths against a throwaway
+    # queue, including a refused transition that must write nothing.
+    $statusDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-odbc-status-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $statusDir -Force | Out-Null
+    $statusQueue = Join-Path $statusDir 'tasks.json'
+    $statusJson = '{"version":1,"updated_at":"2026-12-10T00:00:00Z","tasks":[' +
+        '{"id":"status-cli","title":"status-cli","status":"pending","stage":"fixture","attempts":1,"queue":2,"last_error":null,"claimed_at":"2026-12-10T00:00:00Z","claimed_by_pid":4242},' +
+        '{"id":"already-done","title":"already-done","status":"done","stage":"merged","attempts":1,"queue":2,"finished_at":"2026-12-09T00:00:00Z"}]}'
+    [System.IO.File]::WriteAllText($statusQueue, $statusJson, [System.Text.UTF8Encoding]::new($false))
+    try {
+        & $PSCommandPath -Block 'status-cli' -Reason 'needs a decision' -QueuePath $statusQueue | Out-Null
+        $saved = Get-Content -Raw -LiteralPath $statusQueue | ConvertFrom-Json
+        $cliTask = @($saved.tasks | Where-Object { $_.id -eq 'status-cli' })[0]
+        Assert-TlEqual $cliTask.status 'blocked' 'status-cli' '-Block reaches the saved record'
+        Assert-TlEqual $cliTask.last_error 'operator block: needs a decision' 'status-cli' 'the saved record carries the operator prefix'
+        Assert-TlEqual $cliTask.claimed_at $null 'status-cli' '-Block clears the claim'
+        Assert-TlEqual $cliTask.progress[0].event 'blocked' 'status-cli' '-Block saves the progress event'
+
+        $threw = $false
+        try { & $PSCommandPath -Block 'already-done' -Reason 'x' -QueuePath $statusQueue | Out-Null } catch { $threw = $true }
+        Assert-TlTrue $threw 'status-cli' 'blocking a done task is refused'
+        $saved = Get-Content -Raw -LiteralPath $statusQueue | ConvertFrom-Json
+        $doneRecord = @($saved.tasks | Where-Object { $_.id -eq 'already-done' })[0]
+        Assert-TlEqual $doneRecord.status 'done' 'status-cli' 'a refused block writes nothing'
+
+        & $PSCommandPath -Done 'status-cli' -QueuePath $statusQueue | Out-Null
+        $saved = Get-Content -Raw -LiteralPath $statusQueue | ConvertFrom-Json
+        $cliTask = @($saved.tasks | Where-Object { $_.id -eq 'status-cli' })[0]
+        Assert-TlEqual $cliTask.status 'done' 'status-cli' '-Done reaches the saved record'
+        Assert-TlEqual $cliTask.stage 'merged' 'status-cli' '-Done forces the merged stage'
+        Assert-TlTrue ([bool]$cliTask.finished_at) 'status-cli' '-Done saves finished_at'
+        Assert-TlEqual $cliTask.last_error $null 'status-cli' '-Done clears last_error'
+        Assert-TlEqual (@($cliTask.progress | Where-Object { $_.event -eq 'done' }).Count) 1 'status-cli' '-Done saves the progress event'
+
+        & $PSCommandPath -Unblock 'status-cli' -QueuePath $statusQueue | Out-Null
+        $saved = Get-Content -Raw -LiteralPath $statusQueue | ConvertFrom-Json
+        $cliTask = @($saved.tasks | Where-Object { $_.id -eq 'status-cli' })[0]
+        Assert-TlEqual $cliTask.status 'pending' 'status-cli' '-Unblock clears an operator block'
+        Assert-TlEqual $cliTask.last_error $null 'status-cli' '-Unblock leaves no last_error'
+    } finally {
+        Remove-Item -Recurse -Force $statusDir
+    }
+    Write-Host 'PASS status-cli'
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -4226,6 +4403,37 @@ if ($Unblock) {
     return
 }
 
+if ($Block) {
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $Block
+        if (-not $task) { throw "No task with id '$Block'." }
+        Set-TaskBlocked -Task $task -Reason $Reason
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Host ("blocked {0}: {1}" -f $Block, $Reason)
+    return
+}
+
+if ($Done) {
+    $now = Get-UtcNow
+    $lock = Enter-QueueLock
+    try {
+        $queue = Read-Queue
+        $task = Find-Task $queue $Done
+        if (-not $task) { throw "No task with id '$Done'." }
+        Set-TaskDone -Task $task -Now $now
+        Save-Queue $queue
+    } finally {
+        $lock.Dispose()
+    }
+    Write-Host "done $Done"
+    return
+}
+
 if ($Remove) {
     $lock = Enter-QueueLock
     try {
@@ -4317,7 +4525,7 @@ if ($AddTask) {
 }
 
 if (-not $script:QueueNumberSet) {
-    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Status, -Progress, -Unblock, -Remove, -Checkpoint, -AddTask, or -SetLane for the other modes.'
+    throw '-QueueNumber 1 or 2 is required to run a lane. Use -Status, -Progress, -Unblock, -Block, -Done, -Remove, -Checkpoint, -AddTask, or -SetLane for the other modes.'
 }
 
 # A first Ctrl+C drains and a second aborts. The handler only sets flags and

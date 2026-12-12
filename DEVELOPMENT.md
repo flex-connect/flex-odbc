@@ -1032,8 +1032,9 @@ process on every machine:
   `scripts/check-audit-deliverable.ps1` is the deterministic guard, and
   `gate.ps1` runs it before the docs-only early return.
 - `scripts/queue-runner.ps1` — the durable task runner, in one or two lanes:
-  `-QueueNumber 1|2`, `-Status`, `-Unblock`, `-SetLane`, and the locked
-  `-Checkpoint`. `scripts/queue-planner.ps1` is the separate planning pass.
+  `-QueueNumber 1|2`, `-Status`, `-Unblock`, `-Block`, `-Done`, `-Remove`,
+  `-SetLane`, and the locked `-Checkpoint`. `scripts/queue-planner.ps1` is the
+  separate planning pass.
 - `docs/queue-progress.md` — the progress-event contract between the task
   architect and `scripts/queue-runner.ps1`.
 - `docs/queue-lanes.md` — the lane model, the shared absolute `-QueuePath` and
