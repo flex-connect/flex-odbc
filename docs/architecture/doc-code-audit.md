@@ -399,3 +399,172 @@ ignored (D23).
   tracked deliverable and doc edits after a passing guard (workflow change
   requested alongside this round).
 - Changed no source code, test, spec, baseline, or configuration.
+
+---
+
+# Documentation-versus-code audit — round 3 (2026-12-11)
+
+Base: `main` @ `dd801a79`, working tree clean. Inputs:
+`docs/architecture/doc-map.md` (691 claims, C1–C691) and
+`docs/architecture/doc-review.md` (stage 2). Scope: the current-facing
+documents in the cartographer's scope, including ADRs 0011–0014, the
+`.claude/agents`, `.claude/commands`, and `.claude/skills` files, and the
+sample/tooling READMEs. Docs only; no driver, wire, sample, or test code was
+changed.
+
+Counts: **2 carried open (D38, D41), 0 closed this run, 7 new, 0 newly
+disputed** — 7 doc-behind, 0 code issues; D14 remains historical. All 45 prior
+findings were re-verified: 40 fixed/resolved, D14 historical, D22 current,
+D23 not-reproduced, and D38/D41 still ambiguous (carried). The counter-round
+accepted all seven new findings and corrected the D48 README wording (the idle
+test is SDK-conformance, not a `--replay` scenario). No high or medium finding
+was withdrawn or left disputed, and no code finding was accepted, so no task
+was queued.
+
+## Prior findings (D1–D45)
+
+| ID | Status | Evidence |
+|---|---|---|
+| D1 | fixed | `README.md:35-46` is gRPC/TLS only. |
+| D2 | fixed | `sdk/abi-tests/exported-symbols.txt` has 89 SQL symbols, 30 wide. |
+| D3 | fixed | `BUILD.md:85-108` lists the stale keys as ignored unknowns. |
+| D4 | fixed | `BUILD.md:67` keeps the `dm-tier` check; `.github/workflows/ci.yml:377` defines it. |
+| D5 | fixed | No `sdk/src/supervisor.rs`; `sdk/src/ipc/mod.rs` declares gRPC ungated. |
+| D6 | fixed | `DEVELOPMENT.md:73-74` treats the three stale keys as ignored. |
+| D7 | fixed | `DEVELOPMENT.md:376` rejects `--grpc`; `test-harness/tests/cli_usage.rs` exists. |
+| D8 | fixed | `SQLCancel`/`SQLCancelHandle` at `exported-symbols.txt:39-40`. |
+| D9 | fixed | No sidecar Job Object or reuse text remains; the idle-status drift is D48. |
+| D10 | fixed | No 4-byte framing or spawn-at-alloc text. |
+| D11 | fixed | `CLAUDE.md:234-238` describes the channel lifecycle. |
+| D12 | fixed | `docs/grpc-deployment.md` is gRPC-only. |
+| D13 | fixed | `docs/architecture/agreed-findings.md:3,10` is the 2026-12-10 re-run. |
+| D14 | historical | `docs/architecture/grpc-runtime-spike.md:3-5` is a dated 2026-12-07 spike. |
+| D15 | fixed | `.claude/rules/wire-protocol.md:18-24` states no frame prefix. |
+| D16 | fixed | `.claude/rules/odbc-behavior.md:15-44` lists 30 wide forms; counts 30/89. |
+| D17 | fixed | `docs/roadmap.md:11` states 89 entrypoints. |
+| D18 | fixed | `docs/roadmap.md:11-25` includes descriptor and row-wise/array work. |
+| D19 | fixed | `docs/roadmap.md:488-490` records Phase 9 implemented. |
+| D20 | fixed | `docs/roadmap.md:902` records gRPC-only Phase 7. |
+| D21 | fixed | Pipe-era transport bullets are gone; `docs/deferred.md:4696` is pre-quoting. |
+| D22 | current | Queue docs describe tooling mechanics only; no driver/transport contradiction. |
+| D23 | not-reproduced | `git ls-files docs/architecture/code-map.md docs/architecture/design-review.md` returns nothing. |
+| D24 | fixed | `README.md:49-51`; `sdk/src/odbc/auth.rs:303-314`. |
+| D25 | fixed | `docs/sidecar-guide.md:166,177,331`. |
+| D26 | fixed | `.claude/rules/wire-protocol.md:31-32,75,90-98`. |
+| D27 | fixed | `.claude/rules/odbc-behavior.md` `SQLRowCount` carries `affected_rows_unavailable`/`-1`. |
+| D28 | fixed | `sdk/src/odbc/ffi/env.rs:236-243,291-295` return `HYC00`. |
+| D29 | fixed | `docs/deferred.md:638` resolved; `docs/adr/0009-data-source-auth.md:1382`. |
+| D30 | fixed | `BUILD.md:75-77` key follows `lpszDriver`/`DRIVER`/DSN `Driver=`. |
+| D31 | fixed (re-drifted) | The round-2 table is present; new staleness is D49. |
+| D32 | fixed | `docs/sidecar-guide.md:518-522`. |
+| D33 | fixed | `docs/sidecar-guide.md:450,497`. |
+| D34 | fixed | `scripts/build-sdk.ps1:12-63` has no `-TlsCa`. |
+| D35 | fixed | `docs/odbc-support.md:81`. |
+| D36 | fixed | `docs/grpc-deployment.md` has no pipe-wire bullet. |
+| D37 | fixed (partial) | Nine agents, four skills, `gate.ps1`; new counts are D51/D52. |
+| D38 | ambiguous | `sdk/src/platform.rs:832,854` accepts `REG_EXPAND_SZ`; `BUILD.md:85` requires `REG_SZ`. |
+| D39 | fixed | `docs/odbcinst-config-plan.md:9-11` carries the superseded note. |
+| D40 | fixed | `docs/roadmap.md:22-24` lists the four catalog families with `W`. |
+| D41 | ambiguous | `docs/adr/0003-odbc-object-model.md:29` says no `Query` object while `:68-69` introduces one; no `struct Query` in `sdk/src`. |
+| D42 | fixed | `DEVELOPMENT.md:1022-1026` lists the cartographer/evaluator agents and four skills. |
+| D43 | fixed | `.claude/rules/wire-protocol.md:31-34,40,58-76`. |
+| D44 | fixed | `.claude/rules/odbc-behavior.md` closes both paths with `free_cursor`, has the `SQLMoreResults` bullet, and uses 61 ids/89 symbols. |
+| D45 | fixed | `.claude/rules/odbc-behavior.md` states the ADR 0012 split for both attribute entrypoints. |
+
+## Doc updates applied
+
+| ID | Doc file:line | Stale claim | Code evidence | Fix applied |
+|---|---|---|---|---|
+| D46 | `docs/sidecar-guide.md:490-493` | an absent `Result` on a catalog call means no columns | `sdk/src/odbc/ffi/statement.rs:58-76` (`install_catalog_reply`) posts `HY000` and returns `SQL_ERROR` | split the sentence: prepare/execute means no columns; a catalog call is malformed and `SQL_ERROR`/`HY000`; a missing `Page` with a present `Result` is a valid empty first page |
+| D47 | `docs/conformance-matrix.md:165-167` | malformed-success catalog replies are "not yet hardened" | `sdk/src/odbc/ffi/statement.rs:58-76`; `docs/deferred.md:1847-1874` resolves it 2026-12-11 | removed the stale reference cross-check bullet |
+| D48 | `README.md:106`; `DEVELOPMENT.md:996-998`; `CLAUDE.md:237-238` | idle channel reuse/shutdown (#22) is not covered / is a follow-up | `sdk/src/config.rs:33-38,428-432`; `sdk/src/odbc/handles/channel.rs`; `test-harness/tests/grpc_idle_reuse.rs`; `docs/roadmap.md:571-581,902` | README says it is covered by the SDK conformance tier, not `--replay`; removed the DEVELOPMENT "not covered" bullet; CLAUDE follow-ups now Linux (#4) and async only |
+| D49 | `DEVELOPMENT.md:314,316,370,379,380` | test counts 871/140/55/168/135 | measured at `dd801a79`: 880 / 143 / 61 / 169 / 140; ABI 134 and setup 22 unchanged | table regenerated |
+| D50 | `tools/client-simulator/README.md:177` | ANSI exports "53 of 82" | `sdk/abi-tests/exported-symbols.txt`: 89 symbols, 59 not ending `W`, 16 `direct` | "(59 of 89)"; the 16 is unchanged |
+| D51 | `docs/ai-assisted-development.md:358` | "eleven ADRs" | `docs/adr/` has 14 files (0001–0014) | "fourteen ADRs" |
+| D52 | `docs/ai-assisted-development.md:340` | "about 3,900 lines" | `scripts/queue-runner.ps1` is 4,379 non-blank lines (4,749 total); `queue-planner.ps1` is 85 | "about 4,400 lines" |
+
+## Code issues (accepted)
+
+None. Neither stage classified a code-deviation finding; D38 and D41 are
+questions, not accepted code issues. No task was queued.
+
+## Disputed — human decision required
+
+### D38 — is `REG_EXPAND_SZ` part of the driver-key contract?
+
+- **Document:** `BUILD.md:85` and `DEVELOPMENT.md:68` say every value is
+  `REG_SZ`; ADR 0007 decision 1a (`docs/adr/0007-grpc-transport.md:82,119`)
+  says `REG_SZ`.
+- **Code:** `sdk/src/platform.rs:832,854` accepts and expands `REG_EXPAND_SZ`;
+  `docs/sidecar-guide.md:554-555` documents both.
+- **Question:** Is `REG_EXPAND_SZ` part of the supported driver-key contract
+  (then ADR 0007 decision 1a and BUILD/DEVELOPMENT must say so), or is `REG_SZ`
+  the contract and `sdk/src/platform.rs:832-858` the defect?
+- **Status:** carried from round 2; both stages agree it is ambiguous and no
+  document edit was applied.
+
+### D41 — does ADR 0003 require a distinct `Query` type?
+
+- **Document:** `docs/adr/0003-odbc-object-model.md:29` says there is no
+  `Query` object, while `:66-89` (decision 2) names one that owns the SQL text
+  and the Direct/Prepared/Executed lifecycle; `CLAUDE.md:259-264` repeats the
+  claim.
+- **Code:** there is no `Query` type in `sdk/src`; `Statement` holds the
+  prepared state (`sdk/src/odbc/handles/statement.rs:391,405-412,603-706`).
+  `ResultSet`, `Cursor`, and `Descriptor` exist.
+- **Question:** Does ADR 0003 decision 2 require a distinct `Query` type, or is
+  the prepared/executed state on `Statement` an acceptable implementation? If a
+  type is required, the smallest fix is to extract the query state into a
+  `Query` owned by `Statement`; if not, mark the ADR wording as design intent.
+  The ADR is also internally inconsistent between `:29` and `:68-69`, which
+  must be reconciled either way.
+- **Status:** carried from round 2; both stages agree it is ambiguous and no
+  document edit was applied.
+
+## Withdrawn (low, with evidence)
+
+None. No finding was withdrawn, and no low finding was rejected.
+
+## Rejected / historical
+
+- D14 remains historical: `docs/architecture/grpc-runtime-spike.md:3-5` is an
+  explicitly dated 2026-12-07 spike; no action.
+- ADR 0011 scope correction (not a finding): `docs/adr/0011-data-source-integrated-auth.md:3`
+  is Proposed and `:559` says "Proposed; not implemented", so the map's
+  C209–C218 are current-facing design, not normative. The ADR text is correct;
+  no document edit was applied.
+
+## Not audited
+
+The dated snapshots and frozen artifacts stay out of scope:
+`docs/architecture/grpc-runtime-spike.md`, `agreed-findings.md`, `code-map.md`,
+`design-review.md`, `doc-map.md`, `doc-review.md`, and this deliverable itself;
+`docs/claude-code-token-tuning*.md`, `docs/token-usage-baseline.md`,
+`docs/security-review.md`, `docs/ipc-spine-fixes-plan.md`,
+`docs/setup-dialog-plan.md`, `docs/spec-precedence-audit.md`, and
+`docs/power-bi-connector-oauth-discovery.md`; the 130 frozen test specs,
+`test-data/**`, and `tools/sqlserver-baseline/**`. `docs/architecture/code-map.md`
+and `design-review.md` remain untracked and ignored (D23).
+
+## Suggested order
+
+1. **D38 and D41** — human decisions; carried and still gating any follow-up.
+2. **D46 and D47** — the sidecar catalog contract; fixed this round.
+3. **D48** — the idle reuse status across README/DEVELOPMENT/CLAUDE; fixed
+   this round.
+4. **D49 and D50** — count tables a contributor reads; fixed this round.
+5. **D51 and D52** — low counts in the AI-assisted guide; fixed this round.
+
+## Changes in this round
+
+- Applied the seven accepted doc-behind fixes across `README.md`,
+  `DEVELOPMENT.md`, `CLAUDE.md`, `docs/sidecar-guide.md`,
+  `docs/conformance-matrix.md`, `docs/ai-assisted-development.md`, and
+  `tools/client-simulator/README.md`.
+- Re-verified D1–D45: 40 fixed/resolved, D14 historical, D22 current, D23
+  not-reproduced, and D38/D41 carried ambiguous.
+- The counter-round accepted all seven new findings; for D48 it corrected the
+  README fix to name the SDK conformance tier rather than `--replay`.
+- No `docs/deferred.md` entry was closed or added: D46/D47's entry was already
+  resolved, and D38/D41 stay recorded in this deliverable.
+- Changed no source code, test, spec, baseline, or configuration.

@@ -311,9 +311,9 @@ The test tiers are:
 
 | Tier | Location | Tests | Scope |
 |---|---|---:|---|
-| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 871 | One module, including private items |
+| Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 880 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
-| Unit | `samples/rust-sample/src/**` | 140 | CSV backend, data parsing, envelope handling, parameter substitution |
+| Unit | `samples/rust-sample/src/**` | 143 | CSV backend, data parsing, envelope handling, parameter substitution |
 | Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 102 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 14 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 15 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
@@ -367,7 +367,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/setup_config_dsn.rs` | 37 | `ConfigDSN` add/configure/remove, scope, request precedence, provider modes, secrets, `flags.test`, and the non-null-`HWND` dialog with scripted overwrite/remove confirmations |
 | SDK conformance | `test-harness/tests/setup_connection_tester.rs` | 5 | The dialog's `HostConnectionTester` against the mock: one spawn per Test, reaping on success/failure, inline discovery/spawn failures, and the no-write guarantee |
 | SDK conformance | `test-harness/tests/dm_cli.rs` | 9 | Hermetic `--dm`/`--dsn` usage validation; no Driver Manager load and no registry access |
-| SDK conformance | `test-harness/tests/connection_driver_connect_prompt.rs` | 55 | `SQLDriverConnect` prompting: completion modes, DSN resolution, and scripted dialogs |
+| SDK conformance | `test-harness/tests/connection_driver_connect_prompt.rs` | 61 | `SQLDriverConnect` prompting: completion modes, DSN resolution, and scripted dialogs |
 | SDK conformance | `test-harness/tests/ipc_deadline.rs` | 5 | Per-request deadlines: login/query/connection timeout expiry and session fate |
 | SDK conformance | `test-harness/tests/teardown_deadline.rs` | 4 | The fixed teardown deadline bounds `free_stmt`, `free_connect`, and disconnect notifications |
 | SDK conformance | `test-harness/tests/grpc_fixture.rs` | 9 | The gRPC mock-sidecar fixture: lifecycle, listening line, token/CA gate, and SQLSTATE switches |
@@ -376,8 +376,8 @@ The test tiers are:
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 33 | Trace parsing, fixture building, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 9 | Synthetic interleaved trace and hermetic Power BI fixture replay |
-| C# sample | `samples/csharp-sample/test` | 168 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
-| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 135 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
+| C# sample | `samples/csharp-sample/test` | 169 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
+| Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 140 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 89 exports to the SQLSTATEs and
 argument rules the host enforces and to the test of record that asserts them.
@@ -993,9 +993,6 @@ response to exercise the mid-session `08001` paths.
 
 - ODBC asynchronous execution (`SQL_ATTR_ASYNC_ENABLE`, `SQL_STILL_EXECUTING`,
   `SQLCompleteAsync`).
-- Idle channel reuse and idle shutdown
-  ([issue #22](https://github.com/flex-connect/flex-odbc/issues/22),
-  ADR 0001).
 - gRPC deployment automation: the transport, TLS/mTLS/token client,
   Rust/C#/Java server SDKs, end-to-end conformance, and the operator guide
   ([docs/grpc-deployment.md](docs/grpc-deployment.md)) are landed. Endpoint

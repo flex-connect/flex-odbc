@@ -488,8 +488,10 @@ SQLSTATE ownership is split:
   `08S01` and shuts the session down.
 - The host maps a well-formed reply of the wrong shape, a cell that violates
   its type family, or a missing `describe_param` or `get_info` payload to
-  `HY000`. An absent `Result` on prepare, execute, or a catalog call means no
-  columns. An `alloc_connect` reply whose `connection_id` is 0 is `08001`.
+  `HY000`. An absent `Result` on `prepare` or `execute` means no columns; on a
+  sidecar-backed catalog call it is malformed and maps to `SQL_ERROR`/`HY000`.
+  A missing `Page` with a present `Result` is a valid empty first page. An
+  `alloc_connect` reply whose `connection_id` is 0 is `08001`.
 
 `affected_rows` is optional. Send it for a searched `UPDATE`, `INSERT`, or
 `DELETE` so `SQLRowCount` reports the count; the host rejects a value that
