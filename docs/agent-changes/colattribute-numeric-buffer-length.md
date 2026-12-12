@@ -40,8 +40,8 @@ host-local ..." and the following "Character fields use
   field ignores it in both forms; `:2899-2903` states the same contract.
 - `test-harness/tests/statement_col_attribute.rs:9-11` pins "a negative buffer
   is `HY090` for a character field but ignored for a numeric field".
-  `sdk/abi-tests/tests/statement.rs:1769-1777` pins the ANSI numeric-field
-  negative buffer succeeding, and `:2257-2265` pins the same for the wide
+  `sdk/abi-tests/tests/statement.rs:1769-1783` pins the ANSI numeric-field
+  negative buffer succeeding, and `:2257-2271` pins the same for the wide
   form.
 - `docs/test-specs/phase-1/sql-col-attribute.md:415-420` already carries the
   qualified rule ("A negative `BufferLength` on a character field is
