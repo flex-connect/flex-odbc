@@ -34,6 +34,16 @@ LEGACY_MAVEN_INSTALL_DIR = r"C:\Program Files\Maven"
 
 DOCKER_IMAGE = "mcr.microsoft.com/mssql/server:2022-latest"
 
+# Matches the preference order in tools/sqlserver-baseline/Drivers.cs; the
+# baseline loader connects through the first installed driver.
+SQL_SERVER_ODBC_DRIVERS = (
+    "ODBC Driver 18 for SQL Server",
+    "ODBC Driver 17 for SQL Server",
+    "SQL Server",
+)
+
+BASELINE_TOOL_PROJECT = os.path.join(REPO_ROOT, "tools", "sqlserver-baseline")
+
 
 def run_command(cmd, info_msg=None, cwd=None):
     if info_msg:
@@ -446,6 +456,75 @@ def deploy_sql_server(docker, container_name="sql_server_dev"):
     return False
 
 
+def find_dotnet():
+    """Return the dotnet executable path, checking PATH before Program Files."""
+    found = shutil.which("dotnet")
+    if found:
+        return found
+    candidate = os.path.join(
+        os.environ.get("ProgramFiles", r"C:\Program Files"), "dotnet", "dotnet.exe"
+    )
+    return candidate if os.path.exists(candidate) else None
+
+
+def sql_server_odbc_driver():
+    """Return an installed SQL Server ODBC driver name, or None."""
+    if winreg is None:
+        return None
+    try:
+        with winreg.OpenKey(
+            winreg.HKEY_LOCAL_MACHINE,
+            r"SOFTWARE\ODBC\ODBCINST.INI\ODBC Drivers",
+        ) as key:
+            installed = set()
+            index = 0
+            while True:
+                try:
+                    installed.add(winreg.EnumValue(key, index)[0].lower())
+                except OSError:
+                    break
+                index += 1
+    except OSError:
+        return None
+
+    for name in SQL_SERVER_ODBC_DRIVERS:
+        if name.lower() in installed:
+            return name
+    return None
+
+
+def load_baseline_fixture(dotnet):
+    """Create flex_odbc_test and load its fixture through the baseline tool."""
+    print("🚀 Loading the SQL Server baseline fixture...")
+    result = subprocess.run(
+        [
+            dotnet,
+            "run",
+            "--project",
+            BASELINE_TOOL_PROJECT,
+            "-c",
+            "Release",
+            "--",
+            "load",
+        ],
+        capture_output=True,
+        text=True,
+        cwd=REPO_ROOT,
+    )
+    if result.returncode != 0:
+        details = (result.stderr or result.stdout or "").strip()
+        print(f"❌ Baseline fixture load failed (exit {result.returncode}): {details}")
+        print("   Fix the error above, then re-run setup-env.py --with-sqlserver.")
+        return False
+
+    summary = [line for line in (result.stdout or "").splitlines() if line.strip()]
+    if summary:
+        print(f"✅ Baseline fixture loaded: {summary[-1]}")
+    else:
+        print("✅ Baseline fixture loaded.")
+    return True
+
+
 def install_dev_stack(with_sqlserver=False):
     failures = []
 
@@ -469,11 +548,31 @@ def install_dev_stack(with_sqlserver=False):
         failures.append("Maven")
     sync_visual_studio_workloads()
 
-    # 3. Optional database container for the C# sample and SQL Server baselines
+    # 3. Optional SQL Server capture environment: the container plus the fixture
+    #    that tools/sqlserver-baseline captures against. The tool owns the schema
+    #    and data, so this only drives its `load` command.
     if with_sqlserver:
         docker = ensure_docker()
         if not docker or not deploy_sql_server(docker):
             failures.append("Docker Desktop / SQL Server")
+        else:
+            driver = sql_server_odbc_driver()
+            dotnet = find_dotnet()
+            if not driver:
+                print(
+                    "❌ No SQL Server ODBC driver was found (ODBC Driver 18/17 or "
+                    "the legacy 'SQL Server' driver). Install one, then re-run "
+                    "setup-env.py --with-sqlserver to load the fixture."
+                )
+                failures.append("SQL Server ODBC driver / baseline fixture")
+            elif not dotnet:
+                print(
+                    "❌ dotnet was not found. Install the .NET 10 SDK, then "
+                    "re-run setup-env.py --with-sqlserver to load the fixture."
+                )
+                failures.append("SQL Server baseline fixture")
+            elif not load_baseline_fixture(dotnet):
+                failures.append("SQL Server baseline fixture")
 
     print("\n" + "=" * 40)
     if failures:
@@ -489,6 +588,7 @@ def install_dev_stack(with_sqlserver=False):
     print("1. RESTART your terminal (to refresh PATH/JAVA_HOME/CARGO).")
     print(r"2. Build and test: .\scripts\test.ps1")
     print(r"3. Optional SQL Server: py .\scripts\setup-env.py --with-sqlserver")
+    print("   (starts sql_server_dev and loads the flex_odbc_test fixture)")
     print("=" * 40)
     return True
 
