@@ -17,9 +17,11 @@
 //! - a forwarded identifier is [`AttributeError::Unknown`] here, so the FFI
 //!   adapter sends it to the sidecar instead.
 //!
-//! `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_ROW_ARRAY_SIZE` are the stored attributes
-//! with behavior: the cursor returns at most the row limit per result set and
-//! each fetch consumes up to the array size rows.
+//! `SQL_ATTR_MAX_ROWS`, `SQL_ATTR_KEYSET_SIZE`, and `SQL_ATTR_ROW_ARRAY_SIZE`
+//! are the stored attributes with behavior: the cursor returns at most the row
+//! limit per result set, a keyset size is substituted with 0 while a cursor is
+//! open, and each fetch consumes up to the array size rows. Both substituted
+//! values are restored when the cursor closes.
 
 use std::sync::atomic::{AtomicIsize, AtomicUsize, Ordering};
 use std::time::Duration;
@@ -174,7 +176,17 @@ pub(crate) fn set_rows_fetched_ptr(ird: &Descriptor, pointer: usize) {
 
 /// The statement attributes the host can honor or report.
 pub struct StatementAttributes {
+    /// The effective `SQL_ATTR_MAX_ROWS` limit the open cursor was installed
+    /// with; 0 means unlimited.
     max_rows: AtomicUsize,
+    /// The application's last requested `SQL_ATTR_MAX_ROWS`, restored in place
+    /// of the open-cursor substitute when the cursor closes.
+    requested_max_rows: AtomicUsize,
+    /// The effective `SQL_ATTR_KEYSET_SIZE`; always 0 while a cursor is open.
+    keyset_size: AtomicUsize,
+    /// The application's last requested `SQL_ATTR_KEYSET_SIZE`, restored when
+    /// the cursor closes and re-substituted when the next cursor opens.
+    requested_keyset_size: AtomicUsize,
     retrieve_data: AtomicIsize,
     /// The effective cursor type (forward-only or static). A static request is
     /// stored only when the connected sidecar advertises support (ADR 0010
@@ -211,6 +223,9 @@ impl StatementAttributes {
     pub fn new() -> Self {
         Self {
             max_rows: AtomicUsize::new(0),
+            requested_max_rows: AtomicUsize::new(0),
+            keyset_size: AtomicUsize::new(0),
+            requested_keyset_size: AtomicUsize::new(0),
             retrieve_data: AtomicIsize::new(SQL_RD_ON),
             cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
             requested_cursor_type: AtomicIsize::new(SQL_CURSOR_FORWARD_ONLY),
@@ -230,6 +245,7 @@ impl StatementAttributes {
         matches!(
             attribute,
             SQL_ATTR_MAX_ROWS
+                | SQL_ATTR_KEYSET_SIZE
                 | SQL_ATTR_QUERY_TIMEOUT
                 | SQL_ATTR_RETRIEVE_DATA
                 | SQL_ATTR_CURSOR_TYPE
@@ -294,29 +310,36 @@ impl StatementAttributes {
         }
     }
 
-    /// Restore the application's requested cursor and concurrency values in
-    /// place of a `01S02` substitute when the cursor closes (ADR 0010
-    /// decision 2).
+    /// Restore the application's requested cursor, concurrency, row-limit, and
+    /// keyset values in place of their `01S02` substitutes when the cursor
+    /// closes (ADR 0010 decision 2, ADR 0012 decision 2).
     pub fn restore_requested(&self) {
         let requested = self.requested_cursor_type.load(Ordering::Acquire);
         self.cursor_type.store(requested, Ordering::Release);
-        match requested {
-            SQL_CURSOR_STATIC => {
-                self.scrollable.store(SQL_SCROLLABLE, Ordering::Release);
-                self.sensitivity
-                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-            }
-            _ => {
-                self.scrollable.store(SQL_NONSCROLLABLE, Ordering::Release);
-            }
+        if requested == SQL_CURSOR_STATIC {
+            self.scrollable.store(SQL_SCROLLABLE, Ordering::Release);
+            self.sensitivity
+                .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+        } else {
+            self.scrollable.store(SQL_NONSCROLLABLE, Ordering::Release);
         }
         self.concurrency.store(
             self.requested_concurrency.load(Ordering::Acquire),
             Ordering::Release,
         );
+        self.max_rows.store(
+            self.requested_max_rows.load(Ordering::Acquire),
+            Ordering::Release,
+        );
+        self.keyset_size.store(
+            self.requested_keyset_size.load(Ordering::Acquire),
+            Ordering::Release,
+        );
     }
 
-    /// Apply the `01S02` concurrency substitute for a cursor that is opening.
+    /// Apply the `01S02` substitutes for a cursor that is opening: the
+    /// concurrency falls back to what this driver supports, and a requested
+    /// keyset size is substituted with 0 because this driver has no keyset.
     /// The reference validates the requested value at execution time, so a
     /// value restored when the previous cursor closed is substituted again for
     /// this cursor's lifetime.
@@ -339,6 +362,15 @@ impl StatementAttributes {
             _ => requested,
         };
         self.concurrency.store(effective, Ordering::Release);
+        let requested_keyset = self.requested_keyset_size.load(Ordering::Acquire);
+        self.keyset_size.store(
+            if requested_keyset > 0 {
+                0
+            } else {
+                requested_keyset
+            },
+            Ordering::Release,
+        );
     }
 
     /// The effective `SQL_ATTR_CONCURRENCY` value.
@@ -359,11 +391,69 @@ impl StatementAttributes {
         );
     }
 
+    /// Apply the effective cursor type and implied sensitivity for a
+    /// requested cursor type, substituting a requested keyset-driven,
+    /// dynamic, or unsupported static cursor (ADR 0010 decision 2).
+    fn apply_cursor_type(&self, requested: isize, static_supported: bool) -> AttributeSet {
+        match requested {
+            SQL_CURSOR_FORWARD_ONLY => {
+                self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
+                AttributeSet::Applied
+            }
+            SQL_CURSOR_STATIC if static_supported => {
+                self.set_effective_cursor_type(SQL_CURSOR_STATIC);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                AttributeSet::Applied
+            }
+            SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => {
+                // Keyset-driven and dynamic substitute static when the sidecar
+                // supports it; everything falls back to forward-only
+                // otherwise (ADR 0010 decision 1).
+                let effective = if static_supported {
+                    SQL_CURSOR_STATIC
+                } else {
+                    SQL_CURSOR_FORWARD_ONLY
+                };
+                self.set_effective_cursor_type(effective);
+                self.sensitivity.store(
+                    if effective == SQL_CURSOR_STATIC {
+                        SQL_SENSITIVITY_INSENSITIVE
+                    } else {
+                        SQL_SENSITIVITY_UNSPECIFIED
+                    },
+                    Ordering::Release,
+                );
+                AttributeSet::Substituted(
+                    "the requested scrollable cursor is not implemented; the cursor type is substituted",
+                )
+            }
+            _ => {
+                self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
+                AttributeSet::Applied
+            }
+        }
+    }
+
+    /// Re-apply the effective cursor type for a cursor opening from the
+    /// application's requested value, which a close restored. A requested
+    /// keyset-driven, dynamic, or unsupported static cursor substitutes again
+    /// for the new cursor's lifetime.
+    pub fn substitute_cursor_type_for_open_cursor(&self, static_supported: bool) {
+        let requested = self.requested_cursor_type.load(Ordering::Acquire);
+        self.apply_cursor_type(requested, static_supported);
+    }
+
     /// Record one attribute. `value` is the application's `ValuePtr` cast to an
     /// integer. A static cursor request is substituted with forward-only
     /// because this entry point does not know the sidecar capability.
-    pub fn set(&self, attribute: SQLINTEGER, value: isize) -> Result<AttributeSet, AttributeError> {
-        self.set_with_capability(attribute, value, false)
+    pub fn set(
+        &self,
+        attribute: SQLINTEGER,
+        value: isize,
+        cursor_open: bool,
+    ) -> Result<AttributeSet, AttributeError> {
+        self.set_with_capability(attribute, value, false, cursor_open)
     }
 
     /// Record one attribute, with the connected sidecar's static-cursor
@@ -375,8 +465,9 @@ impl StatementAttributes {
         attribute: SQLINTEGER,
         value: isize,
         static_supported: bool,
+        cursor_open: bool,
     ) -> Result<AttributeSet, AttributeError> {
-        self.set_with_cursor_capabilities(attribute, value, static_supported, false)
+        self.set_with_cursor_capabilities(attribute, value, static_supported, false, cursor_open)
     }
 
     /// Record one attribute with both cursor capabilities: `static_supported`
@@ -388,6 +479,7 @@ impl StatementAttributes {
         value: isize,
         static_supported: bool,
         bookmarks_supported: bool,
+        cursor_open: bool,
     ) -> Result<AttributeSet, AttributeError> {
         self.set_with_all_cursor_capabilities(
             attribute,
@@ -395,6 +487,7 @@ impl StatementAttributes {
             static_supported,
             bookmarks_supported,
             false,
+            cursor_open,
         )
     }
 
@@ -403,6 +496,11 @@ impl StatementAttributes {
     /// `SQL_ATTR_USE_BOOKMARKS` (ADR 0010 decision 12), and
     /// `static_supported && set_pos_supported` gates `SQL_CONCUR_LOCK` (ADR
     /// 0010 decision 13).
+    ///
+    /// `cursor_open` is true when a cursor is open on the statement. It makes
+    /// `SQL_ATTR_MAX_ROWS` and `SQL_ATTR_KEYSET_SIZE` record only the
+    /// application's request while the open cursor keeps its installed
+    /// effective limit and keyset substitute.
     pub fn set_with_all_cursor_capabilities(
         &self,
         attribute: SQLINTEGER,
@@ -410,6 +508,7 @@ impl StatementAttributes {
         static_supported: bool,
         bookmarks_supported: bool,
         set_pos_supported: bool,
+        cursor_open: bool,
     ) -> Result<AttributeSet, AttributeError> {
         match attribute {
             SQL_ATTR_MAX_ROWS => {
@@ -418,8 +517,43 @@ impl StatementAttributes {
                         "SQL_ATTR_MAX_ROWS must not be negative".to_owned(),
                     ));
                 }
-                self.max_rows.store(value as usize, Ordering::Release);
-                Ok(AttributeSet::Applied)
+                self.requested_max_rows
+                    .store(value as usize, Ordering::Release);
+                if cursor_open {
+                    // The open cursor keeps the limit it was installed with;
+                    // the request applies to later result sets and is restored
+                    // when this cursor closes.
+                    Ok(AttributeSet::Substituted(
+                        "Option value changed: the open cursor keeps its row limit",
+                    ))
+                } else {
+                    self.max_rows.store(value as usize, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                }
+            }
+            SQL_ATTR_KEYSET_SIZE => {
+                if value < 0 {
+                    return Err(AttributeError::InvalidValue(
+                        "SQL_ATTR_KEYSET_SIZE must not be negative".to_owned(),
+                    ));
+                }
+                self.requested_keyset_size
+                    .store(value as usize, Ordering::Release);
+                if value == 0 {
+                    self.keyset_size.store(0, Ordering::Release);
+                    Ok(AttributeSet::Applied)
+                } else {
+                    // This driver has no keyset, so positively sized cursors
+                    // are substituted with 0. The open cursor keeps the
+                    // substitute it was installed with; the request is
+                    // restored when the cursor closes.
+                    if !cursor_open {
+                        self.keyset_size.store(0, Ordering::Release);
+                    }
+                    Ok(AttributeSet::Substituted(
+                        "Option value changed: the keyset size is substituted with 0",
+                    ))
+                }
             }
             SQL_ATTR_RETRIEVE_DATA => match value {
                 SQL_RD_OFF | SQL_RD_ON => {
@@ -443,42 +577,12 @@ impl StatementAttributes {
                 Ok(AttributeSet::Applied)
             }
             SQL_ATTR_CURSOR_TYPE => match value {
-                SQL_CURSOR_FORWARD_ONLY => {
-                    self.requested_cursor_type
-                        .store(SQL_CURSOR_FORWARD_ONLY, Ordering::Release);
-                    self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_CURSOR_STATIC if static_supported => {
-                    self.requested_cursor_type
-                        .store(SQL_CURSOR_STATIC, Ordering::Release);
-                    self.set_effective_cursor_type(SQL_CURSOR_STATIC);
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => {
+                SQL_CURSOR_FORWARD_ONLY
+                | SQL_CURSOR_KEYSET_DRIVEN
+                | SQL_CURSOR_DYNAMIC
+                | SQL_CURSOR_STATIC => {
                     self.requested_cursor_type.store(value, Ordering::Release);
-                    // Keyset-driven and dynamic substitute static when the
-                    // sidecar supports it; everything falls back to forward-only
-                    // otherwise (ADR 0010 decision 1).
-                    let effective = if static_supported {
-                        SQL_CURSOR_STATIC
-                    } else {
-                        SQL_CURSOR_FORWARD_ONLY
-                    };
-                    self.set_effective_cursor_type(effective);
-                    self.sensitivity.store(
-                        if effective == SQL_CURSOR_STATIC {
-                            SQL_SENSITIVITY_INSENSITIVE
-                        } else {
-                            SQL_SENSITIVITY_UNSPECIFIED
-                        },
-                        Ordering::Release,
-                    );
-                    Ok(AttributeSet::Substituted(
-                        "the requested scrollable cursor is not implemented; the cursor type is substituted",
-                    ))
+                    Ok(self.apply_cursor_type(value, static_supported))
                 }
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_CURSOR_TYPE does not accept {value}"
@@ -619,6 +723,7 @@ impl StatementAttributes {
         let integer = |value: isize| Ok(AttributeValue::Integer(value));
         match attribute {
             SQL_ATTR_MAX_ROWS => integer(self.max_rows.load(Ordering::Acquire) as isize),
+            SQL_ATTR_KEYSET_SIZE => integer(self.keyset_size.load(Ordering::Acquire) as isize),
             SQL_ATTR_RETRIEVE_DATA => integer(self.retrieve_data.load(Ordering::Acquire)),
             SQL_ATTR_QUERY_TIMEOUT => integer(self.query_timeout.load(Ordering::Acquire)),
             SQL_ATTR_CURSOR_TYPE => integer(self.cursor_type.load(Ordering::Acquire)),
@@ -718,6 +823,10 @@ mod tests {
             Ok(AttributeValue::Integer(0))
         );
         assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(0))
+        );
+        assert_eq!(
             attributes.get(SQL_ATTR_RETRIEVE_DATA),
             Ok(AttributeValue::Integer(SQL_RD_ON))
         );
@@ -737,7 +846,7 @@ mod tests {
         assert_eq!(attributes.query_timeout(), None);
 
         assert_eq!(
-            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 5),
+            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 5, false),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(
@@ -748,7 +857,7 @@ mod tests {
 
         // 0 is accepted and means no deadline.
         assert_eq!(
-            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 0),
+            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 0, false),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(
@@ -759,11 +868,11 @@ mod tests {
 
         // A negative value is rejected and leaves the stored value unchanged.
         assert_eq!(
-            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 7),
+            attributes.set(SQL_ATTR_QUERY_TIMEOUT, 7, false),
             Ok(AttributeSet::Applied)
         );
         assert!(matches!(
-            attributes.set(SQL_ATTR_QUERY_TIMEOUT, -1),
+            attributes.set(SQL_ATTR_QUERY_TIMEOUT, -1, false),
             Err(AttributeError::InvalidValue(_))
         ));
         assert_eq!(
@@ -776,7 +885,7 @@ mod tests {
     fn statement_max_rows_is_stored_and_negative_is_rejected() {
         let attributes = StatementAttributes::new();
         assert_eq!(
-            attributes.set(SQL_ATTR_MAX_ROWS, 5),
+            attributes.set(SQL_ATTR_MAX_ROWS, 5, false),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(attributes.max_rows(), 5);
@@ -785,10 +894,157 @@ mod tests {
             Ok(AttributeValue::Integer(5))
         );
         assert!(matches!(
-            attributes.set(SQL_ATTR_MAX_ROWS, -1),
+            attributes.set(SQL_ATTR_MAX_ROWS, -1, false),
             Err(AttributeError::InvalidValue(_))
         ));
         assert_eq!(attributes.max_rows(), 5);
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(5))
+        );
+
+        // A set while the cursor is open records the request but reports the
+        // effective limit the cursor was installed with.
+        assert_eq!(
+            attributes.set(SQL_ATTR_MAX_ROWS, 7, true),
+            Ok(AttributeSet::Substituted(
+                "Option value changed: the open cursor keeps its row limit"
+            ))
+        );
+        assert_eq!(attributes.max_rows(), 5);
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(5))
+        );
+        // Closing the cursor restores the request.
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(7))
+        );
+    }
+
+    #[test]
+    fn max_rows_set_while_open_reads_back_the_effective_limit() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set(SQL_ATTR_MAX_ROWS, 3, false),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(3))
+        );
+
+        // Opening a cursor keeps the effective limit 3.
+        attributes.substitute_for_open_cursor();
+        assert_eq!(
+            attributes.set(SQL_ATTR_MAX_ROWS, 5, true),
+            Ok(AttributeSet::Substituted(
+                "Option value changed: the open cursor keeps its row limit"
+            ))
+        );
+        assert_eq!(attributes.max_rows(), 3);
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(3))
+        );
+
+        // Closing restores the requested 5, and a new cursor is installed at 5.
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(5))
+        );
+        attributes.substitute_for_open_cursor();
+        assert_eq!(attributes.max_rows(), 5);
+        assert_eq!(
+            attributes.set(SQL_ATTR_MAX_ROWS, 9, true),
+            Ok(AttributeSet::Substituted(
+                "Option value changed: the open cursor keeps its row limit"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(5))
+        );
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_MAX_ROWS),
+            Ok(AttributeValue::Integer(9))
+        );
+    }
+
+    #[test]
+    fn keyset_size_substitution_is_restored_on_cursor_close() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(0))
+        );
+
+        // Zero is applied with no substitution.
+        assert_eq!(
+            attributes.set(SQL_ATTR_KEYSET_SIZE, 0, false),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(0))
+        );
+
+        // A positive request is substituted with 0 whether or not a cursor is
+        // open; the request is recorded.
+        assert_eq!(
+            attributes.set(SQL_ATTR_KEYSET_SIZE, 5, false),
+            Ok(AttributeSet::Substituted(
+                "Option value changed: the keyset size is substituted with 0"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(0))
+        );
+
+        // A cursor close restores the request; the next cursor re-applies 0.
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(5))
+        );
+        attributes.substitute_for_open_cursor();
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(0))
+        );
+
+        // While that cursor is open a new positive request keeps the effective
+        // 0 and records the new request for the next cursor.
+        assert_eq!(
+            attributes.set(SQL_ATTR_KEYSET_SIZE, 7, true),
+            Ok(AttributeSet::Substituted(
+                "Option value changed: the keyset size is substituted with 0"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(0))
+        );
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(7))
+        );
+
+        // A negative value is rejected and leaves the request unchanged.
+        assert!(matches!(
+            attributes.set(SQL_ATTR_KEYSET_SIZE, -1, false),
+            Err(AttributeError::InvalidValue(_))
+        ));
+        assert_eq!(
+            attributes.get(SQL_ATTR_KEYSET_SIZE),
+            Ok(AttributeValue::Integer(7))
+        );
     }
 
     #[test]
@@ -799,7 +1055,6 @@ mod tests {
         for attribute in [
             SQL_ATTR_NOSCAN,
             SQL_ATTR_ASYNC_ENABLE,
-            SQL_ATTR_KEYSET_SIZE,
             SQL_ATTR_ENABLE_AUTO_IPD,
             SQL_ATTR_METADATA_ID,
             SQL_ATTR_MAX_LENGTH,
@@ -808,7 +1063,7 @@ mod tests {
         ] {
             assert!(!StatementAttributes::owns(attribute), "{attribute}");
             assert_eq!(
-                attributes.set(attribute, 0),
+                attributes.set(attribute, 0, false),
                 Err(AttributeError::Unknown(attribute))
             );
             assert_eq!(
@@ -818,6 +1073,7 @@ mod tests {
         }
         for attribute in [
             SQL_ATTR_MAX_ROWS,
+            SQL_ATTR_KEYSET_SIZE,
             SQL_ATTR_QUERY_TIMEOUT,
             SQL_ATTR_RETRIEVE_DATA,
             SQL_ATTR_CURSOR_TYPE,
@@ -840,7 +1096,7 @@ mod tests {
     fn static_cursor_type_is_accepted_only_with_sidecar_support() {
         let attributes = StatementAttributes::new();
         assert_eq!(
-            attributes.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC, true),
+            attributes.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC, true, false),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(attributes.cursor_type(), CursorType::Static);
@@ -853,7 +1109,7 @@ mod tests {
         // request with forward-only and reports the substitution.
         let unsupported = StatementAttributes::new();
         assert_eq!(
-            unsupported.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC, false),
+            unsupported.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_STATIC, false, false),
             Ok(AttributeSet::Substituted(
                 "the requested scrollable cursor is not implemented; the cursor type is substituted"
             ))
@@ -866,7 +1122,12 @@ mod tests {
 
         // A later forward-only set restores the effective type.
         assert_eq!(
-            attributes.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_FORWARD_ONLY, true),
+            attributes.set_with_capability(
+                SQL_ATTR_CURSOR_TYPE,
+                SQL_CURSOR_FORWARD_ONLY,
+                true,
+                false
+            ),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(attributes.cursor_type(), CursorType::ForwardOnly);
@@ -876,7 +1137,12 @@ mod tests {
     fn scroll_attributes_are_gated_by_sidecar_capability() {
         let unsupported = StatementAttributes::new();
         assert_eq!(
-            unsupported.set_with_capability(SQL_ATTR_CURSOR_SCROLLABLE, SQL_SCROLLABLE, false),
+            unsupported.set_with_capability(
+                SQL_ATTR_CURSOR_SCROLLABLE,
+                SQL_SCROLLABLE,
+                false,
+                false
+            ),
             Err(AttributeError::Unsupported(
                 "scrollable cursors are not supported by this sidecar"
             ))
@@ -885,6 +1151,7 @@ mod tests {
             unsupported.set_with_capability(
                 SQL_ATTR_CURSOR_SENSITIVITY,
                 SQL_SENSITIVITY_INSENSITIVE,
+                false,
                 false
             ),
             Err(AttributeError::Unsupported(
@@ -898,7 +1165,7 @@ mod tests {
     fn cursor_attributes_follow_the_consistency_table() {
         let attributes = StatementAttributes::new();
         assert_eq!(
-            attributes.set_with_capability(SQL_ATTR_CURSOR_SCROLLABLE, SQL_SCROLLABLE, true),
+            attributes.set_with_capability(SQL_ATTR_CURSOR_SCROLLABLE, SQL_SCROLLABLE, true, false),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(attributes.cursor_type(), CursorType::Static);
@@ -911,7 +1178,8 @@ mod tests {
             attributes.set_with_capability(
                 SQL_ATTR_CURSOR_SENSITIVITY,
                 SQL_SENSITIVITY_INSENSITIVE,
-                true
+                true,
+                false
             ),
             Ok(AttributeSet::Applied)
         );
@@ -919,7 +1187,7 @@ mod tests {
 
         let concurrency = StatementAttributes::new();
         assert_eq!(
-            concurrency.set(SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY),
+            concurrency.set(SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY, false),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(
@@ -928,7 +1196,7 @@ mod tests {
         );
 
         assert_eq!(
-            attributes.set(SQL_ATTR_CURSOR_SCROLLABLE, SQL_NONSCROLLABLE),
+            attributes.set(SQL_ATTR_CURSOR_SCROLLABLE, SQL_NONSCROLLABLE, false),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(attributes.cursor_type(), CursorType::ForwardOnly);
@@ -941,7 +1209,8 @@ mod tests {
             attributes.set_with_capability(
                 SQL_ATTR_CURSOR_SENSITIVITY,
                 SQL_SENSITIVITY_INSENSITIVE,
-                true
+                true,
+                false
             ),
             Ok(AttributeSet::Applied)
         );
@@ -952,7 +1221,11 @@ mod tests {
         assert_eq!(attributes.cursor_type(), CursorType::Static);
 
         assert_eq!(
-            attributes.set(SQL_ATTR_CURSOR_SENSITIVITY, SQL_SENSITIVITY_UNSPECIFIED),
+            attributes.set(
+                SQL_ATTR_CURSOR_SENSITIVITY,
+                SQL_SENSITIVITY_UNSPECIFIED,
+                false
+            ),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(
@@ -968,7 +1241,12 @@ mod tests {
     fn closing_a_cursor_restores_the_requested_cursor_type() {
         let attributes = StatementAttributes::new();
         assert_eq!(
-            attributes.set_with_capability(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_KEYSET_DRIVEN, true),
+            attributes.set_with_capability(
+                SQL_ATTR_CURSOR_TYPE,
+                SQL_CURSOR_KEYSET_DRIVEN,
+                true,
+                false
+            ),
             Ok(AttributeSet::Substituted(
                 "the requested scrollable cursor is not implemented; the cursor type is substituted"
             ))
@@ -982,11 +1260,48 @@ mod tests {
     }
 
     #[test]
+    fn opening_a_replacement_cursor_reapplies_the_cursor_type_substitute() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set_with_capability(
+                SQL_ATTR_CURSOR_TYPE,
+                SQL_CURSOR_KEYSET_DRIVEN,
+                true,
+                false
+            ),
+            Ok(AttributeSet::Substituted(
+                "the requested scrollable cursor is not implemented; the cursor type is substituted"
+            ))
+        );
+        // The close restores the request; opening the replacement cursor
+        // substitutes static again for its lifetime.
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_KEYSET_DRIVEN))
+        );
+        attributes.substitute_cursor_type_for_open_cursor(true);
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_STATIC))
+        );
+        // Without the capability the replacement opens forward-only.
+        attributes.restore_requested();
+        attributes.substitute_cursor_type_for_open_cursor(false);
+        assert_eq!(attributes.cursor_type(), CursorType::ForwardOnly);
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_FORWARD_ONLY))
+        );
+    }
+
+    #[test]
     fn closing_a_cursor_restores_the_requested_concurrency() {
         let attributes = StatementAttributes::new();
         for requested in [SQL_CONCUR_VALUES, SQL_CONCUR_ROWVER, SQL_CONCUR_LOCK] {
             assert_eq!(
-                attributes.set(SQL_ATTR_CONCURRENCY, requested),
+                attributes.set(SQL_ATTR_CONCURRENCY, requested, false),
                 Ok(AttributeSet::Substituted(
                     "updatable cursors are not implemented; the concurrency stays read-only"
                 ))
@@ -1014,7 +1329,7 @@ mod tests {
         }
         // A read-only set is recorded and restores as itself.
         assert_eq!(
-            attributes.set(SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY),
+            attributes.set(SQL_ATTR_CONCURRENCY, SQL_CONCUR_READ_ONLY, false),
             Ok(AttributeSet::Applied)
         );
         attributes.restore_requested();
@@ -1036,6 +1351,7 @@ mod tests {
                 false,
                 false,
                 true,
+                false,
             ),
             Ok(AttributeSet::Substituted(
                 "updatable cursors are not implemented; the concurrency stays read-only"
@@ -1054,6 +1370,7 @@ mod tests {
                 true,
                 false,
                 true,
+                false,
             ),
             Ok(AttributeSet::Applied)
         );
@@ -1069,6 +1386,7 @@ mod tests {
                 true,
                 false,
                 true,
+                false,
             ),
             Ok(AttributeSet::Substituted(
                 "optimistic concurrency is not implemented; the concurrency is substituted with SQL_CONCUR_LOCK"
@@ -1097,7 +1415,7 @@ mod tests {
             SQL_CURSOR_STATIC,
         ] {
             assert_eq!(
-                attributes.set(SQL_ATTR_CURSOR_TYPE, cursor_type),
+                attributes.set(SQL_ATTR_CURSOR_TYPE, cursor_type, false),
                 Ok(AttributeSet::Substituted(
                     "the requested scrollable cursor is not implemented; the cursor type is substituted"
                 ))
@@ -1109,7 +1427,7 @@ mod tests {
         );
         for concurrency in [SQL_CONCUR_LOCK, SQL_CONCUR_ROWVER, SQL_CONCUR_VALUES] {
             assert_eq!(
-                attributes.set(SQL_ATTR_CONCURRENCY, concurrency),
+                attributes.set(SQL_ATTR_CONCURRENCY, concurrency, false),
                 Ok(AttributeSet::Substituted(
                     "updatable cursors are not implemented; the concurrency stays read-only"
                 ))
@@ -1120,7 +1438,7 @@ mod tests {
             Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
         );
         assert_eq!(
-            attributes.set(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_FORWARD_ONLY),
+            attributes.set(SQL_ATTR_CURSOR_TYPE, SQL_CURSOR_FORWARD_ONLY, false),
             Ok(AttributeSet::Applied)
         );
     }
@@ -1129,12 +1447,15 @@ mod tests {
     fn statement_unknown_and_read_only_attributes_are_distinct() {
         let attributes = StatementAttributes::new();
         assert_eq!(
-            attributes.set(SQL_ATTR_ROW_NUMBER, 1),
+            attributes.set(SQL_ATTR_ROW_NUMBER, 1, false),
             Err(AttributeError::ReadOnly(
                 "SQL_ATTR_ROW_NUMBER is a read-only attribute"
             ))
         );
-        assert_eq!(attributes.set(9999, 1), Err(AttributeError::Unknown(9999)));
+        assert_eq!(
+            attributes.set(9999, 1, false),
+            Err(AttributeError::Unknown(9999))
+        );
         assert_eq!(attributes.get(9999), Err(AttributeError::Unknown(9999)));
     }
 
@@ -1249,6 +1570,10 @@ mod tests {
             std::mem::size_of::<SQLULEN>()
         );
         assert_eq!(
+            value_width(SQL_ATTR_KEYSET_SIZE),
+            std::mem::size_of::<SQLULEN>()
+        );
+        assert_eq!(
             value_width(SQL_ATTR_QUERY_TIMEOUT),
             std::mem::size_of::<SQLULEN>()
         );
@@ -1298,6 +1623,7 @@ mod tests {
                 SQL_ATTR_USE_BOOKMARKS,
                 SQL_UB_VARIABLE,
                 true,
+                false,
                 false
             ),
             Err(AttributeError::Unsupported(
@@ -1311,7 +1637,8 @@ mod tests {
                 SQL_ATTR_USE_BOOKMARKS,
                 SQL_UB_VARIABLE,
                 true,
-                true
+                true,
+                false
             ),
             Ok(AttributeSet::Applied)
         );
@@ -1322,14 +1649,20 @@ mod tests {
         );
 
         assert_eq!(
-            attributes.set_with_cursor_capabilities(SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON, false, true),
+            attributes.set_with_cursor_capabilities(
+                SQL_ATTR_USE_BOOKMARKS,
+                SQL_UB_ON,
+                false,
+                true,
+                false
+            ),
             Ok(AttributeSet::Applied)
         );
         assert_eq!(attributes.bookmark_mode(), BookmarkMode::Fixed);
 
         // An out-of-set value is invalid whatever the capability.
         assert!(matches!(
-            attributes.set_with_cursor_capabilities(SQL_ATTR_USE_BOOKMARKS, 99, true, true),
+            attributes.set_with_cursor_capabilities(SQL_ATTR_USE_BOOKMARKS, 99, true, true, false),
             Err(AttributeError::InvalidValue(_))
         ));
         assert_eq!(attributes.bookmark_mode(), BookmarkMode::Fixed);
@@ -1339,6 +1672,7 @@ mod tests {
             attributes.set_with_cursor_capabilities(
                 SQL_ATTR_FETCH_BOOKMARK_PTR,
                 pointer as isize,
+                false,
                 false,
                 false
             ),
