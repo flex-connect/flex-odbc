@@ -123,12 +123,20 @@ not the watch exit code, decides the merge.
 
 Blocked-task recovery is a read-only triage by default. A `claude -p` in plan
 permission mode (no Write/Edit) returns a strict JSON verdict
-`{"action":"retry|skip|defer|escalate","reason":"...","evidence":"..."}` and
-the runner, the sole mutator, applies it under a fresh queue lock: retry
+`{"action":"retry|skip|defer|escalate|repair","reason":"...","evidence":"..."}`
+and the runner, the sole mutator, applies it under a fresh queue lock: retry
 resets attempts with a hard budget of two per task, skip keeps the task blocked
 with the reason, defer keeps it blocked and prints a ready-to-paste
-docs/deferred.md entry, and escalate keeps it blocked with an operator note
-while the lane continues with other tasks. Triage
+docs/deferred.md entry, escalate keeps it blocked with an operator note while
+the lane continues with other tasks, and repair routes a delivery-stage
+(`reviewed` or `pr_open`) block whose merged tree fails to build or test back
+to the architect: status pending, stage implemented, fresh attempts, and one
+`architect-repair` event. The repair architect merge-forwards origin/main,
+spawns one coder for the minimal fix, runs the full gate, commits, and
+checkpoints reviewed; it does not push, open a PR, or merge. Architect repair
+has a hard budget of one per task, independent of `conflict_repair_attempts`,
+and a verdict naming a substantive spec, baseline, or protocol item is refused
+as an escalation. Triage
 runs after a delivery or architect block and at the top of each iteration.
 `-NoTriageOnBlock` opts out for a deterministic run. Two consecutive invalid
 verdicts settle the task without spawning another triage child.
@@ -180,11 +188,11 @@ lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 throwaway repo under `%TEMP%`, including a remote-only commit ahead of the
 local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
 `-SelfTestTooling` covers the diagram, attempt-summary, delivery-checks
-classification, conflict-path, conflict-state, task-branch-gate, and
-replay-subject-gate helpers.
+classification, conflict-path, conflict-state, task-branch-gate,
+replay-subject-gate, and architect-repair budget helpers.
 `-SelfTestTriage` runs the blocked-task-recovery self-tests (the triage budget
-guard, verdict parsing, and the triage log path) the same way, and
-`-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
+guard, verdict parsing, repair routing, and the triage log path) the same way,
+and `-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
 sentinel path.
 
 A run stops in two ways. A `lane<N>.stop` file beside the queue —
@@ -297,6 +305,10 @@ $script:DrainRequested = $false
 $script:InterruptCount = 0
 $script:CurrentTaskId = ''
 $script:TriageEnabled = -not [bool]$NoTriageOnBlock
+# A delivery-stage block whose branch merges origin/main cleanly but whose
+# merged tree fails to build or test gets at most one architect repair,
+# independent of `conflict_repair_attempts`.
+$script:ArchitectRepairLimit = 1
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 # Resolve against the caller's PowerShell location, not the process working
 # directory (where the shell was started), so a relative -QueuePath works.
@@ -1123,6 +1135,116 @@ function Get-ConsecutiveInvalidTriageCount($Task) {
     $count
 }
 
+# Architect repairs are counted only from `architect-repair` events. A
+# `pr-repair`, `pr-conflict`, or `conflict_repair_attempts` write is delivery
+# conflict repair and never spends this budget.
+function Get-ArchitectRepairCount($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
+    @($Task.progress | Where-Object { [string]$_.event -eq 'architect-repair' }).Count
+}
+
+# A triage `repair` routes the task back through the normal claim and architect
+# run: status pending, stage implemented, plus one trailing `architect-repair`
+# event. Scan progress from the end; the first of the lifecycle events decides.
+function Test-PendingArchitectRepair($Task) {
+    if ([string]$Task.stage -ne 'implemented') { return $false }
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return $false }
+    $entries = @($Task.progress)
+    for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+        $event = [string]$entries[$i].event
+        if ($event -in @('architect-repair', 'reviewed', 'implemented', 'merged')) {
+            return ($event -eq 'architect-repair')
+        }
+    }
+    $false
+}
+
+function Get-ArchitectBriefKind($Task) {
+    if (Test-PendingArchitectRepair $Task) { return 'repair' }
+    'normal'
+}
+
+# Empty string means the architect repair is allowed; otherwise a one-line
+# refusal reason. Only a delivery-stage block with budget left and no
+# substantive spec/baseline/protocol evidence qualifies.
+function Get-ArchitectRepairRefusal($Task, $Verdict) {
+    if ([string]$Task.stage -notin @('reviewed', 'pr_open')) {
+        return ('not a delivery-stage block (stage {0})' -f $Task.stage)
+    }
+    $prior = Get-ArchitectRepairCount $Task
+    if ($prior -ge $script:ArchitectRepairLimit) {
+        return ('architect repair budget spent ({0}/{1})' -f $prior, $script:ArchitectRepairLimit)
+    }
+    $texts = @()
+    if ($Verdict) {
+        if ($Verdict.PSObject.Properties['Reason'] -and $Verdict.Reason) { $texts += [string]$Verdict.Reason }
+        if ($Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { $texts += [string]$Verdict.Evidence }
+    }
+    if ($Task.PSObject.Properties['last_error'] -and $Task.last_error) { $texts += [string]$Task.last_error }
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        foreach ($entry in @($Task.progress)) {
+            if ([string]$entry.event -eq 'pr-conflict' -and $entry.detail) {
+                $texts += [string]$entry.detail
+            }
+        }
+    }
+    $haystack = $texts -join "`n"
+    $markers = @(
+        'test-data/expected/', 'function-baselines.json', 'query-baselines.json',
+        'docs/test-specs/', 'proto/', 'wire protocol', 'protocol conflict',
+        'spec conflict', 'baseline conflict'
+    )
+    foreach ($marker in $markers) {
+        if ($haystack.IndexOf($marker, [System.StringComparison]::OrdinalIgnoreCase) -ge 0) {
+            return ('substantive spec/baseline/protocol item: {0}' -f $marker)
+        }
+    }
+    ''
+}
+
+# The repair brief replaces the normal fixture brief when a triage `repair`
+# verdict routed the task back to the architect. It is a delivery repair: make
+# the minimal code fix, run the same full gate, and stop at reviewed.
+function Build-ArchitectRepairBrief($Task, [string]$QueuePath, [int]$QueueNumber) {
+    $branch = if ($Task.PSObject.Properties['branch'] -and $Task.branch) { [string]$Task.branch } else { '(none)' }
+    $stage = [string]$Task.stage
+    @"
+You are the task architect for queued task '$($Task.id)' on queue lane $QueueNumber.
+This is a delivery repair, not the normal fixture flow: the task is blocked at
+stage '$stage' because its branch merges origin/main textually cleanly but the
+merged tree does not build or pass its tests. Make only the minimal code fix.
+
+Read and checkpoint the task record at: $QueuePath
+Checkpoint with: .\scripts\queue-runner.ps1 -Checkpoint '$($Task.id)' -QueuePath '$QueuePath' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
+Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json and do not write under .claude/.
+
+Repair procedure, in $script:RepoRoot:
+1. git fetch origin
+2. Check out the task branch; the lane worktree may hold another task's branch
+   or a detached head. Use git checkout $branch, or git checkout -b $branch
+   origin/main if the local branch does not exist yet.
+3. Fast-forward the local branch to its remote head: git pull --ff-only origin $branch
+   If origin/$branch does not exist yet, skip this step.
+4. Merge-forward the base: git pull --no-rebase origin main
+   git merge, git rebase, and git reset are denied; use git pull as above.
+   If step 4 reports a real textual conflict, stop, exit non-zero with a
+   one-line reason, and let the runner block the task. Do not resolve it
+   yourself; Invoke-ConflictRepair owns textual conflicts.
+5. Spawn odbc-coder exactly once to make the minimal fix for the compile/test
+   fallout, such as updating call sites to the current signatures. Do not change
+   behavior, spec, baseline, protocol, or wire expectations. Do not spawn
+   odbc-tester or odbc-reviewer.
+6. Run the full D3 gate once: .\scripts\gate.ps1
+7. Commit the fix yourself, then checkpoint stage 'reviewed' with -Notes
+   recording the repair and the gate result.
+
+The runner delivered an early PR already; do not push, open a PR, or merge. The
+runner delivers after 'reviewed'. If the fix cannot stay minimal, or it would
+touch a spec, baseline, protocol, or wire expectation, stop and exit non-zero
+with a one-line reason so the runner blocks the task for triage.
+"@
+}
+
 function Get-TaskCompact($Task) {
     $fields = [ordered]@{}
     foreach ($name in @('id', 'title', 'goal', 'phase', 'status', 'stage', 'attempts', 'last_error', 'touches', 'depends_on', 'branch', 'pr', 'notes')) {
@@ -1205,7 +1327,7 @@ function ConvertFrom-TriageVerdict([string]$Text) {
     try { $obj = $json | ConvertFrom-Json } catch { return $null }
     if ($null -eq $obj -or -not $obj.PSObject.Properties['action']) { return $null }
     $action = ([string]$obj.action).Trim().ToLowerInvariant()
-    if ($action -notin @('retry', 'skip', 'defer', 'escalate')) { return $null }
+    if ($action -notin @('retry', 'skip', 'defer', 'escalate', 'repair')) { return $null }
     $reason = if ($obj.PSObject.Properties['reason']) { [string]$obj.reason } else { '' }
     $evidence = if ($obj.PSObject.Properties['evidence']) { [string]$obj.evidence } else { '' }
     [pscustomobject]@{ Action = $action; Reason = $reason; Evidence = $evidence }
@@ -1265,7 +1387,7 @@ kill processes or start long builds. Inspect the material below and decide the
 next action.
 
 Return strict JSON only, with no prose and no code fence:
-{"action":"retry|skip|defer|escalate","reason":"one line","evidence":"short"}
+{"action":"retry|skip|defer|escalate|repair","reason":"one line","evidence":"short"}
 
 Meaning:
 - retry: the block is a transient or fixable environment problem AND a replay
@@ -1274,6 +1396,14 @@ Meaning:
   conflict is substantive (spec, baseline, protocol), or the paths cannot be
   determined, choose defer or escalate. The runner may retry up to a hard
   budget of two.
+- repair: the block is a delivery-stage ('reviewed' or 'pr_open') block whose
+  branch merges origin/main cleanly but whose merged tree fails to build or
+  test, and a minimal code fix can resolve it. The runner routes the task back
+  to the architect, which merge-forwards origin/main, spawns one coder for the
+  compile/test fallout, runs the full gate, and checkpoints reviewed. Use
+  retry for transient or mechanical problems and escalate or defer for a
+  substantive spec, baseline, or protocol conflict. The runner allows one
+  architect repair per task.
 - skip: the task should stay blocked; its reason is recorded and it does not
   satisfy dependents.
 - defer: the issue is real but must be recorded in docs/deferred.md first.
@@ -1318,6 +1448,7 @@ function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath) {
         $queue = Read-Queue
         $task = Find-Task $queue $TaskId
         if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
+        $settle = $true
         switch ($Verdict.Action) {
             'retry' {
                 $prior = Get-TriageRetryCount $task
@@ -1350,8 +1481,27 @@ function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath) {
                 $task.last_error = 'triage escalate: {0}' -f $reason
                 $detail = 'triage escalate: {0}' -f $reason
             }
+            'repair' {
+                $refusal = Get-ArchitectRepairRefusal $task $Verdict
+                if (-not $refusal) {
+                    $prior = Get-ArchitectRepairCount $task
+                    $task.status = 'pending'
+                    $task.stage = 'implemented'
+                    $task.attempts = 0
+                    $task.claimed_at = $null
+                    $task.claimed_by_pid = $null
+                    $task.last_error = $null
+                    $detail = 'architect repair {0}/{1}: {2}' -f ($prior + 1), $script:ArchitectRepairLimit, $reason
+                    Add-TaskProgressEvent $task 'architect-repair' $detail
+                    $settle = $false
+                } else {
+                    $task.status = 'blocked'
+                    $task.last_error = 'triage escalate: architect repair refused: {0}' -f $refusal
+                    $detail = $task.last_error
+                }
+            }
         }
-        Add-TaskProgressEvent $task 'triage' $detail
+        if ($settle) { Add-TaskProgressEvent $task 'triage' $detail }
         Save-Queue $queue
     } finally {
         $lock.Dispose()
@@ -4013,6 +4163,66 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-ConflictRepairAttempts $queue) 0 'conflict-repair-setting' 'an explicit zero disables repair'
     Write-Host 'PASS conflict-repair-setting'
 
+    # --- architect-repair-budget ------------------------------------------
+    Assert-TlEqual $script:ArchitectRepairLimit 1 'architect-repair-budget' 'the hard budget is one'
+    $normal = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1' },
+            [pscustomobject]@{ event = 'reviewed'; detail = 'reviewed' },
+            [pscustomobject]@{ event = 'implemented'; detail = 'implemented' }
+        )
+    }
+    Assert-TlEqual (Get-ArchitectRepairCount $normal) 0 'architect-repair-budget' 'no architect-repair events'
+    $conflictRepairs = [pscustomobject]@{
+        stage = 'pr_open'
+        progress = @(
+            [pscustomobject]@{ event = 'pr-conflict'; detail = 'conflict' },
+            [pscustomobject]@{ event = 'pr-repair'; detail = 'repair failed' },
+            [pscustomobject]@{ event = 'conflict_repair'; detail = 'attempt' }
+        )
+    }
+    Assert-TlEqual (Get-ArchitectRepairCount $conflictRepairs) 0 'architect-repair-budget' 'pr-repair and conflict_repair do not count'
+    $repaired = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/1: build' },
+            [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1' }
+        )
+    }
+    Assert-TlEqual (Get-ArchitectRepairCount $repaired) 1 'architect-repair-budget' 'one architect-repair event is counted'
+    Assert-TlTrue (Test-PendingArchitectRepair $repaired) 'architect-repair-budget' 'a claimed repair task is pending repair'
+    Assert-TlEqual (Get-ArchitectBriefKind $repaired) 'repair' 'architect-repair-budget' 'the repair brief is selected'
+    Assert-TlTrue (-not (Test-PendingArchitectRepair ([pscustomobject]@{ stage = 'implemented' }))) 'architect-repair-budget' 'no progress is not a repair'
+    $reviewedRepair = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/1: build' },
+            [pscustomobject]@{ event = 'reviewed'; detail = 'reviewed' }
+        )
+    }
+    Assert-TlTrue (-not (Test-PendingArchitectRepair $reviewedRepair)) 'architect-repair-budget' 'a later reviewed event ends the repair'
+    $normalAfter = [pscustomobject]@{
+        stage = 'implemented'
+        progress = @(
+            [pscustomobject]@{ event = 'implemented'; detail = 'implemented' },
+            [pscustomobject]@{ event = 'claimed'; detail = 'attempt 1' }
+        )
+    }
+    Assert-TlTrue (-not (Test-PendingArchitectRepair $normalAfter)) 'architect-repair-budget' 'a normal implemented task is not a repair'
+    Assert-TlEqual (Get-ArchitectBriefKind $normalAfter) 'normal' 'architect-repair-budget' 'the normal brief is selected'
+    $nonDelivery = [pscustomobject]@{ stage = 'fixture'; progress = @() }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $nonDelivery ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'not a delivery-stage*') 'architect-repair-budget' 'a non-delivery stage is refused'
+    $exhausted = [pscustomobject]@{
+        stage = 'pr_open'
+        last_error = 'build failed'
+        progress = @([pscustomobject]@{ event = 'architect-repair'; detail = 'architect repair 1/1: build' })
+    }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $exhausted ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) -like 'architect repair budget spent*') 'architect-repair-budget' 'a spent budget is refused'
+    $allowed = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
+    Assert-TlEqual (Get-ArchitectRepairRefusal $allowed ([pscustomobject]@{ Reason = 'build'; Evidence = '' })) '' 'architect-repair-budget' 'a delivery-stage block with budget is allowed'
+    Write-Host 'PASS architect-repair-budget'
+
     # --- replay-subject-gate -----------------------------------------------
     $missing = @(Get-MissingReplaySubjects -Reviewed @('feat: one', 'fix: two') -Replayed @('feat: one', 'fix: two', 'other'))
     Assert-TlEqual $missing.Count 0 'replay-subject-gate' 'a replay that keeps every reviewed subject has none missing'
@@ -4370,8 +4580,90 @@ function Invoke-TriageSelfTests {
     }
     Write-Host 'PASS escalate-keeps-lane-running'
 
+    # --- triage-repair-routing ---------------------------------------------
+    # A repair verdict routes a delivery-stage block back to the architect with
+    # one architect-repair event and no trailing triage event. Each case uses a
+    # throwaway queue so the real locked write path is exercised.
+    function Invoke-RepairTriageCase($Fields, $VerdictFields, $QueueExtras = $null) {
+        $dir = Join-Path $script:RepoRoot ('target\selftest-repair-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $queuePath = Join-Path $dir 'tasks.json'
+        $queueObject = @{ updated_at = (Get-UtcNow); tasks = @([pscustomobject]$Fields) }
+        if ($QueueExtras) { foreach ($key in $QueueExtras.Keys) { $queueObject[$key] = $QueueExtras[$key] } }
+        $queueObject | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath -Encoding utf8
+        $savedQueuePath = $script:QueuePath
+        $savedLogPath = $script:LogPath
+        try {
+            $script:QueuePath = $queuePath
+            $script:LogPath = ''
+            Invoke-TriageVerdict ([string]$Fields.id) ([pscustomobject]$VerdictFields) ''
+            Find-Task (Read-Queue) ([string]$Fields.id)
+        } finally {
+            $script:QueuePath = $savedQueuePath
+            $script:LogPath = $savedLogPath
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep1'; status = 'blocked'; stage = 'pr_open'; attempts = 2
+        claimed_at = '2026-12-10T00:00:00Z'; claimed_by_pid = 999
+        last_error = 'PR #1 checks failed: Build FAILURE'; queue = 1
+    } @{ Action = 'repair'; Reason = 'merged tree does not build'; Evidence = 'Build FAILURE' }
+    Assert-TrEqual $record.status 'pending' 'triage-repair-routing' 'an allowed repair goes pending'
+    Assert-TrEqual $record.stage 'implemented' 'triage-repair-routing' 'an allowed repair restarts at implemented'
+    Assert-TrEqual ([int]$record.attempts) 0 'triage-repair-routing' 'attempts are reset'
+    Assert-TrTrue ($null -eq $record.claimed_at) 'triage-repair-routing' 'the claim is cleared'
+    Assert-TrTrue ($null -eq $record.claimed_by_pid) 'triage-repair-routing' 'the claim pid is cleared'
+    Assert-TrTrue ($null -eq $record.last_error) 'triage-repair-routing' 'last_error is cleared'
+    $events = @($record.progress)
+    Assert-TrEqual (@($events | Where-Object { [string]$_.event -eq 'architect-repair' }).Count) 1 'triage-repair-routing' 'one architect-repair event is recorded'
+    Assert-TrEqual (@($events | Where-Object { [string]$_.event -eq 'triage' }).Count) 0 'triage-repair-routing' 'no trailing triage event is recorded'
+    $repairEvent = @($events | Where-Object { [string]$_.event -eq 'architect-repair' })[0]
+    Assert-TrTrue ([string]$repairEvent.detail -like 'architect repair 1/1: *') 'triage-repair-routing' 'the repair detail counts the budget'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 1 'triage-repair-routing' 'the budget count is one'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep2'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+        progress = @([pscustomobject]@{ at = '2026-12-10T00:00:00Z'; event = 'architect-repair'; detail = 'architect repair 1/1: prior' })
+    } @{ Action = 'repair'; Reason = 'build still fails'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a spent budget keeps the task blocked'
+    Assert-TrTrue ([string]$record.last_error -like 'triage escalate: architect repair refused: *') 'triage-repair-routing' 'the budget refusal is recorded'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 1 'triage-repair-routing' 'the budget is not extended'
+    Assert-TrEqual (@($record.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-repair-routing' 'a settling triage event is recorded'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep3'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+    } @{ Action = 'repair'; Reason = 'needs query-baselines.json regenerated'; Evidence = 'query-baselines.json' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a substantive item keeps the task blocked'
+    Assert-TrTrue ([string]$record.last_error -like 'triage escalate: architect repair refused: *') 'triage-repair-routing' 'the substantive refusal is recorded'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 0 'triage-repair-routing' 'a refused repair spends no budget'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep4'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'checks failed'; queue = 1
+        progress = @(
+            [pscustomobject]@{ at = 't'; event = 'pr-conflict'; detail = 'PR #1 conflicts in sdk/x.rs' },
+            [pscustomobject]@{ at = 't'; event = 'pr-repair'; detail = 'PR #1 repair 1/1: failed' },
+            [pscustomobject]@{ at = 't'; event = 'conflict_repair'; detail = 'attempt' }
+        )
+    } @{ Action = 'repair'; Reason = 'merged tree does not build'; Evidence = 'Build FAILURE' } @{ conflict_repair_attempts = 3 }
+    Assert-TrEqual $record.status 'pending' 'triage-repair-routing' 'conflict repair state does not spend the architect budget'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 1 'triage-repair-routing' 'one architect-repair event follows conflict repair'
+
+    $record = Invoke-RepairTriageCase @{
+        id = 'rep5'; status = 'blocked'; stage = 'fixture'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; last_error = 'build failed'; queue = 1
+    } @{ Action = 'repair'; Reason = 'build'; Evidence = 'e' }
+    Assert-TrEqual $record.status 'blocked' 'triage-repair-routing' 'a non-delivery stage is refused'
+    Assert-TrTrue ([string]$record.last_error -like '*not a delivery-stage*') 'triage-repair-routing' 'the non-delivery refusal is recorded'
+    Assert-TrEqual (Get-ArchitectRepairCount $record) 0 'triage-repair-routing' 'a non-delivery refusal spends no budget'
+    Write-Host 'PASS triage-repair-routing'
+
     # --- verdict-parsing ---------------------------------------------------
-    foreach ($action in @('retry', 'skip', 'defer', 'escalate')) {
+    foreach ($action in @('retry', 'skip', 'defer', 'escalate', 'repair')) {
         $parsed = ConvertFrom-TriageVerdict ('{"action":"' + $action + '","reason":"r","evidence":"e"}')
         Assert-TrEqual $parsed.Action $action 'verdict-parsing' ('valid action ' + $action)
         Assert-TrEqual $parsed.Reason 'r' 'verdict-parsing' 'reason is carried'
@@ -4834,7 +5126,12 @@ try {
         }
 
         Write-RunnerLog ('==> {0} attempt {1} at stage {2}' -f $task.id, $task.attempts, $task.stage)
-        $brief = @"
+        $briefKind = Get-ArchitectBriefKind $task
+        if ($briefKind -eq 'repair') {
+            Write-RunnerLog ('==> {0} triage repair: delivery repair brief' -f $task.id)
+            $brief = Build-ArchitectRepairBrief $task $QueuePath $QueueNumber
+        } else {
+            $brief = @"
 You are the task architect for queued task '$($task.id)' on queue lane $QueueNumber.
 Read .claude/agents/task-architect.md and follow it, except where this brief overrides it.
 Read and checkpoint the task record at: $QueuePath
@@ -4848,6 +5145,7 @@ The runner submits the PR automatically when you checkpoint stage 'implemented';
 Review gate policy: if the coder's gate-done is green and you commit exactly the gated tree with no later change, the reviewer need not re-run the full D3 gate; after any review fix, run the full gate again before 'reviewed'. Record which case applied in the task's notes.
 Spawn only odbc-tester, odbc-coder, and odbc-reviewer; do not spawn any other agents.
 "@
+        }
         $result = Invoke-Claude $brief $timeout $task.id $stageTimeout
         Write-ProcessOutput $result
         $ran++

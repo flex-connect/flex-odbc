@@ -475,7 +475,7 @@ The brief states that the agent must not edit code, specs, or baselines, must
 not run git mutations or kill processes, and must return only strict JSON:
 
 ```json
-{"action":"retry|skip|defer|escalate","reason":"...","evidence":"..."}
+{"action":"retry|skip|defer|escalate|repair","reason":"...","evidence":"..."}
 ```
 
 The brief carries the compact task record, the progress timeline, the tail of
@@ -485,7 +485,10 @@ conflict, it also carries the PR number and branch, the latest `pr-conflict`
 paths and `pr-repair` detail, and the locally detected conflicting paths, with
 instructions to `retry` only when the branch can be replayed onto
 `origin/main` and to `defer` or `escalate` for a substantive spec, baseline, or
-protocol conflict. The runner is the sole mutator and applies each verdict in a
+protocol conflict. For a delivery-stage block whose branch merges
+`origin/main` cleanly but whose merged tree fails to build or test, the brief
+offers `repair`, which routes the task back to the architect. The runner is the
+sole mutator and applies each verdict in a
 fresh queue lock after re-checking that the task is still blocked and still
 needs triage:
 
@@ -502,6 +505,26 @@ needs triage:
   note. The lane keeps running on the other queued tasks; the escalated task
   stays blocked until an operator unblocks it with `-Unblock <id>`. An
   escalation never kills a lane or child.
+- `repair` — route a delivery-stage block back to the architect for a minimal
+  code fix. Allowed only when the task is blocked at `reviewed` or `pr_open`,
+  its branch merges `origin/main` textually cleanly, and the merged tree fails
+  to build or test. The runner resets the task to `pending` at stage
+  `implemented` with `attempts = 0`, clears the claim and `last_error`, and
+  records one `architect-repair` event with detail
+  `architect repair <n>/<limit>: <reason>`; it does not append a trailing
+  `triage` event. The repair architect fast-forwards the branch to its remote
+  head, merge-forwards `origin/main`, spawns one `odbc-coder` for the
+  compile/test fallout, runs the full D3 gate once, commits the fix, and
+  checkpoints `reviewed` with `-Notes`; it does not push, open a PR, or merge.
+  The hard budget is one architect repair per task, counted only from
+  `architect-repair` events and independent of `conflict_repair_attempts` and
+  `pr-repair`. A `repair` verdict whose evidence names a substantive spec,
+  baseline, or protocol item (`test-data/expected/`, `function-baselines.json`,
+  `query-baselines.json`, `docs/test-specs/`, `proto/`, or a spec/baseline/
+  protocol conflict) is refused: the task stays blocked with
+  `triage escalate: architect repair refused: <reason>` and a settling
+  `triage` event. Use `retry` for transient or mechanical problems and
+  `escalate` or `defer` for the substantive case.
 
 An invalid or missing verdict is recorded as a `triage-invalid` progress event
 with detail `triage invalid: ...` and changes no status, so a bad response
@@ -509,8 +532,9 @@ cannot move a task. It is not a settled verdict, so a later poll may triage the
 task again; after two consecutive `triage-invalid` events the runner records a
 settling `triage` event so a persistently bad child is not respawned on every
 poll. The guard that skips a blocked task whose latest progress entry is
-`triage` keeps `skip`, `defer`, and `escalate` from spawning a child on every
-poll; a `retry` re-claims the task, so its next block is triaged again. Every
+`triage` keeps `skip`, `defer`, `escalate`, and a refused `repair` from
+spawning a child on every poll; a `retry` or an allowed `repair` re-claims the
+task, so its next block is triaged again. Every
 verdict and triage stdout is appended to the task's attempt log, or to
 `<task>-triage.log` in the queue logs directory when no attempt log exists.
 
