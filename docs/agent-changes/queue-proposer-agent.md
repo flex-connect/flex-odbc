@@ -14,7 +14,7 @@
 
 1. Create `.claude/agents/queue-proposer.md` with the content below.
 2. Delete `.claude/agents/queue-planner.md`.
-3. Apply `docs/agent-changes/queue-control-callers.md` in the same change so
+3. Apply `docs/agent-changes/queue-checkpoint-command.md` in the same change so
    every checkpoint and mutation names `scripts/queue-control.ps1`.
 
 There is no compatibility alias: the old file is deleted. Until the main
