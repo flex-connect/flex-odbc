@@ -26,6 +26,9 @@ pub enum CharacterSource {
     Bit,
     /// Timestamp text has a 19-character whole form plus optional fraction.
     Timestamp,
+    /// GUID data renders the 36-character canonical text and needs room for
+    /// the terminator; anything shorter is `22003`.
+    Guid,
 }
 
 /// Render a non-NULL value as the fixture/producer text shape used by the
@@ -102,6 +105,10 @@ pub fn ansi_part_boundary(
 
 /// Render a non-NULL value as canonical ODBC character text and name the
 /// source category that governs the buffer-length rules.
+///
+/// A `SQL_GUID` column's binary value renders as the canonical 36-character
+/// GUID text with [`CharacterSource::Guid`]; any other binary value renders as
+/// uppercase hexadecimal with [`CharacterSource::Character`].
 pub fn render_character_text(
     value: &SqlValue,
     column: &flex_odbc_proto::Column,
@@ -129,7 +136,7 @@ pub fn render_character_text(
                 let text = guid::render_text(bytes).ok_or_else(|| {
                     ConvertError::protocol("a GUID value is not 16 bytes".to_owned())
                 })?;
-                return Ok((text, CharacterSource::Character));
+                return Ok((text, CharacterSource::Guid));
             }
             Ok((render_hex(bytes), CharacterSource::Character))
         }
@@ -369,9 +376,10 @@ mod tests {
             0x6f, 0x96, 0x19, 0xff, 0x8b, 0x86, 0xd0, 0x11, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
             0x64, 0xff,
         ];
-        let (text, _) =
+        let (text, source) =
             render_character_text(&SqlValue::Binary(canonical.to_vec()), &guid_column).unwrap();
         assert_eq!(text, "6F9619FF-8B86-D011-B42D-00C04FC964FF");
+        assert_eq!(source, CharacterSource::Guid);
     }
 
     #[test]
