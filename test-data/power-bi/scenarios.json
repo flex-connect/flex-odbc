@@ -4,6 +4,10 @@
     {
       "name": "power-bi-import",
       "fixture": "import/power-bi-import.json"
+    },
+    {
+      "name": "power-bi-direct-query",
+      "fixture": "direct-query/power-bi-directquery.json"
     }
   ]
 }

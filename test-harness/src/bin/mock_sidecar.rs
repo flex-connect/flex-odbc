@@ -96,12 +96,16 @@
 //!
 //! `exec_direct` returns a `Result` and a `Page`. The three golden query cases
 //! carry the rows captured from SQL Server in
-//! `test-data/expected/query-baselines.json`; the synthetic
-//! single-column shapes answer the function-replay scenarios. `fetch` returns
+//! `test-data/expected/query-baselines.json`; the Power BI DirectQuery shapes
+//! come from `test-data/power-bi/direct-query/direct-query-cases.json`; the
+//! synthetic single-column shapes answer the function-replay scenarios. `fetch` returns
 //! the next `Page`, or an empty one when nothing remains.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::sync::OnceLock;
+
+use serde::Deserialize;
 
 use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
@@ -1144,6 +1148,98 @@ fn normalize_sql(sql: &str) -> String {
         .collect::<Vec<_>>()
         .join(" ")
         .to_ascii_lowercase()
+}
+
+/// The checked-in Power BI DirectQuery workload: the query shapes, their column
+/// metadata, and their rows.
+#[derive(Deserialize)]
+struct DirectQueryCases {
+    queries: Vec<DirectQueryCase>,
+}
+
+/// One DirectQuery shape. `contains` fragments are matched against the
+/// normalized, parameter-substituted SQL; the first case whose fragments all
+/// appear wins, so the list is ordered most-specific first.
+#[derive(Deserialize)]
+struct DirectQueryCase {
+    /// The model's name, used by the unit tests to identify a route.
+    #[allow(dead_code)]
+    name: String,
+    contains: Vec<String>,
+    columns: Vec<DirectQueryColumn>,
+    rows: Vec<Vec<String>>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct DirectQueryColumn {
+    name: String,
+    type_code: i32,
+    column_size: u64,
+    decimal_digits: i32,
+    nullable: bool,
+}
+
+static DIRECT_QUERY_CASES: OnceLock<DirectQueryCases> = OnceLock::new();
+
+/// Parse the checked-in cases file once.
+fn direct_query_cases() -> &'static DirectQueryCases {
+    DIRECT_QUERY_CASES.get_or_init(|| {
+        serde_json::from_str(include_str!(
+            "../../../test-data/power-bi/direct-query/direct-query-cases.json"
+        ))
+        .expect("the DirectQuery cases file parses")
+    })
+}
+
+/// The DirectQuery case that models `query`, or `None` when no case's
+/// fragments all appear in the normalized text.
+fn direct_query_case(query: &str) -> Option<&'static DirectQueryCase> {
+    let normalized = normalize_sql(query);
+    direct_query_cases().queries.iter().find(|case| {
+        case.contains
+            .iter()
+            .all(|fragment| normalized.contains(fragment))
+    })
+}
+
+/// The result metadata of a DirectQuery case.
+fn direct_query_result(case: &DirectQueryCase) -> ResultMeta {
+    ResultMeta {
+        columns: case
+            .columns
+            .iter()
+            .map(|column| Column {
+                name: column.name.clone(),
+                type_code: column.type_code,
+                column_size: column.column_size,
+                decimal_digits: column.decimal_digits,
+                nullable: column.nullable,
+            })
+            .collect(),
+    }
+}
+
+/// The one page of a DirectQuery case. The modeled result sets fit in a single
+/// page, so `has_more` is false.
+fn direct_query_page(case: &DirectQueryCase) -> Page {
+    let row_count = case.rows.len() as u64;
+    Page {
+        rows: case
+            .rows
+            .iter()
+            .map(|values| Row {
+                cells: values
+                    .iter()
+                    .zip(&case.columns)
+                    .map(|(text, column)| typed_cell(column.type_code, column.decimal_digits, text))
+                    .collect(),
+            })
+            .collect(),
+        has_more: false,
+        first_row: if row_count == 0 { 0 } else { 1 },
+        row_count,
+    }
 }
 
 fn golden_case(query: &str) -> Option<&'static GoldenCase> {
@@ -2443,6 +2539,9 @@ fn batched_columns(rows: Vec<Row>) -> Vec<Row> {
 
 /// The result metadata the mock returns for a query.
 fn demo_result(query: &str) -> ResultMeta {
+    if let Some(case) = direct_query_case(query) {
+        return direct_query_result(case);
+    }
     if let Some(case) = golden_case(query) {
         return ResultMeta {
             columns: case
@@ -2611,6 +2710,9 @@ fn batch_select_page(query: &str) -> Page {
 
 /// The first page the mock returns for a query.
 fn demo_page(query: &str) -> Page {
+    if let Some(case) = direct_query_case(query) {
+        return direct_query_page(case);
+    }
     if modeled_batch_select(query) {
         return batch_select_page(query);
     }
@@ -8100,5 +8202,92 @@ mod tests {
         assert_eq!(text_cell_value(&cells[11]), Some("FK_orders_customers"));
         assert_eq!(text_cell_value(&cells[12]), Some("PK_customers"));
         assert_eq!(integer_cell_value(&cells[13]), Some(7));
+    }
+
+    #[test]
+    fn direct_query_cases_parse_with_unique_names() {
+        let cases = direct_query_cases();
+        assert!(!cases.queries.is_empty(), "the cases file has no queries");
+        let mut names = HashSet::new();
+        for case in &cases.queries {
+            assert!(
+                names.insert(case.name.as_str()),
+                "duplicate DirectQuery case {}",
+                case.name
+            );
+            assert!(
+                !case.contains.is_empty(),
+                "{} has no matching fragments",
+                case.name
+            );
+            for row in &case.rows {
+                assert_eq!(
+                    row.len(),
+                    case.columns.len(),
+                    "{} row width does not match its columns",
+                    case.name
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn direct_query_cases_carry_the_modeled_columns_and_rows() {
+        let expected = [
+            ("join-revenue-quantity-rating-filtered", 3, 2),
+            ("join-revenue-quantity-created-at-filtered", 3, 4),
+            ("join-revenue-quantity", 3, 4),
+            ("join-quantity", 2, 4),
+            ("country-group", 1, 4),
+            ("created-at-count", 2, 6),
+            ("created-at-group", 1, 6),
+            ("count-case-customers", 2, 1),
+            ("count-case-orders", 2, 1),
+        ];
+        let cases = direct_query_cases();
+        assert_eq!(cases.queries.len(), expected.len());
+        for (case, (name, columns, rows)) in cases.queries.iter().zip(expected) {
+            assert_eq!(case.name, name);
+            let result = direct_query_result(case);
+            assert_eq!(result.columns.len(), columns, "{name} column count");
+            let page = direct_query_page(case);
+            assert_eq!(page.rows.len(), rows, "{name} row count");
+            assert!(!page.has_more, "{name} must fit one page");
+            assert_eq!(page.row_count, rows as u64, "{name} row_count");
+            assert_eq!(
+                page.first_row,
+                if rows == 0 { 0 } else { 1 },
+                "{name} first_row"
+            );
+            for row in &page.rows {
+                assert_eq!(row.cells.len(), columns, "{name} page row width");
+            }
+        }
+    }
+
+    #[test]
+    fn direct_query_cases_route_filtered_joins_before_the_unfiltered_shape() {
+        let sums = "select sum(\"revenue\") as \"c1\", \
+                    sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"";
+        assert_eq!(
+            direct_query_case(&format!(
+                "{sums} where \"itbl\".\"created_at\" >= '2023-01-01 00:00:00' \
+                 and \"itbl\".\"rating\" >= 0"
+            ))
+            .map(|case| case.name.as_str()),
+            Some("join-revenue-quantity-rating-filtered")
+        );
+        assert_eq!(
+            direct_query_case(&format!(
+                "{sums} where \"itbl\".\"created_at\" >= '2023-01-01 00:00:00'"
+            ))
+            .map(|case| case.name.as_str()),
+            Some("join-revenue-quantity-created-at-filtered")
+        );
+        assert_eq!(
+            direct_query_case(&format!("{sums} group by \"country\""))
+                .map(|case| case.name.as_str()),
+            Some("join-revenue-quantity")
+        );
     }
 }
