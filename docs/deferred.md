@@ -1313,18 +1313,20 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   requests, pushes to `main`, and weekly; the PR's own CodeQL check proved the
   analysis succeeds on `windows-latest`. It stays out of the required checks.
 
-### 2026-12-10 — Security reviewer checklist is not wired into the reviewer agent — open
+### 2026-12-10 — Security reviewer checklist is not wired into the reviewer agent — open (proposal ready)
 - Found by: odbc-coder, while implementing `7-security-scanning-ci` (Phase 7)
 - Observed: `docs/security-review.md` records the reviewer checklist (no
   secrets in logs, SQLSTATE text, or error strings; zeroize token paths; TLS
   verification never disabled; length validation before allocation;
   registry/config values untrusted), but `.claude/agents/odbc-reviewer.md` does
-  not reference it.
-- Expected: every review checks the five points. The queue brief forbids writes
-  under `.claude/`, and the harness denies them.
-- Needed: a main-session edit to `.claude/agents/odbc-reviewer.md` that links
-  `docs/security-review.md` and requires the checklist on security-relevant
-  slices. No driver or wire change.
+  not reference it. The queue brief forbids writes under `.claude/`, and the
+  harness denies them.
+- Proposal: `docs/agent-changes/reviewer-security-checklist.md` holds the exact
+  `.claude/agents/odbc-reviewer.md` bullet and the driver-diff applicability
+  map. The `docs/roadmap.md` reviewer brief now requires the five points and
+  the `security:` finding line.
+- Needed: a main-session apply of the proposal's
+  `.claude/agents/odbc-reviewer.md` edit. No driver or wire change.
 
 ### 2026-12-09 — Repair replay can force-push over a remote-only branch commit — resolved (2026-12-10, task `7-queue-runner-repair-safe-push`)
 - Found by: reviewer, while splitting the repair push out of the agent
