@@ -435,8 +435,13 @@ marshalling, so the result does not depend on the caller's
 `$PSNativeCommandArgumentPassing` mode (Legacy, Standard, or Windows, including
 Windows PowerShell 5.1). Its `-SelfTest` stages the mock under a path with
 spaces and probes every mode the host supports, and `scripts/test.ps1` runs it
-in the D3 gate. Do not reintroduce a pre-quoted `Start-Process -ArgumentList`
-argument or an unquoted path.
+in the D3 gate. The construction and launch helpers live in
+`scripts/harness-invocation.ps1`; the local sample tiers in `scripts/test.ps1`
+share them (`Invoke-SampleHarness` for the sequential tiers and `Invoke-Process`
+for the `Start-Job` matrix), so those launches are safe on a workspace path with
+spaces too. Do not reintroduce a pre-quoted `Start-Process -ArgumentList`
+argument, an unquoted path, or a native `&` launch of a pre-quoted `--sidecar`
+value.
 
 ## Definition of done per entrypoint
 
