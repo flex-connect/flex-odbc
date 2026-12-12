@@ -909,7 +909,7 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture b
 `gate.ps1 -Security` adds `cargo deny check` (advisories, licenses, sources, and
 bans) and fails with install instructions when `cargo-deny` is absent. It runs
 before the docs-only early return, so an explicit `-Security` always scans; the
-default gate stays offline. The CI `Security scan` job runs
+default gate stays offline. The CI `Dependency scan` job runs
 `cargo deny check advisories licenses sources` on `ubuntu-latest` for every pull
 request and push that is not documentation-only and on a weekly schedule; it
 reads `Cargo.lock`, so it needs no Windows build. `.github/dependabot.yml` opens
