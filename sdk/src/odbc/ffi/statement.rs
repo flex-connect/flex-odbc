@@ -231,6 +231,14 @@ fn reply_row_count(
     }
 }
 
+/// The diagnostic message for an output-parameter write-back warning.
+fn output_warning_message(state: &str) -> &'static str {
+    match state {
+        "01004" => "String data, right truncated",
+        _ => "Fractional truncation",
+    }
+}
+
 /// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
 ///
 /// The caller has already validated the handle, the connection state, the text
@@ -252,15 +260,30 @@ fn exec_direct(
     // Snapshot the APD before resetting execution state: a conversion
     // failure is a validation failure and leaves the previous state alone.
     let apd = stmt.effective_apd();
+    let bindings = apd.bound_parameters();
+    let has_output = bindings
+        .iter()
+        .any(|(_, binding)| parameter::is_output_capable(binding));
     // SAFETY: SQLBindParameter requires the application buffers to remain
     // valid until the statement is executed.
-    let parameters = match unsafe { parameter::parameter_values(&apd.bound_parameters()) } {
+    let parameters = match unsafe { parameter::parameter_values(&bindings) } {
         Ok(parameters) => parameters,
         Err(error) => {
             stmt.diags.set(error.sql_state, 0, error.message);
             return SQL_ERROR;
         }
     };
+
+    // An output-capable binding needs a sidecar that returns output values;
+    // reject before any execute frame.
+    if has_output && !env.supports_output_parameters() {
+        stmt.diags.set(
+            "HYC00",
+            0,
+            "Optional feature not implemented: the sidecar does not support output parameters",
+        );
+        return SQL_ERROR;
+    }
 
     // A new execution replaces the previous result and prepared state. A
     // request failure leaves the statement idle; a validation failure
@@ -330,6 +353,23 @@ fn exec_direct(
             // produced no result set.
             stmt.mark_executed(row_count);
             stmt.mark_direct_executed(direct_query);
+            // SAFETY: every binding in the snapshot was validated at bind
+            // time; the C value and indicator pointers it stores remain the
+            // caller's until the statement is freed or rebound, and the
+            // FFI adapter holds the statement for this write.
+            let output_warning = match unsafe {
+                parameter::write_output_parameters(&bindings, &operation.output_parameters)
+            } {
+                Ok(warning) => warning,
+                Err(error) => {
+                    stmt.diags.set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
+                }
+            };
+            if let Some(state) = output_warning {
+                stmt.diags.push(state, 0, output_warning_message(state));
+                return SQL_SUCCESS_WITH_INFO;
+            }
             return_code
         }
         Ok(response::Body::Operation(operation)) => {
@@ -792,15 +832,30 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
         // Snapshot the APD before resetting execution state: a conversion
         // failure is a validation failure and leaves the previous state alone.
         let apd = stmt.effective_apd();
+        let bindings = apd.bound_parameters();
+        let has_output = bindings
+            .iter()
+            .any(|(_, binding)| parameter::is_output_capable(binding));
         // SAFETY: SQLBindParameter requires the application buffers to remain
         // valid until the statement is executed.
-        let parameters = match unsafe { parameter::parameter_values(&apd.bound_parameters()) } {
+        let parameters = match unsafe { parameter::parameter_values(&bindings) } {
             Ok(parameters) => parameters,
             Err(error) => {
                 stmt.diags.set(error.sql_state, 0, error.message);
                 return SQL_ERROR;
             }
         };
+
+        // An output-capable binding needs a sidecar that returns output values;
+        // reject before any execute frame.
+        if has_output && !env.supports_output_parameters() {
+            stmt.diags.set(
+                "HYC00",
+                0,
+                "Optional feature not implemented: the sidecar does not support output parameters",
+            );
+            return SQL_ERROR;
+        }
 
         // A new execution clears the previous execution state but keeps the
         // prepared query and its IRD, so the statement stays re-executable.
@@ -862,6 +917,24 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
                 // The prepared state is retained so the statement can be
                 // executed again after its cursor is closed.
                 stmt.mark_executed(row_count);
+                // SAFETY: every binding in the snapshot was validated at
+                // bind time; the C value and indicator pointers it stores
+                // remain the caller's until the statement is freed or
+                // rebound, and the FFI adapter holds the statement for this
+                // write.
+                let output_warning = match unsafe {
+                    parameter::write_output_parameters(&bindings, &operation.output_parameters)
+                } {
+                    Ok(warning) => warning,
+                    Err(error) => {
+                        stmt.diags.set(error.sql_state, 0, error.message);
+                        return SQL_ERROR;
+                    }
+                };
+                if let Some(state) = output_warning {
+                    stmt.diags.push(state, 0, output_warning_message(state));
+                    return SQL_SUCCESS_WITH_INFO;
+                }
                 return_code
             }
             Ok(response::Body::Operation(operation))
@@ -1058,10 +1131,11 @@ pub unsafe extern "system" fn SQLMoreResults(statement_handle: SQLHSTMT) -> SQLR
 /// null `StrLen_or_IndPtr`, or a null value with an ordinary indicator, is
 /// `SQL_ERROR`/`HY009`; a negative `BufferLength` is `SQL_ERROR`/`HY090`; a
 /// `ColumnSize` that does not fit the descriptor's `SQLLEN`, or a negative
-/// `DecimalDigits`, is `SQL_ERROR`/`HY104`. Output and streamed parameter types are not
-/// implemented and report `SQL_ERROR`/`HYC00` (the driver cannot return an
-/// output value). The binding is stored on the APD; a failed bind leaves the
-/// earlier binding unchanged.
+/// `DecimalDigits`, is `SQL_ERROR`/`HY104`. `SQL_PARAM_INPUT_OUTPUT` validates
+/// like input; `SQL_PARAM_OUTPUT` validates like input except that both
+/// `ParameterValuePtr` and `StrLen_or_IndPtr` may be null (the value is
+/// discarded). The streamed kinds are `SQL_ERROR`/`HYC00`. The binding is
+/// stored on the APD; a failed bind leaves the earlier binding unchanged.
 #[unsafe(no_mangle)]
 #[allow(clippy::too_many_arguments)]
 pub unsafe extern "system" fn SQLBindParameter(
@@ -1100,21 +1174,19 @@ pub unsafe extern "system" fn SQLBindParameter(
             return SQL_ERROR;
         }
 
-        // Validate the kind first: output and streamed kinds are defined but
-        // unsupported, and any other value is invalid. A null value buffer is
-        // then a NULL or data-at-execution parameter, not an unbind.
+        // Validate the kind first. Input, input/output, and output parameters
+        // bind host-locally; the streamed kinds remain unimplemented, and any
+        // other value is invalid. A null value buffer is then a NULL or
+        // data-at-execution parameter, not an unbind.
         match input_output_type {
-            SQL_PARAM_INPUT => {}
-            // The reference defines these; this driver cannot return an output
-            // value, so they are unsupported rather than invalid.
-            SQL_PARAM_OUTPUT
-            | SQL_PARAM_INPUT_OUTPUT
-            | SQL_PARAM_INPUT_OUTPUT_STREAM
-            | SQL_PARAM_OUTPUT_STREAM => {
+            SQL_PARAM_INPUT | SQL_PARAM_INPUT_OUTPUT | SQL_PARAM_OUTPUT => {}
+            // The reference defines the streamed kinds; this driver does not
+            // implement streaming, so they are unsupported rather than invalid.
+            SQL_PARAM_INPUT_OUTPUT_STREAM | SQL_PARAM_OUTPUT_STREAM => {
                 stmt.diags.set(
                     "HYC00",
                     0,
-                    "Optional feature not implemented: output parameters",
+                    "Optional feature not implemented: streamed parameters",
                 );
                 return SQL_ERROR;
             }
@@ -1140,11 +1212,15 @@ pub unsafe extern "system" fn SQLBindParameter(
             );
             return SQL_ERROR;
         }
-        // Input parameters must carry a length indicator so a NULL value can be
-        // expressed. The reference's HY009 covers a null value pointer with a
-        // null indicator; this driver also rejects a null indicator with a
-        // non-null value as a documented narrow deviation.
-        if str_len_or_ind_ptr.is_null() {
+        // Input and input/output parameters must carry a length indicator so a
+        // NULL value can be expressed. SQL_PARAM_OUTPUT additionally permits
+        // both pointers to be null: the output value is discarded. The
+        // reference's HY009 covers a null value pointer with a null indicator;
+        // this driver also rejects a null indicator with a non-null value as a
+        // documented narrow deviation.
+        let discards_output =
+            input_output_type == SQL_PARAM_OUTPUT && parameter_value_ptr.is_null();
+        if str_len_or_ind_ptr.is_null() && !discards_output {
             stmt.diags.set(
                 "HY009",
                 0,
@@ -1181,7 +1257,9 @@ pub unsafe extern "system" fn SQLBindParameter(
         // The reference permits a null value pointer only when the indicator is
         // SQL_NULL_DATA (a NULL parameter) or a data-at-execution marker; the
         // value is not an unbind. Clearing every parameter is SQL_RESET_PARAMS.
-        if parameter_value_ptr.is_null() {
+        // An SQL_PARAM_OUTPUT binding whose indicator is also null discards its
+        // value, so there is no indicator to read.
+        if parameter_value_ptr.is_null() && !str_len_or_ind_ptr.is_null() {
             // SAFETY: the caller supplies a readable SQLLEN indicator; the
             // pointer was checked non-null above.
             let indicator = unsafe { *str_len_or_ind_ptr };

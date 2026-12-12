@@ -12,7 +12,9 @@
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use flex_odbc_proto::{Cell, DecimalValue, Parameter, TimestampValue, Value, value};
+use flex_odbc_proto::{
+    Cell, DecimalValue, OutputParameter, Parameter, TimestampValue, Value, value,
+};
 
 use super::ConvertError;
 use super::types::{
@@ -21,16 +23,17 @@ use super::types::{
     SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR, SQL_CHAR, SQL_DATE, SQL_DECIMAL, SQL_DOUBLE,
     SQL_FLOAT, SQL_GUID, SQL_INTEGER, SQL_LONGVARCHAR, SQL_NUMERIC, SQL_REAL, SQL_SMALLINT,
     SQL_TIME, SQL_TIMESTAMP, SQL_TINYINT, SQL_TYPE_DATE, SQL_TYPE_TIME, SQL_TYPE_TIMESTAMP,
-    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR,
+    SQL_VARCHAR, SQL_WCHAR, SQL_WLONGVARCHAR, SQL_WVARCHAR, descriptor_c_type_size,
+    is_character_c_type,
 };
 use super::value::{integer_in_range, valid_timestamp};
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
 use crate::odbc::descriptor::ParameterBinding;
 use crate::odbc::{
     SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
-    SQLLEN, SQLSMALLINT,
+    SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_OUTPUT, SQLLEN, SQLSMALLINT,
 };
-use crate::platform::decode_ansi;
+use crate::platform::{decode_ansi, encode_ansi, is_ansi_lead_byte};
 
 /// Upper bound for one parameter's character data, matching the other
 /// application-string reads.
@@ -85,16 +88,23 @@ pub unsafe fn parameter_values(
     let mut parameters = Vec::with_capacity(bindings.len());
     let mut total = 0usize;
     for (number, binding) in bindings {
-        // SAFETY: forwarded from the caller; the APD binding contract
-        // guarantees the buffers outlive the execution.
-        let input = unsafe { read_input(binding)? };
-        let value = convert(input, binding)?;
+        // An output-only binding carries its direction and no input value; the
+        // application's buffers are written after a successful reply.
+        let value = if binding.parameter_kind == SQL_PARAM_OUTPUT {
+            None
+        } else {
+            // SAFETY: forwarded from the caller; the APD binding contract
+            // guarantees the buffers outlive the execution.
+            let input = unsafe { read_input(binding)? };
+            Some(convert(input, binding)?)
+        };
         let number = u32::try_from(*number)
             .map_err(|_| ConvertError::out_of_range("parameter number exceeds the wire range"))?;
         let parameter = Parameter {
             number,
             sql_type: i32::from(binding.parameter_type),
-            value: Some(value),
+            value,
+            input_output_type: input_output_type(binding.parameter_kind),
         };
         let element_len = parameter
             .encoded_len()
@@ -970,6 +980,244 @@ fn civil_date_from_days(days_since_epoch: i64) -> (i32, u32, u32) {
     (year as i32, month_prime, day)
 }
 
+/// The ODBC `InputOutputType` wire value for a bound parameter kind.
+fn input_output_type(kind: SQLSMALLINT) -> i32 {
+    match kind {
+        SQL_PARAM_INPUT_OUTPUT => 2,
+        SQL_PARAM_OUTPUT => 4,
+        _ => 0,
+    }
+}
+
+/// Whether a binding's kind can return an output value.
+pub fn is_output_capable(binding: &ParameterBinding) -> bool {
+    matches!(
+        binding.parameter_kind,
+        SQL_PARAM_INPUT_OUTPUT | SQL_PARAM_OUTPUT
+    )
+}
+
+/// Write the sidecar's returned output values into the bound application
+/// buffers, honoring each binding's C type and `BufferLength`.
+///
+/// A returned number with no output-capable binding is ignored. A NULL or
+/// absent value sets `SQL_NULL_DATA` and leaves the data buffer untouched. A
+/// known-but-deferred C target is `HYC00`; the remaining conversion states are
+/// the SQLGetData SQL-to-C matrix (`07006`, `22003`, `01S07`, `01004`). The
+/// return is `Ok(Some(sql_state))` for a warning (`01S07` or `01004`).
+///
+/// # Safety
+///
+/// Every binding's data buffer and indicator must be writable for what the
+/// bound C type and `BufferLength` write, as `SQLBindParameter` requires them
+/// to remain valid until execution completes.
+pub unsafe fn write_output_parameters(
+    bindings: &[(usize, ParameterBinding)],
+    outputs: &[OutputParameter],
+) -> Result<Option<&'static str>, ConvertError> {
+    let mut ordered: Vec<&OutputParameter> = outputs.iter().collect();
+    ordered.sort_by_key(|output| output.number);
+
+    let mut warning = None;
+    for output in ordered {
+        let Ok(number) = usize::try_from(output.number) else {
+            continue;
+        };
+        let Some((_, binding)) = bindings.iter().find(|(bound, _)| *bound == number) else {
+            continue;
+        };
+        if !is_output_capable(binding) {
+            continue;
+        }
+        // Both pointers null discards the value (the reference's SQL_PARAM_OUTPUT
+        // form), so there is nothing to write back.
+        if binding.value == 0 && binding.indicator == 0 {
+            continue;
+        }
+
+        let indicator = binding.indicator as *mut SQLLEN;
+        let null = match output.value.as_ref() {
+            None => true,
+            Some(cell) => cell.null && cell.value.is_none(),
+        };
+        if null {
+            if !indicator.is_null() {
+                // SAFETY: the binding contract makes the indicator writable.
+                unsafe { *indicator = SQL_NULL_DATA };
+            }
+            continue;
+        }
+
+        // A known-but-deferred C target cannot be written back.
+        if !is_character_c_type(binding.value_type)
+            && descriptor_c_type_size(binding.value_type).is_none()
+        {
+            return Err(ConvertError::unsupported(format!(
+                "output parameter C type {} is not implemented",
+                binding.value_type
+            )));
+        }
+
+        let Some(cell) = output.value.as_ref() else {
+            // The NULL check above handles `value: None`; reaching here means
+            // the sidecar sent a non-NULL cell with no typed value.
+            return Err(ConvertError::protocol(format!(
+                "output parameter {number} is not NULL but carries no value"
+            )));
+        };
+        let mut column = flex_odbc_proto::Column {
+            name: format!("parameter {number}"),
+            type_code: i32::from(binding.parameter_type),
+            decimal_digits: i32::try_from(binding.decimal_digits).unwrap_or(0),
+            ..Default::default()
+        };
+        // The returned decimal carries its own scale; the IPD's DecimalDigits
+        // is the application's input scale and need not match.
+        if let Some(value) = cell.value.as_ref()
+            && let Some(value::Kind::DecimalValue(decimal)) = value.kind.as_ref()
+            && matches!(binding.parameter_type, SQL_NUMERIC | SQL_DECIMAL)
+        {
+            column.decimal_digits = decimal.scale;
+        }
+        let value = super::value::value_from_cell(&column, cell)?;
+        let conversion =
+            super::to_c::convert(&value, &column, binding.value_type, binding.buffer_length)?;
+
+        let truncated = match conversion.data {
+            super::TargetData::Fixed(bytes) => {
+                if binding.value != 0 {
+                    // SAFETY: the binding contract makes a fixed target writable
+                    // for the C type's size; the gate above excluded variable
+                    // targets other than the two character forms.
+                    unsafe {
+                        std::ptr::copy_nonoverlapping(
+                            bytes.as_ptr(),
+                            binding.value as *mut u8,
+                            bytes.len(),
+                        )
+                    };
+                }
+                if !indicator.is_null() {
+                    // SAFETY: as above.
+                    unsafe { *indicator = bytes.len() as SQLLEN };
+                }
+                false
+            }
+            super::TargetData::Char(text) => {
+                // SAFETY: forwarded from the caller.
+                unsafe {
+                    write_character_output(
+                        binding.value,
+                        binding.buffer_length,
+                        indicator,
+                        encode_ansi(&text),
+                        1,
+                    )
+                }
+            }
+            super::TargetData::Wchar(text) => {
+                let mut bytes = Vec::with_capacity(text.len() * 2);
+                for unit in text.encode_utf16() {
+                    bytes.extend_from_slice(&unit.to_le_bytes());
+                }
+                // SAFETY: as above.
+                unsafe {
+                    write_character_output(
+                        binding.value,
+                        binding.buffer_length,
+                        indicator,
+                        bytes,
+                        2,
+                    )
+                }
+            }
+            // The deferred-target gate above rejects the binary target.
+            super::TargetData::Binary(_) => {
+                return Err(ConvertError::unsupported(format!(
+                    "output parameter C type {} is not implemented",
+                    binding.value_type
+                )));
+            }
+        };
+
+        // Fractional truncation is more specific than right truncation.
+        warning = warning.or(conversion.warning);
+        if truncated {
+            warning = warning.or(Some(super::SQL_STATE_STRING_TRUNCATION));
+        }
+    }
+
+    // A bound output parameter with no returned record has no value: the
+    // sidecar omits the record when the output is unavailable, so report NULL
+    // rather than leaving a stale indicator. A both-null discard binding has
+    // no indicator to write.
+    for (number, binding) in bindings {
+        if !is_output_capable(binding) || binding.indicator == 0 {
+            continue;
+        }
+        if outputs
+            .iter()
+            .any(|output| usize::try_from(output.number) == Ok(*number))
+        {
+            continue;
+        }
+        // SAFETY: the binding contract makes the indicator writable.
+        unsafe { *(binding.indicator as *mut SQLLEN) = SQL_NULL_DATA };
+    }
+    Ok(warning)
+}
+
+/// Write one character output value, NUL-terminated, at most `BufferLength`
+/// bytes including the terminator. Reports the untruncated encoded byte length
+/// in the indicator and returns whether the value was truncated.
+///
+/// # Safety
+///
+/// The caller guarantees `target` is writable for `buffer_length` bytes and
+/// `indicator` is null or writable.
+unsafe fn write_character_output(
+    target: usize,
+    buffer_length: SQLLEN,
+    indicator: *mut SQLLEN,
+    encoded: Vec<u8>,
+    unit: usize,
+) -> bool {
+    let length = usize::try_from(buffer_length.max(0)).unwrap_or(0);
+    let capacity_units = if length >= unit {
+        (length / unit) - 1
+    } else {
+        0
+    };
+    let capacity_bytes = capacity_units * unit;
+    let mut copied = if unit == 1 {
+        super::text::ansi_part_boundary(&encoded, 0, capacity_bytes, is_ansi_lead_byte)
+    } else {
+        capacity_bytes.min(encoded.len())
+    };
+    if unit == 2 && copied > 0 && copied < encoded.len() {
+        // Keep a surrogate pair whole for the terminator.
+        let high = u16::from_le_bytes([encoded[copied - 2], encoded[copied - 1]]);
+        if (0xD800..=0xDBFF).contains(&high) {
+            copied -= 2;
+        }
+    }
+    if copied > 0 && target != 0 {
+        // SAFETY: the caller guarantees the buffer holds `buffer_length` bytes.
+        unsafe {
+            std::ptr::copy_nonoverlapping(encoded.as_ptr(), target as *mut u8, copied);
+        }
+    }
+    if length >= unit && target != 0 {
+        // SAFETY: `copied + unit <= capacity_bytes + unit <= length`.
+        unsafe { std::ptr::write_bytes((target as *mut u8).add(copied), 0, unit) };
+    }
+    if !indicator.is_null() {
+        // SAFETY: the caller guarantees the indicator is writable.
+        unsafe { *indicator = encoded.len() as SQLLEN };
+    }
+    copied < encoded.len() || length < unit
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1542,5 +1790,61 @@ mod tests {
                 "22018"
             );
         }
+    }
+
+    #[test]
+    fn an_absent_output_record_writes_null_data_and_leaves_the_buffer_untouched() {
+        let mut buffer = b"keep\0".to_vec();
+        let mut indicator: SQLLEN = 5;
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_INPUT_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+
+        // SAFETY: the buffers above outlive the call.
+        let warning = unsafe { write_output_parameters(&[(1, apd)], &[]) }.expect("write back");
+
+        assert_eq!(warning, None);
+        assert_eq!(indicator, SQL_NULL_DATA);
+        assert_eq!(buffer, b"keep\0");
+    }
+
+    #[test]
+    fn a_both_null_output_binding_is_discarded_without_writing() {
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        apd.value = 0;
+        apd.indicator = 0;
+
+        // SAFETY: a both-null discard binding dereferences no pointer.
+        let warning = unsafe { write_output_parameters(&[(1, apd)], &[]) }.expect("discard");
+
+        assert_eq!(warning, None);
+    }
+
+    #[test]
+    fn a_malformed_output_cell_is_a_protocol_error() {
+        let mut buffer = b"keep\0".to_vec();
+        let mut indicator: SQLLEN = 5;
+        let mut apd = binding(SQL_C_CHAR, SQL_VARCHAR);
+        apd.parameter_kind = SQL_PARAM_OUTPUT;
+        apd.value = buffer.as_mut_ptr() as usize;
+        apd.buffer_length = buffer.len() as SQLLEN;
+        apd.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let outputs = [OutputParameter {
+            number: 1,
+            value: Some(Cell {
+                null: false,
+                value: None,
+            }),
+        }];
+
+        // SAFETY: the buffers above outlive the call.
+        let error =
+            unsafe { write_output_parameters(&[(1, apd)], &outputs) }.expect_err("malformed cell");
+
+        assert_eq!(error.sql_state, "HY000");
+        assert_eq!(buffer, b"keep\0");
     }
 }

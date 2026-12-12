@@ -5,7 +5,7 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
 //!
 //! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
 //! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
@@ -107,8 +107,8 @@ use flex_odbc_proto::{
     AttributeResponse, AttributeScope, AuthConfigResponse, AuthMaterial, AuthMethod,
     CancelResponse, Cell, Column, ConnectRequest, DecimalValue, DescribeParamResponse,
     ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode,
-    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, Page, Parameter,
-    ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
+    OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter,
+    Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
     Result as ResultMeta, Row, SetAttributeRequest, TimestampValue, Value, attribute_response,
     auth_material, get_info_response, request, response, set_attribute_request, value,
 };
@@ -2919,6 +2919,7 @@ fn operation_with_status(
             status: status as i32,
             affected_rows: None,
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }),
     )
 }
@@ -2937,6 +2938,7 @@ fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u
             status: OperationStatus::Success as i32,
             affected_rows: Some(affected_rows),
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }),
     )
 }
@@ -2957,6 +2959,7 @@ fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> R
             status: OperationStatus::Success as i32,
             affected_rows: None,
             affected_rows_unavailable: Some(true),
+            output_parameters: Vec::new(),
         }),
     )
 }
@@ -3065,6 +3068,7 @@ fn result_operation(
             status: OperationStatus::Success as i32,
             affected_rows: None,
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }),
     )
 }
@@ -3228,6 +3232,7 @@ fn exec_direct_response(
                 status: OperationStatus::SuccessWithInfo as i32,
                 affected_rows: Some(2),
                 affected_rows_unavailable: None,
+                output_parameters: Vec::new(),
             }),
         )
     } else if mode == "exec-affected-rows-overflow" {
@@ -3487,6 +3492,7 @@ fn count_operation(
             status: OperationStatus::Success as i32,
             affected_rows: if unavailable { None } else { Some(affected) },
             affected_rows_unavailable: unavailable.then_some(true),
+            output_parameters: Vec::new(),
         }),
     )
 }
@@ -3575,14 +3581,20 @@ fn substitute_parameters(
     query: &str,
     parameters: &[Parameter],
 ) -> Result<String, (&'static str, String)> {
+    // Only input-capable parameters supply a value or take part in the marker
+    // count; an output-only binding carries no input value (ADR 0004).
+    let input_parameters: Vec<&Parameter> = parameters
+        .iter()
+        .filter(|parameter| is_input_capable(parameter))
+        .collect();
     let markers = marker_positions(query);
-    if markers.len() != parameters.len() {
+    if markers.len() != input_parameters.len() {
         return Err((
             "07002",
             format!(
                 "wrong number of parameters: {} markers, {} bound",
                 markers.len(),
-                parameters.len()
+                input_parameters.len()
             ),
         ));
     }
@@ -3590,7 +3602,7 @@ fn substitute_parameters(
     let mut substituted = String::with_capacity(query.len());
     let mut start = 0usize;
     for (next, position) in markers.iter().enumerate() {
-        let parameter = &parameters[next];
+        let parameter = input_parameters[next];
         if parameter.number != (next + 1) as u32 {
             return Err((
                 "07002",
@@ -3664,6 +3676,114 @@ fn decimal_literal(decimal: &DecimalValue) -> String {
     };
     let split = digits.len() - scale;
     format!("{sign}{}.{}", &digits[..split], &digits[split..])
+}
+
+/// Whether a bound parameter supplies an input value.
+fn is_input_capable(parameter: &Parameter) -> bool {
+    matches!(parameter.input_output_type, 0 | 2)
+}
+
+/// Whether a bound parameter can return an output value.
+fn is_output_capable(parameter: &Parameter) -> bool {
+    matches!(parameter.input_output_type, 2 | 4)
+}
+
+/// The deterministic output records the mock returns for one execution: one
+/// `OutputParameter` per output-capable binding, in ascending number order.
+/// The `OUTPUT_NULL` token makes every record a NULL cell; a type the mock does
+/// not model is omitted.
+fn output_parameters(query: &str, parameters: &[Parameter]) -> Vec<OutputParameter> {
+    let null = query.contains("OUTPUT_NULL");
+    let mut capable: Vec<&Parameter> = parameters
+        .iter()
+        .filter(|parameter| is_output_capable(parameter))
+        .collect();
+    capable.sort_by_key(|parameter| parameter.number);
+
+    let mut outputs = Vec::with_capacity(capable.len());
+    for parameter in capable {
+        let cell = if null {
+            null_cell()
+        } else {
+            let Some(cell) = output_cell(parameter.sql_type, parameter.number) else {
+                continue;
+            };
+            cell
+        };
+        outputs.push(OutputParameter {
+            number: parameter.number,
+            value: Some(cell),
+        });
+    }
+    outputs
+}
+
+/// One deterministic typed output value for an SQL type.
+fn output_cell(sql_type: i32, number: u32) -> Option<Cell> {
+    Some(match sql_type {
+        1 | 12 | -1 | -8 | -9 | -10 => text_cell(&format!("output-{number}")),
+        -6 | 5 | 4 | -5 => integer_cell(i64::from(40 + number)),
+        SQL_BIT => Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::Bit(true)),
+            }),
+        },
+        6..=8 => Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::DoubleValue(2.5)),
+            }),
+        },
+        2 | 3 => Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::DecimalValue(DecimalValue {
+                    unscaled: 125,
+                    scale: 1,
+                })),
+            }),
+        },
+        11 | 93 => Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::Timestamp(TimestampValue {
+                    year: 2024,
+                    month: 1,
+                    day: 2,
+                    hour: 3,
+                    minute: 4,
+                    second: 5,
+                    nanosecond: 0,
+                })),
+            }),
+        },
+        -4..=-2 => Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(value::Kind::Binary(vec![0x01, 0x02])),
+            }),
+        },
+        _ => return None,
+    })
+}
+
+/// Attach the mock's output records to a successful execute reply.
+fn attach_output_parameters(
+    mut reply: Response,
+    query: &str,
+    parameters: &[Parameter],
+) -> Response {
+    let records = output_parameters(query, parameters);
+    if records.is_empty() {
+        return reply;
+    }
+    if let Some(response::Body::Operation(operation)) = reply.body.as_mut()
+        && operation.success
+    {
+        operation.output_parameters = records;
+    }
+    reply
 }
 
 /// Answer an `execute` request with the query a successful `prepare` stored.
@@ -3767,6 +3887,7 @@ fn prepared_operation(request_id: u64, connection_id: u64, result: Option<Result
             status: OperationStatus::Success as i32,
             affected_rows: None,
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }),
     )
 }
@@ -4979,6 +5100,9 @@ impl MockState {
                         // unsupported path is testable.
                         supports_static_cursor: mode != "no-static-cursor",
                         supports_auth_refresh: is_refresh_mode(&mode),
+                        // `no-output-parameters` omits the capability so the
+                        // unsupported write-back path is testable.
+                        supports_output_parameters: mode != "no-output-parameters",
                     }),
                 )
             }
@@ -5894,6 +6018,7 @@ impl MockState {
                         session.clear_batch_results(exec.connection_id, exec.statement_id);
                         let reply =
                             exec_direct_response(&mut session, request_id, &exec, &query, &mode);
+                        let reply = attach_output_parameters(reply, &exec.query, &exec.parameters);
                         if matches!(
                             reply.body.as_ref(),
                             Some(response::Body::Operation(operation)) if operation.success
@@ -6022,6 +6147,11 @@ impl MockState {
                                         execute.static_cursor,
                                         execute.row_limit,
                                         execute.max_rows,
+                                    );
+                                    let reply = attach_output_parameters(
+                                        reply,
+                                        &query,
+                                        &execute.parameters,
                                     );
                                     if mode == "die-after-execute" {
                                         die_after = true;

@@ -1,8 +1,15 @@
 package dev.flexconnect.odbc.model;
 
+import com.google.protobuf.ByteString;
 import dev.flexconnect.odbc.proto.Cell;
+import dev.flexconnect.odbc.proto.DecimalValue;
+import dev.flexconnect.odbc.proto.OperationResponse;
+import dev.flexconnect.odbc.proto.OutputParameter;
 import dev.flexconnect.odbc.proto.Parameter;
+import dev.flexconnect.odbc.proto.TimestampValue;
 import dev.flexconnect.odbc.proto.Value;
+import java.util.ArrayList;
+import java.util.Comparator;
 import java.util.List;
 import java.util.Locale;
 
@@ -81,21 +88,29 @@ public final class ParameterSubstitution {
      */
     public static String substitute(String query, List<Parameter> parameters) {
         List<Parameter> bound = parameters == null ? List.of() : parameters;
+        // Only input-capable parameters supply a value or take part in the
+        // marker count; an output-only binding carries no input value.
+        List<Parameter> inputParameters = new ArrayList<>();
+        for (Parameter parameter : bound) {
+            if (isInputCapable(parameter)) {
+                inputParameters.add(parameter);
+            }
+        }
         List<Integer> markers = markerPositions(query);
-        if (markers.size() != bound.size()) {
+        if (markers.size() != inputParameters.size()) {
             throw new ParameterSubstitutionException(
                 "07002",
                 String.format(
                     Locale.ROOT,
                     "wrong number of parameters: %d markers, %d bound",
                     markers.size(),
-                    bound.size()));
+                    inputParameters.size()));
         }
 
         StringBuilder substituted = new StringBuilder(query.length());
         int start = 0;
         for (int next = 0; next < markers.size(); next++) {
-            Parameter parameter = bound.get(next);
+            Parameter parameter = inputParameters.get(next);
             if (parameter.getNumber() != next + 1) {
                 throw new ParameterSubstitutionException(
                     "07002",
@@ -185,5 +200,132 @@ public final class ParameterSubstitution {
             value.getMinute(),
             value.getSecond(),
             fraction);
+    }
+
+    /** Whether a bound parameter supplies an input value. */
+    public static boolean isInputCapable(Parameter parameter) {
+        return parameter.getInputOutputType() == 0 || parameter.getInputOutputType() == 2;
+    }
+
+    /** Whether a bound parameter can return an output value. */
+    public static boolean isOutputCapable(Parameter parameter) {
+        return parameter.getInputOutputType() == 2 || parameter.getInputOutputType() == 4;
+    }
+
+    /**
+     * The deterministic output records the sample returns for one execution:
+     * one {@code OutputParameter} per output-capable binding, in ascending
+     * number order. The {@code OUTPUT_NULL} token makes every record a NULL
+     * cell; a type the sample does not model is omitted. This mirrors the mock
+     * sidecar so the two stay interchangeable in the conformance tiers.
+     */
+    public static List<OutputParameter> outputParameters(
+            String query, List<Parameter> parameters) {
+        List<Parameter> bound = parameters == null ? List.of() : parameters;
+        boolean makeNull = query.contains("OUTPUT_NULL");
+        List<Parameter> capable = new ArrayList<>();
+        for (Parameter parameter : bound) {
+            if (isOutputCapable(parameter)) {
+                capable.add(parameter);
+            }
+        }
+        capable.sort(Comparator.comparingInt(Parameter::getNumber));
+
+        List<OutputParameter> outputs = new ArrayList<>(capable.size());
+        for (Parameter parameter : capable) {
+            Cell cell = makeNull ? nullCell() : outputCell(parameter.getSqlType(), parameter.getNumber());
+            if (cell == null) {
+                continue;
+            }
+            outputs.add(OutputParameter.newBuilder()
+                .setNumber(parameter.getNumber())
+                .setValue(cell)
+                .build());
+        }
+        return outputs;
+    }
+
+    /** Attach the sample's output records to a successful execute reply. */
+    public static OperationResponse attachOutputParameters(
+            OperationResponse reply, String query, List<Parameter> parameters) {
+        if (!reply.getSuccess()) {
+            return reply;
+        }
+        List<OutputParameter> records = outputParameters(query, parameters);
+        if (records.isEmpty()) {
+            return reply;
+        }
+        return reply.toBuilder().addAllOutputParameters(records).build();
+    }
+
+    private static Cell nullCell() {
+        return Cell.newBuilder().setNull(true).build();
+    }
+
+    /** One deterministic typed output value for an SQL type. */
+    private static Cell outputCell(int sqlType, long number) {
+        switch (sqlType) {
+            case 1:
+            case 12:
+            case -1:
+            case -8:
+            case -9:
+            case -10:
+                return Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setText("output-" + number))
+                    .build();
+            case -6:
+            case 5:
+            case 4:
+            case -5:
+                return Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setInteger(40L + number))
+                    .build();
+            case -7:
+                return Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setBit(true))
+                    .build();
+            case 7:
+            case 6:
+            case 8:
+                return Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setDoubleValue(2.5))
+                    .build();
+            case 2:
+            case 3:
+                return Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setDecimalValue(
+                        DecimalValue.newBuilder().setUnscaled(125).setScale(1)))
+                    .build();
+            case 11:
+            case 93:
+                return Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setTimestamp(
+                        TimestampValue.newBuilder()
+                            .setYear(2024)
+                            .setMonth(1)
+                            .setDay(2)
+                            .setHour(3)
+                            .setMinute(4)
+                            .setSecond(5)
+                            .setNanosecond(0)))
+                    .build();
+            case -2:
+            case -3:
+            case -4:
+                return Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setBinary(
+                        ByteString.copyFrom(new byte[] {0x01, 0x02})))
+                    .build();
+            default:
+                return null;
+        }
     }
 }

@@ -90,6 +90,7 @@ message HelloRequest {
     bool supports_auth_config = 5;   // the host can send auth_config
     bool supports_static_cursor = 6; // the host can ask for a static snapshot
     bool supports_auth_refresh = 7;  // the host can send refresh_auth
+    bool supports_output_parameters = 8; // the host can send parameter direction
 }
 
 message HelloResponse {
@@ -100,6 +101,7 @@ message HelloResponse {
     bool supports_auth_config = 5;   // the sidecar understands auth_config
     bool supports_static_cursor = 6; // the sidecar can serve a static snapshot
     bool supports_auth_refresh = 7;  // the sidecar understands refresh_auth
+    bool supports_output_parameters = 8; // the sidecar returns OutputParameter records
 }
 
 // Out-of-band cancellation of one in-flight data request (ADR 0002).
@@ -180,4 +182,5 @@ message OperationResponse {
     OperationStatus status = 8; // falls back to `success` when UNSPECIFIED
     optional uint64 affected_rows = 9; // rows affected by a searched DML; absent otherwise
     optional bool affected_rows_unavailable = 10; // searched DML whose count the backend cannot report
+    repeated OutputParameter output_parameters = 11; // returned output/input-output values
 }

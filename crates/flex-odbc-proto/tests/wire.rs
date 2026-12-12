@@ -118,6 +118,7 @@ fn exec_direct_parameter_bytes_are_pinned() {
             number: 1,
             sql_type: 4,
             value: Some(integer_cell(7)),
+            input_output_type: 0,
         }],
         ..Default::default()
     };
@@ -141,11 +142,13 @@ fn execute_request_parameters_round_trip() {
             number: 1,
             sql_type: 4,
             value: Some(integer_cell(7)),
+            input_output_type: 0,
         },
         Parameter {
             number: 2,
             sql_type: 12,
             value: Some(null_cell()),
+            input_output_type: 0,
         },
     ];
     let request = ExecuteRequest {
@@ -333,6 +336,7 @@ fn operation_response_result_and_page_bytes_are_pinned() {
         status: OperationStatus::Unspecified as i32,
         affected_rows: None,
         affected_rows_unavailable: None,
+        output_parameters: Vec::new(),
     };
     assert_eq!(
         operation.encode_to_vec(),
@@ -551,6 +555,7 @@ fn operation_response_carries_result_and_page() {
         status: OperationStatus::Unspecified as i32,
         affected_rows: None,
         affected_rows_unavailable: None,
+        output_parameters: Vec::new(),
     };
     let encoded = operation.encode_to_vec();
     let decoded = OperationResponse::decode(encoded.as_slice()).expect("decode");

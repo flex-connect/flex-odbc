@@ -46,6 +46,7 @@ impl ResponseFactory {
             status: OperationStatus::Success as i32,
             affected_rows: None,
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }
     }
 
@@ -61,6 +62,7 @@ impl ResponseFactory {
             status: OperationStatus::Success as i32,
             affected_rows: Some(affected_rows),
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }
     }
 
@@ -77,6 +79,7 @@ impl ResponseFactory {
             status: OperationStatus::Success as i32,
             affected_rows: None,
             affected_rows_unavailable: Some(true),
+            output_parameters: Vec::new(),
         }
     }
 
@@ -92,6 +95,7 @@ impl ResponseFactory {
             status: OperationStatus::NoData as i32,
             affected_rows: None,
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }
     }
 
@@ -106,6 +110,7 @@ impl ResponseFactory {
             status: OperationStatus::Error as i32,
             affected_rows: None,
             affected_rows_unavailable: None,
+            output_parameters: Vec::new(),
         }
     }
 
@@ -255,6 +260,8 @@ impl ResponseFactory {
             supports_static_cursor: true,
             // The backend holds and replaces one access token per connection.
             supports_auth_refresh: true,
+            // The backend returns output values for output-capable bindings.
+            supports_output_parameters: true,
         }
     }
 

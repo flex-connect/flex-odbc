@@ -256,6 +256,85 @@ class CsvBackendTest {
         assertEquals("Bob", second.getPage().getRows(0).getCells(0).getValue().getText());
     }
 
+    private static Parameter outputParameter(int number, int sqlType) {
+        return Parameter.newBuilder()
+            .setNumber(number)
+            .setSqlType(sqlType)
+            .setInputOutputType(4)
+            .build();
+    }
+
+    @Test
+    void execDirectAttachesDeterministicOutputParameters() {
+        Connected fixture = connected();
+
+        Parameter inputOutput = Parameter.newBuilder()
+            .setNumber(1)
+            .setSqlType(4)
+            .setValue(Cell.newBuilder()
+                .setNull(false)
+                .setValue(Value.newBuilder().setInteger(1)))
+            .setInputOutputType(2)
+            .build();
+        OperationResponse response = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where customer_id = ?",
+            List.of(inputOutput),
+            0);
+
+        assertTrue(response.getSuccess());
+        assertEquals(
+            "Alice", response.getPage().getRows(0).getCells(0).getValue().getText());
+        assertEquals(1, response.getOutputParametersCount());
+        assertEquals(1, response.getOutputParameters(0).getNumber());
+        assertEquals(
+            41L, response.getOutputParameters(0).getValue().getValue().getInteger());
+
+        OperationResponse inputOnly = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select name from customers where customer_id = ?",
+            List.of(integerParameter(2)),
+            0);
+        assertEquals(0, inputOnly.getOutputParametersCount());
+    }
+
+    @Test
+    void outputOnlyBindingsAreNotSubstitutedAndOutputNullIsANullCell() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select name from customers where customer_id = 1").getSuccess());
+
+        OperationResponse response = fixture.backend().execute(
+            fixture.connectionId(), 1, List.of(outputParameter(1, 12)), 0);
+        assertTrue(response.getSuccess());
+        assertEquals(1, response.getOutputParametersCount());
+        assertEquals(
+            "output-1", response.getOutputParameters(0).getValue().getValue().getText());
+
+        assertTrue(fixture.backend().prepare(
+            fixture.connectionId(),
+            1,
+            "select name from customers where customer_id = 1 -- OUTPUT_NULL").getSuccess());
+        OperationResponse nulls = fixture.backend().execute(
+            fixture.connectionId(), 1, List.of(outputParameter(1, 12)), 0);
+        assertTrue(nulls.getSuccess());
+        assertEquals(1, nulls.getOutputParametersCount());
+        assertTrue(nulls.getOutputParameters(0).getValue().getNull());
+
+        OperationResponse failed = fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "not modeled",
+            List.of(outputParameter(1, 12)),
+            0);
+        assertFalse(failed.getSuccess());
+        assertEquals(0, failed.getOutputParametersCount());
+    }
+
     @Test
     void markerCountMismatchIs07002() {
         Connected fixture = connected();

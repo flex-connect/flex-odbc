@@ -490,7 +490,7 @@ public sealed class CsvBackend : ISidecarBackend
                 prepared.Remove((connectionId, statementId));
                 directExecuted[(connectionId, statementId)] = query;
             }
-            return reply;
+            return ParameterSubstitution.AttachOutputParameters(reply, query, parameters);
         }
         QuerySpec? selected = QueryCatalog.Lookup(normalized);
         if (selected is null)
@@ -510,9 +510,12 @@ public sealed class CsvBackend : ISidecarBackend
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
             directExecuted[(connectionId, statementId)] = query;
-            return nocount.Contains(connectionId)
-                ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
-                : ResponseFactory.SuccessWithAffectedRows(connectionId, selected.AffectedRows ?? 0);
+            return ParameterSubstitution.AttachOutputParameters(
+                nocount.Contains(connectionId)
+                    ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
+                    : ResponseFactory.SuccessWithAffectedRows(connectionId, selected.AffectedRows ?? 0),
+                query,
+                parameters);
         }
         if (selected.Kind == QueryKind.NoRowsAffected)
         {
@@ -535,7 +538,10 @@ public sealed class CsvBackend : ISidecarBackend
                 nocount.Add(connectionId);
             }
             directExecuted[(connectionId, statementId)] = query;
-            return ResponseFactory.Success(connectionId);
+            return ParameterSubstitution.AttachOutputParameters(
+                ResponseFactory.Success(connectionId),
+                query,
+                parameters);
         }
         if (IsBusy(connectionId, statementId))
         {
@@ -567,10 +573,13 @@ public sealed class CsvBackend : ISidecarBackend
         Activate(connectionId, statementId);
         cursors[(connectionId, statementId)] = cursor;
         directExecuted[(connectionId, statementId)] = query;
-        return ResponseFactory.Success(
-            connectionId,
-            ResultProjection.ToResult(selection.Schema),
-            ResultProjection.ToPage(page));
+        return ParameterSubstitution.AttachOutputParameters(
+            ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(selection.Schema),
+                ResultProjection.ToPage(page)),
+            query,
+            parameters);
     }
 
     public OperationResponse Execute(
@@ -605,7 +614,10 @@ public sealed class CsvBackend : ISidecarBackend
         List<string> statements = SplitStatements(substituted);
         if (statements.Count > 1)
         {
-            return ExecuteBatch(connectionId, statementId, statements, maxRows);
+            return ParameterSubstitution.AttachOutputParameters(
+                ExecuteBatch(connectionId, statementId, statements, maxRows),
+                query,
+                parameters);
         }
         QuerySpec? spec = QueryCatalog.Lookup(normalized);
         if (spec is null)
@@ -621,9 +633,12 @@ public sealed class CsvBackend : ISidecarBackend
             batchResults.Remove((connectionId, statementId));
             cursors.Remove((connectionId, statementId));
             Deactivate(connectionId, statementId);
-            return nocount.Contains(connectionId)
-                ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
-                : ResponseFactory.SuccessWithAffectedRows(connectionId, spec.AffectedRows ?? 0);
+            return ParameterSubstitution.AttachOutputParameters(
+                nocount.Contains(connectionId)
+                    ? ResponseFactory.SuccessWithUnavailableAffectedRows(connectionId)
+                    : ResponseFactory.SuccessWithAffectedRows(connectionId, spec.AffectedRows ?? 0),
+                query,
+                parameters);
         }
         if (spec.Kind == QueryKind.NoRowsAffected)
         {
@@ -643,7 +658,10 @@ public sealed class CsvBackend : ISidecarBackend
             {
                 nocount.Add(connectionId);
             }
-            return ResponseFactory.Success(connectionId);
+            return ParameterSubstitution.AttachOutputParameters(
+                ResponseFactory.Success(connectionId),
+                query,
+                parameters);
         }
         if (IsBusy(connectionId, statementId))
         {
@@ -672,10 +690,13 @@ public sealed class CsvBackend : ISidecarBackend
         cursors.Remove((connectionId, statementId));
         Activate(connectionId, statementId);
         cursors[(connectionId, statementId)] = cursor;
-        return ResponseFactory.Success(
-            connectionId,
-            ResultProjection.ToResult(selection.Schema),
-            ResultProjection.ToPage(page));
+        return ParameterSubstitution.AttachOutputParameters(
+            ResponseFactory.Success(
+                connectionId,
+                ResultProjection.ToResult(selection.Schema),
+                ResultProjection.ToPage(page)),
+            query,
+            parameters);
     }
 
     public OperationResponse Fetch(

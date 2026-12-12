@@ -1,6 +1,7 @@
 package dev.flexconnect.odbc.model;
 
 import dev.flexconnect.odbc.proto.Cell;
+import dev.flexconnect.odbc.proto.OutputParameter;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.Value;
 import org.junit.jupiter.api.Test;
@@ -8,7 +9,9 @@ import org.junit.jupiter.api.Test;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ParameterSubstitutionTest {
     private static Parameter integerParameter(int number, long integer) {
@@ -98,6 +101,58 @@ class ParameterSubstitutionTest {
                 "select ?", List.of(integerParameter(2, 1))));
         assertEquals("07002", number.getSqlState());
         assertEquals("parameter 2 is out of order; expected 1", number.getMessage());
+    }
+
+    private static Parameter outputParameter(int number, int sqlType, int inputOutputType) {
+        return Parameter.newBuilder()
+            .setNumber(number)
+            .setSqlType(sqlType)
+            .setInputOutputType(inputOutputType)
+            .build();
+    }
+
+    @Test
+    void outputRecordsAreOrderedAndDeterministic() {
+        List<OutputParameter> outputs = ParameterSubstitution.outputParameters(
+            "select ?, ?",
+            List.of(
+                outputParameter(2, 12, 4),
+                integerParameter(1, 3),
+                outputParameter(3, 4, 2)));
+
+        assertEquals(2, outputs.size());
+        assertEquals(2, outputs.get(0).getNumber());
+        assertEquals("output-2", outputs.get(0).getValue().getValue().getText());
+        assertEquals(3, outputs.get(1).getNumber());
+        assertEquals(43L, outputs.get(1).getValue().getValue().getInteger());
+    }
+
+    @Test
+    void outputOnlyBindingsDoNotTakePartInSubstitution() {
+        assertEquals(
+            "select 3",
+            ParameterSubstitution.substitute(
+                "select ?", List.of(integerParameter(1, 3), outputParameter(2, 12, 4))));
+    }
+
+    @Test
+    void outputNullMakesEveryOutputANullCellAndUnknownTypesAreOmitted() {
+        List<Parameter> parameters = List.of(
+            outputParameter(1, 12, 4),
+            outputParameter(2, 99, 4));
+
+        List<OutputParameter> nulls = ParameterSubstitution.outputParameters(
+            "select 1 -- OUTPUT_NULL", parameters);
+        assertEquals(2, nulls.size());
+        for (OutputParameter output : nulls) {
+            assertTrue(output.getValue().getNull());
+            assertFalse(output.getValue().hasValue());
+        }
+
+        List<OutputParameter> outputs = ParameterSubstitution.outputParameters(
+            "select 1", parameters);
+        assertEquals(1, outputs.size());
+        assertEquals(1, outputs.get(0).getNumber());
     }
 
     @Test

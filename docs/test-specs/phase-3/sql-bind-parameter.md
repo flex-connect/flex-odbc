@@ -4,6 +4,10 @@
 
 - SQLBindParameter:
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindparameter-function?view=sql-server-ver17
+- SQLExecute:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlexecute-function?view=sql-server-ver17
+- Converting Data from SQL to C Data Types:
+  https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17
 - SQLNumParams:
   https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnumparams-function?view=sql-server-ver17
 - SQLDescribeParam:
@@ -117,6 +121,128 @@ generate an error for an invalid SQL type."
   null-terminated. If *InputOutputType* is SQL_PARAM_OUTPUT or
   SQL_PARAM_OUTPUT_STREAM and *ParameterValuePtr* and *StrLen_or_IndPtr* are both
   null pointers, the driver discards the output value."
+
+### SQLBindParameter — ParameterValuePtr and BufferLength output rules
+
+Verbatim from the "ParameterValuePtr Argument" and "BufferLength Argument"
+sections.
+
+- "If the *InputOutputType* argument is SQL\_PARAM\_INPUT\_OUTPUT or
+  SQL\_PARAM\_OUTPUT, *ParameterValuePtr* points to a buffer in which the driver
+  returns the output value. If the procedure returns one or more result sets,
+  the \**ParameterValuePtr* buffer is not guaranteed to be set until all result
+  sets/row counts have been processed. If the buffer is not set until processing
+  is complete, the output parameters and return values are unavailable until
+  **SQLMoreResults** returns SQL\_NO\_DATA. Calling **SQLCloseCursor** or
+  **SQLFreeStmt** with an Option of SQL\_CLOSE will cause these values to be
+  discarded."
+- "For input/output and output parameters, [*BufferLength*] is used to determine
+  whether to truncate character and binary C data on output:
+  - For character C data, if the number of bytes available to return is greater
+    than or equal to *BufferLength*, the data in \**ParameterValuePtr* is
+    truncated to *BufferLength* less the length of a null-termination character
+    and is null-terminated by the driver.
+  - For binary C data, if the number of bytes available to return is greater
+    than *BufferLength*, the data in \**ParameterValuePtr* is truncated to
+    *BufferLength* bytes."
+
+### SQLExecute — Returns
+
+SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NEED\_DATA,
+SQL\_STILL\_EXECUTING, SQL\_ERROR, SQL\_NO\_DATA, SQL\_INVALID\_HANDLE, or
+SQL\_PARAM\_DATA\_AVAILABLE.
+
+### SQLExecute — SQLSTATE
+
+Verbatim. "The return code associated with each SQLSTATE value is SQL\_ERROR,
+unless noted otherwise."
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01001 | Cursor operation conflict | The prepared statement associated with the *StatementHandle* contained a positioned update or delete statement, and no rows or more than one row were updated or deleted. (For more information about updates to more than one row, see the description of the SQL\_ATTR\_SIMULATE\_CURSOR *Attribute* in **SQLSetStmtAttr**.) (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01003 | NULL value eliminated in set function | The prepared statement associated with *StatementHandle* contained a set function (such as **AVG**, **MAX**, **MIN**, and so on), but not the **COUNT** set function, and NULL argument values were eliminated before the function was applied. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01004 | String data, right truncated | String or binary data returned for an output parameter resulted in the truncation of nonblank character or non-NULL binary data. If it was a string value, it was right-truncated. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01006 | Privilege not revoked | The prepared statement associated with the *StatementHandle* was a **REVOKE** statement, and the user did not have the specified privilege. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01007 | Privilege not granted | The prepared statement associated with the *StatementHandle* was a **GRANT** statement, and the user could not be granted the specified privilege. |
+| 01S02 | Option value changed | A specified statement attribute was invalid because of implementation working conditions, so a similar value was temporarily substituted. (**SQLGetStmtAttr** can be called to determine what the temporarily substituted value is.) The substitute value is valid for the *StatementHandle* until the cursor is closed, at which point the statement attribute reverts to its previous value. The statement attributes that can be changed are: SQL\_ATTR\_CONCURRENCY, SQL\_ATTR\_CURSOR\_TYPE, SQL\_ATTR\_KEYSET\_SIZE, SQL\_ATTR\_MAX\_LENGTH, SQL\_ATTR\_MAX\_ROWS, SQL\_ATTR\_QUERY\_TIMEOUT, and SQL\_ATTR\_SIMULATE\_CURSOR. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 01S07 | Fractional truncation | The data returned for an input/output or output parameter was truncated such that the fractional part of a numeric data type was truncated or the fractional portion of the time component of a time, timestamp, or interval data type was truncated. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 07002 | COUNT field incorrect | The number of parameters specified in **SQLBindParameter** was less than the number of parameters in the SQL statement contained in \**StatementText*.**SQLBindParameter** was called with *ParameterValuePtr* set to a null pointer, *StrLen\_or\_IndPtr* not set to SQL\_NULL\_DATA or SQL\_DATA\_AT\_EXEC, and *InputOutputType* not set to SQL\_PARAM\_OUTPUT, so that the number of parameters specified in **SQLBindParameter** was greater than the number of parameters in the SQL statement contained in \**StatementText*. |
+| 07006 | Restricted data type attribute violation | The data value identified by the *ValueType* argument in **SQLBindParameter** for the bound parameter could not be converted to the data type identified by the *ParameterType* argument in **SQLBindParameter**. The data value returned for a parameter bound as SQL\_PARAM\_INPUT\_OUTPUT or SQL\_PARAM\_OUTPUT could not be converted to the data type identified by the *ValueType* argument in **SQLBindParameter**. (If the data values for one or more rows could not be converted but one or more rows were successfully returned, this function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 07007 | Restricted parameter value violation | The parameter type SQL\_PARAM\_INPUT\_OUTPUT\_STREAM is only used for a parameter that sends and receives data in parts. An input bound buffer is not allowed for this parameter type. This error will occur when the parameter type is SQL\_PARAM\_INPUT\_OUTPUT, and when the \**StrLen\_or\_IndPtr* specified in **SQLBindParameter** is not equal to SQL\_NULL\_DATA, SQL\_DEFAULT\_PARAM, SQL\_LEN\_DATA\_AT\_EXEC(len), or SQL\_DATA\_AT\_EXEC. |
+| 07S01 | Invalid use of default parameter | A parameter value, set with **SQLBindParameter**, was SQL\_DEFAULT\_PARAM, and the corresponding parameter was not a parameter for an ODBC canonical procedure invocation. |
+| 08S01 | Communication link failure | The communication link between the driver and the data source to which the driver was connected failed before the function completed processing. |
+| 21S02 | Degree of derived table does not match column list | The prepared statement associated with the *StatementHandle* contained a **CREATE VIEW** statement, and the unqualified column list (the number of columns specified for the view in the *column-identifier* arguments of the SQL statement) contained more names than the number of columns in the derived table defined by the *query-specification* argument of the SQL statement. |
+| 22001 | String data, right truncation | The assignment of a character or binary value to a column resulted in the truncation of nonblank (character) or non-null (binary) characters or bytes. |
+| 22002 | Indicator variable required but not supplied | NULL data was bound to an output parameter whose *StrLen\_or\_IndPtr* set by **SQLBindParameter** was a null pointer. |
+| 22003 | Numeric value out of range | The prepared statement associated with the *StatementHandle* contained a bound numeric parameter, and the parameter value caused the whole (as opposed to fractional) part of the number to be truncated when assigned to the associated table column. Returning a numeric value (as numeric or string) for one or more input/output or output parameters would have caused the whole (as opposed to fractional) part of the number to be truncated. |
+| 22007 | Invalid datetime format | The prepared statement associated with the *StatementHandle* contained a SQL statement that contained a date, time, or timestamp structure as a bound parameter, and the parameter was, respectively, an invalid date, time, or timestamp. An input/output or output parameter was bound to a date, time, or timestamp C structure, and a value in the returned parameter was, respectively, an invalid date, time, or timestamp. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 22008 | Datetime field overflow | The prepared statement associated with the *StatementHandle* contained a datetime expression that, when computed, resulted in a date, time, or timestamp structure that was invalid. A datetime expression computed for an input/output or output parameter resulted in a date, time, or timestamp C structure that was invalid. |
+| 22012 | Division by zero | The prepared statement associated with the *StatementHandle* contained an arithmetic expression that caused division by zero. An arithmetic expression calculated for an input/output or output parameter resulted in division by zero. |
+| 22015 | Interval field overflow | \**StatementText* contained an exact numeric or interval parameter that, when converted to an interval SQL data type, caused a loss of significant digits.\**StatementText* contained an interval parameter with more than one field that, when converted to a numeric data type in a column, had no representation in the numeric data type.\**StatementText* contained parameter data that was assigned to an interval SQL type, and there was no representation of the value of the C type in the interval SQL type. Assigning an input/output or output parameter that was an exact numeric or interval SQL type to an interval C type caused a loss of significant digits. When an input/output or output parameter was assigned to an interval C structure, there was no representation of the data in the interval data structure. |
+| 22018 | Invalid character value for cast specification | \**StatementText* contained a C type that was an exact or approximate numeric, a datetime, or an interval data type; the SQL type of the column was a character data type; and the value in the column was not a valid literal of the bound C type. When an input/output or output parameter was returned, the SQL type was an exact or approximate numeric, a datetime, or an interval data type; the C type was SQL\_C\_CHAR; and the value in the column was not a valid literal of the bound SQL type. |
+| 22019 | Invalid escape character | The prepared statement associated with *StatementHandle* contained a **LIKE** predicate with an **ESCAPE** in the **WHERE** clause, and the length of the escape character following **ESCAPE** was not equal to 1. |
+| 22025 | Invalid escape sequence | The prepared statement associated with *StatementHandle* contained "**LIKE***pattern value***ESCAPE***escape character*" in the **WHERE** clause, and the character following the escape character in the pattern value was not one of "%" or "\_". |
+| 23000 | Integrity constraint violation | The prepared statement associated with the *StatementHandle* contained a parameter. The parameter value was NULL for a column defined as NOT NULL in the associated table column, a duplicate value was supplied for a column constrained to contain only unique values, or some other integrity constraint was violated. |
+| 24000 | Invalid cursor state | A cursor was positioned on the *StatementHandle* by **SQLFetch** or **SQLFetchScroll**. This error is returned by the Driver Manager if **SQLFetch** or **SQLFetchScroll** has not returned SQL\_NO\_DATA, and is returned by the driver if **SQLFetch** or **SQLFetchScroll** has returned SQL\_NO\_DATA. A cursor was open on the *StatementHandle*. The prepared statement associated with the *StatementHandle* contained a positioned update or delete statement, and the cursor was positioned before the start of the result set or after the end of the result set. |
+| 40001 | Serialization failure | The transaction was rolled back due to a resource deadlock with another transaction. |
+| 40003 | Statement completion unknown | The associated connection failed during the execution of this function, and the state of the transaction cannot be determined. |
+| 42000 | Syntax error or access violation | The user did not have permission to execute the prepared statement associated with the *StatementHandle*. |
+| 44000 | WITH CHECK OPTION violation | The prepared statement associated with *StatementHandle* contained an **INSERT** statement performed on a viewed table or a table derived from the viewed table that was created by specifying **WITH CHECK OPTION**, such that one or more rows affected by the **INSERT** statement will no longer be present in the viewed table. The prepared statement associated with *StatementHandle* contained an **UPDATE** statement performed on a viewed table or a table derived from the viewed table that was created by specifying **WITH CHECK OPTION**, such that one or more rows affected by the **UPDATE** statement will no longer be present in the viewed table. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory required to support execution or completion of the function. |
+| HY008 | Operation canceled | Asynchronous processing was enabled for the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle*. Then the function was called again on the *StatementHandle*. The function was called, and before it completed execution, **SQLCancel** or **SQLCancelHandle** was called on the *StatementHandle* from a different thread in a multithread application. |
+| HY010 | Function sequence error | (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLExecute** function was called. (DM) **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** was called for the *StatementHandle* and returned SQL\_PARAM\_DATA\_AVAILABLE. This function was called before data was retrieved for all streamed parameters. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL\_NEED\_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) The *StatementHandle* was not prepared. |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | A parameter value, set with **SQLBindParameter**, was a null pointer, and the parameter length value was not 0, SQL\_NULL\_DATA, SQL\_DATA\_AT\_EXEC, SQL\_DEFAULT\_PARAM, or less than or equal to SQL\_LEN\_DATA\_AT\_EXEC\_OFFSET. A parameter value, set with **SQLBindParameter**, was not a null pointer; the C data type was SQL\_C\_BINARY or SQL\_C\_CHAR; and the parameter length value was less than 0 but was not SQL\_NTS, SQL\_NULL\_DATA, SQL\_DEFAULT\_PARAM, or SQL\_DATA\_AT\_EXEC, or less than or equal to SQL\_LEN\_DATA\_AT\_EXEC\_OFFSET. A parameter length value bound by **SQLBindParameter** was set to SQL\_DATA\_AT\_EXEC; the SQL type was either SQL\_LONGVARCHAR, SQL\_LONGVARBINARY, or a long data source-specific data type; and the SQL\_NEED\_LONG\_DATA\_LEN information type in **SQLGetInfo** was "Y". |
+| HY105 | Invalid parameter type | The value specified for the argument *InputOutputType* in **SQLBindParameter** was SQL\_PARAM\_OUTPUT, and the parameter was an input parameter. |
+| HY109 | Invalid cursor position | The prepared statement was a positioned update or delete statement, and the cursor was positioned (by **SQLSetPos** or **SQLFetchScroll**) on a row that had been deleted or could not be fetched. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) For more information about suspended state, see [SQLEndTran Function](sqlendtran-function). |
+| HYC00 | Optional feature not implemented | The combination of the current settings of the SQL\_ATTR\_CONCURRENCY and SQL\_ATTR\_CURSOR\_TYPE statement attributes was not supported by the driver or data source. The SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_VARIABLE, and the SQL\_ATTR\_CURSOR\_TYPE statement attribute was set to a cursor type for which the driver does not support bookmarks. |
+| HYT00 | Timeout expired | The query timeout period expired before the data source returned the result set. The timeout period is set through **SQLSetStmtAttr**, SQL\_ATTR\_QUERY\_TIMEOUT. |
+| HYT01 | Connection timeout expired | The connection timeout period expired before the data source responded to the request. The connection timeout period is set through **SQLSetConnectAttr**, SQL\_ATTR\_CONNECTION\_TIMEOUT. |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+| IM017 | Polling is disabled in asynchronous notification mode | Whenever the notification model is used, polling is disabled. |
+| IM018 | **SQLCompleteAsync** has not been called to complete the previous asynchronous operation on this handle. | If the previous function call on the handle returns SQL\_STILL\_EXECUTING and if notification mode is enabled, **SQLCompleteAsync** must be called on the handle to do post-processing and complete the operation. |
+
+### Converting Data from SQL to C Data Types — output-conversion contract
+
+Verbatim from
+https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-sql-to-c-data-types?view=sql-server-ver17.
+
+"The tables in the following sections describe how the driver or data source
+converts data retrieved from the data source; drivers are required to support
+conversions to all ODBC C data types from the ODBC SQL data types that they
+support. For a given ODBC SQL data type, the first column of the table lists the
+legal input values of the *TargetType* argument in `SQLBindCol` and `SQLGetData`.
+The second column lists the outcomes of a test, often using the *BufferLength*
+argument specified in `SQLBindCol` or `SQLGetData`, which the driver performs to
+determine whether it can convert the data. For each outcome, the third and
+fourth columns list the values placed in the buffers specified by the
+*TargetValuePtr* and *StrLen\_or\_IndPtr* arguments specified in `SQLBindCol` or
+`SQLGetData` after the driver has attempted to convert the data. (The
+*StrLen\_or\_IndPtr* argument corresponds to the `SQL_DESC_OCTET_LENGTH_PTR`
+field of the ARD.) The last column lists the SQLSTATE returned for each outcome
+by `SQLFetch`, `SQLFetchScroll`, or `SQLGetData`."
+
+"If the *TargetType* argument in `SQLBindCol` or `SQLGetData` contains an
+identifier for an ODBC C data type not shown in the table for a given ODBC SQL
+data type, `SQLFetch`, `SQLFetchScroll`, or `SQLGetData` returns SQLSTATE 07006
+(Restricted data type attribute violation). If the *TargetType* argument
+contains an identifier that specifies a conversion from a driver-specific SQL
+data type to an ODBC C data type and this conversion isn't supported by the
+driver, `SQLFetch`, `SQLFetchScroll`, or `SQLGetData` returns SQLSTATE HYC00
+(Optional feature not implemented)."
+
+"Although it's not shown in the tables, the driver returns `SQL_NULL_DATA` in the
+buffer specified by the *StrLen\_or\_IndPtr* argument when the SQL data value is
+`NULL`. ... When SQL data is converted to character C data, the character count
+returned in *StrLen\_or\_IndPtr* doesn't include the null-termination byte."
+
+"**Byte length of data** is the number of bytes of C data available to return in
+*TargetValuePtr*, whether or not the data is truncated before it's returned to
+the application. For string data, this doesn't include the space for the
+null-termination character."
 
 ### SQLNumParams — Returns
 
@@ -368,13 +494,15 @@ Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/c-
 bind time. `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each
 C value to the bound SQL type, and send `repeated Parameter { number, sql_type,
 value }` with the request (ADR 0004); the mock and the three CSV samples
-substitute each `?` marker with the value's SQL literal. This slice adds the
-character (`SQL_C_CHAR`/`SQL_C_WCHAR`) to exact-numeric (`SQL_DECIMAL`/
-`SQL_NUMERIC`) and character to timestamp (`SQL_TIMESTAMP`/`SQL_TYPE_TIMESTAMP`)
-input conversions. Date/time SQL targets, binary values, and
-approximate-to-decimal values remain `HYC00`; a data-at-execution bind is
-accepted, but execution data-at-execution is `HYC00` because
-`SQLParamData`/`SQLPutData` are not exported. See "Conflicts / pending".
+substitute each `?` marker with the value's SQL literal. The input-conversion
+slice adds the character (`SQL_C_CHAR`/`SQL_C_WCHAR`) to exact-numeric
+(`SQL_DECIMAL`/`SQL_NUMERIC`) and character to timestamp
+(`SQL_TIMESTAMP`/`SQL_TYPE_TIMESTAMP`) input conversions. Date/time SQL targets,
+binary values, and approximate-to-decimal values remain `HYC00`; a
+data-at-execution bind is accepted, but execution data-at-execution is `HYC00`
+because `SQLParamData`/`SQLPutData` are not exported. The output-parameter
+write-back is described under "Output and input/output parameter write-back
+(this slice)". See "Conflicts / pending".
 
 The parameter-capture slice adds the `SQLBindParameter` wrapper constants and
 the `ScenarioContext.BindParameter` arguments the captured scenarios need, appends
@@ -444,6 +572,97 @@ a `/* */` block comment; `SQLDescribeParam` returns `07009` past the markers; a
 direct execute of a marker with nothing bound is `07002`; and a following
 `SQLNumParams` is `HY010` (the reference's "only after `SQLPrepare`" rule, which
 the Driver Manager screens).
+
+## Output and input/output parameter write-back (this slice)
+
+This slice implements `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT`. The
+streamed kinds (`SQL_PARAM_INPUT_OUTPUT_STREAM`, `SQL_PARAM_OUTPUT_STREAM`)
+stay `HYC00`, and `SQLParamData`/`SQLPutData` stay out of scope. Input-only
+behavior must not change.
+
+### Wire shape and capability
+
+- `Parameter` gains additive proto3 field `int32 input_output_type = 4`. The
+  host writes `0` for `SQL_PARAM_INPUT`, `2` for `SQL_PARAM_INPUT_OUTPUT`, and
+  `4` for `SQL_PARAM_OUTPUT`; absent/`0` means input. The protocol version stays
+  `1`, so an old sidecar ignores the field and is treated as non-supporting.
+- `OperationResponse` gains additive field `repeated OutputParameter
+  output_parameters = 11`, where `OutputParameter { uint32 number = 1; Cell
+  value = 2; }`. `number` is the 1-based `SQLBindParameter` number; `value` is
+  the returned cell in the family of the binding's `ParameterType`.
+- The hello exchange gains `bool supports_output_parameters = 8` on both
+  `HelloRequest` and `HelloResponse`. The host advertises request support; a
+  sidecar that advertises response support returns output records.
+- A statement with an output-capable binding (`SQL_PARAM_OUTPUT` or
+  `SQL_PARAM_INPUT_OUTPUT`) against a sidecar that did **not** advertise
+  `HelloResponse.supports_output_parameters` is `SQL_ERROR`/`HYC00` at
+  `SQLExecute`/`SQLExecDirect`, checked **before any execute frame**. Input-only
+  statements never perform this check.
+
+### Bind rules
+
+- `SQL_PARAM_INPUT_OUTPUT` validates exactly like `SQL_PARAM_INPUT`.
+- `SQL_PARAM_OUTPUT` validates like input, except that `ParameterValuePtr` and
+  `StrLen_or_IndPtr` may **both** be null; the output value is then discarded.
+  The retained narrow deviation still applies: a null value pointer with an
+  ordinary indicator, and a null indicator with a non-null value, are `HY009`
+  (the reference permits the latter; recorded in `docs/deferred.md`).
+- `SQLBindParameter` sends no frame for any kind.
+
+### Write-back rules
+
+After a successful (`SQL_SUCCESS`/`SQL_SUCCESS_WITH_INFO`) execute reply, the
+host processes `output_parameters` in ascending `number` order:
+
+- For each returned record, convert the cell from its SQL type to the binding's
+  C type with the existing `SQLGetData` SQL-to-C matrix, honoring
+  `BufferLength`. A returned number with no binding is ignored.
+- A NULL cell, or an absent record for a bound output parameter, sets
+  `SQL_NULL_DATA` and leaves the data buffer untouched.
+- Character targets write at most `BufferLength` bytes including the terminator
+  and report the untruncated converted byte length (excluding the terminator) in
+  the indicator; truncation is `SQL_SUCCESS_WITH_INFO`/`01004`.
+- Fixed targets write exactly the C type's size (ignoring `BufferLength`) and
+  report that size.
+- Conversion SQLSTATEs match `SQLGetData`: a known-but-deferred C target is
+  `HYC00`, a pair with no defined conversion is `07006`, whole-digit loss is
+  `22003`, fractional truncation is `01S07`, and right truncation is `01004`.
+  The execute return is `SQL_ERROR` for the error states and
+  `SQL_SUCCESS_WITH_INFO` for `01004`/`01S07`; the reply's result and page are
+  still installed for a warning.
+- A failed reply (`SQL_ERROR`) writes no output parameter: every bound data
+  buffer and indicator is left untouched.
+- `SQL_PARAM_OUTPUT` with both pointers null discards the returned value.
+
+### Sidecar convention (mock and the three samples)
+
+Both the mock and the three samples return deterministic, type-correct output
+values over `output_parameters`:
+
+- Only input-capable parameters (`SQL_PARAM_INPUT`, absent/`0`, or
+  `SQL_PARAM_INPUT_OUTPUT`) supply an input value and take part in `?` marker
+  substitution and the marker-count check. An output-only parameter
+  (`SQL_PARAM_OUTPUT`) carries no `value` and is ignored for substitution and
+  the count.
+- After a successful execute reply, the sidecar returns one `OutputParameter`
+  per output-capable parameter, in ascending number order. A failed reply carries
+  none.
+- Unless the statement text contains the case-sensitive token `OUTPUT_NULL`, the
+  value is chosen by the binding's `sql_type`:
+  - character family (`SQL_CHAR`, `SQL_VARCHAR`, `SQL_LONGVARCHAR`, `SQL_WCHAR`,
+    `SQL_WVARCHAR`, `SQL_WLONGVARCHAR`): text `output-<number>`;
+  - exact integer family (`SQL_TINYINT`, `SQL_SMALLINT`, `SQL_INTEGER`,
+    `SQL_BIGINT`): integer `40 + number`;
+  - `SQL_BIT`: bit true;
+  - approximate numeric (`SQL_REAL`, `SQL_FLOAT`, `SQL_DOUBLE`): double `2.5`;
+  - exact numeric (`SQL_DECIMAL`, `SQL_NUMERIC`): decimal `12.5`;
+  - `SQL_TYPE_TIMESTAMP`/`SQL_TIMESTAMP`: the timestamp `2024-01-02 03:04:05`;
+  - binary family (`SQL_BINARY`, `SQL_VARBINARY`, `SQL_LONGVARBINARY`): binary
+    bytes `0x01 0x02`;
+  - any other SQL type: the record is omitted (the data source returned no
+    value).
+- If the statement text contains `OUTPUT_NULL`, every output-capable parameter's
+  record carries a NULL cell.
 
 ## Cross-implementation parameter scenario
 
@@ -533,12 +752,13 @@ stray frame would be observable.
 | Scenario | Portability | What it proves |
 |---|---|---|
 | `bind_parameter_is_host_local_across_bind_rebind_and_null` | host-local | Bind and rebind succeed; a null `ParameterValuePtr` with `SQL_NULL_DATA` binds a NULL parameter (it does not unbind); no sidecar frame is sent. |
-| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator; null indicator with a value), `HY104`, `HYC00` for output/streamed parameters, and `SQL_SUCCESS` for a null value with a data-at-execution indicator. |
+| `bind_parameter_argument_rules_match_the_reference` | host-local | `07009` (number < 1), `HY003`, `HY004`, `HY090`, `HY105`, `HY009` (null value with a null or ordinary indicator; null indicator with a value), `HY104`, `HYC00` for the streamed kinds, `SQL_SUCCESS` for `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT`, and `SQL_SUCCESS` for a null value with a data-at-execution indicator. |
 | `num_params_reports_the_marker_count_after_prepare` | mock sidecar | `HY010` before prepare; the prepared text's marker count afterwards; bindings and `SQL_RESET_PARAMS` do not change the count; a marker inside a string literal is not counted; a null output pointer is guarded. |
 | `describe_param_reports_the_sidecar_parameter_metadata` | mock sidecar | `HY010` before prepare; the mock's per-marker records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`) for parameters 1 and 2; `07009` for 0 and for a number past the markers; a binding does not change the answer; a statement with no markers reports no parameters. |
 | `describe_param_ignores_markers_inside_string_literals` | mock sidecar | A quoted `?` is a literal, not a marker: `select '?' ... where id = ?` has one parameter, so parameter 2 is `07009`. |
 | `describe_param_rejects_malformed_sidecar_metadata` | mock sidecar | A successful reply whose SQL type is not a valid ODBC type is `HY000`. |
 | `describe_param_reports_a_transport_failure` | mock sidecar | A sidecar that exits after prepare makes `SQLDescribeParam` `08S01` and leaves the process exited. |
+| `bind_parameter_accepts_output_and_input_output_kinds_host_locally` | host-local | `SQL_PARAM_OUTPUT` and `SQL_PARAM_INPUT_OUTPUT` bind; an OUTPUT bind with both pointers null succeeds and discards; a null value with an ordinary indicator, a null indicator with a value, and INPUT_OUTPUT with both null stay `HY009`; no frame is sent. |
 | `describe_param_after_exec_direct_reports_the_sidecar_metadata` | mock sidecar | After a successful `SQLExecDirect` of a two-marker statement, parameters 1 and 2 report the mock's records (VARCHAR, ColumnSize `10 * n`, digits 0, `SQL_NULLABLE`); a number past the markers is `07009`. |
 | `describe_param_after_a_closed_direct_execute_cursor_is_hy010` | mock sidecar | Describing succeeds while a directly executed cursor is open; `SQLCloseCursor` and `SQLFreeStmt(SQL_CLOSE)` return the statement to idle, so a later `SQLDescribeParam` is `HY010`. |
 | `describe_param_after_a_failed_exec_direct_is_hy010` | mock sidecar | A failed `SQLExecDirect` (the mock's `FAIL` marker) discards the execution state, so `SQLDescribeParam` is `HY010`. |
@@ -555,6 +775,15 @@ literal selects the row):
 | `a_null_parameter_is_sent_as_a_null_cell` | mock sidecar | A NULL binding arrives as a NULL cell; the substituted `= NULL` matches no row (empty page, row count 0). |
 | `execute_rejects_deferred_and_unconvertible_parameter_values` | mock sidecar / host-local | Data-at-execution is `HYC00` with no frame sent; `SQL_C_DOUBLE` to `SQL_INTEGER` truncates to a whole number and succeeds; non-numeric text is `22018`; text losing whole digits is `22001`; `SQL_C_WCHAR` converts like `SQL_C_CHAR`. The SDK unit tests also pin the `ColumnSize` truncation `22001`, the fractional `22001`, and `SQL_DEFAULT_PARAM` `07S01`. |
 | `the_mock_rejects_a_marker_count_mismatch` | mock sidecar | One binding for two markers, and no bindings after `SQL_RESET_PARAMS`, are the mock's `07002`. |
+| `exec_direct_writes_back_a_character_output_parameter` | mock sidecar | A character `SQL_PARAM_OUTPUT` binding receives `output-1` and the indicator is its untruncated byte length (8). |
+| `output_parameter_null_writes_sql_null_data_and_leaves_the_buffer_untouched` | mock sidecar | The `OUTPUT_NULL` convention returns a NULL cell: the indicator is `SQL_NULL_DATA` and the data buffer keeps its sentinel. |
+| `output_character_truncation_is_01004_with_the_untruncated_indicator` | mock sidecar | A four-byte character buffer truncates `output-1` to three characters plus NUL, warns `01004`, and reports 8 in the indicator. |
+| `output_parameter_conversion_failure_reports_the_conversion_sqlstate` | mock sidecar | A known-but-deferred C target (`SQL_C_NUMERIC`) binds and the write-back is `HYC00`. |
+| `input_output_parameter_writes_back_after_input_substitution` | mock sidecar | An `SQL_PARAM_INPUT_OUTPUT` integer supplied 3 selects `Carol` and then receives the output 41 in the same buffer. |
+| `repeated_execute_rewrites_the_output_parameter` | mock sidecar | A second `SQLExecute` overwrites a cleared output buffer with the same value. |
+| `a_failed_reply_writes_no_output_parameter` | mock sidecar | A failed `SQLExecute` leaves the output buffer and indicator untouched. |
+| `a_sidecar_without_output_parameter_support_is_hyc00_at_execute` | mock sidecar | A sidecar that omits `HelloResponse.supports_output_parameters` makes the execute `HYC00` with no execute frame. |
+| `an_output_parameter_with_both_pointers_null_discards_the_value` | mock sidecar | An OUTPUT bind with both pointers null executes and discards the returned value (no buffer). |
 
 The character-to-exact-numeric and character-to-timestamp input conversions are
 in `test-harness/tests/statement_parameter_conversions.rs`. These are direct
@@ -593,8 +822,8 @@ the scenario matched it, SQLSTATE.
 | `bind_parameter_null_value_data_at_exec` | flex / portable | `SQL_SUCCESS` (null value, indicator `SQL_DATA_AT_EXEC`) | golden |
 | `bind_parameter_negative_decimal_digits_numeric` | flex / portable | `SQL_ERROR` / `HY104` (driver, invalid scale) | golden |
 | `bind_parameter_column_size_out_of_range_character` | flex / portable | `SQL_ERROR` / `HY104` (driver, invalid precision) | golden |
-| `bind_parameter_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_OUTPUT`) | `PENDING_REPLAY` |
-| `bind_parameter_input_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_INPUT_OUTPUT`) | `PENDING_REPLAY` |
+| `bind_parameter_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_OUTPUT`) | golden |
+| `bind_parameter_input_output_kind` | flex / portable | `SQL_SUCCESS` (`SQL_PARAM_INPUT_OUTPUT`) | golden |
 | `bind_parameter_streamed_output_kinds` | flex / portable | `SQL_ERROR` / `HY105` (DM) for both streamed kinds | `PENDING_REPLAY` |
 | `bind_parameter_null_indicator` | flex / portable | `SQL_SUCCESS` (null `StrLen_or_IndPtr`, non-null value) | `PENDING_REPLAY` |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `SQL_SUCCESS` (null value, indicator 9) | `PENDING_REPLAY` |
@@ -621,8 +850,15 @@ only on `return`.
 | `SQLBindParameter(stmt, 1, 99, ...)` | `SQL_ERROR` | `HY105` | any |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, SQL_C_DEFAULT` / `SQL_C_BINARY` / `SQL_C_NUMERIC`, `SQL_VARCHAR` / `SQL_VARBINARY` / `SQL_NUMERIC`, ...)` | `SQL_SUCCESS` | — | known-but-deferred C targets bind; the conversion at execute is `HYC00` or implemented |
 | `SQLBindParameter(stmt, 3, ...)` then parameter 1, or binding parameter 1 twice | `SQL_SUCCESS` | — | the APD `SQL_DESC_COUNT` grows to the highest number and a rebind replaces the earlier binding |
-| `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT` / `SQL_PARAM_INPUT_OUTPUT`, ...)` | `SQL_ERROR` | `HYC00` | host: output values are unsupported; the capture's SQLSRV32 binds successfully (deviation) |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT` / `SQL_PARAM_INPUT_OUTPUT`, ...)` | `SQL_SUCCESS` | — | output/input-output bind is host-local; the capture's SQLSRV32 agrees |
+| `SQLBindParameter(stmt, 1, SQL_PARAM_OUTPUT, ..., ParameterValuePtr = null, StrLen_or_IndPtr = null)` | `SQL_SUCCESS` | — | both null discards the output value |
 | `SQLBindParameter(stmt, 1, streamed kind, ...)` | `SQL_ERROR` | `HYC00` | host: optional feature not implemented; the reference defines the kinds (the capture's DM returns `HY105`) |
+| execute with a character `SQL_PARAM_OUTPUT` binding | `SQL_SUCCESS`, buffer `output-1`, indicator 8 | — | write-back through the SQL-to-C matrix |
+| execute with a NULL output record | `SQL_SUCCESS`, indicator `SQL_NULL_DATA`, buffer untouched | — | absent/NULL output |
+| execute with a short character output buffer | `SQL_SUCCESS_WITH_INFO`, truncated text, indicator = untruncated length | `01004` | right truncation |
+| execute with a deferred output C target (`SQL_C_NUMERIC`) | `SQL_ERROR` | `HYC00` | conversion matches SQLGetData |
+| execute with an output binding against a non-supporting sidecar | `SQL_ERROR` | `HYC00` | checked before any execute frame |
+| execute with an output binding whose reply fails | `SQL_ERROR`, buffer and indicator untouched | reply state | no write-back on failure |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., StrLen_or_IndPtr = null)` | `SQL_ERROR` | `HY009` | host: a NULL value could not be expressed; the reference permits it and the capture's SQLSRV32 binds (deviation) |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_NULL_DATA)` | `SQL_SUCCESS` | — | a NULL parameter is bound |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | host: the reference defines `HY009` only for both null pointers and the capture binds (deviation) |
@@ -699,9 +935,9 @@ only on `return`.
 | `bind_parameter_null_value_data_at_exec` | flex / portable | green in the golden set |
 | `bind_parameter_negative_decimal_digits_numeric` | flex / portable | green in the golden set |
 | `bind_parameter_column_size_out_of_range_character` | flex / portable | green in the golden set |
-| `bind_parameter_output_kind` | flex / portable | `PENDING_REPLAY`: capture binds, host `HYC00` |
-| `bind_parameter_input_output_kind` | flex / portable | `PENDING_REPLAY`: capture binds, host `HYC00` |
-| `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105`, host `HYC00`; the reference defines the kinds |
+| `bind_parameter_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_OUTPUT` |
+| `bind_parameter_input_output_kind` | flex / portable | golden; replays green once the host binds `SQL_PARAM_INPUT_OUTPUT` |
+| `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105`, host `HYC00`; the streamed kinds remain unimplemented |
 | `bind_parameter_null_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
 | `bind_parameter_negative_decimal_digits_ignored` | flex / portable | `PENDING_REPLAY`: reference/capture ignore it for SQL_INTEGER, host `HY104` |
@@ -712,6 +948,17 @@ only on `return`.
 | `bind_parameter_negative_buffer_length` | flex / dm | not replayed |
 | `bind_parameter_null_value_and_indicator` | flex / dm | not replayed |
 
+- **Output-parameter write-back slice.** No capture is added: the execution
+  oracle is reference-derived (the SQLExecute output rows and the SQL-to-C
+  contract above) and mock-verified. `bind_parameter_output_kind` and
+  `bind_parameter_input_output_kind` move from `PENDING_REPLAY` to the golden
+  set; `bind_parameter_streamed_output_kinds` stays pending with the DM `HY105`
+  versus host `HYC00` reason. `REQUIRED_SCENARIOS` and both baseline files are
+  unchanged. The direct SDK tests listed under "Scenarios" are the red-first
+  contract: on the current tree they fail because the host still reports
+  `HYC00` at bind, the mock does not advertise or return output parameters, and
+  no write-back exists. They must pass once the proto fields, capability
+  negotiation, host write-back, and the mock convention land.
 - **Cross-implementation parameter fixture.** `parameter-baselines.json` is
   hand-authored, not a capture, so it adds no `ScenarioDefinition`, no
   `REQUIRED_SCENARIOS` entry, and no golden-list or `PENDING_REPLAY` change.
@@ -737,6 +984,9 @@ only on `return`.
   `num_params`, and `describe_param`; the ABI tier resolves the three exports by
   name in `bind_parameter_through_the_dll`. The conversion tests reuse the
   existing `bind_parameter`, `prepare`, `exec_direct`, and `execute` wrappers.
+  The output tests need no new wrapper: `bind_parameter` already carries
+  `input_output_type` and nullable value/indicator pointers, and the write-back
+  is observed through the caller's buffer and indicator.
 - Replay test location and scenario filter: the conversions are the direct
   conformance file `test-harness/tests/statement_parameter_conversions.rs`; no
   replay filter applies. The file is the red-first contract: on the current
@@ -744,7 +994,11 @@ only on `return`.
 - Assertions: direct return codes and `SQLSTATE`s; a successful conversion
   reaches the mock (a non-empty page, or the looked-up row for a scale-zero
   decimal), and a rejected conversion leaves the mock report file unchanged.
-  The describe tests read the mock's deterministic per-parameter records.
+  The describe tests read the mock's deterministic per-parameter records. The
+  output tests read the caller's buffer and indicator after the execute, assert
+  the mock's deterministic `output-<n>`/`40 + n` values, and compare the report
+  file to prove the capability rejection and the failed-reply path sent no
+  write-back-producing frame.
 
 ## Conflicts / pending
 
@@ -810,16 +1064,34 @@ only on `return`.
   (`bind_parameter_null_indicator`) and binds a null value with an ordinary
   indicator (`bind_parameter_null_value_ordinary_indicator`). Both are
   `PENDING_REPLAY` deviations. Deferred as a narrow deviation.
-- **Output parameters and data-at-execution are `HYC00`/deferred.** The
-  reference defines `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT` and the streamed
-  kinds; this driver cannot return output values, so it reports "optional
-  feature not implemented". The capture shows `SQLSRV32` binds both non-streamed
-  output kinds successfully; the legacy Driver Manager rejects the two streamed
-  kinds with `HY105` even though the reference defines them and notes that "the
-  driver manager will not generate an error for an invalid SQL type". The three
-  scenarios are `PENDING_REPLAY`. A NULL value with a data-at-execution marker
-  is accepted at bind (`bind_parameter_null_value_data_at_exec` replays green),
-  but `SQLParamData`/`SQLPutData` are not exported, so executing it is `HYC00`.
+- **Output parameters are implemented; data-at-execution and the streamed kinds
+  remain `HYC00`.** This slice makes `SQL_PARAM_OUTPUT` and
+  `SQL_PARAM_INPUT_OUTPUT` bind and write the returned value back through the
+  SQLGetData SQL-to-C matrix, so `bind_parameter_output_kind` and
+  `bind_parameter_input_output_kind` move to the golden set. The reference
+  defines the streamed kinds, but this driver still reports "optional feature
+  not implemented"; the capture's legacy Driver Manager rejects them with
+  `HY105` even though the reference notes "the driver manager will not generate
+  an error for an invalid SQL type". `bind_parameter_streamed_output_kinds`
+  stays `PENDING_REPLAY`. A NULL value with a data-at-execution marker is
+  accepted at bind (`bind_parameter_null_value_data_at_exec` replays green), but
+  `SQLParamData`/`SQLPutData` are not exported, so executing it is `HYC00`.
+- **The output write-back uses the SQL-to-C contract, not a new one.** The
+  SQLExecute reference's `01004`, `01S07`, `07006`, `22003`, and `01004` rows
+  describe the same outcomes as the SQL-to-C tables, so the host reuses the
+  existing SQLGetData matrix: a deferred C target is `HYC00`, no defined
+  conversion is `07006`, whole-digit loss is `22003`, fractional truncation is
+  `01S07`, and right truncation is `01004`. `22002` (NULL output with a null
+  indicator) is not reachable on this path because a null indicator for a
+  non-null output value is the retained `HY009` bind deviation, and an
+  all-null OUTPUT binding discards instead of writing.
+- **Output support is capability-negotiated, not a protocol bump.** The new
+  `input_output_type`, `output_parameters`, and `supports_output_parameters`
+  fields are additive; protocol version stays 1, an old sidecar ignores them,
+  and the host treats a sidecar that did not advertise response support as
+  non-supporting (`HYC00` at execute before any frame). A sidecar that cannot
+  return a value may omit the record, which the host treats as
+  `SQL_NULL_DATA`.
 - **`DecimalDigits`/`ColumnSize` are validated even where the reference ignores
   them.** The reference ignores `DecimalDigits` "for all other data types" and
   `ColumnSize` for every SQL type not in its two mapping bullets. The capture

@@ -42,14 +42,26 @@ message ParameterMetadata {
     int32 nullable = 4;       // SQL_NO_NULLS, SQL_NULLABLE, or SQL_NULLABLE_UNKNOWN
 }
 
-// One bound input parameter sent with execute/exec_direct. `number` is the
-// 1-based SQLBindParameter parameter number, `sql_type` the application's SQL
-// type (ODBC ParameterType), and `value` the typed value. An unbound parameter
-// is omitted; the host sends the current APD snapshot for each execution.
+// One bound parameter sent with execute/exec_direct. `number` is the 1-based
+// SQLBindParameter parameter number, `sql_type` the application's SQL type
+// (ODBC ParameterType), and `value` the typed input value. `input_output_type`
+// is the ODBC InputOutputType: absent/0 is SQL_PARAM_INPUT, 2 is
+// SQL_PARAM_INPUT_OUTPUT, and 4 is SQL_PARAM_OUTPUT. An output-only parameter
+// carries the direction but no input value. An unbound parameter is omitted;
+// the host sends the current APD snapshot for each execution.
 message Parameter {
     uint32 number = 1;
     int32 sql_type = 2;
     Cell value = 3;
+    int32 input_output_type = 4;
+}
+
+// One value returned for an output or input/output parameter after a
+// successful execute. `number` is the 1-based SQLBindParameter parameter
+// number; `value` is the returned cell in the binding's SQL type family.
+message OutputParameter {
+    uint32 number = 1;
+    Cell value = 2;
 }
 
 message ExecuteRequest {

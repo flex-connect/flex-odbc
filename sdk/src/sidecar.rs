@@ -42,6 +42,9 @@ pub struct Sidecar {
     /// Whether the sidecar advertised a static-snapshot cursor (ADR 0010
     /// decision 3).
     supports_static_cursor: AtomicBool,
+    /// Whether the sidecar returns output-parameter values on an execute reply
+    /// (ADR 0004).
+    supports_output_parameters: AtomicBool,
 }
 
 impl Sidecar {
@@ -69,6 +72,7 @@ impl Sidecar {
             supports_auth_config: AtomicBool::new(false),
             supports_auth_refresh: AtomicBool::new(false),
             supports_static_cursor: AtomicBool::new(false),
+            supports_output_parameters: AtomicBool::new(false),
         }
     }
 
@@ -92,6 +96,18 @@ impl Sidecar {
     /// Whether the handshake reply advertised a static cursor.
     pub fn supports_static_cursor(&self) -> bool {
         self.supports_static_cursor
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Record whether the handshake reply advertised output parameters.
+    pub fn set_supports_output_parameters(&self, supported: bool) {
+        self.supports_output_parameters
+            .store(supported, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the handshake reply advertised output parameters.
+    pub fn supports_output_parameters(&self) -> bool {
+        self.supports_output_parameters
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -519,6 +535,7 @@ pub fn run_handshake(
             supports_auth_config: true,
             supports_static_cursor: true,
             supports_auth_refresh: true,
+            supports_output_parameters: true,
         }),
         deadline,
     );
@@ -527,6 +544,7 @@ pub fn run_handshake(
             sidecar.set_supports_cancel(hello.supports_cancel);
             sidecar.set_supports_static_cursor(hello.supports_static_cursor);
             sidecar.set_supports_auth_refresh(hello.supports_auth_refresh);
+            sidecar.set_supports_output_parameters(hello.supports_output_parameters);
             sidecar.set_auth_capabilities(AuthCapabilities {
                 supports_auth_material: hello.supports_auth_material,
                 supports_auth_config: hello.supports_auth_config,
@@ -913,6 +931,7 @@ mod tests {
             supports_auth_config: std::sync::atomic::AtomicBool::new(false),
             supports_auth_refresh: std::sync::atomic::AtomicBool::new(false),
             supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
+            supports_output_parameters: std::sync::atomic::AtomicBool::new(false),
         };
         (sidecar, requests)
     }
