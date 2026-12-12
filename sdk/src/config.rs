@@ -16,11 +16,13 @@
 //! arbitrary host applications, and a document folder should never be able to
 //! supply the driver's configuration.
 
-use std::path::PathBuf;
+use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::error::ConfigError;
 use crate::platform;
+use crate::setup_engine::schema::{self, Schema};
 use crate::transport::TransportEndpoint;
 
 /// The test/deployment registry-base override, relative to `HKCU`.
@@ -484,6 +486,53 @@ fn read_registry(_location: &RegistryLocation) -> Result<RegistryValues, ConfigE
     Ok(RegistryValues::default())
 }
 
+/// The setup schema of the resolved driver key, for the `SQLDriverConnect`
+/// echo's `SAVEFILE` secret omission.
+///
+/// This is a driver-key registry read only: `identifier` selects the
+/// ODBCINST.INI key (the `flex-odbc` fallback when absent or blank), the key's
+/// `SetupSchema` value names a version-1 JSON document, and the file is read
+/// with the setup engine's size bound. There is no DSN resolution and no
+/// sidecar. The path must be absolute, as the setup engine requires (ADR 0008);
+/// a relative value is rejected as unreadable and never resolved against the
+/// process CWD. A missing, unreadable, relative, or malformed schema is `None`.
+pub(crate) fn setup_schema_for_driver(identifier: Option<&str>) -> Option<Schema> {
+    let base = RegistryBase::production();
+    let location = RegistryLocation::resolve(&base, identifier).ok()?;
+    let path = read_setup_schema(&location)?;
+    let path = Path::new(&path);
+    if !path.is_absolute() {
+        return None;
+    }
+    read_setup_schema_file(path)
+}
+
+/// Read only the driver key's `SetupSchema` value. An absent value, or one of
+/// the wrong registry type, is `None`.
+#[cfg(windows)]
+fn read_setup_schema(location: &RegistryLocation) -> Option<String> {
+    let key = platform::registry::open(location.root, &location.path).ok()??;
+    platform::registry::read_string(&key, REGISTRY_SETUP_SCHEMA)
+        .ok()
+        .flatten()
+        .filter(|value| !value.is_empty())
+}
+
+#[cfg(not(windows))]
+fn read_setup_schema(_location: &RegistryLocation) -> Option<String> {
+    None
+}
+
+/// Read and parse a setup schema within the engine's size bound.
+fn read_setup_schema_file(path: &Path) -> Option<Schema> {
+    let file = std::fs::File::open(path).ok()?;
+    let mut bytes = Vec::new();
+    file.take(schema::MAX_SCHEMA_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    Schema::parse_bytes(&bytes).ok()
+}
+
 /// Test-only driver key used by the SDK unit tests.
 #[cfg(all(test, windows))]
 pub(crate) mod test_support {
@@ -869,6 +918,24 @@ mod tests {
         let loaded = load(&grpc_key()).expect("load");
         assert_eq!(loaded.config.setup_schema, None);
         assert_eq!(loaded.config.setup_provider, None);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn setup_schema_for_driver_rejects_a_relative_path() {
+        // A relative value that would resolve to a valid schema from the test
+        // working directory (the `sdk` package root), so removing the
+        // absolute-path guard makes this test fail rather than silently pass.
+        let resolvable = std::env::current_dir()
+            .expect("test working directory")
+            .join("../config/setup-schema.json");
+        assert!(resolvable.is_file(), "{}", resolvable.display());
+        let key = TestDriverKey::new();
+        key.set(REGISTRY_SETUP_SCHEMA, "../config/setup-schema.json");
+        assert!(
+            setup_schema_for_driver(Some("flex-odbc")).is_none(),
+            "a relative SetupSchema is rejected, never resolved against the process CWD"
+        );
     }
 
     #[cfg(windows)]

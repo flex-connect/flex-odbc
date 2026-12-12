@@ -25,6 +25,7 @@ use crate::oauth::pkce::{self, CodeVerifier};
 use crate::oauth::{ConnectCancel, InteractiveConsent, device, discovery, token};
 use crate::secret::Secret;
 use crate::setup_engine::dsn::{ConnectionString, quote_value};
+use crate::setup_engine::schema::Schema;
 
 // The OAuth2 engine stays crate-private; the scripted browser, OIDC transport,
 // and device-code seams are re-exported so the SDK conformance tier can drive
@@ -768,6 +769,162 @@ pub fn merge_provider_defaults(
     }
 }
 
+/// One connection-string segment as [`echo_connection_string`] reads it.
+struct Segment<'a> {
+    /// Whether the segment is a `key=value` pair rather than bare text.
+    pair: bool,
+    /// The key with surrounding blanks trimmed; empty for a bare segment.
+    key: &'a str,
+    /// The key through its `=`; empty for a bare segment.
+    key_and_equals: &'a str,
+    /// The value with brace quoting removed and blanks trimmed.
+    value: String,
+    /// The text a non-secret pair preserves: key through value, without the
+    /// separating `;`.
+    verbatim: &'a str,
+    /// Whether a `;` follows the segment.
+    separator: bool,
+    /// Byte index just past the segment, including a consumed `;`.
+    next: usize,
+}
+
+fn is_blank(byte: u8) -> bool {
+    matches!(byte, b' ' | b'\t')
+}
+
+fn is_blank_char(character: char) -> bool {
+    matches!(character, ' ' | '\t')
+}
+
+/// Read one connection-string segment from `start`.
+fn scan_segment(completed: &str, start: usize) -> Segment<'_> {
+    let bytes = completed.as_bytes();
+    let mut index = start;
+    while index < bytes.len() && bytes[index] != b'=' && bytes[index] != b';' {
+        index += 1;
+    }
+    if index >= bytes.len() || bytes[index] == b';' {
+        // No `=`: a bare segment, copied or skipped with its separator.
+        let next = (index + 1).min(bytes.len());
+        return Segment {
+            pair: false,
+            key: "",
+            key_and_equals: "",
+            value: String::new(),
+            verbatim: &completed[start..next],
+            separator: false,
+            next,
+        };
+    }
+
+    // `bytes[index] == b'='`. A brace-quoted value may contain `;` and a
+    // doubled `}}` escape, so the value span follows the connection-string
+    // grammar rather than the next `;`.
+    let equals = index;
+    let key = completed[start..equals].trim();
+    let key_and_equals = &completed[start..=equals];
+    index += 1;
+    while index < bytes.len() && is_blank(bytes[index]) {
+        index += 1;
+    }
+    let value = if index < bytes.len() && bytes[index] == b'{' {
+        index += 1;
+        let mut decoded = String::new();
+        while index < bytes.len() {
+            if bytes[index] == b'}' {
+                if index + 1 < bytes.len() && bytes[index + 1] == b'}' {
+                    decoded.push('}');
+                    index += 2;
+                } else {
+                    index += 1;
+                    break;
+                }
+            } else {
+                let character = completed[index..]
+                    .chars()
+                    .next()
+                    .expect("index is on a character boundary");
+                decoded.push(character);
+                index += character.len_utf8();
+            }
+        }
+        while index < bytes.len() && is_blank(bytes[index]) {
+            index += 1;
+        }
+        decoded
+    } else {
+        let value_start = index;
+        while index < bytes.len() && bytes[index] != b';' {
+            index += 1;
+        }
+        completed[value_start..index]
+            .trim_matches(is_blank_char)
+            .to_owned()
+    };
+    let verbatim = &completed[start..index];
+    let separator = index < bytes.len() && bytes[index] == b';';
+    if separator {
+        index += 1;
+    }
+    Segment {
+        pair: true,
+        key,
+        key_and_equals,
+        value,
+        verbatim,
+        separator,
+        next: index,
+    }
+}
+
+/// Whether a `SAVEFILE` echo omits `key`: one of the six reserved secret
+/// keywords or a keyword the resolved driver's setup schema marks secret.
+fn omits_from_savefile(key: &str, schema: Option<&Schema>) -> bool {
+    const RESERVED_KEYS: [&str; 6] = [
+        "PWD",
+        "OAuth2ClientSecret",
+        "OAuth2AccessToken",
+        "OAuth2RefreshToken",
+        "ApiKey",
+        "AccessToken",
+    ];
+    RESERVED_KEYS
+        .iter()
+        .any(|reserved| key.eq_ignore_ascii_case(reserved))
+        || schema.is_some_and(|schema| {
+            schema
+                .property(key)
+                .is_some_and(|property| property.is_secret())
+        })
+}
+
+/// Whether the connection string has a `key` attribute, ASCII
+/// case-insensitively and by presence only.
+fn connection_string_has_key(completed: &str, name: &str) -> bool {
+    let mut index = 0;
+    while index < completed.len() {
+        let segment = scan_segment(completed, index);
+        index = segment.next;
+        if segment.pair && segment.key.eq_ignore_ascii_case(name) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The first value of a `key` attribute, ASCII case-insensitively.
+fn connection_string_value(completed: &str, name: &str) -> Option<String> {
+    let mut index = 0;
+    while index < completed.len() {
+        let segment = scan_segment(completed, index);
+        index = segment.next;
+        if segment.pair && segment.key.eq_ignore_ascii_case(name) {
+            return Some(segment.value);
+        }
+    }
+    None
+}
+
 /// The connection string echoed to the application after connect.
 ///
 /// The host never adds a resolved or sidecar-supplied secret to the echo: the
@@ -777,82 +934,54 @@ pub fn merge_provider_defaults(
 /// unchanged). Every other value, including `PWD` and the non-secret
 /// integrated selectors, is echoed unchanged (ADR 0009 decision 9, ADR 0011
 /// decision 9).
+///
+/// When the completed string contains `SAVEFILE`, the echo instead omits each
+/// secret-valued keyword: `PWD`, `OAuth2ClientSecret`, `OAuth2AccessToken`,
+/// `OAuth2RefreshToken`, `ApiKey`, `AccessToken`, and every keyword the
+/// resolved driver's setup schema marks secret. The key, its value, and its
+/// separating `;` are removed, while `DRIVER`, `UID`, `DSN`, `SAVEFILE`, and
+/// every non-secret keyword keep their order and format. The schema is a
+/// driver-key registry read only (ADR 0014 decision 5); a missing, unreadable,
+/// or malformed schema still omits the six reserved keys.
 pub fn echo_connection_string(completed: &str) -> String {
-    const SECRET_KEYS: [&str; 4] = [
+    const REDACTED_KEYS: [&str; 4] = [
         "OAuth2AccessToken",
         "OAuth2RefreshToken",
         "OAuth2ClientSecret",
         "CertificatePassword",
     ];
-    fn is_blank(byte: u8) -> bool {
-        matches!(byte, b' ' | b'\t')
-    }
 
-    let bytes = completed.as_bytes();
+    let savefile = connection_string_has_key(completed, "SAVEFILE");
+    let schema = if savefile {
+        let driver = connection_string_value(completed, "DRIVER");
+        crate::config::setup_schema_for_driver(driver.as_deref())
+    } else {
+        None
+    };
+
     let mut echo = String::with_capacity(completed.len());
     let mut index = 0;
-    while index < bytes.len() {
-        let key_start = index;
-        while index < bytes.len() && bytes[index] != b'=' && bytes[index] != b';' {
-            index += 1;
-        }
-        if index >= bytes.len() || bytes[index] == b';' {
-            // No `=`: copy the segment, including its separator, verbatim.
-            if index < bytes.len() {
-                index += 1;
-            }
-            echo.push_str(&completed[key_start..index]);
+    while index < completed.len() {
+        let segment = scan_segment(completed, index);
+        index = segment.next;
+        if !segment.pair {
+            echo.push_str(segment.verbatim);
             continue;
         }
-
-        // `bytes[index] == b'='`. A brace-quoted value may contain `;` and a
-        // doubled `}}` escape, so the value span follows the connection-string
-        // grammar rather than the next `;`.
-        let equals = index;
-        let secret = SECRET_KEYS.iter().any(|key| {
-            completed[key_start..equals]
-                .trim()
-                .eq_ignore_ascii_case(key)
-        });
-        index += 1;
-        while index < bytes.len() && is_blank(bytes[index]) {
-            index += 1;
+        if savefile && omits_from_savefile(segment.key, schema.as_ref()) {
+            continue;
         }
-        if index < bytes.len() && bytes[index] == b'{' {
-            index += 1;
-            while index < bytes.len() {
-                if bytes[index] == b'}' {
-                    if index + 1 < bytes.len() && bytes[index + 1] == b'}' {
-                        index += 2;
-                    } else {
-                        index += 1;
-                        break;
-                    }
-                } else {
-                    let character = completed[index..]
-                        .chars()
-                        .next()
-                        .expect("index is on a character boundary");
-                    index += character.len_utf8();
-                }
-            }
-            while index < bytes.len() && is_blank(bytes[index]) {
-                index += 1;
-            }
-        } else {
-            while index < bytes.len() && bytes[index] != b';' {
-                index += 1;
-            }
-        }
-        if secret {
-            echo.push_str(&completed[key_start..=equals]);
+        if REDACTED_KEYS
+            .iter()
+            .any(|key| segment.key.eq_ignore_ascii_case(key))
+        {
+            echo.push_str(segment.key_and_equals);
             echo.push_str("***");
         } else {
-            echo.push_str(&completed[key_start..index]);
+            echo.push_str(segment.verbatim);
         }
-        if index < bytes.len() && bytes[index] == b';' {
+        if segment.separator {
             echo.push(';');
-            index += 1;
         }
     }
     echo
@@ -2882,6 +3011,177 @@ mod tests {
             echo_connection_string("DSN=mock;UID=u;PWD=pwd-sentinel;OAuth2ClientSecret=client");
         assert!(echo.contains("PWD=pwd-sentinel"), "{echo}");
         assert!(echo.contains("OAuth2ClientSecret=***"), "{echo}");
+    }
+
+    // --- SAVEFILE secret omission (ADR 0014 decision 5) ---
+
+    #[cfg(windows)]
+    use crate::config::test_support::TestDriverKey;
+
+    #[cfg(windows)]
+    #[test]
+    fn savefile_omits_reserved_secret_keys_and_keeps_non_secret_keys() {
+        // An empty driver key: the six reserved keys are omitted without a
+        // readable setup schema.
+        let _key = TestDriverKey::new();
+        let completed = "DRIVER=flex-odbc;UID=u;PWD=pwd-sentinel;DSN=mock;\
+             Server=srv;OAuth2ClientSecret=client-sentinel;\
+             OAuth2AccessToken=access-sentinel;OAuth2RefreshToken=refresh-sentinel;\
+             ApiKey=api-sentinel;AccessToken=bearer-sentinel;\
+             CertificatePassword=cert-sentinel;SAVEFILE=C:/saved.dsn;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo,
+            "DRIVER=flex-odbc;UID=u;DSN=mock;Server=srv;\
+             CertificatePassword=***;SAVEFILE=C:/saved.dsn;",
+            "the six reserved keys are removed with their separators; \
+             CertificatePassword keeps the existing redaction"
+        );
+        assert!(
+            echo.contains("CertificatePassword=***"),
+            "a non-reserved secret stays redacted, never raw: {echo}"
+        );
+        for secret in [
+            "pwd-sentinel",
+            "client-sentinel",
+            "access-sentinel",
+            "refresh-sentinel",
+            "api-sentinel",
+            "bearer-sentinel",
+            "cert-sentinel",
+        ] {
+            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        }
+
+        // A brace-quoted value may contain `;` and the `}}` escape; the whole
+        // segment and its separator are removed.
+        assert_eq!(
+            echo_connection_string("DSN=mock;PWD={p;w=d}}x};UID=u;SAVEFILE=x.dsn"),
+            "DSN=mock;UID=u;SAVEFILE=x.dsn"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn savefile_omits_a_schema_declared_secret_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema_path = dir.path().join("schema.json");
+        std::fs::write(
+            &schema_path,
+            r#"{"version":1,"groups":[{"name":"Connection","properties":[
+                {"key":"MyToken","label":"Token","type":"string","secret":true},
+                {"key":"Tenant","label":"Tenant","type":"string"}
+            ]}]}"#,
+        )
+        .expect("write the test schema");
+        let key = TestDriverKey::new();
+        key.set(
+            crate::config::REGISTRY_SETUP_SCHEMA,
+            &schema_path.display().to_string(),
+        );
+
+        let completed =
+            "DRIVER=flex-odbc;UID=u;MyToken=token-sentinel;Tenant=acme;SAVEFILE=C:/saved.dsn;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo, "DRIVER=flex-odbc;UID=u;Tenant=acme;SAVEFILE=C:/saved.dsn;",
+            "the schema-declared secret is omitted and a non-secret stays"
+        );
+        assert!(!echo.contains("token-sentinel"), "{echo}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn savefile_with_missing_or_malformed_schema_still_omits_reserved_keys() {
+        let completed =
+            "DRIVER=flex-odbc;UID=u;PWD=pwd-sentinel;ApiKey=api-sentinel;SAVEFILE=x.dsn";
+        let expected = "DRIVER=flex-odbc;UID=u;SAVEFILE=x.dsn";
+        let dir = tempfile::tempdir().expect("tempdir");
+
+        // No `SetupSchema` value.
+        {
+            let _key = TestDriverKey::new();
+            assert_eq!(echo_connection_string(completed), expected);
+        }
+
+        // A `SetupSchema` path that does not exist.
+        {
+            let key = TestDriverKey::new();
+            key.set(
+                crate::config::REGISTRY_SETUP_SCHEMA,
+                &dir.path().join("missing.json").display().to_string(),
+            );
+            assert_eq!(echo_connection_string(completed), expected);
+        }
+
+        // A malformed schema document.
+        {
+            let key = TestDriverKey::new();
+            let malformed = dir.path().join("malformed.json");
+            std::fs::write(&malformed, b"{not-json").expect("write the malformed schema");
+            key.set(
+                crate::config::REGISTRY_SETUP_SCHEMA,
+                &malformed.display().to_string(),
+            );
+            assert_eq!(echo_connection_string(completed), expected);
+        }
+    }
+
+    #[test]
+    fn without_savefile_the_echo_keeps_pwd_and_redacts_oauth2_secrets() {
+        // No registry read runs without SAVEFILE, so no test key is needed.
+        let completed = "DSN=mock;UID=u;PWD=pwd-sentinel;AccessToken=bearer-sentinel;\
+             ApiKey=api-sentinel;OAuth2AccessToken=access-sentinel;\
+             OAuth2RefreshToken=refresh-sentinel;OAuth2ClientSecret=client-sentinel;\
+             CertificatePassword=cert-sentinel;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo,
+            "DSN=mock;UID=u;PWD=pwd-sentinel;AccessToken=bearer-sentinel;\
+             ApiKey=api-sentinel;OAuth2AccessToken=***;\
+             OAuth2RefreshToken=***;OAuth2ClientSecret=***;\
+             CertificatePassword=***;",
+            "without SAVEFILE, PWD and the bare values are echoed unchanged"
+        );
+        for secret in [
+            "access-sentinel",
+            "refresh-sentinel",
+            "client-sentinel",
+            "cert-sentinel",
+        ] {
+            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn savefile_and_secret_keys_match_case_insensitively() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let schema_path = dir.path().join("schema.json");
+        std::fs::write(
+            &schema_path,
+            r#"{"version":1,"groups":[{"name":"Connection","properties":[
+                {"key":"MyToken","label":"Token","type":"string","secret":true}
+            ]}]}"#,
+        )
+        .expect("write the test schema");
+        let key = TestDriverKey::new();
+        key.set(
+            crate::config::REGISTRY_SETUP_SCHEMA,
+            &schema_path.display().to_string(),
+        );
+
+        let completed = "savefile=x.dsn;DRIVER=flex-odbc;uid=u;pWd=p-s;MYTOKEN=t-s;\
+             oAuth2AccessToken=a-s;oAuth2RefreshToken=r-s;oAuth2ClientSecret=c-s;\
+             aPiKeY=k-s;AcCeSsToKeN=b-s;";
+        let echo = echo_connection_string(completed);
+        assert_eq!(
+            echo, "savefile=x.dsn;DRIVER=flex-odbc;uid=u;",
+            "every mixed-case secret key is omitted and the non-secret stays"
+        );
+        for secret in ["p-s", "t-s", "a-s", "r-s", "c-s", "k-s", "b-s"] {
+            assert!(!echo.contains(secret), "leaked {secret}: {echo}");
+        }
     }
 
     #[test]
