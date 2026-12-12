@@ -189,12 +189,14 @@ enum AuthMethod {
 }
 
 message HelloRequest {
-    // existing fields 1-6; field 7 is supports_auth_refresh
-    bool supports_integrated_auth = 8;   // new: host can send IntegratedAuth
+    // existing fields 1-6; field 7 is supports_auth_refresh,
+    // field 8 is supports_output_parameters
+    bool supports_integrated_auth = 9;   // new: host can send IntegratedAuth
 }
 message HelloResponse {
-    // existing fields 1-6; field 7 is supports_auth_refresh
-    bool supports_integrated_auth = 8;   // new: sidecar can run SSPI
+    // existing fields 1-6; field 7 is supports_auth_refresh,
+    // field 8 is supports_output_parameters
+    bool supports_integrated_auth = 9;   // new: sidecar can run SSPI
 }
 ```
 
@@ -503,7 +505,7 @@ Java (`samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/Request
 
 - Proto: `AuthMaterial.integrated = 7`, `IntegratedAuth { allow_ui = 1 }`,
   `AuthMethod.AUTH_METHOD_INTEGRATED = 7`, and
-  `supports_integrated_auth = 8` in both hello messages. No
+  `supports_integrated_auth = 9` in both hello messages. No
   `PROTOCOL_VERSION` bump and no certificate arm.
 - Host: integrated inference and precedence, the certificate fail-closed rule,
   capability negotiation, the `allow_ui` policy, the auth-config merge, and the

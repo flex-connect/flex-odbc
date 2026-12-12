@@ -22,9 +22,10 @@
 - **Wire impact:** additive to protocol version 1. `AuthMaterial` gains
   `integrated = 7` and `certificate = 8`; `AuthMethod` gains
   `AUTH_METHOD_INTEGRATED = 7` and `AUTH_METHOD_CERTIFICATE = 8`; the `hello`
-  handshake gains `supports_integrated_auth = 8` and
-  `supports_certificate_auth = 9` in both directions; field `7` is already
-  reserved by ADR 0009 decision 6 for `supports_auth_refresh`. No new request/reply
+  handshake gains `supports_integrated_auth = 9` and
+  `supports_certificate_auth = 10` in both directions; field `7` is already
+  reserved by ADR 0009 decision 6 for `supports_auth_refresh`, and field `8` is
+  the SQLBindParameter `supports_output_parameters` bit. No new request/reply
   exchange, no existing field change, and no `PROTOCOL_VERSION` bump.
 
 ## Context
@@ -224,14 +225,16 @@ enum CertificateStore {
 
 ```proto
 message HelloRequest {
-    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh
-    bool supports_integrated_auth = 8;   // host can send IntegratedAuth
-    bool supports_certificate_auth = 9;  // host can send CertificateAuth
+    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh,
+    // field 8 is supports_output_parameters
+    bool supports_integrated_auth = 9;   // host can send IntegratedAuth
+    bool supports_certificate_auth = 10; // host can send CertificateAuth
 }
 message HelloResponse {
-    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh
-    bool supports_integrated_auth = 8;   // sidecar can run SSPI
-    bool supports_certificate_auth = 9;  // sidecar can load a certificate
+    // existing fields 1-6; field 7 is ADR 0009's supports_auth_refresh,
+    // field 8 is supports_output_parameters
+    bool supports_integrated_auth = 9;   // sidecar can run SSPI
+    bool supports_certificate_auth = 10; // sidecar can load a certificate
 }
 ```
 
@@ -560,7 +563,7 @@ establishment is `08001`.
 - **Accepted 2026-12-11. The integrated family is implemented; the certificate
   family is deferred.** Queue task `8-oauth-integrated-auth` landed the
   integrated half: `AuthMaterial.integrated = 7` (`IntegratedAuth { allow_ui }`),
-  `AUTH_METHOD_INTEGRATED = 7`, `supports_integrated_auth = 8` in both hello
+  `AUTH_METHOD_INTEGRATED = 7`, `supports_integrated_auth = 9` in both hello
   directions, highest-precedence `Trusted_Connection`/`Integrated Security`
   inference with its truthiness and disagreement rules, the dual capability
   gate, the completion-mode `allow_ui` policy, the mock outcome modes, and the

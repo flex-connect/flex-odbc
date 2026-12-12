@@ -35,7 +35,7 @@ is unchanged.
   and `SQL_DRIVER_NOPROMPT`, `true` for the prompting modes). A cancelled
   sidecar prompt is `OperationStatus = NO_DATA` (host `SQL_NO_DATA`).
   `AUTH_METHOD_INTEGRATED = 7` may appear in `auth_config`. ADR 0011 reserves
-  `AuthMaterial.certificate = 8` and `supports_certificate_auth = 9`, but
+  `AuthMaterial.certificate = 8` and `supports_certificate_auth = 10`, but
   neither is implemented: a recognized `Certificate*` key is `IM001`. A
   sidecar that advertises none of the bits never receives the exchange, the
   refresh, or the material.

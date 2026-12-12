@@ -738,6 +738,7 @@ mod tests {
                             supports_auth_config: caps.config,
                             supports_static_cursor: false,
                             supports_auth_refresh: false,
+                            supports_output_parameters: false,
                             supports_integrated_auth: caps.integrated,
                         })
                     }
