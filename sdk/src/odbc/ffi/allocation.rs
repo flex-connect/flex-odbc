@@ -2,14 +2,11 @@
 
 use std::sync::atomic::Ordering;
 
-use flex_odbc_proto::{AllocConnectRequest, request, response};
-
+use crate::odbc::connect::alloc_connect;
 use crate::odbc::handles;
 use crate::odbc::*;
 
-use super::common::{
-    guard_with_handle, handle_operation, handle_operation_ref, operation_succeeded,
-};
+use super::common::guard_with_handle;
 use super::connection::release_connection;
 use super::env::{alloc_env, env_handshake_deadline};
 use super::statement::notify_free_stmt;
@@ -58,70 +55,13 @@ pub unsafe extern "system" fn SQLAllocHandle(
                 let Some(env) = handles::get_env(env_id) else {
                     return SQL_INVALID_HANDLE;
                 };
-                env.diags.clear();
-                if env.config_failure().is_some() {
-                    // A config-failed environment is host-only; the connection
-                    // carries no sidecar id and surfaces the failure on connect.
-                    return match handles::alloc_dbc(env_id, 0) {
-                        Some(id) => {
-                            // SAFETY: checked non-null above.
-                            unsafe { *output_handle = handles::to_handle(id) };
-                            SQL_SUCCESS
-                        }
-                        None => SQL_INVALID_HANDLE,
-                    };
-                }
-                match env.request(
-                    request::Body::AllocConnect(AllocConnectRequest {}),
-                    Some(env_handshake_deadline()),
-                ) {
-                    Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-                        if operation.connection_id == 0 {
-                            env.diags.set(
-                                "08001",
-                                0,
-                                "The sidecar returned an invalid connection id (0)",
-                            );
-                            return SQL_ERROR;
-                        }
-                        match handles::alloc_dbc(env_id, operation.connection_id) {
-                            Some(id) => {
-                                // SAFETY: checked non-null above.
-                                unsafe { *output_handle = handles::to_handle(id) };
-                                handle_operation_ref(&env.diags, &operation)
-                            }
-                            None => SQL_INVALID_HANDLE,
-                        }
+                match alloc_connect(env_id, &env) {
+                    Ok((id, return_code)) => {
+                        // SAFETY: checked non-null above.
+                        unsafe { *output_handle = handles::to_handle(id) };
+                        return_code
                     }
-                    Ok(response::Body::Operation(operation)) => {
-                        handle_operation(&env.diags, operation)
-                    }
-                    Ok(_) => {
-                        env.diags.set(
-                            "08001",
-                            0,
-                            "The sidecar returned an unexpected response to alloc_connect",
-                        );
-                        SQL_ERROR
-                    }
-                    Err(error) => {
-                        let sql_state = if error.is_server_failure() {
-                            "HY000"
-                        } else if error.is_auth_failure() {
-                            "08S01"
-                        } else {
-                            "08001"
-                        };
-                        env.diags.set(
-                            sql_state,
-                            0,
-                            format!("Sidecar communication failed: {error}"),
-                        );
-                        if !error.transport_applied_fate() {
-                            env.shutdown();
-                        }
-                        SQL_ERROR
-                    }
+                    Err(return_code) => return_code,
                 }
             }
             SQL_HANDLE_STMT | SQL_HANDLE_DESC => {

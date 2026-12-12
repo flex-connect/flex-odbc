@@ -30,14 +30,14 @@ pub use test_trust::{FlexOdbcTestClearTrustRoots, FlexOdbcTestSetTrustRoots};
 
 pub use allocation::{SQLAllocHandle, SQLFreeHandle};
 pub use cancel::{SQLCancel, SQLCancelHandle};
-#[cfg(windows)]
-pub use connection::HostConnectionTester;
+pub(crate) use connection::release_connection;
 pub use connection::{
     SQLAllocConnect, SQLConnect, SQLConnectW, SQLDisconnect, SQLDriverConnect, SQLDriverConnectW,
     SQLEndTran, SQLFreeConnect, SQLGetConnectAttr, SQLGetConnectAttrW, SQLGetFunctions, SQLGetInfo,
     SQLGetInfoW, SQLNativeSql, SQLNativeSqlW, SQLSetConnectAttr, SQLSetConnectAttrW,
 };
 pub use diagnostics::{SQLGetDiagField, SQLGetDiagFieldW, SQLGetDiagRec, SQLGetDiagRecW};
+pub(crate) use env::alloc_env;
 pub use env::{SQLAllocEnv, SQLFreeEnv, SQLGetEnvAttr, SQLSetEnvAttr};
 pub use statement::{
     SQLBindCol, SQLBindParameter, SQLCloseCursor, SQLColAttribute, SQLColAttributeW,

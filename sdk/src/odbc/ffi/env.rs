@@ -36,7 +36,7 @@ pub(super) const TEARDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 /// and credential defects. A TLS handshake, trust, or hostname failure is an
 /// establish-time transport failure and stores `08001`. `alloc_env`
 /// rejections are errors with no handle.
-pub(super) fn alloc_env(env: &Arc<Environment>) -> Result<(), String> {
+pub(crate) fn alloc_env(env: &Arc<Environment>) -> Result<(), String> {
     let loaded = match DriverConfig::load() {
         Ok(loaded) => loaded,
         Err(error) => {

@@ -3,9 +3,8 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    AllocConnectRequest, AttributeScope, DisconnectRequest, FreeConnectRequest,
-    GetAttributeRequest, SetAttributeRequest, attribute_response, request, response,
-    set_attribute_request,
+    AttributeScope, DisconnectRequest, FreeConnectRequest, GetAttributeRequest,
+    SetAttributeRequest, attribute_response, request, response, set_attribute_request,
 };
 
 use crate::odbc::attributes::AttributeValue;
@@ -26,9 +25,6 @@ use super::strings::{
     MAX_STRING_UNITS, quote_value, read_bytes, read_string, read_wide_string, write_output_string,
     write_wide_output_string, write_wide_output_string_bytes,
 };
-
-#[cfg(windows)]
-use crate::setup_engine::dialog::{ConnectionTester, TestOutcome, TestRequest};
 
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLConnect(
@@ -860,7 +856,7 @@ fn driver_completion_is_valid(driver_completion: SQLUSMALLINT) -> bool {
 /// has no sidecar session, so nothing is sent. Both sends discard their
 /// replies and run under the fixed teardown deadline, not the DBC connection
 /// timeout.
-pub(super) fn release_connection(dbc: &Connection) {
+pub(crate) fn release_connection(dbc: &Connection) {
     if dbc.connection_id() == 0 {
         return;
     }
@@ -881,208 +877,6 @@ pub(super) fn release_connection(dbc: &Connection) {
         |connection_id| request::Body::FreeConnect(FreeConnectRequest { connection_id }),
         teardown_deadline,
     );
-}
-
-// -------------------------------------------------------------------------
-// Setup dialog Test
-// -------------------------------------------------------------------------
-
-/// The production [`ConnectionTester`]: one in-process environment ->
-/// connect (`SQL_DRIVER_NOPROMPT`) -> free.
-///
-/// It uses the host's own allocation and connect helpers, imports no
-/// `odbc32`, adds no export, and never invokes the setup provider. The DBC is
-/// freed before the ENV on every path, including a discovery, spawn, or connect
-/// failure, so the sidecar is always reaped.
-#[cfg(windows)]
-pub struct HostConnectionTester;
-
-#[cfg(windows)]
-impl HostConnectionTester {
-    pub fn new() -> Self {
-        Self
-    }
-}
-
-#[cfg(windows)]
-impl Default for HostConnectionTester {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-#[cfg(windows)]
-impl ConnectionTester for HostConnectionTester {
-    fn test(&mut self, request: &TestRequest) -> TestOutcome {
-        let connection_string = test_connection_string(request);
-        let env_id = handles::alloc_env();
-        let Some(env) = handles::get_env(env_id) else {
-            return test_failed(None, "could not allocate the test environment");
-        };
-        if let Err(error) = super::env::alloc_env(&env) {
-            free_test_environment(env_id);
-            return test_failed(None, error);
-        }
-
-        match allocate_test_connection(env_id, &env) {
-            Ok(dbc_id) => {
-                let outcome = connect_test_connection(dbc_id, &connection_string);
-                free_test_connection(dbc_id, env_id);
-                outcome
-            }
-            Err(outcome) => {
-                free_test_environment(env_id);
-                outcome
-            }
-        }
-    }
-}
-
-/// Render the Test request as a connection string with the canonical quoting
-/// rule; secrets are included because the test never persists the string.
-#[cfg(windows)]
-fn test_connection_string(request: &TestRequest) -> String {
-    let mut connection_string = String::new();
-    if !request.driver.is_empty() {
-        connection_string.push_str("DRIVER=");
-        connection_string.push_str(&quote_value(&request.driver));
-        connection_string.push(';');
-    }
-    if let Some(dsn) = &request.dsn {
-        connection_string.push_str("DSN=");
-        connection_string.push_str(&quote_value(dsn));
-        connection_string.push(';');
-    }
-    for (key, value) in &request.values {
-        connection_string.push_str(key);
-        connection_string.push('=');
-        connection_string.push_str(&quote_value(value));
-        connection_string.push(';');
-    }
-    connection_string
-}
-
-/// Allocate the test connection, mirroring `SQLAllocHandle(SQL_HANDLE_DBC)`.
-///
-/// A configuration-failed environment is host-only and allocates a DBC with a
-/// zero connection id; the connect path reports the stored failure.
-#[cfg(windows)]
-fn allocate_test_connection(
-    env_id: usize,
-    env: &handles::Environment,
-) -> Result<usize, TestOutcome> {
-    let unavailable = || test_failed(None, "could not allocate the test connection");
-    if env.config_failure().is_some() {
-        return handles::alloc_dbc(env_id, 0).ok_or_else(unavailable);
-    }
-    match env.request(
-        request::Body::AllocConnect(AllocConnectRequest {}),
-        Some(super::env::env_handshake_deadline()),
-    ) {
-        Ok(response::Body::Operation(operation))
-            if operation_succeeded(&operation) && operation.connection_id != 0 =>
-        {
-            handles::alloc_dbc(env_id, operation.connection_id).ok_or_else(unavailable)
-        }
-        Ok(response::Body::Operation(operation)) => {
-            let sql_state = operation.sql_state.as_str();
-            let sql_state = (!sql_state.is_empty()).then_some(sql_state);
-            Err(test_failed(
-                sql_state,
-                if operation.error_message.is_empty() {
-                    "the sidecar rejected alloc_connect".to_owned()
-                } else {
-                    operation.error_message
-                },
-            ))
-        }
-        Ok(_) => Err(test_failed(
-            Some("08001"),
-            "The sidecar returned an unexpected response to alloc_connect",
-        )),
-        Err(error) => {
-            if !error.transport_applied_fate() {
-                env.shutdown();
-            }
-            Err(test_failed(
-                Some(if error.is_server_failure() {
-                    "HY000"
-                } else if error.is_auth_failure() {
-                    "08S01"
-                } else {
-                    "08001"
-                }),
-                format!("Sidecar communication failed: {error}"),
-            ))
-        }
-    }
-}
-
-#[cfg(windows)]
-fn connect_test_connection(dbc_id: usize, connection_string: &str) -> TestOutcome {
-    let Some(dbc) = handles::get_dbc(dbc_id) else {
-        return test_failed(None, "the test connection handle is not available");
-    };
-    // Never prompt: the dialog already validated the current values, so a
-    // NOPROMPT completion check distinguishes a schema failure from the live
-    // connection result.
-    let forwarded = match plan_connect(
-        &dbc,
-        connection_string,
-        SQL_DRIVER_NOPROMPT,
-        std::ptr::null_mut(),
-    ) {
-        Ok(ConnectPlan::Raw) => connection_string.to_owned(),
-        Ok(ConnectPlan::Completed(completed)) => completed,
-        Ok(ConnectPlan::Cancel) => {
-            return test_failed(None, "the connection test was canceled");
-        }
-        Err(_) => return test_outcome_from_diagnostics(&dbc),
-    };
-    let (return_code, _) = connect(&dbc, &forwarded, false);
-    if return_code == SQL_SUCCESS || return_code == SQL_SUCCESS_WITH_INFO {
-        return TestOutcome::Success;
-    }
-    test_outcome_from_diagnostics(&dbc)
-}
-
-#[cfg(windows)]
-fn test_outcome_from_diagnostics(dbc: &Connection) -> TestOutcome {
-    match dbc.diags.records().into_iter().next() {
-        Some(record) => TestOutcome::Failed {
-            sql_state: Some(record.state_str().to_owned()),
-            message: record.message,
-        },
-        None => test_failed(None, "the connection test failed"),
-    }
-}
-
-/// Free the DBC (which releases its sidecar session) then the ENV, which
-/// reaps the sidecar. The DBC must go first because a live child blocks the ENV
-/// free.
-#[cfg(windows)]
-fn free_test_connection(dbc_id: usize, env_id: usize) {
-    if let Some(dbc) = handles::get_dbc(dbc_id) {
-        release_connection(&dbc);
-    }
-    let _ = handles::free(SQL_HANDLE_DBC, handles::to_handle(dbc_id));
-    free_test_environment(env_id);
-}
-
-#[cfg(windows)]
-fn free_test_environment(env_id: usize) {
-    if let Some(env) = handles::get_env(env_id) {
-        env.dissolve(super::env::env_handshake_deadline());
-    }
-    let _ = handles::free(SQL_HANDLE_ENV, handles::to_handle(env_id));
-}
-
-#[cfg(windows)]
-fn test_failed(sql_state: Option<&str>, message: impl Into<String>) -> TestOutcome {
-    TestOutcome::Failed {
-        sql_state: sql_state.map(str::to_owned),
-        message: message.into(),
-    }
 }
 
 // -------------------------------------------------------------------------
@@ -1651,7 +1445,6 @@ mod tests {
     use crate::config::test_support::TestDriverKey;
     use crate::odbc::ffi::allocation::{SQLAllocHandle, SQLFreeHandle};
     use crate::odbc::ffi::diagnostics::SQLGetDiagRec;
-    use crate::setup_engine::engine::Mode;
     use crate::setup_engine::registry::{ODBCINI_ROOT_ENV, OdbcIni, Scope};
 
     /// Sets, clears, or restores one process-global environment variable.
@@ -2027,38 +1820,5 @@ mod tests {
         let _ =
             crate::platform::registry::delete(crate::platform::registry::Root::CurrentUser, &root);
         free_pair(env, dbc);
-    }
-
-    fn test_request(driver: &str, dsn: Option<&str>) -> TestRequest {
-        let mut values = BTreeMap::new();
-        values.insert("Server".to_owned(), "db".to_owned());
-        TestRequest {
-            mode: Mode::Add,
-            driver: driver.to_owned(),
-            dsn: dsn.map(str::to_owned),
-            values,
-            secret_keys: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn test_connection_string_prepends_the_quoted_driver() {
-        let text = test_connection_string(&test_request("flex odbc;test", Some("Sales")));
-        assert_eq!(
-            text, "DRIVER={flex odbc;test};DSN=Sales;Server=db;",
-            "{text}"
-        );
-    }
-
-    #[test]
-    fn test_connection_string_carries_the_driver_for_an_unsaved_dsn() {
-        let text = test_connection_string(&test_request("flex-odbc", None));
-        assert_eq!(text, "DRIVER=flex-odbc;Server=db;", "{text}");
-    }
-
-    #[test]
-    fn test_connection_string_omits_an_empty_driver() {
-        let text = test_connection_string(&test_request("", None));
-        assert_eq!(text, "Server=db;", "{text}");
     }
 }
