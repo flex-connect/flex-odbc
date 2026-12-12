@@ -115,7 +115,7 @@ driver behavior to resolve an item silently.
   `supports_auth_refresh`, and states that the host sends `refresh_auth` only
   when both peers advertised it.
 
-### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — open
+### 2026-12-10 — `.claude/rules/wire-protocol.md` predates the bare-value auth surface — open (applyable proposal; main-session apply pending)
 - Found by: architect, task `8-auth-docs-reconcile`
 - Observed: the path-scoped rule names `ConnectRequest.auth = 3`,
   `auth_config = 35`, and the material/config capability bits, and it now
@@ -126,9 +126,11 @@ driver behavior to resolve an item silently.
   `OAuth2RefreshToken`), that the sidecar owns API-key placement, or that
   `ApiKeyAuth` has no `location` field and `ApiKeyLocation` is removed.
 - Expected: the rule matches `proto/auth.proto` and `proto/driver.proto`.
-- Needed: an interactive session outside the queue; the queue brief forbids
-  writes under `.claude/`. The refresh entries are fixed; the bare-value update
-  remains blocked by the `.claude/` write guard.
+- Needed: a main session applies the exact bullet in
+  `docs/agent-changes/wire-protocol-bare-value.md` to
+  `.claude/rules/wire-protocol.md` (the queue brief forbids writes under
+  `.claude/`). The refresh and `-TlsCa` wording is already correct. Close this
+  entry once the bullet is applied.
 
 ### 2026-12-10 — Token-cache redaction clause names `DriverConfig`, which holds no OAuth2 tokens — resolved (2026-12-11, task `7-token-cache-redaction-spec-type`)
 - Found by: odbc-coder, while closing an `odbc-reviewer` finding on task
