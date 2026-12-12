@@ -819,12 +819,14 @@ cargo build --release -p flex-odbc
 cargo build -p flex-odbc-rust-sample
 cargo build -p flex-odbc-test-harness
 target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll `
-  --replay --queries --parameters --sidecar "target\debug\rust-sidecar.exe"
+  --queries --case customer_types --sidecar "target\debug\rust-sidecar.exe"
 ```
 
 `--replay`, `--queries`, and `--parameters` are the golden suite. It runs
-against the mock in `test-harness/tests` and unchanged against the Rust, C#,
-and Java samples. The
+against the mock in `test-harness/tests` and unchanged against the C# and Java
+samples. The Rust starter declares its gaps (ADR 0015) and runs the lifecycle
+plus `--queries --case customer_types`; it takes no part in the function-replay
+wave. The
 full request matrix (every protocol-v1 body, connect/disconnect, statement
 lifecycle, fetch, catalog/`get_info`/`describe_param`, auth, cancel, the 64 MiB
 bound, and the bounded idle close) is exercised in both samples' test suites

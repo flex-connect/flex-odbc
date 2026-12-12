@@ -234,11 +234,10 @@ reply posts its own `sql_state`. The full table is ADR 0009 decision 8.
   `SQLTablePrivileges`, and the ANSI `SQLColumnPrivileges` share
   `ffi/statement.rs`, keep their filter state on the statement
   (`handles/statement.rs`), and leave the catalogs and pattern/literal
-  semantics to the sidecar backends (`samples/*/model/table_catalog*`,
-  `column_catalog*`, `column_privileges_catalog*`, `primary_key_catalog*`,
-  `foreign_key_catalog*`, `statistics_catalog*`, `special_columns_catalog*`,
-  `procedures_catalog*`,
-  `procedure_columns_catalog*`, and `table_privileges_catalog*`).
+  semantics to the sidecar backends
+  (`samples/csharp-sample/src/Model/*Catalog.cs` and
+  `samples/java-sample/src/main/java/dev/flexconnect/odbc/model/*Catalog.java`;
+  the reduced Rust starter implements none, ADR 0015).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -316,7 +315,7 @@ The test tiers are:
 |---|---|---:|---|
 | Unit | `#[cfg(test)] mod tests` inside `sdk/src/**` | 880 | One module, including private items |
 | Unit | `setup/src/**` (crate `flex-odbc-setup`) | 22 | Attribute grammar, scope resolution |
-| Unit | `samples/rust-sample/src/**` | 143 | CSV backend, data parsing, envelope handling, parameter substitution |
+| Unit | `samples/rust-sample/src/**` | 37 | Reduced starter: CSV backend, data parsing, envelope handling, the one fixture query, and its `HYC00` gaps |
 | Integration / ABI | `sdk/abi-tests/tests/{export_table,connect,timeouts,catalog,diagnostics,statement}.rs` | 102 | The built `flex_odbc.dll`, resolved via the shared `tests/common/mod.rs` loader |
 | Integration / ABI | `sdk/abi-tests/tests/auth_abi.rs` | 14 | Static and bare-value auth material, connect-cancel, echo redaction, and the auth-config exchange through the DLL |
 | Integration / ABI | `sdk/abi-tests/tests/oauth_abi.rs` | 15 | OAuth2 NOPROMPT, discovery and sidecar discovery, device-code, refresh, and establish-failure SQLSTATEs through the DLL |
@@ -820,7 +819,9 @@ through the linked library (`--library`) or a built DLL (`--dll <path>`). CI's
 `samples_java` jobs (`Rust sample`, `C# sample`, `Java sample`) download it,
 each build only their own sidecar, and run the downloaded harness in DLL mode
 against one `--sidecar` command through `scripts/sample-conformance.ps1`: a
-base lifecycle invocation plus a `--replay --queries` invocation. All three
+base lifecycle invocation plus a second invocation. The Rust starter's second
+invocation is `--queries --case customer_types` (no function-replay wave,
+ADR 0015); C# and Java run `--replay --queries`. All three
 jobs run on Windows. `tests/` itself stays SDK-only (mock sidecar).
 
 The harness also has an opt-in Driver Manager tier,
@@ -946,8 +947,13 @@ $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
   "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll",
   "java -jar samples\java-sample\target\java-sidecar.jar"
 ) -join "`n"
-cargo run -p flex-odbc-test-harness -- --library --replay --queries
-cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --replay --queries
+# The reduced Rust starter (ADR 0015) runs the lifecycle plus its one query case.
+cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
+  --sidecar "target\debug\rust-sidecar.exe"
+# C# and Java run the full golden suite.
+cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --replay --queries `
+  --sidecar "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll" `
+  --sidecar "java -jar samples\java-sample\target\java-sidecar.jar"
 ```
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
@@ -962,8 +968,9 @@ the target directory, so run `cargo build -p flex-odbc-oauth-callback` first
 (override with `FLEX_ODBC_DLL`), so build the profile you mean to
 test; `scripts/test.ps1` builds `--release` first and is the reliable entry
 point. `scripts/test.ps1` builds the Rust, C#, and Java samples, runs
-the lifecycle in library and DLL modes against the Rust sample, and runs
-`--replay --queries` against all three.
+the lifecycle in library and DLL modes against the Rust sample, runs
+`--queries --case customer_types` against it, and runs `--replay --queries`
+against C# and Java.
 
 The conformance tests set process-global environment variables that started
 sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,

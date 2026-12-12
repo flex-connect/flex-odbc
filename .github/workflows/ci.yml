@@ -450,6 +450,8 @@ jobs:
         uses: ./.github/actions/sample-conformance
         with:
           sidecar-path: 'target\debug\rust-sidecar.exe'
+          allow-unsupported: 'true'
+          case: 'customer_types'
 
   samples_csharp:
     name: C# sample

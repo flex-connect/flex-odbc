@@ -9,6 +9,14 @@ inputs:
   sidecar-path:
     description: Path to the sample sidecar executable or jar.
     required: true
+  allow-unsupported:
+    description: Run the reduced starter tier (no function-replay wave).
+    required: false
+    default: 'false'
+  case:
+    description: Comma-separated query case names for the query tier.
+    required: false
+    default: ''
 
 runs:
   using: composite
@@ -18,4 +26,11 @@ runs:
       env:
         SIDECAR_PREFIX: ${{ inputs.sidecar-prefix }}
         SIDECAR_PATH: ${{ inputs.sidecar-path }}
-      run: .\scripts\sample-conformance.ps1 -SidecarPrefix $env:SIDECAR_PREFIX -SidecarPath $env:SIDECAR_PATH
+        ALLOW_UNSUPPORTED: ${{ inputs.allow-unsupported }}
+        CASES: ${{ inputs.case }}
+      run: |
+        $arguments = @{ SidecarPrefix = $env:SIDECAR_PREFIX; SidecarPath = $env:SIDECAR_PATH }
+        if ($env:ALLOW_UNSUPPORTED -eq 'true') { $arguments.AllowUnsupported = $true }
+        $cases = @($env:CASES -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+        if ($cases.Count -gt 0) { $arguments.Case = $cases }
+        .\scripts\sample-conformance.ps1 @arguments

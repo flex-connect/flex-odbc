@@ -2,7 +2,7 @@ use flex_odbc_proto::{
     Cell, Column, DecimalValue, Page, Result as ResultMeta, Row, TimestampValue, Value, value,
 };
 
-use crate::model::{ColumnSpec, DataCell, DataPage, DataRow, Decimal, ResultSchema, Timestamp};
+use crate::model::{ColumnSpec, DataCell, DataPage, DataRow, ResultSchema};
 
 /// Projects the domain model onto the protobuf result/page messages.
 pub struct ResultProjection;
@@ -25,50 +25,16 @@ impl ResultProjection {
     }
 
     pub fn cell(cell: &DataCell) -> Cell {
-        match Self::kind(cell) {
-            Some(kind) => Cell {
-                null: false,
-                value: Some(Value { kind: Some(kind) }),
-            },
-            None => Cell {
-                null: true,
-                ..Default::default()
-            },
+        Cell {
+            null: false,
+            value: Some(Value {
+                kind: Some(Self::kind(cell)),
+            }),
         }
     }
 
-    /// Read one application-supplied `SQLSetPos` update cell back into the
-    /// domain model.
-    pub fn data_cell(cell: &Cell) -> DataCell {
-        if cell.null {
-            return DataCell::Null;
-        }
-        match cell.value.as_ref().and_then(|value| value.kind.as_ref()) {
-            Some(value::Kind::Integer(integer)) => DataCell::Integer(*integer),
-            Some(value::Kind::DecimalValue(decimal)) => DataCell::Decimal(Decimal {
-                unscaled: decimal.unscaled,
-                scale: decimal.scale,
-            }),
-            Some(value::Kind::DoubleValue(double)) => DataCell::Double(*double),
-            Some(value::Kind::Bit(bit)) => DataCell::Bit(*bit),
-            Some(value::Kind::Text(text)) => DataCell::Text(text.clone()),
-            Some(value::Kind::Timestamp(timestamp)) => DataCell::Timestamp(Timestamp {
-                year: timestamp.year,
-                month: timestamp.month,
-                day: timestamp.day,
-                hour: timestamp.hour,
-                minute: timestamp.minute,
-                second: timestamp.second,
-                nanosecond: timestamp.nanosecond,
-            }),
-            Some(value::Kind::Binary(bytes)) => DataCell::Binary(bytes.clone()),
-            None => DataCell::Null,
-        }
-    }
-
-    fn kind(cell: &DataCell) -> Option<value::Kind> {
-        Some(match cell {
-            DataCell::Null => return None,
+    fn kind(cell: &DataCell) -> value::Kind {
+        match cell {
             DataCell::Integer(integer) => value::Kind::Integer(*integer),
             DataCell::Decimal(decimal) => value::Kind::DecimalValue(DecimalValue {
                 unscaled: decimal.unscaled,
@@ -86,8 +52,7 @@ impl ResultProjection {
                 second: timestamp.second,
                 nanosecond: timestamp.nanosecond,
             }),
-            DataCell::Binary(bytes) => value::Kind::Binary(bytes.clone()),
-        })
+        }
     }
 
     /// Project one row with its 1-based static-snapshot bookmark; 0 means the

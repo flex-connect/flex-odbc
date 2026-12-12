@@ -306,15 +306,20 @@ function Invoke-HarnessMatrix {
     $starterArgs = @()
     if ($AllowUnsupported) { $starterArgs += '--allow-unsupported' }
 
+    # The reduced Rust starter has no function-replay wave (ADR 0015): its jobs
+    # run the query tier only, selecting the caller's cases or the starter's
+    # one implemented case.
+    $rustCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
+
     $jobs = @(
         @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + $starterArgs + @('--sidecar', $csharp) },
         @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + @('--sidecar', $java) },
-        @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + $starterArgs + @('--sidecar', $rust) },
+        @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $csharp) },
         @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $java) },
         @{ Name = 'lifecycle-rust';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $rust) },
         @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--sidecar', $rust) },
-        @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--replay', '--queries', '--parameters') + $caseArgs + $starterArgs + @('--sidecar', $rust) },
+        @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'in-process-lifecycle'; FilePath = $harness; Args = @('--library') },
         @{ Name = 'in-process-replay';    FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs }
     )
@@ -579,15 +584,21 @@ try {
             }
 
             Write-Host "Running the function replay, query, and parameter tiers against all samples..." -ForegroundColor Cyan
-            # sample order is Rust, C#, Java: the first two are starters, so
-            # only they receive --allow-unsupported. --case rides every
-            # query-bearing invocation.
+            # sample order is Rust, C#, Java: the Rust starter runs the query
+            # tier only (ADR 0015), the C# starter receives
+            # --allow-unsupported, and --case rides every query-bearing
+            # invocation.
             $sequentialCaseArgs = @()
             foreach ($name in $Case) { $sequentialCaseArgs += @('--case', $name) }
+            $rustCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
             for ($index = 0; $index -lt $SampleCommands.Count; $index++) {
                 $Sample = $SampleCommands[$index]
-                $sampleExtra = @('--replay', '--queries', '--parameters') + $sequentialCaseArgs
-                if ($AllowUnsupported -and $index -lt 2) { $sampleExtra += '--allow-unsupported' }
+                if ($index -eq 0) {
+                    $sampleExtra = @('--queries') + $rustCaseArgs
+                } else {
+                    $sampleExtra = @('--replay', '--queries', '--parameters') + $sequentialCaseArgs
+                    if ($AllowUnsupported -and $index -lt 2) { $sampleExtra += '--allow-unsupported' }
+                }
                 $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library -SidecarCommand $Sample `
                     -ExtraArgs $sampleExtra
                 if ($exitCode -ne 0) {
@@ -595,9 +606,8 @@ try {
                 }
             }
 
-            Write-Host "Running the replay, query, and parameter tiers through the DLL against the Rust sample..." -ForegroundColor Cyan
-            $dllExtra = @('--replay', '--queries', '--parameters') + $sequentialCaseArgs
-            if ($AllowUnsupported) { $dllExtra += '--allow-unsupported' }
+            Write-Host "Running the query tier through the DLL against the Rust sample..." -ForegroundColor Cyan
+            $dllExtra = @('--queries') + $rustCaseArgs
             $exitCode = Invoke-SampleHarness -Harness $Harness -Mode dll -Dll $TestDll `
                 -SidecarCommand (New-SidecarCommandLine -Prefix '' -Path $Sidecar) `
                 -ExtraArgs $dllExtra
