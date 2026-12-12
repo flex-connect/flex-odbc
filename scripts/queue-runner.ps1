@@ -174,8 +174,8 @@ lane-worktree self-tests against a throwaway repo under `%TEMP%`,
 throwaway repo under `%TEMP%`, including a remote-only commit ahead of the
 local branch, an amended reviewed tip, a genuine divergence, and a stale lease,
 `-SelfTestTooling` covers the diagram, attempt-summary, delivery-checks
-classification, conflict-path, conflict-state, task-branch-gate,
-replay-subject-gate, and architect-repair budget helpers.
+classification, CodeQL test-alert dismissal, conflict-path, conflict-state,
+task-branch-gate, replay-subject-gate, and architect-repair budget helpers.
 `-SelfTestTriage` runs the blocked-task-recovery self-tests (the triage budget
 guard, verdict parsing, repair routing, and the triage log path) the same way,
 and `-SelfTestGracefulStop` covers the pure drain decision and the lane-scoped
@@ -1610,6 +1610,339 @@ function Get-CheckVerdict($Rollup) {
     }
 }
 
+# Conservative Rust brace tracking: $true when the given 1-based line sits
+# inside a `#[cfg(test)] mod ... { ... }` block. $null means the file could not
+# be tracked with confidence (an open string, comment, or unbalanced brace), so
+# the caller refuses to dismiss.
+function Test-RustLineInCfgTestModule {
+    param([string[]]$Lines, [int]$Line)
+
+    $stack = [System.Collections.Generic.List[bool]]::new()
+    $pendingCfgTest = $false
+    $pendingMod = $false
+    $inString = $false
+    $inRawString = $false
+    $rawHashes = 0
+    $blockComment = 0
+
+    $target = $Line - 1
+    for ($li = 0; $li -lt $target; $li++) {
+        $text = [string]$Lines[$li]
+        $len = $text.Length
+        $i = 0
+        while ($i -lt $len) {
+            $ch = $text[$i]
+            if ($blockComment -gt 0) {
+                if ($ch -eq '/' -and ($i + 1) -lt $len -and $text[$i + 1] -eq '*') { $blockComment++; $i += 2; continue }
+                if ($ch -eq '*' -and ($i + 1) -lt $len -and $text[$i + 1] -eq '/') { $blockComment--; $i += 2; continue }
+                $i++
+                continue
+            }
+            if ($inRawString) {
+                if ($ch -eq '"') {
+                    $hashes = 0
+                    while (($i + 1 + $hashes) -lt $len -and $text[$i + 1 + $hashes] -eq '#') { $hashes++ }
+                    if ($hashes -ge $rawHashes) { $inRawString = $false; $i += 1 + $rawHashes; continue }
+                }
+                $i++
+                continue
+            }
+            if ($inString) {
+                if ($ch -eq '\') { $i += 2; continue }
+                if ($ch -eq '"') { $inString = $false }
+                $i++
+                continue
+            }
+            if ($ch -eq '/' -and ($i + 1) -lt $len -and $text[$i + 1] -eq '/') { break }
+            if ($ch -eq '/' -and ($i + 1) -lt $len -and $text[$i + 1] -eq '*') { $blockComment = 1; $i += 2; continue }
+            $rest = $text.Substring($i)
+            if ($ch -eq '#') {
+                $attr = [System.Text.RegularExpressions.Regex]::Match($rest, '^#\s*\[\s*cfg\s*\(\s*test\s*\)\s*\]')
+                if ($attr.Success) { $pendingCfgTest = $true; $i += $attr.Length; continue }
+            }
+            $atWordStart = ($i -eq 0 -or ($text[$i - 1] -notmatch '[A-Za-z0-9_]'))
+            $raw = [System.Text.RegularExpressions.Regex]::Match($rest, '^(?:br|rb|r)(?<h>#{0,255})"')
+            if ($raw.Success -and $atWordStart) {
+                $inRawString = $true
+                $rawHashes = $raw.Groups['h'].Length
+                $i += $raw.Length
+                continue
+            }
+            if (($ch -eq 'b' -or $ch -eq 'c') -and ($i + 1) -lt $len -and $text[$i + 1] -eq '"' -and $atWordStart) {
+                $inString = $true
+                $i += 2
+                continue
+            }
+            if ($ch -eq '"') { $inString = $true; $i++; continue }
+            if ($ch -eq "'") {
+                $char = [System.Text.RegularExpressions.Regex]::Match($rest, "^'(?:\\.|[^\\'])'")
+                if ($char.Success) { $i += $char.Length; continue }
+            }
+            if ($atWordStart -and $rest.StartsWith('mod') -and (($i + 3) -ge $len -or ($text[$i + 3] -notmatch '[A-Za-z0-9_]'))) {
+                $pendingMod = $true
+                $i += 3
+                continue
+            }
+            if ($ch -eq '{') {
+                $stack.Add(($pendingCfgTest -and $pendingMod))
+                $pendingCfgTest = $false
+                $pendingMod = $false
+                $i++
+                continue
+            }
+            if ($ch -eq '}') {
+                if ($stack.Count -eq 0) { return $null }
+                $stack.RemoveAt($stack.Count - 1)
+                $pendingCfgTest = $false
+                $pendingMod = $false
+                $i++
+                continue
+            }
+            if ($ch -eq ';') {
+                $pendingCfgTest = $false
+                $pendingMod = $false
+                $i++
+                continue
+            }
+            $i++
+        }
+    }
+    if ($inString -or $inRawString -or $blockComment -gt 0) { return $null }
+    return [bool]($stack -contains $true)
+}
+
+# Classifies one code-scanning alert location as 'test', 'shipped', or
+# 'ambiguous'. ReadFile takes a repo-relative path and returns its lines, or
+# $null when the file cannot be read.
+function Get-CodeQlAlertLocationClass {
+    param([string]$Path, [int]$Line, [scriptblock]$ReadFile)
+
+    if (-not $Path) { return 'ambiguous' }
+    $path = $Path -replace '\\', '/'
+    while ($path.StartsWith('./')) { $path = $path.Substring(2) }
+    if ($Line -le 0) { return 'ambiguous' }
+    if ($path -like 'test-harness/tests/*' -or $path -like 'sdk/abi-tests/tests/*') { return 'test' }
+    if ($path -notlike 'sdk/*') { return 'ambiguous' }
+    if ($path -notlike '*.rs') { return 'shipped' }
+    if (-not $ReadFile) { return 'ambiguous' }
+    $lines = $null
+    try { $lines = & $ReadFile $path } catch { return 'ambiguous' }
+    if ($null -eq $lines) { return 'ambiguous' }
+    $lines = @($lines | ForEach-Object { [string]$_ })
+    if ($Line -gt $lines.Count) { return 'ambiguous' }
+    $inside = Test-RustLineInCfgTestModule -Lines $lines -Line $Line
+    if ($null -eq $inside) { return 'ambiguous' }
+    if ($inside) { return 'test' }
+    return 'shipped'
+}
+
+# The code-scanning check run has the name CodeQL and no Actions workflow; the
+# CodeQL workflow's own job is named Analyze Rust and is not this check.
+function Find-CodeQlCheck($Rollup) {
+    foreach ($check in @($Rollup)) {
+        if ($null -eq $check) { continue }
+        $name = if ($check.name) { [string]$check.name } else { [string]$check.context }
+        $workflow = if ($check.PSObject.Properties['workflowName']) { [string]$check.workflowName } else { '' }
+        if ($name -eq 'CodeQL' -and -not $workflow) { return $check }
+    }
+    return $null
+}
+
+# Returns the failing check when the rollup's only failure is the code-scanning
+# CodeQL check; otherwise $null and the delivery keeps today's behavior.
+function Get-CodeQlOnlyFailure($Rollup) {
+    $verdict = Get-CheckVerdict $Rollup
+    if (@($verdict.Failures).Count -ne 1) { return $null }
+    $check = Find-CodeQlCheck $Rollup
+    if ($null -eq $check) { return $null }
+    $single = Get-CheckVerdict @($check)
+    if (@($single.Failures).Count -ne 1) { return $null }
+    if ([string]$single.Failures[0] -ne [string]$verdict.Failures[0]) { return $null }
+    $name = if ($check.name) { [string]$check.name } else { [string]$check.context }
+    [pscustomobject]@{ Name = $name; Check = $check }
+}
+
+# Pure decision for the standing 2026-12-12 approval: dismiss every open alert
+# only when every one is rust/cleartext-logging, attributable to this PR, and
+# provably test-only. Any refusal leaves Dismiss empty.
+function Get-CodeQlDismissalDecision {
+    param(
+        [object[]]$Alerts,
+        [int]$PrNumber,
+        [scriptblock]$ReadFile
+    )
+
+    $refs = @("refs/pull/$PrNumber/merge", "refs/pull/$PrNumber/head")
+    $dismiss = [System.Collections.Generic.List[object]]::new()
+    $refusals = [System.Collections.Generic.List[string]]::new()
+    $items = @($Alerts)
+    if ($items.Count -eq 0) {
+        $refusals.Add('no open code-scanning alerts were listed for this PR')
+    }
+    foreach ($alert in $items) {
+        if ($null -eq $alert) {
+            $refusals.Add('a listed alert was empty')
+            continue
+        }
+        $number = if ($alert.number) { [int]$alert.number } else { 0 }
+        $rule = if ($alert.rule) { [string]$alert.rule.id } else { '' }
+        $instance = $alert.most_recent_instance
+        $ref = if ($instance) { [string]$instance.ref } else { '' }
+        $path = if ($instance -and $instance.location) { [string]$instance.location.path } else { '' }
+        $line = if ($instance -and $instance.location) { [int]$instance.location.start_line } else { 0 }
+        $where = if ($path) { '{0}:{1}' -f $path, $line } else { '(no location)' }
+        if ($refs -notcontains $ref) {
+            $refusals.Add(("alert #{0} is on '{1}', not this PR ({2})" -f $number, $ref, ($refs -join ' or ')))
+            continue
+        }
+        if ($rule -ne 'rust/cleartext-logging') {
+            $refusals.Add(("alert #{0} rule '{1}' is not rust/cleartext-logging" -f $number, $rule))
+            continue
+        }
+        $class = Get-CodeQlAlertLocationClass -Path $path -Line $line -ReadFile $ReadFile
+        switch ($class) {
+            'test' {
+                $dismiss.Add([pscustomobject]@{ Number = $number; Rule = $rule; Path = $path; Line = $line })
+            }
+            'shipped' {
+                $refusals.Add(("alert #{0} ({1}) is in shipped code at {2}" -f $number, $rule, $where))
+            }
+            default {
+                $refusals.Add(("alert #{0} ({1}) location {2} is ambiguous" -f $number, $rule, $where))
+            }
+        }
+    }
+    [pscustomobject]@{
+        Dismiss  = if ($refusals.Count -eq 0) { @($dismiss) } else { @() }
+        Refusals = @($refusals)
+    }
+}
+
+# Lists this PR's open alerts, dismisses the ones the decision proves test-only,
+# and restarts the analysis. Returns $true when delivery should resume the
+# check wait; on any refusal it records a triage event and returns $false, which
+# keeps today's checks-failed behavior.
+function Invoke-CodeQlAlertDismissal {
+    param(
+        [string]$PrNumber,
+        [string]$TaskId,
+        [scriptblock]$ListAlerts,
+        [scriptblock]$ReadFile,
+        [scriptblock]$DismissAlert,
+        [scriptblock]$RestartAnalysis
+    )
+
+    if (-not $ListAlerts) {
+        $ListAlerts = {
+            param([string]$Pr)
+            $raw = @(gh api --paginate --slurp "repos/{owner}/{repo}/code-scanning/alerts?state=open&pr=$Pr" 2>&1)
+            if ($LASTEXITCODE -ne 0) {
+                return [pscustomobject]@{ Ok = $false; Alerts = @(); Message = ((@($raw) -join ' ').Trim()) }
+            }
+            try { $pages = (@($raw) -join "`n") | ConvertFrom-Json } catch {
+                return [pscustomobject]@{ Ok = $false; Alerts = @(); Message = 'the alert listing was not JSON' }
+            }
+            $listed = @(foreach ($page in @($pages)) { foreach ($a in @($page)) { $a } })
+            [pscustomobject]@{ Ok = $true; Alerts = $listed; Message = '' }
+        }
+    }
+    if (-not $ReadFile) {
+        $ReadFile = {
+            param([string]$Path)
+            $full = Join-Path $script:RepoRoot $Path
+            if (-not (Test-Path -LiteralPath $full -PathType Leaf)) { return $null }
+            try { Get-Content -LiteralPath $full -ErrorAction Stop } catch { return $null }
+        }
+    }
+    if (-not $DismissAlert) {
+        $DismissAlert = {
+            param($Alert)
+            $reason = 'dismissed_reason=used in tests'
+            $comment = 'dismissed_comment=Test-only CodeQL alert dismissed by PR delivery under the standing operator approval of 2026-12-12.'
+            $raw = @(gh api -X PATCH ("repos/{owner}/{repo}/code-scanning/alerts/{0}" -f $Alert.Number) `
+                    -f state=dismissed -f $reason -f $comment 2>&1)
+            [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Message = ((@($raw) -join ' ').Trim()) }
+        }
+    }
+    if (-not $RestartAnalysis) {
+        $RestartAnalysis = {
+            param([string]$Pr)
+            $sha = ([string](@(gh pr view $Pr --json headRefOid --jq '.headRefOid' 2>$null) | Select-Object -First 1)).Trim()
+            if (-not $sha) {
+                return [pscustomobject]@{ Ok = $false; Message = 'could not resolve the PR head SHA' }
+            }
+            $runId = ([string](@(gh run list --workflow CodeQL --commit $sha --limit 1 --json databaseId --jq '.[0].databaseId' 2>$null) | Select-Object -First 1)).Trim()
+            if (-not $runId) {
+                return [pscustomobject]@{ Ok = $false; Message = ("no CodeQL run was found for {0}" -f $sha) }
+            }
+            $failed = @(gh run rerun $runId --failed 2>&1)
+            if ($LASTEXITCODE -eq 0) {
+                return [pscustomobject]@{ Ok = $true; Message = '' }
+            }
+            $whole = @(gh run rerun $runId 2>&1)
+            if ($LASTEXITCODE -eq 0) {
+                return [pscustomobject]@{ Ok = $true; Message = '' }
+            }
+            $status = ([string](@(gh run view $runId --json status --jq '.status' 2>$null) | Select-Object -First 1)).Trim()
+            if ($status -in @('queued', 'in_progress', 'waiting', 'pending')) {
+                return [pscustomobject]@{ Ok = $true; Message = '' }
+            }
+            $message = (@($failed) + @($whole) | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ }) -join ' '
+            [pscustomobject]@{ Ok = $false; Message = ("gh run rerun {0} failed: {1}" -f $runId, $message) }
+        }
+    }
+
+    $listed = & $ListAlerts $PrNumber
+    if ($null -eq $listed -or -not $listed.Ok) {
+        $message = if ($listed) { $listed.Message } else { 'no result' }
+        Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL alert listing failed: {1}' -f $PrNumber, $message)
+        return $false
+    }
+    $decision = Get-CodeQlDismissalDecision -Alerts @($listed.Alerts) -PrNumber ([int]$PrNumber) -ReadFile $ReadFile
+    if (@($decision.Refusals).Count -gt 0) {
+        $reason = (@($decision.Refusals) -join '; ')
+        Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL failure not auto-dismissed: {1}' -f $PrNumber, $reason)
+        return $false
+    }
+    foreach ($alert in @($decision.Dismiss)) {
+        $result = & $DismissAlert $alert
+        if ($null -eq $result -or -not $result.Ok) {
+            $message = if ($result) { $result.Message } else { 'no result' }
+            Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL alert #{1} dismissal failed: {2}' -f $PrNumber, $alert.Number, $message)
+            return $false
+        }
+        Add-DeliveryProgress $TaskId 'codeql-dismissed' ('alert #{0} {1} {2}:{3}' -f $alert.Number, $alert.Rule, $alert.Path, $alert.Line)
+    }
+    $restarted = & $RestartAnalysis $PrNumber
+    if ($null -eq $restarted -or -not $restarted.Ok) {
+        $message = if ($restarted) { $restarted.Message } else { 'no result' }
+        Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL analysis restart failed: {1}' -f $PrNumber, $message)
+        return $false
+    }
+    return $true
+}
+
+# After a restart, the rollup can still report the previous completed failure
+# for a few seconds. Wait until the CodeQL check leaves that state so the next
+# rollup read does not mistake the stale result for a fresh failure.
+function Wait-ForCodeQlCheckRestart {
+    param([string]$PrNumber, [int]$WaitMinutes)
+
+    $deadline = [DateTime]::UtcNow.AddMinutes([Math]::Max(1, $WaitMinutes))
+    while ([DateTime]::UtcNow -lt $deadline) {
+        $json = gh pr view $PrNumber --json statusCheckRollup 2>$null
+        if ($LASTEXITCODE -eq 0 -and $json) {
+            $check = Find-CodeQlCheck (($json | ConvertFrom-Json).statusCheckRollup)
+            if ($null -eq $check) { return $true }
+            $status = [string]$check.status
+            $conclusion = [string]$check.conclusion
+            if ($status -ne 'COMPLETED' -or $conclusion -in @('SUCCESS', 'SKIPPED', 'NEUTRAL')) { return $true }
+        }
+        Start-Sleep -Seconds 10
+    }
+    return $false
+}
+
 # A required context that never reports is not pending: GitHub treats it as
 # expected forever, so the PR stays BLOCKED while every reported check passes.
 # A pull-request run uses the workflow file from the PR's own head, so a branch
@@ -2227,6 +2560,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
     $branch = if ($task) { [string]$task.branch } else { '' }
     $n = Get-CheckWaitMinutes $queue
     $script:ConflictRepairsUsed = 0
+    $script:CodeQlDismissalsUsed = $false
 
     $probe = {
         $lines = @(gh pr checks $PrNumber 2>&1)
@@ -2295,9 +2629,20 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
                 Add-DeliveryProgress $TaskId 'checks-failed' ('PR #{0} checks failed: {1}' -f $PrNumber, $failure)
                 return $false
             }
-            $verdict = Get-CheckVerdict (($json | ConvertFrom-Json).statusCheckRollup)
+            $rollup = ($json | ConvertFrom-Json).statusCheckRollup
+            $verdict = Get-CheckVerdict $rollup
             if ($verdict.Failures.Count -gt 0) {
                 $names = ($verdict.Failures -join ', ')
+                $codeQl = Get-CodeQlOnlyFailure $rollup
+                if ($null -ne $codeQl -and -not $script:CodeQlDismissalsUsed) {
+                    $script:CodeQlDismissalsUsed = $true
+                    if (Invoke-CodeQlAlertDismissal -PrNumber $PrNumber -TaskId $TaskId) {
+                        if (Wait-ForCodeQlCheckRestart -PrNumber $PrNumber -WaitMinutes ([Math]::Max(1, [Math]::Min(5, [int]$n)))) {
+                            break
+                        }
+                        Add-DeliveryProgress $TaskId 'triage' ('PR #{0} CodeQL check stayed failed after the analysis restart' -f $PrNumber)
+                    }
+                }
                 # A failure on a branch that does not contain origin/main is a
                 # stale base, not a branch failure. Update the branch once,
                 # fast-forward the lane, and wait for the fresh merge-ref run.
@@ -4336,6 +4681,93 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue (-not (Test-TaskNeedsTriage $operatorBlocked)) 'operator-block-triage' 'triage skips an operator block'
     Assert-TlTrue (Test-TaskNeedsTriage $runnerBlocked) 'operator-block-triage' 'triage still handles a runner block'
     Write-Host 'PASS operator-block-triage'
+
+    # --- delivery-codeql-dismissal ----------------------------------------
+    # Pure classifier only: alerts and file contents are injected, no network.
+    $cqFiles = @{
+        'sdk/src/test_only.rs' = @(
+            'pub fn live() {}',
+            '#[cfg(test)]',
+            'mod tests {',
+            '    fn a() { assert!(true); }',
+            '}',
+            'pub fn after() {}'
+        )
+        'sdk/src/shipped.rs' = @(
+            'pub fn log_thing() { eprintln!("sensitive"); }',
+            '#[cfg(test)]',
+            'mod tests { }'
+        )
+        'sdk/src/braces.rs' = @(
+            'pub fn live() { let x = "{"; }',
+            '#[cfg(test)]',
+            'mod tests {',
+            '    const S: &str = "}";',
+            '    fn a() {}',
+            '}'
+        )
+    }
+    $cqRead = {
+        param([string]$Path)
+        if ($cqFiles.ContainsKey($Path)) { $cqFiles[$Path] } else { $null }
+    }
+    function New-CqAlert([int]$Number, [string]$Rule, [string]$Path, [int]$Line, [int]$Pr = 7) {
+        [pscustomobject]@{
+            number              = $Number
+            rule                = [pscustomobject]@{ id = $Rule }
+            most_recent_instance = [pscustomobject]@{
+                ref      = "refs/pull/$Pr/merge"
+                location = [pscustomobject]@{ path = $Path; start_line = $Line }
+            }
+        }
+    }
+
+    $alerts = @(
+        (New-CqAlert 1 'rust/cleartext-logging' 'test-harness/tests/replay.rs' 12),
+        (New-CqAlert 2 'rust/cleartext-logging' 'sdk/abi-tests/tests/ffi.rs' 3),
+        (New-CqAlert 3 'rust/cleartext-logging' 'sdk/src/test_only.rs' 4),
+        (New-CqAlert 4 'rust/cleartext-logging' 'sdk/src/braces.rs' 5)
+    )
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 4 'delivery-codeql-dismissal' 'every provably test-only alert is dismissed'
+    Assert-TlEqual @($decision.Refusals).Count 0 'delivery-codeql-dismissal' 'a fully test-only set refuses nothing'
+    Assert-TlEqual (@($decision.Dismiss | ForEach-Object { $_.Number }) -join ',') '1,2,3,4' 'delivery-codeql-dismissal' 'dismissals name each alert'
+
+    $alerts = @(
+        (New-CqAlert 11 'rust/cleartext-logging' 'test-harness/tests/replay.rs' 12),
+        (New-CqAlert 12 'rust/cleartext-logging' 'sdk/src/shipped.rs' 1)
+    )
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'one shipped-code location refuses the whole set'
+    Assert-TlEqual @($decision.Refusals).Count 1 'delivery-codeql-dismissal' 'the shipped location is named'
+    Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('shipped code')) 'delivery-codeql-dismissal' 'the refusal names shipped code'
+
+    $alerts = @((New-CqAlert 21 'rust/hard-coded-cryptographic-value' 'test-harness/tests/replay.rs' 12))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'another rule is refused'
+    Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('rust/hard-coded-cryptographic-value')) 'delivery-codeql-dismissal' 'the refusal names the rule'
+
+    foreach ($ambiguous in @(
+            @{ Label = 'line 0'; Alert = (New-CqAlert 31 'rust/cleartext-logging' 'sdk/src/test_only.rs' 0) },
+            @{ Label = 'unreadable file'; Alert = (New-CqAlert 32 'rust/cleartext-logging' 'sdk/src/missing.rs' 1) },
+            @{ Label = 'not inside cfg(test)'; Alert = (New-CqAlert 33 'rust/cleartext-logging' 'sdk/src/shipped.rs' 1) },
+            @{ Label = 'neither test path'; Alert = (New-CqAlert 34 'rust/cleartext-logging' 'tools/sqlserver-baseline/Program.cs' 1) },
+            @{ Label = 'another PR ref'; Alert = (New-CqAlert 35 'rust/cleartext-logging' 'test-harness/tests/replay.rs' 12 99) })) {
+        $decision = Get-CodeQlDismissalDecision -Alerts @($ambiguous.Alert) -PrNumber 7 -ReadFile $cqRead
+        Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' ('an ambiguous location is refused: ' + $ambiguous.Label)
+        Assert-TlEqual @($decision.Refusals).Count 1 'delivery-codeql-dismissal' ('the refusal is recorded: ' + $ambiguous.Label)
+    }
+    $decision = Get-CodeQlDismissalDecision -Alerts @() -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'no listed alerts refuses rather than dismisses'
+
+    $codeQl = [pscustomobject]@{ __typename = 'CheckRun'; name = 'CodeQL'; workflowName = ''; status = 'COMPLETED'; conclusion = 'FAILURE' }
+    $check = Get-CodeQlOnlyFailure @($codeQl)
+    Assert-TlTrue ($null -ne $check) 'delivery-codeql-dismissal' 'a single failing code-scanning CodeQL check is recognized'
+    $other = [pscustomobject]@{ __typename = 'CheckRun'; name = 'Build'; workflowName = 'CI'; status = 'COMPLETED'; conclusion = 'FAILURE' }
+    Assert-TlTrue ($null -eq (Get-CodeQlOnlyFailure @($codeQl, $other))) 'delivery-codeql-dismissal' 'more than one failure is not a CodeQL-only failure'
+    $analyze = [pscustomobject]@{ __typename = 'CheckRun'; name = 'Analyze Rust'; workflowName = 'CodeQL'; status = 'COMPLETED'; conclusion = 'FAILURE' }
+    Assert-TlTrue ($null -eq (Get-CodeQlOnlyFailure @($analyze))) 'delivery-codeql-dismissal' 'the CodeQL actions job is not the code-scanning check'
+    Write-Host 'PASS delivery-codeql-dismissal'
 
 }
 
