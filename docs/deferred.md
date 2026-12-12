@@ -3613,7 +3613,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   harness denies architect writes. No code change. This supersedes the counts
   in the SQLGetCursorName items above.
 
-### 2026-12-05 — ANSI SQLNativeSql lengths are bytes, not the reference's characters — open
+### 2026-12-05 — ANSI SQLNativeSql lengths are bytes, not the reference's characters — resolved (2026-12-12)
 - Found by: architect, while settling the passthrough contract
 - Observed: the reference describes `TextLength1`, `BufferLength`, and
   `TextLength2Ptr` in characters. The ANSI entrypoint receives `SQLCHAR`, and
@@ -3624,9 +3624,18 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17)
   — the wide form is where `SQLWCHAR` unit counts matter; the ANSI byte
   convention is the host's.
-- Needed: capture a non-ASCII (DBCS) `SQLNativeSql` call on a matching SQL
-  Server code page before treating the character wording as oracle-backed for
-  ANSI; `SQLNativeSqlW` pins the wide unit counts separately.
+- Resolved: the ODBC [Unicode Function
+  Arguments](https://learn.microsoft.com/en-us/sql/odbc/reference/develop-app/unicode-function-arguments?view=sql-server-ver17)
+  page defines the term — "Count-of-characters refers to the number of bytes
+  (octets) for ANSI functions and the number of WCHAR (16-bit words) for
+  UNICODE functions", with a DBCS or MBCS character composed of multiple
+  counted bytes. The ANSI byte counts are the reference behavior, so the host
+  needs no change; `docs/test-specs/phase-5/sql-native-sql.md` records the
+  verbatim digest and the settled rule. A DBCS capture is no longer needed to
+  settle the reading; the capture host runs a single-byte active code page, so
+  no discriminating scenario was added.
+- Needed: none. The wide unit counts stay pinned separately by the
+  `SQLNativeSqlW` scenarios.
 
 ### 2026-12-05 — SQLNativeSqlW truncation splits a straddling surrogate pair — resolved
 - Found by: odbc-tester, while capturing `SQLNativeSqlW` (Phase 5)

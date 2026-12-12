@@ -125,7 +125,7 @@ and `IntegratedAuth` also requires `supports_integrated_auth`. A missing bit is
 |---|---|---|
 | `SQLSetCursorName`, `SQLSetCursorNameW` | Supported | Host-local; 128-unit maximum, reserved `SQLCUR`/`SQL_CUR` prefixes, and connection-wide duplicate detection (`3C000`; a quoted name compares case-sensitively, bare names ASCII case-insensitively). |
 | `SQLGetCursorName`, `SQLGetCursorNameW` | Supported | Reports the set name or the generated `SQL_CUR`-prefixed default; truncation is `01004`. |
-| `SQLNativeSql`, `SQLNativeSqlW` | Supported | Host-local passthrough: returns the input text unchanged (the driver has no parser or dialect contract). |
+| `SQLNativeSql`, `SQLNativeSqlW` | Supported | Host-local passthrough: returns the input text unchanged (the driver has no parser or dialect contract). ANSI `TextLength1`/`BufferLength`/`TextLength2Ptr` are byte counts — the reference's ANSI count-of-characters (Unicode Function Arguments) — and the wide form counts `SQLWCHAR` units. |
 
 ## Descriptors
 

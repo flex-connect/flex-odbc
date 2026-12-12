@@ -124,10 +124,15 @@ No new task is needed for the (b) rows. The SQLGetInfo default-value and
 - **`SQLSetDescFieldW` byte-counted `BufferLength` with no even rule.**
   Resolved by the reference's byte wording; no capture-over-reference issue
   (`docs/deferred.md:1707-1722`).
-- **Cursor-name case sensitivity, DBCS cursor-name truncation, ANSI
-  `SQLNativeSql` byte-vs-character lengths.** Uncaptured or reference-silent
-  gaps, already recorded as open in `docs/deferred.md`; no host/capture
-  precedence decision to audit.
+- **Cursor-name case sensitivity and DBCS cursor-name truncation.**
+  Uncaptured or reference-silent gaps, already recorded as open in
+  `docs/deferred.md`; no host/capture precedence decision to audit.
+- **ANSI `SQLNativeSql` byte-vs-character lengths.** Resolved in the
+  reference's favor: the Unicode Function Arguments page defines
+  count-of-characters as bytes (octets) for ANSI functions, so the host's byte
+  lengths are reference behavior and the 2026-12-05 `docs/deferred.md` entry is
+  closed; no capture-over-reference issue
+  (`docs/test-specs/phase-5/sql-native-sql.md`).
 
 ## Reference pages
 
