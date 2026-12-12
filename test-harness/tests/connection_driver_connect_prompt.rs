@@ -1789,3 +1789,204 @@ fn oauth2_prompt_mode_launches_the_browser_once() {
     let _ = take_scripted_browser();
     let _ = take_scripted_transport();
 }
+
+// -------------------------------------------------------------------------
+// Orchestration placement contract
+//
+// These characterize the connect orchestration that moves out of
+// `sdk/src/odbc/ffi/connection.rs` into a domain module (task
+// `7-ffi-orchestration-placement`). They drive only the public entrypoints so
+// they survive the move. See
+// `docs/test-specs/phase-7/ffi-orchestration-placement.md`.
+// -------------------------------------------------------------------------
+
+#[test]
+fn driver_connect_noprompt_resolves_a_known_dsn_and_echoes_the_completed_string() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    seed(&fixture.ini(), "Sales", &[("Server", "stored")]);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let raw = "DSN=Sales;UID=u;PWD=p;";
+    let mut out = [0u8; 512];
+
+    let (return_code, length) = connect_ansi(
+        dbc,
+        std::ptr::null_mut(),
+        raw,
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    // DSN first, then the resolved DRIVER, the application keywords in input
+    // order, then the stored values the application did not supply.
+    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=p;Server=stored;";
+    assert_eq!(text(&out), expected);
+    assert_eq!(length, expected.len() as SQLSMALLINT);
+    let report = fixture.report();
+    assert!(
+        report
+            .lines()
+            .any(|line| line == "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=***;Server=stored;"),
+        "the completed string was not forwarded: {report}"
+    );
+    assert!(fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_noprompt_resolves_a_known_dsn_and_echoes_the_completed_string() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    seed(&fixture.ini(), "Sales", &[("Server", "stored")]);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let raw = "DSN=Sales;UID=u;PWD=p;";
+    let mut out = [0u16; 512];
+
+    let (return_code, length) = connect_wide(
+        dbc,
+        std::ptr::null_mut(),
+        raw,
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    let expected = "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=p;Server=stored;";
+    assert_eq!(wide_text(&out), expected);
+    assert_eq!(length, expected.len() as SQLSMALLINT);
+    let report = fixture.report();
+    assert!(
+        report
+            .lines()
+            .any(|line| line == "DSN=Sales;DRIVER=flex-odbc;UID=u;PWD=***;Server=stored;"),
+        "the completed string was not forwarded: {report}"
+    );
+    assert!(fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_noprompt_empty_string_is_08001_empty_connection() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAu8; 64];
+
+    let (return_code, _) =
+        connect_ansi(dbc, std::ptr::null_mut(), "", &mut out, SQL_DRIVER_NOPROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "08001");
+    assert!(
+        diagnostics(SQL_HANDLE_DBC, dbc).contains("empty"),
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        out.iter().all(|byte| *byte == 0xAA),
+        "the output was written"
+    );
+    assert!(!fixture.sent_connect(), "a connect request was sent");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_w_noprompt_empty_string_is_08001_empty_connection() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0xAAAAu16; 64];
+
+    let (return_code, _) =
+        connect_wide(dbc, std::ptr::null_mut(), "", &mut out, SQL_DRIVER_NOPROMPT);
+
+    assert_eq!(return_code, SQL_ERROR);
+    expect_state(dbc, "08001");
+    assert!(
+        diagnostics(SQL_HANDLE_DBC, dbc).contains("empty"),
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert!(
+        out.iter().all(|unit| *unit == 0xAAAA),
+        "the output was written"
+    );
+    assert!(!fixture.sent_connect(), "a connect request was sent");
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_complete_empty_string_prompts_instead_of_08001() {
+    // The completion plan runs before the connect path's empty-string check:
+    // COMPLETE is allowed to prompt an empty connection string when the schema
+    // has required values.
+    let fixture = Fixture::new(SchemaSpec::Valid(REQUIRED_SCHEMA), None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    install([submit(&[("Server", "db"), ("Port", "1433")])]);
+    let mut out = [0u8; 256];
+
+    let (return_code, _) = connect_ansi(dbc, window(1234), "", &mut out, SQL_DRIVER_COMPLETE);
+
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "{}",
+        diagnostics(SQL_HANDLE_DBC, dbc)
+    );
+    assert_eq!(take_dialog().observed().len(), 1, "the prompt did not run");
+    assert!(text(&out).contains("Server=db;"), "{}", text(&out));
+    assert!(fixture.sent_connect());
+    free_pair(env, dbc);
+}
+
+#[test]
+fn driver_connect_reconnect_while_open_is_08002() {
+    let fixture = Fixture::new(SchemaSpec::None, None);
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    let mut out = [0u8; 256];
+
+    let (first, _) = connect_ansi(
+        dbc,
+        std::ptr::null_mut(),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+    assert_eq!(first, SQL_SUCCESS, "{}", diagnostics(SQL_HANDLE_DBC, dbc));
+
+    // A second SQLDriverConnect on the open DBC is 08002, before any request.
+    let (second, _) = connect_ansi(
+        dbc,
+        std::ptr::null_mut(),
+        "Server=db;",
+        &mut out,
+        SQL_DRIVER_NOPROMPT,
+    );
+    assert_eq!(second, SQL_ERROR);
+    expect_state(dbc, "08002");
+
+    // SQLConnect shares the same precheck on the still-open DBC.
+    assert_eq!(connect_sql(dbc, "Sales", "u", "p"), SQL_ERROR);
+    expect_state(dbc, "08002");
+
+    let connects = fixture
+        .report()
+        .lines()
+        .filter(|line| *line == "request connect")
+        .count();
+    assert_eq!(connects, 1, "a rejected reconnect sent a request");
+    free_pair(env, dbc);
+}
