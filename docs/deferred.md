@@ -2898,6 +2898,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a one-line rule update ("on a character field; numeric fields ignore
   it"). The `.claude/` tree is harness-guarded for agents, so the maintainer
   makes the edit; no code or spec change.
+- Proposal (task `7-colattribute-bufferlength-rule`):
+  `docs/agent-changes/colattribute-numeric-buffer-length.md` holds the exact
+  verbatim before/after for the bullet's `HY090` sentence (currently lines
+  268-269). Main-session apply step: replace those two lines with the
+  proposal's "After" text and close this entry.
 
 ## Descriptor handles (Phase 1)
 
