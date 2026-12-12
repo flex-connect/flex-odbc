@@ -1,0 +1,154 @@
+{
+  "schemaVersion": 1,
+  "queries": [
+    {
+      "name": "join-revenue-quantity-rating-filtered",
+      "contains": [
+        "sum(\"revenue\") as \"c1\"",
+        "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"",
+        "\"itbl\".\"rating\" >="
+      ],
+      "columns": [
+        { "name": "country", "typeCode": 12, "columnSize": 20, "decimalDigits": 0, "nullable": true },
+        { "name": "C1", "typeCode": 3, "columnSize": 38, "decimalDigits": 2, "nullable": true },
+        { "name": "C2", "typeCode": 6, "columnSize": 53, "decimalDigits": 0, "nullable": true }
+      ],
+      "rows": [
+        ["CA", "50.25", "5.0"],
+        ["FR", "100.00", "2.0"]
+      ]
+    },
+    {
+      "name": "join-revenue-quantity-created-at-filtered",
+      "contains": [
+        "sum(\"revenue\") as \"c1\"",
+        "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"",
+        "where \"itbl\".\"created_at\" >="
+      ],
+      "columns": [
+        { "name": "country", "typeCode": 12, "columnSize": 20, "decimalDigits": 0, "nullable": true },
+        { "name": "C1", "typeCode": 3, "columnSize": 38, "decimalDigits": 2, "nullable": true },
+        { "name": "C2", "typeCode": 6, "columnSize": 53, "decimalDigits": 0, "nullable": true }
+      ],
+      "rows": [
+        ["CA", "50.25", "5.0"],
+        ["DE", "300.00", "10.0"],
+        ["FR", "100.00", "2.0"],
+        ["US", "200.00", "2.0"]
+      ]
+    },
+    {
+      "name": "join-revenue-quantity",
+      "contains": [
+        "sum(\"revenue\") as \"c1\"",
+        "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\""
+      ],
+      "columns": [
+        { "name": "country", "typeCode": 12, "columnSize": 20, "decimalDigits": 0, "nullable": true },
+        { "name": "C1", "typeCode": 3, "columnSize": 38, "decimalDigits": 2, "nullable": true },
+        { "name": "C2", "typeCode": 6, "columnSize": 53, "decimalDigits": 0, "nullable": true }
+      ],
+      "rows": [
+        ["CA", "50.25", "5.0"],
+        ["DE", "300.00", "10.0"],
+        ["FR", "100.00", "2.0"],
+        ["US", "400.00", "6.0"]
+      ]
+    },
+    {
+      "name": "join-quantity",
+      "contains": [
+        "sum({ fn convert(\"quantity\", sql_float) }) as \"c1\""
+      ],
+      "columns": [
+        { "name": "country", "typeCode": 12, "columnSize": 20, "decimalDigits": 0, "nullable": true },
+        { "name": "C1", "typeCode": 6, "columnSize": 53, "decimalDigits": 0, "nullable": true }
+      ],
+      "rows": [
+        ["CA", "5.0"],
+        ["DE", "10.0"],
+        ["FR", "2.0"],
+        ["US", "6.0"]
+      ]
+    },
+    {
+      "name": "country-group",
+      "contains": [
+        "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\""
+      ],
+      "columns": [
+        { "name": "country", "typeCode": 12, "columnSize": 20, "decimalDigits": 0, "nullable": true }
+      ],
+      "rows": [
+        ["CA"],
+        ["DE"],
+        ["FR"],
+        ["US"]
+      ]
+    },
+    {
+      "name": "created-at-count",
+      "contains": [
+        "select top 1000001 \"created_at\", count(",
+        "from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\""
+      ],
+      "columns": [
+        { "name": "created_at", "typeCode": 93, "columnSize": 23, "decimalDigits": 0, "nullable": true },
+        { "name": "C1", "typeCode": 4, "columnSize": 10, "decimalDigits": 0, "nullable": false }
+      ],
+      "rows": [
+        ["2023-01-15T10:30:00Z", "1"],
+        ["2023-02-20T08:00:00Z", "1"],
+        ["2023-03-05T12:15:30Z", "1"],
+        ["2023-04-10T16:45:00Z", "1"],
+        ["2023-05-25T09:05:10Z", "1"],
+        ["2023-06-30T23:59:59Z", "1"]
+      ]
+    },
+    {
+      "name": "created-at-group",
+      "contains": [
+        "select top 1000001 \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\""
+      ],
+      "columns": [
+        { "name": "created_at", "typeCode": 93, "columnSize": 23, "decimalDigits": 0, "nullable": true }
+      ],
+      "rows": [
+        ["2023-01-15T10:30:00Z"],
+        ["2023-02-20T08:00:00Z"],
+        ["2023-03-05T12:15:30Z"],
+        ["2023-04-10T16:45:00Z"],
+        ["2023-05-25T09:05:10Z"],
+        ["2023-06-30T23:59:59Z"]
+      ]
+    },
+    {
+      "name": "count-case-customers",
+      "contains": [
+        "from \"flex_odbc_test\".\"dbo\".\"customers\"",
+        "{ fn convert(count(distinct(\"customer_id\")), sql_float) }"
+      ],
+      "columns": [
+        { "name": "C1", "typeCode": 4, "columnSize": 10, "decimalDigits": 0, "nullable": false },
+        { "name": "C2", "typeCode": 6, "columnSize": 53, "decimalDigits": 0, "nullable": false }
+      ],
+      "rows": [
+        ["6", "6.0"]
+      ]
+    },
+    {
+      "name": "count-case-orders",
+      "contains": [
+        "from \"flex_odbc_test\".\"dbo\".\"orders\"",
+        "{ fn convert(count(distinct(\"customer_id\")), sql_float) }"
+      ],
+      "columns": [
+        { "name": "C1", "typeCode": 4, "columnSize": 10, "decimalDigits": 0, "nullable": false },
+        { "name": "C2", "typeCode": 6, "columnSize": 53, "decimalDigits": 0, "nullable": false }
+      ],
+      "rows": [
+        ["7", "5.0"]
+      ]
+    }
+  ]
+}
