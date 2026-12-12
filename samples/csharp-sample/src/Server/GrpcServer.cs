@@ -137,11 +137,17 @@ internal sealed class GrpcBoundServer : IDisposable
         }
         catch
         {
-            if (app is not null)
+            try
             {
-                app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                if (app is not null)
+                {
+                    app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+                }
             }
-            material?.Dispose();
+            finally
+            {
+                material?.Dispose();
+            }
             throw;
         }
 
@@ -168,8 +174,14 @@ internal sealed class GrpcBoundServer : IDisposable
         }
         finally
         {
-            app.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            material.Dispose();
+            try
+            {
+                app.DisposeAsync().AsTask().GetAwaiter().GetResult();
+            }
+            finally
+            {
+                material.Dispose();
+            }
         }
     }
 
