@@ -667,10 +667,12 @@ mutates its snapshot in place (an update changes the row's cells; a delete
 tombstones it so a later refresh or fetch of it is `HY109`/not returned).
 
 **Capabilities and attributes.** With `supports_set_pos`,
-`SQL_STATIC_CURSOR_ATTRIBUTES1` adds `SQL_CA1_POSITION | SQL_CA1_REFRESH |
-SQL_CA1_UPDATE | SQL_CA1_DELETE`, `SQL_STATIC_CURSOR_ATTRIBUTES2` adds
-`SQL_CA2_LOCK_CONCURRENCY | SQL_CA2_UPDATEABLE | SQL_CA2_DELETEABLE`, and
-`SQL_SCROLL_CONCURRENCY` adds `SQL_SCCO_LOCK`. Forward-only and capability-less
+`SQL_STATIC_CURSOR_ATTRIBUTES1` adds `SQL_CA1_POS_POSITION |
+SQL_CA1_POS_REFRESH | SQL_CA1_POS_UPDATE | SQL_CA1_POS_DELETE |
+SQL_CA1_LOCK_NO_CHANGE`,
+`SQL_STATIC_CURSOR_ATTRIBUTES2` adds `SQL_CA2_LOCK_CONCURRENCY`, and
+`SQL_SCROLL_CONCURRENCY` adds `SQL_SCCO_LOCK`. (ODBC 3.5 has no
+`SQL_CA2_UPDATEABLE`/`SQL_CA2_DELETEABLE` bit.) Forward-only and capability-less
 static cursors keep their current bits. `SQLConnect`, `SQLGetFunctions`, the
 export table, and the sample dispatchers gain the entrypoint; the Rust, C#, and
 Java CSV backends implement `set_pos` over their in-memory snapshots.
