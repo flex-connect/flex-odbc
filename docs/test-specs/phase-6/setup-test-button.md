@@ -180,16 +180,26 @@ Gate is `cargo fmt --all -- --check`,
 
 ## Expected file surface
 
-- `sdk/src/setup/dialog.rs` — the model's Test state, the `ConnectionTester`
-  seam and scripted tester, the Test button, the inline status area, and the
-  production tester wiring (or `sdk/src/odbc/ffi/connection.rs` for the
-  in-process allocation/connect/free helper).
-- `sdk/src/setup/engine.rs` — `provider_request` sets `flags.test = true`.
-- `sdk/src/setup/provider.rs` — `SetupFlags` serialization/unit test.
-- `setup/src/config_dsn.rs` — only if the production tester needs the setup
-  crate's `config_dsn` path; otherwise no change.
-- `sdk/src/odbc/ffi/connection.rs` — the in-process tester helper if not in
-  `dialog.rs`.
+- `sdk/src/setup_engine/dialog.rs` — the model's Test state, the
+  `ConnectionTester` seam and scripted tester, the Test button, the inline
+  status area, and the Win32 adapter. `Win32Dialog::new` takes the tester as a
+  `Box<dyn ConnectionTester>` (plus the owner handle), stores it in
+  `DialogState`, and the window's Test handler calls
+  `DialogModel::test_connection` with that injected tester instead of
+  constructing `HostConnectionTester` inside the window procedure.
+- `sdk/src/odbc/connect.rs` — the moved production tester: `HostConnectionTester`
+  and its `test_connection_string` / allocation / connect / free helpers, and
+  `run_prompt`, which constructs `HostConnectionTester` and passes it as
+  `Box<dyn ConnectionTester>` to `Win32Dialog::new`. In this location it
+  reuses the handles allocation and the existing `release_connection` +
+  `Environment::dissolve` teardown instead of keeping a second copy of the
+  alloc/free policy.
+- `sdk/src/setup_engine/engine.rs` — `provider_request` sets `flags.test = true`.
+- `sdk/src/setup_engine/provider.rs` — `SetupFlags` serialization/unit test.
+- `setup/src/config_dsn.rs` — constructs `HostConnectionTester` and passes it
+  as `Box<dyn ConnectionTester>` to `Win32Dialog::new`.
+- `sdk/src/odbc/ffi/mod.rs` — drop the `crate::odbc::ffi::HostConnectionTester`
+  re-export; the tester now lives in `sdk/src/odbc/connect.rs`.
 - `test-harness/tests/setup_config_dsn.rs` and/or
   `test-harness/tests/connection_driver_connect_prompt.rs` — `flags.test`
   observation and the production tester against the mock sidecar.
@@ -223,7 +233,7 @@ this host-internal fixture.
 Names are frozen; private layout and exact pixel geometry are the coder's
 choice. The shapes mirror the existing `ScriptedDialog`/`ScriptedConfirm` seams.
 
-### Dialog model (`sdk/src/setup/dialog.rs`)
+### Dialog model (`sdk/src/setup_engine/dialog.rs`)
 
 ```rust
 /// The current inline Test state.
@@ -302,9 +312,10 @@ text carries the SQLSTATE and message when present.
 
 ### Production tester
 
-`HostConnectionTester` (name frozen; same module or
-`sdk/src/odbc/ffi/connection.rs`) implements `ConnectionTester` using the
-host's own in-process path:
+`HostConnectionTester` (name frozen; `sdk/src/odbc/connect.rs`) implements
+`ConnectionTester` using the host's own in-process path. It reuses the handles
+allocation and the existing `release_connection` + `Environment::dissolve`
+teardown instead of keeping a second copy of the alloc/free policy:
 
 1. Allocate one environment (`SQLAllocHandle(ENV)`); this spawns one sidecar.
 2. Allocate one DBC under it.
@@ -327,7 +338,11 @@ provider.
   and Cancel buttons. Exact layout is the coder's choice.
 - On click: read every control back into the model (`set_text`,
   `set_checked`, `set_choice`, `set_dsn`) and call
-  `model.test_connection(&mut HostConnectionTester::new())`.
+  `model.test_connection` with the `Box<dyn ConnectionTester>` injected through
+  `Win32Dialog::new` and stored in `DialogState`; the window procedure does not
+  construct `HostConnectionTester`. The two production callers,
+  `sdk/src/odbc/connect.rs` (`run_prompt`) and `setup/src/config_dsn.rs`
+  (`config_dsn`), construct and pass `HostConnectionTester`.
 - Render `test_status_text()` and any `problems()` in a `STATIC` status area
   inline. No `MessageBoxW` for Test success, failure, or validation problems.
   The window stays open and the same button remains enabled.
@@ -336,7 +351,7 @@ provider.
 
 ## Required tests
 
-### Unit: dialog model (`sdk/src/setup/dialog.rs`)
+### Unit: dialog model (`sdk/src/setup_engine/dialog.rs`)
 
 1. `DialogModel::new` starts `Idle` and calls the tester zero times.
 2. `test_visible()` is true for `Add`/`Configure`/`ConnectPrompt` and false for
@@ -359,7 +374,7 @@ provider.
    a panic.
 10. `Success` text is non-empty and contains no secret value.
 
-### Unit: provider contract (`sdk/src/setup/provider.rs`)
+### Unit: provider contract (`sdk/src/setup_engine/provider.rs`)
 
 11. `SetupFlags` serializes `test` and `required_only`; the default remains
     `test: false` for a directly constructed `SetupRequest` (the engine sets
@@ -393,9 +408,17 @@ provider.
 20. Regression: `ConnectPrompt` terminal Connect still spawns the sidecar and
     returns `Connected` unchanged.
 
-Tests 1–14 run through the model/engine without a window. Tests 15–20 use the
-mock sidecar and `--test-threads=1`. The Win32 button/status wiring itself has
-no headless test; the model tests plus the manual smoke cover it.
+### Unit: injected tester (`sdk/src/setup_engine/dialog.rs`)
+
+21. The dialog uses the injected tester: the `Box<dyn ConnectionTester>` passed
+    to `Win32Dialog::new` is the one `DialogModel::test_connection` receives (a
+    scripted tester observes the request), and the window does not construct
+    its own `HostConnectionTester` (the coder adds a testable seam for this).
+
+Tests 1–14 and 21 run without a window. Tests 15–20 use the mock sidecar and
+`--test-threads=1`. The Win32 control layout/status rendering has no headless
+test; the model tests, the injected-tester test, and the manual smoke cover the
+button.
 
 ## Opt-in DM smoke (`scripts/test-dm.ps1`)
 
@@ -429,7 +452,7 @@ Not referenced by `scripts/test.ps1` and not in CI.
 
 ## Docs
 
-- This spec. `sdk/src/setup/dialog.rs` module docs state the Test seam, the
+- This spec. `sdk/src/setup_engine/dialog.rs` module docs state the Test seam, the
   no-sidecar-on-render invariant, and the one-env-per-click/free-on-failure
   rule.
 - `DEVELOPMENT.md`: the Test button, `flags.test`, the production/scripted
