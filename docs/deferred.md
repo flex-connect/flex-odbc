@@ -28,6 +28,40 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-12 — `.claude/rules` still reject output parameters and omit the wire direction — open
+- Found by: architecture-evaluator, while auditing `7-architecture-audit-round`
+  (finding F15)
+- Observed: `.claude/rules/odbc-behavior.md:330-335` says `SQL_PARAM_INPUT` is
+  the only implemented kind and that `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT`
+  are `HYC00`; `.claude/rules/wire-protocol.md:51-57` describes
+  `repeated Parameter { number, sql_type, value }` with no direction field.
+  After #479 the host binds both kinds, sends `Parameter.input_output_type`,
+  and writes back `OperationResponse.output_parameters`, and the proto adds
+  `OutputParameter`/`supports_output_parameters`.
+- Expected: the rules match the shipped behavior and `proto/statement.proto`
+  `:47-65` / `proto/driver.proto:93,104,185`.
+- Needed: an interactive session outside the queue, because queue briefs cannot
+  write under `.claude/`; the stale
+  `docs/architecture/doc-code-audit.md:99` row should be corrected in the same
+  change.
+
+### 2026-12-12 — `.claude/agents/architecture-evaluator.md` names the pre-rename setup path — open
+- Found by: architect, while `7-architecture-audit-round`
+- Observed: the definition's OS-code rule cites `sdk/src/setup/dialog.rs`, but
+  the module is `sdk/src/setup_engine/dialog.rs` after the #398 rename.
+- Expected: the setup-surface exception names `sdk/src/setup_engine/dialog.rs`,
+  `setup/src/confirm.rs`, and `setup/src/installer.rs` (ADR 0005 decision 13).
+- Needed: an interactive session outside the queue; the path-scoped rule files
+  are correct.
+
+### 2026-12-12 — `exported-symbols.txt` comment names the deleted ABI test file — open
+- Found by: architecture-evaluator, while `7-architecture-audit-round`
+- Observed: `sdk/abi-tests/exported-symbols.txt:8` says
+  `sdk/abi-tests/tests/exports.rs` reads the file, but F6 split that file into
+  nine domain test files under `sdk/abi-tests/tests/`.
+- Expected: the comment names the current consumers or no file.
+- Needed: a one-line comment fix in a normal docs PR.
+
 ### 2026-12-11 — `.claude/rules` are stale after the free_cursor release — resolved
 - Found by: coders/architect, while landing
   `2-sql-close-cursor-release-sidecar` (Phase 2)
