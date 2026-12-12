@@ -435,6 +435,16 @@ A replay that conflicts with `origin/main` is aborted and the amended tip is
 force-pushed unchanged, so the conflict-repair path above integrates main.
 Each replacement records a `tip-replayed` delivery event.
 
+GitHub does not re-run a pull request's merge-ref checks when its base branch
+moves, so a PR cut or pushed before a `main` fix keeps the old failing run.
+When checks fail on a branch that does not contain `origin/main`, delivery runs
+`gh pr update-branch` once for the delivery, fast-forwards the lane worktree
+with `git pull --ff-only origin <branch>`, records a `branch-updated` event,
+and waits for the fresh run. An update that fails, or a genuine branch failure
+after the update, still fails the delivery; the update is never retried within
+the same delivery, and a missing remote branch or a failed fetch is treated as
+up to date rather than as an update attempt.
+
 The `queue-planner.ps1` skeleton writes `check_wait_minutes = 15` and
 `conflict_repair_attempts = 1`; an absent `conflict_repair_attempts` means `1`.
 There is no per-run CLI override; change the queue settings instead. The
@@ -442,7 +452,7 @@ deterministic helper self-tests need no queue file or network:
 
 ```powershell
 .\scripts\queue-runner.ps1 -SelfTestCheckWait
-# ten PASS lines, then: all check-wait self-tests passed
+# thirteen PASS lines, then: all check-wait self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestTooling
 # one PASS line per case, then: all tooling self-tests passed
 .\scripts\queue-runner.ps1 -SelfTestGracefulStop
