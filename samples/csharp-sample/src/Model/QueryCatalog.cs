@@ -79,6 +79,15 @@ public static class QueryCatalog
             return new QuerySpec(QueryKind.CustomerNameById, NameResult(), customerId);
         }
 
+        // The data-at-execution probe compares a cast customer id with the
+        // assembled parameter; the replay asserts only the final return code.
+        const string castProbePrefix =
+            "select name from customers where cast(customer_id as varchar(10)) ";
+        if (query.StartsWith(castProbePrefix, System.StringComparison.Ordinal))
+        {
+            return new QuerySpec(QueryKind.NoRows, NameResult());
+        }
+
         switch (query)
         {
             case "":

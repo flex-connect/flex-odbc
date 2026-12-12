@@ -13168,3 +13168,140 @@ fn get_data_wchar_pair_insufficient_buffer() {
         assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
     }
 }
+
+/// `SQLParamData` / `SQLPutData` through the real DLL: a data-at-execution
+/// parameter enters `SQL_NEED_DATA` without a request, reports its bound token,
+/// assembles its chunk, and executes once on the final `SQLParamData`.
+#[test]
+fn data_at_execution_through_the_dll() {
+    let mock = mock_sidecar_path();
+    assert!(
+        mock.is_file(),
+        "mock sidecar is not built at {}; run `cargo build -p flex-odbc-test-harness`",
+        mock.display()
+    );
+
+    let temp = tempfile::tempdir().expect("tempdir");
+    let _config = DriverConfigFixture::with_sidecar(mock.as_path());
+    let report = temp.path().join("report.log");
+
+    let env_guard = EnvGuard::new();
+    env_guard.set("MOCK_SIDECAR_REPORT", &report);
+
+    let library = library();
+
+    // SAFETY: symbols resolved with the signatures the driver exports.
+    let alloc: Symbol<'_, AllocHandleFn> =
+        unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+    let free: Symbol<'_, FreeHandleFn> =
+        unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+    let set_env_attr: Symbol<'_, SetEnvAttrFn> =
+        unsafe { library.get(b"SQLSetEnvAttr\0") }.expect("SQLSetEnvAttr");
+    let driver_connect: Symbol<'_, DriverConnectFn> =
+        unsafe { library.get(b"SQLDriverConnect\0") }.expect("SQLDriverConnect");
+    let disconnect: Symbol<'_, DisconnectFn> =
+        unsafe { library.get(b"SQLDisconnect\0") }.expect("SQLDisconnect");
+    let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+        unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+    let bind_parameter: Symbol<'_, BindParameterFn> =
+        unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+    let exec_direct: Symbol<'_, ExecDirectFn> =
+        unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+    let param_data: Symbol<'_, ParamDataFn> =
+        unsafe { library.get(b"SQLParamData\0") }.expect("SQLParamData");
+    let put_data: Symbol<'_, PutDataFn> =
+        unsafe { library.get(b"SQLPutData\0") }.expect("SQLPutData");
+
+    let exec_direct_frames = || -> usize {
+        std::fs::read_to_string(&report)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| *line == "request exec_direct")
+            .count()
+    };
+
+    let mut env: SqlHandle = std::ptr::null_mut();
+    let mut dbc: SqlHandle = std::ptr::null_mut();
+    let mut stmt: SqlHandle = std::ptr::null_mut();
+
+    // SAFETY: the driver owns whatever it allocates and we free it below.
+    unsafe {
+        assert_eq!(
+            alloc(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut env),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            set_env_attr(env, SQL_ATTR_ODBC_VERSION, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_DBC, env, &mut dbc), SQL_SUCCESS);
+        let mut connect_text = b"DSN=mock;\0".to_vec();
+        let mut connect_output = [0u8; 128];
+        let mut connect_output_length: i16 = 0;
+        assert_eq!(
+            driver_connect(
+                dbc,
+                std::ptr::null_mut(),
+                connect_text.as_mut_ptr(),
+                -3,
+                connect_output.as_mut_ptr(),
+                connect_output.len() as i16,
+                &mut connect_output_length,
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(alloc(SQL_HANDLE_STMT, dbc, &mut stmt), SQL_SUCCESS);
+
+        // The bound ParameterValuePtr is an opaque application token, not a
+        // readable buffer; the indicator marks the parameter data-at-execution.
+        let token = 7usize as *mut c_void;
+        let mut indicator: isize = SQL_DATA_AT_EXEC;
+        assert_eq!(
+            bind_parameter(
+                stmt,
+                1,
+                SQL_PARAM_INPUT,
+                SQL_C_CHAR,
+                SQL_VARCHAR,
+                10,
+                0,
+                token,
+                0,
+                &mut indicator,
+            ),
+            SQL_SUCCESS
+        );
+
+        // Entering SQL_NEED_DATA is host-local: no exec_direct frame is sent.
+        let mut sql = b"select name from customers where customer_id = ?\0".to_vec();
+        let frames = exec_direct_frames();
+        assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_NEED_DATA);
+        assert_eq!(exec_direct_frames(), frames);
+
+        let mut reported: *mut c_void = std::ptr::null_mut();
+        assert_eq!(param_data(stmt, &mut reported), SQL_NEED_DATA);
+        assert_eq!(reported, token);
+
+        let mut chunk = b"1".to_vec();
+        assert_eq!(put_data(stmt, chunk.as_mut_ptr().cast(), 1), SQL_SUCCESS);
+
+        // The final SQLParamData assembles the value and executes once.
+        let mut reported: *mut c_void = std::ptr::null_mut();
+        assert_eq!(param_data(stmt, &mut reported), SQL_SUCCESS);
+        assert_eq!(exec_direct_frames(), frames + 1);
+
+        // The data-at-execution state is cleared after execution.
+        let mut reported: *mut c_void = std::ptr::null_mut();
+        assert_eq!(param_data(stmt, &mut reported), SQL_ERROR);
+        assert_eq!(
+            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            b"HY010"
+        );
+
+        assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+        assert_eq!(disconnect(dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_DBC, dbc), SQL_SUCCESS);
+        assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
+    }
+}

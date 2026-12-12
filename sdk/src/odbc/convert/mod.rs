@@ -113,6 +113,38 @@ impl ConvertError {
             message: message.into(),
         }
     }
+
+    /// A required pointer argument is null: `HY009`.
+    pub fn null_pointer(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "HY009",
+            message: message.into(),
+        }
+    }
+
+    /// The call is outside the data-at-execution sequence: `HY010`.
+    pub fn function_sequence(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "HY010",
+            message: message.into(),
+        }
+    }
+
+    /// A fixed-width C value was sent in more than one piece: `HY019`.
+    pub fn non_character_pieces(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "HY019",
+            message: message.into(),
+        }
+    }
+
+    /// A NULL chunk was concatenated with other data: `HY020`.
+    pub fn concatenate_null(message: impl Into<String>) -> Self {
+        Self {
+            sql_state: "HY020",
+            message: message.into(),
+        }
+    }
 }
 
 #[cfg(test)]

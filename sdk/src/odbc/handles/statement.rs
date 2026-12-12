@@ -1,5 +1,6 @@
 //! Statement handle.
 
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -12,7 +13,7 @@ use flex_odbc_proto::{
 
 use super::connection::Connection;
 use super::lock;
-use crate::odbc::descriptor::{Descriptor, DescriptorKind};
+use crate::odbc::descriptor::{Descriptor, DescriptorKind, ParameterBinding};
 use crate::odbc::diag::DiagSink;
 use crate::odbc::result_set::{CursorType, ResultSet};
 use crate::odbc::{
@@ -388,6 +389,162 @@ struct AssociatedDescriptor {
     descriptor: Arc<Descriptor>,
 }
 
+/// The execution a data-at-execution parameter set runs when the last value
+/// arrives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DataAtExecutionTarget {
+    /// `SQLExecDirect`: the text is retained until the final `SQLParamData`.
+    Direct(String),
+    /// `SQLExecute`: the sidecar already holds the prepared text.
+    Prepared,
+}
+
+/// The host state between a `SQL_NEED_DATA` execute and the final
+/// `SQLParamData`.
+///
+/// No request is sent while this state exists: `SQLParamData` reports each
+/// parameter's bound `ParameterValuePtr` token and `SQLPutData` accumulates the
+/// value. The final `SQLParamData` builds the parameters and runs the execution.
+pub struct DataAtExecutionState {
+    /// The execute entrypoint to run at completion.
+    pub target: DataAtExecutionTarget,
+    /// The APD snapshot taken when the execute returned `SQL_NEED_DATA`.
+    pub bindings: Vec<(usize, ParameterBinding)>,
+    /// The data-at-execution parameter numbers in ascending order.
+    pub parameters: Vec<usize>,
+    /// The position in `parameters` whose value is being supplied.
+    current: usize,
+    /// Whether the current parameter's token has been returned.
+    reported: bool,
+    /// The raw bytes accumulated for the current parameter.
+    chunks: Vec<u8>,
+    /// The current parameter's value is NULL (a `SQL_NULL_DATA` chunk).
+    null: bool,
+    /// At least one chunk was supplied for the current parameter.
+    supplied: bool,
+    /// Finalized bytes per parameter (`None` is `SQL_NULL_DATA`), aligned with
+    /// `parameters`.
+    assembled: Vec<Option<Vec<u8>>>,
+}
+
+/// What one `SQLParamData` call must do.
+#[derive(Debug, PartialEq, Eq)]
+pub enum ParamDataStep {
+    /// Return this parameter's token and wait for its `SQLPutData` chunks.
+    NeedData(usize),
+    /// Every value is supplied; the caller runs the execution.
+    Execute,
+}
+
+impl DataAtExecutionState {
+    /// Start a data-at-execution session. `parameters` must be non-empty.
+    pub fn new(
+        target: DataAtExecutionTarget,
+        bindings: Vec<(usize, ParameterBinding)>,
+        parameters: Vec<usize>,
+    ) -> Self {
+        let count = parameters.len();
+        Self {
+            target,
+            bindings,
+            parameters,
+            current: 0,
+            reported: false,
+            chunks: Vec::new(),
+            null: false,
+            supplied: false,
+            assembled: vec![None; count],
+        }
+    }
+
+    /// Report the next token, or switch to execution after the last value.
+    pub fn advance(&mut self) -> ParamDataStep {
+        if !self.reported {
+            self.reported = true;
+            return ParamDataStep::NeedData(self.token(self.parameters[self.current]));
+        }
+        // The application signalled that every chunk for the current parameter
+        // has been sent. A NULL value assembles as `None`.
+        self.assembled[self.current] = if self.null {
+            None
+        } else {
+            Some(std::mem::take(&mut self.chunks))
+        };
+        self.current += 1;
+        self.chunks = Vec::new();
+        self.null = false;
+        self.supplied = false;
+        if self.current < self.parameters.len() {
+            ParamDataStep::NeedData(self.token(self.parameters[self.current]))
+        } else {
+            ParamDataStep::Execute
+        }
+    }
+
+    /// The application's bound `ParameterValuePtr` token for a parameter number.
+    fn token(&self, number: usize) -> usize {
+        self.bindings
+            .iter()
+            .find(|(bound, _)| *bound == number)
+            .map_or(0, |(_, binding)| binding.value)
+    }
+
+    /// The binding accepted by the `SQLParamData` call just returned, if any.
+    pub fn current_binding(&self) -> Option<ParameterBinding> {
+        let number = *self.parameters.get(self.current)?;
+        self.bindings
+            .iter()
+            .find(|(bound, _)| *bound == number)
+            .map(|(_, binding)| *binding)
+    }
+
+    /// Whether the current parameter's token has been returned.
+    pub fn is_reported(&self) -> bool {
+        self.reported
+    }
+
+    /// Whether at least one chunk was supplied for the current parameter.
+    pub fn is_supplied(&self) -> bool {
+        self.supplied
+    }
+
+    /// Whether the current parameter's value is NULL.
+    pub fn is_null(&self) -> bool {
+        self.null
+    }
+
+    /// The number of raw bytes accumulated for the current parameter.
+    pub fn chunks_len(&self) -> usize {
+        self.chunks.len()
+    }
+
+    /// Append a non-NULL chunk's bytes to the current parameter.
+    pub fn append_chunk(&mut self, bytes: &[u8]) {
+        self.chunks.extend_from_slice(bytes);
+        self.supplied = true;
+    }
+
+    /// Record that the current parameter's value is NULL.
+    pub fn set_null(&mut self) {
+        self.null = true;
+        self.supplied = true;
+    }
+
+    /// Record a zero-length non-NULL chunk.
+    pub fn mark_supplied(&mut self) {
+        self.supplied = true;
+    }
+
+    /// The assembled values keyed by parameter number; `None` is NULL.
+    pub fn assembled_values(&self) -> BTreeMap<usize, Option<Vec<u8>>> {
+        self.parameters
+            .iter()
+            .copied()
+            .zip(self.assembled.iter().cloned())
+            .collect()
+    }
+}
+
 pub struct Statement {
     pub connection: usize,
     /// The most recent result set. `None` means nothing has been executed or
@@ -447,6 +604,9 @@ pub struct Statement {
     /// lifetime, so a later call returns the same name, and freeing the
     /// statement drops it.
     generated_cursor_name: String,
+    /// The data-at-execution session between a `SQL_NEED_DATA` execute and the
+    /// final `SQLParamData`. No request is sent while it exists.
+    data_at_execution: Mutex<Option<DataAtExecutionState>>,
     pub diags: DiagSink,
 }
 
@@ -472,6 +632,7 @@ impl Statement {
             attributes: crate::odbc::attributes::StatementAttributes::new(),
             cursor_name: Mutex::new(None),
             generated_cursor_name: generated_cursor_name(handle),
+            data_at_execution: Mutex::new(None),
             diags: DiagSink::new(),
         }
     }
@@ -582,6 +743,31 @@ impl Statement {
         self.zero_row_searched_dml.store(false, Ordering::Release);
         self.executed.store(false, Ordering::Release);
         *lock(&self.direct_executed_query) = None;
+        self.clear_data_at_execution();
+    }
+
+    /// Enter the data-at-execution state returned by `SQL_NEED_DATA`.
+    pub fn begin_data_at_execution(&self, state: DataAtExecutionState) {
+        *lock(&self.data_at_execution) = Some(state);
+    }
+
+    /// Run `body` against the data-at-execution slot, holding its lock only for
+    /// the in-memory update. The caller must not do I/O inside `body`.
+    pub fn with_data_at_execution<T>(
+        &self,
+        body: impl FnOnce(&mut Option<DataAtExecutionState>) -> T,
+    ) -> T {
+        body(&mut lock(&self.data_at_execution))
+    }
+
+    /// Whether a data-at-execution session is active.
+    pub fn has_data_at_execution(&self) -> bool {
+        lock(&self.data_at_execution).is_some()
+    }
+
+    /// End the data-at-execution state.
+    pub fn clear_data_at_execution(&self) {
+        *lock(&self.data_at_execution) = None;
     }
 
     /// Record a successful execute and the row count it cached, with or
@@ -927,8 +1113,9 @@ mod tests {
     use std::sync::Arc;
 
     use super::{
-        Connection, CursorType, MAX_CURSOR_NAME_LENGTH, ResultSet, Statement, UNKNOWN_ROW_COUNT,
-        lock,
+        Connection, CursorType, DataAtExecutionState, DataAtExecutionTarget,
+        MAX_CURSOR_NAME_LENGTH, ParamDataStep, ParameterBinding, ResultSet, Statement,
+        UNKNOWN_ROW_COUNT, lock,
     };
 
     #[test]
@@ -937,6 +1124,51 @@ mod tests {
 
         assert_eq!(statement.num_result_cols(), None);
         assert_eq!(statement.row_count(), None);
+    }
+
+    #[test]
+    fn data_at_execution_reports_tokens_in_order_and_assembles_values() {
+        let binding = |value: usize| ParameterBinding {
+            value_type: 1,
+            parameter_type: 12,
+            parameter_kind: 1,
+            value,
+            buffer_length: 0,
+            indicator: 1,
+            column_size: 0,
+            decimal_digits: 0,
+        };
+        let mut state = DataAtExecutionState::new(
+            DataAtExecutionTarget::Prepared,
+            vec![(1, binding(11)), (2, binding(22))],
+            vec![1, 2],
+        );
+
+        // Each SQLParamData reports one token in ascending number order.
+        assert_eq!(state.advance(), ParamDataStep::NeedData(11));
+        state.append_chunk(b"a");
+        assert_eq!(state.advance(), ParamDataStep::NeedData(22));
+        state.set_null();
+        assert_eq!(state.advance(), ParamDataStep::Execute);
+
+        let values = state.assembled_values();
+        assert_eq!(values.get(&1), Some(&Some(b"a".to_vec())));
+        assert_eq!(values.get(&2), Some(&None));
+    }
+
+    #[test]
+    fn resetting_execution_clears_the_data_at_execution_state() {
+        let statement = Statement::new(1, 2);
+        let state = DataAtExecutionState::new(
+            DataAtExecutionTarget::Direct("select ?".to_owned()),
+            Vec::new(),
+            vec![1],
+        );
+        statement.begin_data_at_execution(state);
+        assert!(statement.has_data_at_execution());
+
+        statement.reset_execution();
+        assert!(!statement.has_data_at_execution());
     }
 
     #[test]

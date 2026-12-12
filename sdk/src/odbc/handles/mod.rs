@@ -21,9 +21,10 @@ pub use registry::{
     to_handle,
 };
 pub use statement::{
-    ColumnFilters, ColumnPrivilegeFilters, ForeignKeyFilters, PrimaryKeyFilters,
-    ProcedureColumnFilters, ProceduresFilters, SpecialColumnFilters, Statement, StatisticsFilters,
-    TableFilters, TablePrivilegeFilters, UNKNOWN_ROW_COUNT,
+    ColumnFilters, ColumnPrivilegeFilters, DataAtExecutionState, DataAtExecutionTarget,
+    ForeignKeyFilters, ParamDataStep, PrimaryKeyFilters, ProcedureColumnFilters, ProceduresFilters,
+    SpecialColumnFilters, Statement, StatisticsFilters, TableFilters, TablePrivilegeFilters,
+    UNKNOWN_ROW_COUNT,
 };
 
 use std::sync::{Mutex, MutexGuard};
