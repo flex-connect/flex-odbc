@@ -3396,7 +3396,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   harness denies architect writes. No code change. This supersedes the counts
   in the SQLGetCursorName item below.
 
-### 2026-12-05 — Multibyte ANSI cursor-name truncation is uncaptured — open
+### 2026-12-05 — Multibyte ANSI cursor-name truncation is uncaptured — open (capture blocked on a DBCS client)
 - Found by: coder, while implementing `SQLGetCursorName` (Phase 5)
 - Observed: every captured cursor name is ASCII, so the oracle cannot
   distinguish character-count from byte-count truncation. The host copies the
@@ -3407,8 +3407,24 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   reference](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetcursorname-function?view=sql-server-ver17)
   — `BufferLength` and `NameLengthPtr` are described as character counts, and
   truncation leaves room for the NUL terminator.
-- Needed: capture a non-ASCII (DBCS) cursor name on a matching SQL Server code
-  page before treating the byte-capacity convention as oracle-backed.
+- Capture attempt (2026-12-11): the capture environment is single-byte — the
+  client `GetACP()` is 1252, the only installed SQL Server driver is the
+  legacy `SQL Server` (SQLSRV32), and both `SERVERPROPERTY('Collation')` and
+  the `flex_odbc_test` database collation are `SQL_Latin1_General_CP1_CI_AS`
+  — so no multibyte name can cross the ANSI boundary. Changing the database
+  collation does not help: the ANSI ABI converts with the client's
+  per-process `CP_ACP`. The planned scenario
+  `get_cursor_name_ansi_multibyte_truncation` is recorded in
+  `docs/test-specs/phase-5/sql-get-cursor-name.md` but stays uncaptured; no
+  baseline, scenario, or `REQUIRED_SCENARIOS` entry was fabricated.
+- Needed: capture a non-ASCII (DBCS) cursor name on a client whose active code
+  page is DBCS (for example CP936 with a `Chinese_PRC_CI_AS` database) before
+  treating the byte-capacity convention as oracle-backed. A per-process
+  alternative is a capture-tool manifest `activeCodePage=65001`, which changes
+  the code page for every ANSI scenario and needs its own tooling review. The
+  harness must also encode a captured non-ASCII ANSI name in `CP_ACP` before
+  the scenario can replay (the mapping currently uses `str::as_bytes()`,
+  UTF-8, while the host decodes `CP_ACP`).
 
 ### 2026-12-05 — `.claude/rules` are stale after SQLGetCursorName — resolved (2026-12-09 closeout)
 - Found by: architect, while landing `SQLGetCursorName` (Phase 5)
