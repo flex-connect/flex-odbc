@@ -3,10 +3,11 @@
 use std::sync::atomic::Ordering;
 
 use flex_odbc_proto::{
-    AttributeResponse, AttributeScope, Column, DescribeParamRequest, ExecDirectRequest,
+    AttributeResponse, AttributeScope, Cell, Column, DescribeParamRequest, ExecDirectRequest,
     ExecuteRequest, FetchRequest, FreeCursorRequest, FreeStmtRequest, GetAttributeRequest,
     MoreResultsRequest, OperationStatus, Page, PrepareRequest, Row, SetAttributeRequest,
-    attribute_response, request, response, set_attribute_request,
+    SetPosOperation, SetPosRequest, SetPosValue, attribute_response, request, response,
+    set_attribute_request,
 };
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
@@ -192,7 +193,8 @@ fn install_result(
     stmt.ird.materialize(&result.columns);
     match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
         Ok(result_set) => {
-            stmt.attributes.substitute_for_open_cursor();
+            stmt.attributes
+                .substitute_for_open_cursor_with_capability(stmt.supports_set_pos());
             let mut result_set = result_set;
             result_set.bookmark_mode = stmt.attributes.bookmark_mode();
             *handles::lock(&stmt.result) = Some(result_set);
@@ -2139,6 +2141,544 @@ unsafe fn write_row(
     outcome
 }
 
+/// Read the `SQL_ATTR_ROW_STATUS_PTR` element for a 1-based rowset row.
+///
+/// A null status pointer is not an error and yields `None`.
+///
+/// # Safety
+///
+/// A non-zero status pointer must address a `SQLUSMALLINT` array with at least
+/// `row_number` writable elements (the application's rowset contract).
+unsafe fn read_row_status(stmt: &handles::Statement, row_number: usize) -> Option<SQLUSMALLINT> {
+    let pointer = stmt.ird.array_status_ptr();
+    if pointer == 0 || row_number == 0 {
+        return None;
+    }
+    // SAFETY: forwarded from the caller.
+    Some(unsafe { *(pointer as *const SQLUSMALLINT).add(row_number - 1) })
+}
+
+/// Write one `SQL_ATTR_ROW_STATUS_PTR` element for a 1-based rowset row.
+///
+/// # Safety
+///
+/// As [`read_row_status`], with a writable element.
+unsafe fn write_row_status(
+    stmt: &handles::Statement,
+    row_number: usize,
+    status: SQLUSMALLINT,
+) {
+    let pointer = stmt.ird.array_status_ptr();
+    if pointer == 0 || row_number == 0 {
+        return;
+    }
+    // SAFETY: forwarded from the caller.
+    unsafe {
+        (pointer as *mut SQLUSMALLINT)
+            .add(row_number - 1)
+            .write_unaligned(status);
+    }
+}
+
+/// Build the `SQL_UPDATE` values from the row's bound ARD columns.
+///
+/// `SQL_COLUMN_IGNORE` omits a column, `SQL_NULL_DATA` sends a NULL cell, and a
+/// non-negative length is converted through the parameter path. A
+/// data-at-execution marker is `HYC00`; any other negative length is `HY090`.
+/// No updatable column is `21S02`.
+fn collect_update_values(
+    stmt: &handles::Statement,
+) -> Result<Vec<SetPosValue>, SQLRETURN> {
+    let ard = stmt.effective_ard();
+    let bindings = ard.bound_columns();
+    let columns = match handles::lock(&stmt.result).as_ref() {
+        Some(result_set) => result_set.result.columns.clone(),
+        None => Vec::new(),
+    };
+    let mut values = Vec::new();
+    for (number, binding) in bindings {
+        if number == 0 || number > columns.len() {
+            stmt.diags.set("07009", 0, "Invalid descriptor index");
+            return Err(SQL_ERROR);
+        }
+        // SAFETY: SQLBindCol validated a non-zero indicator as a writable
+        // SQLLEN, and the application keeps it valid while the binding is live.
+        let indicator = if binding.indicator == 0 {
+            None
+        } else {
+            Some(unsafe { *(binding.indicator as *const SQLLEN) })
+        };
+        match indicator {
+            Some(SQL_NULL_DATA) => {
+                values.push(SetPosValue {
+                    column: number as u32,
+                    value: Some(Cell {
+                        null: true,
+                        value: None,
+                    }),
+                });
+                continue;
+            }
+            Some(SQL_COLUMN_IGNORE) => continue,
+            Some(length)
+                if length == SQL_DATA_AT_EXEC || length <= SQL_LEN_DATA_AT_EXEC_OFFSET =>
+            {
+                stmt.diags.set(
+                    "HYC00",
+                    0,
+                    "Data-at-execution values are not supported by SQLSetPos",
+                );
+                return Err(SQL_ERROR);
+            }
+            Some(length) if length < 0 => {
+                stmt.diags.set("HY090", 0, "Invalid string or buffer length");
+                return Err(SQL_ERROR);
+            }
+            _ => {}
+        }
+        if binding.target_value == 0 {
+            stmt.diags.set("HY009", 0, "Invalid use of null pointer");
+            return Err(SQL_ERROR);
+        }
+        let column = &columns[number - 1];
+        let column_size = SQLLEN::try_from(column.column_size).unwrap_or(SQLLEN::MAX);
+        // SAFETY: the binding's target buffer and indicator are the
+        // application's live SQLBindCol contract.
+        match unsafe {
+            parameter::bound_column_value(&binding, column.type_code as SQLSMALLINT, column_size)
+        } {
+            Ok(cell) => values.push(SetPosValue {
+                column: number as u32,
+                value: Some(cell),
+            }),
+            Err(error) => {
+                stmt.diags.set(error.sql_state, 0, error.message);
+                return Err(SQL_ERROR);
+            }
+        }
+    }
+    if values.is_empty() {
+        stmt.diags.set(
+            "21S02",
+            0,
+            "The number of columns does not match the number of updatable columns",
+        );
+        return Err(SQL_ERROR);
+    }
+    Ok(values)
+}
+
+/// Validate and run `SQLSetPos` (ADR 0010 decision 13).
+///
+/// Validation order: open cursor, operation, lock, positioned rowset, rowset
+/// bounds, target-row status, concurrency, capability, and update values.
+/// `SQL_POSITION` is host-local; the other operations send one `set_pos`
+/// request. A row-level failure marks the target status `SQL_ROW_ERROR`.
+///
+/// # Safety
+///
+/// The handle is the caller's live statement token; the bound ARD buffers and
+/// the row status array are the application's ODBC contract.
+unsafe fn set_pos(
+    statement_handle: SQLHSTMT,
+    row_number: SQLUSMALLINT,
+    operation: SQLUSMALLINT,
+    lock_type: SQLUSMALLINT,
+) -> SQLRETURN {
+    let Some(stmt_id) = handles::from_handle(statement_handle) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(stmt) = handles::get_stmt(stmt_id) else {
+        return SQL_INVALID_HANDLE;
+    };
+    let Some(dbc) = handles::get_dbc(stmt.connection) else {
+        return SQL_INVALID_HANDLE;
+    };
+    if !dbc.connected.load(Ordering::Acquire) {
+        return SQL_INVALID_HANDLE;
+    }
+    stmt.diags.clear();
+
+    // 1. An open cursor at a positioned rowset.
+    let cursor_shape = {
+        let result = handles::lock(&stmt.result);
+        result.as_ref().map(|result_set| {
+            (
+                result_set.cursor_type,
+                result_set.cursor.position(),
+                result_set.cursor.last_result_row,
+            )
+        })
+    };
+    let Some((cursor_type, position, last_result_row)) = cursor_shape else {
+        if stmt.is_executed() {
+            stmt.diags.set(
+                "24000",
+                0,
+                "Invalid cursor state: the statement has no open cursor",
+            );
+        } else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+        }
+        return SQL_ERROR;
+    };
+
+    // 2. Operation and lock.
+    let wire_operation = match operation {
+        SQL_POSITION => None,
+        SQL_REFRESH => Some(SetPosOperation::Refresh),
+        SQL_UPDATE => Some(SetPosOperation::Update),
+        SQL_DELETE => Some(SetPosOperation::Delete),
+        SQL_ADD => {
+            stmt.diags.set(
+                "HYC00",
+                0,
+                "Optional feature not implemented: SQL_ADD is not supported",
+            );
+            return SQL_ERROR;
+        }
+        _ => {
+            stmt.diags.set("HY092", 0, "Invalid attribute or option identifier");
+            return SQL_ERROR;
+        }
+    };
+    match lock_type {
+        SQL_LOCK_NO_CHANGE => {}
+        SQL_LOCK_EXCLUSIVE | SQL_LOCK_UNLOCK => {
+            stmt.diags.set(
+                "HYC00",
+                0,
+                "Optional feature not implemented: row locks are not supported",
+            );
+            return SQL_ERROR;
+        }
+        _ => {
+            stmt.diags.set("HY092", 0, "Invalid attribute or option identifier");
+            return SQL_ERROR;
+        }
+    }
+
+    // 3./4. A forward-only cursor cannot be positioned; a static cursor that
+    // has not positioned a rowset (or has run past its end) is 24000.
+    match cursor_type {
+        CursorType::ForwardOnly => {
+            stmt.diags.set(
+                "HY109",
+                0,
+                "Invalid cursor position: the cursor is not scrollable",
+            );
+            return SQL_ERROR;
+        }
+        CursorType::Static => {
+            if matches!(
+                position,
+                RowsetPosition::BeforeStart | RowsetPosition::AfterEnd
+            ) {
+                stmt.diags.set(
+                    "24000",
+                    0,
+                    "Invalid cursor state: no rowset is positioned",
+                );
+                return SQL_ERROR;
+            }
+        }
+    }
+
+    // 5. RowNumber 0 is the bulk form, which this slice defers.
+    if row_number == 0 {
+        if wire_operation.is_none() {
+            stmt.diags.set(
+                "HY109",
+                0,
+                "Invalid cursor position: SQL_POSITION requires RowNumber 1",
+            );
+        } else {
+            stmt.diags.set(
+                "HYC00",
+                0,
+                "Optional feature not implemented: multirow SQLSetPos is not supported",
+            );
+        }
+        return SQL_ERROR;
+    }
+
+    // 6. RowNumber must name an element of the current rowset.
+    let rowset_size = usize::try_from(stmt.effective_ard().array_size())
+        .unwrap_or(1)
+        .max(1);
+    let index = usize::from(row_number) - 1;
+    if index >= rowset_size {
+        stmt.diags.set(
+            "HY107",
+            0,
+            "Row value out of range: RowNumber is beyond the rowset",
+        );
+        return SQL_ERROR;
+    }
+
+    let start = match position {
+        RowsetPosition::At(start) => start,
+        // Both other positions were rejected above.
+        RowsetPosition::BeforeStart | RowsetPosition::AfterEnd => 0,
+    };
+    let absolute = start.saturating_add(index);
+
+    // 7. A target row that was not fetched, was deleted, or lies past the
+    // snapshot cannot be positioned for a row operation.
+    if wire_operation.is_some() {
+        // SAFETY: the status array is the application's rowset contract.
+        let status = unsafe { read_row_status(&stmt, usize::from(row_number)) };
+        if status == Some(SQL_ROW_NOROW) || status == Some(SQL_ROW_DELETED) {
+            // SAFETY: write the failing element within the same array.
+            unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
+            stmt.diags.set(
+                "HY109",
+                0,
+                "Invalid cursor position: the target row is not positioned",
+            );
+            return SQL_ERROR;
+        }
+        if absolute > last_result_row {
+            unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
+            stmt.diags.set(
+                "HY109",
+                0,
+                "Invalid cursor position: the target row is not positioned",
+            );
+            return SQL_ERROR;
+        }
+    }
+
+    // 8. Update and delete require an updatable concurrency.
+    if matches!(
+        wire_operation,
+        Some(SetPosOperation::Update | SetPosOperation::Delete)
+    ) && stmt.attributes.concurrency() == SQL_CONCUR_READ_ONLY
+    {
+        stmt.diags.set(
+            "HY092",
+            0,
+            "Invalid attribute or option identifier: the cursor is read-only",
+        );
+        return SQL_ERROR;
+    }
+
+    // 9. Refresh, update, and delete need the sidecar capability.
+    if wire_operation.is_some() && !stmt.supports_set_pos() {
+        stmt.diags.set(
+            "HYC00",
+            0,
+            "Optional feature not implemented: the sidecar does not support SQLSetPos",
+        );
+        return SQL_ERROR;
+    }
+
+    if wire_operation.is_none() {
+        // `SQL_POSITION` is host-local: make the row the cursor's current row.
+        let mut result = handles::lock(&stmt.result);
+        let Some(result_set) = result.as_mut() else {
+            stmt.diags.set(
+                "HY010",
+                0,
+                "Function sequence error: the statement has no open cursor",
+            );
+            return SQL_ERROR;
+        };
+        if result_set
+            .cursor
+            .take_positioned_row(absolute)
+            .is_none()
+        {
+            stmt.diags.set(
+                "HY109",
+                0,
+                "Invalid cursor position: the target row is not buffered",
+            );
+            return SQL_ERROR;
+        }
+        return SQL_SUCCESS;
+    }
+
+    // 10. `SQL_UPDATE` sends the bound row values.
+    let operation_code = wire_operation.unwrap_or(SetPosOperation::Position);
+    let values = if operation_code == SetPosOperation::Update {
+        match collect_update_values(&stmt) {
+            Ok(values) => values,
+            Err(return_code) => return return_code,
+        }
+    } else {
+        Vec::new()
+    };
+
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags.set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+    let query_deadline = stmt.attributes.query_timeout();
+    let reply = env.request_with_refresh(
+        &dbc,
+        |connection_id| {
+            request::Body::SetPos(SetPosRequest {
+                connection_id,
+                statement_id: stmt_id as u64,
+                row_number: absolute as u64,
+                operation: operation_code as i32,
+                lock_type: u32::from(lock_type),
+                values,
+            })
+        },
+        query_deadline,
+    );
+
+    match reply {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            let mut result_code = return_code;
+            if operation_code == SetPosOperation::Refresh {
+                let page = operation.page.unwrap_or_default();
+                let Some(row) = page.rows.first().cloned() else {
+                    // SAFETY: the status array is the application's contract.
+                    unsafe {
+                        write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR)
+                    };
+                    stmt.diags.set(
+                        "HY000",
+                        0,
+                        "The sidecar returned no row for SQLSetPos refresh",
+                    );
+                    return SQL_ERROR;
+                };
+                let ard = stmt.effective_ard();
+                let bindings = ard.bound_columns();
+                let bookmark_binding = ard.bookmark_binding();
+                let bind_type = ard.bind_type();
+                let retrieve_data = stmt.attributes.retrieve_data();
+                let bind_offset = if !retrieve_data || bindings.is_empty() {
+                    0
+                } else {
+                    // SAFETY: in row-wise mode the application owns the offset
+                    // cell and the reference makes the resulting addresses its
+                    // responsibility.
+                    unsafe { result_set::bind_offset(bind_type, ard.bind_offset_ptr()) }
+                };
+                if retrieve_data {
+                    let result = handles::lock(&stmt.result);
+                    let Some(result_set) = result.as_ref() else {
+                        stmt.diags.set(
+                            "HY010",
+                            0,
+                            "Function sequence error: the statement has no open cursor",
+                        );
+                        return SQL_ERROR;
+                    };
+                    // SAFETY: the bound ARD buffers are the application's
+                    // SQLBindCol contract.
+                    let outcome = unsafe {
+                        write_row(
+                            &stmt,
+                            result_set,
+                            &row,
+                            &bindings,
+                            BindLayout {
+                                bind_type,
+                                bind_offset,
+                                bookmark: bookmark_binding,
+                            },
+                            index,
+                            false,
+                        )
+                    };
+                    match outcome {
+                        BoundRow::FunctionError => {
+                            // SAFETY: the status array is the application's.
+                            unsafe {
+                                write_row_status(
+                                    &stmt,
+                                    usize::from(row_number),
+                                    SQL_ROW_ERROR,
+                                )
+                            };
+                            return SQL_ERROR;
+                        }
+                        BoundRow::Row(RowOutcome::Error) => {
+                            unsafe {
+                                write_row_status(
+                                    &stmt,
+                                    usize::from(row_number),
+                                    SQL_ROW_ERROR,
+                                )
+                            };
+                            return SQL_ERROR;
+                        }
+                        BoundRow::Row(RowOutcome::SuccessWithInfo) => {
+                            result_code = SQL_SUCCESS_WITH_INFO;
+                        }
+                        BoundRow::Row(RowOutcome::Success) => {}
+                    }
+                }
+                // The refreshed row becomes the cursor's current row.
+                let mut result = handles::lock(&stmt.result);
+                if let Some(result_set) = result.as_mut() {
+                    result_set.cursor.install_rowset_current(row, absolute);
+                }
+            }
+            let status = match operation_code {
+                SetPosOperation::Update => SQL_ROW_UPDATED,
+                SetPosOperation::Delete => SQL_ROW_DELETED,
+                _ => SQL_ROW_SUCCESS,
+            };
+            // SAFETY: the status array is the application's contract.
+            unsafe { write_row_status(&stmt, usize::from(row_number), status) };
+            result_code
+        }
+        Ok(response::Body::Operation(operation)) => {
+            // SAFETY: the status array is the application's contract.
+            unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
+            handle_statement_operation(&stmt, operation)
+        }
+        Ok(_) => {
+            unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
+            stmt.diags.set(
+                "HY000",
+                0,
+                "The sidecar returned an unexpected response to SQLSetPos",
+            );
+            SQL_ERROR
+        }
+        Err(error) => {
+            unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
+            handle_request_failure(
+                &stmt.diags,
+                &env,
+                &error,
+                "HYT00",
+                "08S01",
+                "Sidecar communication failed",
+            )
+        }
+    }
+}
+
+#[unsafe(no_mangle)]
+/// `SQLSetPos`: position, refresh, update, or delete one row of a static
+/// snapshot cursor (ADR 0010 decision 13). ANSI only; it carries no text.
+pub unsafe extern "system" fn SQLSetPos(
+    statement_handle: SQLHSTMT,
+    row_number: SQLUSMALLINT,
+    operation: SQLUSMALLINT,
+    lock_type: SQLUSMALLINT,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        // SAFETY: forwarded from the caller; the call has no output buffers and
+        // the bound ARD buffers are the application's ODBC contract.
+        unsafe { set_pos(statement_handle, row_number, operation, lock_type) }
+    })
+}
+
 #[unsafe(no_mangle)]
 /// The forward-only positioning path: consume the next rowset from the
 /// sequential page model. `SQLFetch` and `SQLFetchScroll(SQL_FETCH_NEXT)` share
@@ -3734,7 +4274,8 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             result_set.host_local = true;
             result_set.bookmark_mode = stmt.attributes.bookmark_mode();
             stmt.ird.materialize(&columns);
-            stmt.attributes.substitute_for_open_cursor();
+            stmt.attributes
+                .substitute_for_open_cursor_with_capability(stmt.supports_set_pos());
             *handles::lock(&stmt.result) = Some(result_set);
             stmt.mark_executed(row_count);
             SQL_SUCCESS
@@ -6865,11 +7406,13 @@ unsafe fn set_stmt_attr(
     let static_supported =
         handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
     let bookmarks_supported = handles::get_env(dbc.env).is_some_and(|env| env.supports_bookmarks());
-    match stmt.attributes.set_with_cursor_capabilities(
+    let set_pos_supported = handles::get_env(dbc.env).is_some_and(|env| env.supports_set_pos());
+    match stmt.attributes.set_with_all_cursor_capabilities(
         attribute,
         value_pointer as isize,
         static_supported,
         bookmarks_supported,
+        set_pos_supported,
     ) {
         Ok(AttributeSet::Applied) if cursor_open => {
             // The open cursor keeps the limit it was installed with; the

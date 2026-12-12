@@ -99,6 +99,35 @@ message FetchRequest {
     int64 bookmark_offset = 6;
 }
 
+// SQLSetPos operation on a static snapshot (ADR 0010 decision 13). SQL_POSITION
+// is host-local and never crosses the wire.
+enum SetPosOperation {
+    SET_POS_OPERATION_UNSPECIFIED = 0;
+    SET_POS_OPERATION_POSITION = 1;
+    SET_POS_OPERATION_REFRESH = 2;
+    SET_POS_OPERATION_UPDATE = 3;
+    SET_POS_OPERATION_DELETE = 4;
+}
+
+// SQLSetPos on the static snapshot `row_number` (1-based absolute row).
+// `values` carries the bound column values for an UPDATE; REFRESH and DELETE
+// send none. `lock_type` is the raw `SQL_LOCK_*` argument.
+message SetPosRequest {
+    uint64 connection_id = 1;
+    uint64 statement_id = 2;
+    uint64 row_number = 3;
+    SetPosOperation operation = 4;
+    uint32 lock_type = 5;
+    repeated SetPosValue values = 6;
+}
+
+// One bound column value for a positioned UPDATE. `column` is the 1-based
+// result column and `value` its typed cell.
+message SetPosValue {
+    uint32 column = 1;
+    Cell value = 2;
+}
+
 message FreeStmtRequest {
     uint64 connection_id = 1;
     uint64 statement_id = 2;

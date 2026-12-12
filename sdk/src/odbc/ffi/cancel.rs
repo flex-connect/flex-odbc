@@ -423,6 +423,7 @@ mod tests {
                     supports_auth_refresh: false,
                     supports_output_parameters: false,
                     supports_bookmarks: false,
+                    supports_set_pos: false,
                 }),
                 Some(request::Body::AllocConnect(_)) => {
                     self.record("alloc_connect", None);

@@ -148,6 +148,7 @@ impl SessionHandler for TestSession {
                         supports_bookmarks: false,
                         supports_auth_refresh: false,
                         supports_output_parameters: false,
+                        supports_set_pos: false,
                     }),
                 ),
                 close: false,

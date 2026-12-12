@@ -29,10 +29,10 @@ use super::types::{
 };
 use super::value::{integer_in_range, valid_timestamp};
 use crate::ipc::grpc::MAX_MESSAGE_SIZE;
-use crate::odbc::descriptor::ParameterBinding;
+use crate::odbc::descriptor::{ColumnBinding, ParameterBinding};
 use crate::odbc::{
     SQL_DATA_AT_EXEC, SQL_DEFAULT_PARAM, SQL_LEN_DATA_AT_EXEC_OFFSET, SQL_NTS, SQL_NULL_DATA,
-    SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_OUTPUT, SQLLEN, SQLSMALLINT,
+    SQL_PARAM_INPUT, SQL_PARAM_INPUT_OUTPUT, SQL_PARAM_OUTPUT, SQLLEN, SQLSMALLINT,
 };
 use crate::platform::{decode_ansi, encode_ansi, is_ansi_lead_byte};
 
@@ -88,6 +88,49 @@ enum InputValue {
     Bit(bool),
     Text(String),
     Timestamp(TimestampValue),
+}
+
+/// Read one bound result column's buffer for a positioned `SQLSetPos` UPDATE
+/// and convert it to the result column's SQL type family.
+///
+/// The caller applies the `SQLSetPos` length/indicator rules first: a NULL cell
+/// and an omitted (`SQL_COLUMN_IGNORE`) column never reach this function. A
+/// missing indicator pointer reads a character target as NUL-terminated and a
+/// fixed one at its C type's size.
+///
+/// # Safety
+///
+/// The binding's value buffer and indicator must be readable for the lengths
+/// the binding and its indicator describe, as the `SQLBindCol` contract
+/// requires.
+pub unsafe fn bound_column_value(
+    binding: &ColumnBinding,
+    sql_type: SQLSMALLINT,
+    column_size: SQLLEN,
+) -> Result<Cell, ConvertError> {
+    let local_indicator: SQLLEN;
+    let indicator = if binding.indicator == 0 {
+        local_indicator = match binding.target_type {
+            SQL_C_CHAR | SQL_C_WCHAR => SQLLEN::from(SQL_NTS),
+            _ => 0,
+        };
+        std::ptr::addr_of!(local_indicator) as usize
+    } else {
+        binding.indicator
+    };
+    let parameter = ParameterBinding {
+        value_type: binding.target_type,
+        parameter_type: sql_type,
+        parameter_kind: SQL_PARAM_INPUT,
+        value: binding.target_value,
+        buffer_length: binding.buffer_length,
+        indicator,
+        column_size,
+        decimal_digits: 0,
+    };
+    // SAFETY: forwarded from the caller; the binding contract covers the read.
+    let input = unsafe { read_input(&parameter)? };
+    convert(input, &parameter)
 }
 
 /// Materialize the APD bindings into the wire parameters of one execution.

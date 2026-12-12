@@ -741,6 +741,7 @@ mod tests {
                             supports_output_parameters: false,
                             supports_integrated_auth: caps.integrated,
                             supports_bookmarks: false,
+                            supports_set_pos: false,
                         })
                     }
                     Some(request::Body::AuthConfig(_)) => {

@@ -6,7 +6,7 @@ mod held_token;
 
 use flex_odbc_proto::{
     AttributeResponse, AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth,
-    OperationResponse, Parameter, RefreshAuthResponse, set_attribute_request,
+    OperationResponse, Parameter, RefreshAuthResponse, SetPosRequest, set_attribute_request,
 };
 
 use crate::model::{
@@ -160,6 +160,18 @@ pub trait Backend {
         bookmark: u64,
         bookmark_offset: i64,
     ) -> OperationResponse;
+
+    /// Position, refresh, update, or delete one row of a static snapshot
+    /// (ADR 0010 decision 13). A backend without snapshot mutation answers
+    /// `HYC00`.
+    fn set_pos(
+        &mut self,
+        _connection_id: u64,
+        _statement_id: u64,
+        _request: &SetPosRequest,
+    ) -> OperationResponse {
+        ResponseFactory::failure("HYC00", "SQLSetPos is not supported")
+    }
 
     /// Return the tables matching the four catalog filters, replacing the
     /// statement's query state with the catalog cursor.

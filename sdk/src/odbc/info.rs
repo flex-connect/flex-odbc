@@ -121,6 +121,8 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
         handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
     let bookmarks_supported =
         static_supported && handles::get_env(dbc.env).is_some_and(|env| env.supports_bookmarks());
+    let set_pos_supported = static_supported
+        && handles::get_env(dbc.env).is_some_and(|env| env.supports_set_pos());
     let static_bits = if static_supported { SQL_SO_STATIC } else { 0 };
     let fetch_direction = SQL_FD_FETCH_NEXT
         | if static_supported {
@@ -144,12 +146,34 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
             SQL_CA1_BOOKMARK
         } else {
             0
+        }
+        | if set_pos_supported {
+            SQL_CA1_POS_POSITION
+                | SQL_CA1_POS_UPDATE
+                | SQL_CA1_POS_DELETE
+                | SQL_CA1_POS_REFRESH
+                | SQL_CA1_LOCK_NO_CHANGE
+        } else {
+            0
         };
-    let cursor_attributes2 =
-        SQL_CA2_READ_ONLY_CONCURRENCY | SQL_CA2_MAX_ROWS_SELECT | SQL_CA2_MAX_ROWS_CATALOG;
+    let cursor_attributes2 = SQL_CA2_READ_ONLY_CONCURRENCY
+        | SQL_CA2_MAX_ROWS_SELECT
+        | SQL_CA2_MAX_ROWS_CATALOG
+        | if set_pos_supported {
+            SQL_CA2_LOCK_CONCURRENCY
+        } else {
+            0
+        };
     Some(match info_type {
         SQL_SCROLL_OPTIONS => InfoValue::Integer(SQL_SO_FORWARD_ONLY | static_bits),
-        SQL_SCROLL_CONCURRENCY => InfoValue::Integer(SQL_SCCO_READ_ONLY),
+        SQL_SCROLL_CONCURRENCY => InfoValue::Integer(
+            SQL_SCCO_READ_ONLY
+                | if set_pos_supported {
+                    SQL_SCCO_LOCK
+                } else {
+                    0
+                },
+        ),
         SQL_FETCH_DIRECTION => InfoValue::Integer(fetch_direction),
         SQL_STATIC_SENSITIVITY => InfoValue::Integer(0),
         SQL_ROW_UPDATES => InfoValue::Text("N".to_owned()),

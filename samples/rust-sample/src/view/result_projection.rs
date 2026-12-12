@@ -2,7 +2,7 @@ use flex_odbc_proto::{
     Cell, Column, DecimalValue, Page, Result as ResultMeta, Row, TimestampValue, Value, value,
 };
 
-use crate::model::{ColumnSpec, DataCell, DataPage, DataRow, ResultSchema};
+use crate::model::{ColumnSpec, DataCell, DataPage, DataRow, Decimal, ResultSchema, Timestamp};
 
 /// Projects the domain model onto the protobuf result/page messages.
 pub struct ResultProjection;
@@ -34,6 +34,35 @@ impl ResultProjection {
                 null: true,
                 ..Default::default()
             },
+        }
+    }
+
+    /// Read one application-supplied `SQLSetPos` update cell back into the
+    /// domain model.
+    pub fn data_cell(cell: &Cell) -> DataCell {
+        if cell.null {
+            return DataCell::Null;
+        }
+        match cell.value.as_ref().and_then(|value| value.kind.as_ref()) {
+            Some(value::Kind::Integer(integer)) => DataCell::Integer(*integer),
+            Some(value::Kind::DecimalValue(decimal)) => DataCell::Decimal(Decimal {
+                unscaled: decimal.unscaled,
+                scale: decimal.scale,
+            }),
+            Some(value::Kind::DoubleValue(double)) => DataCell::Double(*double),
+            Some(value::Kind::Bit(bit)) => DataCell::Bit(*bit),
+            Some(value::Kind::Text(text)) => DataCell::Text(text.clone()),
+            Some(value::Kind::Timestamp(timestamp)) => DataCell::Timestamp(Timestamp {
+                year: timestamp.year,
+                month: timestamp.month,
+                day: timestamp.day,
+                hour: timestamp.hour,
+                minute: timestamp.minute,
+                second: timestamp.second,
+                nanosecond: timestamp.nanosecond,
+            }),
+            Some(value::Kind::Binary(bytes)) => DataCell::Binary(bytes.clone()),
+            None => DataCell::Null,
         }
     }
 

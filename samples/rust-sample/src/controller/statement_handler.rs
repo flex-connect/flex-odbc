@@ -1,5 +1,6 @@
 use flex_odbc_proto::{
-    AttributeResponse, DescribeParamResponse, OperationResponse, Parameter, set_attribute_request,
+    AttributeResponse, DescribeParamResponse, OperationResponse, Parameter, SetPosRequest,
+    set_attribute_request,
 };
 
 use crate::backend::Backend;
@@ -89,6 +90,15 @@ impl StatementHandler {
             bookmark,
             bookmark_offset,
         )
+    }
+
+    pub fn set_pos<B: Backend>(
+        backend: &mut B,
+        connection_id: u64,
+        statement_id: u64,
+        request: &SetPosRequest,
+    ) -> OperationResponse {
+        backend.set_pos(connection_id, statement_id, request)
     }
 
     pub fn more_results<B: Backend>(

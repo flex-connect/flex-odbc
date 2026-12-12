@@ -266,6 +266,8 @@ impl ResponseFactory {
             // The CSV backend acknowledges the integrated marker; it does not
             // run real SSPI (ADR 0011 decision 2).
             supports_integrated_auth: true,
+            // The CSV backend can update, delete, and refresh a snapshot row.
+            supports_set_pos: true,
         }
     }
 

@@ -113,8 +113,9 @@ use flex_odbc_proto::{
     ExecDirectRequest, GetAttributeRequest, GetInfoResponse, HelloResponse, OAuth2ExpiryMode,
     OAuth2Provider, OAuth2TokenResponseFields, OperationResponse, OperationStatus, OutputParameter,
     Page, Parameter, ParameterMetadata, RefreshAuthRequest, RefreshAuthResponse, Request, Response,
-    Result as ResultMeta, Row, SetAttributeRequest, TimestampValue, Value, attribute_response,
-    auth_material, get_info_response, request, response, set_attribute_request, value,
+    Result as ResultMeta, Row, SetAttributeRequest, SetPosOperation, SetPosRequest, TimestampValue,
+    Value, attribute_response, auth_material, get_info_response, request, response,
+    set_attribute_request, value,
 };
 
 const PROTOCOL_VERSION: u32 = 1;
@@ -1310,6 +1311,7 @@ fn request_name(body: &request::Body) -> &'static str {
         request::Body::FreeStmt(_) => "free_stmt",
         request::Body::FreeCursor(_) => "free_cursor",
         request::Body::MoreResults(_) => "more_results",
+        request::Body::SetPos(_) => "set_pos",
         request::Body::Cancel(_) => "cancel",
     }
 }
@@ -1362,9 +1364,11 @@ struct ConnectionAttributeStore {
     catalog: Option<String>,
 }
 
-/// One static cursor's full materialized rows.
+/// One static cursor's full materialized rows. A positioned delete tombstones
+/// a row without removing it from the insensitive snapshot.
 struct StaticSnapshot {
     rows: Vec<Row>,
+    deleted: Vec<bool>,
 }
 
 /// One statement's filtered catalog rows and the index of the next page.
@@ -1467,7 +1471,132 @@ fn static_snapshot(query: &str, row_limit: u64, max_rows: u32) -> (StaticSnapsho
         row.bookmark = index as u64 + 1;
     }
     let page = static_page_from_rows(&rows, 0, max_rows);
-    (StaticSnapshot { rows }, page)
+    let deleted = vec![false; rows.len()];
+    (StaticSnapshot { rows, deleted }, page)
+}
+
+/// Serve one `set_pos` against the statement's static snapshot (ADR 0010
+/// decision 13). `SQL_POSITION` never crosses the wire. A refresh replies with
+/// the one-row page at the target's absolute position, an update rewrites the
+/// snapshot cells, and a delete tombstones the row so later row operations on
+/// it are `HY109`.
+fn set_pos_reply(request_id: u64, session: &mut Session, set: SetPosRequest) -> Response {
+    let connection_id = set.connection_id;
+    match session.connections.get(&connection_id) {
+        None => {
+            return operation(
+                request_id,
+                false,
+                "HY000",
+                "unknown connection id",
+                connection_id,
+                None,
+            );
+        }
+        Some(false) => {
+            return operation(
+                request_id,
+                false,
+                "08003",
+                "connection not open",
+                connection_id,
+                None,
+            );
+        }
+        Some(true) => {}
+    }
+    let Some(snapshot) = session
+        .static_snapshots
+        .get_mut(&(connection_id, set.statement_id))
+    else {
+        return operation(
+            request_id,
+            false,
+            "HY010",
+            "statement has no static snapshot",
+            connection_id,
+            None,
+        );
+    };
+    if set.row_number == 0 {
+        return operation(
+            request_id,
+            false,
+            "HY109",
+            "row number 0 is not a positioned row",
+            connection_id,
+            None,
+        );
+    }
+    let index = usize::try_from(set.row_number - 1).unwrap_or(usize::MAX);
+    if index >= snapshot.rows.len() {
+        return operation(
+            request_id,
+            false,
+            "HY109",
+            "row number is beyond the snapshot",
+            connection_id,
+            None,
+        );
+    }
+    if snapshot.deleted[index] {
+        return operation(
+            request_id,
+            false,
+            "HY109",
+            "the target row was deleted",
+            connection_id,
+            None,
+        );
+    }
+    match SetPosOperation::try_from(set.operation) {
+        Ok(SetPosOperation::Refresh) => {
+            let row = snapshot.rows[index].clone();
+            operation(
+                request_id,
+                true,
+                "",
+                "",
+                connection_id,
+                Some(Page {
+                    rows: vec![row],
+                    has_more: false,
+                    first_row: set.row_number,
+                    row_count: snapshot.rows.len() as u64,
+                }),
+            )
+        }
+        Ok(SetPosOperation::Update) => {
+            let row = &mut snapshot.rows[index];
+            for value in set.values {
+                let column = usize::try_from(value.column).unwrap_or(usize::MAX);
+                if column == 0 || column > row.cells.len() {
+                    return operation(
+                        request_id,
+                        false,
+                        "HY090",
+                        "invalid column number",
+                        connection_id,
+                        None,
+                    );
+                }
+                row.cells[column - 1] = value.value.unwrap_or_default();
+            }
+            operation(request_id, true, "", "", connection_id, None)
+        }
+        Ok(SetPosOperation::Delete) => {
+            snapshot.deleted[index] = true;
+            operation(request_id, true, "", "", connection_id, None)
+        }
+        Ok(SetPosOperation::Position) | Ok(SetPosOperation::Unspecified) | Err(_) => operation(
+            request_id,
+            false,
+            "HY092",
+            "invalid SQLSetPos operation",
+            connection_id,
+            None,
+        ),
+    }
 }
 
 impl Session {
@@ -5271,6 +5400,8 @@ impl MockState {
                         // `no-output-parameters` omits the capability so the
                         // unsupported write-back path is testable.
                         supports_output_parameters: mode != "no-output-parameters",
+                        // Only the `set-pos` mode mutates its static snapshot.
+                        supports_set_pos: mode == "set-pos",
                     }),
                 )
             }
@@ -6469,6 +6600,20 @@ impl MockState {
                     operation(request_id, true, "", "", fetch.connection_id, Some(page))
                 }
             },
+            request::Body::SetPos(set) => {
+                if mode == "set-pos" {
+                    set_pos_reply(request_id, &mut session, set)
+                } else {
+                    operation(
+                        request_id,
+                        false,
+                        "HYC00",
+                        "SQLSetPos is not supported in this mode",
+                        set.connection_id,
+                        None,
+                    )
+                }
+            }
             request::Body::DescribeParam(describe) => {
                 if mode == "describe-param-malformed" {
                     describe_param_malformed(request_id)

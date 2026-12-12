@@ -51,6 +51,9 @@ pub struct Sidecar {
     /// Whether the sidecar returns output-parameter values on an execute reply
     /// (ADR 0004).
     supports_output_parameters: AtomicBool,
+    /// Whether the sidecar serves positioned update/delete/refresh on its
+    /// static snapshot (ADR 0010 decision 13).
+    supports_set_pos: AtomicBool,
 }
 
 impl Sidecar {
@@ -81,6 +84,7 @@ impl Sidecar {
             supports_static_cursor: AtomicBool::new(false),
             supports_bookmarks: AtomicBool::new(false),
             supports_output_parameters: AtomicBool::new(false),
+            supports_set_pos: AtomicBool::new(false),
         }
     }
 
@@ -128,6 +132,19 @@ impl Sidecar {
     /// Whether the handshake reply advertised output parameters.
     pub fn supports_output_parameters(&self) -> bool {
         self.supports_output_parameters
+            .load(std::sync::atomic::Ordering::Acquire)
+    }
+
+    /// Record whether the handshake reply advertised positioned
+    /// update/delete/refresh.
+    pub fn set_supports_set_pos(&self, supported: bool) {
+        self.supports_set_pos
+            .store(supported, std::sync::atomic::Ordering::Release);
+    }
+
+    /// Whether the handshake reply advertised positioned update/delete/refresh.
+    pub fn supports_set_pos(&self) -> bool {
+        self.supports_set_pos
             .load(std::sync::atomic::Ordering::Acquire)
     }
 
@@ -561,6 +578,7 @@ pub fn run_handshake(
             supports_output_parameters: true,
             supports_integrated_auth: true,
             supports_bookmarks: true,
+            supports_set_pos: true,
         }),
         deadline,
     );
@@ -571,6 +589,7 @@ pub fn run_handshake(
             sidecar.set_supports_bookmarks(hello.supports_bookmarks);
             sidecar.set_supports_auth_refresh(hello.supports_auth_refresh);
             sidecar.set_supports_output_parameters(hello.supports_output_parameters);
+            sidecar.set_supports_set_pos(hello.supports_set_pos);
             sidecar.set_auth_capabilities(AuthCapabilities {
                 supports_auth_material: hello.supports_auth_material,
                 supports_auth_config: hello.supports_auth_config,
@@ -961,6 +980,7 @@ mod tests {
             supports_static_cursor: std::sync::atomic::AtomicBool::new(false),
             supports_bookmarks: std::sync::atomic::AtomicBool::new(false),
             supports_output_parameters: std::sync::atomic::AtomicBool::new(false),
+            supports_set_pos: std::sync::atomic::AtomicBool::new(false),
         };
         (sidecar, requests)
     }

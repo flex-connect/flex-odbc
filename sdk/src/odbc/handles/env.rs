@@ -133,6 +133,15 @@ impl Environment {
             .is_some_and(|sidecar| sidecar.supports_output_parameters())
     }
 
+    /// Whether the connected sidecar advertised positioned
+    /// update/delete/refresh on its static snapshot. A host-only or idle-closed
+    /// environment has no channel and reports false.
+    pub fn supports_set_pos(&self) -> bool {
+        self.channel
+            .sidecar()
+            .is_some_and(|sidecar| sidecar.supports_set_pos())
+    }
+
     fn next_request_id(&self) -> u64 {
         self.next_request_id.fetch_add(1, Ordering::Relaxed)
     }

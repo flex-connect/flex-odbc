@@ -3,18 +3,19 @@ use std::path::Path;
 
 use flex_odbc_proto::{
     AttributeResponse, AuthMaterial, DescribeParamResponse, GetInfoResponse, OAuth2Auth,
-    OperationResponse, Parameter, RefreshAuthResponse, auth_material, set_attribute_request,
+    OperationResponse, Parameter, RefreshAuthResponse, SetPosOperation, SetPosRequest,
+    auth_material, set_attribute_request,
 };
 
 use crate::data::CsvDataSource;
 use crate::model::{
     CancelFlag, ColumnCatalog, ColumnFilters, ColumnPrivilegeFilters, ColumnPrivilegesCatalog,
-    DataPage, ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog, PrimaryKeyFilters,
-    ProcedureColumnFilters, ProcedureColumnsCatalog, ProceduresCatalog, ProceduresFilters,
-    QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData,
-    SpecialColumnFilters, SpecialColumnsCatalog, StatisticsCatalog, StatisticsFilters,
-    TableCatalog, TableFilters, TablePrivilegeFilters, TablePrivilegesCatalog,
-    attach_output_parameters, substitute_parameters,
+    DataCell, DataPage, ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog,
+    PrimaryKeyFilters, ProcedureColumnFilters, ProcedureColumnsCatalog, ProceduresCatalog,
+    ProceduresFilters, QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor,
+    SampleData, SpecialColumnFilters, SpecialColumnsCatalog, StatisticsCatalog,
+    StatisticsFilters, TableCatalog, TableFilters, TablePrivilegeFilters,
+    TablePrivilegesCatalog, attach_output_parameters, substitute_parameters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -948,6 +949,67 @@ impl Backend for CsvBackend {
             return ResponseFactory::cancelled();
         };
         ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
+    }
+
+    fn set_pos(
+        &mut self,
+        connection_id: u64,
+        statement_id: u64,
+        request: &SetPosRequest,
+    ) -> OperationResponse {
+        if self.connections.get(&connection_id) != Some(&true) {
+            return ResponseFactory::failure("08003", "connection not open");
+        }
+        let Some(cursor) = self.cursors.get_mut(&(connection_id, statement_id)) else {
+            return ResponseFactory::failure("HY010", "statement has no cursor");
+        };
+        if request.row_number == 0 {
+            return ResponseFactory::failure("HY109", "row number 0 is not a positioned row");
+        }
+        if cursor.row(request.row_number).is_none() {
+            return ResponseFactory::failure("HY109", "row number is beyond the snapshot");
+        }
+        if cursor.is_deleted(request.row_number) {
+            return ResponseFactory::failure("HY109", "the target row was deleted");
+        }
+        match SetPosOperation::try_from(request.operation) {
+            Ok(SetPosOperation::Refresh) => {
+                let Some(row) = cursor.row(request.row_number).cloned() else {
+                    return ResponseFactory::failure("HY109", "row number is beyond the snapshot");
+                };
+                let page = DataPage {
+                    rows: vec![row],
+                    has_more: false,
+                    first_row: request.row_number,
+                    row_count: cursor.row_count() as u64,
+                };
+                ResponseFactory::success_with_page(connection_id, ResultProjection::page(&page))
+            }
+            Ok(SetPosOperation::Update) => {
+                for value in &request.values {
+                    let column = usize::try_from(value.column).unwrap_or(usize::MAX);
+                    if column == 0 {
+                        return ResponseFactory::failure("HY090", "invalid column number");
+                    }
+                    let cell = value
+                        .value
+                        .as_ref()
+                        .map(ResultProjection::data_cell)
+                        .unwrap_or(DataCell::Null);
+                    if !cursor.set_cell(request.row_number, column - 1, cell) {
+                        return ResponseFactory::failure("HY090", "invalid column number");
+                    }
+                }
+                ResponseFactory::success(connection_id)
+            }
+            Ok(SetPosOperation::Delete) => {
+                cursor.mark_deleted(request.row_number);
+                ResponseFactory::success(connection_id)
+            }
+            Ok(SetPosOperation::Position) | Ok(SetPosOperation::Unspecified) | Err(_) => {
+                ResponseFactory::failure("HY092", "invalid SQLSetPos operation")
+            }
+        }
     }
 
     fn get_tables(
