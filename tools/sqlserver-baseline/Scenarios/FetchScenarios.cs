@@ -444,7 +444,7 @@ internal static partial class Scenarios
         new("fetch_scroll_static_bookmark_off", 9, "flex", "portable", context =>
         {
             // SQL_FETCH_BOOKMARK with SQL_ATTR_USE_BOOKMARKS = SQL_UB_OFF is
-            // HY106; bookmarks are out of scope.
+            // HY106 even on a static cursor.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
             context.ExecDirect(stmt, SelectCustomerIds);
@@ -721,13 +721,15 @@ internal static partial class Scenarios
         }),
         new("set_use_bookmarks_on", 9, "flex", "portable", context =>
         {
-            // Bookmarks are out of scope: a defined on value is HYC00.
+            // Decision 12: SQL_UB_VARIABLE (a defined on value) is accepted and
+            // read back; the 8-byte variable bookmark.
             (_, _, IntPtr stmt) = SetupWithStatement(context);
             context.SetStmtAttrValue(
                 stmt,
                 Odbc.SQL_ATTR_USE_BOOKMARKS,
                 Odbc.SQL_UB_VARIABLE,
                 ["return", "sql_state"]);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS);
         }),
         new("set_use_bookmarks_invalid", 9, "flex", "portable", context =>
         {
@@ -1309,6 +1311,247 @@ internal static partial class Scenarios
             context.ExecDirect(stmt, SelectCustomerIds);
             context.Fetch(stmt);
             context.GetData(stmt, 1, Odbc.SQL_C_CHAR, -1, ["return", "sql_state"]);
+        }),
+        new("set_use_bookmarks_fixed", 9, "flex", "portable", context =>
+        {
+            // SQL_UB_FIXED (SQL_UB_ON) is the 4-byte bookmark. The read-back
+            // pins the stored value.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_USE_BOOKMARKS,
+                Odbc.SQL_UB_FIXED,
+                ["return", "sql_state"]);
+            context.GetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS);
+        }),
+        new("set_use_bookmarks_open_cursor", 9, "flex", "portable", context =>
+        {
+            // An open cursor is 24000 before the value check, so a defined on
+            // value and an undefined one both fail the same way.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_USE_BOOKMARKS,
+                Odbc.SQL_UB_VARIABLE,
+                ["return", "sql_state"]);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_USE_BOOKMARKS,
+                99,
+                ["return", "sql_state"]);
+        }),
+        new("set_use_bookmarks_prepared", 9, "flex", "portable", context =>
+        {
+            // A prepared statement is HY011 for the bookmark attribute.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.Prepare(stmt, SelectCustomerIds);
+            context.SetStmtAttrValue(
+                stmt,
+                Odbc.SQL_ATTR_USE_BOOKMARKS,
+                Odbc.SQL_UB_VARIABLE,
+                ["return", "sql_state"]);
+        }),
+        new("bind_bookmark_off", 9, "flex", "portable", context =>
+        {
+            // Column 0 with bookmarks off is 07009.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.BindCol(stmt, 0, Odbc.SQL_C_BINARY, 8, match: ["return", "sql_state"]);
+        }),
+        new("bind_bookmark_variable_target_mismatch", 9, "flex", "portable", context =>
+        {
+            // A variable bookmark requires SQL_C_VARBOOKMARK (SQL_C_BINARY);
+            // the fixed target is 07006.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.BindCol(stmt, 0, Odbc.SQL_C_ULONG, 4, match: ["return", "sql_state"]);
+        }),
+        new("bind_bookmark_fixed_target_mismatch", 9, "flex", "portable", context =>
+        {
+            // A fixed bookmark requires SQL_C_BOOKMARK (SQL_C_ULONG); the
+            // variable target is 07006.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_FIXED);
+            context.BindCol(stmt, 0, Odbc.SQL_C_BINARY, 8, match: ["return", "sql_state"]);
+        }),
+        new("bind_bookmark_variable_short_length", 9, "flex", "portable", context =>
+        {
+            // SQLBindCol accepts a short buffer; SQLFetchScroll is HY090 when a
+            // variable bookmark column is bound to a buffer shorter than the
+            // bookmark's maximum length (reference SQLFetchScroll HY090).
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.BindCol(stmt, 0, Odbc.SQL_C_BINARY, 7, match: ["return"]);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_NEXT,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("bind_bookmark_variable_forward_only", 9, "flex", "portable", context =>
+        {
+            // A forward-only cursor has no static snapshot: the bound bookmark
+            // cell is SQL_NULL_DATA and no bookmark is available.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.BindCol(stmt, 0, Odbc.SQL_C_BINARY, 8);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt, match: ["return", "result"]);
+        }),
+        new("fetch_scroll_static_bookmark_roundtrip", 9, "flex", "portable", context =>
+        {
+            // Bind column 0, fetch the first row to obtain the driver's own
+            // bookmark, then point SQL_ATTR_FETCH_BOOKMARK_PTR at that cell and
+            // fetch by it. The bookmark bytes are driver-defined, so only the
+            // bound indicator is matched; the row is proven by SQLGetData.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.SetStmtAttrRowsFetchedPtr(stmt);
+            context.SetStmtAttrRowStatusPtr(stmt);
+            context.BindCol(stmt, 0, Odbc.SQL_C_BINARY, 8);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.SetStmtAttrFetchBookmarkPtrFromColumn(stmt, 0);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                0,
+                match: ["return", "sql_state", "result"],
+                recordBindings: false);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 32, ["return", "result"]);
+        }),
+        new("fetch_scroll_static_bookmark_offset", 9, "flex", "portable", context =>
+        {
+            // The new rowset starts at the bookmark plus FetchOffset. Rowset 2:
+            // bookmark row 1 plus offset 1 starts at row 2.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_ROW_ARRAY_SIZE, 2);
+            context.BindCol(stmt, 0, Odbc.SQL_C_BINARY, 8);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(stmt, Odbc.SQL_FETCH_NEXT, 0, match: ["return", "result"]);
+            context.SetStmtAttrFetchBookmarkPtrFromColumn(stmt, 0);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                1,
+                match: ["return", "sql_state"],
+                recordBindings: false);
+            context.GetData(stmt, 1, Odbc.SQL_C_CHAR, 32, ["return", "result"]);
+        }),
+        new("fetch_scroll_static_bookmark_null_ptr", 9, "flex", "portable", context =>
+        {
+            // A null SQL_ATTR_FETCH_BOOKMARK_PTR is HY111.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_static_bookmark_zero", 9, "flex", "portable", context =>
+        {
+            // Bookmark 0 is not a row: HY111.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.SetStmtAttrFetchBookmarkPtrValue(stmt, 0);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_static_bookmark_out_of_range", 9, "flex", "portable", context =>
+        {
+            // A bookmark past the static snapshot is HY111.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.SetStmtAttrFetchBookmarkPtrValue(stmt, 99);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("fetch_scroll_static_bookmark_forward_only", 9, "flex", "portable", context =>
+        {
+            // BOOKMARK on a forward-only cursor is HY106 even with bookmarks on.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.SetStmtAttrFetchBookmarkPtrValue(stmt, 1);
+            context.FetchScroll(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_data_bookmark_variable", 9, "flex", "portable", context =>
+        {
+            // SQLGetData(0) with SQL_C_VARBOOKMARK (SQL_C_BINARY) reads the
+            // positioned row's bookmark. The bytes are driver-defined, so only
+            // the call outcome is asserted.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 0, Odbc.SQL_C_BINARY, 8, ["return", "sql_state"]);
+        }),
+        new("get_data_bookmark_wrong_target", 9, "flex", "portable", context =>
+        {
+            // A variable bookmark read as SQL_C_CHAR is HY003.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_VARIABLE);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt, match: ["return"]);
+            context.GetData(stmt, 0, Odbc.SQL_C_CHAR, 8, ["return", "sql_state"]);
+        }),
+        new("get_data_bookmark_off", 9, "flex", "portable", context =>
+        {
+            // SQLGetData(0) with bookmarks off is 07009.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.Fetch(stmt);
+            context.GetData(stmt, 0, Odbc.SQL_C_BINARY, 8, ["return", "sql_state"]);
+        }),
+        new("extended_fetch_bookmark_invalid", 9, "flex", "portable", context =>
+        {
+            // SQLExtendedFetch's fixed bookmark 0 is invalid: HY111. The 2.x
+            // entrypoint takes the bookmark by value and does not read
+            // SQL_ATTR_FETCH_BOOKMARK_PTR.
+            (_, _, IntPtr stmt) = SetupWithStatement(context);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_CURSOR_TYPE, Odbc.SQL_CURSOR_STATIC);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ATTR_USE_BOOKMARKS, Odbc.SQL_UB_FIXED);
+            context.SetStmtAttrValue(stmt, Odbc.SQL_ROWSET_SIZE, 1);
+            context.ExecDirect(stmt, SelectCustomerIds);
+            context.ExtendedFetch(
+                stmt,
+                Odbc.SQL_FETCH_BOOKMARK,
+                0,
+                match: ["return", "sql_state"]);
+        }),
+        new("get_info_bookmark_support", 9, "flex", "portable", context =>
+        {
+            // The bookmark capability bits are reference-defined; SQL Server's
+            // SQL_STATIC_CURSOR_ATTRIBUTES1 and SQL_BOOKMARK_PERSISTENCE values
+            // are driver-specific, so only the calls' success is matched.
+            (_, IntPtr dbc) = Setup(context);
+            context.GetInfo(dbc, Odbc.SQL_STATIC_CURSOR_ATTRIBUTES1, sizeof(uint), match: ["return"]);
+            context.GetInfo(dbc, Odbc.SQL_FETCH_DIRECTION, sizeof(uint), match: ["return"]);
+            context.GetInfo(dbc, Odbc.SQL_BOOKMARK_PERSISTENCE, sizeof(uint), match: ["return"]);
         }),
     ];
 

@@ -71,6 +71,9 @@ internal static class Odbc
     internal const short SQL_C_USHORT = -17;
     internal const short SQL_C_SLONG = -16;
     internal const short SQL_C_ULONG = -18;
+    // Column 0's fixed-length C target: SQL_C_BOOKMARK is SQL_C_ULONG. The
+    // capture records the canonical alias.
+    internal const short SQL_C_BOOKMARK = SQL_C_ULONG;
     internal const short SQL_C_SBIGINT = -25;
     internal const short SQL_C_UBIGINT = -27;
     internal const short SQL_C_FLOAT = 7;
@@ -109,6 +112,8 @@ internal static class Odbc
     // fetch behavior is pinned before the conversion slices land.
     internal const short SQL_C_DEFAULT = 99;
     internal const short SQL_C_BINARY = -2;
+    // Column 0's variable-length C target: SQL_C_VARBOOKMARK is SQL_C_BINARY.
+    internal const short SQL_C_VARBOOKMARK = SQL_C_BINARY;
     internal const short SQL_C_NUMERIC = 2; // SQL_NUMERIC
     internal const short SQL_C_GUID = -11;
     // The 13 interval C types are 100 + the concise interval code (um/sql.h).
@@ -245,6 +250,9 @@ internal static class Odbc
     // tables, so the values come from um/sql.h. The 3.x cursor-attribute
     // values also come from um/sql.h.
     internal const ushort SQL_FETCH_DIRECTION = 8;
+    // SQL_BOOKMARK_PERSISTENCE (um/sql.h): the SQL_BP_* bitmask of operations
+    // that preserve bookmarks.
+    internal const ushort SQL_BOOKMARK_PERSISTENCE = 82;
     internal const ushort SQL_CURSOR_COMMIT_BEHAVIOR = 23;
     internal const ushort SQL_CURSOR_ROLLBACK_BEHAVIOR = 24;
     internal const ushort SQL_SCROLL_CONCURRENCY = 43;
@@ -302,6 +310,7 @@ internal static class Odbc
     internal const int SQL_ROWSET_SIZE = 9;
     internal const int SQL_ATTR_USE_BOOKMARKS = 12;
     internal const int SQL_ATTR_ROW_NUMBER = 14;
+    internal const int SQL_ATTR_FETCH_BOOKMARK_PTR = 16;
     internal const int SQL_ATTR_ROW_BIND_OFFSET_PTR = 23;
     internal const int SQL_ATTR_ROW_STATUS_PTR = 25;
     internal const int SQL_ATTR_ROWS_FETCHED_PTR = 26;
@@ -318,6 +327,8 @@ internal static class Odbc
     internal const int SQL_CONCUR_VALUES = 4;
     internal const int SQL_UB_OFF = 0;
     internal const int SQL_UB_ON = 1;
+    // SQL_UB_FIXED is the ODBC 2.x name for SQL_UB_ON.
+    internal const int SQL_UB_FIXED = SQL_UB_ON;
     internal const int SQL_UB_VARIABLE = 2;
     internal const int SQL_NONSCROLLABLE = 0;
     internal const int SQL_SCROLLABLE = 1;

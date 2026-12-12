@@ -31,7 +31,7 @@ use crate::functions::{
     SQL_FALSE, SQL_TRUE, sql_func_exists,
 };
 use crate::{
-    BoundValue, DriverApi, FilterArg, ParameterValuePointer, SQL_ATTR_APP_PARAM_DESC,
+    BoundValue, DriverApi, FetchBookmarkSource, FilterArg, ParameterValuePointer, SQL_ATTR_APP_PARAM_DESC,
     SQL_ATTR_APP_ROW_DESC, SQL_ATTR_CONCURRENCY, SQL_ATTR_CURSOR_SCROLLABLE,
     SQL_ATTR_CURSOR_SENSITIVITY, SQL_ATTR_CURSOR_TYPE, SQL_ATTR_IMP_PARAM_DESC,
     SQL_ATTR_IMP_ROW_DESC, SQL_ATTR_MAX_ROWS, SQL_ATTR_ROW_ARRAY_SIZE, SQL_ATTR_ROW_BIND_TYPE,
@@ -556,6 +556,74 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "put_data_null_then_data",
         "capture deviation: the second SQLPutData after a SQL_NULL_DATA chunk returns SQL_NEED_DATA on SQLSRV32; the reference defines HY020, which the host follows (docs/deferred.md)",
+    ),
+    (
+        "set_use_bookmarks_on",
+        "pending Phase 9 static-cursor bookmark implementation: the mock sidecar does not yet advertise bookmark support",
+    ),
+    (
+        "set_use_bookmarks_fixed",
+        "pending Phase 9 static-cursor bookmark implementation: the mock sidecar does not yet advertise bookmark support",
+    ),
+    (
+        "set_use_bookmarks_open_cursor",
+        "capture deviation: SQLSRV32 returns HY024 for an invalid value on an open cursor; the host follows ADR 0010 decision 12 and returns 24000 before the value check (docs/deferred.md)",
+    ),
+    (
+        "bind_bookmark_off",
+        "capture deviation: SQLSRV32 accepts SQLBindCol(0) with bookmarks off; the host returns 07009 for column 0 per the plan (docs/deferred.md)",
+    ),
+    (
+        "bind_bookmark_variable_target_mismatch",
+        "pending Phase 9 bookmark implementation; capture deviation: SQLSRV32 returns HY003 where the reference and decision 12 require 07006 for a wrong column-0 C target (docs/deferred.md)",
+    ),
+    (
+        "bind_bookmark_fixed_target_mismatch",
+        "pending Phase 9 bookmark implementation; capture deviation: SQLSRV32 returns HY003 where the reference and decision 12 require 07006 for a wrong column-0 C target (docs/deferred.md)",
+    ),
+    (
+        "bind_bookmark_variable_short_length",
+        "pending Phase 9 bookmark implementation; capture deviation: SQLSRV32 returns 22001 when the bound variable-bookmark buffer is shorter than the bookmark maximum, the reference requires HY090 (docs/deferred.md)",
+    ),
+    (
+        "bind_bookmark_variable_forward_only",
+        "pending Phase 9 bookmark implementation; capture deviation: SQLSRV32 returns 07009 at fetch on a forward-only cursor, decision 12 writes SQL_NULL_DATA (docs/deferred.md)",
+    ),
+    (
+        "fetch_scroll_static_bookmark_roundtrip",
+        "pending Phase 9 static-cursor bookmark implementation",
+    ),
+    (
+        "fetch_scroll_static_bookmark_offset",
+        "pending Phase 9 static-cursor bookmark implementation",
+    ),
+    (
+        "fetch_scroll_static_bookmark_null_ptr",
+        "pending Phase 9 static-cursor bookmark implementation",
+    ),
+    (
+        "fetch_scroll_static_bookmark_zero",
+        "pending Phase 9 static-cursor bookmark implementation",
+    ),
+    (
+        "fetch_scroll_static_bookmark_out_of_range",
+        "pending Phase 9 static-cursor bookmark implementation",
+    ),
+    (
+        "fetch_scroll_static_bookmark_forward_only",
+        "pending Phase 9 bookmark implementation; capture deviation: SQLSRV32 validates the literal bookmark and returns HY111 before the forward-only gate, the host returns HY106 per ADR 0010 decision 12 (docs/deferred.md)",
+    ),
+    (
+        "get_data_bookmark_variable",
+        "pending Phase 9 static-cursor bookmark implementation",
+    ),
+    (
+        "get_data_bookmark_wrong_target",
+        "pending Phase 9 bookmark implementation; capture deviation: SQLSRV32 returns 07006 where the reference's SQLGetData HY003 applies to a non-bookmark C target on column 0 (docs/deferred.md)",
+    ),
+    (
+        "extended_fetch_bookmark_invalid",
+        "pending Phase 9 static-cursor bookmark implementation",
     ),
 ];
 
@@ -1549,6 +1617,23 @@ fn execute_step(
                         let offset = isize::try_from(offset)
                             .map_err(|_| format!("step '{}': offset is outside isize", step.id))?;
                         driver.set_stmt_attr_row_bind_offset_ptr(handle, offset)
+                    }
+                    "fetchBookmark" => {
+                        let column = arg_u64(step, "column")?;
+                        let column = u16::try_from(column).map_err(|_| {
+                            format!("step '{}': column is outside SQLUSMALLINT", step.id)
+                        })? as SQLUSMALLINT;
+                        driver.set_stmt_attr_fetch_bookmark_ptr(
+                            handle,
+                            FetchBookmarkSource::Column(column),
+                        )
+                    }
+                    "fetchBookmarkValue" => {
+                        let bookmark = arg_u64(step, "bookmark")?;
+                        driver.set_stmt_attr_fetch_bookmark_ptr(
+                            handle,
+                            FetchBookmarkSource::Value(bookmark),
+                        )
                     }
                     _ => {
                         let value = match kind.as_str() {
@@ -2885,6 +2970,7 @@ fn statement_attribute_code(name: &str) -> Result<SQLINTEGER, String> {
         "SQL_ATTR_USE_BOOKMARKS" => Ok(SQL_ATTR_USE_BOOKMARKS),
         "SQL_ATTR_ROW_BIND_TYPE" => Ok(SQL_ATTR_ROW_BIND_TYPE),
         "SQL_ATTR_ROW_BIND_OFFSET_PTR" => Ok(crate::SQL_ATTR_ROW_BIND_OFFSET_PTR),
+        "SQL_ATTR_FETCH_BOOKMARK_PTR" => Ok(crate::SQL_ATTR_FETCH_BOOKMARK_PTR),
         "SQL_ATTR_ROW_ARRAY_SIZE" => Ok(SQL_ATTR_ROW_ARRAY_SIZE),
         "SQL_ATTR_ROW_STATUS_PTR" => Ok(crate::SQL_ATTR_ROW_STATUS_PTR),
         "SQL_ATTR_ROWS_FETCHED_PTR" => Ok(crate::SQL_ATTR_ROWS_FETCHED_PTR),
@@ -3088,6 +3174,12 @@ fn bound_value_result(binding: &BoundValue) -> serde_json::Value {
             return serde_json::Value::Object(object);
         }
     }
+    if binding.column == 0 {
+        // A bookmark's bytes and length are driver-defined, so the capture
+        // matches only the indicator. SQL Server and flex-odbc write different
+        // bookmark bytes for the same row.
+        return serde_json::Value::Object(object);
+    }
     if is_character_target(binding.target_type) {
         object.insert(
             "text".to_owned(),
@@ -3248,6 +3340,9 @@ fn info_type_code(name: &str) -> Result<SQLUSMALLINT, String> {
         "SQL_ROW_UPDATES" => Ok(11),
         "SQL_STRING_FUNCTIONS" => Ok(50),
         "SQL_ASYNC_MODE" => Ok(10021),
+        // SQL_BOOKMARK_PERSISTENCE (um/sql.h): the SQL_BP_* bookmark-persistence
+        // bitmask.
+        "SQL_BOOKMARK_PERSISTENCE" => Ok(82),
         "SQL_SCROLL_OPTIONS" => Ok(crate::SQL_SCROLL_OPTIONS),
         "SQL_SCROLL_CONCURRENCY" => Ok(crate::SQL_SCROLL_CONCURRENCY),
         "SQL_FETCH_DIRECTION" => Ok(crate::SQL_FETCH_DIRECTION),
@@ -3334,7 +3429,8 @@ fn get_info_result(
         | crate::SQL_KEYSET_CURSOR_ATTRIBUTES1
         | crate::SQL_KEYSET_CURSOR_ATTRIBUTES2
         | crate::SQL_STATIC_CURSOR_ATTRIBUTES1
-        | crate::SQL_STATIC_CURSOR_ATTRIBUTES2 => {
+        | crate::SQL_STATIC_CURSOR_ATTRIBUTES2
+        | 82 => {
             let value = bytes
                 .get(..4)
                 .map(|bytes| u32::from_le_bytes([bytes[0], bytes[1], bytes[2], bytes[3]]))
@@ -4066,6 +4162,7 @@ mod tests {
                 "get_data_binary_target",
                 "get_data_binary_to_character",
                 "get_data_bit_targets",
+                "get_data_bookmark_off",
                 "get_data_buffer_length_zero",
                 "get_data_by_column",
                 "get_data_char_to_numeric",
@@ -4158,6 +4255,7 @@ mod tests {
                 "get_functions_supported",
                 "get_functions_unsupported",
                 "get_info_active_statements",
+                "get_info_bookmark_support",
                 "get_info_buffer_length_zero",
                 "get_info_cursor_attributes2_crc_bits",
                 "get_info_cursor_attributes_forward_static",
@@ -4387,6 +4485,7 @@ mod tests {
                 "set_stmt_attr_app_descriptor_assignment",
                 "set_stmt_attr_implicit_descriptors_read_only",
                 "set_use_bookmarks_invalid",
+                "set_use_bookmarks_prepared",
                 "sql_column_privileges_after_disconnect",
                 "sql_column_privileges_after_prepare",
                 "sql_column_privileges_all",

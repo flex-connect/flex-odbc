@@ -322,6 +322,18 @@ pub struct BoundValue {
     pub bytes: Vec<u8>,
 }
 
+/// The bookmark cell an application points `SQL_ATTR_FETCH_BOOKMARK_PTR` at.
+/// The variable-length bookmark is driver-defined, so the replay feeds back the
+/// value the driver itself wrote instead of an asserted literal.
+#[derive(Debug, Clone, Copy)]
+pub enum FetchBookmarkSource {
+    /// The retained data buffer bound to this column (column 0 after a fetch).
+    Column(SQLUSMALLINT),
+    /// A little-endian 8-byte cell holding this value. A fixed-length bookmark
+    /// reads its low 4 bytes.
+    Value(u64),
+}
+
 /// One bound column's retained application buffers.
 struct BoundColumn {
     target_type: SQLSMALLINT,
@@ -343,6 +355,9 @@ struct BoundBuffers {
     /// The row-wise bind offset cell per statement, when the application set
     /// `SQL_ATTR_ROW_BIND_OFFSET_PTR`.
     offsets: Mutex<HashMap<usize, Box<isize>>>,
+    /// The bookmark cell per statement, when the application points
+    /// `SQL_ATTR_FETCH_BOOKMARK_PTR` at an explicit value.
+    fetch_bookmarks: Mutex<HashMap<usize, Box<[u8; 8]>>>,
 }
 
 /// Bytes of headroom added to every retained data buffer so a positive
@@ -374,6 +389,10 @@ impl BoundBuffers {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(&(stmt as usize));
+        self.fetch_bookmarks
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .remove(&(stmt as usize));
     }
 
     /// Store the row-wise bind offset cell and return its address for the
@@ -395,6 +414,35 @@ impl BoundBuffers {
             .get(&(stmt as usize))
             .map(|cell| **cell)
             .unwrap_or(0)
+    }
+
+    /// Resolve a `SQL_ATTR_FETCH_BOOKMARK_PTR` source to a retained cell. A
+    /// column source points at that column's bound data buffer, which the
+    /// driver itself filled with the bookmark; the value source stores an
+    /// explicit little-endian 8-byte cell.
+    fn fetch_bookmark_pointer(
+        &self,
+        stmt: SQLHSTMT,
+        source: FetchBookmarkSource,
+    ) -> *mut std::ffi::c_void {
+        match source {
+            FetchBookmarkSource::Column(column) => {
+                let mut columns = self.lock();
+                columns
+                    .get_mut(&(stmt as usize, column))
+                    .map(|entry| entry.data.as_mut_ptr().cast())
+                    .unwrap_or(std::ptr::null_mut())
+            }
+            FetchBookmarkSource::Value(value) => {
+                let mut cell = Box::new(value.to_le_bytes());
+                let pointer = cell.as_mut_ptr().cast();
+                self.fetch_bookmarks
+                    .lock()
+                    .unwrap_or_else(|poisoned| poisoned.into_inner())
+                    .insert(stmt as usize, cell);
+                pointer
+            }
+        }
     }
 
     fn store(
@@ -900,6 +948,15 @@ pub trait DriverApi {
     /// `SQLSetStmtAttr(SQL_ATTR_ROW_BIND_OFFSET_PTR)` with a retained offset
     /// cell initialized to `offset`.
     fn set_stmt_attr_row_bind_offset_ptr(&self, stmt: SQLHSTMT, offset: isize) -> SQLRETURN;
+
+    /// `SQLSetStmtAttr(SQL_ATTR_FETCH_BOOKMARK_PTR)` with a retained bookmark
+    /// cell. A column source feeds back the driver-written bookmark; a value
+    /// source stores an explicit bookmark. Both are driver-defined values.
+    fn set_stmt_attr_fetch_bookmark_ptr(
+        &self,
+        stmt: SQLHSTMT,
+        source: FetchBookmarkSource,
+    ) -> SQLRETURN;
 
     /// `SQLBindParameter`. `value`/`indicator` false pass a null pointer. On
     /// success the harness retains the buffers so the APD pointer fields stay
@@ -1651,6 +1708,15 @@ impl DriverApi for LibraryDriver {
     fn set_stmt_attr_row_bind_offset_ptr(&self, stmt: SQLHSTMT, offset: isize) -> SQLRETURN {
         let pointer = self.bound.set_bind_offset(stmt, offset).cast();
         set_stmt_attr_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR, pointer)
+    }
+
+    fn set_stmt_attr_fetch_bookmark_ptr(
+        &self,
+        stmt: SQLHSTMT,
+        source: FetchBookmarkSource,
+    ) -> SQLRETURN {
+        let pointer = self.bound.fetch_bookmark_pointer(stmt, source);
+        set_stmt_attr_pointer(stmt, SQL_ATTR_FETCH_BOOKMARK_PTR, pointer)
     }
 
     fn bind_parameter(
@@ -3239,6 +3305,25 @@ impl DriverApi for DllDriver {
             (self.set_stmt_attr)(
                 stmt,
                 SQL_ATTR_ROW_BIND_OFFSET_PTR,
+                pointer,
+                0,
+                std::ptr::null_mut(),
+            )
+        }
+    }
+
+    fn set_stmt_attr_fetch_bookmark_ptr(
+        &self,
+        stmt: SQLHSTMT,
+        source: FetchBookmarkSource,
+    ) -> SQLRETURN {
+        let pointer = self.bound.fetch_bookmark_pointer(stmt, source);
+        // SAFETY: the statement handle is live and the pointer is a retained
+        // cell owned by this driver.
+        unsafe {
+            (self.set_stmt_attr)(
+                stmt,
+                SQL_ATTR_FETCH_BOOKMARK_PTR,
                 pointer,
                 0,
                 std::ptr::null_mut(),
