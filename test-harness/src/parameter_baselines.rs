@@ -12,6 +12,9 @@ use std::path::{Path, PathBuf};
 
 use serde::Deserialize;
 
+use crate::convert::types::{
+    SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+};
 use crate::query_baselines::data_dir;
 use crate::{SQLSMALLINT, SQLULEN, SQLUSMALLINT};
 
@@ -55,17 +58,112 @@ fn ordered_by_default() -> bool {
     true
 }
 
+/// A `SQL_TIMESTAMP_STRUCT` value: calendar fields plus billionths of a second.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Timestamp {
+    pub year: i16,
+    pub month: u16,
+    pub day: u16,
+    pub hour: u16,
+    pub minute: u16,
+    pub second: u16,
+    pub fraction: u32,
+}
+
+impl Timestamp {
+    /// Parse `YYYY-MM-DDTHH:MM:SS` with an optional `.fraction`.
+    pub fn parse(text: &str) -> Result<Self, String> {
+        let invalid = || format!("value.timestamp must be YYYY-MM-DDTHH:MM:SS, got {text:?}");
+        let (date, clock) = text.split_once('T').ok_or_else(invalid)?;
+        let mut date_parts = date.split('-');
+        let year = parse_part::<i16>(date_parts.next(), &invalid)?.ok_or_else(invalid)?;
+        let month = parse_part::<u16>(date_parts.next(), &invalid)?.ok_or_else(invalid)?;
+        let day = parse_part::<u16>(date_parts.next(), &invalid)?.ok_or_else(invalid)?;
+        if date_parts.next().is_some() {
+            return Err(invalid());
+        }
+        let (time, fraction) = match clock.split_once('.') {
+            Some((time, digits)) => (time, parse_fraction(digits, &invalid)?),
+            None => (clock, 0),
+        };
+        let mut time_parts = time.split(':');
+        let hour = parse_part::<u16>(time_parts.next(), &invalid)?.ok_or_else(invalid)?;
+        let minute = parse_part::<u16>(time_parts.next(), &invalid)?.ok_or_else(invalid)?;
+        let second = parse_part::<u16>(time_parts.next(), &invalid)?.ok_or_else(invalid)?;
+        if time_parts.next().is_some()
+            || !(0..=9999).contains(&year)
+            || !(1..=12).contains(&month)
+            || !(1..=31).contains(&day)
+            || hour > 23
+            || minute > 59
+            || second > 59
+        {
+            return Err(invalid());
+        }
+        Ok(Self {
+            year,
+            month,
+            day,
+            hour,
+            minute,
+            second,
+            fraction,
+        })
+    }
+
+    /// The 16-byte `SQL_TIMESTAMP_STRUCT` little-endian layout.
+    pub fn to_bytes(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(16);
+        bytes.extend_from_slice(&self.year.to_le_bytes());
+        bytes.extend_from_slice(&self.month.to_le_bytes());
+        bytes.extend_from_slice(&self.day.to_le_bytes());
+        bytes.extend_from_slice(&self.hour.to_le_bytes());
+        bytes.extend_from_slice(&self.minute.to_le_bytes());
+        bytes.extend_from_slice(&self.second.to_le_bytes());
+        bytes.extend_from_slice(&self.fraction.to_le_bytes());
+        bytes
+    }
+}
+
+fn parse_part<T: std::str::FromStr>(
+    part: Option<&str>,
+    invalid: &impl Fn() -> String,
+) -> Result<Option<T>, String> {
+    let Some(part) = part else {
+        return Ok(None);
+    };
+    if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    part.parse().map(Some).map_err(|_| invalid())
+}
+
+fn parse_fraction(digits: &str, invalid: &impl Fn() -> String) -> Result<u32, String> {
+    if digits.is_empty() || digits.len() > 9 || !digits.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(invalid());
+    }
+    let padded = format!("{digits:0<9}");
+    padded.parse().map_err(|_| invalid())
+}
+
 /// A typed C value. The variant names the value's kind so the runner builds the
 /// buffer from the value itself, not from a placeholder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ParameterValue {
     /// Character text: active-code-page bytes for `SQL_C_CHAR` and UTF-16LE for
     /// `SQL_C_WCHAR`.
     Text(String),
+    /// A 32-bit signed integer (`SQL_C_SLONG`).
+    Integer(i32),
+    /// A 64-bit IEEE double (`SQL_C_DOUBLE`).
+    Double(f64),
+    /// A `SQL_TIMESTAMP_STRUCT` (`SQL_C_TYPE_TIMESTAMP`).
+    Timestamp(Timestamp),
 }
 
 impl ParameterValue {
-    fn parse(value: &serde_json::Value) -> Result<Self, String> {
+    /// Parse the fixture's single-variant typed object.
+    pub fn parse(value: &serde_json::Value) -> Result<Self, String> {
         let Some(object) = value.as_object() else {
             return Err("value must be a typed object".to_owned());
         };
@@ -81,13 +179,40 @@ impl ParameterValue {
                 .as_str()
                 .map(|text| Self::Text(text.to_owned()))
                 .ok_or_else(|| "value.text must be a string".to_owned()),
+            "integer" => {
+                let number = payload
+                    .as_i64()
+                    .ok_or_else(|| "value.integer must be a number".to_owned())?;
+                i32::try_from(number)
+                    .map(Self::Integer)
+                    .map_err(|_| format!("value.integer {number} does not fit SQL_C_SLONG"))
+            }
+            "double" => payload
+                .as_f64()
+                .map(Self::Double)
+                .ok_or_else(|| "value.double must be a number".to_owned()),
+            "timestamp" => payload
+                .as_str()
+                .ok_or_else(|| "value.timestamp must be a string".to_owned())
+                .and_then(Timestamp::parse)
+                .map(Self::Timestamp),
             other => Err(format!("unknown value variant '{other}'")),
+        }
+    }
+
+    /// Whether the value's C type matches the binding's `ValueType`.
+    pub fn matches_type(&self, value_type: SQLSMALLINT) -> bool {
+        match self {
+            Self::Text(_) => value_type == SQL_C_CHAR || value_type == SQL_C_WCHAR,
+            Self::Integer(_) => value_type == SQL_C_SLONG,
+            Self::Double(_) => value_type == SQL_C_DOUBLE,
+            Self::Timestamp(_) => value_type == SQL_C_TYPE_TIMESTAMP,
         }
     }
 }
 
 /// A parameter case with its typed bindings.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParameterCase {
     pub name: String,
     pub sql: String,
@@ -98,7 +223,7 @@ pub struct ParameterCase {
 }
 
 /// One input binding for `SQLBindParameter(SQL_PARAM_INPUT)`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ParameterBinding {
     pub number: SQLUSMALLINT,
     pub value_type: SQLSMALLINT,
@@ -335,7 +460,7 @@ mod tests {
     fn unknown_or_ambiguous_value_variants_are_rejected() {
         let unknown = fixture(vec![case(
             "one",
-            vec![binding(1, serde_json::json!({"integer": 3}))],
+            vec![binding(1, serde_json::json!({"binary": "00"}))],
         )]);
         let error = validate(&unknown).expect_err("unknown variant should fail");
         assert!(error.contains("unknown value variant"), "{error}");
@@ -346,6 +471,60 @@ mod tests {
         )]);
         let error = validate(&ambiguous).expect_err("two variants should fail");
         assert!(error.contains("exactly one"), "{error}");
+    }
+
+    #[test]
+    fn typed_numeric_and_timestamp_values_parse() {
+        assert_eq!(
+            ParameterValue::parse(&serde_json::json!({"integer": -7})).expect("integer"),
+            ParameterValue::Integer(-7)
+        );
+        assert_eq!(
+            ParameterValue::parse(&serde_json::json!({"double": 2.5})).expect("double"),
+            ParameterValue::Double(2.5)
+        );
+        assert_eq!(
+            ParameterValue::parse(&serde_json::json!({"timestamp": "2023-01-01T00:00:00"}))
+                .expect("timestamp"),
+            ParameterValue::Timestamp(Timestamp {
+                year: 2023,
+                month: 1,
+                day: 1,
+                hour: 0,
+                minute: 0,
+                second: 0,
+                fraction: 0,
+            })
+        );
+    }
+
+    #[test]
+    fn malformed_timestamps_are_rejected() {
+        for text in [
+            "2023-01-01",
+            "2023-13-01T00:00:00",
+            "2023-01-01T24:00:00",
+            "2023-01-01T00:00:00.1234567890",
+            "not-a-timestamp",
+        ] {
+            let error = ParameterValue::parse(&serde_json::json!({"timestamp": text}))
+                .expect_err("malformed timestamp");
+            assert!(error.contains("timestamp"), "{text}: {error}");
+        }
+    }
+
+    #[test]
+    fn typed_values_require_their_c_type() {
+        assert!(ParameterValue::Integer(0).matches_type(SQL_C_SLONG));
+        assert!(!ParameterValue::Integer(0).matches_type(SQL_C_DOUBLE));
+        assert!(ParameterValue::Double(0.0).matches_type(SQL_C_DOUBLE));
+        assert!(
+            ParameterValue::Timestamp(Timestamp::parse("2023-01-01T00:00:00").unwrap())
+                .matches_type(SQL_C_TYPE_TIMESTAMP)
+        );
+        assert!(ParameterValue::Text(String::new()).matches_type(SQL_C_CHAR));
+        assert!(ParameterValue::Text(String::new()).matches_type(SQL_C_WCHAR));
+        assert!(!ParameterValue::Text(String::new()).matches_type(SQL_C_SLONG));
     }
 
     #[test]

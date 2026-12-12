@@ -80,12 +80,12 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
         "unexpected differences: {:?}",
         diffs(&report)
     );
-    assert_eq!(counts.pass, 220, "the documented PASS count drifted");
+    assert_eq!(counts.pass, 222, "the documented PASS count drifted");
     assert_eq!(
         counts.unasserted, 53,
         "the documented unasserted count drifted"
     );
-    assert_eq!(counts.pending, 8, "the documented PENDING count drifted");
+    assert_eq!(counts.pending, 6, "the documented PENDING count drifted");
 
     // Wide calls that replay through ANSI are labelled with the thunk.
     assert!(
@@ -135,20 +135,21 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
     }
 
     // The PENDING set is the known missing surface for these two sessions.
-    // SQLGetFunctions now dispatches through the direct backend, so the
-    // remaining PENDING surface is the unimplemented attributes and
-    // SQLMoreResults, plus the DM-only connection-pooling attribute.
+    // SQLGetFunctions and SQLMoreResults now dispatch through the direct
+    // backend, so the remaining PENDING surface is the unimplemented
+    // attributes plus the DM-only connection-pooling attribute.
     let pending: BTreeSet<String> = report.pending_functions().into_keys().collect();
-    let expected: BTreeSet<String> = [
-        "SQLMoreResults",
-        "SQLSetConnectAttrW",
-        "SQLSetEnvAttr",
-        "SQLSetStmtAttrW",
-    ]
-    .into_iter()
-    .map(str::to_owned)
-    .collect();
+    let expected: BTreeSet<String> = ["SQLSetConnectAttrW", "SQLSetEnvAttr", "SQLSetStmtAttrW"]
+        .into_iter()
+        .map(str::to_owned)
+        .collect();
     assert_eq!(pending, expected);
+    for session in ["orders", "customers"] {
+        assert!(
+            has_status(&report, session, "SQLMoreResults", Status::Pass),
+            "{session}: SQLMoreResults did not pass"
+        );
+    }
     assert!(
         report.outcomes.iter().any(|outcome| {
             outcome.status == Status::Pass
@@ -169,8 +170,9 @@ fn checked_in_power_bi_import_fixture_replays_against_the_mock() {
         "SQL_ATTR_CONNECTION_POOLING must stay DM-only"
     );
 
-    // The fixture records the functions direct replay still does not dispatch;
-    // a call direct replay dispatches must not be listed.
+    // The fixture records the functions direct replay did not dispatch when it
+    // was extracted; a call direct replay dispatches now must not be reported
+    // as missing, but the recorded fixture set is frozen.
     for function in [
         "SQLColumnsW",
         "SQLForeignKeysW",

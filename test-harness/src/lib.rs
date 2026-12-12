@@ -529,24 +529,38 @@ unsafe fn bind_parameter_retained(
 /// Encode a fixture value for `SQLBindParameter`.
 ///
 /// Character values are the active-code-page bytes plus a NUL for `SQL_C_CHAR`
-/// and UTF-16LE plus a NUL for `SQL_C_WCHAR`. The returned indicator is the byte
-/// length without the terminator; `BufferLength` is `data.len()`, which includes
-/// it.
+/// and UTF-16LE plus a NUL for `SQL_C_WCHAR`; the returned indicator is the byte
+/// length without the terminator, and `BufferLength` is `data.len()`. A fixed C
+/// value is its little-endian representation with the C type's size as the
+/// indicator.
 fn parameter_value_bytes(value: &ParameterValue, value_type: SQLSMALLINT) -> (Vec<u8>, SQLLEN) {
-    let ParameterValue::Text(text) = value;
-    let mut data = if value_type == SQL_C_WCHAR {
-        text.encode_utf16()
-            .flat_map(|unit| unit.to_le_bytes())
-            .collect()
-    } else {
-        encode_ansi(text)
-    };
-    let indicator = data.len() as SQLLEN;
-    data.push(0);
-    if value_type == SQL_C_WCHAR {
-        data.push(0);
+    if !value.matches_type(value_type) {
+        panic!(
+            "SQLBindParameter value {value:?} does not match C type {value_type} \
+             (expected SQL_C_CHAR, SQL_C_WCHAR, SQL_C_SLONG, SQL_C_DOUBLE, or \
+             SQL_C_TYPE_TIMESTAMP)"
+        );
     }
-    (data, indicator)
+    match value {
+        ParameterValue::Text(text) => {
+            let mut data = if value_type == SQL_C_WCHAR {
+                text.encode_utf16()
+                    .flat_map(|unit| unit.to_le_bytes())
+                    .collect()
+            } else {
+                encode_ansi(text)
+            };
+            let indicator = data.len() as SQLLEN;
+            data.push(0);
+            if value_type == SQL_C_WCHAR {
+                data.push(0);
+            }
+            (data, indicator)
+        }
+        ParameterValue::Integer(number) => (number.to_le_bytes().to_vec(), 4),
+        ParameterValue::Double(number) => (number.to_le_bytes().to_vec(), 8),
+        ParameterValue::Timestamp(timestamp) => (timestamp.to_bytes(), 16),
+    }
 }
 
 /// Bind one parameter with its actual value bytes, retaining the buffers on
@@ -6594,11 +6608,33 @@ pub fn run_ok_path<C: LifecycleConfig>(
 #[cfg(test)]
 mod tests {
     use super::BoundBuffers;
+    use super::parameter_value_bytes;
     use super::parse_sidecar_commands;
     use crate::SQLHSTMT;
+    use crate::convert::types::{SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP};
+    use crate::parameter_baselines::{ParameterValue, Timestamp};
 
     fn statement(token: usize) -> SQLHSTMT {
         token as SQLHSTMT
+    }
+
+    #[test]
+    fn fixed_parameter_values_encode_their_c_type() {
+        let (data, indicator) = parameter_value_bytes(&ParameterValue::Integer(-2), SQL_C_SLONG);
+        assert_eq!(data, (-2i32).to_le_bytes());
+        assert_eq!(indicator, 4);
+
+        let (data, indicator) = parameter_value_bytes(&ParameterValue::Double(2.5), SQL_C_DOUBLE);
+        assert_eq!(data, 2.5f64.to_le_bytes());
+        assert_eq!(indicator, 8);
+
+        let timestamp = Timestamp::parse("2023-01-01T00:00:00").expect("timestamp");
+        let (data, indicator) =
+            parameter_value_bytes(&ParameterValue::Timestamp(timestamp), SQL_C_TYPE_TIMESTAMP);
+        assert_eq!(data.len(), 16);
+        assert_eq!(&data[..2], &2023i16.to_le_bytes());
+        assert_eq!(&data[2..4], &1u16.to_le_bytes());
+        assert_eq!(indicator, 16);
     }
 
     #[test]

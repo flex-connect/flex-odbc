@@ -8,16 +8,25 @@ use crate::direct::DirectBackend;
 use crate::dm::DmBackend;
 use crate::fixture::{self, Fixture};
 use crate::replay::{self, Options};
+use crate::scenarios;
 use crate::trace::Trace;
+
+/// The manifest the scenario commands use when `--manifest` is omitted.
+const DEFAULT_MANIFEST: &str = "test-data/power-bi/scenarios.json";
 
 const USAGE: &str = "\
 client-simulator — replay captured ODBC application traces against flex-odbc
 
 Extract a compact fixture from a Windows Driver Manager trace:
   client-simulator extract --trace <SQL.LOG> [--thread <id>]... \
-[--sessions last-import] [--application <name>] [--mode <name>] --out <fixture.json>
+[--sessions last-table-selects] [--application <name>] [--mode <name>] --out <fixture.json>
 
-Replay directly against flex-odbc (no Driver Manager):
+Replay a named scenario from the manifest:
+  client-simulator replay --scenario <name> [--manifest <path>] \
+(--direct --library | --direct --dll <dll>) [--sidecar <cmd>]... \
+[--summary] [--strict] [--check-data]
+
+Replay a fixture directly against flex-odbc (no Driver Manager):
   client-simulator replay --fixture <fixture.json> \
 (--direct --library | --direct --dll <dll>) [--sidecar <cmd>]... \
 [--summary] [--strict] [--check-data]
@@ -26,19 +35,24 @@ Replay through the Windows Driver Manager (opt-in, needs a registered DSN):
   client-simulator replay --fixture <fixture.json> --dm --dsn <name> \
 [--test-trust-dll <dll> --test-trust-roots <pem>] [--summary] [--strict] [--sample-sql]
 
+List the validated scenarios in the manifest:
+  client-simulator scenarios [--manifest <path>]
+
 With --dm, --test-trust-dll preloads the feature-enabled test DLL and
 --test-trust-roots injects the minted server certificate PEM through the
 ADR 0008 decision 11 seam; both are required together. Without them the driver
 trusts the Windows system store.
 
-Direct mode is hermetic. `--sidecar` defaults to the Rust sample sidecar in
-`target\\debug`. DM mode skips with a clear message when the DSN is not
-registered.";
+Direct mode is hermetic. For --fixture, `--sidecar` defaults to the Rust sample
+sidecar in `target\\debug`; for --scenario it defaults to the mock sidecar
+`target\\debug\\flex-odbc-mock-sidecar.exe`. DM mode skips with a clear message
+when the DSN is not registered.";
 
 /// One parsed command.
 pub enum Command {
     Extract(ExtractArgs),
     Replay(ReplayArgs),
+    Scenarios(ScenariosArgs),
     Help,
 }
 
@@ -51,9 +65,15 @@ pub struct ExtractArgs {
     pub mode: Option<String>,
 }
 
+/// `scenarios` arguments.
+pub struct ScenariosArgs {
+    pub manifest: PathBuf,
+}
+
 /// `replay` arguments.
 pub struct ReplayArgs {
     pub fixture: PathBuf,
+    pub scenario: Option<String>,
     pub dll: Option<PathBuf>,
     pub sidecars: Vec<String>,
     pub summary: bool,
@@ -75,6 +95,7 @@ pub fn run(args: impl Iterator<Item = String>) -> Result<(), String> {
         }
         Command::Extract(args) => extract(args),
         Command::Replay(args) => replay(args),
+        Command::Scenarios(args) => list_scenarios(args),
     }
 }
 
@@ -85,6 +106,7 @@ fn parse(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     match command.as_str() {
         "extract" => parse_extract(args),
         "replay" => parse_replay(args),
+        "scenarios" => parse_scenarios(args),
         "-h" | "--help" | "help" => Ok(Command::Help),
         other => Err(format!("unknown command '{other}'\n\n{USAGE}")),
     }
@@ -114,10 +136,10 @@ fn parse_extract(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
     let trace = trace.ok_or_else(|| format!("extract requires --trace\n\n{USAGE}"))?;
     let out = out.ok_or_else(|| format!("extract requires --out\n\n{USAGE}"))?;
     if let Some(sessions) = &sessions
-        && sessions != "last-import"
+        && sessions != "last-table-selects"
     {
         return Err(format!(
-            "unsupported --sessions value '{sessions}'; only 'last-import' is implemented"
+            "unsupported --sessions value '{sessions}'; only 'last-table-selects' is implemented"
         ));
     }
 
@@ -132,6 +154,8 @@ fn parse_extract(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
 
 fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
     let mut fixture = None;
+    let mut scenario = None;
+    let mut manifest = None;
     let mut direct = false;
     let mut library = false;
     let mut dll = None;
@@ -148,6 +172,8 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--fixture" => fixture = Some(PathBuf::from(value(&mut args, "--fixture")?)),
+            "--scenario" => scenario = Some(value(&mut args, "--scenario")?),
+            "--manifest" => manifest = Some(PathBuf::from(value(&mut args, "--manifest")?)),
             "--direct" => direct = true,
             "--library" => library = true,
             "--dll" => dll = Some(PathBuf::from(value(&mut args, "--dll")?)),
@@ -169,7 +195,14 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
         }
     }
 
-    let fixture = fixture.ok_or_else(|| format!("replay requires --fixture\n\n{USAGE}"))?;
+    if fixture.is_some() && scenario.is_some() {
+        return Err("choose exactly one of --fixture or --scenario".to_owned());
+    }
+    if scenario.is_none() && manifest.is_some() {
+        return Err("--manifest requires --scenario".to_owned());
+    }
+    let manifest = manifest.unwrap_or_else(default_manifest_path);
+    let fixture = resolve_fixture(fixture, scenario.as_deref(), &manifest)?;
     if test_trust_dll.is_some() != test_trust_roots.is_some() {
         return Err("--test-trust-dll and --test-trust-roots must be used together".to_owned());
     }
@@ -204,6 +237,7 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
 
     Ok(Command::Replay(ReplayArgs {
         fixture,
+        scenario,
         dll,
         sidecars,
         summary,
@@ -215,6 +249,42 @@ fn parse_replay(mut args: impl Iterator<Item = String>) -> Result<Command, Strin
         test_trust_dll,
         test_trust_roots,
     }))
+}
+
+fn parse_scenarios(mut args: impl Iterator<Item = String>) -> Result<Command, String> {
+    let mut manifest = None;
+    while let Some(arg) = args.next() {
+        match arg.as_str() {
+            "--manifest" => manifest = Some(PathBuf::from(value(&mut args, "--manifest")?)),
+            "-h" | "--help" => return Ok(Command::Help),
+            other => return Err(format!("unknown scenarios argument '{other}'\n\n{USAGE}")),
+        }
+    }
+    Ok(Command::Scenarios(ScenariosArgs {
+        manifest: manifest.unwrap_or_else(default_manifest_path),
+    }))
+}
+
+/// The manifest path used when `--manifest` is omitted, relative to the
+/// working directory.
+fn default_manifest_path() -> PathBuf {
+    PathBuf::from(DEFAULT_MANIFEST)
+}
+
+/// Resolve `--fixture` or `--scenario`/`--manifest` to the fixture to replay.
+fn resolve_fixture(
+    fixture: Option<PathBuf>,
+    scenario: Option<&str>,
+    manifest: &Path,
+) -> Result<PathBuf, String> {
+    match (fixture, scenario) {
+        (Some(fixture), None) => Ok(fixture),
+        (None, Some(scenario)) => scenarios::resolve(manifest, scenario),
+        (None, None) => Err(format!(
+            "replay requires --fixture or --scenario\n\n{USAGE}"
+        )),
+        (Some(_), Some(_)) => unreachable!("the caller rejects --fixture with --scenario"),
+    }
 }
 
 /// Inject the minted server certificate into the DLL the Driver Manager loads.
@@ -241,9 +311,9 @@ fn extract(args: ExtractArgs) -> Result<(), String> {
     }
 
     let threads = if args.threads.is_empty() {
-        trace.select_import_sessions(&[])?
+        trace.select_sessions(&[])?
     } else {
-        trace.select_import_sessions(&args.threads)?
+        trace.select_sessions(&args.threads)?
     };
     let captured_with =
         fixture::captured_with(&trace, args.application.as_deref(), args.mode.as_deref());
@@ -307,7 +377,11 @@ fn replay(args: ReplayArgs) -> Result<(), String> {
     }
 
     let sidecars = if args.sidecars.is_empty() {
-        vec![default_sidecar()?]
+        if args.scenario.is_some() {
+            vec![default_mock_sidecar()?]
+        } else {
+            vec![default_sidecar()?]
+        }
     } else {
         args.sidecars.clone()
     };
@@ -328,6 +402,30 @@ fn replay(args: ReplayArgs) -> Result<(), String> {
         failed |= report.has_failures(args.strict);
     }
     finish(failed, args.strict)
+}
+
+/// The mock sidecar in `target\debug`, the default for `--scenario` replays.
+fn default_mock_sidecar() -> Result<String, String> {
+    let path = PathBuf::from("target").join("debug").join(format!(
+        "flex-odbc-mock-sidecar{}",
+        std::env::consts::EXE_SUFFIX
+    ));
+    if !path.is_file() {
+        return Err(format!(
+            "{} is missing; build the mock (cargo build -p flex-odbc-test-harness \
+             --bin flex-odbc-mock-sidecar) or pass --sidecar",
+            path.display()
+        ));
+    }
+    Ok(format!("\"{}\"", path.display()))
+}
+
+fn list_scenarios(args: ScenariosArgs) -> Result<(), String> {
+    let scenarios = scenarios::load(&args.manifest)?;
+    for scenario in &scenarios {
+        println!("{}: {}", scenario.name, scenario.fixture.display());
+    }
+    Ok(())
 }
 
 fn default_sidecar() -> Result<String, String> {
@@ -351,5 +449,157 @@ fn finish(failed: bool, strict: bool) -> Result<(), String> {
         Err("replay reported FAIL or DIFF (--strict)".to_owned())
     } else {
         Err("replay reported FAIL".to_owned())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse_args(args: &[&str]) -> Result<Command, String> {
+        parse(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let directory = std::env::temp_dir().join(format!(
+            "flex-odbc-client-simulator-cli-{name}-{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&directory);
+        std::fs::create_dir_all(&directory).expect("create temp dir");
+        directory
+    }
+
+    fn scenario_manifest(directory: &Path) -> PathBuf {
+        std::fs::write(directory.join("fixture.json"), "{}").expect("fixture");
+        let manifest = directory.join("scenarios.json");
+        std::fs::write(
+            &manifest,
+            r#"{"schemaVersion": 1, "scenarios": [
+                {"name": "import", "fixture": "fixture.json"}
+            ]}"#,
+        )
+        .expect("manifest");
+        manifest
+    }
+
+    #[test]
+    fn a_scenario_resolves_its_fixture_from_the_manifest() {
+        let directory = temp_dir("scenario");
+        let manifest = scenario_manifest(&directory);
+        let manifest = manifest.to_str().expect("utf-8 path");
+        let command = parse_args(&[
+            "replay",
+            "--scenario",
+            "import",
+            "--manifest",
+            manifest,
+            "--direct",
+            "--library",
+        ])
+        .expect("scenario replay parses");
+        match command {
+            Command::Replay(args) => {
+                assert_eq!(args.fixture, directory.join("fixture.json"));
+                assert_eq!(args.scenario.as_deref(), Some("import"));
+            }
+            _ => panic!("expected a replay command"),
+        }
+    }
+
+    #[test]
+    fn fixture_and_scenario_are_mutually_exclusive() {
+        let error = parse_args(&[
+            "replay",
+            "--fixture",
+            "one.json",
+            "--scenario",
+            "import",
+            "--direct",
+            "--library",
+        ])
+        .err()
+        .expect("both fixture selectors should fail");
+        assert!(error.contains("exactly one"), "{error}");
+    }
+
+    #[test]
+    fn replay_requires_a_fixture_selector() {
+        let error = parse_args(&["replay", "--direct", "--library"])
+            .err()
+            .expect("no selector should fail");
+        assert!(error.contains("--fixture or --scenario"), "{error}");
+    }
+
+    #[test]
+    fn manifest_requires_a_scenario() {
+        let error = parse_args(&[
+            "replay",
+            "--manifest",
+            "scenarios.json",
+            "--direct",
+            "--library",
+        ])
+        .err()
+        .expect("manifest alone should fail");
+        assert!(error.contains("--manifest requires --scenario"), "{error}");
+    }
+
+    #[test]
+    fn scenario_listing_uses_the_requested_manifest() {
+        let directory = temp_dir("list");
+        let manifest = scenario_manifest(&directory);
+        let manifest = manifest.to_str().expect("utf-8 path");
+        match parse_args(&["scenarios", "--manifest", manifest]).expect("list parses") {
+            Command::Scenarios(args) => assert_eq!(args.manifest, PathBuf::from(manifest)),
+            _ => panic!("expected a scenarios command"),
+        }
+    }
+
+    #[test]
+    fn unknown_scenario_names_fail_with_the_known_list() {
+        let directory = temp_dir("unknown");
+        let manifest = scenario_manifest(&directory);
+        let error = parse_args(&[
+            "replay",
+            "--scenario",
+            "missing",
+            "--manifest",
+            manifest.to_str().expect("utf-8 path"),
+            "--direct",
+            "--library",
+        ])
+        .err()
+        .expect("unknown scenario should fail");
+        assert!(error.contains("no scenario named 'missing'"), "{error}");
+        assert!(error.contains("import"), "{error}");
+    }
+
+    #[test]
+    fn the_sessions_option_names_the_table_select_heuristic() {
+        let command = parse_args(&[
+            "extract",
+            "--trace",
+            "trace.log",
+            "--out",
+            "fixture.json",
+            "--sessions",
+            "last-table-selects",
+        ])
+        .expect("last-table-selects is accepted");
+        assert!(matches!(command, Command::Extract(_)));
+
+        let error = parse_args(&[
+            "extract",
+            "--trace",
+            "trace.log",
+            "--out",
+            "fixture.json",
+            "--sessions",
+            "last-import",
+        ])
+        .err()
+        .expect("the old value is gone");
+        assert!(error.contains("last-table-selects"), "{error}");
     }
 }

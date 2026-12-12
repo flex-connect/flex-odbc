@@ -10,6 +10,8 @@ use std::path::Path;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 
+use flex_odbc_test_harness::convert::types::{SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP};
+
 use crate::direct;
 use crate::trace::{self, Call, Trace};
 
@@ -25,6 +27,26 @@ pub const ORDERS_SAMPLE_SQL: &str = "select order_id, customer_id, revenue, \
 /// query.
 pub const CUSTOMERS_SAMPLE_SQL: &str = "select customer_id, name, country, \
     created_at, credit_limit, active, rating from customers order by customer_id";
+
+/// The sample catalog's full column list for each table, in capture order.
+const ORDERS_COLUMNS: &[&str] = &[
+    "order_id",
+    "customer_id",
+    "revenue",
+    "order_ts",
+    "discount_rate",
+    "quantity",
+    "paid",
+];
+const CUSTOMERS_COLUMNS: &[&str] = &[
+    "customer_id",
+    "name",
+    "country",
+    "created_at",
+    "credit_limit",
+    "active",
+    "rating",
+];
 
 /// A captured application session, replayed in fixture order.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -132,6 +154,25 @@ pub struct Args {
     pub target_type: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub target_type_name: Option<String>,
+    /// The 1-based `SQLBindParameter` parameter number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameter: Option<u16>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_output_type: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub input_output_type_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_type: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value_type_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameter_type: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub parameter_type_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_size: Option<i64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub decimal_digits: Option<i32>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub buffer_length: Option<i64>,
     /// The `StringLength` argument for attribute calls.
@@ -274,10 +315,70 @@ impl Fixture {
                         session.name, step.id
                     ));
                 }
+                if step.call == "SQLBindParameter" {
+                    validate_bind(&session.name, step)?;
+                }
             }
         }
         Ok(())
     }
+}
+
+/// Check a `SQLBindParameter` step's fields and synthesized typed value.
+fn validate_bind(session: &str, step: &Step) -> Result<(), String> {
+    let context = format!("session '{session}' step '{}'", step.id);
+    let parameter = step
+        .args
+        .parameter
+        .ok_or_else(|| format!("{context} has no parameter number"))?;
+    if parameter < 1 {
+        return Err(format!(
+            "{context} parameter number {parameter} is not 1-based"
+        ));
+    }
+    for (name, present) in [
+        ("inputOutputType", step.args.input_output_type.is_some()),
+        ("valueType", step.args.value_type.is_some()),
+        ("parameterType", step.args.parameter_type.is_some()),
+        ("columnSize", step.args.column_size.is_some()),
+        ("decimalDigits", step.args.decimal_digits.is_some()),
+        ("bufferLength", step.args.buffer_length.is_some()),
+    ] {
+        if !present {
+            return Err(format!("{context} has no {name}"));
+        }
+    }
+    let Some(value) = step.args.value.as_ref() else {
+        return Err(format!("{context} has no typed value"));
+    };
+    let Some(object) = value.as_object() else {
+        return Err(format!("{context} value is not a typed object"));
+    };
+    let mut entries = object.iter();
+    let Some((variant, _)) = entries.next() else {
+        return Err(format!("{context} value names no variant"));
+    };
+    if entries.next().is_some() {
+        return Err(format!("{context} value names more than one variant"));
+    }
+    let expected = match step.args.value_type.map(|value| value as i16) {
+        Some(SQL_C_SLONG) => "integer",
+        Some(SQL_C_DOUBLE) => "double",
+        Some(SQL_C_TYPE_TIMESTAMP) => "timestamp",
+        Some(other) => {
+            return Err(format!(
+                "{context} uses unsupported C value type {other}; \
+                 only SQL_C_SLONG, SQL_C_DOUBLE, and SQL_C_TYPE_TIMESTAMP are extracted"
+            ));
+        }
+        None => unreachable!("valueType checked above"),
+    };
+    if variant != expected {
+        return Err(format!(
+            "{context} value variant '{variant}' does not match C value type {expected}"
+        ));
+    }
+    Ok(())
 }
 
 fn validate_symbolic_handle(session: &str, step: &str, handle: Option<&str>) -> Result<(), String> {
@@ -310,17 +411,81 @@ pub fn is_table_select(sql: &str) -> bool {
 }
 
 /// Map a captured Power BI SQL statement to the equivalent sample-catalog
-/// query, if the statement is one of the two imported tables. The original SQL
-/// is never changed; the mapping is only what direct replay executes.
+/// query, if the statement is exactly one of the two imported table loads.
+///
+/// Only the simple import shape maps: a single `SELECT` (optionally `TOP n`) of
+/// the table's complete column list from one three-part quoted name. Analytics
+/// statements — joins, grouping, aggregates, `CONVERT`, `CASE`, `DISTINCT`,
+/// filters, or a different column list — keep their captured SQL so direct
+/// replay sends it to the mock unchanged.
 pub fn sample_sql_for(sql: &str) -> Option<&'static str> {
-    let lower = sql.to_ascii_lowercase();
-    let orders = lower.contains("orders");
-    let customers = lower.contains("customers");
-    match (orders, customers) {
-        (true, false) => Some(ORDERS_SAMPLE_SQL),
-        (false, true) => Some(CUSTOMERS_SAMPLE_SQL),
-        _ => None,
+    let normalized = sql
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .to_ascii_lowercase();
+    if normalized.contains(" join ")
+        || normalized.contains(" group by ")
+        || normalized.contains(" having ")
+        || normalized.contains(" where ")
+        || normalized.contains(" distinct ")
+        || normalized.contains(" convert(")
+        || normalized.contains(" case ")
+        || normalized.starts_with("select case ")
+        || ["count(", "sum(", "avg(", "min(", "max("]
+            .iter()
+            .any(|aggregate| normalized.contains(aggregate))
+    {
+        return None;
     }
+
+    let mut rest = normalized.strip_prefix("select ")?;
+    if let Some(top) = rest.strip_prefix("top ") {
+        let (count, tail) = top.split_once(' ')?;
+        if count.parse::<u32>().is_err() {
+            return None;
+        }
+        rest = tail;
+    }
+    let (columns, from) = rest.split_once(" from ")?;
+    if from.contains(" from ") {
+        return None;
+    }
+    let table = qualified_table(from)?;
+    let expected = match table {
+        "orders" => ORDERS_COLUMNS,
+        "customers" => CUSTOMERS_COLUMNS,
+        _ => return None,
+    };
+    let selected: Vec<&str> = columns
+        .split(',')
+        .map(|column| column.trim().trim_matches('"'))
+        .collect();
+    if selected != expected {
+        return None;
+    }
+    match table {
+        "orders" => Some(ORDERS_SAMPLE_SQL),
+        _ => Some(CUSTOMERS_SAMPLE_SQL),
+    }
+}
+
+/// The table name of a three-part `"<catalog>"."dbo"."<table>"` reference.
+fn qualified_table(from: &str) -> Option<&str> {
+    let mut parts = from.split('.');
+    let catalog = parts.next()?;
+    let schema = parts.next()?;
+    let table = parts.next()?;
+    if parts.next().is_some()
+        || !catalog.starts_with('"')
+        || !catalog.ends_with('"')
+        || catalog.len() < 2
+        || schema != "\"dbo\""
+    {
+        return None;
+    }
+    let table = table.strip_prefix('"')?.strip_suffix('"')?;
+    Some(table)
 }
 
 /// Whether a `SQL_DESC_*` field is character-valued. Anything else is numeric.
@@ -460,7 +625,7 @@ fn session_name(calls: &[&Call], thread: &str, used: &mut HashSet<String>) -> St
             if !matches!(call.function.as_str(), "SQLExecDirect" | "SQLExecDirectW") {
                 return None;
             }
-            let sql = trace::call_sql(call)?;
+            let sql = normalize_sql(&trace::call_sql(call)?);
             let sample = sample_sql_for(&sql)?;
             Some(if sample == ORDERS_SAMPLE_SQL {
                 "orders"
@@ -657,6 +822,27 @@ fn build_step(
                 .and_then(|arg| trace::quoted(&arg.value))
                 .map(|(_, text)| text);
         }
+        "SQLBindParameter" => {
+            args.handle = symbol_for(call, 0, handles);
+            args.parameter = arg_integer(call, 1).and_then(|value| u16::try_from(value).ok());
+            args.input_output_type =
+                arg_integer(call, 2).and_then(|value| i32::try_from(value).ok());
+            args.input_output_type_name = arg_angle_name(call, 2);
+            args.value_type = arg_integer(call, 3).and_then(|value| i32::try_from(value).ok());
+            args.value_type_name = arg_angle_name(call, 3);
+            args.parameter_type = arg_integer(call, 4).and_then(|value| i32::try_from(value).ok());
+            args.parameter_type_name = arg_angle_name(call, 4);
+            args.column_size = arg_integer(call, 5);
+            args.decimal_digits = arg_integer(call, 6).and_then(|value| i32::try_from(value).ok());
+            args.buffer_length = arg_integer(call, 8);
+            let value_type = args.value_type.ok_or_else(|| {
+                format!(
+                    "SQLBindParameter: step {} has no value type; cannot synthesize the bound value",
+                    index + 1
+                )
+            })?;
+            args.value = Some(bind_value(value_type, args.value_type_name.as_deref())?);
+        }
         "SQLFetch" | "SQLMoreResults" | "SQLDisconnect" => {
             args.handle = symbol_for(call, 0, handles);
         }
@@ -675,6 +861,23 @@ fn build_step(
         expect,
     });
     Ok(synthesized)
+}
+
+/// The DM trace records the bound value as `PTR 0x...`, not its contents, so
+/// the extractor synthesizes a representative value by C type. The fixture
+/// notes this in the README as a deviation; the value is not a capture oracle.
+fn bind_value(value_type: i32, name: Option<&str>) -> Result<serde_json::Value, String> {
+    match i16::try_from(value_type) {
+        Ok(SQL_C_SLONG) => Ok(json!({"integer": 0})),
+        Ok(SQL_C_DOUBLE) => Ok(json!({"double": 0.0})),
+        Ok(SQL_C_TYPE_TIMESTAMP) => Ok(json!({"timestamp": "2023-01-01T00:00:00"})),
+        _ => Err(format!(
+            "SQLBindParameter: unsupported C value type {} ({}); \
+             only SQL_C_SLONG, SQL_C_DOUBLE, and SQL_C_TYPE_TIMESTAMP are supported",
+            name.unwrap_or("unknown"),
+            value_type
+        )),
+    }
 }
 
 fn first_handle_arg(call: &Call) -> Option<(u64, &str)> {
@@ -856,6 +1059,7 @@ fn short_id(call: &Call, args: &Args) -> String {
             args.column.unwrap_or(0),
             sanitize(args.target_type_name.as_deref().unwrap_or("target"))
         ),
+        "SQLBindParameter" => format!("bind_parameter_{}", args.parameter.unwrap_or(0)),
         "SQLMoreResults" => "more_results".to_owned(),
         "SQLDisconnect" => "disconnect".to_owned(),
         other => sanitize(other),
@@ -914,21 +1118,60 @@ mod tests {
     }
 
     #[test]
-    fn sample_sql_maps_the_two_import_queries() {
+    fn sample_sql_maps_only_the_exact_import_shapes() {
         assert_eq!(
-            sample_sql_for("select \"order_id\" from \"flex_odbc_test\".\"dbo\".\"orders\""),
+            sample_sql_for(
+                "select \"order_id\",     \"customer_id\",     \"revenue\",     \"order_ts\",     \
+                 \"discount_rate\",     \"quantity\",     \"paid\" \
+                 from \"flex_odbc_test\".\"dbo\".\"orders\""
+            ),
             Some(ORDERS_SAMPLE_SQL)
         );
         assert_eq!(
-            sample_sql_for("select \"customer_id\" from \"flex_odbc_test\".\"dbo\".\"customers\""),
+            sample_sql_for(
+                "select \"customer_id\",     \"name\",     \"country\",     \"created_at\",     \
+                 \"credit_limit\",     \"active\",     \"rating\" \
+                 from \"flex_odbc_test\".\"dbo\".\"customers\""
+            ),
             Some(CUSTOMERS_SAMPLE_SQL)
         );
-        assert_eq!(sample_sql_for("select 1"), None);
-        // A join names both tables, so it is not a single-table mapping.
         assert_eq!(
-            sample_sql_for("select * from customers c join orders o on 1 = 1"),
-            None
+            sample_sql_for(
+                "select top 10 \"order_id\", \"customer_id\", \"revenue\", \"order_ts\", \
+                 \"discount_rate\", \"quantity\", \"paid\" from \"db\".\"dbo\".\"orders\""
+            ),
+            Some(ORDERS_SAMPLE_SQL)
         );
+        assert_eq!(sample_sql_for("select 1"), None);
+    }
+
+    #[test]
+    fn analytics_statements_do_not_map_to_the_sample_catalog() {
+        for sql in [
+            // A subset of the table's columns is not the import shape.
+            "select \"order_id\" from \"flex_odbc_test\".\"dbo\".\"orders\"",
+            // Aggregate.
+            "select count(?) from \"flex_odbc_test\".\"dbo\".\"orders\"",
+            // Group by.
+            "select \"country\" from \"flex_odbc_test\".\"dbo\".\"orders\" group by \"country\"",
+            // Join.
+            "select * from \"flex_odbc_test\".\"dbo\".\"customers\" c join \
+             \"flex_odbc_test\".\"dbo\".\"orders\" o on 1 = 1",
+            // CASE and CONVERT.
+            "select case when 1 = 1 then 1 end from \"flex_odbc_test\".\"dbo\".\"orders\"",
+            "select convert(varchar, 1) from \"flex_odbc_test\".\"dbo\".\"orders\"",
+            // DISTINCT.
+            "select distinct \"country\" from \"flex_odbc_test\".\"dbo\".\"orders\"",
+            // WHERE.
+            "select \"order_id\" from \"flex_odbc_test\".\"dbo\".\"orders\" where 1 = 1",
+            // Two tables without a JOIN keyword.
+            "select * from \"flex_odbc_test\".\"dbo\".\"orders\", \
+             \"flex_odbc_test\".\"dbo\".\"customers\"",
+            // Not catalog-qualified.
+            "select \"order_id\" from \"dbo\".\"orders\"",
+        ] {
+            assert_eq!(sample_sql_for(sql), None, "{sql}");
+        }
     }
 
     #[test]
@@ -948,6 +1191,138 @@ mod tests {
         assert!(is_character_field(18));
         assert!(!is_character_field(2));
         assert!(!is_character_field(1008));
+    }
+
+    fn bind_call(value_type: i32, value_type_name: &str, has_exit: bool) -> Call {
+        Call {
+            process: "test".to_owned(),
+            thread: "1234-5678".to_owned(),
+            function: "SQLBindParameter".to_owned(),
+            line: 1,
+            return_code: has_exit.then_some(0),
+            return_name: has_exit.then(|| "SQL_SUCCESS".to_owned()),
+            args: vec![
+                trace::Arg {
+                    label: "HSTMT".to_owned(),
+                    value: "0x00000000000000aa".to_owned(),
+                },
+                trace::Arg {
+                    label: "UWORD".to_owned(),
+                    value: "1".to_owned(),
+                },
+                trace::Arg {
+                    label: "SWORD".to_owned(),
+                    value: "1 <SQL_PARAM_INPUT>".to_owned(),
+                },
+                trace::Arg {
+                    label: "SWORD".to_owned(),
+                    value: format!("{value_type} <{value_type_name}>"),
+                },
+                trace::Arg {
+                    label: "SWORD".to_owned(),
+                    value: "4 <SQL_INTEGER>".to_owned(),
+                },
+                trace::Arg {
+                    label: "SQLULEN".to_owned(),
+                    value: "10".to_owned(),
+                },
+                trace::Arg {
+                    label: "SWORD".to_owned(),
+                    value: "0".to_owned(),
+                },
+                trace::Arg {
+                    label: "PTR".to_owned(),
+                    value: "0x0000000000001234".to_owned(),
+                },
+                trace::Arg {
+                    label: "SQLLEN".to_owned(),
+                    value: "8".to_owned(),
+                },
+                trace::Arg {
+                    label: "SQLLEN *".to_owned(),
+                    value: "0x0000000000004321 (0)".to_owned(),
+                },
+            ],
+            diagnostics: Vec::new(),
+            has_exit,
+        }
+    }
+
+    fn build_bind(value_type: i32, value_type_name: &str, has_exit: bool) -> Step {
+        let mut handles = HashMap::from([(0xaa, "stmt".to_owned())]);
+        let steps = build_step(
+            &bind_call(value_type, value_type_name, has_exit),
+            0,
+            &mut handles,
+        )
+        .expect("bind step");
+        assert_eq!(steps.len(), 1);
+        steps.into_iter().next().expect("one step")
+    }
+
+    #[test]
+    fn bind_extraction_records_the_fields_and_synthesizes_the_value() {
+        let slong = build_bind(SQL_C_SLONG as i32, "SQL_C_SLONG", true);
+        assert_eq!(slong.call, "SQLBindParameter");
+        assert_eq!(slong.args.handle.as_deref(), Some("stmt"));
+        assert_eq!(slong.args.parameter, Some(1));
+        assert_eq!(slong.args.input_output_type, Some(1));
+        assert_eq!(
+            slong.args.input_output_type_name.as_deref(),
+            Some("SQL_PARAM_INPUT")
+        );
+        assert_eq!(slong.args.value_type_name.as_deref(), Some("SQL_C_SLONG"));
+        assert_eq!(slong.args.parameter_type, Some(4));
+        assert_eq!(
+            slong.args.parameter_type_name.as_deref(),
+            Some("SQL_INTEGER")
+        );
+        assert_eq!(slong.args.column_size, Some(10));
+        assert_eq!(slong.args.decimal_digits, Some(0));
+        assert_eq!(slong.args.buffer_length, Some(8));
+        assert_eq!(slong.args.value, Some(json!({"integer": 0})));
+        assert_eq!(slong.id, "001-bind_parameter_1");
+
+        let double = build_bind(SQL_C_DOUBLE as i32, "SQL_C_DOUBLE", true);
+        assert_eq!(double.args.value, Some(json!({"double": 0.0})));
+
+        let timestamp = build_bind(SQL_C_TYPE_TIMESTAMP as i32, "SQL_C_TYPE_TIMESTAMP", true);
+        assert_eq!(
+            timestamp.args.value,
+            Some(json!({"timestamp": "2023-01-01T00:00:00"}))
+        );
+    }
+
+    #[test]
+    fn bind_extraction_tolerates_a_missing_exit() {
+        let step = build_bind(SQL_C_SLONG as i32, "SQL_C_SLONG", false);
+        assert_eq!(step.expect.return_code, None);
+        assert_eq!(step.args.value, Some(json!({"integer": 0})));
+    }
+
+    #[test]
+    fn bind_extraction_rejects_an_unsupported_c_type() {
+        let mut handles = HashMap::from([(0xaa, "stmt".to_owned())]);
+        let error = build_step(&bind_call(1, "SQL_C_CHAR", true), 0, &mut handles)
+            .expect_err("text binds are not synthesized");
+        assert!(error.contains("SQLBindParameter"), "{error}");
+        assert!(error.contains("SQL_C_CHAR"), "{error}");
+    }
+
+    #[test]
+    fn validation_rejects_a_bind_without_its_fields() {
+        let fixture = Fixture {
+            schema_version: SCHEMA_VERSION,
+            captured_with: CapturedWith::default(),
+            known_missing_functions: Vec::new(),
+            sessions: vec![session("orders", "1234-5678", {
+                let mut step = step("001-bind_parameter_1", "SQLBindParameter");
+                step.args.parameter = Some(0);
+                vec![step]
+            })],
+        };
+        let error = fixture.validate().expect_err("incomplete bind should fail");
+        assert!(error.contains("parameter number"), "{error}");
     }
 
     #[test]

@@ -348,7 +348,8 @@ fn synthetic_trace() -> String {
     trace.push_str(&exec_direct(
         ORDERS,
         stmt_a,
-        "select \"order_id\"\r\nfrom \"flex_odbc_test\".\"dbo\".\"orders\"",
+        "select \"order_id\", \"customer_id\", \"revenue\", \"order_ts\", \"discount_rate\", \
+         \"quantity\", \"paid\"\r\nfrom \"flex_odbc_test\".\"dbo\".\"orders\"",
     ));
     trace.push_str(&num_result_cols(ORDERS, stmt_a, 7));
     trace.push_str(&col_attribute_name(ORDERS, stmt_a));
@@ -406,7 +407,8 @@ fn synthetic_trace() -> String {
     trace.push_str(&exec_direct(
         CUSTOMERS,
         stmt_b,
-        "select \"customer_id\"\r\nfrom \"flex_odbc_test\".\"dbo\".\"customers\"",
+        "select \"customer_id\", \"name\", \"country\", \"created_at\", \"credit_limit\", \
+         \"active\", \"rating\"\r\nfrom \"flex_odbc_test\".\"dbo\".\"customers\"",
     ));
     trace.push_str(&fetch(CUSTOMERS, stmt_b));
     trace.push_str(&get_data(CUSTOMERS, stmt_b, 2, "Alice"));
@@ -425,7 +427,7 @@ fn synthetic_trace() -> String {
 
 fn build() -> Fixture {
     let trace = Trace::parse(&synthetic_trace());
-    let threads = trace.select_import_sessions(&[]).expect("sessions");
+    let threads = trace.select_sessions(&[]).expect("sessions");
     assert_eq!(threads, vec![ORDERS.to_owned(), CUSTOMERS.to_owned()]);
     let captured = fixture::captured_with(&trace, None, None);
     fixture::build(&trace, &threads, captured).expect("fixture")
@@ -530,20 +532,19 @@ fn missing_enter_and_exit_calls_survive_with_the_available_expectation() {
 }
 
 #[test]
-fn unsupported_functions_are_documented_in_the_fixture() {
+fn dispatched_functions_are_not_documented_as_missing() {
     let fixture = build();
-    // SQLGetInfoW dispatches through the ANSI export, so the extractor does
-    // not list it as a missing function.
-    assert!(
-        !fixture
-            .known_missing_functions
-            .contains(&"SQLGetInfoW".to_owned())
-    );
-    assert!(
-        fixture
-            .known_missing_functions
-            .contains(&"SQLMoreResults".to_owned())
-    );
+    // The extractor shares its capability source with replay dispatch, so a
+    // function with a `direct` marker is never recorded as missing.
+    for function in ["SQLGetInfoW", "SQLMoreResults", "SQLGetFunctions"] {
+        assert!(
+            !fixture
+                .known_missing_functions
+                .contains(&function.to_owned()),
+            "{function} is dispatched but recorded as missing"
+        );
+    }
+    assert!(fixture.known_missing_functions.is_empty());
 }
 
 #[test]
@@ -561,7 +562,7 @@ fn dm_only_steps_are_marked() {
 fn explicit_thread_selection_is_honored() {
     let trace = Trace::parse(&synthetic_trace());
     let threads = trace
-        .select_import_sessions(&[CUSTOMERS.to_owned()])
+        .select_sessions(&[CUSTOMERS.to_owned()])
         .expect("thread");
     assert_eq!(threads, vec![CUSTOMERS.to_owned()]);
 }

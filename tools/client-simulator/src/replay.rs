@@ -7,8 +7,10 @@
 
 use std::collections::HashSet;
 
+use flex_odbc_test_harness::parameter_baselines::{ParameterBinding, ParameterValue};
 use flex_odbc_test_harness::{
-    SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NO_DATA, SQLRETURN,
+    SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NO_DATA, SQL_PARAM_INPUT,
+    SQLRETURN,
 };
 
 use crate::backend::{Backend, Handle, success};
@@ -356,6 +358,11 @@ fn dispatch(
                 .ok_or_else(|| format!("{call}: step has no sql"))?;
             Ok(Actual::code(backend.exec_direct(stmt, &sql)))
         }
+        "SQLBindParameter" => {
+            let stmt = handle(state, &step.args.handle)?;
+            let binding = step_binding(step)?;
+            Ok(Actual::code(backend.bind_parameter(stmt, &binding)))
+        }
         "SQLNumResultCols" => {
             let stmt = handle(state, &step.args.handle)?;
             let (return_code, count) = backend.num_result_cols(stmt);
@@ -491,6 +498,62 @@ fn scalar(value: &Option<serde_json::Value>) -> Option<i64> {
     value.as_ref().and_then(serde_json::Value::as_i64)
 }
 
+/// Build the harness binding for a captured `SQLBindParameter` step.
+fn step_binding(step: &Step) -> Result<ParameterBinding, String> {
+    let call = "SQLBindParameter";
+    let parameter = step
+        .args
+        .parameter
+        .ok_or_else(|| format!("{call}: no parameter number"))?;
+    let input_output_type = step
+        .args
+        .input_output_type
+        .ok_or_else(|| format!("{call}: no input/output type"))?;
+    if input_output_type != i32::from(SQL_PARAM_INPUT) {
+        return Err(format!(
+            "{call}: input/output type {input_output_type} is not SQL_PARAM_INPUT"
+        ));
+    }
+    let value_type = step
+        .args
+        .value_type
+        .ok_or_else(|| format!("{call}: no value type"))?;
+    let value_type =
+        i16::try_from(value_type).map_err(|_| format!("{call}: value type is out of range"))?;
+    let parameter_type = step
+        .args
+        .parameter_type
+        .ok_or_else(|| format!("{call}: no parameter type"))?;
+    let parameter_type = i16::try_from(parameter_type)
+        .map_err(|_| format!("{call}: parameter type is out of range"))?;
+    let column_size = step
+        .args
+        .column_size
+        .ok_or_else(|| format!("{call}: no column size"))?;
+    let column_size = usize::try_from(column_size)
+        .map_err(|_| format!("{call}: column size {column_size} is out of range"))?;
+    let decimal_digits = step
+        .args
+        .decimal_digits
+        .ok_or_else(|| format!("{call}: no decimal digits"))?;
+    let decimal_digits = i16::try_from(decimal_digits)
+        .map_err(|_| format!("{call}: decimal digits are out of range"))?;
+    let value = step
+        .args
+        .value
+        .as_ref()
+        .ok_or_else(|| format!("{call}: no typed value"))?;
+    let value = ParameterValue::parse(value).map_err(|error| format!("{call}: {error}"))?;
+    Ok(ParameterBinding {
+        number: parameter,
+        value_type,
+        parameter_type,
+        column_size,
+        decimal_digits,
+        value,
+    })
+}
+
 fn default_handle_symbol(handle_type: i32) -> String {
     match handle_type {
         1 => "env".to_owned(),
@@ -506,9 +569,8 @@ fn diagnostic_target<'a>(call: &str, step: &'a Step) -> Option<(i32, &'a str)> {
         "SQLDriverConnect" | "SQLDriverConnectW" | "SQLDisconnect" | "SQLSetConnectAttrW"
         | "SQLGetInfo" | "SQLGetInfoW" | "SQLGetFunctions" => SQL_HANDLE_DBC,
         "SQLExecDirect" | "SQLExecDirectW" | "SQLNumResultCols" | "SQLColAttribute"
-        | "SQLColAttributeW" | "SQLFetch" | "SQLGetData" | "SQLSetStmtAttrW" | "SQLMoreResults" => {
-            SQL_HANDLE_STMT
-        }
+        | "SQLColAttributeW" | "SQLFetch" | "SQLGetData" | "SQLSetStmtAttrW" | "SQLMoreResults"
+        | "SQLBindParameter" => SQL_HANDLE_STMT,
         _ => return None,
     };
     step.args

@@ -26,7 +26,7 @@ SQLPrepareW
 SQLExecDirect direct
 SQLExecDirectW direct
 SQLExecute
-SQLMoreResults
+SQLMoreResults direct
 SQLFreeStmt
 SQLCloseCursor
 SQLCopyDesc
@@ -42,7 +42,7 @@ SQLFetch direct
 SQLFetchScroll
 SQLExtendedFetch
 SQLBindCol
-SQLBindParameter
+SQLBindParameter direct
 SQLGetData direct
 SQLGetDescField
 SQLGetDescFieldW
