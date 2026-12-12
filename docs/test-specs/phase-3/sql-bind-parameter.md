@@ -321,6 +321,28 @@ a rule of "ignored" means the argument is not validated against that SQL type.
   SQL_DESC_SCALE field of the IPD is set to *DecimalDigits*. For all other data
   types, the *DecimalDigits* argument is ignored."
 
+#### Validation scope
+
+Only the SQL types the mapping bullets above name are validated; for every
+other *ParameterType* both arguments are ignored and must not fail the bind.
+
+- *ColumnSize* is validated only where it maps to `SQL_DESC_LENGTH` (the
+  character, binary, and concise datetime/interval types) or
+  `SQL_DESC_PRECISION` (the exact and approximate numeric types). A mapped
+  value that the IPD field cannot represent is `HY104`.
+- *DecimalDigits* is validated only where it maps to the precision of
+  `SQL_TYPE_TIME`, `SQL_TYPE_TIMESTAMP`, or a seconds-bearing interval type, or
+  to the `SQL_NUMERIC`/`SQL_DECIMAL` scale. A mapped value outside the data
+  source's range is `HY104`.
+- For an ignored (unmapped) type an unrepresentable *ColumnSize* must not fail
+  the bind: the host records a representable placeholder in the APD (the value
+  is unused for that type) and returns `SQL_SUCCESS`. An ignored
+  *DecimalDigits* is likewise not validated.
+
+`SQL_DECIMAL` with `DecimalDigits = -1` and `SQL_VARCHAR` with a *ColumnSize*
+that does not fit `SQLLEN` are the mapped `HY104` cases; `SQL_INTEGER` with
+either argument out of range binds `SQL_SUCCESS`.
+
 ### Converting Data from C to SQL Data Types — input-conversion contract
 
 Verbatim from https://learn.microsoft.com/en-us/sql/odbc/reference/appendixes/converting-data-from-c-to-sql-data-types?view=sql-server-ver17.
@@ -827,8 +849,8 @@ the scenario matched it, SQLSTATE.
 | `bind_parameter_streamed_output_kinds` | flex / portable | `SQL_ERROR` / `HY105` (DM) for both streamed kinds | `PENDING_REPLAY` |
 | `bind_parameter_null_indicator` | flex / portable | `SQL_SUCCESS` (null `StrLen_or_IndPtr`, non-null value) | `PENDING_REPLAY` |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `SQL_SUCCESS` (null value, indicator 9) | `PENDING_REPLAY` |
-| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, DecimalDigits -1) | `PENDING_REPLAY` |
-| `bind_parameter_column_size_ignored_for_integer` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, ColumnSize `SQLULEN` max) | `PENDING_REPLAY` |
+| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, DecimalDigits -1) | golden |
+| `bind_parameter_column_size_ignored_for_integer` | flex / portable | `SQL_SUCCESS` (SQL_INTEGER, ColumnSize `SQLULEN` max) | golden |
 | `bind_parameter_parameter_number_zero` | flex / dm | `SQL_ERROR` / `07009` (DM) | not replayed |
 | `bind_parameter_invalid_kind` | flex / dm | `SQL_ERROR` / `HY105` (DM) | not replayed |
 | `bind_parameter_unknown_value_type` | flex / dm | `SQL_ERROR` / `HY003` (DM) | not replayed |
@@ -863,9 +885,9 @@ only on `return`.
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_NULL_DATA)` | `SQL_SUCCESS` | — | a NULL parameter is bound |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = 9)` | `SQL_ERROR` | `HY009` | host: the reference defines `HY009` only for both null pointers and the capture binds (deviation) |
 | `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_DECIMAL` / `SQL_NUMERIC` / timestamp / interval)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees for SQL_DECIMAL |
-| `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` (reference and capture: ignored) | — | host reports `HY104` for any negative digits (deviation) |
+| `SQLBindParameter(stmt, 1, ..., DecimalDigits = -1, ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` | — | ignored for an unmapped type; the capture binds |
 | `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_VARCHAR)` | `SQL_ERROR` | `HY104` | the captured SQLSRV32 agrees (invalid precision) |
-| `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` (reference and capture: ignored) | — | host reports `HY104` (deviation) |
+| `SQLBindParameter(stmt, 1, ..., ColumnSize` that does not fit `SQLLEN`, `ParameterType = SQL_INTEGER)` | `SQL_SUCCESS` | — | ignored for an unmapped type; the host records a representable APD placeholder; the capture binds |
 | `SQLBindParameter(stmt, 1, SQL_PARAM_INPUT, ..., ParameterValuePtr = null, *StrLen_or_IndPtr = SQL_DATA_AT_EXEC)` | `SQL_SUCCESS` | — | a data-at-execution parameter is bound; executing it is `HYC00` |
 | `SQLNumParams(stmt)` | `SQL_ERROR` | `HY010` | before a successful prepare |
 | `SQLNumParams(stmt)` | `SQL_SUCCESS`, count = the prepared text's marker count | — | prepared |
@@ -940,14 +962,26 @@ only on `return`.
 | `bind_parameter_streamed_output_kinds` | flex / portable | `PENDING_REPLAY`: DM `HY105`, host `HYC00`; the streamed kinds remain unimplemented |
 | `bind_parameter_null_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
 | `bind_parameter_null_value_ordinary_indicator` | flex / portable | `PENDING_REPLAY`: capture binds, host `HY009` |
-| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | `PENDING_REPLAY`: reference/capture ignore it for SQL_INTEGER, host `HY104` |
-| `bind_parameter_column_size_ignored_for_integer` | flex / portable | `PENDING_REPLAY`: reference/capture ignore it for SQL_INTEGER, host `HY104` |
+| `bind_parameter_negative_decimal_digits_ignored` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
+| `bind_parameter_column_size_ignored_for_integer` | flex / portable | golden; replays green once validation is scoped to the mapped types (coder removes the `PENDING_REPLAY` entry) |
 | `bind_parameter_parameter_number_zero` | flex / dm | not replayed |
 | `bind_parameter_invalid_kind` | flex / dm | not replayed |
 | `bind_parameter_unknown_value_type` | flex / dm | not replayed |
 | `bind_parameter_negative_buffer_length` | flex / dm | not replayed |
 | `bind_parameter_null_value_and_indicator` | flex / dm | not replayed |
 
+- **ColumnSize/DecimalDigits validation scope.** This slice validates only the
+  SQL types the reference maps (*ColumnSize* as `SQL_DESC_LENGTH`/`SQL_DESC_PRECISION`,
+  *DecimalDigits* as the time/interval precision or the `SQL_NUMERIC`/`SQL_DECIMAL`
+  scale) and ignores both arguments for every other type; an unrepresentable
+  ignored *ColumnSize* records a representable APD placeholder. The two already
+  captured scenarios `bind_parameter_negative_decimal_digits_ignored` and
+  `bind_parameter_column_size_ignored_for_integer` move from `PENDING_REPLAY`
+  to the golden set; the coder removes those two entries from the harness
+  `PENDING_REPLAY` table in the implementation commit. The mapped `HY104`
+  scenarios (`bind_parameter_negative_decimal_digits_numeric`,
+  `bind_parameter_column_size_out_of_range_character`) stay golden and
+  unchanged. No capture, `REQUIRED_SCENARIOS`, or baseline file changes.
 - **Output-parameter write-back slice.** No capture is added: the execution
   oracle is reference-derived (the SQLExecute output rows and the SQL-to-C
   contract above) and mock-verified. `bind_parameter_output_kind` and
@@ -1092,15 +1126,17 @@ only on `return`.
   non-supporting (`HYC00` at execute before any frame). A sidecar that cannot
   return a value may omit the record, which the host treats as
   `SQL_NULL_DATA`.
-- **`DecimalDigits`/`ColumnSize` are validated even where the reference ignores
-  them.** The reference ignores `DecimalDigits` "for all other data types" and
-  `ColumnSize` for every SQL type not in its two mapping bullets. The capture
-  agrees: `SQLSRV32` binds `SQL_INTEGER` with `DecimalDigits = -1` and with a
-  `ColumnSize` of `SQLULEN` max successfully. This driver reports `HY104` for
-  both, so `bind_parameter_negative_decimal_digits_ignored` and
-  `bind_parameter_column_size_ignored_for_integer` are `PENDING_REPLAY`
-  deviations. For a mapped type both the reference and the capture agree with
-  `HY104` (`SQL_DECIMAL` scale and `SQL_VARCHAR` precision).
+- **`DecimalDigits`/`ColumnSize` validation is scoped to the mapped types
+  (resolved).** The reference ignores `DecimalDigits` "for all other data types"
+  and `ColumnSize` for every SQL type not in its two mapping bullets, and the
+  capture agrees: `SQLSRV32` binds `SQL_INTEGER` with `DecimalDigits = -1` and
+  with a `ColumnSize` of `SQLULEN` max successfully. The host now validates
+  both arguments only for the mapped families (see "Validation scope") and
+  ignores them otherwise; an unrepresentable ignored `ColumnSize` records a
+  representable APD placeholder, and the value is unused. Both captured
+  scenarios are golden, and the mapped `HY104` cases (`SQL_DECIMAL` scale and
+  `SQL_VARCHAR` precision) remain unchanged. This closes the prior deviation;
+  the architect retires the matching `docs/deferred.md` entry.
 - **Driver-Manager-screened SQLSTATEs.** `07009`, `HY009`, and `HY105` are marked
   "(DM)" in the reference. The Driver Manager screens them before the driver for
   DM callers; the host also enforces them directly so direct-FFI callers see the

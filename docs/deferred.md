@@ -2623,7 +2623,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: the ODBC 3.8 streamed parameter kinds still return `HYC00`; they are
   a separate surface from data-at-execution.
 
-### 2026-12-11 — SQLBindParameter validates DecimalDigits/ColumnSize where the reference ignores them — open
+### 2026-12-11 — SQLBindParameter validates DecimalDigits/ColumnSize where the reference ignores them — resolved (2026-12-12, task `3-sql-bind-parameter-validation-scope`)
 - Found by: tester, reconciling the SQL Server capture
 - Observed: a negative `DecimalDigits` is `SQL_ERROR`/`HY104` for every SQL
   type, and a `ColumnSize` that does not fit the descriptor's `SQLLEN` is
@@ -2645,6 +2645,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `bind_parameter_column_size_out_of_range_character`).
 - Needed: validate each argument only for the SQL types that map it. The two
   ignored-type scenarios are `PENDING_REPLAY` (`docs/test-specs/phase-3/sql-bind-parameter.md`).
+- Resolved (2026-12-12, `fix/sqlbindparameter-validation-scope`): the host
+  validates `ColumnSize` and `DecimalDigits` only for the SQL types the
+  reference maps and ignores both for every other type; an unrepresentable
+  ignored `ColumnSize` records a representable APD placeholder in the binding
+  (the value is unused). The two ignored-type scenarios are golden and the
+  mapped `HY104` cases are unchanged. The rule-file half is
+  `docs/agent-changes/sqlbindparameter-validation-rule.md`; the main session
+  applies it and corrects the `.claude/rules/odbc-behavior.md` `SQLBindParameter`
+  bullet, which still states both checks for every type.
 
 ## SQLParamData / SQLPutData (Phase 3)
 
