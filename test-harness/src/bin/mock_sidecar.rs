@@ -1229,6 +1229,7 @@ fn direct_query_page(case: &DirectQueryCase) -> Page {
             .rows
             .iter()
             .map(|values| Row {
+                bookmark: 0,
                 cells: values
                     .iter()
                     .zip(&case.columns)
@@ -1460,6 +1461,11 @@ fn static_snapshot(query: &str, row_limit: u64, max_rows: u32) -> (StaticSnapsho
         let limit = usize::try_from(row_limit).unwrap_or(usize::MAX);
         rows.truncate(limit);
     }
+    // A bookmark is the row's 1-based position in the bounded snapshot
+    // (ADR 0010 decision 12).
+    for (index, row) in rows.iter_mut().enumerate() {
+        row.bookmark = index as u64 + 1;
+    }
     let page = static_page_from_rows(&rows, 0, max_rows);
     (StaticSnapshot { rows }, page)
 }
@@ -1603,6 +1609,7 @@ fn text_cell(text: &str) -> Cell {
 /// One catalog row: NULL catalog, NULL schema, name, type, NULL remarks.
 fn table_row(name: &str) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             null_cell(),
@@ -1832,6 +1839,7 @@ fn optional_integer(value: Option<i64>) -> Cell {
 fn column_row(column: &SampleColumn, ordinal: i64) -> Row {
     let nullable = if column.nullable { 1 } else { 0 };
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             null_cell(),
@@ -1920,6 +1928,7 @@ fn primary_keys_result() -> ResultMeta {
 /// sequence 1, and the primary-key constraint name.
 fn primary_key_row(table: &str, column: &str, pk_name: &str) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             null_cell(),
@@ -1985,6 +1994,7 @@ fn statistics_result() -> ResultMeta {
 /// `TYPE` `SQL_TABLE_STAT`, the table's cardinality, and one page.
 fn statistics_table_row(statistics: &SampleStatistics) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             null_cell(),
@@ -2007,6 +2017,7 @@ fn statistics_table_row(statistics: &SampleStatistics) -> Row {
 /// ascending, with the table's cardinality and one page.
 fn statistics_index_row(statistics: &SampleStatistics) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             null_cell(),
@@ -2086,6 +2097,7 @@ fn special_columns_result() -> ResultMeta {
 /// scope, `SQL_INTEGER` type metadata, and a non-pseudo-column code.
 fn special_column_row(column: &str) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             integer_cell(i64::from(SQL_SCOPE_CURROW)),
             text_cell(column),
@@ -2156,6 +2168,7 @@ fn procedures_result() -> ResultMeta {
 /// `-1` parameter counts, NULL remarks, and the procedure type.
 fn procedure_row(procedure: &SampleProcedure) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             text_cell(procedure.schema),
@@ -2218,6 +2231,7 @@ fn table_privileges_result() -> ResultMeta {
 /// as both grantor and grantee, the privilege, and `IS_GRANTABLE` "YES".
 fn table_privilege_row(table: &str, privilege: &str) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             text_cell("dbo"),
@@ -2260,6 +2274,7 @@ fn column_privileges_result() -> ResultMeta {
 /// `IS_GRANTABLE` "YES".
 fn column_privilege_row(table: &str, column: &str, privilege: &str) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             text_cell("dbo"),
@@ -2382,6 +2397,7 @@ fn procedure_columns_result() -> ResultMeta {
 /// metadata, and `IS_NULLABLE` "NO".
 fn procedure_column_row(procedure: &SampleProcedure) -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             text_cell(procedure.schema),
@@ -2468,6 +2484,7 @@ fn foreign_keys_result() -> ResultMeta {
 /// the `FK_orders_customers`/`PK_customers` constraint names.
 fn foreign_key_row() -> Row {
     Row {
+        bookmark: 0,
         cells: vec![
             null_cell(),
             null_cell(),
@@ -2645,9 +2662,11 @@ fn batch_select_page(query: &str) -> Page {
         "select customer_id, name from customers where customer_id <= 2 order by customer_id" => {
             vec![
                 Row {
+                    bookmark: 0,
                     cells: vec![integer_cell(1), text_cell("Alice")],
                 },
                 Row {
+                    bookmark: 0,
                     cells: vec![integer_cell(2), text_cell("Bob")],
                 },
             ]
@@ -2655,9 +2674,11 @@ fn batch_select_page(query: &str) -> Page {
         "select customer_id from customers where customer_id <= 2 order by customer_id" => {
             vec![
                 Row {
+                    bookmark: 0,
                     cells: vec![integer_cell(1)],
                 },
                 Row {
+                    bookmark: 0,
                     cells: vec![integer_cell(2)],
                 },
             ]
@@ -2666,6 +2687,7 @@ fn batch_select_page(query: &str) -> Page {
         {
             vec![
                 Row {
+                    bookmark: 0,
                     cells: vec![
                         integer_cell(1001),
                         integer_cell(1),
@@ -2673,6 +2695,7 @@ fn batch_select_page(query: &str) -> Page {
                     ],
                 },
                 Row {
+                    bookmark: 0,
                     cells: vec![
                         integer_cell(1002),
                         integer_cell(2),
@@ -2680,6 +2703,7 @@ fn batch_select_page(query: &str) -> Page {
                     ],
                 },
                 Row {
+                    bookmark: 0,
                     cells: vec![
                         integer_cell(1003),
                         integer_cell(3),
@@ -2690,12 +2714,15 @@ fn batch_select_page(query: &str) -> Page {
         }
         "select order_id from orders where order_id <= 1003 order by order_id" => vec![
             Row {
+                bookmark: 0,
                 cells: vec![integer_cell(1001)],
             },
             Row {
+                bookmark: 0,
                 cells: vec![integer_cell(1002)],
             },
             Row {
+                bookmark: 0,
                 cells: vec![integer_cell(1003)],
             },
         ],
@@ -2725,6 +2752,7 @@ fn demo_page(query: &str) -> Page {
         return Page {
             rows: (1..=MANY_ROW_COUNT as i64)
                 .map(|value| Row {
+                    bookmark: 0,
                     cells: vec![integer_cell(value)],
                 })
                 .collect(),
@@ -2749,6 +2777,7 @@ fn demo_page(query: &str) -> Page {
         return Page {
             rows: (0..DEMO_ROW_COUNT)
                 .map(|_| Row {
+                    bookmark: 0,
                     cells: vec![Cell {
                         null: true,
                         ..Default::default()
@@ -2762,6 +2791,7 @@ fn demo_page(query: &str) -> Page {
     if query.contains("select cast(null as int) as nullable_value") {
         return Page {
             rows: vec![Row {
+                bookmark: 0,
                 cells: vec![Cell {
                     null: true,
                     ..Default::default()
@@ -2804,6 +2834,7 @@ fn page_from_typed(values: &[&str], type_code: i32, decimal_digits: i32) -> Page
         rows: values
             .iter()
             .map(|value| Row {
+                bookmark: 0,
                 cells: vec![typed_cell(type_code, decimal_digits, value)],
             })
             .collect(),
@@ -2824,6 +2855,7 @@ fn page_from_rows(rows: &[&[&str]], columns: &[GoldenColumn]) -> Page {
         rows: rows
             .iter()
             .map(|values| Row {
+                bookmark: 0,
                 cells: values
                     .iter()
                     .zip(columns)
@@ -4079,12 +4111,9 @@ fn set_attribute_value(
             _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_NOSCAN value"),
         },
         SQL_ATTR_USE_BOOKMARKS => match value {
-            SQL_UB_OFF => {
+            SQL_UB_OFF | SQL_UB_ON | SQL_UB_VARIABLE => {
                 store.insert(attribute, value);
                 AttributeOutcome::Ok(None)
-            }
-            SQL_UB_ON | SQL_UB_VARIABLE => {
-                AttributeOutcome::Failed("HYC00", "bookmarks are not implemented")
             }
             _ => AttributeOutcome::Failed("HY024", "invalid SQL_ATTR_USE_BOOKMARKS value"),
         },
@@ -4151,7 +4180,9 @@ fn get_attribute_value(store: &HashMap<i32, u64>, attribute: i32) -> AttributeOu
         SQL_ATTR_NOSCAN => AttributeOutcome::Ok(Some(
             store.get(&attribute).copied().unwrap_or(SQL_NOSCAN_OFF),
         )),
-        SQL_ATTR_USE_BOOKMARKS => AttributeOutcome::Ok(Some(SQL_UB_OFF)),
+        SQL_ATTR_USE_BOOKMARKS => {
+            AttributeOutcome::Ok(Some(store.get(&attribute).copied().unwrap_or(SQL_UB_OFF)))
+        }
         SQL_ATTR_ASYNC_ENABLE => AttributeOutcome::Ok(Some(SQL_ASYNC_ENABLE_OFF)),
         SQL_ATTR_KEYSET_SIZE | SQL_ATTR_ENABLE_AUTO_IPD => AttributeOutcome::Ok(Some(0)),
         SQL_ATTR_METADATA_ID => {
@@ -5233,6 +5264,9 @@ impl MockState {
                         // `no-static-cursor` omits the capability so the
                         // unsupported path is testable.
                         supports_static_cursor: mode != "no-static-cursor",
+                        // Bookmarks ride on the static snapshot; both
+                        // `no-static-cursor` and `no-bookmarks` omit them.
+                        supports_bookmarks: mode != "no-static-cursor" && mode != "no-bookmarks",
                         supports_auth_refresh: is_refresh_mode(&mode),
                         // `no-output-parameters` omits the capability so the
                         // unsupported write-back path is testable.
@@ -6394,7 +6428,41 @@ impl MockState {
                     let page = if let Some(cursor) = session.catalog_cursors.get_mut(&key) {
                         cursor.take_page_at(fetch.max_rows, fetch.start_row)
                     } else if let Some(snapshot) = session.static_snapshots.get(&key) {
-                        static_page_from_rows(&snapshot.rows, fetch.start_row, fetch.max_rows)
+                        let total = snapshot.rows.len() as u64;
+                        if fetch.bookmark != 0 {
+                            // A bookmark names a snapshot row; the offset
+                            // moves the rowset start relative to it.
+                            if fetch.bookmark > total {
+                                return Dispatch::new(operation(
+                                    request_id,
+                                    false,
+                                    "HY111",
+                                    "invalid bookmark value",
+                                    fetch.connection_id,
+                                    None,
+                                ));
+                            }
+                            let target = i64::try_from(fetch.bookmark)
+                                .unwrap_or(i64::MAX)
+                                .saturating_add(fetch.bookmark_offset);
+                            if target < 1 {
+                                Page {
+                                    first_row: 0,
+                                    row_count: total,
+                                    ..Default::default()
+                                }
+                            } else if target > total as i64 {
+                                Page {
+                                    first_row: target as u64,
+                                    row_count: total,
+                                    ..Default::default()
+                                }
+                            } else {
+                                static_page_from_rows(&snapshot.rows, target as u64, fetch.max_rows)
+                            }
+                        } else {
+                            static_page_from_rows(&snapshot.rows, fetch.start_row, fetch.max_rows)
+                        }
                     } else {
                         session.pending_fetch.remove(&key).unwrap_or_default()
                     };
@@ -8202,6 +8270,25 @@ mod tests {
         assert_eq!(text_cell_value(&cells[11]), Some("FK_orders_customers"));
         assert_eq!(text_cell_value(&cells[12]), Some("PK_customers"));
         assert_eq!(integer_cell_value(&cells[13]), Some(7));
+    }
+
+    #[test]
+    fn static_snapshot_rows_carry_one_based_bookmarks() {
+        let (snapshot, page) = static_snapshot(
+            "select customer_id from customers order by customer_id",
+            3,
+            2,
+        );
+        assert_eq!(snapshot.rows.len(), 3);
+        assert_eq!(page.rows[0].bookmark, 1);
+        assert_eq!(page.rows[1].bookmark, 2);
+        assert!(page.has_more);
+
+        // A later page keeps the snapshot positions rather than restarting.
+        let page = static_page_from_rows(&snapshot.rows, 3, 2);
+        assert_eq!(page.first_row, 3);
+        assert_eq!(page.rows[0].bookmark, 3);
+        assert!(!page.has_more);
     }
 
     #[test]

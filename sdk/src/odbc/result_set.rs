@@ -45,6 +45,17 @@ pub enum CursorType {
     Static,
 }
 
+/// The effective `SQL_ATTR_USE_BOOKMARKS` mode, snapshotted when the cursor
+/// opens (ADR 0010 decision 12). A static snapshot's bookmark is the row's
+/// 1-based position; the variable form is 8 bytes little-endian and the fixed
+/// form its low 4 bytes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BookmarkMode {
+    Off,
+    Fixed,
+    Variable,
+}
+
 /// The cursor's current rowset position (ADR 0010 decision 4).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RowsetPosition {
@@ -78,8 +89,12 @@ pub enum FetchOrientation {
     Last,
     Absolute(SQLLEN),
     Relative(SQLLEN),
-    /// Valid only with bookmarks on; the driver rejects it with `HY106`.
-    Bookmark,
+    /// `SQL_FETCH_BOOKMARK`: a 1-based snapshot row plus the call's offset.
+    /// Valid only with a static cursor and bookmarks on.
+    Bookmark {
+        bookmark: u64,
+        offset: i64,
+    },
 }
 
 /// Where the reference's positioning rules place the new rowset.
@@ -215,7 +230,24 @@ pub fn resolve_orientation(
             },
             overlap_start: false,
         },
-        FetchOrientation::Bookmark => OrientationOutcome::BeforeStart,
+        FetchOrientation::Bookmark { bookmark, offset } => {
+            // The new rowset starts at the bookmark row plus the call's
+            // offset. A target before the first row is the start of the
+            // result; there is no `01S06` overlap warning for a bookmark.
+            let target = i64::try_from(bookmark)
+                .unwrap_or(i64::MAX)
+                .saturating_add(offset);
+            if target < 1 {
+                OrientationOutcome::BeforeStart
+            } else if target <= last {
+                OrientationOutcome::Start {
+                    start: target as usize,
+                    overlap_start: false,
+                }
+            } else {
+                OrientationOutcome::AfterEnd
+            }
+        }
     }
 }
 
@@ -589,6 +621,9 @@ pub struct ResultSet {
     pub cursor: Cursor,
     /// The cursor type snapshotted when this result set opened.
     pub cursor_type: CursorType,
+    /// The bookmark mode snapshotted when this result set opened (ADR 0010
+    /// decision 12).
+    pub bookmark_mode: BookmarkMode,
     /// The entrypoint family that positioned this cursor (ADR 0010 decision 7).
     pub fetch_mode: FetchMode,
     /// The rows live in the host-built page rather than in a sidecar snapshot.
@@ -606,6 +641,7 @@ impl ResultSet {
             result,
             cursor: Cursor::new(page),
             cursor_type: CursorType::ForwardOnly,
+            bookmark_mode: BookmarkMode::Off,
             fetch_mode: FetchMode::None,
             host_local: false,
         }
@@ -619,6 +655,7 @@ impl ResultSet {
             result,
             cursor,
             cursor_type: CursorType::ForwardOnly,
+            bookmark_mode: BookmarkMode::Off,
             fetch_mode: FetchMode::None,
             host_local: false,
         }
@@ -654,6 +691,7 @@ impl ResultSet {
             result,
             cursor,
             cursor_type,
+            bookmark_mode: BookmarkMode::Off,
             fetch_mode: FetchMode::None,
             host_local: false,
         })
@@ -687,7 +725,20 @@ impl ResultSet {
         };
 
         let column = usize::from(column_number);
-        if column == 0 || column > self.result.columns.len() {
+        if column == 0 {
+            // SAFETY: forwarded from the caller; the same buffer contract as a
+            // regular column.
+            return unsafe {
+                self.get_bookmark_data(
+                    diags,
+                    target_type,
+                    target_value,
+                    buffer_length,
+                    length_or_indicator,
+                )
+            };
+        }
+        if column > self.result.columns.len() {
             diags.set("07009", 0, "Invalid descriptor index");
             return SQL_ERROR;
         }
@@ -865,6 +916,139 @@ impl ResultSet {
         }
     }
 
+    /// Read the bookmark column (column 0) of the current row.
+    ///
+    /// A static snapshot's bookmark is the row's 1-based position, written as
+    /// 8 little-endian bytes for `SQL_UB_VARIABLE` or 4 for `SQL_UB_FIXED`. A
+    /// forward-only cursor has no bookmark, so the cell is `SQL_NULL_DATA`.
+    /// Variable part reads continue with `01004` (ADR 0010 decision 12).
+    ///
+    /// # Safety
+    ///
+    /// `target_value` must be writable for `buffer_length` bytes (variable)
+    /// or the four fixed bytes, and `length_or_indicator` must be null or
+    /// writable.
+    unsafe fn get_bookmark_data(
+        &mut self,
+        diags: &DiagSink,
+        target_type: SQLSMALLINT,
+        target_value: SQLPOINTER,
+        buffer_length: SQLLEN,
+        length_or_indicator: *mut SQLLEN,
+    ) -> SQLRETURN {
+        let mode = self.bookmark_mode;
+        if mode == BookmarkMode::Off {
+            diags.set("07009", 0, "Invalid descriptor index");
+            return SQL_ERROR;
+        }
+        let expected = match mode {
+            BookmarkMode::Variable => SQL_C_VARBOOKMARK,
+            BookmarkMode::Fixed => SQL_C_BOOKMARK,
+            BookmarkMode::Off => unreachable!(),
+        };
+        if target_type != expected {
+            diags.set(
+                "HY003",
+                0,
+                "Program type out of range: column 0 requires the bookmark C type",
+            );
+            return SQL_ERROR;
+        }
+        if buffer_length < 0 {
+            diags.set("HY090", 0, "Invalid string or buffer length");
+            return SQL_ERROR;
+        }
+        if target_value.is_null() {
+            diags.set("HY009", 0, "Invalid use of null pointer");
+            return SQL_ERROR;
+        }
+
+        // A bookmark read is keyed by the marker sentinel so it never collides
+        // with a real column's 0-based index.
+        const BOOKMARK_COLUMN: usize = usize::MAX;
+        let read_state = self.cursor.read_state.as_ref();
+        let same_target = read_state.is_some_and(|state| {
+            state.column == BOOKMARK_COLUMN && state.target_type == target_type
+        });
+        if same_target && read_state.is_some_and(|state| state.consumed) {
+            diags.record_return(SQL_NO_DATA);
+            return SQL_NO_DATA;
+        }
+        let fresh = !same_target;
+
+        let bookmark = if self.cursor_type == CursorType::Static {
+            self.cursor.current_row().map_or(0, |row| row.bookmark)
+        } else {
+            0
+        };
+        if bookmark == 0 {
+            if length_or_indicator.is_null() {
+                diags.set("22002", 0, "Indicator variable required but not supplied");
+                return SQL_ERROR;
+            }
+            // SAFETY: the caller supplies a writable SQLLEN when non-null.
+            unsafe { *length_or_indicator = SQL_NULL_DATA };
+            self.cursor.read_state = Some(ReadState {
+                column: BOOKMARK_COLUMN,
+                target_type,
+                offset: 0,
+                consumed: true,
+            });
+            return SQL_SUCCESS;
+        }
+
+        match mode {
+            BookmarkMode::Variable => {
+                if fresh {
+                    self.cursor.read_state = Some(ReadState {
+                        column: BOOKMARK_COLUMN,
+                        target_type,
+                        offset: 0,
+                        consumed: false,
+                    });
+                }
+                // SAFETY: forwarded from the caller, with the variable-bookmark
+                // buffer contract.
+                unsafe {
+                    write_binary(
+                        &mut self.cursor,
+                        diags,
+                        target_value,
+                        buffer_length,
+                        length_or_indicator,
+                        bookmark.to_le_bytes().to_vec(),
+                        None,
+                        fresh,
+                    )
+                }
+            }
+            BookmarkMode::Fixed => {
+                let bytes = (bookmark as u32).to_le_bytes();
+                // SAFETY: the caller guarantees a writable four-byte fixed
+                // bookmark target.
+                unsafe {
+                    std::ptr::copy_nonoverlapping(
+                        bytes.as_ptr(),
+                        target_value as *mut u8,
+                        bytes.len(),
+                    );
+                }
+                if !length_or_indicator.is_null() {
+                    // SAFETY: as above.
+                    unsafe { *length_or_indicator = bytes.len() as SQLLEN };
+                }
+                self.cursor.read_state = Some(ReadState {
+                    column: BOOKMARK_COLUMN,
+                    target_type,
+                    offset: bytes.len(),
+                    consumed: true,
+                });
+                SQL_SUCCESS
+            }
+            BookmarkMode::Off => unreachable!(),
+        }
+    }
+
     /// Whether `SQLGetData` is blocked by a positioned block rowset.
     ///
     /// The host does not advertise `SQL_GD_BLOCK`, so reading a column while
@@ -896,16 +1080,96 @@ impl ResultSet {
     /// Each binding's target buffer must be writable for the C type's size
     /// (fixed targets) or `BufferLength` bytes (character targets), and a
     /// non-zero indicator address must be writable for an `SQLLEN`.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) unsafe fn write_bound_row(
         &self,
         diags: &DiagSink,
         row: &Row,
         bindings: &[(usize, ColumnBinding)],
+        bookmark: Option<ColumnBinding>,
         bind_type: SQLLEN,
         offset: isize,
         row_index: usize,
     ) -> BoundRow {
         let mut outcome = RowOutcome::Success;
+        // Column 0 is written first when it is bound. A forward-only row has no
+        // bookmark, so its bound cell is `SQL_NULL_DATA` (ADR 0010 decision 12).
+        if let Some(binding) = bookmark {
+            let bookmark_value = if self.cursor_type == CursorType::Static {
+                row.bookmark
+            } else {
+                0
+            };
+            let data_element =
+                binding_element_size(bind_type, binding.target_type, binding.buffer_length, false);
+            let indicator_element =
+                binding_element_size(bind_type, binding.target_type, binding.buffer_length, true);
+            let target_value = bound_address(binding.target_value, offset, data_element, row_index);
+            let indicator = bound_address(binding.indicator, offset, indicator_element, row_index);
+            match self.bookmark_mode {
+                BookmarkMode::Off => {
+                    // The bind is rejected when bookmarks are off, so a stored
+                    // column-0 binding cannot reach a fetch.
+                    diags.set("07009", 0, "Invalid descriptor index");
+                    return BoundRow::FunctionError;
+                }
+                BookmarkMode::Variable | BookmarkMode::Fixed => {
+                    if bookmark_value == 0 {
+                        if indicator == 0 {
+                            diags.push("22002", 0, "Indicator variable required but not supplied");
+                            return BoundRow::Row(RowOutcome::Error);
+                        }
+                        // SAFETY: the application supplied a writable SQLLEN
+                        // indicator for the bound column.
+                        unsafe { (indicator as *mut SQLLEN).write_unaligned(SQL_NULL_DATA) };
+                    } else {
+                        let bytes = match self.bookmark_mode {
+                            BookmarkMode::Variable => bookmark_value.to_le_bytes().to_vec(),
+                            BookmarkMode::Fixed => (bookmark_value as u32).to_le_bytes().to_vec(),
+                            BookmarkMode::Off => unreachable!(),
+                        };
+                        // A fixed bookmark is a 4-byte SQL_C_BOOKMARK cell and,
+                        // like any fixed C target, ignores BufferLength; a
+                        // variable bookmark uses BufferLength as its capacity.
+                        let capacity = match self.bookmark_mode {
+                            BookmarkMode::Variable => {
+                                usize::try_from(binding.buffer_length.max(0)).unwrap_or(0)
+                            }
+                            BookmarkMode::Fixed => 4,
+                            BookmarkMode::Off => unreachable!(),
+                        };
+                        let copied = capacity.min(bytes.len());
+                        if copied > 0 {
+                            // SAFETY: the application guarantees `BufferLength`
+                            // writable bytes for the bound bookmark buffer.
+                            unsafe {
+                                std::ptr::copy_nonoverlapping(
+                                    bytes.as_ptr(),
+                                    target_value as *mut u8,
+                                    copied,
+                                );
+                            }
+                        }
+                        if indicator != 0 {
+                            // SAFETY: as above, for the writable indicator.
+                            unsafe {
+                                (indicator as *mut SQLLEN).write_unaligned(bytes.len() as SQLLEN)
+                            };
+                        }
+                        if copied < bytes.len() {
+                            // A bookmark truncated by a fetch is the reference's
+                            // 22001, not a success-with-info warning.
+                            diags.push(
+                                "22001",
+                                0,
+                                "String data, right truncated: the bookmark buffer is too small",
+                            );
+                            return BoundRow::Row(RowOutcome::Error);
+                        }
+                    }
+                }
+            }
+        }
         for (column_number, binding) in bindings {
             let column_number = *column_number;
             if column_number == 0 || column_number > self.result.columns.len() {
@@ -1627,6 +1891,7 @@ mod tests {
     fn one_cell(kind: value::Kind) -> Page {
         Page {
             rows: vec![Row {
+                bookmark: 0,
                 cells: vec![Cell {
                     null: false,
                     value: Some(Value { kind: Some(kind) }),
@@ -1667,7 +1932,9 @@ mod tests {
             .expect("a positioned row")
             .clone();
         // SAFETY: each test sizes its buffers for its bindings.
-        match unsafe { result_set.write_bound_row(diags, &row, bindings, bind_type, offset, 0) } {
+        match unsafe {
+            result_set.write_bound_row(diags, &row, bindings, None, bind_type, offset, 0)
+        } {
             BoundRow::Row(RowOutcome::Success) => SQL_SUCCESS,
             BoundRow::Row(RowOutcome::SuccessWithInfo) => SQL_SUCCESS_WITH_INFO,
             BoundRow::Row(RowOutcome::Error) | BoundRow::FunctionError => SQL_ERROR,
@@ -1758,6 +2025,7 @@ mod tests {
             text_result(4),
             Page {
                 rows: vec![Row {
+                    bookmark: 0,
                     cells: vec![Cell {
                         null: true,
                         ..Default::default()
@@ -2027,6 +2295,7 @@ mod tests {
             text_result(4),
             Page {
                 rows: vec![Row {
+                    bookmark: 0,
                     cells: vec![Cell {
                         null: true,
                         ..Default::default()
@@ -2085,6 +2354,7 @@ mod tests {
             text_result(4),
             Page {
                 rows: vec![Row {
+                    bookmark: 0,
                     cells: vec![Cell {
                         null: true,
                         ..Default::default()
@@ -2146,6 +2416,7 @@ mod tests {
     fn null_cell_page() -> Page {
         Page {
             rows: vec![Row {
+                bookmark: 0,
                 cells: vec![Cell {
                     null: true,
                     ..Default::default()
@@ -2637,5 +2908,85 @@ mod tests {
         result_set.cursor.set_position(RowsetPosition::At(1));
         assert!(result_set.cursor.take_positioned_row(1).is_some());
         assert_eq!(result_set.cursor.row_number(), 1);
+    }
+
+    #[test]
+    fn bookmark_orientation_starts_at_the_bookmark_plus_its_offset() {
+        // The target row is the bookmark plus the call's offset; a target
+        // before the first row is the start of the result with no overlap
+        // warning, and one past the snapshot is the end.
+        assert_eq!(
+            resolve_orientation(
+                FetchOrientation::Bookmark {
+                    bookmark: 1,
+                    offset: 1
+                },
+                RowsetPosition::BeforeStart,
+                0,
+                2,
+                6,
+            ),
+            OrientationOutcome::Start {
+                start: 2,
+                overlap_start: false
+            }
+        );
+        assert_eq!(
+            resolve_orientation(
+                FetchOrientation::Bookmark {
+                    bookmark: 3,
+                    offset: -5
+                },
+                RowsetPosition::At(2),
+                2,
+                2,
+                6,
+            ),
+            OrientationOutcome::BeforeStart
+        );
+        assert_eq!(
+            resolve_orientation(
+                FetchOrientation::Bookmark {
+                    bookmark: 6,
+                    offset: 1
+                },
+                RowsetPosition::At(2),
+                2,
+                2,
+                6,
+            ),
+            OrientationOutcome::AfterEnd
+        );
+    }
+
+    #[test]
+    fn a_static_snapshot_row_reports_its_bookmark() {
+        let page = Page {
+            rows: vec![
+                Row {
+                    cells: vec![],
+                    bookmark: 1,
+                },
+                Row {
+                    cells: vec![],
+                    bookmark: 2,
+                },
+            ],
+            first_row: 1,
+            row_count: 2,
+            has_more: false,
+        };
+        let mut result_set =
+            ResultSet::with_cursor(result(), page, 0, CursorType::Static).expect("valid page");
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(
+            result_set.cursor.current_row().map(|row| row.bookmark),
+            Some(1)
+        );
+        assert_eq!(result_set.cursor.advance(), CursorStep::Row);
+        assert_eq!(
+            result_set.cursor.current_row().map(|row| row.bookmark),
+            Some(2)
+        );
     }
 }

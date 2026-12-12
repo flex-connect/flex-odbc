@@ -1032,6 +1032,7 @@ mod tests {
             supports_auth_refresh: true,
             supports_output_parameters: true,
             supports_integrated_auth: true,
+            supports_bookmarks: true,
         })
     }
 
@@ -1057,6 +1058,7 @@ mod tests {
                 supports_auth_refresh: false,
                 supports_output_parameters: false,
                 supports_integrated_auth: false,
+                supports_bookmarks: false,
             })),
         })
     }

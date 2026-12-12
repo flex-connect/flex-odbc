@@ -1634,7 +1634,8 @@ internal sealed class ScenarioContext
                 or Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES1
                 or Odbc.SQL_DYNAMIC_CURSOR_ATTRIBUTES2
                 or Odbc.SQL_STRING_FUNCTIONS
-                or Odbc.SQL_ASYNC_MODE => InfoShape.UInteger,
+                or Odbc.SQL_ASYNC_MODE
+                or Odbc.SQL_BOOKMARK_PERSISTENCE => InfoShape.UInteger,
             // SQL_ACTIVE_STATEMENTS and SQL_MAX_CONCURRENT_ACTIVITIES are the
             // same ODBC value (1), so one arm covers both.
             Odbc.SQL_MAX_CONCURRENT_ACTIVITIES
@@ -5138,6 +5139,75 @@ internal sealed class ScenarioContext
     }
 
     /// <summary>
+    /// Point SQL_ATTR_FETCH_BOOKMARK_PTR at the retained data buffer bound to
+    /// <paramref name="column"/>. The application retrieves a bookmark with a
+    /// bound column 0 and then feeds the same cell back to
+    /// SQLFetchScroll(SQL_FETCH_BOOKMARK); the value is driver-defined, so this
+    /// round trip is what makes the scenario portable.
+    /// </summary>
+    internal short SetStmtAttrFetchBookmarkPtrFromColumn(
+        IntPtr statement,
+        ushort column,
+        string[]? match = null)
+    {
+        if (!bindings.TryGetValue(column, out ColumnBinding? binding) || binding is null)
+        {
+            throw new InvalidOperationException(
+                $"column {column} is not bound; cannot set the fetch bookmark pointer");
+        }
+        return Run(
+            "set_stmt_attr",
+            "SQLSetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(Odbc.SQL_ATTR_FETCH_BOOKMARK_PTR)),
+                ("value", "fetchBookmark"),
+                ("column", (int)column)),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLSetStmtAttr(
+                statement,
+                Odbc.SQL_ATTR_FETCH_BOOKMARK_PTR,
+                binding.Data,
+                0),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
+    /// Point SQL_ATTR_FETCH_BOOKMARK_PTR at a retained 8-byte cell holding
+    /// <paramref name="bookmark"/> in little-endian order. The host's variable
+    /// bookmark is 8 bytes and its fixed bookmark is the low 4 bytes; the one
+    /// cell serves both modes.
+    /// </summary>
+    internal short SetStmtAttrFetchBookmarkPtrValue(
+        IntPtr statement,
+        long bookmark,
+        string[]? match = null)
+    {
+        IntPtr buffer = AllocateZeroed(sizeof(long));
+        allocations.Add(buffer);
+        Marshal.WriteInt64(buffer, bookmark);
+        return Run(
+            "set_stmt_attr",
+            "SQLSetStmtAttr",
+            Args(
+                ("handle", NameOf(statement)),
+                ("attribute", StmtAttrName(Odbc.SQL_ATTR_FETCH_BOOKMARK_PTR)),
+                ("value", "fetchBookmarkValue"),
+                ("bookmark", bookmark)),
+            "assert",
+            match ?? ["return", "sql_state"],
+            () => Odbc.SQLSetStmtAttr(
+                statement,
+                Odbc.SQL_ATTR_FETCH_BOOKMARK_PTR,
+                buffer,
+                0),
+            Odbc.SQL_HANDLE_STMT,
+            statement);
+    }
+
+    /// <summary>
     /// Read an integer statement attribute into a zeroed SQLULEN buffer and
     /// record the value. BufferLength and StringLengthPtr are ignored for an
     /// integer attribute.
@@ -5197,7 +5267,8 @@ internal sealed class ScenarioContext
         short orientation,
         nint offset,
         string? id = null,
-        string[]? match = null)
+        string[]? match = null,
+        bool recordBindings = true)
     {
         ScrollState state = ScrollStateFor(statement);
         short returnCode = Odbc.SQL_SUCCESS;
@@ -5213,7 +5284,12 @@ internal sealed class ScenarioContext
             () => returnCode = Odbc.SQLFetchScroll(statement, orientation, offset),
             Odbc.SQL_HANDLE_STMT,
             statement,
-            step => RecordFetchOutputs(step, state, returnCode, applyBindOffset: true));
+            step => RecordFetchOutputs(
+                step,
+                state,
+                returnCode,
+                applyBindOffset: true,
+                recordBindings: recordBindings));
     }
 
     /// <summary>
@@ -5296,7 +5372,8 @@ internal sealed class ScenarioContext
         StepRecord step,
         ScrollState state,
         short returnCode,
-        bool applyBindOffset)
+        bool applyBindOffset,
+        bool recordBindings)
     {
         bool wroteOutputs = Succeeded(returnCode) || returnCode == Odbc.SQL_NO_DATA;
         if (!wroteOutputs)
@@ -5312,7 +5389,7 @@ internal sealed class ScenarioContext
         {
             result["rowStatus"] = ReadRowStatus(state.RowStatusPtr, state.RowArraySize);
         }
-        if (Succeeded(returnCode) && bindings.Count > 0)
+        if (recordBindings && Succeeded(returnCode) && bindings.Count > 0)
         {
             result["bindings"] = BindingResult(applyBindOffset ? state.BindOffset : 0);
         }
@@ -5853,6 +5930,15 @@ internal sealed class ScenarioContext
                 ? Marshal.ReadIntPtr(binding.Indicator + bindOffset).ToInt64()
                 : null;
             entry["indicator"] = indicator;
+            if (binding.Column == 0)
+            {
+                // A bookmark is driver-defined opaque bytes (and its length is
+                // driver-defined too), so only the indicator is portable. The
+                // replay asserts the same indicator without comparing the
+                // bytes, which differ between SQL Server and flex-odbc.
+                values.Add(entry);
+                continue;
+            }
             if (indicator == Odbc.SQL_NULL_DATA)
             {
                 if (IsCharacterTarget(binding.TargetType))
@@ -6799,6 +6885,7 @@ internal sealed class ScenarioContext
             Odbc.SQL_ROWSET_SIZE => "SQL_ROWSET_SIZE",
             Odbc.SQL_ATTR_USE_BOOKMARKS => "SQL_ATTR_USE_BOOKMARKS",
             Odbc.SQL_ATTR_ROW_NUMBER => "SQL_ATTR_ROW_NUMBER",
+            Odbc.SQL_ATTR_FETCH_BOOKMARK_PTR => "SQL_ATTR_FETCH_BOOKMARK_PTR",
             Odbc.SQL_ATTR_ROW_BIND_OFFSET_PTR => "SQL_ATTR_ROW_BIND_OFFSET_PTR",
             Odbc.SQL_ATTR_ROW_STATUS_PTR => "SQL_ATTR_ROW_STATUS_PTR",
             Odbc.SQL_ATTR_ROWS_FETCHED_PTR => "SQL_ATTR_ROWS_FETCHED_PTR",
@@ -6865,6 +6952,7 @@ internal sealed class ScenarioContext
             Odbc.SQL_SCROLL_CONCURRENCY => "SQL_SCROLL_CONCURRENCY",
             Odbc.SQL_SCROLL_OPTIONS => "SQL_SCROLL_OPTIONS",
             Odbc.SQL_ROW_UPDATES => "SQL_ROW_UPDATES",
+            Odbc.SQL_BOOKMARK_PERSISTENCE => "SQL_BOOKMARK_PERSISTENCE",
             Odbc.SQL_STATIC_SENSITIVITY => "SQL_STATIC_SENSITIVITY",
             Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 => "SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1",
             Odbc.SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 => "SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2",

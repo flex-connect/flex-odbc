@@ -285,6 +285,7 @@ fn row(row: &TypeRow) -> Row {
             optional_smallint(row.num_prec_radix),
             optional_smallint(row.interval_precision),
         ],
+        bookmark: 0,
     }
 }
 
@@ -345,7 +346,7 @@ fn is_valid_sql_type(data_type: SQLSMALLINT) -> bool {
 /// driver-specific type is [`TypeInfoError::InvalidType`].
 pub fn get_type_info(data_type: SQLSMALLINT) -> Result<TypeInfo, TypeInfoError> {
     let basic_types = basic_types();
-    let rows = if data_type == SQL_ALL_TYPES {
+    let mut rows: Vec<Row> = if data_type == SQL_ALL_TYPES {
         basic_types.iter().map(row).collect()
     } else if let Some(basic) = basic_types
         .iter()
@@ -357,6 +358,11 @@ pub fn get_type_info(data_type: SQLSMALLINT) -> Result<TypeInfo, TypeInfoError> 
     } else {
         return Err(TypeInfoError::InvalidType(data_type));
     };
+    // A static catalog snapshot reports the same 1-based position bookmarks a
+    // sidecar snapshot does; the host serves the positioning from this page.
+    for (index, catalog_row) in rows.iter_mut().enumerate() {
+        catalog_row.bookmark = index as u64 + 1;
+    }
 
     let row_count = rows.len() as u64;
     Ok(TypeInfo {
@@ -438,6 +444,8 @@ mod tests {
         );
         assert!(!catalog.page.has_more);
         assert_eq!(data_types(&catalog.page), [-9, -7, 3, 4, 8, 12, 93]);
+        let bookmarks: Vec<u64> = catalog.page.rows.iter().map(|row| row.bookmark).collect();
+        assert_eq!(bookmarks, [1, 2, 3, 4, 5, 6, 7]);
     }
 
     #[test]

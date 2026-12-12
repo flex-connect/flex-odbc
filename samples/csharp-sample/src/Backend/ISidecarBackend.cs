@@ -21,6 +21,12 @@ public interface ISidecarBackend
     /// </summary>
     bool SupportsStaticCursor { get; }
 
+    /// <summary>
+    /// Whether this backend can serve bookmark-addressed fetches and report a
+    /// row's 1-based snapshot bookmark. Advertised on the hello reply.
+    /// </summary>
+    bool SupportsBookmarks { get; }
+
     OperationResponse AllocEnv();
     OperationResponse FreeEnv();
     OperationResponse SetEnvAttr(int attribute, long value);
@@ -88,7 +94,9 @@ public interface ISidecarBackend
         ulong connectionId,
         ulong statementId,
         uint maxRows,
-        ulong startRow = 0);
+        ulong startRow = 0,
+        ulong bookmark = 0,
+        long bookmarkOffset = 0);
     /// <summary>
     /// Advance to the next result set or row count of an executed batch,
     /// discarding the current one. A statement with no batch remaining answers

@@ -78,8 +78,17 @@ impl StatementHandler {
         statement_id: u64,
         max_rows: u32,
         start_row: u64,
+        bookmark: u64,
+        bookmark_offset: i64,
     ) -> OperationResponse {
-        backend.fetch_at(connection_id, statement_id, max_rows, start_row)
+        backend.fetch_at(
+            connection_id,
+            statement_id,
+            max_rows,
+            start_row,
+            bookmark,
+            bookmark_offset,
+        )
     }
 
     pub fn more_results<B: Backend>(

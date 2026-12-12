@@ -151,6 +151,8 @@ impl RequestRouter {
                 fetch.statement_id,
                 fetch.max_rows,
                 fetch.start_row,
+                fetch.bookmark,
+                fetch.bookmark_offset,
             ),
             request::Body::MoreResults(more) => StatementHandler::more_results(
                 backend,

@@ -187,6 +187,7 @@ Each is `flex` / `portable`.
 | `extended_fetch_stmt_buffers_not_written` | Only the call's own outputs are written; statement attributes stay untouched | `SQL_ATTR_ROWS_FETCHED_PTR` stays 0 and `SQL_ATTR_ROW_STATUS_PTR` stays zeroed | same |
 | `extended_fetch_bind_offset_ignored` | `SQL_ATTR_ROW_BIND_OFFSET_PTR` is ignored (row-wise binding still applies) | bound `customer_id` 1 is written at the bound pointer, not pointer + 4 | SQLSRV32 applies the offset: data appears at pointer + 4 |
 | `extended_fetch_orientation_errors` | `BOOKMARK` with bookmarks off, `RESUME`, and an undefined orientation are `HY106` | three times `SQL_ERROR`/`HY106` | same |
+| `extended_fetch_bookmark_invalid` | `SQL_FETCH_BOOKMARK` takes the fixed 4-byte bookmark by value from *FetchOffset* (it never reads `SQL_ATTR_FETCH_BOOKMARK_PTR`); 0 is invalid | `SQL_ERROR`/`HY111` | same |
 | `extended_fetch_row_warning_status_success` | A per-row truncation warning yields `SQL_ROW_SUCCESS`; the row group's first diagnostic is `01S01` | `SQL_SUCCESS_WITH_INFO`/`01S01`; warning row status `SQL_ROW_SUCCESS` | `SQL_SUCCESS_WITH_INFO`/`01S01`; statuses [ERROR, SUCCESS] (driver-defined; the result is intentionally not matched) |
 | `extended_fetch_all_rows_error` | Every row errors: 2.x returns `SQL_SUCCESS_WITH_INFO`, not `SQL_ERROR` | `SQL_SUCCESS_WITH_INFO`/`01S01`; statuses [ERROR, ERROR]; `22002` per row | same |
 | `extended_fetch_mixing` | Cannot mix with `SQLFetch`/`SQLFetchScroll` until the cursor is closed | `HY010` after SQLFetch; after close+re-execute a fresh SQLExtendedFetch succeeds and a later SQLFetch is `HY010`; close again | same |
@@ -216,6 +217,12 @@ seven are **auto-pending** with the runner's standard reason ("call
   `sql_state`; the capture's row statuses ([ERROR, SUCCESS]) are driver-defined,
   so flex's `SQL_ROW_SUCCESS` rule is not asserted by the capture. The
   host-only coverage is recorded in `docs/deferred.md`.
+- `PENDING_REPLAY` (1): `extended_fetch_bookmark_invalid` is pending the
+  Phase 9 bookmark implementation (the mock does not yet advertise
+  `supports_bookmarks`); the capture agrees (`HY111`). SQLSRV32 rejects every
+  fixed-bookmark bind (`HY003`), so the successful fixed-bookmark
+  `SQLExtendedFetch` path has no capture and stays host-only coverage in
+  `docs/deferred.md`.
 
 ## Deviations to record
 

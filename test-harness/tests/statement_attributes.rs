@@ -123,7 +123,7 @@ fn statement_attributes() {
         get_pointer(stmt, SQL_ATTR_ROW_BIND_OFFSET_PTR),
         (SQL_SUCCESS, std::ptr::null_mut())
     );
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
 
     // A null output pointer is guarded and still succeeds.
     let mut length: SQLINTEGER = 0;
@@ -474,11 +474,16 @@ fn statement_attributes() {
     );
     assert_eq!(free_handle(SQL_HANDLE_STMT, concurrency_stmt), SQL_SUCCESS);
 
+    // Bookmarks on is capability-gated by the host (ADR 0010 decision 12) and
+    // round-trips once the sidecar advertises the capability.
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
-        SQL_ERROR
+        SQL_SUCCESS
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "bookmarks");
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS),
+        (SQL_SUCCESS, SQL_UB_ON as SQLULEN)
+    );
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_METADATA_ID, 1), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "metadata id");
@@ -719,18 +724,18 @@ fn statement_attributes_forwarded() {
     );
     assert_eq!(get_uinteger(stmt, SQL_ATTR_NOSCAN), (SQL_SUCCESS, 1));
 
-    // USE_BOOKMARKS and ASYNC_ENABLE accept only the off value; every defined
-    // on value is HYC00.
+    // USE_BOOKMARKS is host-owned and capability-gated; ASYNC_ENABLE accepts
+    // only the off value.
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_ON),
-        SQL_ERROR
+        SQL_SUCCESS
     );
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "bookmarks on");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 1));
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
         SQL_SUCCESS
     );
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_ASYNC_ENABLE, SQL_ASYNC_ENABLE_ON),
         SQL_ERROR
@@ -784,9 +789,19 @@ fn statement_attributes_forwarded() {
         expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "unsupported attribute get");
     }
 
-    // The parameter-array and bookmark-pointer group is HYC00 on both.
+    // FETCH_BOOKMARK_PTR is host-owned (ADR 0010 decision 12): always
+    // settable and read back as the raw pointer value.
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_FETCH_BOOKMARK_PTR, 1234),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        get_ulen(stmt, SQL_ATTR_FETCH_BOOKMARK_PTR),
+        (SQL_SUCCESS, 1234)
+    );
+
+    // The parameter-array group is HYC00 on both.
     for attribute in [
-        SQL_ATTR_FETCH_BOOKMARK_PTR,
         SQL_ATTR_PARAM_BIND_OFFSET_PTR,
         SQL_ATTR_PARAM_BIND_TYPE,
         SQL_ATTR_PARAM_OPERATION_PTR,
@@ -841,10 +856,10 @@ fn statement_attributes_forwarded() {
     assert_eq!(free_handle(SQL_HANDLE_ENV, env), SQL_SUCCESS);
 }
 
-/// `USE_BOOKMARKS`: the defined on values are `HYC00`, off stores and reads
-/// back 0, and an undefined value is `HY024`.
+/// `USE_BOOKMARKS`: the defined values round-trip through the host capability
+/// gate (ADR 0010 decision 12), and an undefined value is `HY024`.
 #[test]
-fn stmt_attr_forwarded_use_bookmarks_on() {
+fn stmt_attr_use_bookmarks_round_trips() {
     let _config = SidecarConfig::new(std::path::Path::new(env!(
         "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
     )));
@@ -853,20 +868,28 @@ fn stmt_attr_forwarded_use_bookmarks_on() {
     connect_dbc(dbc);
     let stmt = new_statement(dbc);
 
-    for value in [SQL_UB_ON, SQL_UB_FIXED, SQL_UB_VARIABLE] {
+    for (value, expected) in [
+        (SQL_UB_ON, SQL_UB_ON),
+        (SQL_UB_FIXED, SQL_UB_ON),
+        (SQL_UB_VARIABLE, SQL_UB_VARIABLE),
+    ] {
         assert_eq!(
             set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, value),
-            SQL_ERROR,
+            SQL_SUCCESS,
             "bookmarks value {value}"
         );
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "bookmarks on");
+        assert_eq!(
+            get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS),
+            (SQL_SUCCESS, expected as SQLULEN),
+            "bookmarks value {value} reads back"
+        );
     }
 
     assert_eq!(
         set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, SQL_UB_OFF),
         SQL_SUCCESS
     );
-    assert_eq!(get_uinteger(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_USE_BOOKMARKS), (SQL_SUCCESS, 0));
 
     assert_eq!(set_attribute(stmt, SQL_ATTR_USE_BOOKMARKS, 99), SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY024", "undefined bookmarks value");

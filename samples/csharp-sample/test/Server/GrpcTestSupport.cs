@@ -350,7 +350,7 @@ internal sealed class TestSession : ISessionHandler
         if (request.BodyCase == Request.BodyOneofCase.Hello)
         {
             return new SessionReply(
-                ResponseFactory.Hello(request.RequestId, $"test-session-{id}", false),
+                ResponseFactory.Hello(request.RequestId, $"test-session-{id}", false, false),
                 false);
         }
         if (request.BodyCase == Request.BodyOneofCase.FreeEnv

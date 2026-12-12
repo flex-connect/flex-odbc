@@ -58,8 +58,11 @@ public final class StatementHandler {
             long connectionId,
             long statementId,
             int maxRows,
-            long startRow) {
-        return backend.fetch(connectionId, statementId, maxRows, startRow);
+            long startRow,
+            long bookmark,
+            long bookmarkOffset) {
+        return backend.fetch(
+                connectionId, statementId, maxRows, startRow, bookmark, bookmarkOffset);
     }
 
     public static OperationResponse moreResults(

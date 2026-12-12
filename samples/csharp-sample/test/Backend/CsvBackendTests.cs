@@ -157,6 +157,49 @@ public class CsvBackendTests
     }
 
     [Fact]
+    public void StaticPagesCarryBookmarksAndFetchByBookmark()
+    {
+        (CsvBackend backend, ulong connectionId) = Connected();
+
+        OperationResponse response = backend.ExecDirect(
+            connectionId,
+            1,
+            "select customer_id from customers order by customer_id",
+            2,
+            null,
+            staticCursor: true);
+        Assert.True(response.Success);
+        Assert.Equal(1UL, response.Page.FirstRow);
+        Assert.Equal(1UL, response.Page.Rows[0].Bookmark);
+        Assert.Equal(2UL, response.Page.Rows[1].Bookmark);
+
+        // A bookmark fetch resolves the named row plus its offset.
+        OperationResponse byBookmark = backend.Fetch(connectionId, 1, 2, 0, 2);
+        Assert.True(byBookmark.Success);
+        Assert.Equal(2UL, byBookmark.Page.FirstRow);
+        Assert.Equal(2UL, byBookmark.Page.Rows[0].Bookmark);
+
+        OperationResponse offset = backend.Fetch(connectionId, 1, 2, 0, 1, 1);
+        Assert.True(offset.Success);
+        Assert.Equal(2UL, offset.Page.FirstRow);
+        Assert.Equal(2UL, offset.Page.Rows[0].Bookmark);
+
+        // A bookmark past the snapshot is the reference's invalid bookmark.
+        OperationResponse past = backend.Fetch(connectionId, 1, 2, 0, 99);
+        Assert.False(past.Success);
+        Assert.Equal("HY111", past.SqlState);
+    }
+
+    [Fact]
+    public void AdvertisesBookmarkSupport()
+    {
+        CsvBackend backend = FixtureData.Backend();
+
+        Assert.True(backend.SupportsStaticCursor);
+        Assert.True(backend.SupportsBookmarks);
+    }
+
+    [Fact]
     public void CatalogPagesReportTheSnapshotAndSliceByStartRow()
     {
         (CsvBackend backend, ulong connectionId) = Connected();

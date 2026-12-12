@@ -184,6 +184,7 @@ fn page_round_trips() {
     let page = Page {
         rows: vec![Row {
             cells: vec![integer_cell(1), null_cell()],
+            bookmark: 0,
         }],
         has_more: true,
         ..Default::default()
@@ -505,6 +506,7 @@ fn pinned_page() -> Page {
     Page {
         rows: vec![Row {
             cells: vec![integer_cell(1)],
+            bookmark: 0,
         }],
         has_more: true,
         ..Default::default()
@@ -541,6 +543,7 @@ fn operation_response_carries_result_and_page() {
     let page = Page {
         rows: vec![Row {
             cells: vec![integer_cell(1)],
+            bookmark: 0,
         }],
         has_more: false,
         ..Default::default()

@@ -15,6 +15,9 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
     // position-addressed pages, so it stays forward-only.
     public bool SupportsStaticCursor => false;
 
+    // No retained snapshot means no bookmark to report.
+    public bool SupportsBookmarks => false;
+
     private const int SqlAttrOdbcVersion = 200;
 
     private readonly Dictionary<ulong, IBackendConnection?> connections = new();
@@ -351,7 +354,9 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
         ulong connectionId,
         ulong statementId,
         uint maxRows,
-        ulong startRow = 0)
+        ulong startRow = 0,
+        ulong bookmark = 0,
+        long bookmarkOffset = 0)
     {
         if (!connections.TryGetValue(connectionId, out IBackendConnection? connection)
             || connection is null)

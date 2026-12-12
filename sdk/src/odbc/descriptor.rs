@@ -687,6 +687,10 @@ pub struct Descriptor {
     records: Mutex<Vec<DescriptorRecord>>,
     /// The writable header fields.
     header: Mutex<HeaderFields>,
+    /// The application's column-0 bookmark binding, kept apart from the
+    /// 1-based records so `SQL_DESC_COUNT` is unaffected (ADR 0010 decision
+    /// 12). Only an ARD uses it.
+    bookmark: Mutex<Option<ColumnBinding>>,
     pub diags: DiagSink,
 }
 
@@ -698,6 +702,7 @@ impl Descriptor {
             parent: statement,
             records: Mutex::new(Vec::new()),
             header: Mutex::new(HeaderFields::defaults(Some(kind))),
+            bookmark: Mutex::new(None),
             diags: DiagSink::new(),
         }
     }
@@ -710,6 +715,7 @@ impl Descriptor {
             parent: connection,
             records: Mutex::new(Vec::new()),
             header: Mutex::new(HeaderFields::defaults(None)),
+            bookmark: Mutex::new(None),
             diags: DiagSink::new(),
         }
     }
@@ -1103,6 +1109,24 @@ impl Descriptor {
         records[index].binding = Some(binding);
     }
 
+    /// Bind descriptor column 0 (the bookmark) to the application's buffer.
+    /// It is stored apart from the 1-based records, so `SQL_DESC_COUNT` is
+    /// unchanged (ADR 0010 decision 12).
+    pub fn bind_bookmark(&self, binding: ColumnBinding) {
+        *lock(&self.bookmark) = Some(binding);
+    }
+
+    /// Release the column-0 bookmark binding. Unbinding it when nothing is
+    /// bound is a no-op.
+    pub fn unbind_bookmark(&self) {
+        *lock(&self.bookmark) = None;
+    }
+
+    /// The application's column-0 bookmark binding, if any.
+    pub fn bookmark_binding(&self) -> Option<ColumnBinding> {
+        *lock(&self.bookmark)
+    }
+
     /// Bind one parameter on the APD, replacing an earlier binding for the same
     /// parameter number. The record list grows to the highest bound parameter,
     /// so `SQL_DESC_COUNT` equals the number of bound parameters.
@@ -1167,6 +1191,7 @@ impl Descriptor {
     /// are cleared, so the ARD's `SQL_DESC_COUNT` returns to 0.
     pub fn clear_bindings(&self) {
         lock(&self.records).clear();
+        *lock(&self.bookmark) = None;
     }
 
     /// The bound columns in ascending column order, with a binding attached.

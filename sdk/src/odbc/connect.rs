@@ -740,6 +740,7 @@ mod tests {
                             supports_auth_refresh: false,
                             supports_output_parameters: false,
                             supports_integrated_auth: caps.integrated,
+                            supports_bookmarks: false,
                         })
                     }
                     Some(request::Body::AuthConfig(_)) => {

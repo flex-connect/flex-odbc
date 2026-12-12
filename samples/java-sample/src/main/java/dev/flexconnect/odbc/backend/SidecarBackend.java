@@ -124,10 +124,26 @@ public interface SidecarBackend {
             long rowLimit);
 
     default OperationResponse fetch(long connectionId, long statementId, int maxRows) {
-        return fetch(connectionId, statementId, maxRows, 0);
+        return fetch(connectionId, statementId, maxRows, 0, 0, 0);
     }
 
-    OperationResponse fetch(long connectionId, long statementId, int maxRows, long startRow);
+    default OperationResponse fetch(
+            long connectionId, long statementId, int maxRows, long startRow) {
+        return fetch(connectionId, statementId, maxRows, startRow, 0, 0);
+    }
+
+    /**
+     * Fetch a page. A nonzero {@code bookmark} is a 1-based snapshot position
+     * and the page starts at {@code bookmark + bookmarkOffset}; {@code
+     * startRow} addresses a later static page when there is no bookmark.
+     */
+    OperationResponse fetch(
+            long connectionId,
+            long statementId,
+            int maxRows,
+            long startRow,
+            long bookmark,
+            long bookmarkOffset);
 
     /**
      * Advance to the next result set or row count of an executed batch,

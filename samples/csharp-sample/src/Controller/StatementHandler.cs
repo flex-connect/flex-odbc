@@ -68,9 +68,17 @@ internal static class StatementHandler
         ulong connectionId,
         ulong statementId,
         uint maxRows,
-        ulong startRow = 0)
+        ulong startRow = 0,
+        ulong bookmark = 0,
+        long bookmarkOffset = 0)
     {
-        return backend.Fetch(connectionId, statementId, maxRows, startRow);
+        return backend.Fetch(
+            connectionId,
+            statementId,
+            maxRows,
+            startRow,
+            bookmark,
+            bookmarkOffset);
     }
 
     public static OperationResponse MoreResults(

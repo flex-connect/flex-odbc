@@ -898,9 +898,19 @@ impl Backend for CsvBackend {
         statement_id: u64,
         max_rows: u32,
         start_row: u64,
+        bookmark: u64,
+        bookmark_offset: i64,
     ) -> OperationResponse {
         if self.connections.get(&connection_id) != Some(&true) {
             return ResponseFactory::failure("08003", "connection not open");
+        }
+        if bookmark != 0
+            && self
+                .cursors
+                .get(&(connection_id, statement_id))
+                .is_some_and(|cursor| bookmark > cursor.row_count() as u64)
+        {
+            return ResponseFactory::failure("HY111", "invalid bookmark value");
         }
         let cancel = &self.cancel;
         let page = self
@@ -908,7 +918,26 @@ impl Backend for CsvBackend {
             .get_mut(&(connection_id, statement_id))
             .map(|cursor| {
                 let total = cursor.row_count() as u64;
-                if start_row > 0 {
+                if bookmark != 0 {
+                    let target = i64::try_from(bookmark)
+                        .unwrap_or(i64::MAX)
+                        .saturating_add(bookmark_offset);
+                    if target < 1 {
+                        return Some(DataPage {
+                            first_row: 0,
+                            row_count: total,
+                            ..Default::default()
+                        });
+                    }
+                    if target > total as i64 {
+                        return Some(DataPage {
+                            first_row: target as u64,
+                            row_count: total,
+                            ..Default::default()
+                        });
+                    }
+                    cursor.try_take_static_page(max_rows, target as u64, total, cancel)
+                } else if start_row > 0 {
                     cursor.try_take_static_page(max_rows, start_row, total, cancel)
                 } else {
                     cursor.try_take_page(max_rows, cancel)
@@ -1676,17 +1705,49 @@ mod tests {
         assert_eq!(page.row_count, 3);
         assert!(page.has_more);
 
-        let page = backend.fetch_at(id, 1, 0, 3).page.expect("page");
+        let page = backend.fetch_at(id, 1, 0, 3, 0, 0).page.expect("page");
         assert_eq!(page.rows.len(), 1);
         assert_eq!(page.first_row, 3);
         assert_eq!(page.row_count, 3);
         assert!(!page.has_more);
 
         // A request past the end echoes the requested start.
-        let page = backend.fetch_at(id, 1, 0, 4).page.expect("page");
+        let page = backend.fetch_at(id, 1, 0, 4, 0, 0).page.expect("page");
         assert!(page.rows.is_empty());
         assert_eq!(page.first_row, 4);
         assert_eq!(page.row_count, 3);
+    }
+
+    #[test]
+    fn static_pages_carry_bookmarks_and_fetch_by_bookmark() {
+        let (mut backend, id) = connected();
+        let response = backend.exec_direct_with(
+            id,
+            1,
+            "select customer_id from customers order by customer_id",
+            &[],
+            2,
+            true,
+            0,
+        );
+        assert!(response.success, "static execute: {}", response.sql_state);
+        let page = response.page.expect("page");
+        assert_eq!(page.first_row, 1);
+        assert_eq!(page.rows[0].bookmark, 1);
+        assert_eq!(page.rows[1].bookmark, 2);
+
+        // A bookmark fetch resolves the named row plus its offset.
+        let page = backend.fetch_at(id, 1, 2, 0, 2, 0).page.expect("page");
+        assert_eq!(page.first_row, 2);
+        assert_eq!(page.rows[0].bookmark, 2);
+        let page = backend.fetch_at(id, 1, 2, 0, 1, 1).page.expect("page");
+        assert_eq!(page.first_row, 2);
+        assert_eq!(page.rows[0].bookmark, 2);
+
+        // A bookmark past the snapshot is the reference's invalid bookmark.
+        let response = backend.fetch_at(id, 1, 2, 0, 99, 0);
+        assert!(!response.success);
+        assert_eq!(response.sql_state, "HY111");
     }
 
     #[test]
@@ -1699,7 +1760,7 @@ mod tests {
         assert_eq!(first.row_count, 2);
         assert!(first.has_more);
 
-        let second = backend.fetch_at(id, 1, 1, 2).page.expect("page");
+        let second = backend.fetch_at(id, 1, 1, 2, 0, 0).page.expect("page");
         assert_eq!(second.rows.len(), 1);
         assert_eq!(second.first_row, 2);
         assert_eq!(second.row_count, 2);

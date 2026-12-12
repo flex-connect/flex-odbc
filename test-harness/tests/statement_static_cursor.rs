@@ -258,7 +258,8 @@ fn statement_static_cursor() {
                 | SQL_FD_FETCH_LAST
                 | SQL_FD_FETCH_PRIOR
                 | SQL_FD_FETCH_ABSOLUTE
-                | SQL_FD_FETCH_RELATIVE,
+                | SQL_FD_FETCH_RELATIVE
+                | SQL_FD_FETCH_BOOKMARK,
             4
         )
     );
@@ -267,7 +268,7 @@ fn statement_static_cursor() {
         info_u32(dbc, SQL_STATIC_CURSOR_ATTRIBUTES1),
         (
             SQL_SUCCESS,
-            SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE,
+            SQL_CA1_NEXT | SQL_CA1_ABSOLUTE | SQL_CA1_RELATIVE | SQL_CA1_BOOKMARK,
             4
         )
     );

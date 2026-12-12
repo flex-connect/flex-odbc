@@ -112,6 +112,19 @@ impl Environment {
             .is_some_and(|sidecar| sidecar.supports_static_cursor())
     }
 
+    /// Whether the connected sidecar advertised bookmarks on its static
+    /// snapshot. Bookmarks ride on the static snapshot, so both capability
+    /// bits are required (ADR 0010 decision 12). A host-only or idle-closed
+    /// environment has no channel and reports false.
+    pub fn supports_bookmarks(&self) -> bool {
+        self.channel.sidecar().is_some_and(|sidecar| {
+            bookmarks_supported(
+                sidecar.supports_static_cursor(),
+                sidecar.supports_bookmarks(),
+            )
+        })
+    }
+
     /// Whether the connected sidecar advertised output-parameter support. A
     /// host-only or idle-closed environment has no channel and reports false.
     pub fn supports_output_parameters(&self) -> bool {
@@ -453,6 +466,13 @@ impl Drop for ReopenClaim<'_> {
     }
 }
 
+/// Whether bookmarks are usable: they are positions in the static snapshot, so
+/// the sidecar must advertise both the static cursor and bookmarks
+/// (ADR 0010 decision 12).
+fn bookmarks_supported(static_cursor: bool, bookmarks: bool) -> bool {
+    static_cursor && bookmarks
+}
+
 /// Whether the reply is a successful outcome, an `UNSPECIFIED` status falling
 /// back to its `success` bit.
 fn operation_succeeded(operation: &flex_odbc_proto::OperationResponse) -> bool {
@@ -465,5 +485,27 @@ fn operation_succeeded(operation: &flex_odbc_proto::OperationResponse) -> bool {
             false
         }
         Ok(flex_odbc_proto::OperationStatus::Unspecified) | Err(_) => operation.success,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bookmarks_require_the_static_cursor_capability() {
+        // A sidecar that advertises bookmarks without a static snapshot must
+        // not accept SQL_UB_VARIABLE, because SQLGetInfo reports no bookmark
+        // bits without static support (ADR 0010 decision 12).
+        assert!(!bookmarks_supported(false, true));
+        assert!(!bookmarks_supported(false, false));
+        assert!(!bookmarks_supported(true, false));
+        assert!(bookmarks_supported(true, true));
+    }
+
+    #[test]
+    fn a_host_only_environment_supports_no_bookmarks() {
+        let env = Environment::new();
+        assert!(!env.supports_bookmarks());
     }
 }

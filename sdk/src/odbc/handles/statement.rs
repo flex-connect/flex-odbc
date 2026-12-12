@@ -922,6 +922,8 @@ impl Statement {
             Ok(result_set) => {
                 self.ird.materialize(&columns);
                 self.attributes.substitute_for_open_cursor();
+                let mut result_set = result_set;
+                result_set.bookmark_mode = self.attributes.bookmark_mode();
                 *lock(&self.result) = Some(result_set);
                 self.mark_executed(row_count);
                 SQL_SUCCESS

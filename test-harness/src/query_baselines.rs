@@ -240,6 +240,7 @@ mod tests {
                 .iter()
                 .map(|row| Row {
                     cells: row.iter().map(|cell| typed_cell(cell)).collect(),
+                    bookmark: 0,
                 })
                 .collect(),
             has_more: false,

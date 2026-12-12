@@ -5134,7 +5134,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a later ADR that adds row identity/version and change detection to
   the wire.
 
-### 2026-12-07 — Bookmarks are out of v1 — open
+### 2026-12-07 — Bookmarks are out of v1 — resolved (2026-12-12, task `9-cursor-bookmarks`)
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
 - Observed: `SQL_ATTR_USE_BOOKMARKS` accepts only `SQL_UB_OFF`,
   `SQL_ATTR_FETCH_BOOKMARK_PTR` is `HYC00`, and `SQL_FETCH_BOOKMARK` is
@@ -5142,8 +5142,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: [SQLFetchScroll
   SQLSTATEs](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17)
   (`HY106` for `SQL_FETCH_BOOKMARK` with `SQL_UB_OFF`).
-- Needed: a bookmark design (fixed and variable bookmarks, column 0 binding,
-  `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`) before enabling the attribute.
+- Resolved: ADR 0010 decision 12 enables bookmarks on a static/scrollable
+  cursor with `SQL_UB_ON`/`SQL_UB_VARIABLE`, column-0 binding with
+  `SQL_C_BOOKMARK`/`SQL_C_VARBOOKMARK`, `SQL_ATTR_FETCH_BOOKMARK_PTR`, and
+  `SQL_FETCH_BOOKMARK`, capability-gated on a bookmark-capable sidecar. The
+  bookmark capture deviations remain recorded in the 2026-12-12 entry.
 
 ### 2026-12-07 — Positioned update/delete and bulk operations are out of v1 — open
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
@@ -5321,6 +5324,65 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   concurrency, bookmark, and sensitive scenarios remain `PENDING_REPLAY`.
 - Expected: [SQL_ATTR_CURSOR_TYPE](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
 - Needed: the keyset/dynamic and updatable-cursor designs recorded above.
+
+### 2026-12-12 — Bookmark capture deviations: column 0, short buffers, forward-only, and the open-cursor gate — open
+- Found by: tester, while capturing Phase 9 bookmarks (`9-cursor-bookmarks`)
+- Observed (SQLSRV32, `function-baselines.json`):
+  - `bind_bookmark_off` - `SQLBindCol(0)` with `SQL_UB_OFF` returns
+    `SQL_SUCCESS`; the driver accepts the binding and reports the error at
+    fetch. Decision 12, and the SQLGetData/SQLExtendedFetch SQLSTATE tables,
+    return `07009`.
+  - `bind_bookmark_variable_target_mismatch` and
+    `bind_bookmark_fixed_target_mismatch` - a wrong column-0 C target returns
+    SQLSRV32's `HY003`; decision 12 (and SQLFetchScroll's `07006` row) require
+    `07006`.
+  - `bind_bookmark_variable_short_length` - a 7-byte VARIABLE bookmark buffer
+    binds with `SQL_SUCCESS` and fails at `SQLFetchScroll` with `22001`; the
+    reference's SQLBindCol `HY090` covers a negative length only, and
+    SQLFetchScroll's `HY090` is the "not equal to the maximum bookmark length"
+    rule. Decision 12 applies it at bind, so flex returns `HY090` there.
+  - `bind_bookmark_variable_forward_only` - a bound column 0 on a forward-only
+    cursor returns `07009`; decision 12 writes `SQL_NULL_DATA` (a forward-only
+    row has no bookmark).
+  - `fetch_scroll_static_bookmark_forward_only` - SQLSRV32 validates the
+    literal bookmark and returns `HY111` before the forward-only orientation
+    gate; decision 12 returns `HY106`.
+  - `get_data_bookmark_wrong_target` - `SQLGetData(0)` with `SQL_C_CHAR`
+    returns `07006`; the reference's `HY003` row applies to a column-0
+    non-bookmark target, so flex returns `HY003`.
+  - `set_use_bookmarks_open_cursor` - the second set (an undefined value 99)
+    returns `HY024` from the Driver Manager (the value check precedes the
+    cursor gate); decision 12 returns `24000` before any value check.
+  - `fetch_scroll_static_bookmark_offset` - the scenario uses a rowset of 2
+    and then `SQLGetData(1)`; SQLSRV32 supports block `SQLGetData` on a
+    scrollable rowset and succeeds, while flex keeps `SQL_GD_BLOCK`
+    unadvertised and returns `HYC00` (ADR 0010 decision 5), the same gap as
+    `fetch_scroll_get_data_scrollable_rowset_two`. The bookmark fetch itself
+    matches.
+  - `get_info_bookmark_support` - SQL Server's bookmark values are its own
+    (`STATIC_CURSOR_ATTRIBUTES1` 528975, `FETCH_DIRECTION` 191,
+    `BOOKMARK_PERSISTENCE` 82); flex reports the capability-gated ADR 0010
+    section 8 values (static A1 `7` plus `SQL_CA1_BOOKMARK` = 8 with a
+    bookmark-capable sidecar; `FETCH_DIRECTION` 0x3F plus
+    `SQL_FD_FETCH_BOOKMARK` 0x80 = 0xBF/191, RESUME (0x40) clear; persistence
+    0). The scenario matches only the call returns.
+- Expected: [SQLBindCol](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17),
+  [SQLGetData](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17),
+  [SQLFetchScroll](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17),
+  [SQLExtendedFetch](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17),
+  and ADR 0010 decision 12.
+- Needed: nothing for the host's design; flex follows the reference and
+  decision 12. The Phase 9 bookmark implementation has landed: the scenarios
+  that match their host behavior replay green, and the listed deviations stay
+  `PENDING_REPLAY` where the capture differs from the host (the capture is
+  never the host expectation). The
+  fixed-bookmark success path and the successful fixed-bookmark
+  `SQLExtendedFetch` path have no capture: SQLSRV32 rejects every
+  fixed-bookmark bind with `HY003` (both `SQL_C_ULONG` and `SQL_C_BINARY` in
+  fixed mode); the fixed bind/fetch and `SQLExtendedFetch` success paths are
+  covered host-only in `test-harness/tests/statement_bookmarks.rs`. The
+  bookmark descriptor record (column 0 in the IRD, `SQLDescribeCol(0)`,
+  `SQLColAttribute(0)`) remains `07009` and deferred (decision 10).
 
 ### 2026-12-08 — SQLSRV32 keeps `SQL_ROWSET_SIZE` separate from `SQL_ATTR_ROW_ARRAY_SIZE` — open
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)

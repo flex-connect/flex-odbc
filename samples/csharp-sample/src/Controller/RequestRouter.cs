@@ -34,7 +34,8 @@ internal static class RequestRouter
                     ResponseFactory.Hello(
                         request.RequestId,
                         "csharp-sidecar",
-                        backend.SupportsStaticCursor),
+                        backend.SupportsStaticCursor,
+                        backend.SupportsBookmarks),
                     Close: false);
             case Request.BodyOneofCase.AllocEnv:
                 return Operation(
@@ -255,7 +256,9 @@ internal static class RequestRouter
                         request.Fetch.ConnectionId,
                         request.Fetch.StatementId,
                         request.Fetch.MaxRows,
-                        request.Fetch.StartRow));
+                        request.Fetch.StartRow,
+                        request.Fetch.Bookmark,
+                        request.Fetch.BookmarkOffset));
             case Request.BodyOneofCase.MoreResults:
                 return Operation(
                     request.RequestId,

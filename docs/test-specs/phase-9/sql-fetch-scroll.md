@@ -19,8 +19,11 @@ Scope:
 - `SQLFetch` parity (`SQLFetch` is `SQLFetchScroll(SQL_FETCH_NEXT)` and may be
   mixed with it).
 
-Out of scope: positioned update/delete and bulk operations, bookmarks,
-sensitive and keyset-driven cursors, and dynamic cursors.
+Out of scope: positioned update/delete and bulk operations, sensitive and
+keyset-driven cursors, and dynamic cursors. Bookmarks are covered by the
+decision 12 section at the end of this file (the bookmark-column surface,
+`SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQL_FETCH_BOOKMARK`, and the bookmark
+`SQLGetInfo` bits); the bookmark descriptor record stays deferred.
 
 ## Reference
 
@@ -520,7 +523,7 @@ All scenarios are `flex` / `portable`. `SelectCustomerIds` is
 | `set_concurrency_lock` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted read-only) | `SQL_SUCCESS` (native lock) |
 | `set_keyset_size_positive` | `SQL_SUCCESS_WITH_INFO`/`01S02` (substituted 0); `KEYSET_SIZE` reads back 0 | `SQL_SUCCESS_WITH_INFO`/`01S02`; reads back 0 |
 | `set_keyset_size_zero` | `SQL_SUCCESS`; `KEYSET_SIZE` reads back 0 | same |
-| `set_use_bookmarks_on` | `SQL_ERROR`/`HYC00` (`SQL_UB_VARIABLE` out of scope) | `SQL_SUCCESS` |
+| `set_use_bookmarks_on` | `SQL_SUCCESS`; reads back `SQL_UB_VARIABLE` (2) when the sidecar advertises `supports_bookmarks` (`HYC00` without it) | `SQL_SUCCESS`; reads back 2 |
 | `set_use_bookmarks_invalid` | `SQL_ERROR`/`HY024` | same |
 | `set_cursor_attr_state_gates` | open cursor: `CURSOR_TYPE`, `CONCURRENCY`, `USE_BOOKMARKS` each `SQL_ERROR`/`24000` | same |
 | `set_cursor_type_prepared` | prepared statement: `CURSOR_TYPE` -> `SQL_ERROR`/`HY011` | same |
@@ -531,8 +534,8 @@ All scenarios are `flex` / `portable`. `SelectCustomerIds` is
 | --- | --- | --- |
 | `get_cursor_attrs_defaults` | type 0, scrollable 0, sensitivity 0, concurrency 1, array size 1, bind type 0, max rows 0, bookmarks 0, keyset size 0 | sensitivity 1; other values match |
 | `rows_size_alias` | `SQL_ROWSET_SIZE` and `SQL_ATTR_ROW_ARRAY_SIZE` share one ARD header: 2 then 3 read back through either name; only the call returns are asserted | SQLSRV32 keeps the two separate (array size 1 after rowset 2; rowset size 2 after array size 3) |
-| `get_info_scroll_options_and_limits` | `SCROLL_OPTIONS` = 0x11 (forward-only + static); `SCROLL_CONCURRENCY` = 1 (read-only); `FETCH_DIRECTION` = 0x3F (NEXT/FIRST/LAST/PRIOR/ABSOLUTE/RELATIVE, never BOOKMARK/RESUME); `STATIC_SENSITIVITY` = 0; `ROW_UPDATES` = "N" | 23; 15; 191; 10517887; three 0xFF bytes |
-| `get_info_cursor_attributes_forward_static` | forward A1 = 1, A2 = 0x881; static A1 = 7, A2 = 0x881 | 57345; 3983; 3; 7585780 |
+| `get_info_scroll_options_and_limits` | `SCROLL_OPTIONS` = 0x11 (forward-only + static); `SCROLL_CONCURRENCY` = 1 (read-only); `FETCH_DIRECTION` = 0x3F (NEXT/FIRST/LAST/PRIOR/ABSOLUTE/RELATIVE), 0xBF (191) when the sidecar advertises bookmarks (`\| SQL_FD_FETCH_BOOKMARK` 0x80), never RESUME (0x40); `STATIC_SENSITIVITY` = 0; `ROW_UPDATES` = "N" | 23; 15; 191; 10517887; three 0xFF bytes |
+| `get_info_cursor_attributes_forward_static` | forward A1 = 1, A2 = 0x881; static A1 = 7, plus `SQL_CA1_BOOKMARK` (8) when the sidecar advertises bookmarks, A2 = 0x881 | 57345; 3983; 3; 7585780 |
 | `get_info_cursor_attributes_keyset_dynamic` | all four masks 0 | keyset 1048143 / 73695; dynamic 3 / 1 |
 | `get_info_cursor_behavior` | commit 2 (`SQL_CB_PRESERVE`), rollback 2 | 1 (`SQL_CB_CLOSE`) |
 
@@ -582,8 +585,6 @@ after Phase 9 and are recorded in `docs/deferred.md`:
   `HYC00` because sensitive cursors are out of scope.
 - `set_concurrency_values`, `set_concurrency_lock` — SQLSRV32 supports the
   native concurrency; flex substitutes read-only with `01S02`.
-- `set_use_bookmarks_on` — SQLSRV32 accepts `SQL_UB_VARIABLE`; flex returns
-  `HYC00`.
 - `rows_size_alias` — SQLSRV32 keeps `SQL_ROWSET_SIZE` and
   `SQL_ATTR_ROW_ARRAY_SIZE` separate; flex aliases them (ADR 0010 decision 7),
   and the capture cannot assert the alias values.
@@ -644,13 +645,15 @@ Their names are added to the expected replayable set in
    advertise `SQL_GD_BLOCK`, so it returns `HYC00` (ADR decision 5). The
    forward-only case is `HY109` on both. `PENDING_REPLAY` permanent.
 4. `set_cursor_type_keyset` / `set_cursor_type_dynamic`,
-   `set_concurrency_values` / `set_concurrency_lock`, `set_use_bookmarks_on`,
+   `set_concurrency_values` / `set_concurrency_lock`,
    `set_cursor_scrollable_consistency`, `set_cursor_sensitivity_sensitive`:
    SQLSRV32 natively supports keyset and dynamic cursors, updatable
-   concurrency, bookmarks, and both sensitivity values; flex is
-   capability-limited to an insensitive static cursor and returns
-   `01S02`/`HYC00` as ADR 0010 requires. `PENDING_REPLAY` permanent; the
-   scrollable-consistency capture cannot assert flex's implied type values.
+   concurrency, and both sensitivity values; flex is capability-limited to an
+   insensitive static cursor and returns `01S02`/`HYC00` as ADR 0010 requires.
+   `PENDING_REPLAY` permanent; the scrollable-consistency capture cannot assert
+   flex's implied type values. Bookmarks are no longer permanently unasserted:
+   decision 12 accepts them on a capable sidecar, and the bookmark capture
+   deviations are recorded in the bookmark section's replay plan.
 5. `rows_size_alias`: SQLSRV32 keeps `SQL_ROWSET_SIZE` and
    `SQL_ATTR_ROW_ARRAY_SIZE` separate; ADR 0010 decision 7 aliases them.
    `PENDING_REPLAY` permanent; the capture cannot assert the alias values.
@@ -1319,3 +1322,356 @@ the flex mask values are pinned by the SDK test.
 - **`SQLLEN` vs `SQLULEN`.** The queue goal typed the field `SQLULEN`; the
   reference's Header Fields table types it `SQLLEN`. The host follows the
   reference. Both are 8 bytes on Win64, so no boundary difference exists.
+
+---
+
+## Bookmarks (ADR 0010 decision 12)
+
+Bookmarks are supported on a static (scrollable) cursor only, gated by the
+sidecar's `supports_bookmarks` hello bit (with `supports_static_cursor`). A
+bookmark is the row's 1-based position in the static snapshot; the variable
+form is 8 bytes little-endian, the fixed form the low 4 bytes. The section
+covers column 0 (`SQLBindCol`/`SQLGetData`), `SQL_ATTR_USE_BOOKMARKS`,
+`SQL_ATTR_FETCH_BOOKMARK_PTR`, `SQL_FETCH_BOOKMARK` in `SQLFetchScroll` and
+`SQLExtendedFetch`, and the bookmark `SQLGetInfo` bits. The bookmark descriptor
+record (column 0 in the IRD, `SQLDescribeCol(0)`, `SQLColAttribute(0)`) stays
+`07009` and deferred (decision 10); no describe-column-0 scenario is added.
+
+Reference (fetched for this section):
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlbindcol-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlextendedfetch-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17 (attributes; the Returns/SQLSTATE tables are in the digest above)
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetinfo-function?view=sql-server-ver17
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlfetchscroll-function?view=sql-server-ver17 (the full digest above already carries the bookmark SQLSTATEs)
+
+### SQLBindCol reference digest (verbatim)
+
+Signature:
+
+```c
+SQLRETURN SQLBindCol(
+     SQLHSTMT       StatementHandle,
+     SQLUSMALLINT   ColumnNumber,
+     SQLSMALLINT    TargetType,
+     SQLPOINTER     TargetValuePtr,
+     SQLLEN         BufferLength,
+     SQLLEN *       StrLen_or_IndPtr);
+```
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Diagnostics SQLSTATE table (verbatim):
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01000 | General warning | Driver-specific informational message. (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 07006 | Restricted data type attribute violation | (DM) The *ColumnNumber* argument was 0, and the *TargetType* argument was not SQL\_C\_BOOKMARK or SQL\_C\_VARBOOKMARK. |
+| 07009 | Invalid descriptor index | The value specified for the argument *ColumnNumber* exceeded the maximum number of columns in the result set. |
+| HY000 | General error | An error occurred for which there was no specific SQLSTATE and for which no implementation-specific SQLSTATE was defined. The error message returned by **SQLGetDiagRec** in the *\*MessageText* buffer describes the error and its cause. |
+| HY001 | Memory allocation error | The driver was unable to allocate memory that is required to support execution or completion of the function. |
+| HY003 | Invalid application buffer type | The argument *TargetType* was neither a valid data type nor SQL\_C\_DEFAULT. |
+| HY010 | Function sequence error | (DM) ... |
+| HY013 | Memory management error | The function call could not be processed because the underlying memory objects could not be accessed, possibly because of low memory conditions. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for the argument *BufferLength* was less than 0. (DM) The driver was an ODBC 2.*x* driver, the *ColumnNumber* argument was set to 0, and the value specified for the argument *BufferLength* was not equal to 4. |
+| HY117 | Connection is suspended due to unknown transaction state. Only disconnect and read-only functions are allowed. | (DM) ... |
+| HYC00 | Optional feature not implemented | ... The argument *ColumnNumber* was 0 and the driver does not support bookmarks. ... |
+| HYT01 | Connection timeout expired | ... |
+| IM001 | Driver does not support this function | (DM) The driver associated with the *StatementHandle* does not support the function. |
+
+Argument rules (verbatim, the parts this spec relies on):
+
+> *ColumnNumber* [Input] Number of the result set column to bind. Columns are
+> numbered in increasing column order starting at 0, where column 0 is the
+> bookmark column. If bookmarks are not used - that is, the
+> SQL\_ATTR\_USE\_BOOKMARKS statement attribute is set to SQL\_UB\_OFF - then
+> column numbers start at 1.
+
+> *BufferLength* [Input] Length of the \**TargetValuePtr* buffer in bytes. ...
+> **SQLBindCol** returns SQLSTATE HY090 (Invalid string or buffer length) when
+> *BufferLength* is less than 0 but not when *BufferLength* is 0. ...
+
+> Note
+>
+> The statement attribute SQL\_ATTR\_USE\_BOOKMARKS should always be set before
+> binding a column to column 0. This is not required but is strongly
+> recommended.
+
+### SQLGetData reference digest (verbatim)
+
+Signature:
+
+```c
+SQLRETURN SQLGetData(
+      SQLHSTMT       StatementHandle,
+      SQLUSMALLINT   Col_or_Param_Num,
+      SQLSMALLINT    TargetType,
+      SQLPOINTER     TargetValuePtr,
+      SQLLEN         BufferLength,
+      SQLLEN *       StrLen_or_IndPtr);
+```
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA,
+> SQL\_STILL\_EXECUTING, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Diagnostics SQLSTATE table (verbatim, the rows this section relies on):
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01004 | String data, right truncated | Not all of the data for the specified column, *Col\_or\_Param\_Num*, could be retrieved in a single call ... (Function returns SQL\_SUCCESS\_WITH\_INFO.) |
+| 07006 | Restricted data type attribute violation | The data value of a column in the result set cannot be converted to the C data type specified by the argument *TargetType*. |
+| 07009 | Invalid descriptor index | The value specified for the argument *Col\_or\_Param\_Num* was 0, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_OFF. The value specified for the argument *Col\_or\_Param\_Num* was greater than the number of columns in the result set. ... |
+| 24000 | Invalid cursor state | (DM) The function was called without first calling **SQLFetch** or **SQLFetchScroll** to position the cursor on the row of data required. ... |
+| HY003 | Program type out of range | (DM) The argument *TargetType* was not a valid data type, SQL\_C\_DEFAULT, SQL\_ARD\_TYPE (in case of retrieving column data), or SQL\_APD\_TYPE (in case of retrieving parameter data). (DM) The argument *Col\_or\_Param\_Num* was 0, and the argument *TargetType* was not SQL\_C\_BOOKMARK for a fixed-length bookmark or SQL\_C\_VARBOOKMARK for a variable-length bookmark. |
+| HY009 | Invalid use of null pointer | (DM) The argument *TargetValuePtr* was a null pointer. |
+| HY010 | Function sequence error | (DM) The specified *StatementHandle* was not in an executed state. ... |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. The value specified for argument *BufferLength* was less than 4, the *Col\_or\_Param\_Num* argument was set to 0, and the driver was an ODBC 2.*x* driver. |
+| HYC00 | Optional feature not implemented | The driver or data source does not support use of **SQLGetData** with multiple rows in **SQLFetchScroll**. ... |
+
+Comments (verbatim, the parts this spec relies on):
+
+> The bookmark column is column number 0; this can be specified only if
+> bookmarks are enabled.
+
+> ... if a driver supports bookmarks, it must always support the ability to
+> call **SQLGetData** for column 0, even if it does not allow applications to
+> call **SQLGetData** for other columns before the last bound column. ...
+
+> Variable-length bookmarks can be returned in parts by **SQLGetData**. As with
+> other data, a call to **SQLGetData** to return variable-length bookmarks in
+> parts will return SQLSTATE 01004 (String data, right truncated) and
+> SQL\_SUCCESS\_WITH\_INFO when there is more data to be returned. This is
+> different than the case when a variable-length bookmark is truncated by a
+> call to **SQLFetch** or **SQLFetchScroll**, which returns SQL\_ERROR and
+> SQLSTATE 22001 (String data, right truncated).
+
+### SQLExtendedFetch reference digest (verbatim)
+
+Signature:
+
+```c
+SQLRETURN SQLExtendedFetch(
+      SQLHSTMT         StatementHandle,
+      SQLUSMALLINT     FetchOrientation,
+      SQLLEN           FetchOffset,
+      SQLULEN *        RowCountPtr,
+      SQLUSMALLINT *   RowStatusArray);
+```
+
+Returns:
+
+> SQL\_SUCCESS, SQL\_SUCCESS\_WITH\_INFO, SQL\_NO\_DATA,
+> SQL\_STILL\_EXECUTING, SQL\_ERROR, or SQL\_INVALID\_HANDLE.
+
+Diagnostics SQLSTATE table (verbatim, the rows this section relies on):
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 07006 | Restricted data type attribute violation | A data value could not be converted to the C data type specified by *TargetType* in **SQLBindCol**. |
+| 07009 | Invalid descriptor index | Column 0 was bound with **SQLBindCol**, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_OFF. |
+| 24000 | Invalid cursor state | The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. |
+| HY010 | Function sequence error | (DM) ... (DM) **SQLExtendedFetch** was called for the *StatementHandle* after **SQLFetch** or **SQLFetchScroll** was called and before **SQLFreeStmt** was called with the SQL\_CLOSE option. ... |
+| HY106 | Fetch type out of range | (DM) The value specified for the argument *FetchOrientation* was invalid. ... The argument *FetchOrientation* was SQL\_FETCH\_BOOKMARK, and the SQL\_ATTR\_USE\_BOOKMARKS statement attribute was set to SQL\_UB\_OFF. The value of the SQL\_CURSOR\_TYPE statement option was SQL\_CURSOR\_FORWARD\_ONLY, and the value of argument *FetchOrientation* was not SQL\_FETCH\_NEXT. The argument *FetchOrientation* was SQL\_FETCH\_RESUME. |
+| HY111 | Invalid bookmark value | The argument *FetchOrientation* was SQL\_FETCH\_BOOKMARK, and the bookmark specified in the *FetchOffset* argument was not valid. |
+| HYC00 | Optional feature not implemented | Driver or data source does not support the specified fetch type. ... |
+
+Argument rules (verbatim):
+
+> *FetchOffset* [Input] Number of the row to fetch. This is the same as
+> *FetchOffset* in **SQLFetchScroll**, with one exception. When
+> *FetchOrientation* is SQL\_FETCH\_BOOKMARK, *FetchOffset* is a fixed-length
+> bookmark, not an offset from a bookmark. In other words,
+> **SQLExtendedFetch** retrieves the bookmark from this argument, not the
+> SQL\_ATTR\_FETCH\_BOOKMARK\_PTR statement attribute. It does not support
+> variable-length bookmarks and does not support fetching a rowset at an offset
+> (other than 0) from a bookmark.
+
+Comments (verbatim):
+
+> **SQLExtendedFetch** and **SQLFetchScroll** use different methods to retrieve
+> the bookmark when *FetchOrientation* is SQL\_FETCH\_BOOKMARK.
+> **SQLExtendedFetch** does not support variable-length bookmarks or fetching
+> rowsets at an offset other than 0 from a bookmark.
+
+### SQL_ATTR_FETCH_BOOKMARK_PTR and SQL_ATTR_USE_BOOKMARKS (verbatim)
+
+> **SQL\_ATTR\_FETCH\_BOOKMARK\_PTR** (ODBC 3.0) A SQLLEN \* that points to a
+> binary bookmark value. When **SQLFetchScroll** is called with
+> *fFetchOrientation* equal to SQL\_FETCH\_BOOKMARK, the driver picks up the
+> bookmark value from this field. This field defaults to a null pointer. ...
+
+> **SQL\_ATTR\_USE\_BOOKMARKS** (ODBC 2.0) An SQLULEN value that specifies
+> whether an application will use bookmarks with a cursor: SQL\_UB\_OFF = Off
+> (the default) SQL\_UB\_VARIABLE = An application will use bookmarks with a
+> cursor, and the driver will provide variable-length bookmarks if they are
+> supported. SQL\_UB\_FIXED is deprecated in ODBC *3.x*. ... To use bookmarks
+> with a cursor, the application must specify this attribute with the
+> SQL\_UB\_VARIABLE value before opening the cursor.
+
+The open-cursor `24000`, prepared-statement `HY011`, and `HY024` rows are in
+the SQLSetStmtAttr digest above. ADR 0010 decision 12 orders the open-cursor
+gate before the value check (`24000` for any value, including an undefined
+one).
+
+### SQLGetInfo bookmark bits (verbatim)
+
+> SQL\_CA1\_BOOKMARK = A *FetchOrientation* argument of SQL\_FETCH\_BOOKMARK is
+> supported in a call to **SQLFetchScroll** when the cursor is a dynamic
+> cursor.
+
+> **SQL\_BOOKMARK\_PERSISTENCE** (ODBC Version 2.0) An SQLUINTEGER bitmask
+> enumerating the operations through which bookmarks persist. The following
+> bitmasks are used together with the flag to determine through which options
+> bookmarks persist: SQL\_BP\_CLOSE = Bookmarks are valid after an application
+> calls **SQLFreeStmt** with the SQL\_CLOSE option, or **SQLCloseCursor** to
+> close the cursor associated with a statement. SQL\_BP\_DELETE = The bookmark
+> for a row is valid after that row has been deleted. SQL\_BP\_DROP = Bookmarks
+> are valid after an application calls **SQLFreeHandle** with a *HandleType* of
+> SQL\_HANDLE\_STMT to drop a statement. SQL\_BP\_TRANSACTION = Bookmarks are
+> valid after an application commits or rolls back a transaction.
+> SQL\_BP\_UPDATE = The bookmark for a row is valid after any column in that
+> row has been updated, including key columns. SQL\_BP\_OTHER\_HSTMT = A
+> bookmark associated with one statement can be used with another statement.
+> Unless SQL\_BP\_CLOSE or SQL\_BP\_DROP is specified, the cursor on the first
+> statement must be open.
+
+The SQLGetInfo page truncates inside the alphabetical table before the
+`SQL_FETCH_DIRECTION` description; `SQL_FD_FETCH_BOOKMARK` is `0x80` in the
+Windows SDK header (`SQL_FD_FETCH_RESUME` is `0x40`), following the orientation
+order (`SQL_FETCH_RESUME` = 7, `SQL_FETCH_BOOKMARK` = 8; the bit is
+`1 << (orientation - 1)`, as the existing NEXT/RELATIVE constants do). ADR 0010
+section 8 is the driver's normative choice: FETCH_DIRECTION is 0x3F without
+bookmark support and 0xBF (191) when the sidecar advertises bookmarks, with the
+RESUME bit clear. `SQL_CA1_BOOKMARK` is `0x00000008` (8), and
+BOOKMARK_PERSISTENCE is `0` because a bookmark is valid only while the
+snapshot cursor is open.
+
+### Scenarios
+
+All are appended to `FetchScenarios.cs`, are `flex` / `portable`, and use
+`SelectCustomerIds` (six rows, ids 1-6). One line per scenario:
+
+| Scenario | What it proves | Expected outcome (flex) | Capture (SQLSRV32) |
+| --- | --- | --- | --- |
+| `set_use_bookmarks_on` | VARIABLE (2) is accepted and read back when the sidecar advertises bookmarks | `SQL_SUCCESS`; reads back 2 | `SQL_SUCCESS`; reads back 2 |
+| `set_use_bookmarks_fixed` | FIXED/ON (1) is accepted and read back | `SQL_SUCCESS`; reads back 1 | `SQL_SUCCESS`; reads back 1 |
+| `set_use_bookmarks_open_cursor` | The open-cursor gate precedes the value check: VARIABLE and an undefined 99 both `24000` | `SQL_ERROR`/`24000` twice | VARIABLE `24000`; 99 `HY024` (deviation) |
+| `set_use_bookmarks_prepared` | A prepared statement is `HY011` | `SQL_ERROR`/`HY011` | same |
+| `bind_bookmark_off` | Column 0 with bookmarks off is `07009` | `SQL_ERROR`/`07009` | `SQL_SUCCESS` (deviation) |
+| `bind_bookmark_variable_target_mismatch` | VARIABLE requires `SQL_C_VARBOOKMARK`; a fixed target is `07006` | `SQL_ERROR`/`07006` | `SQL_ERROR`/`HY003` (deviation) |
+| `bind_bookmark_fixed_target_mismatch` | FIXED requires `SQL_C_BOOKMARK`; a variable target is `07006` | `SQL_ERROR`/`07006` | `SQL_ERROR`/`HY003` (deviation) |
+| `bind_bookmark_variable_short_length` | A VARIABLE bookmark buffer other than 8 bytes is `HY090` | `SQL_ERROR`/`HY090` at bind | bind `SQL_SUCCESS`; fetch `22001` (deviation) |
+| `bind_bookmark_variable_forward_only` | A forward-only cursor has no bookmark: the bound cell is `SQL_NULL_DATA` | `SQL_SUCCESS`; indicator `SQL_NULL_DATA` | `SQL_ERROR`/`07009` (deviation) |
+| `fetch_scroll_static_bookmark_roundtrip` | Bind column 0, fetch row 1 for its bookmark, point `FETCH_BOOKMARK_PTR` at it, fetch by bookmark, get row 1 | `SQL_SUCCESS` twice; `SQLGetData(1)` = "1" | same |
+| `fetch_scroll_static_bookmark_offset` | Bookmark row 1 + offset 1 starts row 2 (rowset 2) | `SQL_SUCCESS`; `SQLGetData(1)` = `HYC00` (block rowset, `SQL_GD_BLOCK` unadvertised) | `SQL_SUCCESS`; `SQLGetData(1)` = "2" (deviation) |
+| `fetch_scroll_static_bookmark_null_ptr` | A null `FETCH_BOOKMARK_PTR` is `HY111` | `SQL_ERROR`/`HY111` | same |
+| `fetch_scroll_static_bookmark_zero` | Bookmark 0 is `HY111` | `SQL_ERROR`/`HY111` | same |
+| `fetch_scroll_static_bookmark_out_of_range` | Bookmark 99 is `HY111` | `SQL_ERROR`/`HY111` | same |
+| `fetch_scroll_static_bookmark_forward_only` | BOOKMARK on a forward-only cursor is `HY106` even with bookmarks on | `SQL_ERROR`/`HY106` | `SQL_ERROR`/`HY111` (deviation) |
+| `get_data_bookmark_variable` | `SQLGetData(0)` with `SQL_C_VARBOOKMARK` reads the row's bookmark | `SQL_SUCCESS`; indicator 8 | same (bytes driver-defined) |
+| `get_data_bookmark_wrong_target` | A non-bookmark target for column 0 is `HY003` | `SQL_ERROR`/`HY003` | `SQL_ERROR`/`07006` (deviation) |
+| `get_data_bookmark_off` | `SQLGetData(0)` with bookmarks off is `07009` | `SQL_ERROR`/`07009` | same |
+| `extended_fetch_bookmark_invalid` | The 2.x entrypoint takes the fixed bookmark by value; 0 is `HY111` | `SQL_ERROR`/`HY111` | same |
+| `get_info_bookmark_support` | The bookmark bits are supported | three times `SQL_SUCCESS` | same (values driver-specific) |
+
+### Replay plan
+
+Policy: every scenario is `flex` / `portable`. The replay needs
+`DriverApi::set_stmt_attr_fetch_bookmark_ptr` (a `FetchBookmarkSource::Column`
+reads the retained binding buffer; `Value` writes an 8-byte little-endian
+cell). The capture and the replay record only `{column, indicator}` for a
+column-0 binding, because the bookmark bytes and length are driver-defined.
+`set_use_bookmarks_on` was widened to set VARIABLE and read the value back.
+
+Replayed (11). These match the capture and run green:
+
+- `set_use_bookmarks_prepared` — `HY011` on both.
+- `get_data_bookmark_off` — `07009` on both.
+- `get_info_bookmark_support` — all three calls succeed on both; the values
+  are driver-specific and are not matched.
+- `set_use_bookmarks_on`, `set_use_bookmarks_fixed`,
+  `fetch_scroll_static_bookmark_roundtrip`, `fetch_scroll_static_bookmark_null_ptr`,
+  `fetch_scroll_static_bookmark_zero`, `fetch_scroll_static_bookmark_out_of_range`,
+  `get_data_bookmark_variable`, `extended_fetch_bookmark_invalid` — the capture
+  agrees with the flex expectation in each.
+
+`PENDING_REPLAY` (9), each a capture deviation because the capture is never
+the host expectation:
+
+| Scenario | Flex outcome | Capture outcome |
+| --- | --- | --- |
+| `set_use_bookmarks_open_cursor` | `24000` for VARIABLE and 99 (gate before the value check) | VARIABLE `24000`; 99 `HY024` |
+| `bind_bookmark_off` | `07009` | `SQL_SUCCESS` |
+| `bind_bookmark_variable_target_mismatch` | `07006` | `HY003` |
+| `bind_bookmark_fixed_target_mismatch` | `07006` | `HY003` |
+| `bind_bookmark_variable_short_length` | bind `HY090` | bind `SQL_SUCCESS`, fetch `22001` |
+| `bind_bookmark_variable_forward_only` | fetch writes `SQL_NULL_DATA` | fetch `07009` |
+| `fetch_scroll_static_bookmark_forward_only` | `HY106` | `HY111` |
+| `fetch_scroll_static_bookmark_offset` | `SQLFetchScroll` `SQL_SUCCESS`; `SQLGetData(1)` `HYC00` (block rowset, `SQL_GD_BLOCK` unadvertised) | `SQL_SUCCESS`; `SQLGetData(1)` = "2" |
+| `get_data_bookmark_wrong_target` | `HY003` | `07006` |
+
+`PENDING_REPLAY` is checked before the call-mapping and capture policy, so
+these stay pending deliberately; none is an expected-outcome change to make
+code pass. The offset scenario is the same ADR 0010 decision 5 gap as
+`fetch_scroll_get_data_scrollable_rowset_two`: SQLSRV32 supports block
+`SQLGetData` on a scrollable rowset, while flex keeps `SQL_GD_BLOCK`
+unadvertised and returns `HYC00`.
+
+### Conflicts and coverage gaps
+
+- **`SQLBindCol(0)` with bookmarks off.** The SQLBindCol table defines `07009`
+  only for a column past the result set (and `HYC00` when the driver does not
+  support bookmarks). SQLGetData and SQLExtendedFetch define `07009` for a
+  column-0 binding with `SQL_UB_OFF`. Decision 12 uses `07009`; SQLSRV32
+  accepts the bind. Recorded in `docs/deferred.md`.
+- **Wrong column-0 C target.** The SQLBindCol `07006` row is `(DM)`; decision
+  12 returns `07006` at bind, while SQLSRV32 returns `HY003`. SQLGetData
+  defines `HY003` for a non-bookmark target on column 0; SQLSRV32 returns
+  `07006` there. Flex follows the SQLGetData row (`HY003`) and decision 12
+  (`07006` at bind).
+- **VARIABLE buffer length.** The reference's SQLBindCol `HY090` covers a
+  negative length (and, for an ODBC 2.x driver, a fixed column-0 length other
+  than 4); SQLFetchScroll's `HY090` is the variable-mode "buffer length not
+  equal to the maximum bookmark length" rule. Decision 12 applies it at bind;
+  SQLSRV32 accepts the short bind and then truncates at fetch with `22001`.
+  Flex follows decision 12.
+- **Forward-only bound column 0.** Decision 12 writes `SQL_NULL_DATA`;
+  SQLSRV32 returns `07009` at fetch.
+- **Forward-only BOOKMARK.** The reference lists `HY106` for a non-NEXT
+  orientation on a forward-only cursor and `HY111` for an invalid bookmark.
+  SQLSRV32 validates the literal bookmark first and returns `HY111`; flex
+  returns `HY106` (orientation gate before the pointer), per decision 12.
+- **Block `SQLGetData` on the offset scenario.**
+  `fetch_scroll_static_bookmark_offset` uses a rowset of 2 and then
+  `SQLGetData(1)`. SQLSRV32 supports block `SQLGetData` on a scrollable
+  rowset; flex keeps `SQL_GD_BLOCK` unadvertised and returns `HYC00` (ADR 0010
+  decision 5), the same deviation as
+  `fetch_scroll_get_data_scrollable_rowset_two`.
+- **Broader variable-bookmark truncation.** The SQLGetData comment says a
+  variable bookmark truncated by `SQLGetData` warns `01004`, while one
+  truncated by `SQLFetch`/`SQLFetchScroll` is `SQL_ERROR`/`22001`. No scenario
+  binds a max-length bookmark and then truncates a longer one, because the
+  bookmark is the protocol's 8-byte maximum; host-only coverage is in
+  `test-harness/tests/statement_bookmarks.rs`.
+- **Fixed-bookmark success and `SQLExtendedFetch` success.** SQLSRV32 rejects
+  every fixed-bookmark bind (both `SQL_C_ULONG` and `SQL_C_BINARY` in fixed
+  mode return `HY003`), so neither a fixed roundtrip nor the 2.x
+  fixed-bookmark success path can be captured. `extended_fetch_bookmark_invalid`
+  covers only the invalid `HY111` path. Host-only coverage is in
+  `test-harness/tests/statement_bookmarks.rs` (fixed bind and fetch,
+  `SQLExtendedFetch` by value, forward-only `SQL_NULL_DATA`, truncation).
+- **Host-local catalog bookmarks.** `SQLGetTypeInfo` builds its result in the
+  host. A static cursor over it resolves `SQL_FETCH_BOOKMARK` from the
+  buffered page without a request, and its rows carry their 1-based position
+  as the bookmark. No capture covers a catalog cursor; host-only coverage is
+  in `test-harness/tests/statement_bookmarks.rs`.
+- **Bookmark bytes and length.** The captured indicator is 8 for VARIABLE and
+  the SQLGetData bytes are the row id little-endian (`0100000000000000` for row
+  1), but flex's bytes are driver-defined protocol values. No scenario asserts
+  bytes or an exact bookmark value; row positioning is proven by
+  `SQLGetData(1)`.
