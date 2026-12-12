@@ -1,11 +1,15 @@
 //! SQL-to-C target dispatch for `SQLGetData` and the bound fetch.
 //!
 //! Target classification precedes conversion: an identifier that is not a
-//! known C type is `HY003`, `SQL_C_DEFAULT` resolves to the column's default C
-//! type, and an implemented target with no defined conversion for the source
-//! family is `07006`; a pair the appendix defines but this driver does not
-//! convert (character or numeric to `SQL_C_BINARY`) is `HYC00`. Character
-//! targets apply the ODBC buffer-length rules here
+//! known C type is `HY003`, and `SQL_C_DEFAULT` resolves to the column's
+//! default C type. Every source family the appendix maps to a target this
+//! driver has not implemented is `HYC00`: `SQL_C_BINARY` accepts a binary
+//! source and reports `HYC00` for every other non-null family (character,
+//! exact and approximate numeric, bit, timestamp, and interval), because the
+//! appendix defines those pairs but this driver implements no byte layout.
+//! `07006` remains for a source/target pair the appendix does not define; for
+//! `SQL_C_BINARY` that is unreachable on the representable standard families.
+//! Character targets apply the ODBC buffer-length rules here
 //! (whole-digit loss for numeric sources and a too-short GUID form are
 //! `22003`); the entrypoint owns part-read offsets and the `01004`
 //! truncation warning.
@@ -137,9 +141,12 @@ fn default_c_type(type_code: i32) -> Option<i16> {
 
 /// Binary targets: raw binary data, or a GUID column's `SQLGUID` bytes.
 ///
-/// Character and numeric sources are `HYC00`: the appendix defines the pair
-/// but this driver implements no byte layout. A source family the appendix
-/// does not map to `SQL_C_BINARY` is `07006`.
+/// Every non-binary source family the driver represents (character, exact and
+/// approximate numeric, bit, timestamp, and interval) is `HYC00`: the appendix
+/// maps it to `SQL_C_BINARY`, but this driver implements no byte layout. A
+/// pair the appendix does not define is `07006`; with the current value enum
+/// the only such arm is the defensive `SqlValue::Null` one, since the
+/// entrypoint handles NULL cells before conversion.
 ///
 /// The reference fixes a GUID source's binary form at 16 bytes: a smaller
 /// buffer is `22003` rather than the entrypoint's `01004` part read. A
@@ -152,18 +159,23 @@ fn convert_binary(
 ) -> Result<Conversion, ConvertError> {
     let bytes = match value {
         SqlValue::Binary(bytes) => bytes,
-        // The SQL-to-C Character and Numeric tables define these pairs, but
-        // this driver has no byte layout for them.
+        // Every non-binary source family the driver represents is mapped to
+        // `SQL_C_BINARY` by an appendix table, but this driver implements no
+        // byte layout for any of them.
         SqlValue::Text(_)
         | SqlValue::Integer(_)
         | SqlValue::Decimal { .. }
-        | SqlValue::Double(_) => {
+        | SqlValue::Double(_)
+        | SqlValue::Bit(_)
+        | SqlValue::Timestamp(_) => {
             return Err(ConvertError::unsupported(format!(
                 "Optional feature not implemented: SQL data to SQL_C_BINARY from {}",
                 source_name(value)
             )));
         }
-        // The appendix does not map any other source family to `SQL_C_BINARY`.
+        // Defensive only: the appendix defines `SQL_C_BINARY` for every
+        // representable source family, and NULL cells are handled before
+        // conversion.
         _ => {
             return Err(ConvertError::restricted(format!(
                 "SQL data to SQL_C_BINARY has no defined conversion from {}",
@@ -416,7 +428,7 @@ mod tests {
     }
 
     #[test]
-    fn character_and_numeric_sources_to_binary_are_hyc00() {
+    fn non_binary_sources_to_binary_are_hyc00() {
         let cases = [
             (SqlValue::Text("abc".to_owned()), column(12, 0)),
             (SqlValue::Integer(1), column(4, 0)),
@@ -428,6 +440,8 @@ mod tests {
                 column(3, 2),
             ),
             (SqlValue::Double(1.5), column(8, 0)),
+            (SqlValue::Bit(true), column(-7, 0)),
+            (SqlValue::Timestamp(timestamp()), column(93, 3)),
         ];
         for (value, col) in cases {
             let error = convert(&value, &col, SQL_C_BINARY, 16).unwrap_err();
@@ -439,7 +453,6 @@ mod tests {
     fn new_targets_with_no_defined_source_are_07006() {
         for target in [
             SQL_C_NUMERIC,
-            SQL_C_BINARY,
             SQL_C_GUID,
             SQL_C_INTERVAL_YEAR,
             SQL_C_INTERVAL_MINUTE_TO_SECOND,

@@ -3478,18 +3478,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-11 — SQL_C_BINARY accepts only the binary source family — open
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
-- Observed: `SQL_C_BINARY` converts only a `SqlValue::Binary` source; a
-  character or numeric source is `HYC00`, and a source family the appendix does
-  not map to `SQL_C_BINARY` (for example a timestamp or a bit) is `07006`.
-- Expected: the SQL-to-C Character and Numeric tables define character and
-  numeric (exact and approximate) to `SQL_C_BINARY`; the host should convert
-  them to a defined byte layout.
-- Needed: implement the conversion for character and numeric sources to a
-  defined byte layout; no captured scenario exercises the pair. The deliberate
-  interim scope is `HYC00` for character, exact numeric (`TINYINT` through
-  `BIGINT`, `DECIMAL`, `NUMERIC`), and approximate numeric (`REAL`, `FLOAT`,
-  `DOUBLE`) sources, while `07006` remains for source families the appendix
-  does not map to `SQL_C_BINARY`.
+- Observed: `SQL_C_BINARY` converts only a `SqlValue::Binary` source; every
+  other non-null source family (character, exact and approximate numeric, bit,
+  timestamp/date/time, and interval) returns `HYC00`.
+- Expected: the SQL-to-C Character, Numeric, Bit, Timestamp, Date, Time, and
+  Interval tables all define `SQL_C_BINARY` for those sources, so the host
+  should convert them to a defined byte layout.
+- Needed: implement the conversion for those sources to a byte layout; no
+  captured scenario exercises the pair. The deliberate interim scope is `HYC00`
+  for every non-binary source family (character, exact and approximate numeric,
+  bit, timestamp/date/time, and interval), because the appendix defines the
+  pair and this driver implements no byte layout. The reference defines no
+  `07006` case for `SQL_C_BINARY` on a standard SQL type, so `07006` no longer
+  arises for this target on the representable families.
 
 ### 2026-12-11 — Exact numeric to a single-field interval C type is 07006 — open
 - Found by: reviewer, while reviewing the remaining SQL-to-C targets (Phase 2)
