@@ -2466,7 +2466,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   host-defined: the reference defines `HY009` only for both null pointers and is
   otherwise silent.
 
-### 2026-12-02 — Output parameters and data-at-execution are not implemented — open
+### 2026-12-02 — Output parameters and data-at-execution are not implemented — output values resolved; data-at-execution and streamed kinds open
 - Found by: tester, while writing the Phase 3 spec
 - Observed: `SQL_PARAM_OUTPUT`, `SQL_PARAM_INPUT_OUTPUT`, and the ODBC 3.8
   streamed kinds return `SQL_ERROR`/`HYC00`. A `SQL_PARAM_INPUT` with a null
@@ -2475,19 +2475,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   report `SQL_ERROR`/`HYC00` without sending a request.
 - Capture (2026-12-11, SQLSRV32): `SQL_PARAM_OUTPUT` and
   `SQL_PARAM_INPUT_OUTPUT` bind successfully (`bind_parameter_output_kind`,
-  `bind_parameter_input_output_kind`), so the host's `HYC00` is a deviation
-  for the bind step alone; both scenarios are `PENDING_REPLAY`. The legacy
-  Driver Manager rejects the two streamed kinds with `HY105`
-  (`bind_parameter_streamed_output_kinds`), contradicting the reference, which
-  defines them and notes "the driver manager will not generate an error for an
-  invalid SQL type"; that scenario is also `PENDING_REPLAY` (the host reports
-  `HYC00`, not `HY105`). A null value with `SQL_DATA_AT_EXEC` (value -2) binds
-  successfully, so `bind_parameter_null_value_data_at_exec` replays green.
-- Expected: the reference defines these kinds; a driver that supports them
-  fills the output buffer after execution or requests data with
-  `SQLPutData`.
-- Needed: implement output values and data-at-execution with the
-  parameter-execution work; the driver cannot return an output value today.
+  `bind_parameter_input_output_kind`), so the host's bind-time `HYC00` was a
+  deviation. The legacy Driver Manager rejects the two streamed kinds with
+  `HY105` (`bind_parameter_streamed_output_kinds`), contradicting the reference,
+  which defines them and notes "the driver manager will not generate an error
+  for an invalid SQL type". A null value with `SQL_DATA_AT_EXEC` (value -2)
+  binds successfully, so `bind_parameter_null_value_data_at_exec` replays green.
+- Resolved (2026-12-11, `feat/bind-parameter-output`): the bind-time `HYC00` for
+  `SQL_PARAM_OUTPUT`/`SQL_PARAM_INPUT_OUTPUT` is gone. The host now binds both
+  kinds, sends the direction as `Parameter.input_output_type`, and writes the
+  sidecar's `OperationResponse.output_parameters` back through the SQLGetData
+  SQL-to-C matrix after a successful reply (NULL/absent -> `SQL_NULL_DATA`,
+  `01004` truncation, the SQLGetData conversion SQLSTATEs, and no write-back on
+  a failed reply). Output support is capability-negotiated by
+  `HelloResponse.supports_output_parameters`; a sidecar without it makes execute
+  `HYC00` before any frame. `bind_parameter_output_kind` and
+  `bind_parameter_input_output_kind` are now golden; the streamed kinds remain
+  `PENDING_REPLAY` (DM `HY105`, host `HYC00`).
+- Needed: the streamed kinds and data-at-execution still depend on
+  `SQLParamData`/`SQLPutData`, which are not exported; they stay `HYC00`.
 
 ### 2026-12-11 — SQLBindParameter validates DecimalDigits/ColumnSize where the reference ignores them — open
 - Found by: tester, reconciling the SQL Server capture

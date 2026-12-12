@@ -199,14 +199,10 @@ fn bind_parameter_argument_rules_match_the_reference() {
     assert_eq!(return_code, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY105", "invalid InputOutputType");
 
-    // Output and streamed parameters are a defined but unimplemented feature:
-    // HYC00 (the driver cannot return an output value).
-    for kind in [
-        SQL_PARAM_OUTPUT,
-        SQL_PARAM_INPUT_OUTPUT,
-        SQL_PARAM_INPUT_OUTPUT_STREAM,
-        SQL_PARAM_OUTPUT_STREAM,
-    ] {
+    // Output and input/output parameters bind successfully (the output value
+    // is written back after execution). The ODBC 3.8 streamed kinds are a
+    // defined but unimplemented feature: HYC00.
+    for kind in [SQL_PARAM_OUTPUT, SQL_PARAM_INPUT_OUTPUT] {
         let return_code = bind_parameter(
             stmt,
             1,
@@ -219,8 +215,23 @@ fn bind_parameter_argument_rules_match_the_reference() {
             10,
             &mut length,
         );
-        assert_eq!(return_code, SQL_ERROR, "output kind {kind}");
-        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "output parameter");
+        assert_eq!(return_code, SQL_SUCCESS, "output kind {kind}");
+    }
+    for kind in [SQL_PARAM_INPUT_OUTPUT_STREAM, SQL_PARAM_OUTPUT_STREAM] {
+        let return_code = bind_parameter(
+            stmt,
+            1,
+            kind,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            9,
+            0,
+            filter.as_mut_ptr().cast(),
+            10,
+            &mut length,
+        );
+        assert_eq!(return_code, SQL_ERROR, "streamed kind {kind}");
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "streamed parameter");
     }
 
     // A null StrLen_or_IndPtr is HY009 for an input parameter.
@@ -332,6 +343,147 @@ fn bind_parameter_argument_rules_match_the_reference() {
         &mut data_at_exec,
     );
     assert_eq!(return_code, SQL_SUCCESS, "data-at-execution parameter");
+}
+
+#[test]
+fn bind_parameter_accepts_output_and_input_output_kinds_host_locally() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+    let before = config.reported();
+    let mut integer: i32 = 7;
+    let mut indicator: SQLLEN = 4;
+
+    // SQL_PARAM_INPUT_OUTPUT validates like SQL_PARAM_INPUT: the shared buffer
+    // supplies the input and receives the output.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut integer as *mut i32).cast(),
+            4,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "input/output bind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // SQL_PARAM_OUTPUT with an output buffer binds.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            2,
+            SQL_PARAM_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut integer as *mut i32).cast(),
+            4,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "output bind: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // SQL_PARAM_OUTPUT additionally permits both pointers to be null: the
+    // output value is discarded.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            3,
+            SQL_PARAM_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "output bind with both pointers null: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The retained narrow deviation: a null value pointer with an ordinary
+    // indicator, and a null indicator with a value, are still HY009.
+    let mut ordinary: SQLLEN = 4;
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            3,
+            SQL_PARAM_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            std::ptr::null_mut(),
+            0,
+            &mut ordinary,
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY009",
+        "output null value with an ordinary indicator",
+    );
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            3,
+            SQL_PARAM_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            (&mut integer as *mut i32).cast(),
+            4,
+            std::ptr::null_mut(),
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY009", "output null indicator");
+
+    // INPUT_OUTPUT is not SQL_PARAM_OUTPUT, so both null pointers stays HY009.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_ERROR
+    );
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HY009",
+        "input/output both null pointers",
+    );
+
+    // Binding is host-local: no frame reaches the sidecar.
+    assert_eq!(
+        config.reported(),
+        before,
+        "SQLBindParameter with an output kind must not send a sidecar frame"
+    );
 }
 
 #[test]

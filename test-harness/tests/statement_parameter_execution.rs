@@ -13,6 +13,8 @@ use flex_odbc_test_harness::*;
 const SQL_C_CHAR: SQLSMALLINT = 1;
 const SQL_C_WCHAR: SQLSMALLINT = -8;
 const SQL_C_DOUBLE: SQLSMALLINT = 8;
+const SQL_C_SLONG: SQLSMALLINT = -16;
+const SQL_C_NUMERIC: SQLSMALLINT = 2;
 const SQL_TYPE_VARCHAR: SQLSMALLINT = 12;
 const SQL_INTEGER: SQLSMALLINT = 4;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
@@ -58,6 +60,34 @@ fn bind(
         value_type,
         parameter_type,
         buffer_length.max(1) as SQLULEN,
+        0,
+        value,
+        buffer_length,
+        indicator,
+    )
+}
+
+/// Bind one output-capable parameter (`SQL_PARAM_INPUT_OUTPUT` or
+/// `SQL_PARAM_OUTPUT`) with a raw value buffer and indicator.
+#[allow(clippy::too_many_arguments)]
+fn bind_output(
+    stmt: SQLHSTMT,
+    parameter_number: SQLUSMALLINT,
+    kind: SQLSMALLINT,
+    value_type: SQLSMALLINT,
+    parameter_type: SQLSMALLINT,
+    column_size: SQLULEN,
+    value: *mut c_void,
+    buffer_length: SQLLEN,
+    indicator: *mut SQLLEN,
+) -> SQLRETURN {
+    bind_parameter(
+        stmt,
+        parameter_number,
+        kind,
+        value_type,
+        parameter_type,
+        column_size,
         0,
         value,
         buffer_length,
@@ -384,4 +414,416 @@ fn the_mock_rejects_a_marker_count_mismatch() {
         SQL_ERROR
     );
     expect_sqlstate(SQL_HANDLE_STMT, stmt, "07002", "reset parameters");
+}
+
+// The output write-back half. The mock and the samples return one
+// `OutputParameter` per output-capable binding after a successful reply; the
+// deterministic values are: a character SQL type -> `output-<n>`, an exact
+// integer SQL type -> `40 + n`, and, when the statement text contains the
+// `OUTPUT_NULL` token, a NULL cell for every output-capable parameter. An
+// output-only (`SQL_PARAM_OUTPUT`) binding supplies no input value and is
+// excluded from marker substitution and the marker-count check.
+
+#[test]
+fn exec_direct_writes_back_a_character_output_parameter() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut output = [0u8; 32];
+    let mut indicator: SQLLEN = -1;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // Parameter 1's character output is `output-1`; the indicator is the
+    // converted byte length without the terminator.
+    assert_eq!(&output[..8], b"output-1");
+    assert_eq!(output[8], 0);
+    assert_eq!(indicator, 8);
+}
+
+#[test]
+fn output_parameter_null_writes_sql_null_data_and_leaves_the_buffer_untouched() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut output = [0xAAu8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The `OUTPUT_NULL` token makes the sidecar return a NULL cell.
+    let mut query = b"select name from customers order by customer_id OUTPUT_NULL\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(indicator, SQL_NULL_DATA);
+    assert_eq!(
+        output, [0xAAu8; 16],
+        "a NULL output leaves the buffer untouched"
+    );
+}
+
+#[test]
+fn output_character_truncation_is_01004_with_the_untruncated_indicator() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // A four-byte buffer keeps three characters plus the terminator; the
+    // indicator still reports the untruncated converted length (8).
+    let mut output = [0u8; 4];
+    let mut indicator: SQLLEN = -1;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS_WITH_INFO,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "output truncation");
+
+    assert_eq!(&output[..3], b"out");
+    assert_eq!(output[3], 0);
+    assert_eq!(indicator, 8);
+}
+
+#[test]
+fn output_parameter_conversion_failure_reports_the_conversion_sqlstate() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // SQL_C_NUMERIC is a known-but-deferred C target: it binds, and the output
+    // write-back through the SQLGetData matrix is HYC00.
+    let mut output = [0u8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_NUMERIC,
+            SQL_INTEGER,
+            10,
+            output.as_mut_ptr().cast(),
+            0,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_ERROR
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "deferred output C target");
+}
+
+#[test]
+fn input_output_parameter_writes_back_after_input_substitution() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = LOOKUP.to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The input value 3 selects Carol; the shared buffer then receives the
+    // integer output 40 + 1 = 41.
+    let mut value: i32 = 3;
+    let mut indicator: SQLLEN = 4;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_INPUT_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            (&mut value as *mut i32).cast(),
+            4,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind input/output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(value, 41, "the output overwrites the input buffer");
+    assert_eq!(indicator, 4);
+    assert_eq!(first_text(stmt), "Carol");
+}
+
+#[test]
+fn repeated_execute_rewrites_the_output_parameter() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut output = [0u8; 32];
+    let mut indicator: SQLLEN = -1;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "first execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(&output[..8], b"output-1");
+
+    // Clear the buffer; the next execute must rewrite the same output.
+    output.fill(b'?');
+    indicator = 0;
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(
+        execute(stmt),
+        SQL_SUCCESS,
+        "second execute: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(&output[..8], b"output-1");
+    assert_eq!(output[8], 0);
+    assert_eq!(indicator, 8);
+}
+
+#[test]
+fn a_failed_reply_writes_no_output_parameter() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    // Set before the environment spawns its sidecar.
+    config.set_mode("execute-fail");
+    let stmt = statement();
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut output = [0xAAu8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "HY000", "execute-fail");
+    assert_eq!(
+        output, [0xAAu8; 16],
+        "a failed reply must not write the output buffer"
+    );
+    assert_eq!(indicator, 0, "a failed reply must not write the indicator");
+
+    config.clear_mode();
+}
+
+#[test]
+fn an_output_parameter_with_both_pointers_null_discards_the_value() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    let stmt = statement();
+
+    // Both pointers null is the reference's discard form for SQL_PARAM_OUTPUT.
+    assert_eq!(
+        bind_parameter(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_SLONG,
+            SQL_INTEGER,
+            10,
+            0,
+            std::ptr::null_mut(),
+            0,
+            std::ptr::null_mut(),
+        ),
+        SQL_SUCCESS,
+        "bind output with both pointers null: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    // The discarded output does not disturb the result.
+    assert_eq!(num_result_cols(stmt), (SQL_SUCCESS, 1));
+    assert_eq!(fetch(stmt), SQL_SUCCESS);
+}
+
+#[test]
+fn a_sidecar_without_output_parameter_support_is_hyc00_at_execute() {
+    let config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+    // `no-output-parameters` omits HelloResponse.supports_output_parameters.
+    config.set_mode("no-output-parameters");
+    let stmt = statement();
+
+    let mut query = b"select name from customers order by customer_id\0".to_vec();
+    assert_eq!(
+        prepare(stmt, Some(query.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "prepare: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let mut output = [0u8; 16];
+    let mut indicator: SQLLEN = 0;
+    assert_eq!(
+        bind_output(
+            stmt,
+            1,
+            SQL_PARAM_OUTPUT,
+            SQL_C_CHAR,
+            SQL_TYPE_VARCHAR,
+            20,
+            output.as_mut_ptr().cast(),
+            output.len() as SQLLEN,
+            &mut indicator,
+        ),
+        SQL_SUCCESS,
+        "bind output: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+
+    let before = config.reported();
+    assert_eq!(execute(stmt), SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_STMT,
+        stmt,
+        "HYC00",
+        "sidecar without output-parameter support",
+    );
+    assert_eq!(
+        config.reported(),
+        before,
+        "the capability check must reject before any execute frame"
+    );
+
+    config.clear_mode();
 }

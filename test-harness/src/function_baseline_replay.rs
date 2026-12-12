@@ -527,16 +527,8 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "known capture deviation: after SQLMoreResults positions on a zero-row intermediate searched DML, SQLSRV32 reports SQLRowCount SQL_SUCCESS/0; the reference says SQL_NO_DATA, which the host follows (docs/deferred.md)",
     ),
     (
-        "bind_parameter_output_kind",
-        "capture/host deviation: SQLSRV32 supports SQL_PARAM_OUTPUT and binds successfully; the host reports HYC00 because it cannot return an output value (the reference's optional-feature rule; docs/deferred.md)",
-    ),
-    (
-        "bind_parameter_input_output_kind",
-        "capture/host deviation: SQLSRV32 supports SQL_PARAM_INPUT_OUTPUT and binds successfully; the host reports HYC00 because it cannot return an output value (the reference's optional-feature rule; docs/deferred.md)",
-    ),
-    (
         "bind_parameter_streamed_output_kinds",
-        "capture deviation: SQLSRV32's Driver Manager rejects the ODBC 3.8 streamed kinds with HY105 even though the reference defines them; the host reports HYC00 as an unsupported feature (docs/deferred.md)",
+        "capture deviation: SQLSRV32's Driver Manager rejects the ODBC 3.8 streamed kinds with HY105 even though the reference defines them; the host binds SQL_PARAM_OUTPUT and SQL_PARAM_INPUT_OUTPUT and reports HYC00 only for the streamed kinds, which remain unimplemented (docs/deferred.md)",
     ),
     (
         "bind_parameter_null_indicator",
@@ -3814,9 +3806,11 @@ mod tests {
                 "bind_parameter_deferred_c_types",
                 "bind_parameter_input_character",
                 "bind_parameter_input_integer",
+                "bind_parameter_input_output_kind",
                 "bind_parameter_negative_decimal_digits_numeric",
                 "bind_parameter_null_value_data_at_exec",
                 "bind_parameter_null_value_null_data",
+                "bind_parameter_output_kind",
                 "bind_parameter_parameter_number_grows_count",
                 "bind_parameter_rebind_same_number",
                 "bind_parameter_unknown_sql_type",
