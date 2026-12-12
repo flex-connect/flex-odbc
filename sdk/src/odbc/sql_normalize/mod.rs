@@ -7,3 +7,4 @@
 //! statement.
 
 pub mod engine;
+pub mod mappings;
