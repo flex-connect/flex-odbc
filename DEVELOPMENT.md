@@ -12,7 +12,9 @@ rust-toolchain.toml        pinned stable toolchain
 proto/*.proto              canonical sidecar contract (driver.proto envelope + domain messages)
 sdk/                       the driver crate -> flex_odbc.dll
   src/lib.rs               module tree and 64-bit guard
-  src/odbc/ffi/            C ABI entrypoints and their helpers
+  src/odbc/ffi/            C ABI entrypoints, handle/argument validation, and pointer marshalling
+  src/odbc/connect.rs      connection-open orchestration: completion plan, DSN resolution, prompt, forwarded connect
+  src/odbc/response.rs     sidecar operation-reply mapping to ODBC return codes and diagnostics
   src/odbc/handles/        registry, environment, connection, statement
   src/odbc/auth.rs         data-source auth: inference, secret sources, wire material, auth-config merge
   src/oauth/               OAuth2 engine: keys/presets, discovery, PKCE, token, cache, HTTP and browser seams
@@ -127,7 +129,7 @@ owns the pre-connect auth-config exchange and merge. `sdk/src/oauth/` is the
 OAuth2 engine and the browser/HTTP test seams.
 
 At environment allocation the host records the sidecar's hello capability
-bits. On each connect, `sdk/src/odbc/ffi/connection.rs` parses the completed
+bits. On each connect, `sdk/src/odbc/connect.rs` parses the completed
 string and infers the family (OAuth2, API key, bearer, Basic, UID-only, or
 anonymous, in that precedence). When the sidecar advertises both capability
 bits, the host sends `auth_config { connection_id, connection_string }` after

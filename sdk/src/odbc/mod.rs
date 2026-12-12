@@ -8,6 +8,7 @@ use std::ffi::c_void;
 
 pub mod attributes;
 pub mod auth;
+pub mod connect;
 pub mod convert;
 pub mod descriptor;
 pub mod diag;
@@ -16,6 +17,7 @@ pub mod functions;
 pub mod handles;
 pub mod info;
 pub mod parameters;
+pub mod response;
 pub mod result_set;
 pub mod type_info;
 

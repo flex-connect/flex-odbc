@@ -4538,7 +4538,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ## ODBC object model and host query pipeline (future)
 
-### 2026-12-06 — Connection and connect-prompt orchestration lives in the thin FFI adapter — open
+### 2026-12-06 — Connection and connect-prompt orchestration lives in the thin FFI adapter — resolved (2026-12-11, task `7-ffi-orchestration-placement`)
 - Found by: reviewer, while reviewing `6-setup-prompt-modes`
 - Observed: `sdk/src/odbc/ffi/connection.rs` now holds `plan_connect`,
   `run_prompt`, and the phase-3a `connect`, `connect_precheck`, and
@@ -4552,6 +4552,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   object or a `sdk/src/odbc/` domain module in a focused refactor PR. No
   behavior change. Low; the phase-3a precedent is why this slice extends the
   pattern rather than moving it here.
+- Resolved: `7-ffi-orchestration-placement`. The orchestration moved verbatim
+  into `sdk/src/odbc/connect.rs` (`ConnectPlan`, `plan_connect`, `run_prompt`,
+  `connect`, `connect_precheck`, `connect_forwarded`, and their helpers), and
+  sidecar operation-reply mapping moved into `sdk/src/odbc/response.rs` so the
+  domain layer does not depend on an `ffi/` module. `ffi/connection.rs` keeps
+  the C-ABI entrypoints, handle/argument validation, echo writing, teardown,
+  and the setup dialog Test harness. No behavior or wire change; the
+  characterization suite in `connection_driver_connect_prompt.rs` and
+  `docs/test-specs/phase-7/ffi-orchestration-placement.md` pin it.
 
 ### 2026-12-02 — Host SQL parsing, rewriting, and optimization — open
 - Found by: architect, while designing the object model (ADR 0003)
