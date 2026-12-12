@@ -41,6 +41,32 @@ The wire contract behind these calls — `Result`/`Column` metadata and
 | `SQLGetDiagRec`, `SQLGetDiagRecW` | Supported | Per-handle records starting at 1; `SQL_NO_DATA` past the end; truncation is `SQL_SUCCESS_WITH_INFO`. |
 | `SQLGetDiagField`, `SQLGetDiagFieldW` | Supported | `NUMBER`, `RETURNCODE`, `SQLSTATE`, `NATIVE`, `MESSAGE_TEXT`, and the `SQL_DIAG_CURSOR_ROW_COUNT` header field (a static cursor's exact effective count; `-1` for a forward-only cursor, before execute, and after close). The wide form's `BufferLength`/`StringLengthPtr` count bytes. |
 
+## Data-source authentication
+
+The family is inferred from the completed connection string; there is no
+`Authentication`/`AuthType` selector (ADR 0009, ADR 0011). The highest
+precedence family whose keys are present wins, and a selected family with a
+missing, invalid, or contradictory key is `IM001` (it never falls through to a
+weaker family). The connection string is forwarded unchanged and never logged;
+secrets are held behind `Secret`, named in diagnostics but never echoed, and
+redacted in `OutConnectionString`.
+
+| Family | Keys | Status | Notes |
+|---|---|---|---|
+| Integrated | `Trusted_Connection`, `Integrated Security` | Supported | Highest precedence. Truthy `yes`/`true`/`sspi`/`1` (case-insensitive, trimmed); the two keys must agree. The host sends `IntegratedAuth { allow_ui }` and the sidecar owns the SSPI exchange and the identity; the host never sees a token. `allow_ui` is `false` for `SQLConnect`/`SQLDriverConnect` `SQL_DRIVER_NOPROMPT` and `true` for the prompting modes; a cancelled prompt is `SQL_NO_DATA`, an insufficient ambient identity or rejected identity is `28000` (ADR 0011). |
+| Certificate | `CertificateStore`, `CertificateThumbprint`, `CertificateFile`, `CertificateKeyFile`, `CertificatePassword` | Not supported (deferred) | ADR 0011's certificate family is designed but not implemented: any recognized key fails closed with `IM001`, and integrated plus a certificate key is `IM001`, so a string never falls through to anonymous. |
+| OAuth2 | any `OAuth2*` key | Supported | ADR 0009: interactive, device, and client-credentials flows, discovery, PKCE, refresh, and the protected token cache. |
+| API key | `ApiKey`, `ApiKeyName` | Supported | The sidecar owns header/query placement. |
+| Bearer | `AccessToken` | Supported | |
+| Basic | `UID` and `PWD` | Supported | `PWD` without `UID` is `IM001`. |
+| UID-only | `UID` without `PWD` | Supported | |
+| Anonymous | no credential key | Supported | |
+
+The integrated and certificate families are capability-gated: the host sends
+`ConnectRequest.auth` only when the sidecar advertises `supports_auth_material`,
+and `IntegratedAuth` also requires `supports_integrated_auth`. A missing bit is
+`IM001` (ADR 0011 decision 4).
+
 ## Execute, fetch, and data retrieval
 
 | Entrypoint | Status | Notes |

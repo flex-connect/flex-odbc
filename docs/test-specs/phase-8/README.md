@@ -49,6 +49,7 @@ and removes the `ApiKeyLocation` enum (`auth-wire.md` §2-§3).
 | `8-oauth-sidecar-discovery` | `oauth-flows.md` | Proto fields, key parsing, precedence, cache key, and redaction implementation |
 | `8-oauth-token-response-fields-contract` | `oauth-flows.md`, `auth-wire.md`, ADR 0009 decisions 4, 6 | Optional `OAuth2Provider.token_response_fields` JSON-key map and expiry mode, precedence, validation, fail-closed `IM001`, fallbacks, and the named unit and SDK-conformance tests; docs only, no code |
 | `8-oauth-token-response-fields` | `oauth-flows.md` | Proto field 9, effective-map parsing for every token response, expiry modes, mock-sidecar knobs, and the unit and SDK-conformance implementation |
+| `8-oauth-integrated-auth` | `integrated-auth.md`, ADR 0011 decisions 1-5 and 7-10 | Integrated family: highest-precedence inference, `IntegratedAuth { allow_ui }`, `AUTH_METHOD_INTEGRATED`, `supports_integrated_auth`, the dual capability gate, the completion-mode policy, fail-closed certificate keys, mock outcome modes, three-sample routing, and host/ABI/SDK/sample tests; the certificate family stays deferred |
 
 ## Normative sources and Reference digest
 
@@ -394,8 +395,9 @@ From ADR 0009 §9:
   mutual TLS to the data source. The device authorization grant contract is
   frozen in `oauth-device-code.md` and is implemented by the follow-up
   `8-oauth-device-code`.
-- Windows integrated authentication (`Trusted_Connection` / SSPI) and
-  certificate-based data-source authentication.
+- Certificate-based data-source authentication (ADR 0011 accepted 2026-12-11;
+  the integrated half landed in `8-oauth-integrated-auth`, the certificate half
+  remains deferred).
 - Encrypted client secrets, Windows Credential Manager, and certificate-store
   selection.
 - OAuth2 proxy authentication and proxy-credential storage; the frozen proxy
