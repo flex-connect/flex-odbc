@@ -28,6 +28,31 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-12 — Wire rule for negotiated normalization is still unstated — open
+- Found by: architect, while `0-normalization-docs`
+- Observed: the task updates `docs/sidecar-guide.md` and
+  `.claude/rules/wire-protocol.md`. The guide change is delivered; the harness
+  denied the rule edit to both the architect and `odbc-coder` ("requested
+  permissions to edit ... which is a sensitive file"), and the lane may not
+  write under `.claude/`.
+- Expected: two bullets in the wire rule. (1) SQL text is negotiated by
+  capability, not a version bump: `HelloResponse.supports_normalized_sql` is
+  additive; when set, `ExecDirectRequest.query` and `PrepareRequest.query`
+  carry the normalized ANSI subset in `docs/sidecar-guide.md` §5b, not the
+  application's text, and `SQLNativeSql` returns that same normalized text
+  host-locally; when absent the host forwards the application text raw, byte
+  for byte. (2) A starter declares its gaps in
+  `HelloResponse.unimplemented_functions`; the harness skips only a declared
+  function whose call returns `HYC00`/`IM001`, never attributes a host-generated
+  `HYC00` to a backend, and an undeclared `HYC00` fails even under
+  `--allow-unsupported`; the mock and Java declare nothing and reject the flag
+  (ADR 0015). The rule should also note that normalized SQL stays a UTF-8
+  `string`: ANSI entrypoints normalize decoded `CP_ACP` characters and wide
+  entrypoints preserve lone surrogates.
+- Needed: an operator allow for `.claude/rules/wire-protocol.md`, or a manual
+  edit by the operator, and a checkpoint for `0-normalization-docs`; this is
+  documentation only, not a behavior change.
+
 ### 2026-12-12 — Dialect default flip: normalized SQL becomes unconditional — open
 - Found by: architect, while `0-adr-migration-sections` (ADR 0017 amendment)
 - Observed: ADR 0017 §1 makes normalization capability-negotiated;
