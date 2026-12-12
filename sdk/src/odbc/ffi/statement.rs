@@ -2163,11 +2163,7 @@ unsafe fn read_row_status(stmt: &handles::Statement, row_number: usize) -> Optio
 /// # Safety
 ///
 /// As [`read_row_status`], with a writable element.
-unsafe fn write_row_status(
-    stmt: &handles::Statement,
-    row_number: usize,
-    status: SQLUSMALLINT,
-) {
+unsafe fn write_row_status(stmt: &handles::Statement, row_number: usize, status: SQLUSMALLINT) {
     let pointer = stmt.ird.array_status_ptr();
     if pointer == 0 || row_number == 0 {
         return;
@@ -2186,9 +2182,7 @@ unsafe fn write_row_status(
 /// non-negative length is converted through the parameter path. A
 /// data-at-execution marker is `HYC00`; any other negative length is `HY090`.
 /// No updatable column is `21S02`.
-fn collect_update_values(
-    stmt: &handles::Statement,
-) -> Result<Vec<SetPosValue>, SQLRETURN> {
+fn collect_update_values(stmt: &handles::Statement) -> Result<Vec<SetPosValue>, SQLRETURN> {
     let ard = stmt.effective_ard();
     let bindings = ard.bound_columns();
     let columns = match handles::lock(&stmt.result).as_ref() {
@@ -2201,11 +2195,12 @@ fn collect_update_values(
             stmt.diags.set("07009", 0, "Invalid descriptor index");
             return Err(SQL_ERROR);
         }
-        // SAFETY: SQLBindCol validated a non-zero indicator as a writable
-        // SQLLEN, and the application keeps it valid while the binding is live.
         let indicator = if binding.indicator == 0 {
             None
         } else {
+            // SAFETY: SQLBindCol validated a non-zero indicator as a writable
+            // SQLLEN, and the application keeps it valid while the binding is
+            // live.
             Some(unsafe { *(binding.indicator as *const SQLLEN) })
         };
         match indicator {
@@ -2220,9 +2215,7 @@ fn collect_update_values(
                 continue;
             }
             Some(SQL_COLUMN_IGNORE) => continue,
-            Some(length)
-                if length == SQL_DATA_AT_EXEC || length <= SQL_LEN_DATA_AT_EXEC_OFFSET =>
-            {
+            Some(length) if length == SQL_DATA_AT_EXEC || length <= SQL_LEN_DATA_AT_EXEC_OFFSET => {
                 stmt.diags.set(
                     "HYC00",
                     0,
@@ -2231,7 +2224,8 @@ fn collect_update_values(
                 return Err(SQL_ERROR);
             }
             Some(length) if length < 0 => {
-                stmt.diags.set("HY090", 0, "Invalid string or buffer length");
+                stmt.diags
+                    .set("HY090", 0, "Invalid string or buffer length");
                 return Err(SQL_ERROR);
             }
             _ => {}
@@ -2342,7 +2336,8 @@ unsafe fn set_pos(
             return SQL_ERROR;
         }
         _ => {
-            stmt.diags.set("HY092", 0, "Invalid attribute or option identifier");
+            stmt.diags
+                .set("HY092", 0, "Invalid attribute or option identifier");
             return SQL_ERROR;
         }
     };
@@ -2357,7 +2352,8 @@ unsafe fn set_pos(
             return SQL_ERROR;
         }
         _ => {
-            stmt.diags.set("HY092", 0, "Invalid attribute or option identifier");
+            stmt.diags
+                .set("HY092", 0, "Invalid attribute or option identifier");
             return SQL_ERROR;
         }
     }
@@ -2378,11 +2374,8 @@ unsafe fn set_pos(
                 position,
                 RowsetPosition::BeforeStart | RowsetPosition::AfterEnd
             ) {
-                stmt.diags.set(
-                    "24000",
-                    0,
-                    "Invalid cursor state: no rowset is positioned",
-                );
+                stmt.diags
+                    .set("24000", 0, "Invalid cursor state: no rowset is positioned");
                 return SQL_ERROR;
             }
         }
@@ -2443,6 +2436,7 @@ unsafe fn set_pos(
             return SQL_ERROR;
         }
         if absolute > last_result_row {
+            // SAFETY: write the failing element within the application's array.
             unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
             stmt.diags.set(
                 "HY109",
@@ -2488,11 +2482,7 @@ unsafe fn set_pos(
             );
             return SQL_ERROR;
         };
-        if result_set
-            .cursor
-            .take_positioned_row(absolute)
-            .is_none()
-        {
+        if result_set.cursor.take_positioned_row(absolute).is_none() {
             stmt.diags.set(
                 "HY109",
                 0,
@@ -2515,7 +2505,8 @@ unsafe fn set_pos(
     };
 
     let Some(env) = handles::get_env(dbc.env) else {
-        stmt.diags.set("08001", 0, "The environment is not available");
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
         return SQL_ERROR;
     };
     let query_deadline = stmt.attributes.query_timeout();
@@ -2542,9 +2533,7 @@ unsafe fn set_pos(
                 let page = operation.page.unwrap_or_default();
                 let Some(row) = page.rows.first().cloned() else {
                     // SAFETY: the status array is the application's contract.
-                    unsafe {
-                        write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR)
-                    };
+                    unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
                     stmt.diags.set(
                         "HY000",
                         0,
@@ -2596,21 +2585,14 @@ unsafe fn set_pos(
                         BoundRow::FunctionError => {
                             // SAFETY: the status array is the application's.
                             unsafe {
-                                write_row_status(
-                                    &stmt,
-                                    usize::from(row_number),
-                                    SQL_ROW_ERROR,
-                                )
+                                write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR)
                             };
                             return SQL_ERROR;
                         }
                         BoundRow::Row(RowOutcome::Error) => {
+                            // SAFETY: the status array is the application's.
                             unsafe {
-                                write_row_status(
-                                    &stmt,
-                                    usize::from(row_number),
-                                    SQL_ROW_ERROR,
-                                )
+                                write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR)
                             };
                             return SQL_ERROR;
                         }
@@ -2641,6 +2623,7 @@ unsafe fn set_pos(
             handle_statement_operation(&stmt, operation)
         }
         Ok(_) => {
+            // SAFETY: the status array is the application's contract.
             unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
             stmt.diags.set(
                 "HY000",
@@ -2650,6 +2633,7 @@ unsafe fn set_pos(
             SQL_ERROR
         }
         Err(error) => {
+            // SAFETY: the status array is the application's contract.
             unsafe { write_row_status(&stmt, usize::from(row_number), SQL_ROW_ERROR) };
             handle_request_failure(
                 &stmt.diags,

@@ -17,6 +17,9 @@ import dev.flexconnect.odbc.proto.Page;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.RefreshAuthResponse;
 import dev.flexconnect.odbc.proto.Row;
+import dev.flexconnect.odbc.proto.SetPosOperation;
+import dev.flexconnect.odbc.proto.SetPosRequest;
+import dev.flexconnect.odbc.proto.SetPosValue;
 import dev.flexconnect.odbc.proto.Value;
 import dev.flexconnect.odbc.support.TestData;
 import org.junit.jupiter.api.Test;
@@ -212,6 +215,43 @@ class CsvBackendTest {
         assertEquals(0, past.getPage().getRowsCount());
         assertEquals(4L, past.getPage().getFirstRow());
         assertEquals(3L, past.getPage().getRowCount());
+    }
+
+    @Test
+    void setPosUpdatesAndRefreshesTheStaticSnapshot() {
+        Connected fixture = connected();
+        assertTrue(fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select customer_id from customers order by customer_id",
+            List.of(),
+            0,
+            true,
+            0).getSuccess());
+
+        SetPosRequest update = SetPosRequest.newBuilder()
+            .setConnectionId(fixture.connectionId())
+            .setStatementId(1)
+            .setRowNumber(1)
+            .setOperation(SetPosOperation.SET_POS_OPERATION_UPDATE)
+            .addValues(SetPosValue.newBuilder()
+                .setColumn(1)
+                .setValue(Cell.newBuilder()
+                    .setNull(false)
+                    .setValue(Value.newBuilder().setInteger(42))))
+            .build();
+        assertTrue(fixture.backend().setPos(fixture.connectionId(), 1, update).getSuccess());
+
+        SetPosRequest refresh = SetPosRequest.newBuilder()
+            .setConnectionId(fixture.connectionId())
+            .setStatementId(1)
+            .setRowNumber(1)
+            .setOperation(SetPosOperation.SET_POS_OPERATION_REFRESH)
+            .build();
+        OperationResponse refreshed = fixture.backend().setPos(fixture.connectionId(), 1, refresh);
+        assertTrue(refreshed.getSuccess());
+        assertEquals(
+            42L, refreshed.getPage().getRows(0).getCells(0).getValue().getInteger());
     }
 
     @Test

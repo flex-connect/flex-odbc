@@ -296,6 +296,10 @@ internal sealed class GrpcSidecarService : FlexConnect.Odbc.Proto.Sidecar.Sideca
                 connectionId = Id(request.Fetch.ConnectionId);
                 statementId = Id(request.Fetch.StatementId);
                 break;
+            case Request.BodyOneofCase.SetPos:
+                connectionId = Id(request.SetPos.ConnectionId);
+                statementId = Id(request.SetPos.StatementId);
+                break;
             case Request.BodyOneofCase.GetInfo:
                 connectionId = Id(request.GetInfo.ConnectionId);
                 break;

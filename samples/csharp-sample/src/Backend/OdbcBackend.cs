@@ -18,6 +18,10 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
     // No retained snapshot means no bookmark to report.
     public bool SupportsBookmarks => false;
 
+    // Positioned updates need a retained snapshot, which this backend does not
+    // keep.
+    public bool SupportsSetPos => false;
+
     private const int SqlAttrOdbcVersion = 200;
 
     private readonly Dictionary<ulong, IBackendConnection?> connections = new();
@@ -33,6 +37,14 @@ public sealed class OdbcBackend : ISidecarBackend, IDisposable
     public OperationResponse AllocEnv()
     {
         return ResponseFactory.Success();
+    }
+
+    public OperationResponse SetPos(
+        ulong connectionId,
+        ulong statementId,
+        SetPosRequest request)
+    {
+        return ResponseFactory.Failure("HYC00", "SQLSetPos is not supported");
     }
 
     public OperationResponse FreeEnv()

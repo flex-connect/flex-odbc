@@ -154,12 +154,9 @@ impl RequestRouter {
                 fetch.bookmark,
                 fetch.bookmark_offset,
             ),
-            request::Body::SetPos(set) => StatementHandler::set_pos(
-                backend,
-                set.connection_id,
-                set.statement_id,
-                &set,
-            ),
+            request::Body::SetPos(set) => {
+                StatementHandler::set_pos(backend, set.connection_id, set.statement_id, &set)
+            }
             request::Body::MoreResults(more) => StatementHandler::more_results(
                 backend,
                 more.connection_id,

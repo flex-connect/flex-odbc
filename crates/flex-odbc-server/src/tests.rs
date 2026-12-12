@@ -295,6 +295,7 @@ fn hello(request_id: u64) -> Request {
             supports_bookmarks: false,
             supports_auth_refresh: false,
             supports_output_parameters: false,
+            supports_set_pos: false,
         }),
     )
 }

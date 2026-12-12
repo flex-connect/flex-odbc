@@ -186,6 +186,7 @@ pub type DescribeParamFn = unsafe extern "system" fn(
 pub type FreeStmtFn = unsafe extern "system" fn(SqlHandle, u16) -> SqlReturn;
 pub type CloseCursorFn = unsafe extern "system" fn(SqlHandle) -> SqlReturn;
 pub type FetchScrollFn = unsafe extern "system" fn(SqlHandle, i16, isize) -> SqlReturn;
+pub type SetPosFn = unsafe extern "system" fn(SqlHandle, u16, u16, u16) -> SqlReturn;
 pub type ExtendedFetchFn =
     unsafe extern "system" fn(SqlHandle, u16, isize, *mut usize, *mut u16) -> SqlReturn;
 pub type SetCursorNameFn = unsafe extern "system" fn(SqlHandle, *mut u8, i16) -> SqlReturn;

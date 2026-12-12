@@ -10,12 +10,12 @@ use flex_odbc_proto::{
 use crate::data::CsvDataSource;
 use crate::model::{
     CancelFlag, ColumnCatalog, ColumnFilters, ColumnPrivilegeFilters, ColumnPrivilegesCatalog,
-    DataCell, DataPage, ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog,
-    PrimaryKeyFilters, ProcedureColumnFilters, ProcedureColumnsCatalog, ProceduresCatalog,
-    ProceduresFilters, QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor,
-    SampleData, SpecialColumnFilters, SpecialColumnsCatalog, StatisticsCatalog,
-    StatisticsFilters, TableCatalog, TableFilters, TablePrivilegeFilters,
-    TablePrivilegesCatalog, attach_output_parameters, substitute_parameters,
+    DataCell, DataPage, ForeignKeyCatalog, ForeignKeyFilters, PrimaryKeyCatalog, PrimaryKeyFilters,
+    ProcedureColumnFilters, ProcedureColumnsCatalog, ProceduresCatalog, ProceduresFilters,
+    QueryCatalog, QueryEvaluator, QueryKind, QueryNormalizer, RowCursor, SampleData,
+    SpecialColumnFilters, SpecialColumnsCatalog, StatisticsCatalog, StatisticsFilters,
+    TableCatalog, TableFilters, TablePrivilegeFilters, TablePrivilegesCatalog,
+    attach_output_parameters, substitute_parameters,
 };
 use crate::view::{ResponseFactory, ResultProjection};
 
@@ -1696,8 +1696,8 @@ mod tests {
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
     use flex_odbc_proto::{
-        Cell, DecimalValue, OAuth2Auth, OperationResponse, OperationStatus, Parameter, Value,
-        get_info_response, value,
+        Cell, DecimalValue, OAuth2Auth, OperationResponse, OperationStatus, Parameter,
+        SetPosOperation, SetPosRequest, SetPosValue, Value, get_info_response, value,
     };
 
     use super::{
@@ -1778,6 +1778,56 @@ mod tests {
         assert!(page.rows.is_empty());
         assert_eq!(page.first_row, 4);
         assert_eq!(page.row_count, 3);
+    }
+
+    #[test]
+    fn set_pos_updates_and_refreshes_the_static_snapshot() {
+        let (mut backend, id) = connected();
+        assert!(
+            backend
+                .exec_direct_with(
+                    id,
+                    1,
+                    "select customer_id from customers order by customer_id",
+                    &[],
+                    0,
+                    true,
+                    0,
+                )
+                .success
+        );
+
+        let update = SetPosRequest {
+            connection_id: id,
+            statement_id: 1,
+            row_number: 1,
+            operation: SetPosOperation::Update as i32,
+            lock_type: 0,
+            values: vec![SetPosValue {
+                column: 1,
+                value: Some(Cell {
+                    null: false,
+                    value: Some(Value {
+                        kind: Some(value::Kind::Integer(42)),
+                    }),
+                }),
+            }],
+        };
+        assert!(backend.set_pos(id, 1, &update).success);
+
+        let refresh = SetPosRequest {
+            connection_id: id,
+            statement_id: 1,
+            row_number: 1,
+            operation: SetPosOperation::Refresh as i32,
+            lock_type: 0,
+            values: Vec::new(),
+        };
+        let reply = backend.set_pos(id, 1, &refresh);
+        assert!(reply.success, "refresh: {}", reply.sql_state);
+        let page = reply.page.expect("page");
+        assert_eq!(page.rows.len(), 1);
+        assert_eq!(kind(&page.rows[0].cells[0]), value::Kind::Integer(42));
     }
 
     #[test]

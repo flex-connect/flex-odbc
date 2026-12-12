@@ -98,3 +98,4 @@ SQLSetConnectAttr
 SQLSetConnectAttrW
 SQLGetConnectAttr
 SQLGetConnectAttrW
+SQLSetPos

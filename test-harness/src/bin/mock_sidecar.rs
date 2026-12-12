@@ -94,6 +94,11 @@
 //!   `free_stmt <connection_id> <statement_id>`)
 //! - `MOCK_SIDECAR_PIDFILE=<file>` — write this process id at startup
 //!
+//! `set-pos` advertises `supports_set_pos` and mutates its static snapshot:
+//! an update rewrites the target row's cells, a refresh returns the one-row
+//! page at the target's absolute position, and a delete tombstones the row so
+//! a later row operation on it is `HY109`.
+//!
 //! `exec_direct` returns a `Result` and a `Page`. The three golden query cases
 //! carry the rows captured from SQL Server in
 //! `test-data/expected/query-baselines.json`; the Power BI DirectQuery shapes

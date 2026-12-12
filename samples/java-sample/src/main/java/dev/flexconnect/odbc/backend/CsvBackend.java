@@ -6,7 +6,9 @@ import dev.flexconnect.odbc.model.ColumnCatalog;
 import dev.flexconnect.odbc.model.ColumnFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegeFilters;
 import dev.flexconnect.odbc.model.ColumnPrivilegesCatalog;
+import dev.flexconnect.odbc.model.DataCell;
 import dev.flexconnect.odbc.model.DataPage;
+import dev.flexconnect.odbc.model.DataRow;
 import dev.flexconnect.odbc.model.ForeignKeyCatalog;
 import dev.flexconnect.odbc.model.ForeignKeyFilters;
 import dev.flexconnect.odbc.model.ParameterSubstitution;
@@ -39,6 +41,9 @@ import dev.flexconnect.odbc.proto.OAuth2Auth;
 import dev.flexconnect.odbc.proto.OperationResponse;
 import dev.flexconnect.odbc.proto.Parameter;
 import dev.flexconnect.odbc.proto.RefreshAuthResponse;
+import dev.flexconnect.odbc.proto.SetPosOperation;
+import dev.flexconnect.odbc.proto.SetPosRequest;
+import dev.flexconnect.odbc.proto.SetPosValue;
 import dev.flexconnect.odbc.view.ResponseFactory;
 import dev.flexconnect.odbc.view.ResultProjection;
 import java.nio.file.Path;
@@ -52,6 +57,11 @@ import java.util.Set;
 /** A backend that answers the fixture queries from the source CSVs. */
 public final class CsvBackend implements SidecarBackend {
     private static final int SQL_ATTR_ODBC_VERSION = 200;
+
+    @Override
+    public boolean supportsSetPos() {
+        return true;
+    }
 
     // The forwarded statement attribute identifiers and discrete values the
     // sample policy recognizes (ADR 0012 decision 3).
@@ -742,6 +752,54 @@ public final class CsvBackend implements SidecarBackend {
             return ResponseFactory.cancelled();
         }
         return ResponseFactory.successWithPage(connectionId, ResultProjection.toPage(page));
+    }
+
+    @Override
+    public OperationResponse setPos(
+            long connectionId, long statementId, SetPosRequest request) {
+        if (!Boolean.TRUE.equals(connections.get(connectionId))) {
+            return ResponseFactory.failure("08003", "connection not open");
+        }
+        RowCursor cursor = cursors.get(new Key(connectionId, statementId));
+        if (cursor == null) {
+            return ResponseFactory.failure("HY010", "statement has no cursor");
+        }
+        if (request.getRowNumber() == 0) {
+            return ResponseFactory.failure("HY109", "row number 0 is not a positioned row");
+        }
+        if (cursor.row(request.getRowNumber()) == null) {
+            return ResponseFactory.failure("HY109", "row number is beyond the snapshot");
+        }
+        if (cursor.isDeleted(request.getRowNumber())) {
+            return ResponseFactory.failure("HY109", "the target row was deleted");
+        }
+        SetPosOperation operation = request.getOperation();
+        if (operation == SetPosOperation.SET_POS_OPERATION_REFRESH) {
+            DataRow row = cursor.row(request.getRowNumber());
+            DataPage page = new DataPage(
+                List.of(row), false, request.getRowNumber(), cursor.rowCount());
+            return ResponseFactory.successWithPage(connectionId, ResultProjection.toPage(page));
+        }
+        if (operation == SetPosOperation.SET_POS_OPERATION_UPDATE) {
+            for (SetPosValue value : request.getValuesList()) {
+                if (value.getColumn() == 0) {
+                    return ResponseFactory.failure("HY090", "invalid column number");
+                }
+                DataCell cell = value.hasValue()
+                    ? ResultProjection.toDataCell(value.getValue())
+                    : new DataCell.NullCell();
+                if (!cursor.setCell(
+                        request.getRowNumber(), (int) value.getColumn() - 1, cell)) {
+                    return ResponseFactory.failure("HY090", "invalid column number");
+                }
+            }
+            return ResponseFactory.success(connectionId);
+        }
+        if (operation == SetPosOperation.SET_POS_OPERATION_DELETE) {
+            cursor.markDeleted(request.getRowNumber());
+            return ResponseFactory.success(connectionId);
+        }
+        return ResponseFactory.failure("HY092", "invalid SQLSetPos operation");
     }
 
     @Override

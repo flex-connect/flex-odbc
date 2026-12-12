@@ -47,6 +47,33 @@ public final class ResultProjection {
             .build();
     }
 
+    /** Read one application-supplied SQLSetPos update cell. */
+    public static DataCell toDataCell(Cell cell) {
+        if (cell.getNull() || !cell.hasValue()) {
+            return new DataCell.NullCell();
+        }
+        Value value = cell.getValue();
+        return switch (value.getKindCase()) {
+            case INTEGER -> new DataCell.IntegerCell(value.getInteger());
+            case DECIMAL_VALUE -> new DataCell.DecimalCell(new DecimalValue(
+                value.getDecimalValue().getUnscaled(),
+                value.getDecimalValue().getScale()));
+            case DOUBLE_VALUE -> new DataCell.DoubleCell(value.getDoubleValue());
+            case BIT -> new DataCell.BitCell(value.getBit());
+            case TEXT -> new DataCell.TextCell(value.getText());
+            case TIMESTAMP -> new DataCell.TimestampCell(new TimestampValue(
+                value.getTimestamp().getYear(),
+                value.getTimestamp().getMonth(),
+                value.getTimestamp().getDay(),
+                value.getTimestamp().getHour(),
+                value.getTimestamp().getMinute(),
+                value.getTimestamp().getSecond(),
+                value.getTimestamp().getNanosecond()));
+            case BINARY -> new DataCell.BinaryCell(value.getBinary().toByteArray());
+            case KIND_NOT_SET -> new DataCell.NullCell();
+        };
+    }
+
     private static Value toValue(DataCell cell) {
         Value.Builder value = Value.newBuilder();
         if (cell instanceof DataCell.IntegerCell integer) {

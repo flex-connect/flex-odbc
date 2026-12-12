@@ -498,8 +498,7 @@ impl StatementAttributes {
                 SQL_CONCUR_LOCK if set_pos_supported => {
                     // A static snapshot can position and lock the target row.
                     self.requested_concurrency.store(value, Ordering::Release);
-                    self.concurrency
-                        .store(SQL_CONCUR_LOCK, Ordering::Release);
+                    self.concurrency.store(SQL_CONCUR_LOCK, Ordering::Release);
                     self.sensitivity
                         .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
                     Ok(AttributeSet::Applied)
@@ -508,8 +507,7 @@ impl StatementAttributes {
                     // Only LOCK is implemented; the optimistic modes substitute
                     // LOCK with 01S02 (ADR 0010 decision 13).
                     self.requested_concurrency.store(value, Ordering::Release);
-                    self.concurrency
-                        .store(SQL_CONCUR_LOCK, Ordering::Release);
+                    self.concurrency.store(SQL_CONCUR_LOCK, Ordering::Release);
                     self.sensitivity
                         .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
                     Ok(AttributeSet::Substituted(

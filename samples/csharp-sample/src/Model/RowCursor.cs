@@ -7,12 +7,13 @@ namespace FlexOdbc.Sidecar.CSharp.Model;
 /// <summary>One statement's ordered result rows and the index of the next page.</summary>
 public sealed class RowCursor
 {
-    private IReadOnlyList<DataRow> rows;
+    private List<DataRow> rows;
+    private readonly HashSet<int> deleted = new();
     private int next;
 
     public RowCursor(IReadOnlyList<DataRow> rows)
     {
-        this.rows = rows;
+        this.rows = rows.ToList();
     }
 
     public DataPage TakePage(uint maxRows)
@@ -121,7 +122,49 @@ public sealed class RowCursor
         if (rowLimit > 0 && rowLimit < (ulong)rows.Count)
         {
             rows = rows.Take((int)rowLimit).ToList();
+            deleted.RemoveWhere(index => index >= rows.Count);
         }
+    }
+
+    /// <summary>The snapshot row at a 1-based absolute row number.</summary>
+    public DataRow? Row(ulong rowNumber)
+    {
+        if (rowNumber < 1 || rowNumber > (ulong)rows.Count)
+        {
+            return null;
+        }
+        return rows[(int)(rowNumber - 1)];
+    }
+
+    /// <summary>Replace one cell of a 1-based absolute row.</summary>
+    public bool SetCell(ulong rowNumber, int column, DataCell cell)
+    {
+        DataRow? row = Row(rowNumber);
+        if (row is null || column < 0 || column >= row.Cells.Count)
+        {
+            return false;
+        }
+        var cells = new List<DataCell>(row.Cells);
+        cells[column] = cell;
+        rows[(int)(rowNumber - 1)] = new DataRow(cells);
+        return true;
+    }
+
+    /// <summary>Tombstone a 1-based absolute row.</summary>
+    public void MarkDeleted(ulong rowNumber)
+    {
+        if (rowNumber >= 1 && rowNumber <= (ulong)rows.Count)
+        {
+            deleted.Add((int)(rowNumber - 1));
+        }
+    }
+
+    /// <summary>Whether a 1-based absolute row was tombstoned.</summary>
+    public bool IsDeleted(ulong rowNumber)
+    {
+        return rowNumber >= 1
+            && rowNumber <= (ulong)rows.Count
+            && deleted.Contains((int)(rowNumber - 1));
     }
 
     /// <summary>The snapshot's total row count.</summary>

@@ -13,6 +13,8 @@ public sealed class CsvBackend : ISidecarBackend
 {
     public bool SupportsStaticCursor => true;
 
+    public bool SupportsSetPos => true;
+
     public bool SupportsBookmarks => true;
 
     // The cancellation check for the operation currently in flight. The router
@@ -785,6 +787,67 @@ public sealed class CsvBackend : ISidecarBackend
         return ResponseFactory.SuccessWithPage(
             connectionId,
             ResultProjection.ToPage(page));
+    }
+
+    public OperationResponse SetPos(
+        ulong connectionId,
+        ulong statementId,
+        SetPosRequest request)
+    {
+        if (!connections.TryGetValue(connectionId, out bool connected) || !connected)
+        {
+            return ResponseFactory.Failure("08003", "connection not open");
+        }
+        if (!cursors.TryGetValue((connectionId, statementId), out RowCursor? cursor))
+        {
+            return ResponseFactory.Failure("HY010", "statement has no cursor");
+        }
+        if (request.RowNumber == 0)
+        {
+            return ResponseFactory.Failure("HY109", "row number 0 is not a positioned row");
+        }
+        if (cursor.Row(request.RowNumber) is null)
+        {
+            return ResponseFactory.Failure("HY109", "row number is beyond the snapshot");
+        }
+        if (cursor.IsDeleted(request.RowNumber))
+        {
+            return ResponseFactory.Failure("HY109", "the target row was deleted");
+        }
+        switch (request.Operation)
+        {
+            case SetPosOperation.Refresh:
+                DataRow row = cursor.Row(request.RowNumber)!;
+                var page = new DataPage(
+                    new List<DataRow> { row },
+                    false,
+                    request.RowNumber,
+                    (ulong)cursor.RowCount);
+                return ResponseFactory.SuccessWithPage(
+                    connectionId,
+                    ResultProjection.ToPage(page));
+            case SetPosOperation.Update:
+                foreach (SetPosValue value in request.Values)
+                {
+                    if (value.Column == 0)
+                    {
+                        return ResponseFactory.Failure("HY090", "invalid column number");
+                    }
+                    DataCell cell = value.Value is null
+                        ? DataCell.Null
+                        : ResultProjection.ToDataCell(value.Value);
+                    if (!cursor.SetCell(request.RowNumber, (int)value.Column - 1, cell))
+                    {
+                        return ResponseFactory.Failure("HY090", "invalid column number");
+                    }
+                }
+                return ResponseFactory.Success(connectionId);
+            case SetPosOperation.Delete:
+                cursor.MarkDeleted(request.RowNumber);
+                return ResponseFactory.Success(connectionId);
+            default:
+                return ResponseFactory.Failure("HY092", "invalid SQLSetPos operation");
+        }
     }
 
     public OperationResponse MoreResults(ulong connectionId, ulong statementId, uint maxRows)

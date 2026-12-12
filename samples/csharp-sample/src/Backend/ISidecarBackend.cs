@@ -27,6 +27,12 @@ public interface ISidecarBackend
     /// </summary>
     bool SupportsBookmarks { get; }
 
+    /// <summary>
+    /// Whether this backend can position, refresh, update, or delete one row of
+    /// a static snapshot. Advertised on the hello reply.
+    /// </summary>
+    bool SupportsSetPos { get; }
+
     OperationResponse AllocEnv();
     OperationResponse FreeEnv();
     OperationResponse SetEnvAttr(int attribute, long value);
@@ -97,6 +103,14 @@ public interface ISidecarBackend
         ulong startRow = 0,
         ulong bookmark = 0,
         long bookmarkOffset = 0);
+    /// <summary>
+    /// Position, refresh, update, or delete one row of a static snapshot
+    /// (ADR 0010 decision 13).
+    /// </summary>
+    OperationResponse SetPos(
+        ulong connectionId,
+        ulong statementId,
+        SetPosRequest request);
     /// <summary>
     /// Advance to the next result set or row count of an executed batch,
     /// discarding the current one. A statement with no batch remaining answers
