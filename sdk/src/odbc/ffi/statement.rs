@@ -190,6 +190,7 @@ fn install_result(
     stmt.ird.materialize(&result.columns);
     match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
         Ok(result_set) => {
+            stmt.attributes.substitute_for_open_cursor();
             *handles::lock(&stmt.result) = Some(result_set);
             SQL_SUCCESS
         }
@@ -3100,6 +3101,7 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             // the buffered page and never requests a sidecar snapshot.
             result_set.host_local = true;
             stmt.ird.materialize(&columns);
+            stmt.attributes.substitute_for_open_cursor();
             *handles::lock(&stmt.result) = Some(result_set);
             stmt.mark_executed(row_count);
             SQL_SUCCESS

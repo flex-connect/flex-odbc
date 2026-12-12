@@ -91,6 +91,11 @@ unless noted otherwise.
   (`CONCURRENCY`, `CURSOR_TYPE`, `SIMULATE_CURSOR`, `USE_BOOKMARKS`) and only
   when a cursor is open / the statement is prepared.
 
+Host-owned attribute rule, verbatim (ADR 0012 decision 2 — the host answers it
+locally and sends no frame; it is not a forwarded attribute):
+
+> **SQL_ATTR_CONCURRENCY (ODBC 2.0)** | An SQLULEN value that specifies the cursor concurrency: SQL_CONCUR_READ_ONLY = Cursor is read-only. No updates are allowed. SQL_CONCUR_LOCK = Cursor uses the lowest level of locking sufficient to ensure that the row can be updated. SQL_CONCUR_ROWVER = Cursor uses optimistic concurrency control, comparing row versions such as SQLBase ROWID or Sybase TIMESTAMP. SQL_CONCUR_VALUES = Cursor uses optimistic concurrency control, comparing values. The default value for SQL_ATTR_CONCURRENCY is SQL_CONCUR_READ_ONLY. This attribute cannot be specified for an open cursor. For more information, see [Concurrency Types](../develop-app/concurrency-types). If the SQL_ATTR_CURSOR_TYPE *Attribute* is changed to a type that does not support the current value of SQL_ATTR_CONCURRENCY, the value of SQL_ATTR_CONCURRENCY will be changed at execution time, and a warning issued when **SQLExecDirect** or **SQLPrepare** is called. If the driver supports the **SELECT FOR UPDATE** statement and such a statement is executed while the value of SQL_ATTR_CONCURRENCY is set to SQL_CONCUR_READ_ONLY, an error will be returned. If the value of SQL_ATTR_CONCURRENCY is changed to a value that the driver supports for some value of SQL_ATTR_CURSOR_TYPE but not for the current value of SQL_ATTR_CURSOR_TYPE, the value of SQL_ATTR_CURSOR_TYPE will be changed at execution time and SQLSTATE 01S02 (Option value changed) is issued when **SQLExecDirect** or **SQLPrepare** is called. If the specified concurrency is not supported by the data source, the driver substitutes a different concurrency and returns SQLSTATE 01S02 (Option value changed). For SQL_CONCUR_VALUES, the driver substitutes SQL_CONCUR_ROWVER, and vice versa. For SQL_CONCUR_LOCK, the driver substitutes, in order, SQL_CONCUR_ROWVER or SQL_CONCUR_VALUES. The validity of the substituted value is not checked until execution time. For more information about the relationship between SQL_ATTR_CONCURRENCY and the other cursor attributes, see [Cursor Characteristics and Cursor Type](../develop-app/cursor-characteristics-and-cursor-type).
+
 Forwarded-attribute rules, verbatim:
 
 > **SQL_ATTR_ASYNC_ENABLE (ODBC 1.0)** | A SQLULEN value that specifies whether a function called with the specified statement is executed asynchronously: SQL_ASYNC_ENABLE_OFF = Disable statement level asynchronous execution support (the default). SQL_ASYNC_ENABLE_ON = Enable statement level asynchronous execution support. ... Calling **SQLSetStmtAttr** to set SQL_ATTR_ASYNC_ENABLE when the SQL_ASYNC_MODE *InfoType* returns SQL_AM_CONNECTION returns SQLSTATE HYC00 (Optional feature not implemented).
@@ -409,6 +414,26 @@ dereferenced. The full rules are in
 `docs/test-specs/phase-5/sql-row-wise-binding.md` (reference-derived, no
 capture).
 
+`SQL_ATTR_CONCURRENCY` is host-owned and follows the reference's ordered
+substitution. Flex supports only `SQL_CONCUR_READ_ONLY` (the static cursor is
+read-only), so the reference's alternatives are themselves unsupported: the
+`SQL_CONCUR_VALUES` substitute (`SQL_CONCUR_ROWVER`) and the `SQL_CONCUR_LOCK`
+alternatives (`SQL_CONCUR_ROWVER` then `SQL_CONCUR_VALUES`) cannot be provided,
+and the driver falls back to `SQL_CONCUR_READ_ONLY`, the only concurrency it
+supports. Setting `SQL_CONCUR_VALUES`, `SQL_CONCUR_ROWVER`, or
+`SQL_CONCUR_LOCK` returns `SQL_SUCCESS_WITH_INFO`/`01S02`, and `SQLGetStmtAttr`
+reads back `SQL_CONCUR_READ_ONLY`; setting `SQL_CONCUR_READ_ONLY` returns
+`SQL_SUCCESS` and reads back unchanged. The reference requires "a different
+concurrency" when the requested one is unsupported and does not name a value
+for the case where no ordered alternative is supported, so read-only is the
+driver-defined fallback under that rule. The substitute is temporary per the
+reference's `01S02` rule: it is valid until the cursor closes, and closing the
+cursor (`SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`) restores the
+application's requested value so `SQLGetStmtAttr` reports it again (ADR 0010
+decision 2). Opening the next cursor re-applies the substitution, so the
+read-back is read-only again while that cursor is open. This is
+reference-permitted, not a deviation from the reference.
+
 Setting `SQL_ATTR_CONCURRENCY`, `SQL_ATTR_CURSOR_TYPE`,
 `SQL_ATTR_SIMULATE_CURSOR`, or `SQL_ATTR_USE_BOOKMARKS` while a cursor is open is
 `24000`; on a prepared statement it is `HY011`. Both are checked before the
@@ -574,8 +599,9 @@ no default. Setting it to an empty string is a legal set: the get then returns
 
 The five explicit-descriptor scenarios below are the only captured
 `ScenarioDefinition`s; they are unchanged and remain host-owned. The
-forwarded-policy rows, for both statement and connection scope, are direct-FFI
-host/ABI scenarios with no `ScenarioDefinition`, so the mechanical replay
+forwarded-policy rows, for both statement and connection scope, and the
+host-owned `SQL_ATTR_CONCURRENCY` row are direct-FFI host/ABI
+scenarios with no `ScenarioDefinition`, so the mechanical replay
 classification does not apply to them; they are `none`/`portable` (host-defined)
 and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
 `KNOWN_CALLS` entry changes for the connection slice.
@@ -597,6 +623,7 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
 | `stmt_attr_forwarded_invalid_discrete` | An out-of-set value for `NOSCAN`, `USE_BOOKMARKS` (an undefined value such as 99), `ASYNC_ENABLE`, `KEYSET_SIZE`, or `ENABLE_AUTO_IPD` is `HY024`. | none / portable | SDK + ABI |
 | `stmt_attr_forwarded_unknown` | An unknown identifier is `HY092` on set and get. | none / portable | SDK + ABI |
 | `stmt_attr_host_owned_sends_no_frame` | A `MAX_ROWS` set/get and a `QUERY_TIMEOUT` set/get add no report line. | none / portable | SDK |
+| `stmt_attr_concurrency_substitution_order` | `VALUES`, `ROWVER`, and `LOCK` each return `SQL_SUCCESS_WITH_INFO`/`01S02` and read back `SQL_CONCUR_READ_ONLY`; `READ_ONLY` returns `SQL_SUCCESS` and reads back read-only; closing the cursor restores the requested value. | none / portable | SDK + ABI |
 | `stmt_attr_sidecar_failure_set` | With `MOCK_SIDECAR_MODE=set-attribute-fail`, a host-legal `NOSCAN` on set returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
 | `stmt_attr_sidecar_failure_get` | With `MOCK_SIDECAR_MODE=get-attribute-fail`, a `NOSCAN` get returns the mock's `SQL_ERROR`/SQLSTATE and message. | none / portable | SDK |
 | `stmt_attr_transport_failure` | A sidecar that dies during a forwarded attribute call is `SQL_ERROR`/`08S01` and shuts the sidecar down. | none / portable | SDK |
@@ -640,6 +667,12 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
 | `SQLSetStmtAttr(IMP_ROW_DESC / IMP_PARAM_DESC, any value)` | `SQL_ERROR` | `HY017` | return, sql_state |
 | `SQLFreeHandle(SQL_HANDLE_DESC, associated desc)` | `SQL_SUCCESS` | — | return |
 | `SQLGetDescField(reverted ARD/APD, SQL_DESC_ARRAY_SIZE)` | `SQL_SUCCESS` | — | return, result = 1 |
+| `SQLGetStmtAttr(CONCURRENCY)` (default) | `SQL_SUCCESS` | — | return, value `SQL_CONCUR_READ_ONLY` |
+| `SQLSetStmtAttr(CONCURRENCY, SQL_CONCUR_VALUES)` | `SQL_SUCCESS_WITH_INFO` | `01S02` | return, sql_state; get reads back `SQL_CONCUR_READ_ONLY` |
+| `SQLSetStmtAttr(CONCURRENCY, SQL_CONCUR_ROWVER)` | `SQL_SUCCESS_WITH_INFO` | `01S02` | return, sql_state; get reads back `SQL_CONCUR_READ_ONLY` |
+| `SQLSetStmtAttr(CONCURRENCY, SQL_CONCUR_LOCK)` | `SQL_SUCCESS_WITH_INFO` | `01S02` | return, sql_state; get reads back `SQL_CONCUR_READ_ONLY` |
+| `SQLSetStmtAttr(CONCURRENCY, SQL_CONCUR_READ_ONLY)` | `SQL_SUCCESS` | — | return; no diagnostic; get reads back `SQL_CONCUR_READ_ONLY` |
+| `SQLGetStmtAttr(CONCURRENCY)` after a substituted set and cursor close | `SQL_SUCCESS` | — | return; value is the requested concurrency (restored) |
 | `SQLSetStmtAttr(NOSCAN, ON)` | `SQL_SUCCESS` | — | return; report has `request set_attribute` |
 | `SQLGetStmtAttr(NOSCAN)` | `SQL_SUCCESS` | — | return, value 1; report has `request get_attribute` |
 | `SQLSetStmtAttr(USE_BOOKMARKS, SQL_UB_ON / SQL_UB_FIXED / SQL_UB_VARIABLE)` | `SQL_ERROR` | `HYC00` | return, sql_state |
@@ -720,7 +753,11 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   statement scope and every connection-scope row is `replay: none` /
   `portability: portable` (the invalid-handle row is `none`/`dm`), is not
   replayed by `--replay`, and is not pending. No connection scenario is green
-  or red in the captured replay set because none enters it.
+  or red in the captured replay set because none enters it. The host-owned
+  `stmt_attr_concurrency_substitution_order` row is `replay: none` /
+  `portability: portable` (host-defined, ADR 0012 decision 2), is not replayed
+  by `--replay`, and is not pending; it is pinned directly by the SDK and ABI
+  tests below.
 - Assertions: `step_matches` over return, SQLSTATE, and the recorded `result`
   values for the captured scenarios; direct `assert_eq!` and
   `expect_sqlstate` for the host/ABI rows, plus `SidecarConfig::reported()` for
@@ -731,6 +768,24 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
 - No capture/reference conflict: SQLSRV32 returns `SQL_SUCCESS` for the
   descriptor assignment, `HY017` for the implicit APD, and dissociates on
   `SQL_NULL_DESC` and on descriptor free, matching the reference.
+- The perceived ADR 0010-vs-reference `SQL_ATTR_CONCURRENCY` conflict is
+  resolved without a deviation. The reference orders `SQL_CONCUR_VALUES` ->
+  `SQL_CONCUR_ROWVER` and vice versa, and `SQL_CONCUR_LOCK` ->
+  `SQL_CONCUR_ROWVER`/`SQL_CONCUR_VALUES`, but flex supports no optimistic
+  concurrency and no locking, so every ordered alternative is itself
+  unsupported. The driver then falls back to `SQL_CONCUR_READ_ONLY`, the only
+  concurrency it supports, under the reference's general "substitutes a
+  different concurrency" rule; the reference names no value for this case. The
+  host behavior is `SQL_SUCCESS_WITH_INFO`/`01S02` with a read-back of
+  `SQL_CONCUR_READ_ONLY` while the substituted cursor is open, and the
+  substitute is restored to the requested value on cursor close. ADR 0010
+  decision 2 records the ordered alternatives, the read-only fallback, and the
+  restore rule.
+- `set_concurrency_values` and `set_concurrency_lock` are a permanent capture
+  deviation, never the host expectation: SQLSRV32 accepts both natively
+  (`SQL_SUCCESS`, no `01S02`). They stay in `PENDING_REPLAY` with the
+  `docs/deferred.md` 2026-12-08 reason; no baseline or capture change is made
+  here.
 - No new SQL Server capture is expected. The forwarded attribute values are
   driver-defined; the reference is explicit for the `HYC00`/`HY024`/`01S02`/
   `HY092` states, so it decides them and the mock's report/fault mode is the
@@ -779,7 +834,19 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   — the host-owned defaults, read-backs, the `SQL_ATTR_MAX_ROWS` cursor cap
   (within a page, restored to unlimited, and the `01S02` set on an open cursor),
   the `01S02` cursor substitutions, the `24000`/`HY011` sequencing gates, and
-  every host-owned error path in the table.
+  every host-owned error path in the table. Exact `SQL_ATTR_CONCURRENCY`
+  assertions: the default get returns `(SQL_SUCCESS, SQL_CONCUR_READ_ONLY)`;
+  each of `SQL_CONCUR_VALUES`, `SQL_CONCUR_ROWVER`, and `SQL_CONCUR_LOCK` set
+  returns `SQL_SUCCESS_WITH_INFO` with diagnostic `01S02`, and the next get
+  returns `(SQL_SUCCESS, SQL_CONCUR_READ_ONLY)`; `SQL_CONCUR_READ_ONLY` set
+  returns `SQL_SUCCESS` with no diagnostic and the get returns
+  `SQL_CONCUR_READ_ONLY`; after a substituted set and an execute, closing the
+  cursor (`SQLCloseCursor`, and separately the `SQLFreeStmt(SQL_CLOSE)` path)
+  makes the get return the requested value (the `01S02` temporary-substitute
+  rule), and a further execute re-applies the substitute so the get is
+  read-only again while that cursor is open (the reference checks the value's
+  validity at execution time); the `24000` open-cursor and `HY011` prepared
+  gates are unchanged.
 - `test-harness/tests/statement_attributes.rs::statement_attributes_forwarded`
   (new) — the forwarded policy table: `NOSCAN` round-trip; `USE_BOOKMARKS`
   `ON`/`FIXED`/`VARIABLE` `HYC00`; `ASYNC_ENABLE` on `HYC00`; positive
@@ -805,6 +872,11 @@ and none is pending. No baseline, `REQUIRED_SCENARIOS`, `SUPPORTED_CALLS`, or
   ABI, including that the four statement entrypoints are exported. Its
   connection-attribute assertions move to the new
   `sdk/abi-tests/tests/connect.rs::connection_attributes_through_the_dll`.
+  ABI parity for `SQL_ATTR_CONCURRENCY`: `VALUES`/`ROWVER`/`LOCK` each
+  `SQL_SUCCESS_WITH_INFO`/`01S02` and read back `SQL_CONCUR_READ_ONLY`;
+  `READ_ONLY` `SQL_SUCCESS` and reads back unchanged; a substituted value is
+  restored after the cursor closes. The prepared-statement `HY011` gate stays
+  as already pinned.
 - `sdk/abi-tests/tests/statement.rs::{set_stmt_attr_row_bind_type_through_the_dll, set_stmt_attr_row_bind_offset_ptr_through_the_dll, fetch_applies_bind_offset_through_the_dll}` — the two host-owned attributes and the fetch address arithmetic through the DLL.
 - `samples/rust-sample/src/controller/statement_handler.rs` `#[cfg(test)]`
   `set_attribute_policy` / `get_attribute_policy` — the statement policy table
