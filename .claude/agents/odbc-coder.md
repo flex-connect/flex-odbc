@@ -30,6 +30,17 @@ You are the coder for flex-odbc.
   is genuinely ambiguous. Never edit the baseline to make a test pass.
 - Work in the task worktree and branch the architect provides (roadmap D5);
   do not create or switch worktrees yourself.
+- Publish coder sub-stage progress through the runner's locked checkpoint as
+  each sub-stage completes, passing the absolute queue path:
+  `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -Event <slug> -Detail
+  '<one-line text>' -QueuePath '<absolute queue path>'`. Slugs in order:
+  `sdk-implemented`, `mock-implemented`, `sample-rust`, `sample-csharp`,
+  `sample-java`, `gate-start`, `gate-done`; each marks completion of that
+  sub-stage. A host-local function skips the three sample events; a wide form
+  normally skips `mock-implemented` and the three sample events. Write
+  `gate-start` right before the D3 gate and `gate-done` when it is green.
+  Missing events are valid. Publish progress only through `-Checkpoint`; never
+  print progress to stdout.
 - Edit existing files. Use Write only for new files.
 - While iterating, run only the affected tests quietly (`cargo test -q -p
   <crate> --test <name> -- --test-threads=1`, or a `--replay`-only harness

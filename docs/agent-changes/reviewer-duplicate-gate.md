@@ -1,8 +1,7 @@
 # Reviewer duplicate gate and early-PR contract — applyable proposal
 
 - Target: `.claude/agents/odbc-reviewer.md`, `.claude/agents/task-architect.md`
-- Status: proposal only; not applied. The queue brief forbids writes under
-  `.claude/`, so a main session applies it.
+- Status: applied 2026-12-11 by the main session.
 - Contract: `docs/roadmap.md` D3 (lines 295-301), "Delivery overlap and the
   review gate" (lines 739-746), and the reviewer brief (lines 840-845);
   `scripts/queue-runner.ps1` `Test-EarlyPrSubmit` / `Invoke-EarlyPrSubmit`

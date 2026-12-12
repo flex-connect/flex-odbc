@@ -96,6 +96,16 @@ paths:
   only when both peers advertised `supports_auth_refresh`. A sidecar that
   advertises none of them never receives the exchange, the refresh, or the
   material.
+- Authentication material carries only bare per-connection values: the host
+  sends `ApiKey` (with an optional `ApiKeyName`), `AccessToken`, or a literal
+  `OAuth2AccessToken`; a literal `OAuth2RefreshToken` stays host-side and never
+  crosses the wire. The sidecar owns API-key placement, so `ApiKeyAuth` is
+  `{ name = 1, value = 2 }` (`name` may be empty, which means the sidecar's
+  configured default), it has no `location` field, and the `ApiKeyLocation`
+  enum is removed. A connection string that still sets a removed credential key
+  (a file/env key, `BearerToken`, or `ApiKeyLocation`) is `IM001`: a file/env
+  key's diagnostic names the replacement, and `ApiKeyLocation`'s states that
+  the sidecar owns placement.
 - Scrollable cursors are additive: `PrepareRequest`/`ExecDirectRequest` carry
   `static_cursor` and `row_limit`, `FetchRequest` carries `start_row`, and
   `Page` carries `first_row`/`row_count`. The host asks for a static snapshot

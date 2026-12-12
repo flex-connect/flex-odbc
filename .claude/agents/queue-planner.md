@@ -33,10 +33,15 @@ implement, commit, build, or run tests.
       "touches": ["<repo-relative file or directory prefix>"],
       "depends_on": [], "status": "pending", "stage": "fixture",
       "pr": null, "attempts": 0, "claimed_at": null, "claimed_by_pid": null,
-      "last_error": null, "notes": ""
+      "last_error": null, "notes": "", "progress": []
     }]
   }
 
+- The `progress` array is optional and backward-compatible: a record without
+  the field, or with `null` or `[]`, is valid; the runner creates the array on
+  claim and the architect appends events through `-Checkpoint`. Show it empty
+  in the sample and never hand-edit progress entries. See
+  `docs/queue-progress.md`.
 - Assign `queue` by dependency and file overlap, not by phase. The two lanes
   run concurrently, so two unfinished tasks that may be in flight together
   must declare disjoint `touches`; overlapping tasks belong on the same lane,

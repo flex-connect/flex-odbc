@@ -1,8 +1,7 @@
 # Reviewer security checklist wiring — applyable proposal
 
 - Target: `.claude/agents/odbc-reviewer.md`
-- Status: proposal only; not applied. The queue brief forbids writes under
-  `.claude/`, so a main session applies it.
+- Status: applied 2026-12-11 by the main session.
 - Source of the checklist: `docs/security-review.md` (the five points and the
   automated checks). The `docs/roadmap.md` reviewer brief already requires
   them; this file carries the agent-file edit that makes the requirement part

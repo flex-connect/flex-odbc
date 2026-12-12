@@ -2,8 +2,7 @@
 
 - Target: `.claude/agents/odbc-coder.md`, `.claude/agents/task-architect.md`,
   `.claude/agents/queue-planner.md`, `.claude/commands/queue.md`
-- Status: proposal only; not applied. The queue brief forbids writes under
-  `.claude/`, so a main session applies it.
+- Status: applied 2026-12-11 by the main session.
 - Contract: `docs/queue-progress.md` (event table, coder sub-stage order,
   checkpoint command) and `docs/queue-lanes.md` (lane model, branch rule,
   delivery). `scripts/queue-runner.ps1` is the executable authority; every
