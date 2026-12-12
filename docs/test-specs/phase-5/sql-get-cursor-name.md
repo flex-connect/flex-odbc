@@ -252,8 +252,8 @@ DBCS-capable client.
   (UTF-8) on the capture tool, but that changes the code page for every ANSI
   scenario and needs its own tooling review; it was not done in this
   capture-only task.
-- **Deferred wording for the architect (not applied here):** replace the
-  2026-12-05 "Multibyte ANSI cursor-name truncation is uncaptured — open"
-  entry's evidence with this capture result — client `GetACP()` 1252, legacy
-  SQLSRV32, server/database `SQL_Latin1_General_CP1_CI_AS`, no
-  `MSSQL_COLLATION` — and keep it open, pointing at the DBCS-client scenario.
+- **Deferred entry (applied in `docs/deferred.md`):** the 2026-12-05
+  "Multibyte ANSI cursor-name truncation is uncaptured" entry now records this
+  capture result — client `GetACP()` 1252, legacy SQLSRV32, server/database
+  `SQL_Latin1_General_CP1_CI_AS`, no `MSSQL_COLLATION` — and stays open,
+  pointing at the DBCS-client scenario.
