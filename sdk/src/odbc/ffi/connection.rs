@@ -441,9 +441,12 @@ pub unsafe extern "system" fn SQLGetInfoW(
 ///
 /// Validates in the spec's order: the handle (`SQL_INVALID_HANDLE`), clears
 /// diagnostics, requires an open connection (`08003`) for sidecar-forwarded
-/// values (host-owned values are available on an allocated-but-unconnected DBC
-/// for the Windows DM's pre-connect classification probe), resolves the value
-/// (unsupported `HYC00`, sidecar failures as in ANSI), then writes the output.
+/// values and defaults (host-owned values are available on an
+/// allocated-but-unconnected DBC for the Windows DM's pre-connect
+/// classification probe; `SQL_ODBC_VER` is additionally answerable after a
+/// later disconnect because the reference exempts it from the open-connection
+/// rule), resolves the value (unsupported `HYC00`, sidecar failures as in
+/// ANSI), then writes the output.
 /// For character output `BufferLength` applies only to a non-null
 /// `InfoValuePtr`; the ANSI form rejects every negative length, while the wide
 /// form writes UTF-16LE byte-counted and rejects a negative or odd length. A
@@ -469,10 +472,13 @@ unsafe fn get_info(
     // Host-owned values are available on an allocated-but-unconnected DBC:
     // the Windows DM probes SQL_DRIVER_ODBC_VER before connect to classify the
     // driver as ODBC 3.x. After a successful connect and a later disconnect,
-    // the reference's 08003 applies again.
+    // the reference's 08003 applies again, except for SQL_ODBC_VER, which the
+    // reference exempts from the open-connection rule in every state.
+    let connected = dbc.connected.load(Ordering::Acquire);
     let host_owned = info::is_host_owned(info_type);
     let never_connected = !dbc.ever_connected.load(Ordering::Acquire);
-    if !dbc.connected.load(Ordering::Acquire) && !(host_owned && never_connected) {
+    let available = connected || (host_owned && (never_connected || info_type == SQL_ODBC_VER));
+    if !available {
         dbc.diags.set("08003", 0, "Connection not open");
         return SQL_ERROR;
     }

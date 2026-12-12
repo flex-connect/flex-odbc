@@ -48,6 +48,20 @@ fn connection_get_info() {
         let (code, _, length) = get_info(dbc, info_type, 256, false);
         assert_eq!((code, length), (SQL_SUCCESS, expected_length));
     }
+
+    // SQL_ODBC_VER is the sole value answerable without an open connection.
+    // The host is a driver, not the Driver Manager, so it returns the
+    // reference default for a defined but inapplicable other-character
+    // InfoType: the empty string with no diagnostic.
+    let (code, bytes, length) = get_info(dbc, SQL_ODBC_VER, 256, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 0));
+    assert_eq!(text_bytes(&bytes), b"");
+    assert_eq!(
+        get_diag_field(SQL_HANDLE_DBC, dbc),
+        (SQL_SUCCESS, 0),
+        "SQL_ODBC_VER succeeds before connect without a diagnostic"
+    );
+
     assert_eq!(get_info(dbc, SQL_DBMS_NAME, 256, false).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "get_info before connect");
 
@@ -246,6 +260,34 @@ fn connection_get_info() {
     assert_eq!(disconnect(dbc), SQL_SUCCESS);
     assert_eq!(get_info(dbc, SQL_DRIVER_NAME, 256, false).0, SQL_ERROR);
     expect_sqlstate(SQL_HANDLE_DBC, dbc, "08003", "get_info after disconnect");
+
+    // SQL_ODBC_VER stays answerable after a later disconnect with the same
+    // empty-text default.
+    let (code, bytes, length) = get_info(dbc, SQL_ODBC_VER, 256, false);
+    assert_eq!((code, length), (SQL_SUCCESS, 0));
+    assert_eq!(text_bytes(&bytes), b"");
+    assert_eq!(
+        get_diag_field(SQL_HANDLE_DBC, dbc),
+        (SQL_SUCCESS, 0),
+        "SQL_ODBC_VER succeeds after disconnect without a diagnostic"
+    );
+
+    // The other host-owned values and the forwarded values are 08003 after a
+    // later disconnect.
+    assert_eq!(get_info(dbc, SQL_DRIVER_ODBC_VER, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "SQL_DRIVER_ODBC_VER after disconnect",
+    );
+    assert_eq!(get_info(dbc, SQL_DBMS_NAME, 256, false).0, SQL_ERROR);
+    expect_sqlstate(
+        SQL_HANDLE_DBC,
+        dbc,
+        "08003",
+        "get_info forwarded value after disconnect",
+    );
 
     // Defaults are not host-owned, so they require a connection again after a
     // later disconnect.
