@@ -25,10 +25,17 @@ Proposal schema:
 and `remove` carries an id. In adds-only mode (`-AddsOnly`) the agent emits
 `add` operations only and `mode` is `adds`.
 
+Feeder mode (`-Lane 1|2` with `-Count <n>`, default `2`) implies `-AddsOnly`,
+briefs the agent to top up only that lane with at most `-Count` add
+operations, and refuses a proposal that names another lane, carries an update
+or a remove, or exceeds the add bound. `scripts/queue-feeder.ps1` runs it this
+way.
+
 .EXAMPLE
 .\scripts\queue-proposer.ps1
 .\scripts\queue-proposer.ps1 -QueuePath '.\target\queue\tasks.json'
 .\scripts\queue-proposer.ps1 -AddsOnly
+.\scripts\queue-proposer.ps1 -Lane 2 -Count 2
 .\scripts\queue-proposer.ps1 -SelfTest
 #>
 [CmdletBinding()]
@@ -36,6 +43,8 @@ param(
     [string]$QueuePath = (Join-Path (Split-Path -Parent $PSScriptRoot) 'target\queue\tasks.json'),
     [string]$ClaudePath = '',
     [switch]$AddsOnly,
+    [int]$Lane = 0,
+    [int]$Count = 2,
     [string]$ProposalPath = '',
     [switch]$SelfTest
 )
@@ -49,6 +58,9 @@ $ErrorActionPreference = 'Stop'
 $proposerQueuePath = $QueuePath
 $proposerClaudePath = $ClaudePath
 $proposerAddsOnly = [bool]$AddsOnly
+$proposerLane = $Lane
+$proposerCount = $Count
+$proposerCountSet = $PSBoundParameters.ContainsKey('Count')
 $proposerProposalPath = $ProposalPath
 $proposerSelfTest = [bool]$SelfTest
 
@@ -60,8 +72,22 @@ $QueuePath = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPS
 $script:RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $script:ClaudePath = $proposerClaudePath
 $AddsOnly = $proposerAddsOnly
+$Lane = $proposerLane
+$Count = $proposerCount
 $ProposalPath = $proposerProposalPath
 $SelfTest = $proposerSelfTest
+
+if ($Lane -notin 0, 1, 2) {
+    throw "-Lane must be 1 or 2 (got '$Lane')."
+}
+if ($proposerCountSet -and $Lane -eq 0) {
+    throw '-Count requires -Lane 1 or 2.'
+}
+$script:FeederMode = $Lane -ne 0
+if ($script:FeederMode) {
+    if ($Count -lt 1) { throw "-Count must be at least 1 (got '$Count')." }
+    $AddsOnly = $true
+}
 
 $script:ProposalUpdateFields = @(
     'title', 'goal', 'phase', 'reference_url', 'spec', 'branch',
@@ -109,9 +135,10 @@ function Write-ProposalJson([string]$Path, $Value) {
 }
 
 # Validate the proposal shape and return its operations. `-AddsOnlyMode` refuses
-# every operation that is not an add. Branch and touches are warned about by the
-# caller; lane and structure are errors.
-function Read-ProposalFile([string]$Path, [bool]$AddsOnlyMode = $false) {
+# every operation that is not an add. Feeder mode adds two rules: every add
+# names the feeder's lane, and the proposal carries at most MaxAdds adds. Branch
+# and touches are warned about by the caller; lane and structure are errors.
+function Read-ProposalFile([string]$Path, [bool]$AddsOnlyMode = $false, [int]$FeederLane = 0, [int]$MaxAdds = 0) {
     if (-not (Test-Path -LiteralPath $Path)) { throw "Proposal not found: $Path" }
     try {
         $proposal = Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json
@@ -173,6 +200,20 @@ function Read-ProposalFile([string]$Path, [bool]$AddsOnlyMode = $false) {
             if (-not $id) { throw "Operation $index (remove) has no id." }
         }
     }
+    if ($FeederLane -ne 0) {
+        $adds = @($operations | Where-Object { $_.op -eq 'add' })
+        foreach ($add in $adds) {
+            $addLane = Get-TaskLane $add.task
+            if ($addLane -ne $FeederLane) {
+                throw ("Feeder mode for lane {0} refuses task '{1}' on lane {2}." -f `
+                        $FeederLane, $add.task.id, $addLane)
+            }
+        }
+        if ($MaxAdds -gt 0 -and $adds.Count -gt $MaxAdds) {
+            throw ("Feeder mode for lane {0} accepts at most {1} add operation(s) (got {2})." -f `
+                    $FeederLane, $MaxAdds, $adds.Count)
+        }
+    }
     [pscustomobject]@{ Proposal = $proposal; Operations = $operations }
 }
 
@@ -227,6 +268,43 @@ function Invoke-ProposerSelfTests {
         Assert-ProposalTrue $threw 'adds-only' 'a non-add operation is refused in adds-only mode'
         Write-Host 'PASS adds-only'
 
+        # --- feeder-mode -----------------------------------------------------
+        $feederPath = Join-Path $testDir 'feeder.json'
+        Write-ProposalJson $feederPath ([pscustomobject]@{
+                version = 1; created_at = '2026-12-12T00:00:00Z'; mode = 'adds'; operations = @(
+                    [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'f1'; title = 'F1'; queue = 2; touches = @('sdk/') } },
+                    [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'f2'; title = 'F2'; queue = 2; touches = @('docs/') } }
+                )
+            })
+        $validated = Read-ProposalFile $feederPath $true 2 2
+        Assert-ProposalEqual (@($validated.Operations).Count) 2 'feeder-mode' 'two lane-2 adds fit the feeder bound'
+        foreach ($case in @(
+                @{ Name = 'wrong-lane'; Lane = 1; Max = 2; Operations = @(
+                        [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'w'; title = 'W'; queue = 2 } }
+                    ) },
+                @{ Name = 'too-many'; Lane = 2; Max = 2; Operations = @(
+                        [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'm1'; title = 'M1'; queue = 2 } },
+                        [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'm2'; title = 'M2'; queue = 2 } },
+                        [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'm3'; title = 'M3'; queue = 2 } }
+                    ) },
+                @{ Name = 'update'; Lane = 2; Max = 2; Operations = @(
+                        [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'u1'; title = 'U1'; queue = 2 } },
+                        [pscustomobject]@{ op = 'update'; id = 'u1'; fields = [pscustomobject]@{ title = 'U2' } }
+                    ) },
+                @{ Name = 'remove'; Lane = 2; Max = 2; Operations = @(
+                        [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'r1'; title = 'R1'; queue = 2 } },
+                        [pscustomobject]@{ op = 'remove'; id = 'r1' }
+                    ) })) {
+            $badPath = Join-Path $testDir ("feeder-$($case.Name).json")
+            Write-ProposalJson $badPath ([pscustomobject]@{
+                    version = 1; created_at = '2026-12-12T00:00:00Z'; mode = 'adds'; operations = $case.Operations
+                })
+            $threw = $false
+            try { Read-ProposalFile $badPath $true $case.Lane $case.Max | Out-Null } catch { $threw = $true }
+            Assert-ProposalTrue $threw 'feeder-mode' ("feeder mode refuses: " + $case.Name)
+        }
+        Write-Host 'PASS feeder-mode'
+
         # --- live-queue-read-only ------------------------------------------
         $livePath = Join-Path $testDir 'live.json'
         Write-ProposalJson $livePath ([pscustomobject]@{
@@ -271,6 +349,11 @@ function Invoke-ProposerMain {
     } else {
         'Mode: set "mode": "full"; emit add, update, and remove operations as the live queue requires.'
     }
+    $laneLine = if ($script:FeederMode) {
+        "Feeder top-up: emit at most $Count add operation(s), every add with `"queue`": $Lane, and no update or remove operation. A proposal that names another lane is refused."
+    } else {
+        ''
+    }
     $brief = @"
 Read .claude/agents/queue-proposer.md and follow it exactly.
 Read the live queue at $QueuePath read-only. It currently holds $liveCount task(s). Never write tasks.json and never take its lock.
@@ -279,6 +362,7 @@ Write exactly this proposal file and no other: $proposalPath
 Do not write under .claude/ or create any other file.
 Proposal schema: {"version":1,"created_at":"<ISO-8601 Z>","mode":"full"|"adds","operations":[{"op":"add","task":{...}},{"op":"update","id":"<id>","fields":{...}},{"op":"remove","id":"<id>"}]}
 $modeLine
+$laneLine
 Operations are applied in order. update accepts only title, goal, phase, reference_url, spec, branch, depends_on, queue, touches, and notes; a claimed or otherwise non-pending task keeps its branch and queue.
 Assign lanes by dependency and file overlap, not by phase. The two lanes run concurrently, so two unfinished tasks that may be in flight together must have disjoint touches; overlapping tasks belong on the same lane, where they run in order. Use the phase split only as a tie-breaker when the file sets do not decide: implementation on lane 1, docs/specs on lane 2. A task with no queue field means lane 1; always emit the field.
 Never change queue for a task whose status is not pending: keep its recorded lane so an in-flight claim is not reassigned.
@@ -295,7 +379,7 @@ Do not implement, commit, push, or run builds.
     if (-not (Test-Path -LiteralPath $proposalPath)) {
         throw "queue-proposer wrote no proposal at $proposalPath. Log: $script:LogPath"
     }
-    $validated = Read-ProposalFile $proposalPath $AddsOnly
+    $validated = Read-ProposalFile $proposalPath $AddsOnly $Lane $Count
     $operations = @($validated.Operations)
     $adds = @($operations | Where-Object { $_.op -eq 'add' })
     $bad = @($adds | Where-Object { $_.task.branch -and (Get-TaskBranchError ([string]$_.task.branch)) })
