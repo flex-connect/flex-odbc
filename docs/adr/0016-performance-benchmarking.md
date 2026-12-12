@@ -30,15 +30,18 @@ Driver Manager through `odbc32.dll` (the opt-in `--dm` flow).
 
 ### 1. One tool, one driver
 
-Add a Rust workspace crate (working name `flex-odbc-perf`, at `tools/perf`)
-that links the SDK crate for the in-process mode and loads the built DLL with
+Add a Rust benchmark crate (working name `flex-odbc-perf`, at `tools/perf`,
+excluded from the root workspace as `fuzz` is) that links the SDK crate for
+the in-process mode and loads the built DLL with
 `libloading` for the export path, and drives the Driver Manager with
 `odbc32` when asked.
 
 Targets and transports are orthogonal:
 
-- target: mock sidecar, a sidecar command line, or no sidecar (`--local`);
-- transport: direct DLL (`--dll`) or Driver Manager (`--dm`).
+- target: mock sidecar, a sidecar command line, or host-local timing after an
+  in-process mock setup (`--local`);
+- transport: in-process library (`--library`), direct DLL (`--dll`), or
+  Driver Manager (`--dm`).
 
 ### 2. Modes
 
@@ -48,15 +51,18 @@ Targets and transports are orthogonal:
 | `--target mock` | SDK + IPC + a canned server response | Per push (`--dll`) | Yes |
 | `--target <sidecar>` | End-to-end, including the backend | Nightly (Java/H2) / on demand | No |
 
-`--local` sets up a result once through the mock, then times only the local
-calls. It is stable enough to gate tightly in CI and gives attribution the
-end-to-end number cannot: a conversion or descriptor regression appears here,
-not as a blur in a TLS round trip.
+`--local` means an in-process mock setup followed by host-local timing, not
+"no sidecar": the tool sets up a prepared result once, then times only the
+local calls. It is stable enough to gate tightly in CI and gives attribution
+the end-to-end number cannot: a conversion or descriptor regression appears
+here, not as a blur in a TLS round trip.
 
-The mock gets a bench mode (`MOCK_SIDECAR_MODE=bench` or an equivalent
-test-only switch) that returns a prebuilt page without JSON parsing or model
-work. Without it, the mock's own serde cost would sit inside the measured
-number.
+`MOCK_SIDECAR_MODE` defaults to `ok`. The `bench` mode is opt-in and
+test-only: it returns a prebuilt page without model or page construction. The
+DirectQuery JSON is parsed once through a `OnceLock`, so bench mode removes
+model and page construction, not protobuf or TLS. A test asserts `bench`
+returns the same golden rows as `ok`, and a floor/null control asserts the
+bench result is not empty.
 
 ### 3. Workloads
 
@@ -72,39 +78,94 @@ The driver covers the paths that carry the deliverable's cost:
 - N independent environments (per-environment serialization means
   concurrency is across environments).
 
-### 4. Metrics and comparison
+### 4. Metrics, comparison, and gate definition
 
-Warm-up, fixed iterations, and a JSON report with per-phase breakdown and
-p50/p95/p99 plus throughput. `--compare <baseline.json>` applies a
-machine-tagged tolerance (for example 25–30%) and exits non-zero only when
-explicitly asked.
+Each workload runs a warm-up, then at least 30 fixed iterations. A JSON report
+carries the per-phase p50/p95/p99 and throughput, plus the raw sample count and
+the iterations setting. Outliers are not discarded; the fixed iteration count
+is the sample.
+
+The gated metric is p95 per phase. Throughput is reported and compared, not
+gated. `--compare <baseline.json>` compares against a baseline with a matching
+machine tag, and `-Enforce` exits non-zero when a phase's p95 is more than 30%
+slower than the baseline. The tolerance is 30% to absorb runner jitter and is
+tightened only after the promotion criteria in §5 are met.
+
+The machine tag records at least the OS build, CPU model, logical core count,
+RAM, rustc version, cargo profile, and, for `--dm`, the Driver Manager version
+and driver registration. A baseline only compares against a tag with the same
+fields; a mismatch is a report, not a gate failure.
 
 Checked-in baselines are machine-tagged. The direct-DLL numbers gate; the
 Driver Manager numbers are reported and compared but not gated, because they
-vary by DM version and machine.
+vary by DM version and machine. The comparison base is the merge-base
+baseline, never the PR's own updated baseline. A scheduled job may open a
+baseline-refresh PR; a reviewer approves the new numbers and machine tag, and
+direct commits to `main` stay forbidden.
 
-### 5. Cadence
+### 5. Cadence and staged gating
 
 - Per push: `--local` and `--target mock --dll`.
 - Nightly: `--target mock --dm` and `--target java/h2 --dm`.
 - On demand: the full matrix and comparison report.
 
 The benchmark is not part of `scripts/gate.ps1`. It runs from
-`scripts/perf.ps1`. Promote the nightly Driver Manager run to per-push only
-after it is demonstrated stable on the CI runner.
+`scripts/perf.ps1`, which is report-only by default: `-Compare <baseline>`
+compares and `-Enforce` exits non-zero on a regression. The gate uses
+`--dll --local`.
+
+The CI `perf` job starts non-required. It is promoted to a required check only
+after 20 consecutive green enforced runs across at least two runner images;
+the nightly Driver Manager run is promoted to per-push by the same criterion.
+Promotion and any tolerance change are owner decisions recorded in
+`docs/deferred.md`.
 
 ### 6. Dependency policy
 
 The benchmark adds no native dependency to the workspace. It uses the existing
 SDK, `libloading`, and `odbc32`. The mock bench mode is test-only.
+`tools/perf` is excluded from the root workspace, as `fuzz` is, so the default
+clippy and test gates do not build it; CI builds it explicitly.
+
+### 7. Driver Manager provisioning
+
+`--dm` needs a provisioned driver and DSN. A script modeled on
+`scripts/test-dm.ps1` registers the built DLL and creates a throwaway DSN
+under a test-only registry root. The tool loads `odbc32.dll` with `libloading`
+in its own process; the SDK never imports the Driver Manager. DM runs are
+reported and compared but not gated.
+
+### 8. Migration and compatibility
+
+The gate is introduced in stages so it never blocks a PR before it is proven
+stable:
+
+- **Stage 1 — report-only.** `scripts/perf.ps1` lands report-only. The CI
+  `perf` job is non-required and publishes the JSON report as an artifact.
+- **Stage 2 — compare and enforce.** `-Compare` and `-Enforce` run on every
+  push against the merge-base baseline with a matching machine tag; the job is
+  still non-required and failures are visible in the report.
+- **Stage 3 — required.** After 20 consecutive green enforced runs across at
+  least two runner images, the job is promoted to a required check. Promotion
+  is an owner decision recorded in `docs/deferred.md`.
+- **Baseline updates.** A scheduled job may open a baseline-refresh PR; a
+  reviewer approves the numbers and machine tag, and `main` is never committed
+  to directly. The gate always compares against the merge-base baseline, not
+  the PR's own update.
+
+`tools/perf` and the `perf` job are outside `scripts/gate.ps1` throughout, so a
+performance regression never changes the exit status of the normal PR gate
+until Stage 3.
 
 ## Consequences
 
-- The workspace gains a small benchmark crate; the default gate does not
-  build or run it.
-- CI gains a nightly performance job with published artifacts.
+- The workspace gains a small benchmark crate excluded from the root
+  workspace; the default gate neither builds nor runs it.
+- CI gains a non-required performance job with published artifacts, staged to
+  required after the promotion criteria in §5.
 - Regressions are attributed by phase, and the Driver Manager difference to
-  the direct path becomes visible.
+  the direct path becomes visible. The direct path gates; the DM path is
+  reported.
 - Implementers get a documented command to profile their own sidecar against
   the same workloads.
 
@@ -122,6 +183,8 @@ SDK, `libloading`, and `odbc32`. The mock bench mode is test-only.
 
 ## Follow-ups
 
-- Implementation tasks are intentionally not queued yet; the owner wants a
-  `grill-me` review first.
+- This ADR incorporates the 2026-12-12 grill review
+  (`docs/adr/0015-0017-grill-notes.md`).
+- The perf-gate promotion and any tolerance change are owner decisions
+  recorded in `docs/deferred.md`.
 - The Java/H2 benchmark target depends on the sample work in ADR 0015.

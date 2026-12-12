@@ -28,6 +28,48 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-12 — Dialect default flip: normalized SQL becomes unconditional — open
+- Found by: architect, while `0-adr-migration-sections` (ADR 0017 amendment)
+- Observed: ADR 0017 §1 makes normalization capability-negotiated;
+  `HelloResponse.supports_normalized_sql` absent means raw passthrough, and §7
+  keeps the raw branch and the capability until the flip.
+- Expected: the owner directs when the raw branch and the capability are
+  removed (after no capability-absent sidecar ships), and whether a request-side
+  `HelloRequest.supports_normalized_sql` mirror is ever added. The response bit
+  alone is sufficient; an unused symmetric field invites false negotiation.
+- Needed: owner decision before the normalizer/dialect tasks flip the default.
+  Not queued.
+
+### 2026-12-12 — Java H2 backend default flip and execution floor — open
+- Found by: architect, while `0-adr-migration-sections` (ADR 0015 amendment)
+- Observed: ADR 0015 §2 and §8 dispatch each query `H2_EXECUTABLE` or `MODEL`;
+  the Java sample currently uses the CSV backend.
+- Expected: the owner decides the floor of constructs that must actually
+  execute in H2 and when the shipped Java default flips from CSV to H2. The
+  `H2_EXECUTABLE`/`MODEL` dispatch and the 722-scenario coverage test are
+  settled in the ADR.
+- Needed: owner decision before the Java H2 implementation task. Not queued.
+
+### 2026-12-12 — Performance-gate promotion to a required CI check — open
+- Found by: architect, while `0-adr-migration-sections` (ADR 0016 amendment)
+- Observed: ADR 0016 §5/§8 stage the `perf` job report-only, then enforced,
+  then required; it stays outside `scripts/gate.ps1`.
+- Expected: promotion after 20 consecutive green enforced runs across at least
+  two runner images, and whether the nightly DM run ever gates. The owner also
+  approves any tolerance change (30% p95).
+- Needed: owner decision after the staged runs accumulate. Not queued.
+
+### 2026-12-12 — `ConnectionFactory` seam ADR — open
+- Found by: architect, while `0-adr-migration-sections` (ADR 0015 amendment)
+- Observed: ADR 0015 §7 defers the sample-level `ConnectionFactory` →
+  `Connection` → `Statement` seam to its own ADR; `SidecarBackend` remains the
+  implementer surface until then.
+- Expected: the deferred ADR states the seam's contract and adds a shared
+  golden test that runs one scenario through both the seam and
+  `SidecarBackend`.
+- Needed: the owner decides whether to schedule that ADR now or later. Not
+  queued.
+
 ### 2026-12-12 — `.claude/rules` still reject output parameters and omit the wire direction — open
 - Found by: architecture-evaluator, while auditing `7-architecture-audit-round`
   (finding F15)

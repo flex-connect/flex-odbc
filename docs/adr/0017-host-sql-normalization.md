@@ -3,11 +3,12 @@
 - **Status:** accepted (2026-12-12, project-owner direction)
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
-- **Wire impact:** none structurally. The dialect carried by
-  `ExecDirectRequest.query` and `PrepareRequest.query` becomes the normalized
-  ANSI subset instead of the application's text, and `SQLNativeSql` returns
-  the normalized text. No proto field, capability bit, or `PROTOCOL_VERSION`
-  change.
+- **Wire impact:** additive. `HelloResponse` gains
+  `supports_normalized_sql`; the dialect carried by `ExecDirectRequest.query`
+  and `PrepareRequest.query` becomes the normalized ANSI subset only when the
+  sidecar advertises the bit, and `SQLNativeSql` returns the normalized text.
+  No `PROTOCOL_VERSION` change; a sidecar that omits the bit keeps receiving
+  application text.
 
 ## Context
 
@@ -18,10 +19,11 @@ verbatim, so every sidecar that wants to serve those tools must implement
 T-SQL handling itself.
 
 The project owner directed on 2026-12-12 that the host normalize SQL to ANSI
-unconditionally before the wire, so sidecars process one dialect. The host is
-still database-agnostic in the sense that it does not translate ANSI to a
-target dialect: the sidecar owns that second stage, because only it knows its
-database.
+before the wire, so sidecars process one dialect. The transition is
+capability-negotiated (§1); the end state is unconditional normalization. The
+host is still database-agnostic in the sense that it does not translate ANSI
+to a target dialect: the sidecar owns that second stage, because only it knows
+its database.
 
 `SQLNativeSql` is host-local today and returns the input text unchanged
 (`sdk/src/odbc/ffi/connection.rs:1230`); the ABI tests assert that behavior.
@@ -30,19 +32,27 @@ corpus for the normalizer.
 
 ## Decision
 
-### 1. Unconditional normalization before the wire
+### 1. Capability-negotiated normalization before the wire
 
 Every SQL-bearing host entrypoint normalizes its text before building a
-request:
+request when the connected sidecar advertised
+`HelloResponse.supports_normalized_sql`:
 
 - `SQLExecDirect` and `SQLExecDirectW`;
 - `SQLPrepare` and `SQLPrepareW`;
 - `SQLNativeSql` and `SQLNativeSqlW`;
 - any future host path that forwards SQL text.
 
-Normalization is unconditional, per the owner's direction. There is no
-driver-key opt-in and no capability negotiation: the protocol's SQL dialect is
-the normalized ANSI subset for every sidecar.
+`supports_normalized_sql` is an additive, optional `HelloResponse` bool, so
+every version-1 sidecar keeps working unchanged: when the bit is absent the
+host forwards the application text raw, byte for byte, exactly as it does
+today. The protocol's SQL dialect is the normalized ANSI subset for every
+sidecar that advertises the bit. There is no driver-key opt-in.
+
+The end state is unconditional normalization, per the owner's direction. The
+capability and the raw branch are removed once no capability-absent sidecar
+ships; that flip is an owner decision recorded in "Migration and
+compatibility" (§7) and `docs/deferred.md`.
 
 ### 2. The normalizer is conservative, not a translator
 
@@ -58,24 +68,76 @@ the normalized ANSI subset for every sidecar.
 - Preserve `?` parameter markers in place; do not reorder parameters.
 - Do no type analysis and no semantic rewriting. Where a rewrite would need
   type information, leave the text alone.
+- Bracket-identifier escaping is decoded and re-encoded, not copied: `]]`
+  inside `[...]` denotes a literal `]`, which the ANSI form writes as `""`
+  inside the double-quoted identifier, and an embedded `"` in an already
+  double-quoted identifier is doubled.
+- The ANSI entrypoints normalize decoded characters: `SQLExecDirect` and
+  `SQLPrepare` text is in the process ANSI code page (`CP_ACP`), so the host
+  decodes it to characters, normalizes, and re-encodes `CP_ACP`.
+- `SQLNativeSqlW` (and any wide entrypoint) normalizes on the UTF-16 code-unit
+  (`[u16]`) sequence and preserves lone surrogates; it never round-trips
+  through a Rust `String`, which would replace or reject them.
 
 ### 3. Initial mapping
 
 | Input | Output | Notes |
 |---|---|---|
-| `SELECT TOP n ...` | `... FETCH FIRST n ROWS ONLY` | Appended to the select's outermost query. `TOP` without `ORDER BY` is non-deterministic in T-SQL; the sidecar decides whether to accept `FETCH FIRST` without an ordering. |
-| `[identifier]` | `"identifier"` | ANSI delimited identifier. |
-| `{ fn ... }`, `{ d ... }`, `{ ts ... }`, `{ t ... }` | Unwrapped ANSI form | ODBC escape sequences are a Driver Manager translation; the sidecar receives the ANSI call. |
-| `ISNULL(a, b)` | `COALESCE(a, b)` | Two-argument T-SQL form only. |
-| `GETDATE()` | `CURRENT_TIMESTAMP` | |
+| `SELECT TOP n ...`, `SELECT TOP (n) ...` | `... FETCH FIRST n ROWS ONLY` | Only a plain `TOP` whose operand is an integer literal in the outermost `SELECT` is rewritten. Appended to that query; the host never invents an `ORDER BY`. |
+| `[identifier]` | `"identifier"` | ANSI delimited identifier; see the escaping rules in §2. |
+| `{ fn CONVERT(expr, sql_type) }` | `CAST(expr AS <ANSI type>)` | Explicit type map below. |
+| `{ fn name(args) }` (any other function) | `name(args)` | Braces and the `fn` keyword dropped; the function name and arguments are otherwise unchanged. |
+| `{ d 'yyyy-mm-dd' }` | `DATE 'yyyy-mm-dd'` | |
+| `{ t 'hh:mm:ss[.f...]' }` | `TIME 'hh:mm:ss[.f...]'` | |
+| `{ ts 'yyyy-mm-dd hh:mm:ss[.f...]' }` | `TIMESTAMP 'yyyy-mm-dd hh:mm:ss[.f...]'` | |
+| `{ oj <joined-table> }` | `<joined-table>` | Braces unwrapped; the join syntax is already ANSI. |
+| `{ interval '...' <qualifier> }` | `INTERVAL '...' <qualifier>` | The braced form is the ODBC interval escape (`{interval-literal}`); the unbraced interval literal is ANSI. |
 | `catalog.schema.table` | Unchanged | Already ANSI. |
+
+`{call ...}` and `{escape 'c'}` are passed through unchanged and are
+sidecar-owned. Translating them needs the database's procedure-call syntax and
+the column types that govern the escape character; the host has neither, and
+`docs/sidecar-guide.md` documents the pass-through. The braced `{interval}`
+form is the ODBC escape per the reference ("Interval Escape Sequences"), not
+ordinary SQL; the unbraced `INTERVAL '1' DAY` is the ordinary SQL form the
+normalizer emits.
+
+`{fn CONVERT}` uses this explicit type map (case-insensitive; the captured
+corpus writes lowercase `sql_float`):
+
+| ODBC `sql_type` | ANSI target type |
+|---|---|
+| `SQL_CHAR` / `SQL_VARCHAR` / `SQL_LONGVARCHAR` | `CHAR` / `VARCHAR` / `CLOB` |
+| `SQL_WCHAR` / `SQL_WVARCHAR` / `SQL_WLONGVARCHAR` | `NCHAR` / `NVARCHAR` / `NCLOB` |
+| `SQL_DECIMAL` / `SQL_NUMERIC` | `DECIMAL` / `NUMERIC` |
+| `SQL_SMALLINT` / `SQL_INTEGER` / `SQL_BIGINT` | `SMALLINT` / `INTEGER` / `BIGINT` |
+| `SQL_REAL` / `SQL_FLOAT` / `SQL_DOUBLE` | `REAL` / `DOUBLE PRECISION` / `DOUBLE PRECISION` |
+| `SQL_BIT` | `BOOLEAN` |
+| `SQL_BINARY` / `SQL_VARBINARY` / `SQL_LONGVARBINARY` | `BINARY` / `VARBINARY` / `BLOB` |
+| `SQL_DATE` / `SQL_TIME` / `SQL_TIMESTAMP` | `DATE` / `TIME` / `TIMESTAMP` |
+
+A `sql_type` outside this map leaves the whole `{fn CONVERT(...)}` text
+unchanged.
 
 Deliberately **not** rewritten:
 
 - `+` for string concatenation. It is also numeric addition; rewriting it
   needs types, which the host does not have. The sidecar owns it.
 - `SET NOCOUNT`, `GO`, and other session/batch directives.
-- Vendor functions, `NVARCHAR` literals, and any construct not in the table.
+- Vendor functions, `NVARCHAR` literals, and any construct not in the table
+  above.
+- `TOP` forms other than plain `TOP n` / `TOP (n)` with an integer-literal
+  operand: `TOP (n) PERCENT`, `TOP (n) WITH TIES`, `TOP (@n)` or any other
+  expression, and `TOP` in a nested, `UNION`, `UPDATE`, or `DELETE` context.
+  These pass through unchanged; the sidecar handles or rejects them.
+- `ISNULL(a, b)` and `GETDATE()`. `COALESCE` changes NULL and type behavior
+  and `CURRENT_TIMESTAMP` changes evaluation semantics, so both contradict
+  §2's no-semantic-rewriting rule; neither appears in the captured corpus.
+  They pass through unchanged. Adding either later requires a
+  deliberate-semantics subsection with golden cases and an ADR amendment.
+
+`FETCH FIRST n ROWS ONLY` is valid ANSI without `ORDER BY`; SQL Server's
+OFFSET/FETCH ordering rule belongs to its own parser, not the emitted dialect.
 
 A sidecar that cannot execute a construct that passed through returns
 `HYC00` (unsupported) or `HY000` with a diagnostic; it does not receive a
@@ -83,28 +145,67 @@ guarantee that the text is valid ANSI.
 
 ### 4. `SQLNativeSql`
 
-`SQLNativeSql` returns the normalized text, host-local, with no round trip.
-It changes from a byte-for-byte passthrough to a normalization view, and its
-ABI tests and the reference-behavior documentation are updated with it. If a
+`SQLNativeSql` returns the same text the host would put on the wire: the
+normalized text when the sidecar advertised `supports_normalized_sql`, the raw
+application text otherwise. It stays host-local with no round trip. Its ABI
+tests and the reference-behavior documentation cover both branches. If a
 future application needs the sidecar's final target-dialect SQL, that is a
 separate request and a separate decision; this ADR does not add one.
 
 ### 5. Protocol contract
 
 `docs/sidecar-guide.md` defines the ANSI subset a sidecar receives, including
-the mapping table above and the explicit passthrough list. The wire rules note
-that the query text is normalized, not application text. The protocol version
-does not change; the dialect is documented as part of the existing version.
+the mapping and escape tables above and the explicit passthrough list, and
+documents the two dialect modes. The wire rules note that the query text is
+normalized, not application text, when `supports_normalized_sql` was
+advertised. The protocol version does not change; `supports_normalized_sql`
+is an additive field in the existing version.
 
 ### 6. Test corpus
 
 - A golden table of T-SQL input → ANSI output, including literals, comments,
-  bracketed identifiers, nested `TOP`, and idempotence.
+  bracketed identifiers, plain `TOP n` / `TOP (n)`, every escape in §3, and
+  idempotence.
+- Negative golden cases: unterminated strings, identifiers, and comments pass
+  through unchanged; an unrecognized construct or escape passes through
+  unchanged; a `?`-looking byte inside a bracketed identifier is not treated
+  as a parameter marker; a non-plain `TOP` form passes through unchanged; and
+  normalized ANSI input normalizes to itself.
+- A wide-input test normalizes `[u16]` text with a lone surrogate and asserts
+  the surrogate survives, and an ANSI-input test asserts a `CP_ACP` round-trip
+  for a character outside ASCII.
 - The captured Power BI Import and DirectQuery queries replay through the
   normalizer before they reach the mock.
-- When the normalizer lands, the DirectQuery case fragments
-  (`test-data/power-bi/direct-query/direct-query-cases.json`) are rekeyed to
-  the normalized shapes. The capture itself is unchanged.
+- When the normalizer lands, every exact-text consumer in §7 is rekeyed to the
+  normalized shapes. The capture itself is unchanged.
+
+### 7. Migration and compatibility
+
+Normalization ships as a dual path behind an additive capability, not as a
+silent default flip:
+
+- **Stage 1 — dual path.** The sidecar-capability change adds
+  `HelloResponse.supports_normalized_sql` to the proto without a
+  `PROTOCOL_VERSION` bump. The host normalizes only when the connected
+  sidecar's handshake advertised it and forwards raw text when the bit is
+  absent. The harness runs both dialect modes: raw mode asserts a T-SQL
+  construct reaches the wire unchanged; normalized mode asserts the exact
+  normalized wire text; and a handshake-negative test proves an absent bit
+  selects raw.
+- **Exact-text consumers are part of the migration.** Every consumer that
+  keys on captured SQL text is rekeyed together: the mock's `REPLAY_CASES`
+  and `GOLDEN_CASES`, the DirectQuery case fragments
+  (`test-data/power-bi/direct-query/direct-query-cases.json`), all three
+  sample catalogs, and `docs/sidecar-guide.md`. There is one catalog per
+  dialect mode; no lookup falls back from one mode's text to the other's.
+- **The captured corpus is not ANSI.** Captures use lowercase
+  `{ fn convert(..., sql_float) }`; the `CONVERT` type map in §3 is what makes
+  the normalized text executable, so the map and its golden cases land with
+  the normalizer, not later.
+- **Stage 2 — end state.** Once no capability-absent sidecar ships, the raw
+  branch and the capability are removed and normalization is unconditional,
+  as the owner directed. That removal is a separate owner-approved change;
+  until then both paths stay tested.
 
 ## Consequences
 
@@ -114,15 +215,17 @@ does not change; the dialect is documented as part of the existing version.
   discipline and the golden table are the mitigation.
 - T-SQL constructs outside the table pass through and must be handled or
   rejected by the sidecar. The sidecar guide says so explicitly.
-- `SQLNativeSql` behavior changes and the ABI tests are updated.
-- Sidecar samples (including Java/H2) are built against ANSI from the start;
-  the normalizer lands before the Java H2 sample, per the owner's direction.
+- `SQLNativeSql` behavior changes only for connections whose sidecar
+  advertised the capability; ABI tests cover both branches.
+- Sidecar samples (including Java/H2) advertise `supports_normalized_sql` and
+  are built against ANSI from the start; the normalizer and the capability
+  land before the Java H2 sample, per the owner's direction.
 
 ## Alternatives considered
 
-- **Opt-in per driver key.** Rejected by the project owner: unconditional
-  normalization is simpler for sidecar implementers and is the chosen
-  contract.
+- **Opt-in per driver key.** Rejected by the project owner. The transition
+  uses a sidecar-advertised capability so existing version-1 sidecars keep raw
+  text; the end state is unconditional normalization.
 - **Sidecar-owned T-SQL handling only.** Rejected: it duplicates the same
   work in every sidecar and leaves the dialect fragmented. The sidecar still
   owns ANSI-to-target translation, which is the part only it can do.
@@ -134,8 +237,12 @@ does not change; the dialect is documented as part of the existing version.
 
 ## Follow-ups
 
-- The normalizer lands first, before the Java H2 sample (owner direction).
-- Implementation tasks are intentionally not queued yet; the owner wants a
-  `grill-me` review first.
+- This ADR incorporates the 2026-12-12 grill review
+  (`docs/adr/0015-0017-grill-notes.md`).
+- The normalizer and the `supports_normalized_sql` capability land first,
+  before the Java H2 sample (owner direction).
+- The default flip to unconditional normalization, and whether a request-side
+  `HelloRequest.supports_normalized_sql` mirror is ever added, are owner
+  decisions recorded in `docs/deferred.md`.
 - If a later decision exposes the sidecar's final SQL through
   `SQLNativeSql`, it needs its own request and ADR.
