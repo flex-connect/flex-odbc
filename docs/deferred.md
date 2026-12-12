@@ -54,13 +54,17 @@ driver behavior to resolve an item silently.
 - Needed: an interactive session outside the queue; the path-scoped rule files
   are correct.
 
-### 2026-12-12 — `exported-symbols.txt` comment names the deleted ABI test file — open
+### 2026-12-12 — `exported-symbols.txt` comment names the deleted ABI test file — resolved
 - Found by: architecture-evaluator, while `7-architecture-audit-round`
 - Observed: `sdk/abi-tests/exported-symbols.txt:8` says
   `sdk/abi-tests/tests/exports.rs` reads the file, but F6 split that file into
   nine domain test files under `sdk/abi-tests/tests/`.
 - Expected: the comment names the current consumers or no file.
 - Needed: a one-line comment fix in a normal docs PR.
+- Resolved 2026-12-12 by fix/exported-symbols-comment: the comment now names
+  the real consumers (client-simulator, the ABI export table test,
+  `scripts/test.ps1`, and `scripts/check-docs-export-surface.ps1`); no symbol,
+  order, marker, or behavior changed.
 
 ### 2026-12-11 — `.claude/rules` are stale after the free_cursor release — resolved
 - Found by: coders/architect, while landing
