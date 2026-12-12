@@ -1693,7 +1693,7 @@ fn end_tran_through_the_dll() {
         );
         assert!(sql_func_exists(&bitmap, SQL_API_SQLENDTRAN));
         let set_bits: usize = bitmap.iter().map(|word| word.count_ones() as usize).sum();
-        assert_eq!(set_bits, 61, "the supported-function surface drifted");
+        assert_eq!(set_bits, 63, "the supported-function surface drifted");
 
         let mut array = vec![0u16; SQL_API_ALL_FUNCTIONS_SIZE];
         assert_eq!(
@@ -1702,7 +1702,7 @@ fn end_tran_through_the_dll() {
         );
         assert_eq!(array[23], SQL_FALSE, "SQL_API_SQLTRANSACT (23)");
         let represented = array.iter().filter(|value| **value == SQL_TRUE).count();
-        assert_eq!(represented, 42, "the ODBC2 array surface drifted");
+        assert_eq!(represented, 44, "the ODBC2 array surface drifted");
 
         // --- 6. An environment with no connections succeeds ---
         assert_eq!(

@@ -327,8 +327,8 @@ mod tests {
 
     #[test]
     fn export_list_has_the_documented_counts() {
-        assert_eq!(EXPORTS.all.len(), 89);
-        assert_eq!(ansi_exports().len(), 59);
+        assert_eq!(EXPORTS.all.len(), 91);
+        assert_eq!(ansi_exports().len(), 61);
         assert_eq!(EXPORTS.direct.len(), 16);
     }
 

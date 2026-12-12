@@ -1,7 +1,7 @@
 # ODBC support matrix
 
 flex-odbc targets **ODBC 3.5** conformance (the Microsoft ODBC 3.5
-Programmer's Reference). The host DLL exports 89 entrypoints; a sidecar
+Programmer's Reference). The host DLL exports 91 entrypoints; a sidecar
 supplies the database-specific work over the configured transport. This page
 groups the entrypoints by use case and records what is supported, partial, or
 not supported. The per-function SQLSTATE rules and test of record are in
@@ -89,6 +89,7 @@ and `IntegratedAuth` also requires `supports_integrated_auth`. A missing bit is
 |---|---|---|
 | `SQLPrepare`, `SQLPrepareW` | Supported | Installs the IRD and keeps the ARD; an open cursor is `24000`; server-side validation is deferred to `SQLExecute`. |
 | `SQLBindParameter` | Supported | Input, input/output, and output parameters. Streamed kinds are `HYC00`. Execution snapshots the APD and returns output values after a successful execute through the `SQLGetData` conversion matrix; output-capable bindings against a sidecar that does not advertise `supports_output_parameters` are `HYC00` before any request. The input conversion matrix is a subset of the reference. |
+| `SQLParamData`, `SQLPutData` | Supported | ANSI only (the reference defines no wide form). A bound input parameter with `SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC` makes `SQLExecDirect`/`SQLExecute` return `SQL_NEED_DATA` with no request; `SQLParamData` reports the bound `ParameterValuePtr` token in ascending parameter order and the call after the last value assembles the chunks host-side and executes the statement once. Character C data may be chunked; a fixed-width C value is one chunk (`HY019`), `SQL_NULL_DATA` supplies NULL (`HY020` for data after it), `SQL_DEFAULT_PARAM` is `07S01`, an invalid length is `HY090`, and a null `DataPtr` with a non-zero length is `HY009`. |
 | `SQLNumParams` | Supported | Counts `?` markers in the prepared text, skipping literals, delimited identifiers, and comments. |
 | `SQLDescribeParam` | Supported | Sidecar-backed; `HY010` before a successful prepare or direct execute; a live direct-execute cursor is describable, and closing it or a failed execute returns to `HY010`. |
 
@@ -220,7 +221,6 @@ driver.
 | Function | Note |
 |---|---|
 | `SQLBulkOperations`, `SQLSetPos` | No positioned update/delete or bulk operations. Scrollable static cursors are implemented; positioned updates remain out of scope. |
-| `SQLParamData`, `SQLPutData` | No data-at-execution; binding an output or streamed parameter is `HYC00`. |
 | `SQLBrowseConnect` | Not implemented; use `SQLDriverConnect`. |
 | `SQLColAttributes`, `SQLAllocStmt`, `SQLGetStmtOption`, `SQLSetStmtOption`, `SQLGetConnectOption`, `SQLSetConnectOption`, `SQLTransact`, `SQLSetParam` | ODBC 2.x forms; not exported (the Driver Manager maps several to the 3.x entrypoints). |
 | `SQLCreateDataSource`, `SQLReadFileDSN`, `SQLWriteFileDSN` | Installer-DLL (`odbccp32`) functions, not driver entrypoints. File-DSN create/read/write is not a flex-odbc surface (ADR 0014). |

@@ -495,11 +495,11 @@ unsafe fn bind_parameter_retained(
     stmt: SQLHSTMT,
     parameter: SQLUSMALLINT,
     value_type: SQLSMALLINT,
-    value: bool,
+    value: ParameterValuePointer,
     buffer_length: Option<SQLLEN>,
     indicator: Option<SQLLEN>,
 ) -> SQLRETURN {
-    let mut data = if value {
+    let mut data = if value == ParameterValuePointer::Buffer {
         // Fixed targets use their C size; character and other variable targets
         // get a representative buffer. The value is not read by these captures.
         let length = buffer_length
@@ -509,10 +509,10 @@ unsafe fn bind_parameter_retained(
     } else {
         Vec::new()
     };
-    let data_ptr = if value {
-        data.as_mut_ptr().cast()
-    } else {
-        std::ptr::null_mut()
+    let data_ptr = match value {
+        ParameterValuePointer::Buffer => data.as_mut_ptr().cast(),
+        ParameterValuePointer::Null => std::ptr::null_mut(),
+        ParameterValuePointer::Token(token) => token as *mut std::ffi::c_void,
     };
     let passed_length = buffer_length.unwrap_or(data.len() as SQLLEN);
     let mut indicator_value: Option<Box<SQLLEN>> = indicator.map(Box::new);
@@ -736,6 +736,18 @@ pub struct ExtendedFetchOutcome {
     pub stmt_row_status: Vec<SQLUSMALLINT>,
 }
 
+/// The `SQLBindParameter` `ParameterValuePtr` an application passes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ParameterValuePointer {
+    /// A scratch buffer the driver may read for an ordinary input value.
+    Buffer,
+    /// A null `ParameterValuePtr` (a NULL or data-at-execution parameter).
+    Null,
+    /// An opaque application token passed as the pointer value, returned by
+    /// `SQLParamData` while its data is being supplied.
+    Token(usize),
+}
+
 ///
 /// Method names follow the ODBC entrypoint minus the `SQL` prefix. Helpers that
 /// are not entrypoints are named for what they do.
@@ -812,6 +824,13 @@ pub trait DriverApi {
     /// batch.
     fn more_results(&self, stmt: SQLHSTMT) -> SQLRETURN;
 
+    /// `SQLParamData`: the return code and the `ValuePtrPtr` token (zero when
+    /// the call does not report a data-at-execution parameter).
+    fn param_data(&self, stmt: SQLHSTMT) -> (SQLRETURN, usize);
+
+    /// `SQLPutData`: one chunk, or a null `DataPtr` for `SQL_NULL_DATA`.
+    fn put_data(&self, stmt: SQLHSTMT, data: Option<&[u8]>, length: SQLLEN) -> SQLRETURN;
+
     /// `SQLFetch`.
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN;
 
@@ -881,7 +900,7 @@ pub trait DriverApi {
         parameter_type: SQLSMALLINT,
         column_size: SQLULEN,
         decimal_digits: SQLSMALLINT,
-        value: bool,
+        value: ParameterValuePointer,
         buffer_length: Option<SQLLEN>,
         indicator: Option<SQLLEN>,
     ) -> SQLRETURN;
@@ -1503,6 +1522,14 @@ impl DriverApi for LibraryDriver {
         more_results(stmt)
     }
 
+    fn param_data(&self, stmt: SQLHSTMT) -> (SQLRETURN, usize) {
+        param_data(stmt)
+    }
+
+    fn put_data(&self, stmt: SQLHSTMT, data: Option<&[u8]>, length: SQLLEN) -> SQLRETURN {
+        put_data(stmt, data, length)
+    }
+
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
         fetch(stmt)
     }
@@ -1621,7 +1648,7 @@ impl DriverApi for LibraryDriver {
         parameter_type: SQLSMALLINT,
         column_size: SQLULEN,
         decimal_digits: SQLSMALLINT,
-        value: bool,
+        value: ParameterValuePointer,
         buffer_length: Option<SQLLEN>,
         indicator: Option<SQLLEN>,
     ) -> SQLRETURN {
@@ -2299,6 +2326,8 @@ type ExecDirectFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLCHAR, SQLINTEGER
 type ExecDirectWFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLWCHAR, SQLINTEGER) -> SQLRETURN;
 type ExecuteFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type MoreResultsFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
+type ParamDataFn = unsafe extern "system" fn(SQLHSTMT, *mut SQLPOINTER) -> SQLRETURN;
+type PutDataFn = unsafe extern "system" fn(SQLHSTMT, SQLPOINTER, SQLLEN) -> SQLRETURN;
 type FetchFn = unsafe extern "system" fn(SQLHSTMT) -> SQLRETURN;
 type FetchScrollFn = unsafe extern "system" fn(SQLHSTMT, SQLSMALLINT, SQLLEN) -> SQLRETURN;
 type ExtendedFetchFn = unsafe extern "system" fn(
@@ -2626,6 +2655,8 @@ pub struct DllDriver {
     exec_direct_w: ExecDirectWFn,
     execute: ExecuteFn,
     more_results: MoreResultsFn,
+    param_data: ParamDataFn,
+    put_data: PutDataFn,
     fetch: FetchFn,
     fetch_scroll: FetchScrollFn,
     extended_fetch: ExtendedFetchFn,
@@ -2711,6 +2742,10 @@ impl DllDriver {
             .map_err(|error| format!("missing SQLExecute: {error}"))?;
         let more_results = *unsafe { library.get::<MoreResultsFn>(b"SQLMoreResults\0") }
             .map_err(|error| format!("missing SQLMoreResults: {error}"))?;
+        let param_data = *unsafe { library.get::<ParamDataFn>(b"SQLParamData\0") }
+            .map_err(|error| format!("missing SQLParamData: {error}"))?;
+        let put_data = *unsafe { library.get::<PutDataFn>(b"SQLPutData\0") }
+            .map_err(|error| format!("missing SQLPutData: {error}"))?;
         let fetch = *unsafe { library.get::<FetchFn>(b"SQLFetch\0") }
             .map_err(|error| format!("missing SQLFetch: {error}"))?;
         let fetch_scroll = *unsafe { library.get::<FetchScrollFn>(b"SQLFetchScroll\0") }
@@ -2819,6 +2854,8 @@ impl DllDriver {
             exec_direct_w,
             execute,
             more_results,
+            param_data,
+            put_data,
             fetch,
             fetch_scroll,
             extended_fetch,
@@ -3034,6 +3071,22 @@ impl DriverApi for DllDriver {
         unsafe { (self.more_results)(stmt) }
     }
 
+    fn param_data(&self, stmt: SQLHSTMT) -> (SQLRETURN, usize) {
+        let param_data = self.param_data;
+        let mut value: SQLPOINTER = std::ptr::null_mut();
+        // SAFETY: the statement handle is live and the output cell is valid.
+        let return_code = unsafe { param_data(stmt, &mut value) };
+        (return_code, value as usize)
+    }
+
+    fn put_data(&self, stmt: SQLHSTMT, data: Option<&[u8]>, length: SQLLEN) -> SQLRETURN {
+        let put_data = self.put_data;
+        let pointer = data.map_or(std::ptr::null_mut(), |data| data.as_ptr().cast_mut().cast());
+        // SAFETY: the statement handle is live and the data pointer is valid
+        // for the length the caller chose.
+        unsafe { put_data(stmt, pointer, length) }
+    }
+
     fn fetch(&self, stmt: SQLHSTMT) -> SQLRETURN {
         // SAFETY: the statement handle is live.
         unsafe { (self.fetch)(stmt) }
@@ -3188,7 +3241,7 @@ impl DriverApi for DllDriver {
         parameter_type: SQLSMALLINT,
         column_size: SQLULEN,
         decimal_digits: SQLSMALLINT,
-        value: bool,
+        value: ParameterValuePointer,
         buffer_length: Option<SQLLEN>,
         indicator: Option<SQLLEN>,
     ) -> SQLRETURN {
@@ -4652,6 +4705,22 @@ pub fn execute(stmt: SQLHSTMT) -> SQLRETURN {
 pub fn more_results(stmt: SQLHSTMT) -> SQLRETURN {
     // SAFETY: the statement handle is live.
     unsafe { SQLMoreResults(stmt) }
+}
+
+/// `SQLParamData`: the return code and the `ValuePtrPtr` token.
+pub fn param_data(stmt: SQLHSTMT) -> (SQLRETURN, usize) {
+    let mut value: SQLPOINTER = std::ptr::null_mut();
+    // SAFETY: the statement handle is live and the output cell is valid.
+    let return_code = unsafe { SQLParamData(stmt, &mut value) };
+    (return_code, value as usize)
+}
+
+/// `SQLPutData`. A null `data` passes a null `DataPtr` (for `SQL_NULL_DATA`).
+pub fn put_data(stmt: SQLHSTMT, data: Option<&[u8]>, length: SQLLEN) -> SQLRETURN {
+    let pointer = data.map_or(std::ptr::null_mut(), |data| data.as_ptr().cast_mut().cast());
+    // SAFETY: the statement handle is live and the pointer is valid for the
+    // length the caller chose.
+    unsafe { SQLPutData(stmt, pointer, length) }
 }
 
 /// `SQLBindParameter`. A null `value` is a NULL or data-at-execution parameter

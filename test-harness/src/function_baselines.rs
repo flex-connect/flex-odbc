@@ -17,6 +17,7 @@ pub const SCHEMA_VERSION: u32 = 1;
 pub const KNOWN_RETURNS: &[&str] = &[
     "SQL_SUCCESS",
     "SQL_SUCCESS_WITH_INFO",
+    "SQL_NEED_DATA",
     "SQL_NO_DATA",
     "SQL_ERROR",
     "SQL_INVALID_HANDLE",
@@ -944,6 +945,20 @@ pub const REQUIRED_SCENARIOS: &[&str] = &[
     "diag_cursor_row_count_before_execute",
     "diag_cursor_row_count_after_close",
     "get_info_cursor_attributes2_crc_bits",
+    "param_data_length_known_multi_chunk",
+    "param_data_unknown_length",
+    "param_data_two_parameters_order",
+    "param_data_prepared_path",
+    "param_data_null_value_ptr",
+    "param_data_zero_row_searched_dml",
+    "param_data_wrong_state",
+    "put_data_null_value",
+    "put_data_negative_length",
+    "put_data_null_data_ptr",
+    "put_data_multiple_non_character",
+    "put_data_null_then_data",
+    "put_data_wrong_state",
+    "put_data_insert_multi_chunk_verified",
 ];
 
 #[derive(Debug, Deserialize)]

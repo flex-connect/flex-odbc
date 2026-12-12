@@ -8,12 +8,13 @@ same commit that completes a phase.
 
 ## Current ground truth
 
-- The DLL exports 89 entrypoints: environment/connection lifecycle
+- The DLL exports 91 entrypoints: environment/connection lifecycle
   (`SQLSetEnvAttr`/`SQLGetEnvAttr`), connect
   (ANSI/wide), `SQLPrepare(W)`, `SQLExecDirect(W)`, `SQLExecute`,
   `SQLFreeStmt`, `SQLCloseCursor`, `SQLMoreResults`, `SQLFetch`, `SQLGetData`, `SQLNumResultCols`,
   `SQLDescribeCol(W)`, `SQLColAttribute(W)`, `SQLRowCount`, `SQLBindCol`,
-  `SQLBindParameter`, `SQLNumParams`, `SQLDescribeParam`, `SQLGetInfo(W)`,
+  `SQLBindParameter`, `SQLParamData`, `SQLPutData`, `SQLNumParams`,
+  `SQLDescribeParam`, `SQLGetInfo(W)`,
   `SQLGetFunctions`, `SQLGetTypeInfo(W)`, `SQLTables(W)`, `SQLColumns(W)`,
   `SQLPrimaryKeys(W)`, `SQLForeignKeys(W)`, `SQLSetCursorName(W)`,
   `SQLGetCursorName(W)`, `SQLSetStmtAttr(W)`, `SQLGetStmtAttr(W)`,
@@ -89,18 +90,25 @@ same commit that completes a phase.
   `SQLGetData` is `HY109` while a block rowset is positioned.
 - `SQLBindParameter` is host-local APD state: it validates the reference's
   argument rules (`07009`, `HY105`, `HY003`, `HY004`, `HY009`, `HY090`,
-  `HY104`, and `HYC00` for output/streamed parameters) and stores the binding.
+  `HY104`, and `HYC00` for the streamed kinds) and stores the binding. Input,
+  input/output, and output parameters are implemented; output values are
+  written back after a successful execute through the SQLGetData conversion
+  matrix, gated by the sidecar's `supports_output_parameters`.
   `SQLExecDirect` and `SQLExecute` snapshot the bindings, convert each C value
   to the bound SQL type, and send them as `repeated Parameter` (ADR 0004); the
   mock and the three samples substitute each marker with the value's SQL
   literal. Character data converts to exact numeric and timestamp targets per
   the reference's C to SQL: Character table. The conversion matrix is still a
-  subset of the reference — date/time targets, approximate-to-decimal, binary
-  values, and data-at-execution are deferred. A null value pointer binds a NULL
-  parameter (or a
-  data-at-execution one, which execution rejects with `HYC00`; it does not
-  unbind);
-  `SQL_RESET_PARAMS` clears the bindings. `SQLNumParams` counts the prepared
+  subset of the reference — date/time targets, approximate-to-decimal, and
+  binary values are deferred. A null value pointer binds a NULL parameter (or
+  a data-at-execution one); it does not unbind.
+  `SQL_RESET_PARAMS` clears the bindings. `SQLParamData` and `SQLPutData`
+  implement data-at-execution input parameters host-side: a
+  `SQL_DATA_AT_EXEC`/`SQL_LEN_DATA_AT_EXEC` binding makes execute return
+  `SQL_NEED_DATA` with no request, `SQLParamData` reports the bound token in
+  ascending parameter order, and the call after the last value assembles the
+  chunks and executes once. Character C data may be chunked; `HY019`, `HY020`,
+  `07S01`, `HY090`, `HY009`, and `HY010` cover the reference's argument rules. `SQLNumParams` counts the prepared
   text's `?` markers (`HY010` before a successful prepare). `SQLDescribeParam`
   is sidecar-backed: it sends a
   `describe_param` request and reports the sidecar's per-parameter SQL type,
@@ -469,7 +477,7 @@ argument or an unquoted path.
 | 0 | Statement spine: statement identity in the envelope, the `SQLAllocHandle(STMT)` connected-connection gate, `SQLFreeStmt`, `SQLPrepare`, `SQLExecDirect`, `SQLExecute` happy path | 0a | protocol shape |
 | 1 | Result metadata: `SQLNumResultCols`, `SQLDescribeCol`, `SQLRowCount`, `SQLColAttribute` | 0 | descriptor semantics |
 | 2 | Fetch path: `SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, `SQLMoreResults`, `SQLFreeStmt` close/reset | 0, 1 | buffer/indicator handling |
-| 3 | Parameters: `SQLBindParameter`, `SQLDescribeParam`, `SQLNumParams` | 2 | type conversions |
+| 3 | Parameters: `SQLBindParameter`, `SQLDescribeParam`, `SQLNumParams`, `SQLParamData`, `SQLPutData` | 2 | type conversions |
 | 4 | Catalog/info: `SQLTables`, `SQLColumns`, `SQLPrimaryKeys`, `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo` | 0, 2 | repetitive, good Workflow candidate |
 | 5 | Attributes and wide entrypoints: connect/stmt attrs, `SQL...W` | 1–4 | `SQLWCHAR` encoding |
 
@@ -895,7 +903,7 @@ not change the ledger.
 | 0 | done | `main` (`SQLPrepare` and `SQLExecute` landed; the statement spine is complete) | `docs/deferred.md` |
 | 1 | done | `main` (object-model foundation, explicit descriptor handles, and all four metadata functions landed) | `docs/deferred.md` |
 | 2 | done | `main` (`SQLFetch`, `SQLGetData`, `SQLBindCol`, `SQLCloseCursor`, `SQLMoreResults`, and `SQLFreeStmt` close/reset landed; wide entrypoints have since landed) | `docs/deferred.md` (zero-row intermediate searched DML `SQLRowCount` deviation) |
-| 3 | done (bind, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples; cross-implementation bound-value scenarios landed) | `main` | `docs/deferred.md` (no capture, HY009 deviation, output parameters, conversion subset) |
+| 3 | done (bind, data-at-execution input parameters, marker counting, sidecar-backed describe, parameter execution against the mock, and marker parsing plus substitution in the samples; cross-implementation bound-value scenarios landed) | `main` | `docs/deferred.md` (no capture, HY009 deviation, streamed parameter kinds, conversion subset) |
 | 4 | done | `main` (all six catalog/info functions landed: `SQLGetInfo`, `SQLGetFunctions`, `SQLGetTypeInfo`, `SQLTables`, `SQLColumns`, and `SQLPrimaryKeys`; attributes and wide entrypoints have since landed) | `docs/deferred.md` |
 | 5 | in progress | `main` (the ANSI `SQLSetStmtAttr`/`SQLGetStmtAttr`/`SQLSetConnectAttr`/`SQLGetConnectAttr` landed host-local; the wide `SQLDriverConnectW`, `SQLConnectW`, `SQLExecDirectW`, `SQLPrepareW`, `SQLGetDiagRecW`, `SQLDescribeColW`, `SQLColAttributeW`, `SQLGetDiagFieldW`, `SQLGetInfoW`, `SQLTablesW`, `SQLColumnsW`, `SQLGetTypeInfoW`, `SQLSetConnectAttrW`, `SQLGetConnectAttrW`, `SQLSetStmtAttrW`, `SQLGetStmtAttrW`, `SQLPrimaryKeysW`, `SQLForeignKeysW`, `SQLSpecialColumnsW`, `SQLSetCursorNameW`, `SQLGetCursorNameW`, `SQLNativeSqlW`, `SQLGetDescFieldW`, `SQLSetDescFieldW`, `SQLStatisticsW`, `SQLProceduresW`, `SQLGetDescRecW`, `SQLProcedureColumnsW`, `SQLTablePrivilegesW`, and `SQLColumnPrivilegesW` landed; the ANSI `SQLForeignKeys` catalog function landed; the ANSI `SQLSetCursorName`, `SQLGetCursorName`, and `SQLNativeSql` host-local functions landed (`SQLNativeSql` as a passthrough) and the wide `SQLNativeSqlW` passthrough landed; the ANSI `SQLSetDescField` descriptor write landed host-local (sharing the `SQLGetDescField` model); the ANSI `SQLCopyDesc` descriptor copy landed host-local; the ANSI `SQLGetDescRec` descriptor record read landed host-local and the wide `SQLGetDescRecW` landed; the ANSI `SQLSetDescRec` descriptor record write landed host-local; the ANSI `SQLSetStmtAttr` explicit `SQL_ATTR_APP_ROW_DESC`/`SQL_ATTR_APP_PARAM_DESC` descriptor association landed host-local; the ANSI `SQLStatistics` catalog function landed; the ANSI `SQLSpecialColumns` catalog function landed; the ANSI `SQLProcedures` catalog function landed; the ANSI `SQLProcedureColumns` catalog function landed; the ANSI `SQLTablePrivileges` catalog function landed; the ANSI `SQLColumnPrivileges` catalog function landed; the ADR 0002 slice 2a cancellation protocol, capability negotiation, in-flight record, and `SQLCancel`/`SQLCancelHandle` exports landed, including sidecar interruption (slice 2b); the reference W-list is complete, and the descriptor record form `SQLSetDescRec` has no wide form because the reference defines only the ANSI function and `odbc32.dll` exports no `SQLSetDescRecW`; row-wise binding, bind offsets, and array binding landed (`SQL_ATTR_ROW_BIND_TYPE`/`SQL_ATTR_ROW_BIND_OFFSET_PTR` store the ARD `SQL_DESC_BIND_TYPE`/`SQL_DESC_BIND_OFFSET_PTR` headers, and `SQL_ATTR_ROW_ARRAY_SIZE`/`SQL_ATTR_ROW_STATUS_PTR`/`SQL_ATTR_ROWS_FETCHED_PTR` store the ARD array size and the IRD output pointers; `SQLFetch` writes a block rowset with per-row statuses and the row-wise offset, and `SQLGetData` is `HY109` while a block rowset is positioned); the ADR 0012 statement-attribute pass-through landed (the host keeps only the attributes its own machinery needs and forwards every other statement attribute by raw `SQL_ATTR_*` id/value; the mock and the Rust, C#, and Java samples share the same store and policy; the wide forms share the ANSI path); the ADR 0012 connection-attribute pass-through landed (the ANSI and wide `SQLSetConnectAttr`/`SQLGetConnectAttr` forward every connection attribute except the host-owned `SQL_ATTR_CONNECTION_DEAD` report, the pending-result `24000`, the post-connect `SQL_ATTR_PACKET_SIZE` `HY011`, and the `SQL_ATTR_LOGIN_TIMEOUT`/`SQL_ATTR_CONNECTION_TIMEOUT` deadline mirror, to a per-connection sidecar store; the mock and the three samples share the policy) | `docs/deferred.md` |
 | 6 | in progress (ADR 0005; setup dialog and prompting done, DM tier landed with the 3.x classification pinned) | `main` (setup engine: schema/DSN, ODBC.INI registry, provider contract, mode matrix; setup DLL `ConfigDSN`/`ConfigDSNW` headless path; generic Win32 dialog with tabs, scrolling, masked secrets, provider precedence, overwrite/remove confirmations, and the reference-aligned ConfigDSN Add-name read-only rule; connect-time DSN resolution and `OutConnectionString` completion; handle-bearing `IM002`/`IM001` diagnostics for a bad driver entry, reported by the four connect entrypoints on a host-only DBC). `SQLDriverConnect` prompting, the dialog Test button, and the opt-in DM smoke are implemented | `docs/deferred.md` (explicit DRIVER with DSN, database/schema enumeration, DM observation of the config-failure record, remaining ConfigDSN Configure/blank-name rules) |
@@ -903,7 +911,7 @@ not change the ledger.
 | 8 | done (ADR 0009 implemented: the wire shape and static families (#226), the OAuth2 engine (#240), the interactive flow (#242), the connect integration and SQLSTATE mapping (#243), and the follow-ups — the device authorization grant, cancel-during-connect, reactive mid-session refresh, the DPAPI-protected persistent cache, the bare-value credential surface, sidecar-driven discovery, discovery TTL, custom-scheme redirects, the system-trust-only HTTP policy with `OAuth2Proxy`, ABI coverage, and the docs reconciliation; ADR 0011 is accepted 2026-12-11 and the Windows integrated family is implemented (`8-oauth-integrated-auth`: highest-precedence `Trusted_Connection`/`Integrated Security` inference, `IntegratedAuth { allow_ui }` wire, the dual capability gate, the completion-mode policy, mock outcome modes, three-sample routing, and ABI/SDK/sample tests); certificate authentication remains deferred) | `main` (ADR 0009 #218; test specs #220) | `docs/deferred.md` (vendor OAuth2 presets, proactive mid-session refresh, JWT/token-exchange/DPoP grants, sidecar-supplied token-response field names (contract frozen; `8-oauth-token-response-fields` not landed), certificate data-source authentication (ADR 0011 accepted; the integrated half landed, the certificate half is deferred), encrypted secrets/Credential Manager (ADR 0013 keeps them out of v1), proxy authentication and an `https://` proxy, sidecar-owned remote audit shipping (authorization policy landed for gRPC per ADR 0007 §4a)) |
 | 9 | done (ADR 0010 accepted and implemented: the cursor wire, cursor attributes and `SQLGetInfo` values, `SQLFetchScroll`, `SQLExtendedFetch`, and `SQL_DIAG_CURSOR_ROW_COUNT` with the CRC availability bits landed) | `main` | `docs/deferred.md` (keyset/dynamic/mixed and sensitive/updatable cursors, bookmarks, positioned updates, `SQL_ATTR_SIMULATE_CURSOR`, `SQL_RD_OFF`, static self-update detection, eager snapshot release, per-row diagnostic ordering) |
 
-The Phase 3 entry keeps its three functions in one branch and PR. That is a
-delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`, and
-`SQLDescribeParam` are one parameter surface, share the spec, and
-cannot be implemented or reviewed independently.
+The Phase 3 entry keeps its parameter functions in one branch and PR. That is a
+delivery-boundary exception to D18: `SQLBindParameter`, `SQLNumParams`,
+`SQLDescribeParam`, `SQLParamData`, and `SQLPutData` are one parameter surface,
+share the spec, and cannot be implemented or reviewed independently.

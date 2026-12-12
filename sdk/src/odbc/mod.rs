@@ -48,6 +48,9 @@ pub const SQL_SUCCESS_WITH_INFO: SQLRETURN = 1;
 pub const SQL_NO_DATA: SQLRETURN = 100;
 pub const SQL_ERROR: SQLRETURN = -1;
 pub const SQL_INVALID_HANDLE: SQLRETURN = -2;
+/// The execute needs data-at-execution values: the application must supply
+/// them through `SQLParamData`/`SQLPutData`.
+pub const SQL_NEED_DATA: SQLRETURN = 99;
 
 /// A negative length meaning "the string is null-terminated".
 pub const SQL_NTS: SQLSMALLINT = -3;

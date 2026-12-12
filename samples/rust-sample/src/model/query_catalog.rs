@@ -74,6 +74,15 @@ impl QueryCatalog {
             });
         }
 
+        // The data-at-execution probe compares a cast customer id with the
+        // assembled parameter; the replay asserts only the final return code.
+        if query.starts_with("select name from customers where cast(customer_id as varchar(10)) ") {
+            return Some(QuerySpec {
+                kind: QueryKind::NoRows,
+                schema: name_result(),
+            });
+        }
+
         let spec = match query {
             "" | "select 1" => QuerySpec {
                 kind: QueryKind::Empty,

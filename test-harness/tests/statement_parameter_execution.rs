@@ -259,8 +259,9 @@ fn execute_rejects_deferred_and_unconvertible_parameter_values() {
         diagnostics(SQL_HANDLE_STMT, stmt)
     );
 
-    // Data-at-execution is a valid bind but execution is deferred: the host
-    // must fail before sending anything to the sidecar.
+    // Data-at-execution is a valid bind: execution enters SQL_NEED_DATA
+    // without sending a request, and the assembled value executes on the
+    // final SQLParamData.
     let before = config.reported();
     let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
     assert_eq!(
@@ -275,18 +276,24 @@ fn execute_rejects_deferred_and_unconvertible_parameter_values() {
         ),
         SQL_SUCCESS
     );
-    assert_eq!(execute(stmt), SQL_ERROR);
-    expect_sqlstate(
-        SQL_HANDLE_STMT,
-        stmt,
-        "HYC00",
-        "data-at-execution parameter",
-    );
+    assert_eq!(execute(stmt), SQL_NEED_DATA);
     assert_eq!(
         config.reported(),
         before,
-        "a deferred parameter must not reach the sidecar"
+        "a data-at-execution parameter must not reach the sidecar before its value"
     );
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(return_code, SQL_NEED_DATA);
+    let chunk = b"3".to_vec();
+    assert_eq!(put_data(stmt, Some(&chunk), 1), SQL_SUCCESS);
+    let (return_code, _token) = param_data(stmt);
+    assert_eq!(
+        return_code,
+        SQL_SUCCESS,
+        "assembled data-at-execution value: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     // An approximate value truncates fractional digits to an integer target.
     let mut double = 3.0f64;

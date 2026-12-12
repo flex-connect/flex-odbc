@@ -31,22 +31,23 @@ use crate::functions::{
     SQL_FALSE, SQL_TRUE, sql_func_exists,
 };
 use crate::{
-    BoundValue, DriverApi, FilterArg, SQL_ATTR_APP_PARAM_DESC, SQL_ATTR_APP_ROW_DESC,
-    SQL_ATTR_CONCURRENCY, SQL_ATTR_CURSOR_SCROLLABLE, SQL_ATTR_CURSOR_SENSITIVITY,
-    SQL_ATTR_CURSOR_TYPE, SQL_ATTR_IMP_PARAM_DESC, SQL_ATTR_IMP_ROW_DESC, SQL_ATTR_MAX_ROWS,
-    SQL_ATTR_ROW_ARRAY_SIZE, SQL_ATTR_ROW_BIND_TYPE, SQL_ATTR_ROW_NUMBER, SQL_ATTR_USE_BOOKMARKS,
-    SQL_CLOSE, SQL_COLUMN_LENGTH, SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_TYPE,
-    SQL_DESC_ARRAY_SIZE, SQL_DESC_ARRAY_STATUS_PTR, SQL_DESC_AUTO_UNIQUE_VALUE,
-    SQL_DESC_BASE_COLUMN_NAME, SQL_DESC_BASE_TABLE_NAME, SQL_DESC_BIND_OFFSET_PTR,
-    SQL_DESC_BIND_TYPE, SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE,
-    SQL_DESC_COUNT, SQL_DESC_DATA_PTR, SQL_DESC_DATETIME_INTERVAL_CODE, SQL_DESC_DISPLAY_SIZE,
+    BoundValue, DriverApi, FilterArg, ParameterValuePointer, SQL_ATTR_APP_PARAM_DESC,
+    SQL_ATTR_APP_ROW_DESC, SQL_ATTR_CONCURRENCY, SQL_ATTR_CURSOR_SCROLLABLE,
+    SQL_ATTR_CURSOR_SENSITIVITY, SQL_ATTR_CURSOR_TYPE, SQL_ATTR_IMP_PARAM_DESC,
+    SQL_ATTR_IMP_ROW_DESC, SQL_ATTR_MAX_ROWS, SQL_ATTR_ROW_ARRAY_SIZE, SQL_ATTR_ROW_BIND_TYPE,
+    SQL_ATTR_ROW_NUMBER, SQL_ATTR_USE_BOOKMARKS, SQL_CLOSE, SQL_COLUMN_LENGTH,
+    SQL_COLUMN_PRECISION, SQL_COLUMN_SCALE, SQL_DESC_ALLOC_TYPE, SQL_DESC_ARRAY_SIZE,
+    SQL_DESC_ARRAY_STATUS_PTR, SQL_DESC_AUTO_UNIQUE_VALUE, SQL_DESC_BASE_COLUMN_NAME,
+    SQL_DESC_BASE_TABLE_NAME, SQL_DESC_BIND_OFFSET_PTR, SQL_DESC_BIND_TYPE,
+    SQL_DESC_CASE_SENSITIVE, SQL_DESC_CATALOG_NAME, SQL_DESC_CONCISE_TYPE, SQL_DESC_COUNT,
+    SQL_DESC_DATA_PTR, SQL_DESC_DATETIME_INTERVAL_CODE, SQL_DESC_DISPLAY_SIZE,
     SQL_DESC_FIXED_PREC_SCALE, SQL_DESC_INDICATOR_PTR, SQL_DESC_LABEL, SQL_DESC_LENGTH,
     SQL_DESC_LITERAL_PREFIX, SQL_DESC_LITERAL_SUFFIX, SQL_DESC_LOCAL_TYPE_NAME, SQL_DESC_NAME,
     SQL_DESC_NULLABLE, SQL_DESC_NUM_PREC_RADIX, SQL_DESC_OCTET_LENGTH, SQL_DESC_OCTET_LENGTH_PTR,
     SQL_DESC_PARAMETER_TYPE, SQL_DESC_PRECISION, SQL_DESC_ROWS_PROCESSED_PTR, SQL_DESC_SCALE,
     SQL_DESC_SCHEMA_NAME, SQL_DESC_SEARCHABLE, SQL_DESC_TABLE_NAME, SQL_DESC_TYPE,
     SQL_DESC_TYPE_NAME, SQL_DESC_UNNAMED, SQL_DESC_UNSIGNED, SQL_DESC_UPDATABLE, SQL_DROP,
-    SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NULL_DATA,
+    SQL_HANDLE_DBC, SQL_HANDLE_DESC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NEED_DATA, SQL_NULL_DATA,
     SQL_PARAM_INPUT, SQL_RESET_PARAMS, SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_UNBIND, SQLHANDLE,
     SQLHDBC, SQLHDESC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT,
     SQLULEN, SQLUSMALLINT,
@@ -178,6 +179,8 @@ const SUPPORTED_CALLS: &[&str] = &[
     "SQLGetStmtAttr",
     "SQLSetStmtAttr",
     "SQLBindParameter",
+    "SQLParamData",
+    "SQLPutData",
 ];
 
 /// Every call name the capture catalog may contain. A flex/portable scenario
@@ -242,6 +245,10 @@ const KNOWN_CALLS: &[&str] = &[
     "SQLSetDescFieldW",
     "SQLSetDescRec",
     "SQLCopyDesc",
+    // Data-at-execution input parameters: known call names the catalog may
+    // contain.
+    "SQLParamData",
+    "SQLPutData",
 ];
 
 /// Every `SQLGetData` target type symbol the capture catalog may contain. A
@@ -545,6 +552,10 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
     (
         "bind_parameter_column_size_ignored_for_integer",
         "capture/host deviation: the reference ignores ColumnSize for SQL_INTEGER so SQLSRV32 binds; the host reports HY104 when ColumnSize does not fit SQLLEN (docs/deferred.md)",
+    ),
+    (
+        "put_data_null_then_data",
+        "capture deviation: the second SQLPutData after a SQL_NULL_DATA chunk returns SQL_NEED_DATA on SQLSRV32; the reference defines HY020, which the host follows (docs/deferred.md)",
     ),
 ];
 
@@ -934,6 +945,22 @@ fn execute_step(
         "SQLMoreResults" => {
             let handle = state.handle(arg_str(step, "handle")?)?;
             let return_code = driver.more_results(handle);
+            Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
+        }
+        "SQLParamData" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let (return_code, token) = driver.param_data(handle);
+            let mut actual = outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick);
+            if return_code == SQL_NEED_DATA {
+                actual.result = Some(serde_json::json!({ "valuePtr": token }));
+            }
+            Ok(actual)
+        }
+        "SQLPutData" => {
+            let handle = state.handle(arg_str(step, "handle")?)?;
+            let length = arg_i64(step, "length")? as SQLLEN;
+            let data = put_data_bytes(step)?;
+            let return_code = driver.put_data(handle, data.as_deref(), length);
             Ok(outcome(driver, return_code, SQL_HANDLE_STMT, handle, pick))
         }
         "SQLFreeStmt" => {
@@ -1585,7 +1612,19 @@ fn execute_step(
                     step.id
                 )
             })?;
-            let value = pointer_mode(step, "value")?;
+            let value = match step.args.get("value").and_then(serde_json::Value::as_str) {
+                Some("buffer") => ParameterValuePointer::Buffer,
+                Some("null") => ParameterValuePointer::Null,
+                Some("token") => {
+                    let token = arg_u64(step, "token")?;
+                    ParameterValuePointer::Token(usize::try_from(token).map_err(|_| {
+                        format!("step '{}': token {token} does not fit a pointer", step.id)
+                    })?)
+                }
+                _ => {
+                    return Err(format!("step '{}': unknown value pointer mode", step.id));
+                }
+            };
             // The indicator is either a null pointer or a buffer seeded with
             // the captured value (SQL_NULL_DATA, SQL_DATA_AT_EXEC, a length);
             // an ordinary bind's cell is zero.
@@ -2994,6 +3033,36 @@ fn pointer_mode(step: &Step, key: &str) -> Result<bool, String> {
     }
 }
 
+/// Encode a captured `SQLPutData` chunk. A JSON null is a null `DataPtr`; a
+/// `"value"` is a fixed-width C value written in native byte order and cut to
+/// the captured length; otherwise the text is the chunk, with a NUL added for
+/// `SQL_NTS`.
+fn put_data_bytes(step: &Step) -> Result<Option<Vec<u8>>, String> {
+    let length = arg_i64(step, "length")? as SQLLEN;
+    match step.args.get("data") {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(serde_json::Value::String(text)) => {
+            if let Some(value) = step.args.get("value").and_then(serde_json::Value::as_i64) {
+                let mut bytes = value.to_ne_bytes().to_vec();
+                if length >= 0 {
+                    bytes.resize(usize::try_from(length).unwrap_or(0), 0);
+                }
+                Ok(Some(bytes))
+            } else {
+                let mut bytes = text.as_bytes().to_vec();
+                if length == SQLLEN::from(crate::SQL_NTS) {
+                    bytes.push(0);
+                }
+                Ok(Some(bytes))
+            }
+        }
+        Some(other) => Err(format!(
+            "step '{}': unsupported SQLPutData data {other:?}",
+            step.id
+        )),
+    }
+}
+
 fn is_character_target(target_type: SQLSMALLINT) -> bool {
     matches!(target_type, SQL_C_CHAR | SQL_C_WCHAR)
 }
@@ -4175,6 +4244,12 @@ mod tests {
                 "num_result_cols_after_prepare_non_query",
                 "num_result_cols_before_execute",
                 "num_result_cols_country_revenue",
+                "param_data_length_known_multi_chunk",
+                "param_data_prepared_path",
+                "param_data_two_parameters_order",
+                "param_data_unknown_length",
+                "param_data_wrong_state",
+                "param_data_zero_row_searched_dml",
                 "prepare_after_close_cursor",
                 "prepare_empty_string",
                 "prepare_execute_valid_select",
@@ -4188,6 +4263,10 @@ mod tests {
                 "prepare_on_disconnected_connection",
                 "prepare_one_parameter_marker",
                 "prepare_twice",
+                "put_data_multiple_non_character",
+                "put_data_negative_length",
+                "put_data_null_value",
+                "put_data_wrong_state",
                 "row_count_after_close_cursor",
                 "row_count_after_delete",
                 "row_count_after_disconnect",

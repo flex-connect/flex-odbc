@@ -10,6 +10,7 @@
 //! and timestamp SQL targets; date/time SQL targets, binary values,
 //! approximate-to-decimal, and data-at-execution remain deferred.
 
+use std::collections::BTreeMap;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use flex_odbc_proto::{
@@ -37,7 +38,23 @@ use crate::platform::{decode_ansi, encode_ansi, is_ansi_lead_byte};
 
 /// Upper bound for one parameter's character data, matching the other
 /// application-string reads.
-const MAX_PARAMETER_BYTES: usize = 1 << 20;
+pub(crate) const MAX_PARAMETER_BYTES: usize = 1 << 20;
+
+/// Whether an SQL type is a character family target.
+pub fn is_character_sql_type(sql_type: SQLSMALLINT) -> bool {
+    matches!(
+        sql_type,
+        SQL_CHAR | SQL_VARCHAR | SQL_LONGVARCHAR | SQL_WCHAR | SQL_WVARCHAR | SQL_WLONGVARCHAR
+    )
+}
+
+/// Whether an SQL type is a binary family target.
+pub fn is_binary_sql_type(sql_type: SQLSMALLINT) -> bool {
+    matches!(
+        sql_type,
+        super::types::SQL_BINARY | super::types::SQL_VARBINARY | super::types::SQL_LONGVARBINARY
+    )
+}
 
 /// Cap on a parsed numeric-literal exponent magnitude. It must exceed
 /// [`MAX_PARAMETER_BYTES`] so a mantissa of up to that many digits is never
@@ -83,6 +100,93 @@ enum InputValue {
 pub unsafe fn parameter_values(
     bindings: &[(usize, ParameterBinding)],
 ) -> Result<Vec<Parameter>, ConvertError> {
+    // SAFETY: forwarded from the caller.
+    unsafe { parameter_values_with_data_at_execution(bindings, None) }
+}
+
+/// The 1-based numbers of the bindings whose indicator is a data-at-execution
+/// marker (`SQL_DATA_AT_EXEC` or `SQL_LEN_DATA_AT_EXEC(length)`).
+///
+/// # Safety
+///
+/// Every binding's indicator must be readable; `SQLBindParameter` rejected a
+/// null indicator for every binding this applies to.
+pub unsafe fn data_at_execution_numbers(bindings: &[(usize, ParameterBinding)]) -> Vec<usize> {
+    bindings
+        .iter()
+        .filter(|(_, binding)| {
+            if binding.parameter_kind == SQL_PARAM_OUTPUT {
+                return false;
+            }
+            // SAFETY: the caller guarantees every binding's indicator is readable.
+            unsafe { is_data_at_execution(binding) }
+        })
+        .map(|(number, _)| *number)
+        .collect()
+}
+
+/// Read one binding's indicator and report whether it is a data-at-execution
+/// marker.
+///
+/// # Safety
+///
+/// The indicator must be readable; an output-only binding may carry a null one
+/// and is never a data-at-execution value.
+unsafe fn is_data_at_execution(binding: &ParameterBinding) -> bool {
+    if binding.indicator == 0 {
+        return false;
+    }
+    // SAFETY: forwarded from the caller.
+    let indicator = unsafe { *(binding.indicator as *const SQLLEN) };
+    indicator == SQL_DATA_AT_EXEC || indicator <= SQL_LEN_DATA_AT_EXEC_OFFSET
+}
+
+/// Validate every non-data-at-execution binding without reading a
+/// data-at-execution value buffer.
+///
+/// `SQLExecDirect`/`SQLExecute` call this when any binding is data-at-execution
+/// so a conversion error still surfaces at execute time, before the statement
+/// returns `SQL_NEED_DATA`.
+///
+/// # Safety
+///
+/// Every non-data-at-execution binding's value buffer and indicator must be
+/// readable, as [`parameter_values`] requires.
+pub unsafe fn validate_parameter_values(
+    bindings: &[(usize, ParameterBinding)],
+) -> Result<(), ConvertError> {
+    for (_, binding) in bindings {
+        if binding.parameter_kind == SQL_PARAM_OUTPUT {
+            continue;
+        }
+        // SAFETY: the caller guarantees every non-data-at-execution indicator is
+        // readable.
+        if unsafe { is_data_at_execution(binding) } {
+            continue;
+        }
+        // SAFETY: forwarded from the caller.
+        let input = unsafe { read_input(binding)? };
+        convert(input, binding)?;
+    }
+    Ok(())
+}
+
+/// Materialize the APD bindings, using `assembled` for each data-at-execution
+/// parameter instead of reading its application buffer.
+///
+/// `assembled` maps a parameter number to its `SQLPutData` chunks (`None` for a
+/// `SQL_NULL_DATA` value). Bindings absent from the map are read normally.
+/// `None` for the whole map is the validation/normal-execution form and never
+/// encounters a data-at-execution indicator.
+///
+/// # Safety
+///
+/// Every non-assembled binding's value buffer and indicator must be readable
+/// for the lengths the binding and its indicator describe.
+pub unsafe fn parameter_values_with_data_at_execution(
+    bindings: &[(usize, ParameterBinding)],
+    assembled: Option<&BTreeMap<usize, Option<Vec<u8>>>>,
+) -> Result<Vec<Parameter>, ConvertError> {
     use prost::Message as _;
 
     let mut parameters = Vec::with_capacity(bindings.len());
@@ -92,6 +196,14 @@ pub unsafe fn parameter_values(
         // application's buffers are written after a successful reply.
         let value = if binding.parameter_kind == SQL_PARAM_OUTPUT {
             None
+        } else if let Some(bytes) = assembled.and_then(|values| values.get(number)) {
+            let input = match bytes {
+                // SAFETY: the assembled bytes came from the application's
+                // SQLPutData chunks, which the state machine validated.
+                Some(bytes) => Some(unsafe { input_from_bytes(binding, bytes)? }),
+                None => None,
+            };
+            Some(convert(input, binding)?)
         } else {
             // SAFETY: forwarded from the caller; the APD binding contract
             // guarantees the buffers outlive the execution.
@@ -122,6 +234,99 @@ pub unsafe fn parameter_values(
         parameters.push(parameter);
     }
     Ok(parameters)
+}
+
+/// Decode the bytes a data-at-execution parameter accumulated from its
+/// `SQLPutData` chunks according to the binding's C type.
+///
+/// # Safety
+///
+/// For a fixed-width C type `bytes` must hold at least the C type's size; the
+/// state machine stores exactly that much.
+unsafe fn input_from_bytes(
+    binding: &ParameterBinding,
+    bytes: &[u8],
+) -> Result<InputValue, ConvertError> {
+    let input = match binding.value_type {
+        SQL_C_CHAR => InputValue::Text(decode_ansi(bytes)),
+        SQL_C_WCHAR => {
+            let units: Vec<u16> = bytes
+                .chunks_exact(2)
+                .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+                .collect();
+            InputValue::Text(String::from_utf16_lossy(&units))
+        }
+        SQL_C_STINYINT => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Integer(i64::from(unsafe { fixed::<i8>(bytes)? }))
+        }
+        SQL_C_UTINYINT => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Integer(i64::from(unsafe { fixed::<u8>(bytes)? }))
+        }
+        SQL_C_SSHORT => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Integer(i64::from(unsafe { fixed::<i16>(bytes)? }))
+        }
+        SQL_C_USHORT => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Integer(i64::from(unsafe { fixed::<u16>(bytes)? }))
+        }
+        SQL_C_SLONG => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Integer(i64::from(unsafe { fixed::<i32>(bytes)? }))
+        }
+        SQL_C_ULONG => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Integer(i64::from(unsafe { fixed::<u32>(bytes)? }))
+        }
+        SQL_C_SBIGINT => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Integer(unsafe { fixed::<i64>(bytes)? })
+        }
+        SQL_C_UBIGINT => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Unsigned(unsafe { fixed::<u64>(bytes)? })
+        }
+        SQL_C_FLOAT => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Double(f64::from(unsafe { fixed::<f32>(bytes)? }))
+        }
+        SQL_C_DOUBLE => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Double(unsafe { fixed::<f64>(bytes)? })
+        }
+        SQL_C_BIT => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            InputValue::Bit(unsafe { fixed::<u8>(bytes)? } != 0)
+        }
+        SQL_C_TYPE_TIMESTAMP => {
+            // SAFETY: the state machine stores a fixed C value at its type's size.
+            let timestamp = unsafe { fixed::<TimestampStruct>(bytes)? };
+            InputValue::Timestamp(timestamp_value(timestamp)?)
+        }
+        other => {
+            return Err(ConvertError::unsupported(format!(
+                "parameter C type {other} is not implemented"
+            )));
+        }
+    };
+    Ok(input)
+}
+
+/// Read one fixed-width C value from an assembled chunk buffer.
+///
+/// # Safety
+///
+/// `bytes` must hold at least `size_of::<T>()` bytes.
+unsafe fn fixed<T: Copy>(bytes: &[u8]) -> Result<T, ConvertError> {
+    if bytes.len() < std::mem::size_of::<T>() {
+        return Err(ConvertError::invalid_length(
+            "a data-at-execution fixed value is shorter than its C type",
+        ));
+    }
+    // SAFETY: the length check above covers the read.
+    Ok(unsafe { std::ptr::read_unaligned(bytes.as_ptr().cast::<T>()) })
 }
 
 /// Read one binding's indicator and C value. `Ok(None)` is a NULL parameter.
@@ -1846,5 +2051,85 @@ mod tests {
 
         assert_eq!(error.sql_state, "HY000");
         assert_eq!(buffer, b"keep\0");
+    }
+
+    #[test]
+    fn data_at_execution_numbers_follow_the_indicator() {
+        let mut length_known: SQLLEN = SQL_LEN_DATA_AT_EXEC_OFFSET - 2;
+        let mut unknown: SQLLEN = SQL_DATA_AT_EXEC;
+        let mut ordinary: SQLLEN = 3;
+        let mut first = binding(SQL_C_CHAR, SQL_VARCHAR);
+        first.indicator = (&mut length_known as *mut SQLLEN) as usize;
+        let mut second = binding(SQL_C_CHAR, SQL_VARCHAR);
+        second.indicator = (&mut ordinary as *mut SQLLEN) as usize;
+        let mut third = binding(SQL_C_CHAR, SQL_VARCHAR);
+        third.indicator = (&mut unknown as *mut SQLLEN) as usize;
+
+        // SAFETY: the indicator cells above outlive the call.
+        let numbers = unsafe { data_at_execution_numbers(&[(1, first), (2, second), (3, third)]) };
+
+        assert_eq!(numbers, vec![1, 3]);
+    }
+
+    #[test]
+    fn assembled_data_at_execution_values_materialize_without_reading_the_binding() {
+        // The binding's value pointer is null: a data-at-execution value is
+        // assembled from SQLPutData chunks, never read from ParameterValuePtr.
+        let mut indicator: SQLLEN = SQL_DATA_AT_EXEC;
+        let mut text = binding(SQL_C_CHAR, SQL_VARCHAR);
+        text.value = 0;
+        text.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let mut wide = binding(SQL_C_WCHAR, SQL_VARCHAR);
+        wide.value = 0;
+        wide.indicator = (&mut indicator as *mut SQLLEN) as usize;
+        let mut null = binding(SQL_C_CHAR, SQL_VARCHAR);
+        null.value = 0;
+        null.indicator = (&mut indicator as *mut SQLLEN) as usize;
+
+        let mut assembled = BTreeMap::new();
+        assembled.insert(1, Some(b"abc".to_vec()));
+        // A two-unit character split across two chunks decodes from the
+        // concatenated bytes; the trailing odd byte of a broken unit is dropped.
+        assembled.insert(2, Some(vec![b'H', 0, b'i', 0, 0xFF]));
+        assembled.insert(3, None);
+
+        // SAFETY: the assembled values cover every data-at-execution binding,
+        // so their null application buffers are never read.
+        let parameters = unsafe {
+            parameter_values_with_data_at_execution(
+                &[(1, text), (2, wide), (3, null)],
+                Some(&assembled),
+            )
+        }
+        .expect("materialize");
+
+        assert_eq!(
+            kind_of(&parameters[0]),
+            &value::Kind::Text("abc".to_owned())
+        );
+        assert_eq!(kind_of(&parameters[1]), &value::Kind::Text("Hi".to_owned()));
+        let cell = parameters[2].value.as_ref().expect("a cell");
+        assert!(cell.null);
+        assert!(cell.value.is_none());
+    }
+
+    #[test]
+    fn validation_skips_data_at_execution_bindings() {
+        // The data-at-execution binding's buffer is not readable; validation
+        // must not touch it.
+        let mut data_at_exec: SQLLEN = SQL_DATA_AT_EXEC;
+        let mut deferred = binding(SQL_C_CHAR, SQL_VARCHAR);
+        deferred.value = 0;
+        deferred.indicator = (&mut data_at_exec as *mut SQLLEN) as usize;
+        let mut literal = b"4\0".to_vec();
+        let mut indicator: SQLLEN = 1;
+        let mut integer = binding(SQL_C_CHAR, SQL_INTEGER);
+        integer.value = literal.as_mut_ptr() as usize;
+        integer.buffer_length = literal.len() as SQLLEN;
+        integer.indicator = (&mut indicator as *mut SQLLEN) as usize;
+
+        // SAFETY: the ordinary binding's buffers above outlive the call.
+        unsafe { validate_parameter_values(&[(1, deferred), (2, integer)]) }
+            .expect("valid non-data-at-execution binding");
     }
 }

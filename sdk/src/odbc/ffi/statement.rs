@@ -11,7 +11,9 @@ use flex_odbc_proto::{
 
 use crate::odbc::attributes::{self, AttributeSet, AttributeValue};
 use crate::odbc::convert::parameter;
-use crate::odbc::convert::types::{is_known_c_type, is_known_sql_type};
+use crate::odbc::convert::types::{
+    SQL_C_WCHAR, descriptor_c_type_size, is_character_c_type, is_known_c_type, is_known_sql_type,
+};
 use crate::odbc::descriptor::{
     ColumnBinding, DescriptorFieldValue, DescriptorFieldValueKind, DescriptorKind,
     DescriptorRecord, DescriptorSetError, ParameterBinding, ParameterMetadata, is_header_field,
@@ -242,9 +244,11 @@ fn output_warning_message(state: &str) -> &'static str {
 /// Shared execution path behind `SQLExecDirect` and `SQLExecDirectW`.
 ///
 /// The caller has already validated the handle, the connection state, the text
-/// pointer, and the length, and decoded the text to `query`. This resolves the
-/// environment, snapshots the APD, resets the execution state, sends the
-/// `exec_direct` request, and installs or maps the reply.
+/// pointer, and the length, and decoded the text to `query`. This snapshots the
+/// APD; when any binding is data-at-execution it validates the other bindings,
+/// enters the `SQL_NEED_DATA` state without a request, and retains the text for
+/// the final `SQLParamData`. Otherwise it materializes the parameters and runs
+/// the direct execute.
 fn exec_direct(
     dbc: &handles::Connection,
     stmt: &handles::Statement,
@@ -264,6 +268,36 @@ fn exec_direct(
     let has_output = bindings
         .iter()
         .any(|(_, binding)| parameter::is_output_capable(binding));
+
+    // SAFETY: SQLBindParameter requires the application buffers to remain
+    // valid until the statement is executed.
+    let data_at_execution = unsafe { parameter::data_at_execution_numbers(&bindings) };
+    if !data_at_execution.is_empty() {
+        // Validate every other binding now; the data-at-execution buffers are
+        // not read until their SQLPutData chunks arrive.
+        // SAFETY: forwarded from the caller; only non-assembled buffers are read.
+        if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
+            stmt.diags.set(error.sql_state, 0, error.message);
+            return SQL_ERROR;
+        }
+        // An output-capable binding needs a sidecar that returns output values;
+        // reject before entering the need-data state.
+        if has_output && !env.supports_output_parameters() {
+            stmt.diags.set(
+                "HYC00",
+                0,
+                "Optional feature not implemented: the sidecar does not support output parameters",
+            );
+            return SQL_ERROR;
+        }
+        stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+            handles::DataAtExecutionTarget::Direct(query),
+            bindings,
+            data_at_execution,
+        ));
+        return SQL_NEED_DATA;
+    }
+
     // SAFETY: SQLBindParameter requires the application buffers to remain
     // valid until the statement is executed.
     let parameters = match unsafe { parameter::parameter_values(&bindings) } {
@@ -274,8 +308,29 @@ fn exec_direct(
         }
     };
 
+    run_exec_direct(dbc, stmt, statement_id, query, bindings, parameters)
+}
+
+/// Send an `exec_direct` request and install or map its reply.
+fn run_exec_direct(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    query: String,
+    bindings: Vec<(usize, ParameterBinding)>,
+    parameters: Vec<flex_odbc_proto::Parameter>,
+) -> SQLRETURN {
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
     // An output-capable binding needs a sidecar that returns output values;
     // reject before any execute frame.
+    let has_output = bindings
+        .iter()
+        .any(|(_, binding)| parameter::is_output_capable(binding));
     if has_output && !env.supports_output_parameters() {
         stmt.diags.set(
             "HYC00",
@@ -838,6 +893,36 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             .any(|(_, binding)| parameter::is_output_capable(binding));
         // SAFETY: SQLBindParameter requires the application buffers to remain
         // valid until the statement is executed.
+        let data_at_execution = unsafe { parameter::data_at_execution_numbers(&bindings) };
+        if !data_at_execution.is_empty() {
+            // Validate every other binding now; the data-at-execution buffers
+            // are not read until their SQLPutData chunks arrive.
+            // SAFETY: forwarded from the caller; only non-assembled buffers are
+            // read.
+            if let Err(error) = unsafe { parameter::validate_parameter_values(&bindings) } {
+                stmt.diags.set(error.sql_state, 0, error.message);
+                return SQL_ERROR;
+            }
+            // An output-capable binding needs a sidecar that returns output
+            // values; reject before entering the need-data state.
+            if has_output && !env.supports_output_parameters() {
+                stmt.diags.set(
+                    "HYC00",
+                    0,
+                    "Optional feature not implemented: the sidecar does not support output parameters",
+                );
+                return SQL_ERROR;
+            }
+            stmt.begin_data_at_execution(handles::DataAtExecutionState::new(
+                handles::DataAtExecutionTarget::Prepared,
+                bindings,
+                data_at_execution,
+            ));
+            return SQL_NEED_DATA;
+        }
+
+        // SAFETY: SQLBindParameter requires the application buffers to remain
+        // valid until the statement is executed.
         let parameters = match unsafe { parameter::parameter_values(&bindings) } {
             Ok(parameters) => parameters,
             Err(error) => {
@@ -846,129 +931,447 @@ pub unsafe extern "system" fn SQLExecute(statement_handle: SQLHSTMT) -> SQLRETUR
             }
         };
 
-        // An output-capable binding needs a sidecar that returns output values;
-        // reject before any execute frame.
-        if has_output && !env.supports_output_parameters() {
+        run_execute(&dbc, &stmt, stmt_id, bindings, parameters)
+    })
+}
+
+/// Send an `execute` request and install or map its reply.
+fn run_execute(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    bindings: Vec<(usize, ParameterBinding)>,
+    parameters: Vec<flex_odbc_proto::Parameter>,
+) -> SQLRETURN {
+    let Some(env) = handles::get_env(dbc.env) else {
+        stmt.diags
+            .set("08001", 0, "The environment is not available");
+        return SQL_ERROR;
+    };
+
+    // An output-capable binding needs a sidecar that returns output values;
+    // reject before any execute frame.
+    let has_output = bindings
+        .iter()
+        .any(|(_, binding)| parameter::is_output_capable(binding));
+    if has_output && !env.supports_output_parameters() {
+        stmt.diags.set(
+            "HYC00",
+            0,
+            "Optional feature not implemented: the sidecar does not support output parameters",
+        );
+        return SQL_ERROR;
+    }
+
+    // A new execution clears the previous execution state but keeps the
+    // prepared query and its IRD, so the statement stays re-executable.
+    stmt.reset_execution();
+    *handles::lock(&stmt.result) = None;
+
+    let static_cursor = static_cursor_requested(&env, stmt);
+    let row_limit = stmt.attributes.max_rows();
+    let query_deadline = stmt.attributes.query_timeout();
+    match env.request_with_refresh(
+        dbc,
+        |connection_id| {
+            request::Body::Execute(ExecuteRequest {
+                connection_id,
+                statement_id: statement_id as u64,
+                // The host drives bulk reads with a bounded page size.
+                max_rows: PAGE_SIZE,
+                parameters,
+                static_cursor,
+                row_limit: row_limit as u64,
+            })
+        },
+        query_deadline,
+    ) {
+        Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
+            // A SUCCESS_WITH_INFO reply installs the prepared result
+            // exactly like SUCCESS and then returns the warning code.
+            let return_code = handle_operation_ref(&stmt.diags, &operation);
+            // The row count is fixed when the result is installed: a
+            // searched DML reports its affected rows, an empty initial page
+            // is a zero-row result set, a prepared non-query with no page
+            // is 0 (the captured prepared path differs from SQLExecDirect's
+            // -1), and every other successful execute reports "not
+            // available".
+            let fallback = match operation.page.as_ref() {
+                Some(page) if page.rows.is_empty() && !page.has_more => 0,
+                Some(_) => handles::UNKNOWN_ROW_COUNT,
+                None => 0,
+            };
+            let Some(row_count) = reply_row_count(stmt, &operation, fallback) else {
+                return SQL_ERROR;
+            };
+            let result = operation.result.unwrap_or_default();
+            match operation.page {
+                Some(page) => {
+                    let cursor_type = if static_cursor {
+                        CursorType::Static
+                    } else {
+                        CursorType::ForwardOnly
+                    };
+                    let installed = install_result(stmt, result, page, row_limit, cursor_type);
+                    if installed != SQL_SUCCESS {
+                        return installed;
+                    }
+                }
+                // A successful statement without a page has no result set.
+                None => *handles::lock(&stmt.result) = None,
+            }
+            // The prepared state is retained so the statement can be
+            // executed again after its cursor is closed.
+            stmt.mark_executed(row_count);
+            // SAFETY: every binding in the snapshot was validated at
+            // bind time; the C value and indicator pointers it stores
+            // remain the caller's until the statement is freed or
+            // rebound, and the FFI adapter holds the statement for this
+            // write.
+            let output_warning = match unsafe {
+                parameter::write_output_parameters(&bindings, &operation.output_parameters)
+            } {
+                Ok(warning) => warning,
+                Err(error) => {
+                    stmt.diags.set(error.sql_state, 0, error.message);
+                    return SQL_ERROR;
+                }
+            };
+            if let Some(state) = output_warning {
+                stmt.diags.push(state, 0, output_warning_message(state));
+                return SQL_SUCCESS_WITH_INFO;
+            }
+            return_code
+        }
+        Ok(response::Body::Operation(operation))
+            if operation_status(&operation) == OperationStatus::NoData =>
+        {
+            // SQL_NO_DATA posts no diagnostic. The prepared state is
+            // retained; the statement is executed with no result set and a
+            // searched DML's affected rows (or 0 when the reply has none).
+            let Some(row_count) = reply_row_count(stmt, &operation, 0) else {
+                return SQL_ERROR;
+            };
+            stmt.mark_executed(row_count);
+            stmt.diags.record_return(SQL_NO_DATA);
+            SQL_NO_DATA
+        }
+        Ok(response::Body::Operation(operation)) => handle_statement_operation(stmt, operation),
+        Ok(_) => {
             stmt.diags.set(
-                "HYC00",
+                "HY000",
                 0,
-                "Optional feature not implemented: the sidecar does not support output parameters",
+                "The sidecar returned an unexpected response to execute",
+            );
+            SQL_ERROR
+        }
+        Err(error) => handle_request_failure(
+            &stmt.diags,
+            &env,
+            &error,
+            "HYT00",
+            "08S01",
+            "Sidecar communication failed",
+        ),
+    }
+}
+
+/// `SQLParamData`: report the next data-at-execution parameter's token, or run
+/// the statement after the last value arrives.
+///
+/// The handle and connection are validated like the other statement calls. A
+/// call with no active data-at-execution session is `SQL_ERROR`/`HY010`; a null
+/// `ValuePtrPtr` while the session is active is `SQL_ERROR`/`HY009`. Each
+/// `SQL_NEED_DATA` return writes the bound `ParameterValuePtr` token in
+/// ascending parameter order. The call after the last value was supplied builds
+/// the parameter snapshot from the assembled chunks and runs the direct or
+/// prepared execution path, returning its code (`SQL_NO_DATA` for a zero-row
+/// searched DML). The session is cleared whether that execution succeeds or
+/// fails.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLParamData(
+    statement_handle: SQLHSTMT,
+    value_ptr_ptr: *mut SQLPOINTER,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        // A null output pointer is an invalid argument while a value token
+        // must be reported; outside the session the sequence error wins.
+        if stmt.has_data_at_execution() && value_ptr_ptr.is_null() {
+            stmt.diags.set(
+                "HY009",
+                0,
+                "Invalid use of null pointer: ValuePtrPtr is null",
             );
             return SQL_ERROR;
         }
 
-        // A new execution clears the previous execution state but keeps the
-        // prepared query and its IRD, so the statement stays re-executable.
-        stmt.reset_execution();
-        *handles::lock(&stmt.result) = None;
+        let outcome = stmt.with_data_at_execution(|slot| {
+            let state = slot.as_mut()?;
+            match state.advance() {
+                handles::ParamDataStep::NeedData(token) => Some(Ok(token)),
+                // The final call owns the state: take it so the lock is
+                // released before the execution path does any I/O.
+                handles::ParamDataStep::Execute => slot.take().map(Err),
+            }
+        });
 
-        let static_cursor = static_cursor_requested(&env, &stmt);
-        let row_limit = stmt.attributes.max_rows();
-        let query_deadline = stmt.attributes.query_timeout();
-        match env.request_with_refresh(
-            &dbc,
-            |connection_id| {
-                request::Body::Execute(ExecuteRequest {
-                    connection_id,
-                    statement_id: stmt_id as u64,
-                    // The host drives bulk reads with a bounded page size.
-                    max_rows: PAGE_SIZE,
-                    parameters,
-                    static_cursor,
-                    row_limit: row_limit as u64,
-                })
-            },
-            query_deadline,
-        ) {
-            Ok(response::Body::Operation(operation)) if operation_succeeded(&operation) => {
-                // A SUCCESS_WITH_INFO reply installs the prepared result
-                // exactly like SUCCESS and then returns the warning code.
-                let return_code = handle_operation_ref(&stmt.diags, &operation);
-                // The row count is fixed when the result is installed: a
-                // searched DML reports its affected rows, an empty initial page
-                // is a zero-row result set, a prepared non-query with no page
-                // is 0 (the captured prepared path differs from SQLExecDirect's
-                // -1), and every other successful execute reports "not
-                // available".
-                let fallback = match operation.page.as_ref() {
-                    Some(page) if page.rows.is_empty() && !page.has_more => 0,
-                    Some(_) => handles::UNKNOWN_ROW_COUNT,
-                    None => 0,
-                };
-                let Some(row_count) = reply_row_count(&stmt, &operation, fallback) else {
-                    return SQL_ERROR;
-                };
-                let result = operation.result.unwrap_or_default();
-                match operation.page {
-                    Some(page) => {
-                        let cursor_type = if static_cursor {
-                            CursorType::Static
-                        } else {
-                            CursorType::ForwardOnly
-                        };
-                        let installed = install_result(&stmt, result, page, row_limit, cursor_type);
-                        if installed != SQL_SUCCESS {
-                            return installed;
-                        }
-                    }
-                    // A successful statement without a page has no result set.
-                    None => *handles::lock(&stmt.result) = None,
-                }
-                // The prepared state is retained so the statement can be
-                // executed again after its cursor is closed.
-                stmt.mark_executed(row_count);
-                // SAFETY: every binding in the snapshot was validated at
-                // bind time; the C value and indicator pointers it stores
-                // remain the caller's until the statement is freed or
-                // rebound, and the FFI adapter holds the statement for this
-                // write.
-                let output_warning = match unsafe {
-                    parameter::write_output_parameters(&bindings, &operation.output_parameters)
-                } {
-                    Ok(warning) => warning,
-                    Err(error) => {
-                        stmt.diags.set(error.sql_state, 0, error.message);
-                        return SQL_ERROR;
-                    }
-                };
-                if let Some(state) = output_warning {
-                    stmt.diags.push(state, 0, output_warning_message(state));
-                    return SQL_SUCCESS_WITH_INFO;
-                }
-                return_code
-            }
-            Ok(response::Body::Operation(operation))
-                if operation_status(&operation) == OperationStatus::NoData =>
-            {
-                // SQL_NO_DATA posts no diagnostic. The prepared state is
-                // retained; the statement is executed with no result set and a
-                // searched DML's affected rows (or 0 when the reply has none).
-                let Some(row_count) = reply_row_count(&stmt, &operation, 0) else {
-                    return SQL_ERROR;
-                };
-                stmt.mark_executed(row_count);
-                stmt.diags.record_return(SQL_NO_DATA);
-                SQL_NO_DATA
-            }
-            Ok(response::Body::Operation(operation)) => {
-                handle_statement_operation(&stmt, operation)
-            }
-            Ok(_) => {
-                stmt.diags.set(
-                    "HY000",
-                    0,
-                    "The sidecar returned an unexpected response to execute",
-                );
+        match outcome {
+            None => {
+                stmt.diags
+                    .set("HY010", 0, "Function sequence error: no SQL_NEED_DATA");
                 SQL_ERROR
             }
-            Err(error) => handle_request_failure(
-                &stmt.diags,
-                &env,
-                &error,
-                "HYT00",
-                "08S01",
-                "Sidecar communication failed",
-            ),
+            Some(Ok(token)) => {
+                // SAFETY: the output pointer was checked non-null above.
+                unsafe { *value_ptr_ptr = token as SQLPOINTER };
+                SQL_NEED_DATA
+            }
+            Some(Err(state)) => finish_data_at_execution(&dbc, &stmt, stmt_id, state),
+        }
+    })
+}
+
+/// Assemble the data-at-execution values into the parameter snapshot and run
+/// the statement the session retained.
+fn finish_data_at_execution(
+    dbc: &handles::Connection,
+    stmt: &handles::Statement,
+    statement_id: usize,
+    state: handles::DataAtExecutionState,
+) -> SQLRETURN {
+    let assembled = state.assembled_values();
+    // SAFETY: the state machine validated each chunk and the binding contract
+    // keeps the remaining application buffers valid until execution completes.
+    let parameters = match unsafe {
+        parameter::parameter_values_with_data_at_execution(&state.bindings, Some(&assembled))
+    } {
+        Ok(parameters) => parameters,
+        Err(error) => {
+            stmt.diags.set(error.sql_state, 0, error.message);
+            return SQL_ERROR;
+        }
+    };
+    let bindings = state.bindings.clone();
+    match state.target {
+        handles::DataAtExecutionTarget::Direct(query) => {
+            run_exec_direct(dbc, stmt, statement_id, query, bindings, parameters)
+        }
+        handles::DataAtExecutionTarget::Prepared => {
+            run_execute(dbc, stmt, statement_id, bindings, parameters)
+        }
+    }
+}
+
+/// Read one `SQLPutData` chunk and append it to the current parameter.
+///
+/// A `SQL_NULL_DATA` chunk supplies a NULL value; a `SQL_DEFAULT_PARAM` chunk
+/// is `07S01`; any other negative length except `SQL_NTS` is `HY090`; a null
+/// `DataPtr` with a non-zero length is `HY009`. Data sent after a NULL chunk
+/// (or a NULL chunk after data) is `HY020`. A second chunk is `HY019` unless
+/// the binding sends character C data to a character or binary SQL target.
+fn put_data_chunk(
+    state: &mut handles::DataAtExecutionState,
+    data_ptr: SQLPOINTER,
+    length: SQLLEN,
+) -> Result<(), crate::odbc::convert::ConvertError> {
+    use crate::odbc::convert::ConvertError;
+
+    let binding = state
+        .current_binding()
+        .ok_or_else(|| ConvertError::function_sequence("SQLPutData without a pending parameter"))?;
+
+    if length == SQL_NULL_DATA {
+        if state.is_supplied() {
+            return Err(ConvertError::concatenate_null(
+                "SQLPutData supplies NULL after a value chunk",
+            ));
+        }
+        state.set_null();
+        return Ok(());
+    }
+    if length == SQL_DEFAULT_PARAM {
+        if state.is_supplied() {
+            return Err(ConvertError::concatenate_null(
+                "SQLPutData supplies a default after a value chunk",
+            ));
+        }
+        return Err(ConvertError::invalid_default(
+            "a default parameter has no procedure default value",
+        ));
+    }
+    // The reference's HY009 conditions on a null `DataPtr` whatever the
+    // length's sign: it applies whenever the length is not 0,
+    // `SQL_DEFAULT_PARAM`, or `SQL_NULL_DATA` (the last two handled above).
+    // The negative-length HY090 rule is stated only for a non-null pointer.
+    if data_ptr.is_null() && length != 0 {
+        return Err(ConvertError::null_pointer(
+            "Invalid use of null pointer: DataPtr is null with a non-zero length",
+        ));
+    }
+    if length < 0 && length != SQLLEN::from(SQL_NTS) {
+        return Err(ConvertError::invalid_length(format!(
+            "invalid SQLPutData length {length}"
+        )));
+    }
+    if state.is_null() {
+        return Err(ConvertError::concatenate_null(
+            "SQLPutData sends data after a NULL chunk",
+        ));
+    }
+
+    let character = is_character_c_type(binding.value_type);
+    let chunkable_target = parameter::is_character_sql_type(binding.parameter_type)
+        || parameter::is_binary_sql_type(binding.parameter_type);
+    // Only character C data to a character or binary target may be sent in
+    // pieces; every other repeat is HY019.
+    if state.is_supplied() && !(character && chunkable_target) {
+        return Err(ConvertError::non_character_pieces(
+            "SQLPutData was called more than once for a fixed-width value",
+        ));
+    }
+
+    // SAFETY: the application guarantees DataPtr holds the length it supplied,
+    // or a NUL-terminated buffer for SQL_NTS; a fixed C type reads its size.
+    let bytes = unsafe {
+        if data_ptr.is_null() {
+            Vec::new()
+        } else if character {
+            let unit = if binding.value_type == SQL_C_WCHAR {
+                2
+            } else {
+                1
+            };
+            if length == SQLLEN::from(SQL_NTS) {
+                read_nul_terminated(data_ptr.cast::<u8>(), unit)?
+            } else {
+                read_chunk_exact(data_ptr.cast::<u8>(), length as usize)?
+            }
+        } else {
+            let size = descriptor_c_type_size(binding.value_type).ok_or_else(|| {
+                ConvertError::unsupported(format!(
+                    "SQLPutData C type {} is not implemented",
+                    binding.value_type
+                ))
+            })?;
+            read_chunk_exact(data_ptr.cast::<u8>(), size)?
+        }
+    };
+    if state.chunks_len().saturating_add(bytes.len()) > parameter::MAX_PARAMETER_BYTES {
+        return Err(ConvertError::invalid_length(
+            "parameter text is longer than 1 MiB",
+        ));
+    }
+    if bytes.is_empty() {
+        state.mark_supplied();
+    } else {
+        state.append_chunk(&bytes);
+    }
+    Ok(())
+}
+
+/// Read an explicit chunk length, bounded by the parameter size limit.
+///
+/// # Safety
+///
+/// `pointer` must be readable for `length` bytes.
+unsafe fn read_chunk_exact(
+    pointer: *const u8,
+    length: usize,
+) -> Result<Vec<u8>, crate::odbc::convert::ConvertError> {
+    if length > parameter::MAX_PARAMETER_BYTES {
+        return Err(crate::odbc::convert::ConvertError::invalid_length(
+            "parameter text is longer than 1 MiB",
+        ));
+    }
+    // SAFETY: forwarded from the caller.
+    Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec())
+}
+
+/// Read a `SQL_NTS` chunk through its NUL terminator, in whole `unit`s.
+///
+/// # Safety
+///
+/// `pointer` must be a NUL-terminated buffer of `unit`-byte characters, no
+/// longer than the parameter size limit.
+unsafe fn read_nul_terminated(
+    pointer: *const u8,
+    unit: usize,
+) -> Result<Vec<u8>, crate::odbc::convert::ConvertError> {
+    let mut length = 0usize;
+    while length < parameter::MAX_PARAMETER_BYTES {
+        // SAFETY: a NUL-terminated buffer is readable through its terminator.
+        let terminated = (0..unit).all(|offset| unsafe { *pointer.add(length + offset) } == 0);
+        if terminated {
+            // SAFETY: `length` readable bytes precede the terminator.
+            return Ok(unsafe { std::slice::from_raw_parts(pointer, length) }.to_vec());
+        }
+        length += unit;
+    }
+    Err(crate::odbc::convert::ConvertError::invalid_length(
+        "parameter text is longer than 1 MiB",
+    ))
+}
+
+/// `SQLPutData`: supply one chunk for the current data-at-execution parameter.
+///
+/// The handle and connection are validated like the other statement calls. A
+/// call with no active data-at-execution session, or before the parameter's
+/// token was reported by `SQLParamData`, is `SQL_ERROR`/`HY010`. The chunk rules
+/// are in [`put_data_chunk`]; an accepted chunk returns `SQL_SUCCESS`.
+#[unsafe(no_mangle)]
+pub unsafe extern "system" fn SQLPutData(
+    statement_handle: SQLHSTMT,
+    data_ptr: SQLPOINTER,
+    str_len_or_ind: SQLLEN,
+) -> SQLRETURN {
+    guard_with_handle(SQL_HANDLE_STMT, statement_handle, || {
+        let Some(stmt_id) = handles::from_handle(statement_handle) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(stmt) = handles::get_stmt(stmt_id) else {
+            return SQL_INVALID_HANDLE;
+        };
+        let Some(dbc) = handles::get_dbc(stmt.connection) else {
+            return SQL_INVALID_HANDLE;
+        };
+        if !dbc.connected.load(Ordering::Acquire) {
+            return SQL_INVALID_HANDLE;
+        }
+        stmt.diags.clear();
+
+        let outcome = stmt.with_data_at_execution(|slot| {
+            let Some(state) = slot.as_mut() else {
+                return Err(crate::odbc::convert::ConvertError::function_sequence(
+                    "Function sequence error: no SQL_NEED_DATA",
+                ));
+            };
+            if !state.is_reported() {
+                return Err(crate::odbc::convert::ConvertError::function_sequence(
+                    "Function sequence error: SQLParamData has not reported a parameter",
+                ));
+            }
+            put_data_chunk(state, data_ptr, str_len_or_ind)
+        });
+        match outcome {
+            Ok(()) => SQL_SUCCESS,
+            Err(error) => {
+                stmt.diags.set(error.sql_state, 0, error.message);
+                SQL_ERROR
+            }
         }
     })
 }

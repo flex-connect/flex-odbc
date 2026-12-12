@@ -3171,6 +3171,8 @@ fn modeled_query(query: &str) -> bool {
         || normalized.contains("select name from customers order by customer_id")
         || normalized.contains("select customer_id from customers order by customer_id")
         || normalized.contains("select name from customers where customer_id = ")
+        || normalized
+            .contains("select name from customers where cast(customer_id as varchar(10)) = cast(")
         || normalized == "select n from many_rows"
 }
 

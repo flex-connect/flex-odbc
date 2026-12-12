@@ -66,6 +66,8 @@ public final class QueryCatalog {
 
     private static final String BY_ID_PREFIX =
         "select name from customers where customer_id = ";
+    private static final String CAST_PROBE_PREFIX =
+        "select name from customers where cast(customer_id as varchar(10)) ";
 
     // The captured wide descriptor-field aliases. Built from char constants so
     // the source stays pure ASCII and compiles under any platform encoding:
@@ -90,6 +92,12 @@ public final class QueryCatalog {
                 customerId = null;
             }
             return new Spec(Kind.CUSTOMER_NAME_BY_ID, nameResult(), customerId);
+        }
+
+        // The data-at-execution probe compares a cast customer id with the
+        // assembled parameter; the replay asserts only the final return code.
+        if (query.startsWith(CAST_PROBE_PREFIX)) {
+            return new Spec(Kind.NO_ROWS, nameResult());
         }
 
         switch (query) {
