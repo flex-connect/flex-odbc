@@ -123,6 +123,18 @@ the environment cannot provide, so they return `SQL_ERROR`/`HYC00`; the
 reference's `01S02` substitution list does not include those two attributes.
 The application reads the effective value back.
 
+`SQL_ATTR_CONCURRENCY` follows the reference's ordered substitution. This
+driver supports only `SQL_CONCUR_READ_ONLY` (decision 1's static cursor is
+read-only by definition), so the reference's alternatives are themselves
+unavailable: `SQL_CONCUR_VALUES` substitutes `SQL_CONCUR_ROWVER` and vice
+versa, and `SQL_CONCUR_LOCK` substitutes `SQL_CONCUR_ROWVER` or
+`SQL_CONCUR_VALUES`, but none of those can be provided. The chain therefore
+terminates at `SQL_CONCUR_READ_ONLY`: a set of `VALUES`, `ROWVER`, or `LOCK`
+returns `SQL_SUCCESS_WITH_INFO`/`01S02` and reads back read-only. This is the
+reference's terminal substitution, not a deviation from it; the SQLSRV32
+capture's native acceptance of `VALUES` and `LOCK` is the documented capture
+deviation (`docs/deferred.md`).
+
 State gates follow the reference:
 
 - On an open cursor, setting `SQL_ATTR_CURSOR_TYPE`, `SQL_ATTR_CONCURRENCY`,
@@ -139,10 +151,12 @@ State gates follow the reference:
   value applies to later result sets.
 
 The reference makes an `01S02` substitute valid only until the cursor closes,
-then reverts the attribute to its previous value. The Phase 9 implementation
-tracks the requested and effective values and restores the requested value on
-cursor close; the existing statement-attribute store keeps the substituted
-value permanently, and that gap is recorded in `docs/deferred.md`.
+then reverts the attribute to its previous value. The statement-attribute
+store tracks the requested and effective values for `SQL_ATTR_CURSOR_TYPE` and
+`SQL_ATTR_CONCURRENCY` and restores the requested value when the cursor closes
+(`SQLCloseCursor` or `SQLFreeStmt(SQL_CLOSE)`). Attributes whose substitution
+is owned by the sidecar (`SQL_ATTR_KEYSET_SIZE` and the rest of the forwarded
+`01S02` set) are not restored by the host.
 
 ### 3. Wire model: a sidecar-owned static snapshot with position-addressed pages
 

@@ -5032,7 +5032,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: an updatable-cursor design (concurrency, row identity, simulation)
   before any of these can be supported.
 
-### 2026-12-07 — An `01S02` substitute does not revert when the cursor closes — open
+### 2026-12-07 — An `01S02` substitute does not revert when the cursor closes — resolved for the cursor attributes (2026-12-12, task `5-concurrency-substitution-order`)
 - Found by: architect, while writing ADR 0010 (`9-scroll-fetch-adr`)
 - Observed: the reference makes an `01S02` substitute valid only until the
   cursor closes, then reverts the statement attribute to its previous value.
@@ -5043,6 +5043,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: track the requested and effective values and restore the requested
   value on cursor close; the Phase 9 cursor attributes do this, and the
   existing attributes follow in a later fix.
+- Resolution: the host-owned cursor attributes (`SQL_ATTR_CURSOR_TYPE` and
+  `SQL_ATTR_CONCURRENCY`) track the requested value and restore it on
+  `SQLCloseCursor`/`SQLFreeStmt(SQL_CLOSE)`; pinned by the concurrency
+  substitution test and the existing cursor-type test. Attributes whose
+  substitution the sidecar owns stay with the sidecar and are not restored by
+  the host.
 
 
 ### 2026-12-07 — `SQL_DIAG_CURSOR_ROW_COUNT` and the CRC bits are not implemented — resolved
@@ -5228,7 +5234,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: a rules-file update. `.claude/` is guarded from agent writes
   (`CLAUDE.md`), so this is recorded here for a human edit.
 
-### 2026-12-08 — `SQL_ATTR_CONCURRENCY` substitution order differs from the reference — open
+### 2026-12-08 — `SQL_ATTR_CONCURRENCY` substitution order differs from the reference — resolved (2026-12-12, task `5-concurrency-substitution-order`)
 - Found by: tester, while capturing Phase 9 (`9-scroll-fetch-spec`)
 - Observed: the reference orders the substitution `SQL_CONCUR_VALUES` ->
   `SQL_CONCUR_ROWVER` and `SQL_CONCUR_LOCK` -> `SQL_CONCUR_ROWVER`/`VALUES`
@@ -5241,6 +5247,15 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Expected: [SQL_ATTR_CONCURRENCY](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlsetstmtattr-function?view=sql-server-ver17).
 - Needed: an architect/user decision on whether to follow the reference's
   substitution order or keep ADR 0010's read-only substitute.
+- Resolution: keep the read-only substitute, because it is the reference's
+  terminal substitution, not a deviation. The reference's ordered alternatives
+  (`SQL_CONCUR_ROWVER`/`SQL_CONCUR_VALUES`) are themselves unsupported by this
+  driver, so the chain ends at `SQL_CONCUR_READ_ONLY`: `VALUES`, `ROWVER`, and
+  `LOCK` each return `SQL_SUCCESS_WITH_INFO`/`01S02` and read back read-only.
+  ADR 0010 decision 2 records the order and the temporary-substitute revert;
+  the phase-5 spec pins the behavior in the SDK and ABI tiers. The SQLSRV32
+  native-value capture remains a permanent capture deviation in
+  `PENDING_REPLAY`; no baseline or capture change.
 
 ## SQLGetEnvAttr (Phase 5)
 
