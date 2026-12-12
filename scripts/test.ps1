@@ -8,12 +8,20 @@
 # harness tiers in separate processes, throttled to -Throttle at a time. The
 # default is the sequential gate; the parallel mode covers the same tiers and is
 # for local iteration.
+#
+# Every sample tier launches the harness through scripts/harness-invocation.ps1,
+# which hands one CRT-escaped command line to ProcessStartInfo, so a quoted
+# `--sidecar` value survives any workspace path under every host native
+# argument-passing mode.
 param(
     [switch]$Parallel,
     [int]$Throttle = 4
 )
 
 $ErrorActionPreference = "Stop"
+
+$HarnessInvocation = Join-Path $PSScriptRoot 'harness-invocation.ps1'
+. $HarnessInvocation
 
 # Each stage prints one idempotent timing line, so an incomplete stage still
 # reports its elapsed time from the finally blocks below.
@@ -115,12 +123,19 @@ function Invoke-ParallelJobs {
     }
     New-Item -ItemType Directory -Force -Path $LogRoot | Out-Null
 
+    # Dot-source the shared helper inside the job runspace and launch through
+    # ProcessStartInfo, so an already-quoted `--sidecar` value is not exposed to
+    # the job's native `&` argument marshalling.
     $runner = {
-        param($Job, $ExitFile, $LogFile)
-        Set-Location $Job.WorkingDirectory
-        $arguments = @($Job.Args)
-        & $Job.FilePath @arguments *> $LogFile
-        $code = $LASTEXITCODE
+        param($Job, $ExitFile, $LogFile, $HelperPath)
+        . $HelperPath
+        $code = 1
+        try {
+            $code = Invoke-Process -FilePath $Job.FilePath -Arguments @($Job.Args) `
+                -WorkingDirectory $Job.WorkingDirectory -LogFile $LogFile
+        } catch {
+            Set-Content -Path $LogFile -Value $_
+        }
         Set-Content -Path $ExitFile -Value $code
         exit $code
     }
@@ -138,7 +153,7 @@ function Invoke-ParallelJobs {
             $safeName = ($job.Name -replace '[^A-Za-z0-9_.-]', '_')
             $logFile = Join-Path $LogRoot ($safeName + '.log')
             $exitFile = Join-Path $LogRoot ($safeName + '.exit')
-            $processJob = Start-Job -ScriptBlock $runner -ArgumentList $job, $exitFile, $logFile
+            $processJob = Start-Job -ScriptBlock $runner -ArgumentList $job, $exitFile, $logFile, $HarnessInvocation
             $running += [pscustomobject]@{
                 Name  = $job.Name
                 Job   = $processJob
@@ -347,6 +362,12 @@ try {
         if ($LASTEXITCODE -ne 0) {
             throw "cargo build -p flex-odbc-test-harness failed with exit code $LASTEXITCODE"
         }
+        # The sample tiers below drive this binary directly, not through
+        # `cargo run`, so the `--sidecar` value reaches it CRT-escaped.
+        $Harness = Join-Path $RepoRoot "target\debug\flex-odbc-test-harness.exe"
+        if (-not (Test-Path $Harness)) {
+            throw "flex-odbc-test-harness.exe was not produced by the build."
+        }
 
         # Lock the sample-conformance `--sidecar` quoting against a workspace
         # path that contains spaces, independent of the host's native argument
@@ -493,9 +514,10 @@ try {
         $replayTimer = [System.Diagnostics.Stopwatch]::StartNew()
         if (-not $Parallel) {
             Write-Host "Running the harness against the Rust sample..." -ForegroundColor Cyan
-            cargo run -q -p flex-odbc-test-harness -- --library --sidecar "`"$Sidecar`""
-            if ($LASTEXITCODE -ne 0) {
-                throw "Harness (library) failed with exit code $LASTEXITCODE"
+            $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library `
+                -SidecarCommand (New-SidecarCommandLine -Prefix '' -Path $Sidecar)
+            if ($exitCode -ne 0) {
+                throw "Harness (library) failed with exit code $exitCode"
             }
         }
         $replayTimer.Stop()
@@ -517,9 +539,9 @@ try {
         $CSharpSidecar = Join-Path $RepoRoot "samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll"
         $JavaJar = Join-Path $RepoRoot "samples\java-sample\target\java-sidecar.jar"
         $SampleCommands = @(
-            "`"$Sidecar`"",
-            "dotnet `"$CSharpSidecar`"",
-            "java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar `"$JavaJar`""
+            (New-SidecarCommandLine -Prefix '' -Path $Sidecar),
+            (New-SidecarCommandLine -Prefix 'dotnet' -Path $CSharpSidecar),
+            (New-SidecarCommandLine -Prefix 'java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar' -Path $JavaJar)
         )
         foreach ($Sample in $SampleCommands) {
             if ($Sample -match '^"[^"]*"\s*\S') {
@@ -534,24 +556,27 @@ try {
         } else {
             Write-Host "Running the cross-language host lifecycle through the DLL against all samples..." -ForegroundColor Cyan
             foreach ($Sample in $SampleCommands) {
-                cargo run -q -p flex-odbc-test-harness -- --dll $TestDll --sidecar $Sample
-                if ($LASTEXITCODE -ne 0) {
+                $exitCode = Invoke-SampleHarness -Harness $Harness -Mode dll -Dll $TestDll -SidecarCommand $Sample
+                if ($exitCode -ne 0) {
                     throw "Harness DLL lifecycle failed for $Sample"
                 }
             }
 
             Write-Host "Running the function replay, query, and parameter tiers against all samples..." -ForegroundColor Cyan
             foreach ($Sample in $SampleCommands) {
-                cargo run -q -p flex-odbc-test-harness -- --library --replay --queries --parameters --sidecar $Sample
-                if ($LASTEXITCODE -ne 0) {
+                $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library -SidecarCommand $Sample `
+                    -ExtraArgs @('--replay', '--queries', '--parameters')
+                if ($exitCode -ne 0) {
                     throw "Harness replay/query tier failed for $Sample"
                 }
             }
 
             Write-Host "Running the replay, query, and parameter tiers through the DLL against the Rust sample..." -ForegroundColor Cyan
-            cargo run -q -p flex-odbc-test-harness -- --dll $TestDll --replay --queries --parameters --sidecar "`"$Sidecar`""
-            if ($LASTEXITCODE -ne 0) {
-                throw "Harness (DLL) query tier failed with exit code $LASTEXITCODE"
+            $exitCode = Invoke-SampleHarness -Harness $Harness -Mode dll -Dll $TestDll `
+                -SidecarCommand (New-SidecarCommandLine -Prefix '' -Path $Sidecar) `
+                -ExtraArgs @('--replay', '--queries', '--parameters')
+            if ($exitCode -ne 0) {
+                throw "Harness (DLL) query tier failed with exit code $exitCode"
             }
 
             Write-Host "Running the in-process waves..." -ForegroundColor Cyan
