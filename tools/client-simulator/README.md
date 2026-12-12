@@ -250,14 +250,14 @@ sequence, the two selected threads, and the query table.
 The capture is Unicode-first: `SQLDriverConnectW`, `SQLExecDirectW`,
 `SQLColAttributeW`, `SQLGetInfoW`, `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and
 catalog `...W` calls. flex-odbc exports the wide forms of those calls; direct
-replay dispatches only the four it normalizes to ANSI.
+replay dispatches only the six it normalizes to ANSI.
 
 - Direct replay normalizes a wide call to its ANSI export when the call is
   marked `direct` in the export list and records the thunk in the report.
 - A call in the checked-in export list that is not marked `direct` is PENDING
   with the reason "in the checked-in flex-odbc export list but not dispatched
   by this replay backend", including exported wide forms such as
-  `SQLSetConnectAttrW` and `SQLTablesW`.
+  `SQLTablesW` and `SQLColumnsW`.
 - A wide call whose W form is absent from the export list but whose ANSI base
   is present is PENDING with the reason "W entrypoint not in the checked-in
   flex-odbc export list".
