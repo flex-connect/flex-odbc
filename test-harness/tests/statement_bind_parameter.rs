@@ -13,6 +13,9 @@ use flex_odbc_test_harness::*;
 const SQL_C_CHAR: SQLSMALLINT = 1;
 /// `ParameterType` for a text parameter.
 const SQL_TYPE_VARCHAR: SQLSMALLINT = 12;
+/// `ParameterType` for an exact numeric parameter, whose `DecimalDigits` maps
+/// to the IPD scale.
+const SQL_TYPE_DECIMAL: SQLSMALLINT = 3;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 fn connect(dbc: SQLHDBC) {
@@ -289,13 +292,14 @@ fn bind_parameter_argument_rules_match_the_reference() {
         "null value with an ordinary indicator",
     );
 
-    // A negative DecimalDigits is outside the supported scale range.
+    // A negative DecimalDigits is outside the supported scale range for
+    // SQL_DECIMAL, whose scale it maps to.
     let return_code = bind_parameter(
         stmt,
         1,
         SQL_PARAM_INPUT,
         SQL_C_CHAR,
-        SQL_TYPE_VARCHAR,
+        SQL_TYPE_DECIMAL,
         9,
         -1,
         filter.as_mut_ptr().cast(),

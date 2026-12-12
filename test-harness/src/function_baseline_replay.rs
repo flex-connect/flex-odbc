@@ -542,14 +542,6 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "capture/host deviation: SQLSRV32 binds a null ParameterValuePtr with an ordinary length indicator; the host reports HY009 (docs/deferred.md)",
     ),
     (
-        "bind_parameter_negative_decimal_digits_ignored",
-        "capture/host deviation: the reference ignores DecimalDigits for SQL_INTEGER so SQLSRV32 binds; the host reports HY104 for any negative DecimalDigits (docs/deferred.md)",
-    ),
-    (
-        "bind_parameter_column_size_ignored_for_integer",
-        "capture/host deviation: the reference ignores ColumnSize for SQL_INTEGER so SQLSRV32 binds; the host reports HY104 when ColumnSize does not fit SQLLEN (docs/deferred.md)",
-    ),
-    (
         "put_data_null_then_data",
         "capture deviation: the second SQLPutData after a SQL_NULL_DATA chunk returns SQL_NEED_DATA on SQLSRV32; the reference defines HY020, which the host follows (docs/deferred.md)",
     ),
@@ -3931,11 +3923,13 @@ mod tests {
                 "bind_col_unbind_free_stmt",
                 "bind_col_unbind_null_target",
                 "bind_col_wchar_target",
+                "bind_parameter_column_size_ignored_for_integer",
                 "bind_parameter_column_size_out_of_range_character",
                 "bind_parameter_deferred_c_types",
                 "bind_parameter_input_character",
                 "bind_parameter_input_integer",
                 "bind_parameter_input_output_kind",
+                "bind_parameter_negative_decimal_digits_ignored",
                 "bind_parameter_negative_decimal_digits_numeric",
                 "bind_parameter_null_value_data_at_exec",
                 "bind_parameter_null_value_null_data",
