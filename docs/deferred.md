@@ -51,8 +51,11 @@ driver behavior to resolve an item silently.
   the module is `sdk/src/setup_engine/dialog.rs` after the #398 rename.
 - Expected: the setup-surface exception names `sdk/src/setup_engine/dialog.rs`,
   `setup/src/confirm.rs`, and `setup/src/installer.rs` (ADR 0005 decision 13).
-- Needed: an interactive session outside the queue; the path-scoped rule files
-  are correct.
+- Needed: an interactive session outside the queue applies the exact
+  before/after proposal at
+  `docs/agent-changes/architecture-evaluator-setup-path.md` to
+  `.claude/agents/architecture-evaluator.md`; the path-scoped rule files are
+  correct.
 
 ### 2026-12-12 — `exported-symbols.txt` comment names the deleted ABI test file — open
 - Found by: architecture-evaluator, while `7-architecture-audit-round`

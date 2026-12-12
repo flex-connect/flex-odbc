@@ -1,0 +1,57 @@
+# architecture-evaluator setup path — applyable proposal
+
+- Target: `.claude/agents/architecture-evaluator.md:39`
+- Status: open; apply from an interactive session outside the queue (queue
+  briefs cannot write under `.claude/`).
+- Contract: `CLAUDE.md` ("Supported platform") and
+  `docs/adr/0005-dsn-setup-dialog.md` decision 13.
+- Why: the OS-code rule still cites `sdk/src/setup/dialog.rs`, but the setup
+  engine moved to `sdk/src/setup_engine/` in #398. The other two setup paths in
+  the same sentence, `setup/src/confirm.rs` and `setup/src/installer.rs`, are
+  correct.
+
+## Apply step
+
+1. In `.claude/agents/architecture-evaluator.md:36-40`, replace the
+   "Layering:" bullet with the After block below. The only content change is
+   `sdk/src/setup/dialog.rs` -> `sdk/src/setup_engine/dialog.rs`; the longer
+   path pushes `setup/src/installer.rs` onto the next line, which already
+   carries the unchanged `ADR 0005 decision 13).` continuation, so the bullet
+   stays inside the file's 80-column wrap. No other line in the file changes.
+2. In `docs/deferred.md`, mark the 2026-12-12 entry's heading
+   `resolved (<date>, interactive apply)` and commit both edits as one docs
+   change.
+
+## Before (`.claude/agents/architecture-evaluator.md:36-40`)
+
+```markdown
+- Layering: ffi -> handles -> sidecar -> ipc; ADR 0003 ownership/placement;
+  CLAUDE.md's OS-code rule: host-core OS-specific code stays in
+  `sdk/src/platform.rs` and `sdk/src/ipc/`, with the setup-surface exception
+  (`sdk/src/setup/dialog.rs`, `setup/src/confirm.rs`, `setup/src/installer.rs`;
+  ADR 0005 decision 13).
+```
+
+## After (`.claude/agents/architecture-evaluator.md:36-40`)
+
+```markdown
+- Layering: ffi -> handles -> sidecar -> ipc; ADR 0003 ownership/placement;
+  CLAUDE.md's OS-code rule: host-core OS-specific code stays in
+  `sdk/src/platform.rs` and `sdk/src/ipc/`, with the setup-surface exception
+  (`sdk/src/setup_engine/dialog.rs`, `setup/src/confirm.rs`,
+  `setup/src/installer.rs`; ADR 0005 decision 13).
+```
+
+## Verification recorded with this proposal (2026-12-12)
+
+- ADR 0005 decision 13 (lines 251-262) names `sdk/src/setup_engine/dialog.rs`,
+  `setup/src/confirm.rs`, and `setup/src/installer.rs` as the setup-surface
+  exceptions to the `sdk/src/platform.rs` / `sdk/src/ipc/` host-core rule.
+- All three paths exist in the tree; `sdk/src/setup/dialog.rs` does not.
+- The surrounding sentence already matches decision 13; `sdk/src/platform.rs`
+  and `sdk/src/ipc/` are unchanged, and every body line in the After block is
+  at most 80 columns like the rest of the file.
+- No other citation in the file is stale: the referenced `CLAUDE.md`,
+  `DEVELOPMENT.md`, `docs/roadmap.md`, `docs/conformance-matrix.md`,
+  `docs/adr/0001`-`0004`, `.claude/rules/*.md`, and
+  `docs/architecture/*.md` targets exist.
