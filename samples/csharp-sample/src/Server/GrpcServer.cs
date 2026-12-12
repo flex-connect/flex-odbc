@@ -49,24 +49,18 @@ internal sealed class GrpcBoundServer : IDisposable
 {
     private readonly WebApplication app;
     private readonly SessionRegistry registry;
-    private readonly X509Certificate2 serverCertificate;
-    private readonly X509Certificate2Collection serverChain;
-    private readonly X509Certificate2Collection clientCa;
+    private readonly ListenerMaterial material;
     private int stopped;
 
     private GrpcBoundServer(
         WebApplication app,
         SessionRegistry registry,
-        X509Certificate2 serverCertificate,
-        X509Certificate2Collection serverChain,
-        X509Certificate2Collection clientCa,
+        ListenerMaterial material,
         IPEndPoint localAddress)
     {
         this.app = app;
         this.registry = registry;
-        this.serverCertificate = serverCertificate;
-        this.serverChain = serverChain;
-        this.clientCa = clientCa;
+        this.material = material;
         LocalAddress = localAddress;
     }
 
@@ -83,80 +77,76 @@ internal sealed class GrpcBoundServer : IDisposable
     public static GrpcBoundServer Bind(GrpcServerConfig config, ISessionFactory factory)
     {
         config.Validate();
-        (X509Certificate2 certificate, X509Certificate2Collection chain) =
-            BuildServerCertificate(config.Tls);
-        X509Certificate2Collection ca = LoadClientCa(config.Tls);
-
         var registry = new SessionRegistry();
-        WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(
-            new WebApplicationOptions { Args = Array.Empty<string>() });
-        builder.Logging.ClearProviders();
-        builder.Services.Configure<HostOptions>(
-            options => options.ShutdownTimeout = TimeSpan.FromSeconds(5));
-        builder.Services.AddRouting();
-        builder.Services.AddGrpc(options =>
-        {
-            options.MaxReceiveMessageSize = GrpcLimits.MaxMessageSize;
-            options.MaxSendMessageSize = GrpcLimits.MaxMessageSize;
-        });
-        builder.Services.AddSingleton(registry);
-        builder.Services.AddSingleton(config);
-        builder.Services.AddSingleton<GrpcSidecarService>();
-
-        builder.WebHost.ConfigureKestrel(kestrel =>
-        {
-            kestrel.AddServerHeader = false;
-            kestrel.Listen(config.Bind, listen =>
-            {
-                listen.Protocols = HttpProtocols.Http2;
-                listen.UseHttps(https =>
-                {
-                    https.ServerCertificate = certificate;
-                    if (chain.Count > 0)
-                    {
-                        https.ServerCertificateChain = chain;
-                    }
-                    if (ca.Count > 0)
-                    {
-                        https.ClientCertificateMode =
-                            ClientCertificateMode.RequireCertificate;
-                        https.ClientCertificateValidation =
-                            (client, chain, errors) => ValidateClient(client, ca);
-                    }
-                    else
-                    {
-                        https.ClientCertificateMode =
-                            ClientCertificateMode.NoCertificate;
-                    }
-                });
-                listen.Use(next => connection =>
-                    ServeConnection(connection, next, registry, factory, config.IdleTimeout));
-            });
-        });
-
-        WebApplication app = builder.Build();
-        app.MapGrpcService<GrpcSidecarService>();
+        ListenerMaterial? material = null;
+        WebApplication? app = null;
         try
         {
+            ListenerMaterial owned = ListenerMaterial.Create(config.Tls);
+            material = owned;
+
+            WebApplicationBuilder builder = WebApplication.CreateSlimBuilder(
+                new WebApplicationOptions { Args = Array.Empty<string>() });
+            builder.Logging.ClearProviders();
+            builder.Services.Configure<HostOptions>(
+                options => options.ShutdownTimeout = TimeSpan.FromSeconds(5));
+            builder.Services.AddRouting();
+            builder.Services.AddGrpc(options =>
+            {
+                options.MaxReceiveMessageSize = GrpcLimits.MaxMessageSize;
+                options.MaxSendMessageSize = GrpcLimits.MaxMessageSize;
+            });
+            builder.Services.AddSingleton(registry);
+            builder.Services.AddSingleton(config);
+            builder.Services.AddSingleton<GrpcSidecarService>();
+
+            builder.WebHost.ConfigureKestrel(kestrel =>
+            {
+                kestrel.AddServerHeader = false;
+                kestrel.Listen(config.Bind, listen =>
+                {
+                    listen.Protocols = HttpProtocols.Http2;
+                    listen.UseHttps(https =>
+                    {
+                        https.ServerCertificate = owned.Leaf;
+                        if (owned.Chain.Count > 0)
+                        {
+                            https.ServerCertificateChain = owned.Chain;
+                        }
+                        if (owned.ClientCa.Count > 0)
+                        {
+                            https.ClientCertificateMode =
+                                ClientCertificateMode.RequireCertificate;
+                            https.ClientCertificateValidation =
+                                (client, chain, errors) => ValidateClient(client, owned.ClientCa);
+                        }
+                        else
+                        {
+                            https.ClientCertificateMode =
+                                ClientCertificateMode.NoCertificate;
+                        }
+                    });
+                    listen.Use(next => connection =>
+                        ServeConnection(connection, next, registry, factory, config.IdleTimeout));
+                });
+            });
+
+            app = builder.Build();
+            app.MapGrpcService<GrpcSidecarService>();
             app.StartAsync().GetAwaiter().GetResult();
         }
         catch
         {
-            app.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            certificate.Dispose();
-            foreach (X509Certificate2 intermediate in chain)
+            if (app is not null)
             {
-                intermediate.Dispose();
+                app.DisposeAsync().AsTask().GetAwaiter().GetResult();
             }
-            foreach (X509Certificate2 trusted in ca)
-            {
-                trusted.Dispose();
-            }
+            material?.Dispose();
             throw;
         }
 
-        IPEndPoint local = ResolveLocalAddress(app, config.Bind);
-        return new GrpcBoundServer(app, registry, certificate, chain, ca, local);
+        IPEndPoint local = ResolveLocalAddress(app!, config.Bind);
+        return new GrpcBoundServer(app, registry, material!, local);
     }
 
     /// <summary>Wait until shutdown, then close every live session.</summary>
@@ -179,21 +169,84 @@ internal sealed class GrpcBoundServer : IDisposable
         finally
         {
             app.DisposeAsync().AsTask().GetAwaiter().GetResult();
-            serverCertificate.Dispose();
-            foreach (X509Certificate2 intermediate in serverChain)
-            {
-                intermediate.Dispose();
-            }
-            foreach (X509Certificate2 certificate in clientCa)
-            {
-                certificate.Dispose();
-            }
+            material.Dispose();
         }
     }
 
     public void Dispose()
     {
         Stop();
+    }
+
+    /// <summary>
+    /// Every certificate object the listener owns: the leaf with its key, the
+    /// intermediate chain the server presents, and the trusted client-CA
+    /// roots. Disposing it releases all of them exactly once.
+    /// </summary>
+    private sealed class ListenerMaterial : IDisposable
+    {
+        private readonly X509Certificate2 leaf;
+        private readonly X509Certificate2Collection chain;
+        private readonly X509Certificate2Collection clientCa;
+        private int disposed;
+
+        private ListenerMaterial(
+            X509Certificate2 leaf,
+            X509Certificate2Collection chain,
+            X509Certificate2Collection clientCa)
+        {
+            this.leaf = leaf;
+            this.chain = chain;
+            this.clientCa = clientCa;
+        }
+
+        public X509Certificate2 Leaf => leaf;
+
+        public X509Certificate2Collection Chain => chain;
+
+        public X509Certificate2Collection ClientCa => clientCa;
+
+        /// <summary>
+        /// Parse the leaf, its chain, and the client-CA roots. A partial
+        /// failure releases whatever was already created.
+        /// </summary>
+        public static ListenerMaterial Create(TlsIdentity tls)
+        {
+            (X509Certificate2 leaf, X509Certificate2Collection chain) =
+                BuildServerCertificate(tls);
+            X509Certificate2Collection clientCa;
+            try
+            {
+                clientCa = LoadClientCa(tls);
+            }
+            catch
+            {
+                leaf.Dispose();
+                foreach (X509Certificate2 intermediate in chain)
+                {
+                    intermediate.Dispose();
+                }
+                throw;
+            }
+            return new ListenerMaterial(leaf, chain, clientCa);
+        }
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+            {
+                return;
+            }
+            leaf.Dispose();
+            foreach (X509Certificate2 intermediate in chain)
+            {
+                intermediate.Dispose();
+            }
+            foreach (X509Certificate2 trusted in clientCa)
+            {
+                trusted.Dispose();
+            }
+        }
     }
 
     private static async Task ServeConnection(
@@ -330,7 +383,18 @@ internal sealed class GrpcBoundServer : IDisposable
         var collection = new X509Certificate2Collection();
         if (tls.ClientCaPem is not null)
         {
-            collection.ImportFromPem(Encoding.UTF8.GetString(tls.ClientCaPem));
+            try
+            {
+                collection.ImportFromPem(Encoding.UTF8.GetString(tls.ClientCaPem));
+            }
+            catch
+            {
+                foreach (X509Certificate2 trusted in collection)
+                {
+                    trusted.Dispose();
+                }
+                throw;
+            }
         }
         return collection;
     }
