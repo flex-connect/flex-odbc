@@ -237,17 +237,22 @@ driver behavior to resolve an item silently.
   `Certificate*` key and never builds certificate material.
 
 ### 2026-12-11 — Integrated HYC00 (no `supports_cancel`) ABI case is infrastructure-bound — open
-- Found by: odbc-coder, task `8-oauth-integrated-auth`
+- Found by: odbc-coder, task `8-oauth-integrated-auth`; confirmed by the
+  architect after the reviewer flagged the missing test.
 - Observed: the frozen spec names
-  `cancel_handle_without_supports_cancel_reports_hyc00`, but the in-process
-  server SDK (`crates/flex-odbc-server/src/service.rs`) sets
-  `HelloResponse.supports_cancel = true` on every hello, so a sidecar without
-  cancel support cannot be presented through the harness or ABI tiers.
+  `cancel_handle_without_supports_cancel_reports_hyc00`, but the shared server
+  SDK (`crates/flex-odbc-server/src/service.rs:129-134`) rewrites
+  `HelloResponse.supports_cancel = true` after every hello handler. The ABI
+  tier spawns the mock binary, and the mock binary is built on that same server
+  SDK, so its hello gating never reaches the host either. A focused attempt
+  (outcome `hold`, no `MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL`) returned
+  `SQL_SUCCESS` from `SQLCancelHandle(SQL_HANDLE_DBC, ...)`, not `HYC00`.
 - Expected: the generic no-cancel path is already unit-tested in
   `sdk/src/odbc/ffi/cancel.rs` (`plan_cancel`); the integrated family shares it.
 - Needed: an ABI-level no-cancel case needs a server SDK mode that can withhold
-  `supports_cancel`, which is a shared protocol change outside this task. No
-  integrated-specific behavior is missing.
+  `supports_cancel` (a shared protocol change outside this task), or a test
+  server that bypasses the shared service layer. No integrated-specific
+  behavior is missing.
 
 ### 2026-12-11 — CSV samples route `IntegratedAuth` but do not run SSPI — open (by design)
 - Found by: architect, task `8-oauth-integrated-auth`
