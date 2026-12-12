@@ -240,10 +240,10 @@ hand-edit:
 ## Commands
 
 `-QueueNumber 1|2` is required for a run and for `-SetLane`. `-Status`,
-`-Progress`, `-Unblock`, `-Remove`, `-AddTask`, and `-Checkpoint` work without
-it. `-Progress -QueueNumber N` filters the report to one lane.
-`-StopAfterCurrent` and `-GracefullyStop` need `-QueueNumber` and only write
-that lane's sentinel; they do not start a run.
+`-Progress`, `-Unblock`, `-Block`, `-Done`, `-Remove`, `-AddTask`, and
+`-Checkpoint` work without it. `-Progress -QueueNumber N` filters the report to
+one lane. `-StopAfterCurrent` and `-GracefullyStop` need `-QueueNumber` and only
+write that lane's sentinel; they do not start a run.
 
 ```powershell
 # Run one lane (all runnable tasks) or a single task.
@@ -272,6 +272,14 @@ that lane's sentinel; they do not start a run.
 # Retry a blocked task.
 .\scripts\queue-runner.ps1 -Unblock 5-sqlgetcursornamew
 
+# Block a pending or blocked task with an operator reason; triage skips it.
+.\scripts\queue-runner.ps1 -Block 5-sqlgetcursornamew -Reason 'waiting on a decision'
+# blocked 5-sqlgetcursornamew: waiting on a decision
+
+# Mark a pending or blocked task merged without a delivery.
+.\scripts\queue-runner.ps1 -Done 5-sqlgetcursornamew
+# done 5-sqlgetcursornamew
+
 # Drop a task record under the queue lock. A claimed task is refused.
 .\scripts\queue-runner.ps1 -Remove 5-sqlgetcursornamew
 # removed 5-sqlgetcursornamew (was pending/fixture)
@@ -293,6 +301,17 @@ and writes nothing, otherwise drops the record and saves through the same
 temp-file-plus-move path as every other write. It is the locked alternative to
 hand-editing `tasks.json`; it does not check dependents, so re-plan or re-add a
 needed task rather than removing one an open task waits on.
+
+`-Block <id> -Reason <text>` and `-Done <id>` are the other locked
+alternatives to hand-editing `tasks.json`. `-Block` is valid for a `pending` or
+`blocked` task (re-blocking updates the reason) and refuses an empty `-Reason`,
+a `done` task, and a `claimed` task before writing anything; it sets the status
+to `blocked`, records `last_error` as `operator block: <reason>`, clears the
+claim, and appends a `blocked` progress event without changing `stage` or
+`attempts`. `-Done` is valid for a `pending` or `blocked` task, including one
+an operator blocked, and refuses a `done` or `claimed` task before writing; it
+sets the status to `done`, the stage to `merged`, clears `last_error` and the
+claim, sets `finished_at`, and appends a `done` progress event.
 
 `-Status -Diagram` draws each lane as a vertical chain in `depends_on` order,
 with a `[done]`/`[claimed]`/`[pending]`/`[blocked]` badge carrying the stage
@@ -437,8 +456,11 @@ deterministic helper self-tests need no queue file or network:
 Triage is on by default; `-NoTriageOnBlock` opts out for a deterministic run.
 The runner spawns one read-only `claude -p` per blocked task, in the lane
 worktree, one child at a time, before the runner claims the next task, and
-again right after a delivery or architect outcome leaves a task blocked. It
-uses `--permission-mode plan`, so the child can read but cannot Write or Edit.
+again right after a delivery or architect outcome leaves a task blocked. An
+operator block — a task whose `last_error` starts with `operator block:` — is
+never triaged: only `-Unblock <id>` returns it to the queue, and `-Done <id>`
+can finish it. Triage uses `--permission-mode plan`, so the child can read but
+cannot Write or Edit.
 The brief states that the agent must not edit code, specs, or baselines, must
 not run git mutations or kill processes, and must return only strict JSON:
 
@@ -491,7 +513,7 @@ read-modify-write takes
 queue, and re-reads the file after acquiring it:
 
 - the claim loop (stale-claim reset, attempt exhaustion, lane selection, claim);
-- `-Checkpoint`, `-SetLane`, `-Unblock`, and `-Remove`;
+- `-Checkpoint`, `-SetLane`, `-Unblock`, `-Block`, `-Done`, and `-Remove`;
 - the delivery writes (`pr-submitted`, `stage: pr_open`, merged, delivery
   failure);
 - `Set-TaskFailure` and the delivery progress events;
@@ -505,8 +527,8 @@ complete file; with the lock, a lost update between the lanes is not possible.
 (The one direct write is the initial empty-queue skeleton in
 `scripts/queue-planner.ps1`, which runs under the lock.)
 
-Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, `-Unblock`, and
-`-Remove`.
+Do not hand-edit `tasks.json`; use `-Checkpoint`, `-SetLane`, `-Unblock`,
+`-Block`, `-Done`, and `-Remove`.
 
 ## Task order
 

@@ -51,6 +51,8 @@ Every entry is one object:
 | `tip-replayed` | runner | the delivery push was rejected because the reviewed tip was behind or rewritten after the early PR push; `detail` says whether it was fast-forwarded, replayed onto `origin/main`, or left to conflict repair |
 | `triage` | runner | a read-only triage verdict or retry-budget outcome; `detail` starts with `triage <action>` (or `triage retry budget exhausted`) |
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage |
+| `blocked` | operator command | `-Block` records an operator block; `detail` is `operator: <reason>` |
+| `done` | operator command | `-Done` marks a task merged; `detail` is `marked done by operator` |
 | `merged` | runner | the squash merge succeeded |
 
 The architect appends an entry after every stage transition and subagent
@@ -100,6 +102,30 @@ gate result in the task record without hand-editing the queue. `-QueuePath`
 selects the queue when it is not the default. It prints one line
 (`id - status - stage - claimed_at`) and exits; no `-QueueNumber` is needed.
 Do not hand-edit `tasks.json`.
+
+## Operator block and done
+
+```powershell
+.\scripts\queue-runner.ps1 -Block <task-id> -Reason '<one line>'
+.\scripts\queue-runner.ps1 -Done <task-id>
+```
+
+Both take the queue lock, re-read the queue, update only that task, and save;
+neither needs `-QueueNumber`. No new task-record field is added.
+
+`-Block` is valid for a `pending` or `blocked` task, so re-blocking updates the
+reason. It refuses an empty `-Reason`, a `done` task, and a `claimed` task
+before writing anything. It sets `status` to `blocked`, records `last_error` as
+`operator block: <reason>`, clears the claim, appends a `blocked` progress
+event, and leaves `stage` and `attempts` unchanged. The `operator block:`
+prefix makes the block visible to the triage guard, which skips an
+operator-blocked task; only `-Unblock <id>` returns it to the queue (it also
+resets attempts and clears `last_error`), and `-Done` can finish it instead.
+
+`-Done` is valid for a `pending` or `blocked` task, including one an operator
+blocked, and refuses a `done` or `claimed` task before writing. It sets
+`status` to `done`, `stage` to `merged`, clears `last_error` and the claim,
+sets `finished_at`, and appends a `done` progress event.
 
 ## Runner behavior
 
