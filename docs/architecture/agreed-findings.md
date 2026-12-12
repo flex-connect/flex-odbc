@@ -8,13 +8,16 @@ F7, F8, F9, F10, and F11 remain fixed, F4 remains withdrawn, and F12 remains
 rejected. Each prior fix was re-verified in code at `c83a601b` with no
 regression.
 
-- Counts: **0 carried open, 0 closed this run, 4 new, 0 disputed, 0 withdrawn,
-  0 rejected.** Cumulative: 11 prior findings fixed, 1 withdrawn, 1 rejected,
-  and 4 accepted-open findings from this round.
+- Counts: **0 carried open** (F7–F11 were fixed by PRs #402, #403,
+  #405/#423, #399/#420, and #400/#422 after the 2026-12-10 ledger was written;
+  this round re-verified each as fixed), **0 closed this run, 4 new,
+  0 disputed, 0 withdrawn, 0 rejected.** Cumulative: 10 prior findings fixed,
+  1 withdrawn, 1 rejected, and 4 accepted-open findings from this round.
 - Audit date: 2026-12-12. Base commit: `c83a601b` (`origin/main` at audit
-  start; `main` has since advanced by the docs-only #482, which does not affect
-  these code or rule findings). Branch `feat/architecture-audit-round`. Prior
-  audit base: `d6904bb` (2026-12-10).
+  start; `main` has since advanced by the docs-only #482 and the
+  integrated-auth #477. F17 was re-checked at #477 and still reproduces; F15,
+  F16, and F18 are in files #477 did not touch). Branch
+  `feat/architecture-audit-round`. Prior audit base: `d6904bb` (2026-12-10).
 - Inputs: `docs/architecture/code-map.md` (cartographer refresh) and
   `docs/architecture/design-review.md` (evaluator, findings F15–F18). Both are
   git-ignored snapshots; this file is the tracked deliverable.
@@ -28,9 +31,10 @@ regression.
   as read-only `odbc-tester` instances against the same briefs, and the
   architect performed the counter-round and wrote this deliverable; no
   implementation code changed.
-- Line numbers below are at base `c83a601b`. `docs/adr/0003-odbc-object-model.md`
-  moved by about seven lines in the later docs-only #482; the quoted rule text
-  is unchanged.
+- Line numbers below are at base `c83a601b`. The later docs-only #482 moved
+  `docs/adr/0003-odbc-object-model.md` §4 from `:110-122` to `:120-132` (ten
+  lines); the quoted rule text is unchanged. The #477 auth change shifts
+  `sdk/src/odbc/connect.rs` by six lines; F17 is re-checked below.
 - `.claude/` rule and agent-definition drift found this round is recorded in
   `docs/deferred.md`, because queue briefs cannot write under `.claude/`.
 - No source code, test, spec, baseline, or configuration changed in this task.
@@ -58,6 +62,9 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
     describes `repeated Parameter { number, sql_type, value }` with no
     direction field; a tree-wide grep finds no `OutputParameter`,
     `output_parameters`, or `supports_output_parameters` in the file.
+  - `.claude/rules/odbc-behavior.md:347-349` — repeats the same directionless
+    `repeated Parameter { number, sql_type, value }` shape for the execute
+    snapshot.
   - Code: `sdk/src/odbc/ffi/statement.rs:1181-1196` binds
     `SQL_PARAM_INPUT`, `SQL_PARAM_INPUT_OUTPUT`, and `SQL_PARAM_OUTPUT` and
     rejects only the two streamed kinds with `HYC00`; the execute gate is
@@ -81,8 +88,9 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
   `SQL_PARAM_INPUT`/`_INPUT_OUTPUT`/`_OUTPUT`, keep the streamed kinds
   `HYC00`, and describe the capability-gated execute and write-back; add
   `input_output_type`, `OutputParameter`, `output_parameters`, and
-  `supports_output_parameters` to the wire bullet; correct the
-  `doc-code-audit.md` row.
+  `supports_output_parameters` to the wire bullet and to the directionless
+  `repeated Parameter { number, sql_type, value }` sentence at
+  `.claude/rules/odbc-behavior.md:348`; correct the `doc-code-audit.md` row.
 - Scope: one reviewable change. The `.claude/rules` edits require an
   interactive session; a queue task cannot write under `.claude/`
   (`docs/deferred.md`, entry of 2026-12-12). The tracked `doc-code-audit.md`
@@ -116,7 +124,8 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
   already owns (two copies to keep aligned as the alloc/free gates change), and
   it makes `setup_engine/dialog.rs` depend on an `ffi/` module — the exact
   reverse dependency ADR 0003 §4 forbids. The `ConnectionTester` seam is
-  bypassed by the only production caller of the dialog.
+  bypassed by each production caller of the dialog
+  (`sdk/src/odbc/connect.rs:605` and `setup/src/config_dsn.rs:89`).
 - Smallest fix: move `HostConnectionTester` and its
   `allocate_test_connection`/`free_test_*` helpers into
   `sdk/src/odbc/connect.rs` (reusing `handles` allocation and the existing
@@ -137,7 +146,8 @@ These are findings, not a rewrite plan. Each is scoped to one reviewable change.
   `auth::oauth2_material(&explicit, <provider>, allow_interactive, Some(cancel))`
   call, the same `cache_key`/`refresh_context` assignment, and the same error
   handling; only the provider source differs (`provider.as_ref()` versus
-  `Some(&provider)`).
+  `Some(&provider)`). At the later #477 tip (`3b22541a`) the same two calls sit
+  at `sdk/src/odbc/connect.rs:413` and `:458`; the duplication is unchanged.
 - Problem: two copies of the acquisition arm must stay aligned as consent,
   cancel, and cache-key behavior changes; a fix in one arm can silently miss
   the other.
