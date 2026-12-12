@@ -10,8 +10,12 @@
 
 use std::sync::atomic::Ordering;
 
-use flex_odbc_proto::{AllocConnectRequest, ConnectRequest, OAuth2Provider, request, response};
+use flex_odbc_proto::{
+    AllocConnectRequest, AuthMaterial, ConnectRequest, OAuth2Provider, request, response,
+};
 
+use crate::oauth::ConnectCancel;
+use crate::oauth::cache::CacheKey;
 use crate::odbc::auth;
 use crate::odbc::handles::{self, Connection};
 use crate::odbc::*;
@@ -482,23 +486,19 @@ pub(in crate::odbc) fn connect_forwarded(
                 }
                 None
             } else if family == auth::Family::OAuth2 {
-                let explicit = parsed.clone().unwrap_or_else(empty_connection_string);
-                match auth::oauth2_material(
-                    &explicit,
+                let (material, key, context) = match acquire_oauth2(
+                    dbc,
+                    parsed.as_ref(),
                     provider.as_ref(),
                     allow_interactive,
-                    Some(cancel),
+                    cancel,
                 ) {
-                    Ok((material, key, context)) => {
-                        cache_key = key;
-                        refresh_context = Some(context);
-                        Some(material)
-                    }
-                    Err(error) => {
-                        dbc.diags.set(error.sql_state, 0, error.message);
-                        return SQL_ERROR;
-                    }
-                }
+                    Ok(acquisition) => acquisition,
+                    Err(return_code) => return return_code,
+                };
+                cache_key = key;
+                refresh_context = Some(context);
+                Some(material)
             } else if family == auth::Family::Integrated {
                 // The completion mode is the whole policy: the sidecar owns the
                 // SSPI exchange and the identity (ADR 0011 decisions 2 and 5).
@@ -527,19 +527,19 @@ pub(in crate::odbc) fn connect_forwarded(
                 );
                 return SQL_ERROR;
             }
-            let explicit = parsed.clone().unwrap_or_else(empty_connection_string);
-            match auth::oauth2_material(&explicit, Some(&provider), allow_interactive, Some(cancel))
-            {
-                Ok((material, key, context)) => {
-                    cache_key = key;
-                    refresh_context = Some(context);
-                    Some(material)
-                }
-                Err(error) => {
-                    dbc.diags.set(error.sql_state, 0, error.message);
-                    return SQL_ERROR;
-                }
-            }
+            let (material, key, context) = match acquire_oauth2(
+                dbc,
+                parsed.as_ref(),
+                Some(&provider),
+                allow_interactive,
+                cancel,
+            ) {
+                Ok(acquisition) => acquisition,
+                Err(return_code) => return return_code,
+            };
+            cache_key = key;
+            refresh_context = Some(context);
+            Some(material)
         }
     };
 
@@ -616,6 +616,28 @@ pub(in crate::odbc) fn connect_forwarded(
             )
         }
     }
+}
+
+/// Acquire one OAuth2 access token for the connect.
+///
+/// The parsed application string supplies every explicit OAuth2 value; the
+/// sidecar provider fills only the keys it owns. The config parser needs a
+/// string even when the application supplied no parseable keys, so an absent
+/// one becomes the empty connection string. A failure posts its diagnostic on
+/// the connection and yields `SQL_ERROR`; a success yields the wire material,
+/// the token's cache partition, and the refresh context for the session.
+fn acquire_oauth2(
+    dbc: &Connection,
+    parsed: Option<&ConnectionString>,
+    provider: Option<&OAuth2Provider>,
+    allow_interactive: bool,
+    cancel: &ConnectCancel,
+) -> Result<(AuthMaterial, Option<CacheKey>, auth::RefreshContext), SQLRETURN> {
+    let explicit = parsed.cloned().unwrap_or_else(empty_connection_string);
+    auth::oauth2_material(&explicit, provider, allow_interactive, Some(cancel)).map_err(|error| {
+        dbc.diags.set(error.sql_state, 0, error.message);
+        SQL_ERROR
+    })
 }
 
 /// An empty connection string, used when the sidecar selects OAuth2 and the
