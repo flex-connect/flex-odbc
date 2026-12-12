@@ -193,8 +193,9 @@ fn install_result(
     stmt.ird.materialize(&result.columns);
     match ResultSet::with_cursor(result, page, row_limit, cursor_type) {
         Ok(result_set) => {
-            stmt.attributes
-                .substitute_for_open_cursor_with_capability(stmt.supports_set_pos());
+            stmt.attributes.substitute_for_open_cursor_with_capability(
+                cursor_type == CursorType::Static && stmt.supports_set_pos(),
+            );
             let mut result_set = result_set;
             result_set.bookmark_mode = stmt.attributes.bookmark_mode();
             *handles::lock(&stmt.result) = Some(result_set);
@@ -4258,8 +4259,9 @@ fn get_type_info(statement_handle: SQLHSTMT, data_type: SQLSMALLINT) -> SQLRETUR
             result_set.host_local = true;
             result_set.bookmark_mode = stmt.attributes.bookmark_mode();
             stmt.ird.materialize(&columns);
-            stmt.attributes
-                .substitute_for_open_cursor_with_capability(stmt.supports_set_pos());
+            stmt.attributes.substitute_for_open_cursor_with_capability(
+                cursor_type == CursorType::Static && stmt.supports_set_pos(),
+            );
             *handles::lock(&stmt.result) = Some(result_set);
             stmt.mark_executed(row_count);
             SQL_SUCCESS
@@ -7390,7 +7392,8 @@ unsafe fn set_stmt_attr(
     let static_supported =
         handles::get_env(dbc.env).is_some_and(|env| env.supports_static_cursor());
     let bookmarks_supported = handles::get_env(dbc.env).is_some_and(|env| env.supports_bookmarks());
-    let set_pos_supported = handles::get_env(dbc.env).is_some_and(|env| env.supports_set_pos());
+    let set_pos_supported =
+        static_supported && handles::get_env(dbc.env).is_some_and(|env| env.supports_set_pos());
     match stmt.attributes.set_with_all_cursor_capabilities(
         attribute,
         value_pointer as isize,

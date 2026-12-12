@@ -111,6 +111,26 @@ pub fn get_info(dbc: &Connection, info_type: SQLUSMALLINT) -> Result<InfoValue, 
     }
 }
 
+/// The `SQL_CA2_*` mask a forward-only cursor reports. Positioned updates need
+/// a static snapshot, so it never advertises `SQL_CA2_LOCK_CONCURRENCY`
+/// (ADR 0010 decision 13).
+fn forward_only_cursor_attributes2() -> SQLUINTEGER {
+    SQL_CA2_READ_ONLY_CONCURRENCY | SQL_CA2_MAX_ROWS_SELECT | SQL_CA2_MAX_ROWS_CATALOG
+}
+
+/// The `SQL_CA2_*` mask a static cursor reports. It adds the exact-CRC bit
+/// unconditionally and `SQL_CA2_LOCK_CONCURRENCY` only when the sidecar
+/// supports positioned updates.
+fn static_cursor_attributes2(set_pos_supported: bool) -> SQLUINTEGER {
+    forward_only_cursor_attributes2()
+        | SQL_CA2_CRC_EXACT
+        | if set_pos_supported {
+            SQL_CA2_LOCK_CONCURRENCY
+        } else {
+            0
+        }
+}
+
 /// The connection-scoped cursor capability values (ADR 0010 section 8).
 ///
 /// These are host-local but depend on the connected sidecar's
@@ -156,14 +176,8 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
         } else {
             0
         };
-    let cursor_attributes2 = SQL_CA2_READ_ONLY_CONCURRENCY
-        | SQL_CA2_MAX_ROWS_SELECT
-        | SQL_CA2_MAX_ROWS_CATALOG
-        | if set_pos_supported {
-            SQL_CA2_LOCK_CONCURRENCY
-        } else {
-            0
-        };
+    let forward_only_bits = forward_only_cursor_attributes2();
+    let static_attributes2 = static_cursor_attributes2(set_pos_supported);
     Some(match info_type {
         SQL_SCROLL_OPTIONS => InfoValue::Integer(SQL_SO_FORWARD_ONLY | static_bits),
         SQL_SCROLL_CONCURRENCY => InfoValue::Integer(
@@ -173,14 +187,14 @@ fn cursor_value(dbc: &Connection, info_type: SQLUSMALLINT) -> Option<InfoValue> 
         SQL_STATIC_SENSITIVITY => InfoValue::Integer(0),
         SQL_ROW_UPDATES => InfoValue::Text("N".to_owned()),
         SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES1 => InfoValue::Integer(SQL_CA1_NEXT),
-        SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 => InfoValue::Integer(cursor_attributes2),
+        SQL_FORWARD_ONLY_CURSOR_ATTRIBUTES2 => InfoValue::Integer(forward_only_bits),
         SQL_STATIC_CURSOR_ATTRIBUTES1 => InfoValue::Integer(if static_supported {
             cursor_attributes1
         } else {
             0
         }),
         SQL_STATIC_CURSOR_ATTRIBUTES2 => InfoValue::Integer(if static_supported {
-            cursor_attributes2 | SQL_CA2_CRC_EXACT
+            static_attributes2
         } else {
             0
         }),
@@ -337,6 +351,28 @@ mod tests {
         assert_eq!(
             handles::free(SQL_HANDLE_ENV, handles::to_handle(env)),
             SQL_SUCCESS
+        );
+    }
+
+    #[test]
+    fn only_the_static_cursor_advertises_lock_concurrency_with_set_pos() {
+        let forward_only = forward_only_cursor_attributes2();
+        assert_eq!(
+            forward_only,
+            SQL_CA2_READ_ONLY_CONCURRENCY | SQL_CA2_MAX_ROWS_SELECT | SQL_CA2_MAX_ROWS_CATALOG
+        );
+        assert_eq!(forward_only & SQL_CA2_LOCK_CONCURRENCY, 0);
+
+        let static_with_set_pos = static_cursor_attributes2(true);
+        assert_ne!(static_with_set_pos & SQL_CA2_LOCK_CONCURRENCY, 0);
+        assert_ne!(static_with_set_pos & SQL_CA2_CRC_EXACT, 0);
+        assert_eq!(
+            static_with_set_pos & !SQL_CA2_LOCK_CONCURRENCY,
+            forward_only | SQL_CA2_CRC_EXACT
+        );
+        assert_eq!(
+            static_cursor_attributes2(false) & SQL_CA2_LOCK_CONCURRENCY,
+            0
         );
     }
 

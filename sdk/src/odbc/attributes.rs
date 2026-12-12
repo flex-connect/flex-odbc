@@ -401,7 +401,8 @@ impl StatementAttributes {
     /// Record one attribute with every cursor capability: `static_supported`
     /// gates `SQL_ATTR_CURSOR_TYPE`, `bookmarks_supported` gates a non-OFF
     /// `SQL_ATTR_USE_BOOKMARKS` (ADR 0010 decision 12), and
-    /// `set_pos_supported` gates `SQL_CONCUR_LOCK` (ADR 0010 decision 13).
+    /// `static_supported && set_pos_supported` gates `SQL_CONCUR_LOCK` (ADR
+    /// 0010 decision 13).
     pub fn set_with_all_cursor_capabilities(
         &self,
         attribute: SQLINTEGER,
@@ -495,7 +496,7 @@ impl StatementAttributes {
                         .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
                     Ok(AttributeSet::Applied)
                 }
-                SQL_CONCUR_LOCK if set_pos_supported => {
+                SQL_CONCUR_LOCK if static_supported && set_pos_supported => {
                     // A static snapshot can position and lock the target row.
                     self.requested_concurrency.store(value, Ordering::Release);
                     self.concurrency.store(SQL_CONCUR_LOCK, Ordering::Release);
@@ -503,7 +504,9 @@ impl StatementAttributes {
                         .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
                     Ok(AttributeSet::Applied)
                 }
-                SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES if set_pos_supported => {
+                SQL_CONCUR_LOCK | SQL_CONCUR_ROWVER | SQL_CONCUR_VALUES
+                    if static_supported && set_pos_supported =>
+                {
                     // Only LOCK is implemented; the optimistic modes substitute
                     // LOCK with 01S02 (ADR 0010 decision 13).
                     self.requested_concurrency.store(value, Ordering::Release);
@@ -1015,6 +1018,70 @@ mod tests {
             Ok(AttributeSet::Applied)
         );
         attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_CONCURRENCY),
+            Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
+        );
+    }
+
+    #[test]
+    fn lock_concurrency_requires_a_static_cursor_and_set_pos() {
+        let attributes = StatementAttributes::new();
+        // Positioned updates without a static snapshot leave a forward-only
+        // cursor read-only.
+        assert_eq!(
+            attributes.set_with_all_cursor_capabilities(
+                SQL_ATTR_CONCURRENCY,
+                SQL_CONCUR_LOCK,
+                false,
+                false,
+                true,
+            ),
+            Ok(AttributeSet::Substituted(
+                "updatable cursors are not implemented; the concurrency stays read-only"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CONCURRENCY),
+            Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))
+        );
+        // The same request on a static cursor with positioned updates applies.
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.set_with_all_cursor_capabilities(
+                SQL_ATTR_CONCURRENCY,
+                SQL_CONCUR_LOCK,
+                true,
+                false,
+                true,
+            ),
+            Ok(AttributeSet::Applied)
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CONCURRENCY),
+            Ok(AttributeValue::Integer(SQL_CONCUR_LOCK))
+        );
+        // An optimistic request substitutes LOCK with 01S02.
+        assert_eq!(
+            attributes.set_with_all_cursor_capabilities(
+                SQL_ATTR_CONCURRENCY,
+                SQL_CONCUR_ROWVER,
+                true,
+                false,
+                true,
+            ),
+            Ok(AttributeSet::Substituted(
+                "optimistic concurrency is not implemented; the concurrency is substituted with SQL_CONCUR_LOCK"
+            ))
+        );
+        assert_eq!(
+            attributes.get(SQL_ATTR_CONCURRENCY),
+            Ok(AttributeValue::Integer(SQL_CONCUR_LOCK))
+        );
+        // A forward-only cursor opening with positioned-update support still
+        // substitutes the requested lock.
+        attributes.restore_requested();
+        attributes.substitute_for_open_cursor_with_capability(false);
         assert_eq!(
             attributes.get(SQL_ATTR_CONCURRENCY),
             Ok(AttributeValue::Integer(SQL_CONCUR_READ_ONLY))

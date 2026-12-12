@@ -930,8 +930,9 @@ impl Statement {
         match ResultSet::with_cursor(result, page, self.attributes.max_rows(), cursor_type) {
             Ok(result_set) => {
                 self.ird.materialize(&columns);
-                self.attributes
-                    .substitute_for_open_cursor_with_capability(self.supports_set_pos());
+                self.attributes.substitute_for_open_cursor_with_capability(
+                    cursor_type == CursorType::Static && self.supports_set_pos(),
+                );
                 let mut result_set = result_set;
                 result_set.bookmark_mode = self.attributes.bookmark_mode();
                 *lock(&self.result) = Some(result_set);
