@@ -4185,7 +4185,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   now state the host-owned connection gates and deadline mirror, the raw-id
   forward, and the sidecar-owned policy and error mapping.
 
-### 2026-12-11 — Connection spec overstates cross-implementation harness coverage — open
+### 2026-12-11 — Connection spec overstates cross-implementation harness coverage — resolved (2026-12-12 closeout)
 - Found by: odbc-reviewer while reviewing
   `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
 - Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
@@ -4198,8 +4198,16 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: reword when the fixture may be edited again, or add a connection
   attribute round trip to the harness lifecycle as its own change. No
   implementation defect.
+- Resolved 2026-12-12 by `fix/connection-spec-coverage`: the spec's
+  `Conformance tests` section now names the SDK conformance tier
+  (`test-harness/tests/connection_attributes.rs` against the mock), the ABI tier
+  (`sdk/abi-tests/tests/connect.rs::connection_attributes_through_the_dll`),
+  and the per-sample unit tests (Rust `ConnectionHandler`, C#
+  `ConnectionPolicyTests`, Java `ConnectionPolicyTest`), and states that the
+  cross-implementation lifecycle and replay scenarios call no
+  connection-attribute entrypoint.
 
-### 2026-12-11 — Connection spec claims a rejected-set deadline-mirror test — open
+### 2026-12-11 — Connection spec claims a rejected-set deadline-mirror test — resolved (2026-12-12 closeout)
 - Found by: odbc-reviewer while reviewing
   `5-sql-connect-attr-sidecar-passthrough` (Phase 5)
 - Observed: `docs/test-specs/phase-5/sql-attributes.md` ("Conformance tests")
@@ -4213,6 +4221,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Needed: reword when the fixture may be edited again, or add a host-flow
   assertion that can observe the mirror. The shipped guard is correct; no
   implementation defect.
+- Resolved 2026-12-12 by `fix/connection-spec-coverage`: the spec now names the
+  two mirror unit tests (`connection_deadline_mirror_records_successful_timeout_sets`
+  and `connection_deadline_mirror_ignores_other_attributes`) and states that
+  the rejected-set guard in `sdk/src/odbc/ffi/connection.rs` is not observed
+  because the mirror is not directly observable; the ABI rejected-value check
+  reads the sidecar store. A timing-based host assertion was not added.
 
 ### 2026-12-08 — `.claude/rules/odbc-behavior.md` still says explicit descriptors are HYC00 — resolved (2026-12-09 closeout)
 
