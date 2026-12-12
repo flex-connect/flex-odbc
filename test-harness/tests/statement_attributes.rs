@@ -204,6 +204,44 @@ fn statement_attributes() {
     assert_eq!(free_stmt(stmt, SQL_CLOSE), SQL_SUCCESS);
     assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 9));
 
+    // --- a replacement execute reinstates the requested values ---
+    // A second SQLExecDirect while the cursor is open replaces it as a cursor
+    // close followed by a new open: the requested row limit is installed for
+    // the new cursor instead of the closed cursor's effective limit, and a
+    // positive keyset request re-applies its 0 substitute.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 3), SQL_SUCCESS);
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_MAX_ROWS, 5),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "open-cursor row limit");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 3));
+    assert_eq!(
+        set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, 7),
+        SQL_SUCCESS_WITH_INFO
+    );
+    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01S02", "keyset substitution");
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), SQL_NTS.into()),
+        SQL_SUCCESS
+    );
+    assert_eq!(get_ulen(stmt, SQL_ATTR_MAX_ROWS), (SQL_SUCCESS, 5));
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+    for row in 1..=5 {
+        assert_eq!(fetch(stmt), SQL_SUCCESS, "replacement fetch {row}");
+    }
+    assert_eq!(fetch(stmt), SQL_NO_DATA);
+    // Clear the keyset request and close the replacement cursor so the
+    // keyset-size section below starts from its default state.
+    assert_eq!(set_attribute(stmt, SQL_ATTR_KEYSET_SIZE, 0), SQL_SUCCESS);
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    assert_eq!(get_ulen(stmt, SQL_ATTR_KEYSET_SIZE), (SQL_SUCCESS, 0));
+
     // The same cap applies to a sidecar-backed catalog result.
     assert_eq!(set_attribute(stmt, SQL_ATTR_MAX_ROWS, 1), SQL_SUCCESS);
     assert_eq!(

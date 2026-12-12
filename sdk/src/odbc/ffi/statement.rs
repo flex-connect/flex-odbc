@@ -345,13 +345,12 @@ fn run_exec_direct(
         return SQL_ERROR;
     }
 
-    // A new execution replaces the previous result and prepared state. A
-    // request failure leaves the statement idle; a validation failure
-    // leaves the previous state unchanged.
-    stmt.reset_execution();
-    stmt.clear_prepared();
-    *handles::lock(&stmt.result) = None;
-    stmt.ird.clear_records();
+    // A new execution replaces the previous result and prepared state, and
+    // replaces any open cursor as a close followed by a new open: the
+    // requested attribute values are reinstated so the new cursor installs
+    // from the application's request. A request failure leaves the statement
+    // idle; a validation failure leaves the previous state unchanged.
+    stmt.begin_exec_direct(env.supports_static_cursor());
 
     let static_cursor = static_cursor_requested(&env, stmt);
     let row_limit = stmt.attributes.max_rows();

@@ -3990,6 +3990,96 @@ fn attributes_through_the_dll() {
         );
         assert_eq!(max_rows, 9);
 
+        // A replacement execute (a second SQLExecDirect while the cursor is
+        // open) behaves as a cursor close followed by a new open: the requested
+        // row limit is reinstated for the new cursor rather than the closed
+        // cursor's effective limit.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_MAX_ROWS, 3usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+        assert_eq!(exec_direct(stmt, row_text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_MAX_ROWS, 5usize as *mut c_void, 0),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01S02"
+        );
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_MAX_ROWS,
+                std::ptr::addr_of_mut!(max_rows).cast(),
+                std::mem::size_of::<usize>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(max_rows, 3);
+        // A positive keyset request made while the cursor is open keeps the
+        // substitute 0 for that cursor.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_KEYSET_SIZE, 7usize as *mut c_void, 0),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(
+            diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+            *b"01S02"
+        );
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_KEYSET_SIZE,
+                std::ptr::addr_of_mut!(keyset_size).cast(),
+                std::mem::size_of::<usize>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(keyset_size, 0);
+        // The replacement execute installs the requested 5 and caps at 5, and
+        // re-applies the keyset substitute.
+        assert_eq!(exec_direct(stmt, row_text.as_mut_ptr(), -3), SQL_SUCCESS);
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_MAX_ROWS,
+                std::ptr::addr_of_mut!(max_rows).cast(),
+                std::mem::size_of::<usize>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(max_rows, 5);
+        assert_eq!(
+            get_stmt_attr(
+                stmt,
+                SQL_ATTR_KEYSET_SIZE,
+                std::ptr::addr_of_mut!(keyset_size).cast(),
+                std::mem::size_of::<usize>() as i32,
+                &mut length,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(keyset_size, 0);
+        for row in 1..=5 {
+            assert_eq!(fetch(stmt), SQL_SUCCESS, "replacement fetch {row}");
+        }
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        // Reset the keyset request and close the replacement cursor so the
+        // keyset section below starts from the same state as before.
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_KEYSET_SIZE, 3usize as *mut c_void, 0),
+            SQL_SUCCESS_WITH_INFO
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+        assert_eq!(
+            set_stmt_attr(stmt, SQL_ATTR_MAX_ROWS, 9usize as *mut c_void, 0),
+            SQL_SUCCESS
+        );
+
         // --- SQL_ATTR_KEYSET_SIZE requested/effective lifetime ---
         // The closes above restored the requested 3; opening a cursor
         // re-applies the substituted 0. Neither host-owned attribute sends an

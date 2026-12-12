@@ -887,6 +887,24 @@ impl Statement {
         }
     }
 
+    /// Discard the statement's query and result state before a direct
+    /// execute.
+    ///
+    /// `SQLExecDirect` replaces an open cursor, so the replacement behaves as
+    /// a cursor close followed by a new open: the application's requested
+    /// attribute values are reinstated and the cursor-type substitute is
+    /// re-applied, so the new cursor is installed from the request rather
+    /// than the closed cursor's `01S02` substitute.
+    pub fn begin_exec_direct(&self, static_supported: bool) {
+        self.reset_execution();
+        self.clear_prepared();
+        *lock(&self.result) = None;
+        self.ird.clear_records();
+        self.attributes.restore_requested();
+        self.attributes
+            .substitute_cursor_type_for_open_cursor(static_supported);
+    }
+
     /// Discard the statement's query and result state before a catalog call.
     ///
     /// A catalog call replaces the statement's query state: the prepared query,

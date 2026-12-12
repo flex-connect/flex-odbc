@@ -391,6 +391,59 @@ impl StatementAttributes {
         );
     }
 
+    /// Apply the effective cursor type and implied sensitivity for a
+    /// requested cursor type, substituting a requested keyset-driven,
+    /// dynamic, or unsupported static cursor (ADR 0010 decision 2).
+    fn apply_cursor_type(&self, requested: isize, static_supported: bool) -> AttributeSet {
+        match requested {
+            SQL_CURSOR_FORWARD_ONLY => {
+                self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
+                AttributeSet::Applied
+            }
+            SQL_CURSOR_STATIC if static_supported => {
+                self.set_effective_cursor_type(SQL_CURSOR_STATIC);
+                self.sensitivity
+                    .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
+                AttributeSet::Applied
+            }
+            SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => {
+                // Keyset-driven and dynamic substitute static when the sidecar
+                // supports it; everything falls back to forward-only
+                // otherwise (ADR 0010 decision 1).
+                let effective = if static_supported {
+                    SQL_CURSOR_STATIC
+                } else {
+                    SQL_CURSOR_FORWARD_ONLY
+                };
+                self.set_effective_cursor_type(effective);
+                self.sensitivity.store(
+                    if effective == SQL_CURSOR_STATIC {
+                        SQL_SENSITIVITY_INSENSITIVE
+                    } else {
+                        SQL_SENSITIVITY_UNSPECIFIED
+                    },
+                    Ordering::Release,
+                );
+                AttributeSet::Substituted(
+                    "the requested scrollable cursor is not implemented; the cursor type is substituted",
+                )
+            }
+            _ => {
+                self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
+                AttributeSet::Applied
+            }
+        }
+    }
+
+    /// Re-apply the effective cursor type for a cursor opening from the
+    /// application's requested value, which a close restored. A requested
+    /// keyset-driven, dynamic, or unsupported static cursor substitutes again
+    /// for the new cursor's lifetime.
+    pub fn substitute_cursor_type_for_open_cursor(&self, static_supported: bool) {
+        let requested = self.requested_cursor_type.load(Ordering::Acquire);
+        self.apply_cursor_type(requested, static_supported);
+    }
+
     /// Record one attribute. `value` is the application's `ValuePtr` cast to an
     /// integer. A static cursor request is substituted with forward-only
     /// because this entry point does not know the sidecar capability.
@@ -524,42 +577,12 @@ impl StatementAttributes {
                 Ok(AttributeSet::Applied)
             }
             SQL_ATTR_CURSOR_TYPE => match value {
-                SQL_CURSOR_FORWARD_ONLY => {
-                    self.requested_cursor_type
-                        .store(SQL_CURSOR_FORWARD_ONLY, Ordering::Release);
-                    self.set_effective_cursor_type(SQL_CURSOR_FORWARD_ONLY);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_CURSOR_STATIC if static_supported => {
-                    self.requested_cursor_type
-                        .store(SQL_CURSOR_STATIC, Ordering::Release);
-                    self.set_effective_cursor_type(SQL_CURSOR_STATIC);
-                    self.sensitivity
-                        .store(SQL_SENSITIVITY_INSENSITIVE, Ordering::Release);
-                    Ok(AttributeSet::Applied)
-                }
-                SQL_CURSOR_KEYSET_DRIVEN | SQL_CURSOR_DYNAMIC | SQL_CURSOR_STATIC => {
+                SQL_CURSOR_FORWARD_ONLY
+                | SQL_CURSOR_KEYSET_DRIVEN
+                | SQL_CURSOR_DYNAMIC
+                | SQL_CURSOR_STATIC => {
                     self.requested_cursor_type.store(value, Ordering::Release);
-                    // Keyset-driven and dynamic substitute static when the
-                    // sidecar supports it; everything falls back to forward-only
-                    // otherwise (ADR 0010 decision 1).
-                    let effective = if static_supported {
-                        SQL_CURSOR_STATIC
-                    } else {
-                        SQL_CURSOR_FORWARD_ONLY
-                    };
-                    self.set_effective_cursor_type(effective);
-                    self.sensitivity.store(
-                        if effective == SQL_CURSOR_STATIC {
-                            SQL_SENSITIVITY_INSENSITIVE
-                        } else {
-                            SQL_SENSITIVITY_UNSPECIFIED
-                        },
-                        Ordering::Release,
-                    );
-                    Ok(AttributeSet::Substituted(
-                        "the requested scrollable cursor is not implemented; the cursor type is substituted",
-                    ))
+                    Ok(self.apply_cursor_type(value, static_supported))
                 }
                 _ => Err(AttributeError::InvalidValue(format!(
                     "SQL_ATTR_CURSOR_TYPE does not accept {value}"
@@ -1233,6 +1256,43 @@ mod tests {
         assert_eq!(
             attributes.get(SQL_ATTR_CURSOR_TYPE),
             Ok(AttributeValue::Integer(SQL_CURSOR_KEYSET_DRIVEN))
+        );
+    }
+
+    #[test]
+    fn opening_a_replacement_cursor_reapplies_the_cursor_type_substitute() {
+        let attributes = StatementAttributes::new();
+        assert_eq!(
+            attributes.set_with_capability(
+                SQL_ATTR_CURSOR_TYPE,
+                SQL_CURSOR_KEYSET_DRIVEN,
+                true,
+                false
+            ),
+            Ok(AttributeSet::Substituted(
+                "the requested scrollable cursor is not implemented; the cursor type is substituted"
+            ))
+        );
+        // The close restores the request; opening the replacement cursor
+        // substitutes static again for its lifetime.
+        attributes.restore_requested();
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_KEYSET_DRIVEN))
+        );
+        attributes.substitute_cursor_type_for_open_cursor(true);
+        assert_eq!(attributes.cursor_type(), CursorType::Static);
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_STATIC))
+        );
+        // Without the capability the replacement opens forward-only.
+        attributes.restore_requested();
+        attributes.substitute_cursor_type_for_open_cursor(false);
+        assert_eq!(attributes.cursor_type(), CursorType::ForwardOnly);
+        assert_eq!(
+            attributes.get(SQL_ATTR_CURSOR_TYPE),
+            Ok(AttributeValue::Integer(SQL_CURSOR_FORWARD_ONLY))
         );
     }
 
