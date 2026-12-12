@@ -44,6 +44,13 @@ driver behavior to resolve an item silently.
   write under `.claude/`; the stale
   `docs/architecture/doc-code-audit.md:99` row should be corrected in the same
   change.
+- Proposal (task `7-rules-doc-sweep`):
+  `docs/agent-changes/rules-doc-sweep.md` edits 2, 3, 16, and 17 hold the
+  exact verbatim before/after for the behavior and wire bullets, including
+  `Parameter.input_output_type` and `OperationResponse.output_parameters`.
+  Main-session apply step: apply those edits, apply or reconcile the
+  capability field numbers noted in the proposal's apply checklist, then close
+  this entry.
 
 ### 2026-12-12 — `.claude/agents/architecture-evaluator.md` names the pre-rename setup path — open
 - Found by: architect, while `7-architecture-audit-round`
@@ -2685,6 +2692,12 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   ids, 92 exported symbols).
 - Needed: a follow-up documentation change; the lane harness forbids writing
   under `.claude/` (the same constraint as the D43–D44 audit entry above).
+- Proposal (task `7-rules-doc-sweep`):
+  `docs/agent-changes/rules-doc-sweep.md` edits 2 and 3 hold the exact
+  verbatim before/after for the `SQLBindParameter` and
+  `SQLParamData`/`SQLPutData` bullets, and edit 12 refreshes the counts to 64
+  supported ids / 92 exported symbols. Main-session apply step: apply those
+  edits, then close this entry.
 
 ## SQLBindCol (Phase 2)
 
