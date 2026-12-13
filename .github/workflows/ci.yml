@@ -3,7 +3,9 @@ name: CI
 # GitHub names a run after the head commit message by default, so every
 # workflow a pull request starts shows the same title in the Actions list.
 # Prefix the workflow's own name so concurrent runs are distinguishable.
-run-name: "CI · ${{ github.event.pull_request.title || github.event.head_commit.message || github.ref_name }}"
+# The commit message is not used: it is the full multi-line body, which
+# renders as one oversized title.
+run-name: "CI · ${{ github.event.pull_request.title || github.ref_name }}"
 
 on:
   push:

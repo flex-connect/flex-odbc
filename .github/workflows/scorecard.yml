@@ -2,7 +2,7 @@ name: Scorecard
 
 # Distinguish this run from the other workflows on the same commit; see
 # ci.yml for why the default run name is ambiguous.
-run-name: "Scorecard · ${{ github.event.head_commit.message || github.ref_name }}"
+run-name: "Scorecard · ${{ github.ref_name }}"
 
 # Supply-chain posture for the public repository. It is not a pull-request gate:
 # it runs on pushes to main, weekly, and whenever branch protection changes,
