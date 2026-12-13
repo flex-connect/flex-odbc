@@ -26,8 +26,8 @@ capability-negotiated and is now complete: normalization is unconditional
 translate ANSI to a target dialect: the sidecar owns that second stage, because
 only it knows its database.
 
-`SQLNativeSql` is host-local today and returns the input text unchanged
-(`sdk/src/odbc/ffi/connection.rs:1230`); the ABI tests assert that behavior.
+`SQLNativeSql` was host-local and returned the input text unchanged before
+normalization landed; it now returns the normalized text (§4).
 The captured Power BI Import and DirectQuery traces provide a real T-SQL
 corpus for the normalizer.
 

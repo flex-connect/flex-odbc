@@ -1230,10 +1230,9 @@ unsafe fn get_connect_attr(
 
 /// `SQLNativeSql`: return the SQL text the host would put on the wire.
 ///
-/// When the connected sidecar advertised normalized SQL the validated `CP_ACP`
-/// bytes are normalized to ANSI (ADR 0017); otherwise the application's bytes
-/// are returned unchanged. Both branches are host-local ANSI bytes (the active
-/// code page; no conversion). Validation order: the handle
+/// The validated `CP_ACP` bytes are normalized to ANSI (ADR 0017 §7); the
+/// result is host-local ANSI bytes (the active code page; no conversion).
+/// Validation order: the handle
 /// (`SQL_INVALID_HANDLE`), the open connection (`08003`), then the arguments
 /// (null input `HY009`, negative `TextLength1` other than `SQL_NTS` `HY090`,
 /// negative `BufferLength` only when `OutStatementText` is non-null `HY090`).
@@ -1329,10 +1328,9 @@ pub unsafe extern "system" fn SQLNativeSql(
 /// `SQLNativeSqlW`: return the SQL text the host would put on the wire,
 /// counting `SQLWCHAR` (16-bit) units.
 ///
-/// When the connected sidecar advertised normalized SQL the validated units are
-/// normalized to ANSI (ADR 0017); otherwise they are returned as supplied.
-/// Neither branch round-trips through UTF-8, so a lone surrogate survives end
-/// to end. `TextLength1` and `BufferLength` are unit counts; `TextLength2Ptr` is
+/// The validated units are normalized to ANSI (ADR 0017 §7) without
+/// round-tripping through UTF-8, so a lone surrogate survives end to end.
+/// `TextLength1` and `BufferLength` are unit counts; `TextLength2Ptr` is
 /// the untruncated unit count of the returned text. Validation order: the
 /// handle (`SQL_INVALID_HANDLE`), the open connection (`08003`), then the
 /// arguments (null input `HY009`, negative `TextLength1` other than `SQL_NTS`

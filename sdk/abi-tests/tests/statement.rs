@@ -7215,8 +7215,9 @@ fn get_cursor_name_w_through_the_dll() {
     }
 }
 
-/// `SQLNativeSql` through the real DLL: the host-local passthrough returns the
-/// input text unchanged (ANSI `SQL_NTS` or an explicit prefix), an exact fit
+/// `SQLNativeSql` through the real DLL: the host-local return is the normalized
+/// text (ANSI `SQL_NTS` or an explicit prefix; these inputs are normalizer fixed
+/// points), an exact fit
 /// succeeds, a shorter buffer copies `BufferLength - 1` bytes plus NUL and
 /// warns `01004` with the untruncated length (including `BufferLength` 0), a
 /// null `OutStatementText` reports the length and succeeds even with a negative
@@ -7539,9 +7540,9 @@ fn native_sql_through_the_dll() {
     }
 }
 
-/// `SQLNativeSqlW` through the real DLL: the host-local passthrough counts
-/// `SQLWCHAR` units, returns the input text unchanged (`SQL_NTS` or an explicit
-/// unit prefix), succeeds on an exact fit, copies `BufferLength - 1` units plus
+/// `SQLNativeSqlW` through the real DLL: the host-local return is the normalized
+/// text counted in `SQLWCHAR` units (`SQL_NTS` or an explicit unit prefix; these
+/// inputs are normalizer fixed points), succeeds on an exact fit, copies `BufferLength - 1` units plus
 /// NUL and warns `01004` with the untruncated unit count when the text does not
 /// fit (including `BufferLength` 0 and a split surrogate pair), reports the
 /// length for a null output even with a negative `BufferLength`, and owns
