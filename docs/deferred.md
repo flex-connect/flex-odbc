@@ -130,8 +130,10 @@ driver behavior to resolve an item silently.
   `GO`, `#`/`##` temp tables, `0x` literals, `uniqueidentifier`, non-plain
   `TOP`, and `ISNULL`/`GETDATE` calls.
 - Coverage cost of the interim: 26 flex/portable captured scenarios whose
-  statements use those constructs cannot replay through the host and are listed
-  in `PENDING_REPLAY` (non-query metadata and row-count scenarios that use
+  statements use those constructs cannot replay through the host; 25 are newly
+  listed in `PENDING_REPLAY`, and `get_data_default_guid_deviation` was already
+  pending for its capture deviation (non-query metadata and row-count scenarios
+  that use
   `set nocount on`, binary/GUID `SQLGetData`/`SQLBindCol` scenarios that use
   `0x`/`uniqueidentifier`, and temp-table row-count DML). The mock's binary and
   GUID replay catalog entries are removed with them. That coverage returns when

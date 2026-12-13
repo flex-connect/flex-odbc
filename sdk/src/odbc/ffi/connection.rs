@@ -1289,8 +1289,16 @@ pub unsafe extern "system" fn SQLNativeSql(
             }
         };
         // Return the text the host would put on the wire: the normalized ANSI
-        // form of the application's CP_ACP bytes (ADR 0017 §7).
-        let text = mappings::normalize_ansi(&text);
+        // form of the application's CP_ACP bytes (ADR 0017 §7). A recognized
+        // T-SQL-only construct is rejected before any output is measured or
+        // written.
+        let text = match mappings::normalize_ansi(&text) {
+            Ok(text) => text,
+            Err(rejection) => {
+                dbc.diags.set("HYC00", 0, rejection.message());
+                return SQL_ERROR;
+            }
+        };
 
         let full_length = text.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
         if !text_length_2.is_null() {
@@ -1391,8 +1399,15 @@ pub unsafe extern "system" fn SQLNativeSqlW(
         };
         // Return the units the host would put on the wire: the normalized ANSI
         // form of the application's units (ADR 0017 §7). Normalization
-        // preserves lone surrogates.
-        let units = mappings::normalize_units(&units);
+        // preserves lone surrogates. A recognized T-SQL-only construct is
+        // rejected before any output is measured or written.
+        let units = match mappings::normalize_units(&units) {
+            Ok(units) => units,
+            Err(rejection) => {
+                dbc.diags.set("HYC00", 0, rejection.message());
+                return SQL_ERROR;
+            }
+        };
 
         let full_length = units.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
         if !text_length_2.is_null() {

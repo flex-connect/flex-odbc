@@ -8,10 +8,9 @@
 //! after a disconnect.
 
 use flex_odbc::odbc::convert::types::{
-    SQL_C_BINARY, SQL_C_BIT, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_GUID,
-    SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC, SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT,
-    SQL_C_TYPE_DATE, SQL_C_TYPE_TIME, SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG,
-    SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
+    SQL_C_BIT, SQL_C_DEFAULT, SQL_C_DOUBLE, SQL_C_FLOAT, SQL_C_INTERVAL_YEAR, SQL_C_NUMERIC,
+    SQL_C_SBIGINT, SQL_C_SLONG, SQL_C_SSHORT, SQL_C_STINYINT, SQL_C_TYPE_DATE, SQL_C_TYPE_TIME,
+    SQL_C_TYPE_TIMESTAMP, SQL_C_UBIGINT, SQL_C_ULONG, SQL_C_USHORT, SQL_C_UTINYINT, SQL_C_WCHAR,
 };
 use flex_odbc_test_harness::*;
 
@@ -25,7 +24,8 @@ const ACTIVE_QUERY: &[u8] = b"select active from customers order by customer_id\
 const COUNTRY_QUERY: &[u8] = b"select country from customers order by customer_id\0";
 const CREATED_AT_QUERY: &[u8] = b"select created_at from customers order by customer_id\0";
 const NULL_QUERY: &[u8] = b"select cast(null as int) as nullable_value\0";
-const NO_RESULT_QUERY: &[u8] = b"set nocount on\0";
+const NO_RESULT_QUERY: &[u8] =
+    b"create table row_count_temp (id int not null, name varchar(20) null)\0";
 const BINARY_QUERY: &[u8] = b"select cast(0x0001ff as varbinary(3)) as bin_value\0";
 const GUID_QUERY: &[u8] =
     b"select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value\0";
@@ -68,11 +68,10 @@ fn utf16(text: &str) -> Vec<u8> {
     text.encode_utf16().flat_map(u16::to_le_bytes).collect()
 }
 
-/// Decode a lowercase or uppercase hex string into bytes.
 fn hex(text: &str) -> Vec<u8> {
-    text.as_bytes()
-        .chunks_exact(2)
-        .map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap())
+    (0..text.len())
+        .step_by(2)
+        .map(|index| u8::from_str_radix(&text[index..index + 2], 16).expect("hex byte"))
         .collect()
 }
 
@@ -320,49 +319,25 @@ fn statement_get_data() {
     assert_eq!(indicator, 19);
     assert_eq!(bytes, hex("04000188130000000000000000000000000000"));
 
-    // SQL_BINARY part reads: 2 of 3 bytes with the remaining length, then the
-    // last byte. Character rendering is uppercase hexadecimal; a numeric
-    // target is undefined (07006).
-    positioned(stmt, BINARY_QUERY);
-    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 2);
-    assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "binary part read");
-    assert_eq!((indicator, bytes), (3, vec![0x00, 0x01]));
-    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 8);
-    assert_eq!((return_code, indicator), (SQL_SUCCESS, 1));
-    assert_eq!(&bytes[..1], [0xff]);
-    positioned(stmt, BINARY_QUERY);
-    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
-    assert_eq!(
-        (return_code, text.as_deref()),
-        (SQL_SUCCESS, Some("0001FF"))
-    );
-    assert_eq!(indicator, Some(6));
-    positioned(stmt, BINARY_QUERY);
-    assert_eq!(get_data_bytes(stmt, 1, SQL_C_SLONG, 0).0, SQL_ERROR);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "07006", "binary to integer");
-
-    // SQL_GUID -> SQLGUID (the first 10 wire bytes reordered), SQL_C_BINARY,
-    // character text, and the SQL_C_DEFAULT resolution.
-    positioned(stmt, GUID_QUERY);
-    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_GUID, 0);
-    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
-    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
-    positioned(stmt, GUID_QUERY);
-    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_BINARY, 16);
-    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
-    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
-    positioned(stmt, GUID_QUERY);
-    let (return_code, text, indicator) = get_data(stmt, 1, SQL_C_CHAR, 64);
-    assert_eq!(
-        (return_code, text.as_deref()),
-        (SQL_SUCCESS, Some("6F9619FF-8B86-D011-B42D-00C04FC964FF"))
-    );
-    assert_eq!(indicator, Some(36));
-    positioned(stmt, GUID_QUERY);
-    let (return_code, indicator, bytes) = get_data_bytes(stmt, 1, SQL_C_DEFAULT, 16);
-    assert_eq!((return_code, indicator), (SQL_SUCCESS, 16));
-    assert_eq!(bytes, hex("ff19966f868b11d0b42d00c04fc964ff"));
+    // A SQL_BINARY or SQL_GUID source is reachable only through a binary
+    // literal or the `uniqueidentifier` type, both recognized T-SQL-only
+    // constructs that the host rejects before the wire (ADR 0017 §3). Their
+    // conversion matrix stays covered by the convert unit tests.
+    for (query, construct) in [
+        (BINARY_QUERY, "binary literal"),
+        (GUID_QUERY, "uniqueidentifier type"),
+    ] {
+        let mut text = query.to_vec();
+        assert_eq!(exec_direct(stmt, Some(text.as_mut_slice()), NTS), SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "recognized T-SQL rejected");
+        assert!(
+            diagnostics(SQL_HANDLE_STMT, stmt).contains(&format!(
+                "T-SQL-only construct rejected by host SQL normalization: {construct}"
+            )),
+            "diagnostic names the construct: {}",
+            diagnostics(SQL_HANDLE_STMT, stmt)
+        );
+    }
 
     // Character numeric text parses into the typed targets.
     positioned(stmt, NUM_TEXT_QUERY);

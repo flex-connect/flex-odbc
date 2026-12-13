@@ -10,6 +10,13 @@
 //!
 //! Only the constructs ADR 0017 section 3 names are rewritten; everything else
 //! passes through code unit for code unit, and the output is idempotent.
+//!
+//! While the normalized-SQL epic is in flight the layer is map-or-reject: a
+//! recognized T-SQL-only construct ([`super::mappings::Rejection`]) is reported
+//! instead of being forwarded. The decision inspects only the scanner's
+//! ordinary-text spans, so a rejected word inside a literal, comment, quoted
+//! identifier, or bracketed identifier never matches; the mapping output of
+//! forwarded text is unchanged.
 
 use super::engine::{Token, TokenKind, push_bracket_identifier, scan_units};
 
@@ -48,29 +55,493 @@ const CONVERT_TYPES: &[(&str, &str)] = &[
     ("sql_timestamp", "TIMESTAMP"),
 ];
 
+/// The exact diagnostic prefix the host reports for a rejected construct.
+const REJECTION_PREFIX: &str = "T-SQL-only construct rejected by host SQL normalization: ";
+
+/// The single-word statement-initial `SET` directives and their canonical
+/// construct spelling (ADR 0017 section 3, detection rules).
+const SET_DIRECTIVES: &[(&str, &str)] = &[
+    ("nocount", "SET NOCOUNT"),
+    ("xact_abort", "SET XACT_ABORT"),
+    ("ansi_nulls", "SET ANSI_NULLS"),
+    ("ansi_padding", "SET ANSI_PADDING"),
+    ("ansi_warnings", "SET ANSI_WARNINGS"),
+    ("arithabort", "SET ARITHABORT"),
+    ("concat_null_yields_null", "SET CONCAT_NULL_YIELDS_NULL"),
+    ("datefirst", "SET DATEFIRST"),
+    ("dateformat", "SET DATEFORMAT"),
+    ("fmtonly", "SET FMTONLY"),
+    ("implicit_transactions", "SET IMPLICIT_TRANSACTIONS"),
+    ("language", "SET LANGUAGE"),
+    ("lock_timeout", "SET LOCK_TIMEOUT"),
+    ("noexec", "SET NOEXEC"),
+    ("quoted_identifier", "SET QUOTED_IDENTIFIER"),
+    ("rowcount", "SET ROWCOUNT"),
+    ("textsize", "SET TEXTSIZE"),
+    ("showplan_all", "SET SHOWPLAN_ALL"),
+    ("showplan_text", "SET SHOWPLAN_TEXT"),
+    ("showplan_xml", "SET SHOWPLAN_XML"),
+];
+
+/// The `SET STATISTICS <group>` directives and their canonical spelling.
+const STATISTICS_DIRECTIVES: &[(&str, &str)] = &[
+    ("io", "SET STATISTICS IO"),
+    ("profile", "SET STATISTICS PROFILE"),
+    ("time", "SET STATISTICS TIME"),
+    ("xml", "SET STATISTICS XML"),
+];
+
+/// A recognized T-SQL-only construct that the host normalizer rejects.
+///
+/// The construct string is the golden fixture's spelling (`SET NOCOUNT`,
+/// `TOP PERCENT`, and so on); [`Rejection::message`] is the exact diagnostic
+/// text the SQL-bearing entrypoints report.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rejection {
+    construct: &'static str,
+}
+
+impl Rejection {
+    fn new(construct: &'static str) -> Self {
+        Self { construct }
+    }
+
+    /// The rejected construct's canonical spelling.
+    pub fn construct(self) -> &'static str {
+        self.construct
+    }
+
+    /// The exact SQLGetDiagRec message text for this rejection.
+    pub fn message(self) -> String {
+        format!("{REJECTION_PREFIX}{}", self.construct)
+    }
+}
+
 /// Normalize a `[u16]` code-unit SQL text to its ANSI form.
 ///
 /// Applies the section 3 mappings and the bracket-identifier rewrite in one
 /// scan. Literals, quoted identifiers, comments, markers, and unrecognized text
 /// pass through unchanged; a wide call keeps its lone surrogates because
-/// nothing round-trips through a Rust `String`.
-pub fn normalize_units(units: &[u16]) -> Vec<u16> {
-    match top_rewrite(units) {
+/// nothing round-trips through a Rust `String`. A recognized T-SQL-only
+/// construct is rejected before any mapping.
+pub fn normalize_units(units: &[u16]) -> Result<Vec<u16>, Rejection> {
+    let tokens = scan_units(units);
+    if let Some(construct) = detect_rejection(units, &tokens) {
+        return Err(Rejection::new(construct));
+    }
+    Ok(match top_rewrite(units) {
         Some(rewritten) => rewritten,
         None => normalize_core(units),
-    }
+    })
 }
 
 /// Normalize SQL text supplied through an ANSI entrypoint.
 ///
 /// The input is decoded from the active code page, normalized, and re-encoded
-/// to the active code page.
-pub fn normalize_ansi(bytes: &[u8]) -> Vec<u8> {
+/// to the active code page. A recognized T-SQL-only construct is rejected.
+pub fn normalize_ansi(bytes: &[u8]) -> Result<Vec<u8>, Rejection> {
     let text = crate::platform::decode_ansi(bytes);
     let units: Vec<u16> = text.encode_utf16().collect();
-    let normalized = normalize_units(&units);
+    let normalized = normalize_units(&units)?;
     let text = String::from_utf16_lossy(&normalized);
-    crate::platform::encode_ansi(&text)
+    Ok(crate::platform::encode_ansi(&text))
+}
+
+/// Decide which recognized T-SQL-only construct, if any, rejects the text.
+///
+/// Only ordinary-text spans are inspected. When several constructs occur, the
+/// first in the documented priority order names the diagnostic.
+fn detect_rejection(units: &[u16], tokens: &[Token]) -> Option<&'static str> {
+    statement_set_rejection(units, tokens)
+        .or_else(|| go_rejection(units, tokens))
+        .or_else(|| temp_table_rejection(units, tokens))
+        .or_else(|| binary_literal_rejection(units, tokens))
+        .or_else(|| uniqueidentifier_rejection(units, tokens))
+        .or_else(|| top_rejection(units, tokens))
+        .or_else(|| call_rejection(units, tokens, "isnull", "ISNULL call"))
+        .or_else(|| call_rejection(units, tokens, "getdate", "GETDATE call"))
+}
+
+/// A statement-initial `SET` followed by a known T-SQL session directive.
+///
+/// Leading whitespace and `--`/`/* */` comments are skipped; the first word
+/// must then be `SET`. A leading literal, identifier, marker, or punctuation
+/// makes `SET` non-initial and forwards.
+fn statement_set_rejection(units: &[u16], tokens: &[Token]) -> Option<&'static str> {
+    let (set_start, set_end) = first_word(units, tokens)?;
+    if !word_eq(&units[set_start..set_end], "set") {
+        return None;
+    }
+
+    let directive = skip_space(units, set_end);
+    let (word_start, word_end) = word_at(units, directive);
+    if word_start != directive {
+        return None;
+    }
+    let word = &units[word_start..word_end];
+
+    if let Some((_, construct)) = SET_DIRECTIVES
+        .iter()
+        .find(|(directive, _)| word_eq(word, directive))
+    {
+        return Some(construct);
+    }
+
+    if word_eq(word, "transaction") {
+        let isolation = skip_space(units, word_end);
+        let (isolation_start, isolation_end) = word_at(units, isolation);
+        if isolation_start == isolation
+            && word_eq(&units[isolation_start..isolation_end], "isolation")
+        {
+            let level = skip_space(units, isolation_end);
+            let (level_start, level_end) = word_at(units, level);
+            if level_start == level && word_eq(&units[level_start..level_end], "level") {
+                return Some("SET TRANSACTION ISOLATION LEVEL");
+            }
+        }
+        return None;
+    }
+
+    if word_eq(word, "statistics") {
+        let group = skip_space(units, word_end);
+        let (group_start, group_end) = word_at(units, group);
+        if group_start == group {
+            let group = &units[group_start..group_end];
+            if let Some((_, construct)) = STATISTICS_DIRECTIVES
+                .iter()
+                .find(|(directive, _)| word_eq(group, directive))
+            {
+                return Some(construct);
+            }
+        }
+    }
+
+    None
+}
+
+/// A standalone `GO` batch-separator line.
+fn go_rejection(units: &[u16], tokens: &[Token]) -> Option<&'static str> {
+    let mut line_start = 0usize;
+    loop {
+        let line_end = units[line_start..]
+            .iter()
+            .position(|&unit| unit == b'\n' as u16)
+            .map_or(units.len(), |offset| line_start + offset);
+        if line_is_ordinary_text(tokens, line_start, line_end) {
+            let (start, end) = trim(units, line_start, line_end);
+            if end > start && word_eq(&units[start..end], "go") {
+                return Some("GO batch separator");
+            }
+        }
+        if line_end >= units.len() {
+            return None;
+        }
+        line_start = line_end + 1;
+    }
+}
+
+/// An unquoted `#name` / `##name` temp-table identifier.
+fn temp_table_rejection(units: &[u16], tokens: &[Token]) -> Option<&'static str> {
+    let hash = b'#' as u16;
+    for token in tokens.iter().filter(|token| token.kind == TokenKind::Text) {
+        let mut index = token.start;
+        while index < token.end {
+            if units[index] == hash && index + 1 < token.end && is_word_unit(units[index + 1]) {
+                return Some("temp table identifier");
+            }
+            index += 1;
+        }
+    }
+    None
+}
+
+/// A `0x`/`0X` binary literal followed by a hex digit.
+fn binary_literal_rejection(units: &[u16], tokens: &[Token]) -> Option<&'static str> {
+    let zero = b'0' as u16;
+    let lower_x = b'x' as u16;
+    let upper_x = b'X' as u16;
+    for token in tokens.iter().filter(|token| token.kind == TokenKind::Text) {
+        let mut index = token.start;
+        while index + 2 < token.end {
+            if units[index] == zero
+                && (units[index + 1] == lower_x || units[index + 1] == upper_x)
+                && is_ascii_hexdigit(units[index + 2])
+            {
+                return Some("binary literal");
+            }
+            index += 1;
+        }
+    }
+    None
+}
+
+/// The bare `uniqueidentifier` type word.
+fn uniqueidentifier_rejection(units: &[u16], tokens: &[Token]) -> Option<&'static str> {
+    for (start, end) in text_words(units, tokens) {
+        if word_eq(&units[start..end], "uniqueidentifier") {
+            return Some("uniqueidentifier type");
+        }
+    }
+    None
+}
+
+/// A `TOP` clause that is not the mapped plain outermost `SELECT TOP n`.
+fn top_rejection(units: &[u16], tokens: &[Token]) -> Option<&'static str> {
+    let positions = top_clause_positions(units, tokens);
+    if positions.is_empty() {
+        return None;
+    }
+    // A plain outermost `SELECT TOP n` / `TOP (n)` is the one clause
+    // `top_rewrite` moves; every other clause rejects.
+    let allowed = if top_rewrite(units).is_some() {
+        positions.first().copied()
+    } else {
+        None
+    };
+    for position in positions {
+        if Some(position) == allowed {
+            continue;
+        }
+        return Some(classify_top(units, tokens, position));
+    }
+    None
+}
+
+/// The word-start of every `TOP` clause in ordinary text, left to right.
+///
+/// A `top` word not followed, after optional whitespace, by a digit, `(`, or
+/// `@` (where a clause operand would be) is an identifier and does not count.
+fn top_clause_positions(units: &[u16], tokens: &[Token]) -> Vec<usize> {
+    let mut positions = Vec::new();
+    for (start, end) in text_words(units, tokens) {
+        if !word_eq(&units[start..end], "top") {
+            continue;
+        }
+        let operand = skip_space(units, end);
+        let begins_clause = units
+            .get(operand)
+            .is_some_and(|&unit| is_ascii_digit(unit) || unit == OPEN_PAREN || unit == b'@' as u16);
+        if begins_clause {
+            positions.push(start);
+        }
+    }
+    positions
+}
+
+/// Classify a non-plain `TOP` clause into its construct string.
+fn classify_top(units: &[u16], tokens: &[Token], top_start: usize) -> &'static str {
+    let (_, top_end) = word_at(units, top_start);
+    let operand = skip_space(units, top_end);
+    let (kind, after_operand) = top_operand(units, tokens, operand);
+
+    let mut next = skip_space(units, after_operand);
+    let (word_start, word_end) = word_at(units, next);
+    if word_start == next {
+        if word_eq(&units[word_start..word_end], "percent") {
+            return "TOP PERCENT";
+        }
+        if word_eq(&units[word_start..word_end], "with") {
+            next = skip_space(units, word_end);
+            let (ties_start, ties_end) = word_at(units, next);
+            if ties_start == next && word_eq(&units[ties_start..ties_end], "ties") {
+                return "TOP WITH TIES";
+            }
+        }
+    }
+
+    match kind {
+        TopOperandKind::Parameter => "TOP parameter",
+        TopOperandKind::Expression => "TOP expression",
+        TopOperandKind::Integer => {
+            let leading = first_word(units, tokens);
+            let is_update =
+                leading.is_some_and(|(start, end)| word_eq(&units[start..end], "update"));
+            let is_delete =
+                leading.is_some_and(|(start, end)| word_eq(&units[start..end], "delete"));
+            if is_update {
+                return "TOP in UPDATE";
+            }
+            if is_delete {
+                return "TOP in DELETE";
+            }
+            if paren_depth_at(units, tokens, top_start) > 0 {
+                return "TOP nested";
+            }
+            if has_top_level_set_operator(units, tokens) {
+                return "TOP in UNION";
+            }
+            "TOP not plain"
+        }
+        TopOperandKind::NotClause => "TOP not plain",
+    }
+}
+
+/// The shape of a `TOP` clause operand and the index just past it.
+#[derive(Clone, Copy)]
+enum TopOperandKind {
+    Integer,
+    Parameter,
+    Expression,
+    NotClause,
+}
+
+/// Classify a `TOP` operand and return the index just past it.
+fn top_operand(units: &[u16], tokens: &[Token], operand: usize) -> (TopOperandKind, usize) {
+    let Some(&first) = units.get(operand) else {
+        return (TopOperandKind::NotClause, operand);
+    };
+    if first == b'@' as u16 {
+        let mut end = operand + 1;
+        while end < units.len() && is_word_unit(units[end]) {
+            end += 1;
+        }
+        return (TopOperandKind::Parameter, end);
+    }
+    if first == OPEN_PAREN {
+        let after = find_matching_paren(units, tokens, operand).unwrap_or(operand + 1);
+        let inner = skip_space(units, operand + 1);
+        if units.get(inner) == Some(&(b'@' as u16)) {
+            return (TopOperandKind::Parameter, after);
+        }
+        let (digits_start, digits_end) = digits_at(units, inner);
+        if digits_start != digits_end && skip_space(units, digits_end) == after - 1 {
+            return (TopOperandKind::Integer, after);
+        }
+        return (TopOperandKind::Expression, after);
+    }
+    if is_ascii_digit(first) {
+        let (_, digits_end) = digits_at(units, operand);
+        return (TopOperandKind::Integer, digits_end);
+    }
+    (TopOperandKind::NotClause, operand)
+}
+
+/// Whether `units` contains a top-level `UNION`, `EXCEPT`, or `INTERSECT`.
+fn has_top_level_set_operator(units: &[u16], tokens: &[Token]) -> bool {
+    let mut depth = 0usize;
+    let mut index = 0usize;
+    while index < units.len() {
+        if let Some(token) = token_at(tokens, index)
+            && token.kind != TokenKind::Text
+        {
+            index = token.end;
+            continue;
+        }
+        let unit = units[index];
+        if unit == OPEN_PAREN {
+            depth += 1;
+        } else if unit == CLOSE_PAREN {
+            depth = depth.saturating_sub(1);
+        } else if depth == 0 && is_ascii_letter(unit) {
+            let (_, word_end) = word_at(units, index);
+            let word = &units[index..word_end];
+            if ["union", "except", "intersect"]
+                .iter()
+                .any(|keyword| word_eq(word, keyword))
+            {
+                return true;
+            }
+            index = word_end;
+            continue;
+        }
+        index += 1;
+    }
+    false
+}
+
+/// The parenthesis depth at `index`, ignoring preserved constructs.
+fn paren_depth_at(units: &[u16], tokens: &[Token], index: usize) -> usize {
+    let mut depth = 0usize;
+    let mut cursor = 0usize;
+    while cursor < index {
+        if let Some(token) = token_at(tokens, cursor)
+            && token.kind != TokenKind::Text
+        {
+            cursor = token.end;
+            continue;
+        }
+        match units[cursor] {
+            OPEN_PAREN => depth += 1,
+            CLOSE_PAREN => depth = depth.saturating_sub(1),
+            _ => {}
+        }
+        cursor += 1;
+    }
+    depth
+}
+
+/// An `isnull` or `getdate` word immediately followed, after optional
+/// whitespace, by an open parenthesis.
+fn call_rejection(
+    units: &[u16],
+    tokens: &[Token],
+    name: &str,
+    construct: &'static str,
+) -> Option<&'static str> {
+    for (start, end) in text_words(units, tokens) {
+        if !word_eq(&units[start..end], name) {
+            continue;
+        }
+        let paren = skip_space(units, end);
+        if units.get(paren) == Some(&OPEN_PAREN) {
+            return Some(construct);
+        }
+    }
+    None
+}
+
+/// The first word of the statement, skipping leading whitespace and comments.
+fn first_word(units: &[u16], tokens: &[Token]) -> Option<(usize, usize)> {
+    for token in tokens {
+        match token.kind {
+            TokenKind::LineComment | TokenKind::BlockComment => continue,
+            TokenKind::Text => {
+                let start = skip_space(units, token.start);
+                if start >= token.end {
+                    continue;
+                }
+                let (word_start, word_end) = word_at(units, start);
+                if word_start == word_end {
+                    return None;
+                }
+                return Some((word_start, word_end));
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Every word in the scanner's ordinary-text spans, half-open as `start..end`.
+fn text_words(units: &[u16], tokens: &[Token]) -> Vec<(usize, usize)> {
+    let mut words = Vec::new();
+    for token in tokens.iter().filter(|token| token.kind == TokenKind::Text) {
+        let mut index = token.start;
+        while index < token.end {
+            if is_word_unit(units[index]) && (index == 0 || !is_word_unit(units[index - 1])) {
+                let (_, word_end) = word_at(units, index);
+                let word_end = word_end.min(token.end);
+                words.push((index, word_end));
+                index = word_end.max(index + 1);
+            } else {
+                index += 1;
+            }
+        }
+    }
+    words
+}
+
+/// Whether every unit of the `start..end` line belongs to an ordinary-text
+/// span.
+fn line_is_ordinary_text(tokens: &[Token], start: usize, end: usize) -> bool {
+    let mut index = tokens.partition_point(|token| token.end <= start);
+    while index < tokens.len() && tokens[index].start < end {
+        if tokens[index].kind != TokenKind::Text {
+            return false;
+        }
+        index += 1;
+    }
+    true
 }
 
 /// Rewrite a plain `SELECT TOP n` / `SELECT TOP (n)` to append
@@ -540,6 +1011,12 @@ fn is_ascii_digit(unit: u16) -> bool {
     (b'0' as u16..=b'9' as u16).contains(&unit)
 }
 
+fn is_ascii_hexdigit(unit: u16) -> bool {
+    is_ascii_digit(unit)
+        || (b'A' as u16..=b'F' as u16).contains(&unit)
+        || (b'a' as u16..=b'f' as u16).contains(&unit)
+}
+
 fn is_word_unit(unit: u16) -> bool {
     is_ascii_letter(unit) || is_ascii_digit(unit) || unit == b'_' as u16
 }
@@ -583,7 +1060,8 @@ mod tests {
     /// Round-trip a character string through `CP_ACP` like an ANSI entrypoint.
     fn ansi_roundtrip(input: &str) -> String {
         let bytes = crate::platform::encode_ansi(input);
-        let normalized = normalize_ansi(&bytes);
+        let normalized = normalize_ansi(&bytes)
+            .unwrap_or_else(|rejection| panic!("{input:?} rejected as {}", rejection.construct()));
         crate::platform::decode_ansi(&normalized)
     }
 
@@ -649,39 +1127,84 @@ mod tests {
             let name = case_str(case, "name");
             let input = case_units(case, "input_units");
             let expected = case_units(case, "expected_units");
-            assert_eq!(normalize_units(&input), expected, "wide_cases/{name}");
+            assert_eq!(
+                normalize_units(&input).expect("wide case is not rejected"),
+                expected,
+                "wide_cases/{name}"
+            );
         }
     }
 
     #[test]
-    fn top_with_trailing_line_comment_unchanged() {
-        for input in [
-            "SELECT TOP 3 a FROM t -- note",
-            "SELECT TOP 3 a FROM t -- note\n",
-            "SELECT TOP (3) a FROM t -- note\n",
-        ] {
-            assert_eq!(ansi_roundtrip(input), input, "{input:?}");
+    fn rejection_cases_reject_with_the_exact_construct_and_message() {
+        let golden = golden();
+        for case in golden["rejections"]["cases"]
+            .as_array()
+            .expect("rejections.cases is an array")
+        {
+            let name = case_str(case, "name");
+            let input = case_str(case, "input");
+            let construct = case_str(case, "construct");
+            let bytes = crate::platform::encode_ansi(input);
+            let rejection = normalize_ansi(&bytes).unwrap_err();
+            assert_eq!(rejection.construct(), construct, "{name}");
+            assert_eq!(
+                rejection.message(),
+                format!("T-SQL-only construct rejected by host SQL normalization: {construct}"),
+                "{name}"
+            );
         }
     }
 
     #[test]
-    fn top_before_option_or_for_clause_unchanged() {
-        for input in [
-            "SELECT TOP 3 a FROM t OPTION (RECOMPILE)",
-            "SELECT TOP 3 a FROM t FOR JSON PATH",
-            "SELECT TOP (3) a FROM t FOR XML PATH('x')",
-        ] {
-            assert_eq!(ansi_roundtrip(input), input, "{input:?}");
+    fn wide_rejection_cases_reject_without_a_string_round_trip() {
+        let golden = golden();
+        for case in golden["rejections"]["wide_cases"]
+            .as_array()
+            .expect("rejections.wide_cases is an array")
+        {
+            let name = case_str(case, "name");
+            let input = case_units(case, "input_units");
+            let construct = case_str(case, "construct");
+            let rejection = normalize_units(&input).unwrap_err();
+            assert_eq!(rejection.construct(), construct, "{name}");
         }
     }
 
     #[test]
-    fn top_with_except_or_intersect_unchanged() {
-        for input in [
-            "SELECT TOP 3 a FROM t EXCEPT SELECT a FROM u",
-            "SELECT TOP 3 a FROM t INTERSECT SELECT a FROM u",
+    fn non_plain_top_rejects_instead_of_passing_through() {
+        for (input, construct) in [
+            ("SELECT TOP 3 a FROM t -- note", "TOP not plain"),
+            ("SELECT TOP 3 a FROM t -- note\n", "TOP not plain"),
+            ("SELECT TOP (3) a FROM t -- note\n", "TOP not plain"),
+            ("SELECT TOP 3 a FROM t OPTION (RECOMPILE)", "TOP not plain"),
+            ("SELECT TOP 3 a FROM t FOR JSON PATH", "TOP not plain"),
+            ("SELECT TOP (3) a FROM t FOR XML PATH('x')", "TOP not plain"),
+            (
+                "SELECT TOP 3 a FROM t EXCEPT SELECT a FROM u",
+                "TOP in UNION",
+            ),
+            (
+                "SELECT TOP 3 a FROM t INTERSECT SELECT a FROM u",
+                "TOP in UNION",
+            ),
         ] {
-            assert_eq!(ansi_roundtrip(input), input, "{input:?}");
+            let bytes = crate::platform::encode_ansi(input);
+            let rejection = normalize_ansi(&bytes).unwrap_err();
+            assert_eq!(rejection.construct(), construct, "{input:?}");
+        }
+    }
+
+    #[test]
+    fn function_calls_reject_instead_of_passing_through() {
+        for (input, construct) in [
+            ("SELECT GETDATE()", "GETDATE call"),
+            ("SELECT {fn GETDATE()}", "GETDATE call"),
+            ("SELECT ISNULL(a, 0) FROM t", "ISNULL call"),
+        ] {
+            let bytes = crate::platform::encode_ansi(input);
+            let rejection = normalize_ansi(&bytes).unwrap_err();
+            assert_eq!(rejection.construct(), construct, "{input:?}");
         }
     }
 

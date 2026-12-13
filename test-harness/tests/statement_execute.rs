@@ -15,7 +15,7 @@ const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 const CUSTOMER_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
 const TWO_COLUMN_QUERY: &[u8] = b"select customer_id, name from customers order by customer_id\0";
 const EMPTY_RESULT_QUERY: &[u8] = b"select customer_id from customers where 1 = 0\0";
-const NON_QUERY: &[u8] = b"set nocount on\0";
+const NON_QUERY: &[u8] = b"create table row_count_temp (id int not null, name varchar(20) null)\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();

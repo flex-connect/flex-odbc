@@ -1957,11 +1957,12 @@ statements now reject, so the mock's exact-text catalog cannot keep them.
   (`fixture_pairs_are_unique_and_referenced`,
   `mock_catalog_matches_the_pair_normalized_text`) red until the coder updates
   them.
-- Remove the 26 demoted names from `replayable_scenarios_are_the_expected_set`
+- Remove the 25 demoted names from `replayable_scenarios_are_the_expected_set`
   in `test-harness/src/function_baseline_replay.rs` (the fixture commit adds
   only the `PENDING_REPLAY` rows, so that test and
   `explicit_pending_entries_still_fail_replay` are red until the rejection
-  lands).
+  lands). `get_data_default_guid_deviation` was already pending for its capture
+  deviation, so it is not in that list and gains no second entry.
 - Update the ABI and harness tests that feed now-rejected SQL through the host:
   `sdk/abi-tests/tests/statement.rs` uses `set nocount on`, `0x0001ff`,
   `uniqueidentifier`, and `SELECT TOP 3 a FROM t`;
@@ -2005,9 +2006,12 @@ intended test-first order.
   lands: `SQL_ERROR`/`HYC00` on both widths of `SQLExecDirect`, `SQLPrepare`,
   and `SQLNativeSql`; the mock report gains no data-request line
   (`MOCK_SIDECAR_REPORT` unchanged), and `SQLNativeSql`/`W` writes no output.
-- **`PENDING_REPLAY` additions (26).** Each is already `replay == "flex"` and
-  `portability == "portable"`; each is added with the one-line reason
-  `interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)`:
+- **`PENDING_REPLAY` additions (25).** Each new name is already
+  `replay == "flex"` and `portability == "portable"`; each is added with the
+  one-line reason
+  `interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)`.
+  `get_data_default_guid_deviation` is already pending for its capture
+  deviation, so it keeps that single entry instead of gaining a second one:
   - `set nocount on` (14): `num_result_cols_after_non_query`,
     `describe_col_after_non_query`, `col_attribute_count_after_non_query`,
     `col_attribute_after_non_query`, `row_count_after_non_query`,
@@ -2016,11 +2020,12 @@ intended test-first order.
     `get_data_executed_no_result`, `num_result_cols_after_prepare_non_query`,
     `execute_after_exec_direct_non_query`, `execute_non_query_twice`,
     `row_count_after_execute_non_query`.
-  - `0x`/`uniqueidentifier` (8): `get_data_default_targets`,
-    `get_data_default_guid_deviation`, `get_data_binary_target`,
+  - `0x`/`uniqueidentifier` (8 affected; 7 newly listed):
+    `get_data_default_targets`, `get_data_binary_target`,
     `get_data_binary_to_character`, `get_data_guid_target`,
     `bind_col_binary_target`, `bind_col_binary_to_char`,
-    `bind_col_guid_target`.
+    `bind_col_guid_target`; `get_data_default_guid_deviation` was already
+    pending for its capture deviation.
   - `#` temp tables (4): `row_count_after_insert`, `row_count_after_delete`,
     `row_count_after_zero_row_update`, `row_count_after_zero_row_delete`.
 
