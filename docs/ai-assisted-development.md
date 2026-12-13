@@ -186,15 +186,23 @@ locked execution transitions. A denial from the permission system is a
 question for the operator, never something to route around through another
 agent or a shell script.
 
+**Early PR submit.** When the architect checkpoints `implemented`, the runner
+pushes the branch and opens (or finds) the PR immediately, while the reviewer is
+still reviewing the local commit range. CI and review run in parallel. The PR
+is not the review surface and is not merged early: the reviewer reads the local
+range (for example `fixture..implementation`), reports to the architect, and
+the runner updates the same PR after any review fix. Merge still waits for
+`reviewed` plus a green check rollup.
+
 Stage ladder for one task:
 
 | Stage | Meaning |
 |---|---|
 | `fixture` | Spec work in progress; no implementation yet. |
 | `fixture_committed` | Spec and baselines are frozen. Implementation may start. |
-| `implemented` | Code and tests committed; review starting. |
-| `reviewed` | Review findings resolved or explicitly deferred; gate is green. |
-| `pr_open` | Branch pushed, PR open, checks running. |
+| `implemented` | Code and tests committed; review starting. The runner may open the PR early so CI runs during review. |
+| `reviewed` | Review findings resolved or explicitly deferred; gate is green; delivery may start. |
+| `pr_open` | Delivery stage: the branch is being delivered; the PR may already have been opened early. |
 | `merged` / `done` | PR merged or the task closed. |
 
 ## 5. Specification is the contract
