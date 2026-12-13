@@ -190,11 +190,11 @@ fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Resu
         ));
     }
 
-    for (index, expected_name) in case.columns.iter().enumerate() {
+    for (index, expected_column) in case.columns.iter().enumerate() {
         let column = u16::try_from(index + 1).unwrap_or(u16::MAX);
         let step = format!("SQLDescribeCol({}, {column})", case.name);
         let described = manager.describe_col(handle, column, NAME_BUFFER_LENGTH);
-        check_described(manager, &step, handle, &described, expected_name)?;
+        check_described(manager, &step, handle, &described, &expected_column.name)?;
     }
 
     let step = format!("SQLColAttribute(SQL_DESC_COUNT, {})", case.name);
@@ -207,7 +207,8 @@ fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Resu
         ));
     }
 
-    for (index, expected_name) in case.columns.iter().enumerate() {
+    for (index, expected_column) in case.columns.iter().enumerate() {
+        let expected_name = expected_column.name.as_str();
         let column = u16::try_from(index + 1).unwrap_or(u16::MAX);
 
         let step = format!("SQLColAttribute(SQL_DESC_NAME, {}, {column})", case.name);
@@ -238,7 +239,8 @@ fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Resu
 
     let step = format!("SQLGetData({})", case.name);
     let rows = read_text_rows(manager, &stmt, expected, case.expected.len())?;
-    compare_rows(&rows, &case.expected, case.ordered)
+    let expected_rows = expected_text_rows(case)?;
+    compare_rows(&rows, &expected_rows, case.ordered)
         .map_err(|error| Failure::mismatch(&step, error))?;
 
     Ok(())
@@ -270,7 +272,8 @@ fn check_wide_case(
         ));
     }
 
-    for (index, expected_name) in case.columns.iter().enumerate() {
+    for (index, expected_column) in case.columns.iter().enumerate() {
+        let expected_name = expected_column.name.as_str();
         let column = u16::try_from(index + 1).unwrap_or(u16::MAX);
         let (units, _) = wide_lengths(expected_name);
 
@@ -453,8 +456,8 @@ fn check_get_data_truncation(
             format!("expected a warning then SQL_SUCCESS, got {calls:?}"),
         ));
     }
-    let expected = &case.expected[0][1];
-    if text != *expected {
+    let expected = expected_cell(case, 0, 1)?;
+    if text != expected {
         return Err(Failure::mismatch(
             step,
             format!("expected {expected:?}, got {text:?}"),
@@ -509,7 +512,7 @@ fn check_bound_truncation(
         ));
     }
 
-    let expected = &case.expected[0][1];
+    let expected = expected_cell(case, 0, 1)?;
     let expected_bytes = expected.len() as SQLLEN;
     if indicator != expected_bytes {
         return Err(Failure::mismatch(
@@ -562,8 +565,8 @@ fn check_wide_truncation(
             format!("expected a warning then SQL_SUCCESS, got {calls:?}"),
         ));
     }
-    let expected = &case.expected[0][1];
-    if text != *expected {
+    let expected = expected_cell(case, 0, 1)?;
+    if text != expected {
         return Err(Failure::mismatch(
             step,
             format!("expected {expected:?}, got {text:?}"),
@@ -701,7 +704,8 @@ fn check_mixed_binding(
         }
     }
 
-    compare_rows(&rows, &case.expected, case.ordered)
+    let expected_rows = expected_text_rows(case)?;
+    compare_rows(&rows, &expected_rows, case.ordered)
         .map_err(|error| Failure::mismatch("SQLFetch(customer_types, mixed)", error))
 }
 
@@ -1038,11 +1042,47 @@ fn fixed_indicator_problem(target_type: SQLSMALLINT, indicator: SQLLEN) -> Optio
         .then(|| format!("expected an indicator of {size}, got {indicator}"))
 }
 
+/// The checked-in capture is v1, so every expected cell is present as text.
+fn expected_text_rows(case: &QueryCase) -> Result<Vec<Vec<String>>, Failure> {
+    case.expected
+        .iter()
+        .enumerate()
+        .map(|(row_index, row)| {
+            row.iter()
+                .enumerate()
+                .map(|(column_index, cell)| {
+                    cell.clone().ok_or_else(|| {
+                        Failure::mismatch(
+                            format!("query baseline '{}'", case.name),
+                            format!(
+                                "row {row_index}, column {column_index} is NULL; the --dm tier expects text"
+                            ),
+                        )
+                    })
+                })
+                .collect()
+        })
+        .collect()
+}
+
+fn expected_cell(case: &QueryCase, row: usize, column: usize) -> Result<&str, Failure> {
+    case.expected
+        .get(row)
+        .and_then(|cells| cells.get(column))
+        .and_then(|cell| cell.as_deref())
+        .ok_or_else(|| {
+            Failure::mismatch(
+                format!("query baseline '{}'", case.name),
+                format!("no text cell at row {row}, column {column}"),
+            )
+        })
+}
+
 /// The first query case whose SQL and column names are ASCII.
 fn ascii_query_case(cases: &[QueryCase]) -> Option<&QueryCase> {
-    cases
-        .iter()
-        .find(|case| case.sql.is_ascii() && case.columns.iter().all(|name| name.is_ascii()))
+    cases.iter().find(|case| {
+        case.sql.is_ascii() && case.columns.iter().all(|column| column.name.is_ascii())
+    })
 }
 
 /// Fixed-target doubles compare through the baseline numeric tolerance.
@@ -1071,8 +1111,16 @@ mod tests {
             name: name.to_owned(),
             sql: sql.to_owned(),
             ordered: true,
-            columns: columns.iter().map(|column| (*column).to_owned()).collect(),
+            columns: columns
+                .iter()
+                .map(|column| crate::query_baselines::QueryColumn {
+                    name: (*column).to_owned(),
+                    metadata: None,
+                })
+                .collect(),
             expected: Vec::new(),
+            read_as: crate::query_baselines::ReadMode::Char,
+            parameters: Vec::new(),
         }
     }
 
