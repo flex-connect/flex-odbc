@@ -365,6 +365,44 @@ function Get-ArchitectBlockReason($Task) {
     ''
 }
 
+# A blocked task is still scheduler-blocked, but the display should distinguish
+# recovery-in-progress from a block that needs the operator. The persisted
+# `status` stays `blocked`; only the display string changes.
+function Get-TaskDisplayState($Task) {
+    $status = [string]$Task.status
+    if ($status -ne 'blocked') { return $status }
+    $lastError = [string]$Task.last_error
+    if ($lastError -match '^operator block:' -or
+        $lastError -match '^triage (escalate|skip|defer)' -or
+        $lastError -match 'architect needs human input') {
+        return 'blocked (operator)'
+    }
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        $entries = @($Task.progress)
+        for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+            $entry = $entries[$i]
+            if ([string]$entry.event -eq 'triage') {
+                if ([string]$entry.detail -match '^triage (escalate|skip|defer)') { return 'blocked (operator)' }
+                break
+            }
+            if ([string]$entry.event -eq 'triage-invalid') { break }
+        }
+    }
+    'blocked (triaging)'
+}
+
+function Get-TaskStatusColor($Task) {
+    switch (Get-TaskDisplayState $Task) {
+        'blocked (operator)' { return 'Red' }
+        'blocked (triaging)' { return 'Yellow' }
+        'claimed' { return 'Green' }
+        default {
+            if ([string]$Task.status -ne 'done' -and $Task.last_error) { return 'Yellow' }
+            return $null
+        }
+    }
+}
+
 function Get-ReviewFixActor([string]$Detail) {
     if ($Detail -match '(?i)\b(task-coder|odbc-coder|coder)\b') { return 'coder' }
     if ($Detail -match '(?i)\barchitect\b') { return 'architect' }
@@ -894,12 +932,24 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     if (-not $ChangedPaths -or $ChangedPaths.Count -eq 0) { return 'the fix changed no files' }
     # The gate result is verified by the runner on the committed tip, not
     # trusted from the child.
-    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/', '.github/workflows/', 'scripts/')
+    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/', '.github/workflows/')
+    $taskTouches = @(Get-TaskTouches $Task)
     foreach ($path in @($ChangedPaths)) {
         $normalized = ([string]$path).Trim() -replace '\\', '/'
         foreach ($prefix in $forbidden) {
             if ($normalized -eq $prefix.TrimEnd('/') -or $normalized.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
                 return ('fix touches a forbidden path: {0}' -f $path)
+            }
+        }
+        # A tooling task may declare a scripts/ path in touches; a normal
+        # task may not silently edit scripts/.
+        if ($normalized.StartsWith('scripts/', [StringComparison]::OrdinalIgnoreCase)) {
+            $declared = $false
+            foreach ($touch in $taskTouches) {
+                if (Test-PathPrefixOverlap $normalized $touch) { $declared = $true; break }
+            }
+            if (-not $declared) {
+                return ('fix touches a scripts/ path outside the task touches: {0}' -f $path)
             }
         }
     }
@@ -2714,6 +2764,10 @@ function Get-CodeQlAlertLocationClass {
     while ($path.StartsWith('./')) { $path = $path.Substring(2) }
     if ($Line -le 0) { return 'ambiguous' }
     if ($path -like 'test-harness/tests/*' -or $path -like 'sdk/abi-tests/tests/*') { return 'test' }
+    # Standing 2026-12-13 approval: the perf tool's serve() error path logs an
+    # internal error message, not a credential. Only this rule/location is
+    # approved; any other rule in this file still needs human triage.
+    if ($path -eq 'tools/perf/src/lib.rs') { return 'perf-tool' }
     if ($path -notlike 'sdk/*') { return 'ambiguous' }
     if ($path -notlike '*.rs') { return 'shipped' }
     if (-not $ReadFile) { return 'ambiguous' }
@@ -2754,9 +2808,10 @@ function Get-CodeQlOnlyFailure($Rollup) {
     [pscustomobject]@{ Name = $name; Check = $check }
 }
 
-# Pure decision for the standing 2026-12-12 approval: dismiss every open alert
-# only when every one is a dismissible test-only rule, attributable to this PR,
-# and provably test-only. Any refusal leaves Dismiss empty.
+# Pure decision for the standing approvals: dismiss every open alert only when
+# every one is a dismissible rule, attributable to this PR, and either provably
+# test-only (2026-12-12) or the approved perf-tool false positive (2026-12-13).
+# Any refusal leaves Dismiss empty.
 function Get-CodeQlDismissalDecision {
     param(
         [object[]]$Alerts,
@@ -2796,6 +2851,13 @@ function Get-CodeQlDismissalDecision {
         switch ($class) {
             'test' {
                 $dismiss.Add([pscustomobject]@{ Number = $number; Rule = $rule; Path = $path; Line = $line })
+            }
+            'perf-tool' {
+                if ($rule -eq 'rust/cleartext-logging') {
+                    $dismiss.Add([pscustomobject]@{ Number = $number; Rule = $rule; Path = $path; Line = $line })
+                } else {
+                    $refusals.Add(("alert #{0} ({1}) is not the approved perf-tool false positive at {2}" -f $number, $rule, $where))
+                }
             }
             'shipped' {
                 $refusals.Add(("alert #{0} ({1}) is in shipped code at {2}" -f $number, $rule, $where))
@@ -2856,8 +2918,13 @@ function Invoke-CodeQlAlertDismissal {
     if (-not $DismissAlert) {
         $DismissAlert = {
             param($Alert)
-            $reason = 'dismissed_reason=used in tests'
-            $comment = 'dismissed_comment=Test-only CodeQL alert dismissed by PR delivery under the standing operator approval of 2026-12-12.'
+            $perfTool = ([string]$Alert.Path -eq 'tools/perf/src/lib.rs')
+            $reason = if ($perfTool) { 'dismissed_reason=false positive' } else { 'dismissed_reason=used in tests' }
+            $comment = if ($perfTool) {
+                'dismissed_comment=Perf-tool CodeQL cleartext-logging false positive dismissed by PR delivery under the standing operator approval of 2026-12-13.'
+            } else {
+                'dismissed_comment=Test-only CodeQL alert dismissed by PR delivery under the standing operator approval of 2026-12-12.'
+            }
             $raw = @(gh api -X PATCH (Get-CodeQlAlertDismissUrl $Alert.Number) `
                     -f state=dismissed -f $reason -f $comment 2>&1)
             [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Message = ((@($raw) -join ' ').Trim()) }
@@ -4040,7 +4107,7 @@ Generated by the task queue.
                     throw ('tooling fix PR #{0} refused: {1}' -f $prNumber, $why)
                 }
                 $diffText = @(gh pr diff $prNumber 2>$null) -join "`n"
-                foreach ($pattern in @('dismissibleRules =', 'standing operator approval of 2026-12-12')) {
+                foreach ($pattern in @('dismissibleRules =', 'standing operator approval of 2026-12-12', 'standing operator approval of 2026-12-13')) {
                     if ($diffText -match [regex]::Escape($pattern)) {
                         throw ('tooling fix PR #{0} refused: it changes the CodeQL dismissal policy ({1})' -f $prNumber, $pattern)
                     }
@@ -4569,7 +4636,7 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         $ordered = Get-DependencyOrder $laneTasks
         for ($i = 0; $i -lt $ordered.Count; $i++) {
             $task = $ordered[$i]
-            $status = if ($task.status) { [string]$task.status } else { 'pending' }
+            $status = Get-TaskDisplayState $task
             $stage = if ($task.stage) { [string]$task.stage } else { '-' }
             $attempts = if ($null -ne $task.attempts) { [int]$task.attempts } else { 0 }
             $lines.Add(('  [{0}] {1}  stage {2}  attempts {3}' -f $status, $task.id, $stage, $attempts))
@@ -5737,14 +5804,16 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'Harness: mirror' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*reviewed commit*') 'combined-replay-fix' 'amending a reviewed commit is refused'
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'fix: other' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*exactly one fix commit*') 'combined-replay-fix' 'multiple fix commits are refused'
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('other') @('sdk/a.rs') $true $true $true $true) -like '*missing*') 'combined-replay-fix' 'a replay that drops a reviewed subject is refused'
-    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('scripts/x.ps1') $true $true $true $true) -like '*forbidden path*') 'combined-replay-fix' 'a fix touching a forbidden path is refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('scripts/x.ps1') $true $true $true $true) -like '*outside the task touches*') 'combined-replay-fix' 'an undeclared scripts/ path is refused'
     Write-Host 'PASS combined-replay-fix'
 
     # --- triage-fix-gate ---------------------------------------------------
     $fixTask = [pscustomobject]@{ id = 'fix1'; branch = 'feat/x'; stage = 'pr_open' }
     $fixVerdict = [pscustomobject]@{ Action = 'fix'; Commit = 'abc1234'; Gate = 'gate.ps1 pass'; Reason = 'r'; Evidence = 'e' }
     Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) '' 'triage-fix-gate' 'a verified clean fix is allowed'
-    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('scripts/queue-runner.ps1') $true $true) -like 'fix touches a forbidden path*') 'triage-fix-gate' 'a scripts/ fix is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('scripts/queue-runner.ps1') $true $true) -like 'fix touches a scripts/ path outside the task touches*') 'triage-fix-gate' 'an undeclared scripts/ fix is refused'
+    $toolingFix = [pscustomobject]@{ id = 'fix2'; branch = 'fix/x'; stage = 'pr_open'; touches = @('scripts/test-dm.ps1') }
+    Assert-TlEqual (Get-TriageFixRefusal $toolingFix $fixVerdict 'old' 'abc1234' @('scripts/test-dm.ps1') $true $true) '' 'triage-fix-gate' 'a scripts/ path declared in touches is allowed'
     $fixtureFix = [pscustomobject]@{ id = 'fix0'; branch = 'feat/x'; stage = 'fixture' }
     Assert-TlTrue ((Get-TriageFixRefusal $fixtureFix $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) -like 'not a delivery-stage*') 'triage-fix-gate' 'a fixture-stage fix is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'old' @('sdk/a.rs') $true $true) -like '*nothing changed*') 'triage-fix-gate' 'an unchanged tip is refused'
@@ -5908,6 +5977,25 @@ function Invoke-ToolingSelfTests {
     $normalTask = [pscustomobject]@{ progress = @([pscustomobject]@{ event = 'reviewed'; detail = 'reviewed' }) }
     Assert-TlEqual (Get-ArchitectBlockReason $normalTask) '' 'architect-block' 'a normal trailing event is not a block'
     Write-Host 'PASS architect-block'
+
+    # --- display-state ------------------------------------------------------
+    $bt = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed for PR #1'; progress = @([pscustomobject]@{ event = 'checks-failed'; detail = 'x' }) }
+    Assert-TlEqual (Get-TaskDisplayState $bt) 'blocked (triaging)' 'display-state' 'a blocked task awaiting triage is triaging'
+    Assert-TlEqual (Get-TaskStatusColor $bt) 'Yellow' 'display-state' 'triaging is yellow'
+    $bt.last_error = 'triage escalate: needs an operator security decision'
+    Assert-TlEqual (Get-TaskDisplayState $bt) 'blocked (operator)' 'display-state' 'an escalated task is operator-blocked'
+    Assert-TlEqual (Get-TaskStatusColor $bt) 'Red' 'display-state' 'operator block is red'
+    $btTriage = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed'; progress = @([pscustomobject]@{ event = 'triage'; detail = 'triage escalate: x' }) }
+    Assert-TlEqual (Get-TaskDisplayState $btTriage) 'blocked (operator)' 'display-state' 'a trailing escalated triage event is operator-blocked'
+    $btOperator = [pscustomobject]@{ status = 'blocked'; last_error = 'operator block: x'; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $btOperator) 'blocked (operator)' 'display-state' 'an operator block is operator-blocked'
+    $pending = [pscustomobject]@{ status = 'pending'; last_error = 'checks failed'; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $pending) 'pending' 'display-state' 'a pending task keeps its status'
+    Assert-TlEqual (Get-TaskStatusColor $pending) 'Yellow' 'display-state' 'a pending task with an error is yellow'
+    $claimed = [pscustomobject]@{ status = 'claimed'; last_error = $null; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $claimed) 'claimed' 'display-state' 'a claimed task keeps its status'
+    Assert-TlEqual (Get-TaskStatusColor $claimed) 'Green' 'display-state' 'a claimed task is green'
+    Write-Host 'PASS display-state'
 
     # --- checkpoint-notes --------------------------------------------------
     $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'fixture'; notes = $null }
@@ -6089,6 +6177,19 @@ function Invoke-ToolingSelfTests {
     $alerts = @((New-CqAlert 22 'rust/hard-coded-cryptographic-value' 'sdk/abi-tests/tests/statement.rs' 12))
     $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
     Assert-TlEqual @($decision.Dismiss).Count 1 'delivery-codeql-dismissal' 'a test-only hard-coded cryptographic value is dismissed'
+
+    Assert-TlEqual (Get-CodeQlAlertLocationClass -Path 'tools/perf/src/lib.rs' -Line 55 -ReadFile $cqRead) 'perf-tool' 'delivery-codeql-dismissal' 'the approved perf-tool path is classified'
+    $alerts = @((New-CqAlert 40 'rust/cleartext-logging' 'tools/perf/src/lib.rs' 55))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 1 'delivery-codeql-dismissal' 'the approved perf-tool false positive is dismissed'
+    Assert-TlEqual @($decision.Refusals).Count 0 'delivery-codeql-dismissal' 'the approved perf-tool false positive refuses nothing'
+    $alerts = @((New-CqAlert 41 'rust/hard-coded-cryptographic-value' 'tools/perf/src/lib.rs' 55))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'another rule in the perf tool is refused'
+    Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('not the approved perf-tool')) 'delivery-codeql-dismissal' 'the perf-tool refusal names the rule'
+    $alerts = @((New-CqAlert 42 'rust/cleartext-logging' 'tools/other/src/lib.rs' 55))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'another tools path is not approved'
 
     foreach ($ambiguous in @(
             @{ Label = 'line 0'; Alert = (New-CqAlert 31 'rust/cleartext-logging' 'sdk/src/test_only.rs' 0) },
@@ -6661,14 +6762,9 @@ if ($Status) {
         $printed = $true
         $laneText = if ($task.PSObject.Properties['queue'] -and $null -ne $task.queue) { [string]$lane } else { "$lane (absent)" }
         $pr = if ($task.pr) { $task.pr } else { 'none' }
-        $line = ('{0} - {1}/{2} - lane {3} - attempts {4} - pr {5} - {6}' -f $task.id, $task.status, $task.stage, $laneText, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
-        $color = switch ($task.status) {
-            'claimed' { 'Green' }
-            'blocked' { 'Red' }
-            default {
-                if ($task.status -ne 'done' -and $task.last_error) { 'Yellow' } else { $null }
-            }
-        }
+        $display = Get-TaskDisplayState $task
+        $line = ('{0} - {1}/{2} - lane {3} - attempts {4} - pr {5} - {6}' -f $task.id, $display, $task.stage, $laneText, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
+        $color = Get-TaskStatusColor $task
         if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
     }
     if (-not $printed) {

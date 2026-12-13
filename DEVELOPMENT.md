@@ -488,10 +488,30 @@ created.
 present after that cleanup. `-SetupSmoke` keeps the interactive
 `SystemRoot\System32\odbcad32.exe` Test-button flow unchanged; it rejects the
 32-bit SysWOW64 administrator and verifies that no DSN was left behind.
-`-SelfTest` runs an unprivileged self-test of the HKCU provisioning/cleanup
-path against a throwaway `HKCU\SOFTWARE\FlexOdbcTests` root and asserts the
-pre-run registry state is restored; it never writes `HKLM`, launches
+`-SelfTest` runs an unprivileged self-test of the provisioning helpers and the
+persistent state path: it mints and validates persistent material, round-trips
+`provisioning.json`, parses endpoints, resolves a fake registration, rebinds the
+mock sidecar on a fixed loopback port, and asserts the real `HKCU`/`HKLM` ODBC
+trees are state-for-state unchanged. It never writes `HKLM`, launches
 `odbcad32.exe`, or touches the real `ODBC.INI` tree.
+For a non-elevated local lane, `-Persist` (elevated, provisioning-only) writes a
+persistent per-worktree registration once: a ~365-day self-signed
+`localhost`/`127.0.0.1` certificate, key, and token under
+`%LOCALAPPDATA%\flex-odbc-dm\<DriverName>\`, a free loopback port recorded in
+`provisioning.json`, and the same HKLM driver values and HKCU DSN tree
+`-Provision` writes. The lane then runs the script without `-Provision`; it
+auto-detects the state file, treats the registration as read-only input, starts
+the mock sidecar on the recorded port with the persisted material, and injects
+the persisted certificate through the `test-trust-roots` seam. It never writes
+the registration and never starts a server without persisting material.
+`-VerifyCleanup` in this mode checks only per-run resources. `-Unpersist`
+(elevated) removes exactly what `-Persist` recorded, state file last. Rotation
+is `-Unpersist` then `-Persist`; the lane fails once the certificate is within a
+day of expiry. `-SetupSmoke` is unavailable while persistent provisioning
+exists, because `odbcad32.exe` cannot trust the self-signed certificate. A
+concurrent worktree must use a distinct `-DriverName`/`-DsnName`, because the
+HKLM driver key is global per name even though the recorded paths are
+per-worktree.
 The `abi-test` job runs `.\scripts\build-sdk.ps1` and then
 `.\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup` at the end on a
 GitHub-hosted `windows-latest` runner; the E2E job runs the same script with
@@ -910,6 +930,28 @@ over the DM. The small required `dm-tier` gate job preserves the
 and fails unless `changes`, `build`, `test`, and `abi_test` all succeed or
 skip.
 
+For a non-elevated local lane, run the script once with `-Persist` from an
+elevated shell to write a per-worktree persistent registration: the driver
+values, the `ODBC Drivers` value, the HKCU user DSN, and a persistent
+`%LOCALAPPDATA%\flex-odbc-dm\<DriverName>\` state directory holding a ~365-day
+self-signed `localhost`/`127.0.0.1` certificate, its key, a token, and
+`provisioning.json` with the free loopback port. The lane then runs
+`.\scripts\test-dm.ps1 -RequireRun` without elevation and without `-Provision`.
+Auto-detection sees the state file, validates it and the recorded files against
+the staged paths and the registration, treats the registration as read-only
+input, starts the mock sidecar on the recorded fixed port (with a bounded
+rebind retry for a listener still closing from the prior run) under the
+persisted certificate/key/token, injects the persisted certificate through the
+`test-trust-roots` seam, and reaps the server and per-run logs in `finally`. It
+writes no registry key. The state is per worktree because the recorded DLL paths
+point into that worktree; the HKLM key is global per `-DriverName`, so
+concurrent worktrees pass distinct names. The lane fails once the certificate is
+within a day of expiry; rotate with `-Unpersist` then `-Persist`, which also
+picks a new port and token. `-Unpersist` (elevated) removes exactly what
+`-Persist` recorded, and refuses to touch a registration that no longer matches
+the record. `-SetupSmoke` fails while persistent provisioning exists, because
+`odbcad32.exe` cannot trust the self-signed certificate.
+
 ### Running
 
 ```powershell
@@ -939,10 +981,13 @@ cargo +nightly fuzz run config                                 # fuzz the ODBCIN
 .\scripts\cleanup-local.ps1 -WhatIf                            # preview leftover worktree/target cleanup; no destructive action
 .\scripts\cleanup-local.ps1 -Register                          # re-register from the primary main checkout, then clean up
 .\scripts\test-dm.ps1                                          # DM lifecycle + query coverage against an already-provisioned DSN
+.\scripts\test-dm.ps1 -Persist                                 # one-time persistent provisioning for this worktree (elevated)
+.\scripts\test-dm.ps1 -RequireRun                              # non-elevated lane against the persistent registration
+.\scripts\test-dm.ps1 -Unpersist                               # remove the persistent provisioning (elevated)
 .\scripts\test-dm.ps1 -Provision                               # create the missing HKLM driver and HKCU DSN (elevated), run, clean up
 .\scripts\build-sdk.ps1; .\scripts\test-dm.ps1 -Provision -RequireRun -VerifyCleanup   # the DM sequence CI's abi job runs at the end
 .\scripts\test-dm.ps1 -SetupSmoke                              # interactive odbcad32 Test-button smoke (local only)
-.\scripts\test-dm.ps1 -SelfTest                                # unprivileged HKCU provisioning/cleanup self-test
+.\scripts\test-dm.ps1 -SelfTest                                # unprivileged provisioning/state self-test
 dotnet run --project tools\sqlserver-baseline -c Release -- all   # re-capture both baselines
 ```
 
