@@ -143,7 +143,7 @@ jobs:
         run: cargo fmt --all -- --check
 
       - name: Lint
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        run: cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
 
       - name: Build driver
         run: cargo build --release -p flex-odbc

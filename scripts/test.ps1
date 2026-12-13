@@ -213,7 +213,7 @@ function Invoke-TestTiers {
     param([string]$RepoRoot, [int]$Throttle)
 
     Write-Host "Compiling all test targets..." -ForegroundColor Cyan
-    cargo test -q --workspace --no-run
+    cargo test -q --workspace --exclude flex-odbc-perf --no-run
     if ($LASTEXITCODE -ne 0) {
         throw "cargo test --workspace --no-run failed with exit code $LASTEXITCODE"
     }
@@ -460,7 +460,7 @@ try {
         } else {
             # cargo -q already forwards --quiet to libtest. A second -q after --
             # fails with "Option 'quiet' given more than once" on this toolchain.
-            cargo test -q --workspace -- --test-threads=1
+            cargo test -q --workspace --exclude flex-odbc-perf -- --test-threads=1
             if ($LASTEXITCODE -ne 0) {
                 throw "cargo test failed with exit code $LASTEXITCODE"
             }

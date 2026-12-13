@@ -35,6 +35,8 @@ test-harness/              shared harness (lib + CLI) and SDK conformance tests
 tools/sqlserver-baseline/  captures query and function baselines from SQL Server
 tools/client-simulator/ extracts a compact fixture from an ODBC DM trace and
                            replays it against flex-odbc (direct or DM mode)
+tools/perf/                flex-odbc-perf benchmark (workspace member excluded
+                           from the default gate; see ADR 0016)
 sdk/abi-tests/             loads the built DLL and checks the C ABI (SDK)
 setup/                     flex_odbc_setup.dll: ConfigDSN/ConfigDSNW over the SDK setup engine, with the Win32 confirmation adapter
 samples/                   sidecar samples, each with its own source and tests
@@ -575,6 +577,24 @@ pre-registered DSN; the `E2E tests` job provisions one with
 `scripts/test-dm.ps1 -ClientSimulator` and replays the Import fixture with
 `--sample-sql --strict`. Run the crate tests with
 `cargo test -p client-simulator -- --test-threads=1`.
+
+The performance benchmark (`tools/perf`, package `flex-odbc-perf`, ADR 0016)
+is a workspace member excluded from the default gate. `--local` times the
+host-local hot paths over an in-process mock setup: it installs one all-types
+buffered page through the SDK's public handle surface and drives the real ANSI
+entrypoints (`SQLFetch`, `SQLGetData`, `SQLBindCol`, descriptors, metadata,
+diagnostics) with no sidecar and no IPC. Each phase reports p50/p95/p99 and
+throughput in a machine-tagged JSON report. `scripts/perf.ps1` is report-only
+by default; `-Compare <baseline.json>` adds a comparison and `-Enforce` makes a
+p95 regression beyond the baseline's carried tolerance (50% provisional) exit
+3. Local runs never tune the CI baselines; the CI `perf` job is the
+authoritative gate. Run the crate's tests explicitly:
+
+```powershell
+cargo test -p flex-odbc-perf
+cargo run -q -p flex-odbc-perf -- --local
+.\scripts\perf.ps1
+```
 
 - The SDK conformance test (`test-harness/tests`) runs that scenario against the
   mock with its report/pid assertions, then covers `fail`, `close`, `garbage`,
