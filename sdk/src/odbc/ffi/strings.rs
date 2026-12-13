@@ -60,19 +60,19 @@ pub(super) unsafe fn read_string(
     Ok(decode_ansi(&bytes))
 }
 
-/// Read a wide length/pointer pair from the application.
+/// Read a wide length/pointer pair from the application as raw `SQLWCHAR`
+/// units.
 ///
 /// The length is a `SQLWCHAR` (16-bit unit) count, per the Unicode entrypoint
 /// convention. `SQL_NTS` scans to the first NUL unit, bounded; any other
 /// negative length is `DriverError::InvalidLength`. A null pointer is an empty
-/// string. The units are decoded as UTF-16LE; lone surrogates follow the host's
-/// lossy convention.
-pub(super) unsafe fn read_wide_string(
+/// slice.
+pub(super) unsafe fn read_wide_units(
     pointer: *const SQLWCHAR,
     length: SQLINTEGER,
-) -> Result<String, DriverError> {
+) -> Result<Vec<SQLWCHAR>, DriverError> {
     if pointer.is_null() {
-        return Ok(String::new());
+        return Ok(Vec::new());
     }
 
     if length < 0 {
@@ -84,8 +84,7 @@ pub(super) unsafe fn read_wide_string(
             // SAFETY: the caller guarantees a readable NUL-terminated buffer.
             if unsafe { *pointer.add(len) } == 0 {
                 // SAFETY: `len` units precede the NUL.
-                let units = unsafe { std::slice::from_raw_parts(pointer, len) };
-                return Ok(String::from_utf16_lossy(units));
+                return Ok(unsafe { std::slice::from_raw_parts(pointer, len) }.to_vec());
             }
             len += 1;
         }
@@ -97,8 +96,23 @@ pub(super) unsafe fn read_wide_string(
         return Err(DriverError::StringTooLong);
     }
     // SAFETY: the caller guarantees `length` readable units.
-    let units = unsafe { std::slice::from_raw_parts(pointer, len) };
-    Ok(String::from_utf16_lossy(units))
+    Ok(unsafe { std::slice::from_raw_parts(pointer, len) }.to_vec())
+}
+
+/// Read a wide length/pointer pair from the application.
+///
+/// The length is a `SQLWCHAR` (16-bit unit) count, per the Unicode entrypoint
+/// convention. `SQL_NTS` scans to the first NUL unit, bounded; any other
+/// negative length is `DriverError::InvalidLength`. A null pointer is an empty
+/// string. The units are decoded as UTF-16LE; lone surrogates follow the host's
+/// lossy convention.
+pub(super) unsafe fn read_wide_string(
+    pointer: *const SQLWCHAR,
+    length: SQLINTEGER,
+) -> Result<String, DriverError> {
+    // SAFETY: forwarded from the caller.
+    let units = unsafe { read_wide_units(pointer, length)? };
+    Ok(String::from_utf16_lossy(&units))
 }
 
 /// Quote a connection-string value when ODBC's grammar requires it.
