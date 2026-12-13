@@ -2,13 +2,14 @@
 
 Task `0-java-normalized-catalog` replaces the Java sample's raw T-SQL catalog
 keys with the normalized ANSI text the host puts on the wire under ADR 0017.
-One ANSI catalog, no mode selection, no raw lookup, no dual dialect. The
-sample advertises `HelloResponse.supports_normalized_sql` only until task
-`0-drop-normalized-capability` removes the negotiation. This task adds no
+One ANSI catalog, no mode selection, no raw lookup, no dual dialect. Task
+`0-drop-normalized-capability` (ADR 0017 §7 stage 2) removed the negotiated
+`HelloResponse.supports_normalized_sql` advertisement (field 12 reserved), so
+normalization is unconditional. This task adds no
 capture and no driver behavior: no `ScenarioDefinition`, no
 `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry, and nothing under
 `tools/sqlserver-baseline/` or `test-data/expected/` changes. The host
-normalizer, the capability, and the host wiring are already on `main`.
+normalizer and the host wiring are already on `main`.
 
 ## Reference
 
@@ -35,11 +36,11 @@ This task adds no entrypoint argument and no SQLSTATE to the host.
 
 ## Contract (normative)
 
-1. **Capability bit.** The Java `hello` reply advertises
-   `supports_normalized_sql = true`
+1. **No capability bit.** The Java `hello` reply no longer carries
+   `SupportsNormalizedSql`
    (`samples/java-sample/src/main/java/dev/flexconnect/odbc/view/ResponseFactory.java`,
-   `ResponseFactory.hello`, replacing the proto default `false`). This is the
-   transitional capability of ADR 0017 §1. Every other capability bit
+   `ResponseFactory.hello`); field 12 is reserved by ADR 0017 §7 stage 2 and the
+   host normalizes unconditionally. Every other capability bit
    (`supports_cancel`, `supports_auth_material`, `supports_auth_config`,
    `supports_static_cursor`, `supports_bookmarks`, `supports_set_pos`,
    `supports_output_parameters`, `supports_auth_refresh`,
@@ -130,7 +131,7 @@ Java unit tests the coder adds or updates in `samples/java-sample/src/test`:
 
 | Test id | Location | Assertion |
 |---|---|---|
-| `helloAdvertisesSupportsNormalizedSql` | `controller/RequestRouterTest.java` | The routed `hello` reply has `SupportsNormalizedSql == true`; `helloUsesProtocolVersionOne` and `helloAdvertisesSupportsIntegratedAuth` keep their other bit assertions. |
+| `helloAdvertisesSupportsNormalizedSql` (delete) | `controller/RequestRouterTest.java` | Deleted by `0-drop-normalized-capability`: the hello no longer carries `SupportsNormalizedSql` (field 12 reserved). `helloUsesProtocolVersionOne` and `helloAdvertisesSupportsIntegratedAuth` stay and keep their other bit assertions. |
 | `execDirectMatchesOnlyTheNormalizedCatalog` | `backend/CsvBackendTest.java` | `execDirect` of each normalized alias key (change list 1–2) succeeds with one `VARCHAR` (`-9`, size 64) column whose name is the unquoted alias (`café😀`, `😀ab`) and no rows; each raw spelling (`[café😀]`, `[😀ab]`), the plain `TOP` variant, and the `{ fn convert(...) }` variant reaching the backend unnormalized fails with `HYC00`, a non-empty message, and is never `IM001` or `HY000`. |
 | `queryNormalizerFoldsOnlyCaseAndWhitespace` | `model` or `backend` test | `QueryNormalizer.normalize("SELECT   Name FROM Customers")` is `"select name from customers"`; `normalize("select [Name] from t")` keeps the bracketed identifier text unchanged (the fold is not a dialect). |
 | `rejectsUnknownQueries` (update) | `backend/CsvBackendTest.java` | `execDirect("select * from nowhere")` is `HYC00` instead of `HY000` (execute-path catalog miss). |
@@ -144,7 +145,7 @@ removed with the raw catalog. The coder adds the negative cases above.
 
 | Check | Sample | Expected |
 |---|---|---|
-| hello capability | Java sample | `SupportsNormalizedSql` true; every other bit unchanged |
+| hello capability | Java sample | no `SupportsNormalizedSql` field (field 12 reserved); every other bit unchanged |
 | execute a normalized alias key | Java sample | `SQL_SUCCESS`; one `VARCHAR` alias column, no rows |
 | execute a raw bracket/`TOP`/`{ fn }` spelling at the backend | Java sample | `SQL_ERROR`/`HYC00` with a diagnostic |
 | prepare unknown text | Java sample | `SQL_SUCCESS`, no metadata (deferred) |
@@ -157,8 +158,8 @@ removed with the raw catalog. The coder adds the negative cases above.
 - New `ScenarioDefinition`s: none, so `replay`/`portability` are not applicable
   (`n/a`) to this task's tests; the golden set and the mock are unchanged.
 - Existing flex/portable scenarios replay against the Java sidecar with the
-  normalized catalog. Under normalized mode the wire text changes for exactly
-  five replayed scenarios; all five must stay green:
+  normalized catalog. With unconditional normalization the wire text changes
+  for exactly five replayed scenarios; all five must stay green:
   - `get_desc_field_w_ird_names_after_execute` (key 1) — green.
   - `get_desc_field_w_truncation_across_surrogate` (key 2) — green.
   - `get_desc_rec_w_ird_names_after_execute` (key 1) — green.
@@ -209,18 +210,18 @@ the current tiers, unchanged (the counts above).
 
 - No capture conflict and no reference ambiguity: no SQL Server capture is
   involved, the reference leaves the transformation to the driver, and ADR 0017
-  §§1–3 is the sole normative source for the catalog text. This fixture makes
+  §2/§3 is the sole normative source for the catalog text. This fixture makes
   no `docs/deferred.md` entry.
 - This task resolves, for Java, the 2026-12-02 open deferred entry "Sidecar
   query catalogs must accept host-rewritten SQL". The architect closes or
   updates it together with ADR 0015 §2/§8 and the sample-role table per the
   queue record; those edits are the architect's, not this fixture's.
-- `docs/test-specs/phase-0/sql-normalization.md` still says the Java sample
-  advertises `supports_normalized_sql: false` (the "Fixture and acceptance"
-  paragraph and the `scripts/test.ps1` bullet). That sentence becomes stale
-  with this task; the architect decides whether to amend it in the same PR.
-- The capability bit is temporary: ADR 0017 §7 stage 2 removes it via
-  `0-drop-normalized-capability`, an owner decision already tracked.
+- `docs/test-specs/phase-0/sql-normalization.md` has been updated for
+  `0-drop-normalized-capability`, so the earlier note that it still said the
+  Java sample advertises `supports_normalized_sql: false` no longer applies.
+- The capability bit was removed by `0-drop-normalized-capability`
+  (ADR 0017 §7 stage 2): the Java sample sets no `SupportsNormalizedSql` field,
+  field 12 is reserved, and `helloAdvertisesSupportsNormalizedSql` is deleted.
 - No `test-data/expected/*` change, no `function-baselines.json` or
   `query-baselines.json` change, no `REQUIRED_SCENARIOS` change, no
   `PENDING_REPLAY` change, and no ADR or deferred-log edit in this fixture.

@@ -72,7 +72,9 @@ only enforcement of the expanded bar is deferred.
   identifiers remain case-sensitive, so the catalog emits them exactly as
   captured.
 - H2 executes the host-normalized ANSI text the sidecar receives under ADR
-  0017. There is no `H2_EXECUTABLE`/`MODEL` per-query dispatch and no T-SQL
+  0017. Normalization is unconditional (ADR 0017 §7 stage 2): the sample no
+  longer advertises a capability, and field 12 of `HelloResponse` is reserved.
+  There is no `H2_EXECUTABLE`/`MODEL` per-query dispatch and no T-SQL
   dialect branch: one normalized statement shape reaches the backend, and the
   backend never translates T-SQL. A construct the normalizer leaves in T-SQL
   is either accepted by H2 as written or rejected.

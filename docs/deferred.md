@@ -83,42 +83,57 @@ driver behavior to resolve an item silently.
   customer_types`, no replay wave); `0-csharp-starter` follows it. No code or
   baseline change beyond that.
 
-### 2026-12-12 — Wire rule for negotiated normalization is still unstated — open
-- Found by: architect, while `0-normalization-docs`
-- Observed: the task updates `docs/sidecar-guide.md` and
+### 2026-12-12 — Wire rule for normalization is still unstated — open
+- Found by: architect, while `0-normalization-docs`; refreshed 2026-12-13 by
+  `0-drop-normalized-capability`
+- Observed: the tasks update `docs/sidecar-guide.md` and
   `.claude/rules/wire-protocol.md`. The guide change is delivered; the harness
-  denied the rule edit to both the architect and `odbc-coder` ("requested
+  denies the rule edit to the architect and `odbc-coder` ("requested
   permissions to edit ... which is a sensitive file"), and the lane may not
-  write under `.claude/`.
-- Expected: two bullets in the wire rule. (1) SQL text is negotiated by
-  capability, not a version bump: `HelloResponse.supports_normalized_sql` is
-  additive; when set, `ExecDirectRequest.query` and `PrepareRequest.query`
-  carry the normalized ANSI subset in `docs/sidecar-guide.md` §5b, not the
-  application's text, and `SQLNativeSql` returns that same normalized text
-  host-locally; when absent the host forwards the application text raw, byte
-  for byte. (2) A starter declares its gaps in
-  `HelloResponse.unimplemented_functions`; the harness skips only a declared
-  function whose call returns `HYC00`/`IM001`, never attributes a host-generated
-  `HYC00` to a backend, and an undeclared `HYC00` fails even under
-  `--allow-unsupported`; the mock and Java declare nothing and reject the flag
-  (ADR 0015). The rule should also note that normalized SQL stays a UTF-8
+  write under `.claude/`. The current wire rule still says nothing about SQL
+  normalization.
+- Expected: two bullets in the wire rule. (1) SQL text is always normalized
+  before the wire: `ExecDirectRequest.query` and `PrepareRequest.query` carry
+  the normalized ANSI subset in `docs/sidecar-guide.md` §5b, not the
+  application's original text; there is no capability negotiation, and
+  `HelloResponse` field 12 (the former `supports_normalized_sql`) is reserved;
+  `SQLNativeSql` returns that same normalized text host-locally; text the
+  normalizer does not recognize is forwarded unchanged. (2) A starter declares
+  its gaps in `HelloResponse.unimplemented_functions`; the harness skips only a
+  declared function whose call returns `HYC00`/`IM001`, never attributes a
+  host-generated `HYC00` to a backend, and an undeclared `HYC00` fails even
+  under `--allow-unsupported`; the mock and Java declare nothing and reject the
+  flag (ADR 0015). The rule should also note that normalized SQL stays a UTF-8
   `string`: ANSI entrypoints normalize decoded `CP_ACP` characters and wide
   entrypoints preserve lone surrogates.
 - Needed: an operator allow for `.claude/rules/wire-protocol.md`, or a manual
-  edit by the operator, and a checkpoint for `0-normalization-docs`; this is
-  documentation only, not a behavior change.
+  edit by the operator; this is documentation only, not a behavior change.
 
-### 2026-12-12 — Dialect default flip: normalized SQL becomes unconditional — open
+### 2026-12-12 — Dialect default flip: normalized SQL becomes unconditional — resolved 2026-12-13
 - Found by: architect, while `0-adr-migration-sections` (ADR 0017 amendment)
-- Observed: ADR 0017 §1 makes normalization capability-negotiated;
-  `HelloResponse.supports_normalized_sql` absent means raw passthrough, and §7
-  keeps the raw branch and the capability until the flip.
-- Expected: the owner directs when the raw branch and the capability are
-  removed (after no capability-absent sidecar ships), and whether a request-side
-  `HelloRequest.supports_normalized_sql` mirror is ever added. The response bit
-  alone is sufficient; an unused symmetric field invites false negotiation.
-- Needed: owner decision before the normalizer/dialect tasks flip the default.
-  Not queued.
+- Observed: ADR 0017 §1 made normalization capability-negotiated;
+  `HelloResponse.supports_normalized_sql` absent meant raw passthrough, and §7
+  kept the raw branch and the capability until the flip.
+- Resolved: the owner directed stage 2, and `0-drop-normalized-capability`
+  removed the raw branch and the capability, reserved `HelloResponse` field 12,
+  and made normalization unconditional (ADR 0017 §7 stage 2, 2026-12-13). No
+  request-side `HelloRequest.supports_normalized_sql` mirror was added; the
+  response bit alone was sufficient.
+
+### 2026-12-13 — Restore ADR 0017 §2 pass-through after the normalized-SQL epic — open
+- Found by: architect, while `0-drop-normalized-capability`
+- Observed: normalization is now unconditional, and ADR 0017 §2 has the host
+  forward every construct it does not recognize byte for byte. The sibling task
+  `0-host-reject-vendor-syntax` adds an interim host-side rejection (`HYC00`)
+  for recognized T-SQL-only constructs so no recognized T-SQL reaches a sidecar
+  while the epic is in flight.
+- Expected: once the normalized-SQL epic completes and every sidecar handles
+  the normalized subset, delete the interim rejection and restore the §2
+  pass-through: unrecognized or unsupported constructs are forwarded, and the
+  sidecar owns its target-dialect handling or rejection. The goal is that no
+  construct is ever rejected on the basis of a partial T-SQL recognizer.
+- Needed: the epic end (`0-host-reject-vendor-syntax` landed and the catalog
+  consumers stable). Not queued separately; tracked by this entry.
 
 ### 2026-12-12 — Java H2 backend default flip and execution floor — resolved (2026-12-13, scheduled in the Java epic)
 - Found by: architect, while `0-adr-migration-sections` (ADR 0015 amendment)
