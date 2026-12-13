@@ -4720,6 +4720,25 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   harness's sensitive-file guard denied the coder's and the architect's writes
   to `.claude/`. No code change.
 
+## Query baselines (Phase 0)
+
+### 2026-12-13 — No captured query fixture exercises the v2 `parameters` path — open
+- Found by: tester, while `0-query-fixture-cases`
+- Observed: `test-data/expected/query-baselines.json` is now `schemaVersion: 2`
+  and the loader/runner accept a case-level `parameters` array, but none of the
+  eight checked-in cases carries one; only the inline `query_fixture_schema`
+  tests exercise the parse path. The matrix (`country_revenue`,
+  `customer_types`, `order_types`, `scalar_edge_values`, `wide_text`,
+  `unicode_wchar`, `many_rows`, `empty_result`) covers `readAs`, typed
+  metadata, NULL cells, a part read, and pagination, not binding.
+- Expected: this is a deliberate scope cut for the fixture slice, not a
+  behavior gap. The binding path is covered by the parameter tier
+  (`test-data/expected/parameter-baselines.json`) for the functions it names;
+  the query fixture's own `parameters` field has no capture.
+- Needed: when a query-tier parameter fixture is wanted, author a case with a
+  `?` marker and extend the capture tool to emit its `parameters` bindings.
+  Owner: architect, to schedule; no host or mock change is implied.
+
 ## Function baselines (Phase 0a)
 
 - **Replay the captured scenarios against flex-odbc.** The JSON and matcher live

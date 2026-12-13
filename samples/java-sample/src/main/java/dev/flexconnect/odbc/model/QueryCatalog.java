@@ -256,7 +256,7 @@ public final class QueryCatalog {
             new ColumnSpec("created_at", 93, 23, 3, false),
             new ColumnSpec("credit_limit", 3, 10, 2, false),
             new ColumnSpec("active", -7, 1, 0, false),
-            new ColumnSpec("rating", 8, 53, 0, false));
+            new ColumnSpec("rating", 6, 53, 0, false));
     }
 
     private static ResultSchema orderTypesResult() {
@@ -265,7 +265,7 @@ public final class QueryCatalog {
             new ColumnSpec("customer_id", 4, 10, 0, false),
             new ColumnSpec("revenue", 3, 10, 2, false),
             new ColumnSpec("order_ts", 93, 23, 3, false),
-            new ColumnSpec("discount_rate", 8, 53, 0, false),
+            new ColumnSpec("discount_rate", 6, 53, 0, false),
             new ColumnSpec("quantity", 4, 10, 0, false),
             new ColumnSpec("paid", -7, 1, 0, false));
     }
@@ -273,7 +273,7 @@ public final class QueryCatalog {
     private static ResultSchema countryRevenueResult() {
         return result(
             new ColumnSpec("country", 12, 2, 0, false),
-            new ColumnSpec("revenue", 3, 10, 2, false));
+            new ColumnSpec("revenue", 3, 38, 2, true));
     }
 
     private static ResultSchema creditLimitResult() {

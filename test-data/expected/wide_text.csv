@@ -1,0 +1,4 @@
+# name: wide_text
+# query: select replicate('abcdefghij', 30) as long_text, N'caf' + NCHAR(233) as accented_text
+long_text,accented_text
+abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij,café

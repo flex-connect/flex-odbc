@@ -524,3 +524,4 @@ jobs:
         with:
           sidecar-prefix: 'java -XX:TieredStopAtLevel=1 -XX:+UseSerialGC -jar'
           sidecar-path: 'samples\java-sample\target\java-sidecar.jar'
+          case: 'country_revenue,customer_types,order_types'

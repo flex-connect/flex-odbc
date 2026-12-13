@@ -4,7 +4,10 @@
 //! `SQLExecDirect` -> result metadata -> mixed `SQLBindCol` -> `SQLFetch` ->
 //! `SQLGetData`, plus NULL handling and character/wide truncation. The row
 //! oracle is the checked-in query baseline, compared with
-//! [`compare_rows`](crate::query_baselines::compare_rows).
+//! [`compare_rows`](crate::query_baselines::compare_rows). The `--dm` tier
+//! reads ANSI text only, so it skips a case whose expected rows contain a NULL
+//! cell and a case tagged `readAs: wchar`; the dedicated NULL probe and the
+//! host query tier (which honors `readAs`) still cover them.
 
 use flex_odbc::odbc::convert::types::{
     SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
@@ -20,7 +23,7 @@ use flex_odbc::platform::decode_ansi;
 use super::windows::{
     DescribedColumn, DriverManager, nul_terminated, nul_terminated_units, passed,
 };
-use crate::query_baselines::{QueryCase, compare_rows};
+use crate::query_baselines::{QueryCase, ReadMode, compare_rows};
 
 /// `SQL_C_LONG` is the ODBC synonym for `SQL_C_SLONG`.
 const SQL_C_LONG: SQLSMALLINT = SQL_C_SLONG;
@@ -79,6 +82,20 @@ fn has_null_cell(case: &QueryCase) -> bool {
         .any(|row| row.iter().any(Option::is_none))
 }
 
+/// Why the ANSI-text `--dm` coverage cannot run a case, if it cannot.
+///
+/// A NULL cell has no text, and a `wchar` case is read through `SQL_C_WCHAR`;
+/// the host query tier reads both with the case's `readAs` mode.
+fn dm_skip_reason(case: &QueryCase) -> Option<&'static str> {
+    if has_null_cell(case) {
+        Some("expected rows contain NULL cells")
+    } else if case.read_as == ReadMode::Wchar {
+        Some("the case reads wide text; the --dm tier reads ANSI text")
+    } else {
+        None
+    }
+}
+
 /// Run every query-coverage scenario once, in order, reporting every failure.
 pub fn run_coverage(
     manager: &DriverManager,
@@ -88,13 +105,10 @@ pub fn run_coverage(
     let mut failures = Vec::new();
 
     for case in cases {
-        // The `--dm` tier reads text only; a case whose expected rows carry a
-        // NULL cell is covered by the dedicated NULL probe instead.
-        if has_null_cell(case) {
-            println!(
-                "SKIP  query {} (expected rows contain NULL cells)",
-                case.name
-            );
+        // The `--dm` tier reads ANSI text only; a case it cannot read that way
+        // is covered by the dedicated probe or the host query tier instead.
+        if let Some(reason) = dm_skip_reason(case) {
+            println!("SKIP  query {} ({reason})", case.name);
             continue;
         }
         match check_case(manager, dbc, case) {
@@ -227,13 +241,16 @@ fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Resu
         manager.exec_direct(handle, case.sql.as_bytes()),
     )?;
 
+    // A successful execute caches 0 for an empty initial page (a zero-row
+    // SELECT) and -1 for a non-empty SELECT.
     let step = format!("SQLRowCount({})", case.name);
     let (return_code, count) = manager.row_count(handle);
     expect_pass(manager, &step, handle, return_code)?;
-    if count != -1 {
+    let expected_count = if case.expected.is_empty() { 0 } else { -1 };
+    if count != expected_count {
         return Err(Failure::mismatch(
             &step,
-            format!("expected -1, got {count}"),
+            format!("expected {expected_count}, got {count}"),
         ));
     }
 
@@ -1100,7 +1117,8 @@ fn fixed_indicator_problem(target_type: SQLSMALLINT, indicator: SQLLEN) -> Optio
         .then(|| format!("expected an indicator of {size}, got {indicator}"))
 }
 
-/// The checked-in capture is v1, so every expected cell is present as text.
+/// Every expected cell of a case the `--dm` coverage runs; NULL-cell cases are
+/// skipped before they reach here, so every cell is present as text.
 fn expected_text_rows(case: &QueryCase) -> Result<Vec<Vec<String>>, Failure> {
     case.expected
         .iter()
@@ -1231,6 +1249,26 @@ mod tests {
             Some("ascii")
         );
         assert!(ascii_query_case(&cases[..2]).is_none());
+    }
+
+    #[test]
+    fn coverage_skips_cases_the_ansi_text_tier_cannot_read() {
+        let mut wide = case("wide", "select name from customers", &["name"]);
+        wide.read_as = ReadMode::Wchar;
+        assert_eq!(
+            dm_skip_reason(&wide),
+            Some("the case reads wide text; the --dm tier reads ANSI text")
+        );
+
+        let mut null = case("null", "select cast(null as int) as value", &["value"]);
+        null.expected = vec![vec![None]];
+        assert_eq!(
+            dm_skip_reason(&null),
+            Some("expected rows contain NULL cells")
+        );
+
+        let text = case("text", "select name from customers", &["name"]);
+        assert_eq!(dm_skip_reason(&text), None);
     }
 
     #[test]

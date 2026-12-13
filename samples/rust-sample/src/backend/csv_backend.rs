@@ -103,7 +103,7 @@ fn customer_types_schema() -> ResultSchema {
         ColumnSpec::new("created_at", 93, 23, 3, false),
         ColumnSpec::new("credit_limit", 3, 10, 2, false),
         ColumnSpec::new("active", -7, 1, 0, false),
-        ColumnSpec::new("rating", 8, 53, 0, false),
+        ColumnSpec::new("rating", 6, 53, 0, false),
     ])
 }
 
@@ -722,7 +722,7 @@ mod tests {
                 ("created_at", 93, 23, 3, false),
                 ("credit_limit", 3, 10, 2, false),
                 ("active", -7, 1, 0, false),
-                ("rating", 8, 53, 0, false),
+                ("rating", 6, 53, 0, false),
             ]
         );
 

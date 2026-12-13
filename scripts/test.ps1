@@ -308,9 +308,17 @@ function Invoke-HarnessMatrix {
     $rustCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
     $csharpCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
 
+    # The Java sample's legacy catalog covers the three original query cases;
+    # its wave selects those unless the caller names cases.
+    $javaCaseArgs = if ($Case.Count -gt 0) {
+        $caseArgs
+    } else {
+        @('--case', 'country_revenue', '--case', 'customer_types', '--case', 'order_types')
+    }
+
     $jobs = @(
         @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--queries') + $csharpCaseArgs + @('--sidecar', $csharp) },
-        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + @('--sidecar', $java) },
+        @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $javaCaseArgs + @('--sidecar', $java) },
         @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $csharp) },
         @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $java) },
@@ -592,6 +600,11 @@ try {
             foreach ($name in $Case) { $sequentialCaseArgs += @('--case', $name) }
             $rustCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
             $csharpCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
+            $javaCaseArgs = if ($Case.Count -gt 0) {
+                $sequentialCaseArgs
+            } else {
+                @('--case', 'country_revenue', '--case', 'customer_types', '--case', 'order_types')
+            }
             for ($index = 0; $index -lt $SampleCommands.Count; $index++) {
                 $Sample = $SampleCommands[$index]
                 if ($index -eq 0) {
@@ -599,7 +612,7 @@ try {
                 } elseif ($index -eq 1) {
                     $sampleExtra = @('--queries') + $csharpCaseArgs
                 } else {
-                    $sampleExtra = @('--replay', '--queries', '--parameters') + $sequentialCaseArgs
+                    $sampleExtra = @('--replay', '--queries', '--parameters') + $javaCaseArgs
                 }
                 $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library -SidecarCommand $Sample `
                     -ExtraArgs $sampleExtra
