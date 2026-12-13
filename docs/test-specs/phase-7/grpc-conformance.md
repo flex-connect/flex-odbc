@@ -795,8 +795,10 @@ appends the minted TLS/token flags and waits for the child's
 (`PASS  <command>`) and, with `--replay` or `--queries`, the same golden replays
 the in-process Rust tier uses. `scripts/test.ps1` runs the release-DLL base
 lifecycle for the Rust, C#, and Java commands and the library
-`--replay --queries` waves for all three; the `rust-sample`, `csharp-sample`,
-and `java-sample` CI jobs run the base lifecycle plus both golden waves in DLL
+`--replay --queries` waves for C# and Java; the reduced Rust starter (ADR
+0015) runs the base lifecycle plus `--queries --case customer_types`. The
+`rust-sample`, `csharp-sample`, and `java-sample` CI jobs run the base
+lifecycle plus the sample's golden wave in DLL
 mode against each sample's server. Verified against origin/main binaries on
 2026-12-09: C# and Java each print `PASS  <command>`, replay
 `627 passed, 55 pending, 0 failed`, and queries `3 passed, 0 failed`. Counts
