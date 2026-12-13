@@ -19,7 +19,7 @@ missing; the primary checkout is never used for lane work. Both lanes take the
 same absolute `-QueuePath`, because each worktree has its own `target/`. Every
 queue read-modify-write the runner performs takes `Enter-QueueLock`, so the
 lanes and the architect's `scripts/queue-control.ps1 -Checkpoint` calls cannot
-lose an update. A run with nothing runnable sleeps 30 seconds and re-reads the
+lose an update. A run with nothing runnable sleeps 10 seconds and re-reads the
 queue, so a lane stays up until it is stopped and picks up tasks that become
 runnable later (a dependency completing, an unblock or lane move from
 `scripts/queue-control.ps1`, or a newly proposed and applied task); `-Once`
@@ -37,7 +37,7 @@ writes a log under `target/queue/logs/`.
 Progress is published through each task's optional `progress` array: the
 architect appends an event after every stage transition through
 `scripts/queue-control.ps1 -Checkpoint`, task-coder appends its sub-stage events
-the same way, and the runner prints new entries during its 15-second poll and
+the same way, and the runner prints new entries during its 10-second poll and
 appends its own delivery events. See docs/queue-progress.md.
 
 `-Progress` prints an offline timing report: every interval between consecutive
@@ -1439,7 +1439,7 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
     }
 
     while (-not $proc.HasExited) {
-        Start-Sleep -Seconds 15
+        Start-Sleep -Seconds 10
         $now = [DateTime]::UtcNow
         if (($now - $started).TotalMinutes -ge $TimeoutMinutes) {
             $timedOut = $true
@@ -3821,7 +3821,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
 
         $completionDeadline = ([DateTime]::UtcNow).AddMinutes($n)
         $watch = Start-Process -FilePath $ghCommand.Source `
-            -ArgumentList @('pr', 'checks', $PrNumber, '--watch', '--interval', '30') `
+            -ArgumentList @('pr', 'checks', $PrNumber, '--watch', '--interval', '10') `
             -NoNewWindow -PassThru
         $conflict = $false
         while (-not $watch.HasExited) {
@@ -3909,7 +3909,7 @@ function Wait-ForChecks([string]$PrNumber, [string]$TaskId) {
                 Add-ChecksFailedProgress $TaskId $PrNumber $branch @($verdict.Pending) 'check-wait' ('PR #{0} checks still pending after {1} extra minute(s): {2}' -f $PrNumber, $n, $names)
                 return $false
             }
-            Start-Sleep -Seconds ([int][Math]::Min(30, [Math]::Max(1, $remaining)))
+            Start-Sleep -Seconds ([int][Math]::Min(10, [Math]::Max(1, $remaining)))
         }
         if ($conflict) {
             $reason = Invoke-ConflictRepairCycle $TaskId $PrNumber
@@ -7070,7 +7070,7 @@ try {
                 break
             }
             $watchMessage = if ($running -eq 0) {
-                "$idleMessage; checking every 30 seconds"
+                "$idleMessage; checking every 10 seconds"
             } else {
                 $idleMessage
             }
@@ -7079,7 +7079,7 @@ try {
                 Write-Stamped $watchMessage
             }
             $lastIdleSignature = $idleSignature
-            Start-Sleep -Seconds 30
+            Start-Sleep -Seconds 10
             continue
         }
         $lastIdleSignature = $null

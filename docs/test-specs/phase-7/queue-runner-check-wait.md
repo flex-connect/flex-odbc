@@ -48,13 +48,13 @@ that budget twice:
    expiry throw exactly
    `CI checks did not register for PR #<pr> within <n> minute(s)`.
 2. **Completion budget (fresh `n` minutes).** Run
-   `gh pr checks <pr> --watch --interval 30` bounded by a new deadline. On
+   `gh pr checks <pr> --watch --interval 10` bounded by a new deadline. On
    expiry kill the watch and log it; do not treat expiry as success. Then read
    `gh pr view <pr> --json statusCheckRollup` and apply `Get-CheckVerdict`.
    The verdict, not the watch exit code, decides delivery.
 
 Worst case is `2 x n` minutes (`30` at the default), versus `3` minutes today.
-Registration polling stays at 10 seconds; the watch interval stays at 30
+Registration polling stays at 10 seconds; the watch interval stays at 10
 seconds.
 
 ### Strict verdict (unchanged from #195)
