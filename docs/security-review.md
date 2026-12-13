@@ -56,10 +56,11 @@ The CodeQL workflow analyzes Rust buildlessly (`build-mode: none`) on pull
 requests and pushes to `main` that change more than documentation, and weekly;
 see `docs/deferred.md`.
 
-PR delivery auto-dismisses test-only `rust/cleartext-logging` alerts under the
-standing operator approval of 2026-12-12 (see `docs/queue-lanes.md`). Every
-other rule and every shipped-code location still requires human triage: the
-classifier refuses the whole set when any alert is another rule, outside
+PR delivery auto-dismisses test-only `rust/cleartext-logging` and
+`rust/hard-coded-cryptographic-value` alerts under the standing operator
+approval of 2026-12-12 (see `docs/queue-lanes.md`). Every other rule and every
+shipped-code location still requires human triage: the classifier refuses the
+whole set when any alert is another rule, outside
 `test-harness/tests/` or `sdk/abi-tests/tests/`, not inside an enclosing
 `#[cfg(test)]` module, or not attributable to the PR. A test is never weakened
 to silence the scanner.
