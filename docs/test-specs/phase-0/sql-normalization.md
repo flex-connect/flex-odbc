@@ -1014,3 +1014,200 @@ release DLL in place and would exercise the unwired host.
 - Deliberately out of scope: `SQLExecDirectW`/`SQLPrepareW` wire text stays
   lossy for a lone surrogate because the existing UTF-8 conversion is
   unchanged; only `SQLNativeSqlW` carries units end to end.
+
+## Harness dual dialect modes (task `0-normalized-dual-mode`)
+
+This section is the fixture for task `0-normalized-dual-mode`, stage 1 of ADR
+0017 §7. The host wiring (task `0-host-sql-normalizer-wiring`) already
+normalizes SQL before the wire when the connected sidecar advertised
+`HelloResponse.supports_normalized_sql`, and forwards raw bytes when the bit is
+absent. This task adds per-wave capability control to the
+`flex-odbc-test-harness` CLI and proves both dialect modes end to end: the
+driver under test (`--library` or `--dll`) executes one probe statement against
+a harness-owned, in-process recording stub gRPC server whose hello reply
+advertises the wave's capability.
+
+The probe is the frozen golden pair `top_and_bracket_compose` from
+`test-data/expected/sql-normalization.json`; it exercises the bracket rewrite
+and the `TOP` rewrite in one statement. This fixture adds no golden case.
+
+### Normative sources
+
+- `docs/adr/0017-host-sql-normalization.md` §1 (capability-negotiated
+  normalization) and §7 stage 1 (raw and normalized dual-mode runs).
+- `docs/test-specs/phase-0/sidecar-capabilities.md` (the
+  `supports_normalized_sql` hello capability the stub advertises).
+- `test-data/expected/sql-normalization.json` `mappings.cases`
+  `top_and_bracket_compose` (the probe and its normalized text).
+- The "Host wiring" section above (the gated entrypoint behavior the waves
+  observe).
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17
+
+### Reference digest
+
+Re-fetched once for this task and unchanged from the engine section's digest,
+which this section reuses by pointer for its fifteen-row **SQLSTATE** table and
+its **Argument rules**. The statements this task relies on, verbatim:
+
+- **Summary.** SQLNativeSql returns the SQL string as modified by the driver.
+  SQLNativeSql does not execute the SQL statement.
+- **Returns.** SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or
+  SQL_INVALID_HANDLE.
+- *InStatementText* [Input] SQL text string to be translated.
+
+No entrypoint behavior changes: the dialect waves drive `SQLExecDirect`, add no
+Returns value and no SQLSTATE, and assert only the query text that reaches the
+wire. The reference leaves that text to the driver ("as modified by the
+driver"), so ADR 0017 §1/§2 fixes what "normalized" text is.
+
+### CLI contract
+
+`flex-odbc-test-harness` gains `--sql-dialect <raw|normalized|absent>`,
+repeatable; each occurrence is one wave, and the waves run in argument order.
+Each wave:
+
+1. Starts a fresh, harness-owned, in-process recording stub gRPC server with
+   the same TLS/PKI and `GrpcConfig::for_mode` machinery the CLI already uses.
+   Its `HelloResponse` advertisement is:
+   - `normalized`: `supports_normalized_sql: true`;
+   - `raw`: `supports_normalized_sql` explicitly `false`;
+   - `absent`: the field left at its proto3 default (wire-identical to
+     `false`), modeling a pre-capability version-1 sidecar.
+2. Connects through the selected driver, allocates one statement, and executes
+   exactly one probe with `SQLExecDirect` (see the wire table).
+3. Asserts the stub received exactly one `ExecDirectRequest` whose `query`
+   equals the expected text and that `SQLExecDirect` returned `SQL_SUCCESS`.
+4. Prints `PASS  dialect <mode>`; on failure `FAIL  dialect <mode>` plus an
+   indented reason. The run prints `      <n> passed, <m> failed` like the other
+   tiers, and exits non-zero when any wave fails.
+
+Validation (each is a distinct usage error naming the conflicting flag):
+
+- `--sql-dialect` with an unknown value is an error naming `raw`,
+  `normalized`, and `absent`.
+- `--sql-dialect` cannot be combined with `--sidecar`, `--dm`, `--replay`,
+  `--queries`, `--parameters`, or `--allow-unsupported`: it runs only its own
+  waves, so no two driver configurations are ever alive at once.
+- `--library` / `--dll` select the driver as today; neither is required.
+
+Library API the coder provides (the fixture names it so it is not reinvented):
+
+- `flex_odbc_test_harness::grpc_conformance::SqlDialect` enum `Raw`,
+  `Normalized`, `Absent`; `SqlDialect::parse(&str) -> Option<Self>`;
+  `SqlDialect::as_str(&self) -> &'static str`.
+- `StubFactory::dialect(dialect: SqlDialect) -> (Self, QueryCapture)` — a stub
+  that records every `exec_direct` query and answers success.
+- `QueryCapture::exec_direct_queries(&self) -> Vec<String>`.
+- `grpc_conformance::run_dialect_wave(mode: &DriverMode, dialect: SqlDialect)
+  -> Result<(), String>` — the one-wave driver body, reusable from tests.
+
+### Wire assertion table
+
+| Mode | Sidecar advertisement | Probe input | Expected wire query |
+|---|---|---|---|
+| `raw` | `supports_normalized_sql: false` | `SELECT TOP 2 [a] FROM [t]` | `SELECT TOP 2 [a] FROM [t]` |
+| `absent` | field at proto3 default (decodes `false`) | `SELECT TOP 2 [a] FROM [t]` | `SELECT TOP 2 [a] FROM [t]` |
+| `normalized` | `supports_normalized_sql: true` | `SELECT TOP 2 [a] FROM [t]` | `SELECT "a" FROM "t" FETCH FIRST 2 ROWS ONLY` |
+
+The probe and its normalized text are the frozen golden pair
+`mappings.cases.top_and_bracket_compose`; a wire query that differs by any byte
+fails that wave.
+
+### Scenarios
+
+One line per test, all in `test-harness/tests/grpc_conformance.rs`.
+
+CLI validation and waves:
+
+- `cli_sql_dialect_waves_run_both_modes` - one invocation with
+  `--library --sql-dialect raw --sql-dialect normalized --sql-dialect absent`
+  exits success and prints all three `PASS  dialect <mode>` lines.
+- `cli_sql_dialect_rejects_an_unknown_mode` - `--sql-dialect maybe` fails and
+  names `raw`, `normalized`, and `absent`.
+- `cli_sql_dialect_rejects_a_sidecar_wave` - `--sidecar <mock> --sql-dialect
+  raw` fails and names `--sidecar`.
+- `cli_sql_dialect_rejects_a_golden_tier` - `--replay`, `--queries`,
+  `--parameters`, `--allow-unsupported`, and `--dm --dsn <name>` each fail with
+  `--sql-dialect` and name the conflicting flag.
+
+Library-level waves (`StubFactory::dialect` + `LibraryDriver`):
+
+- `sql_dialect_absent_bit_forwards_raw_text` - the proto3-default advertisement
+  forwards the probe verbatim.
+- `sql_dialect_raw_wave_sends_raw_text` - an explicit `false` forwards the probe
+  verbatim.
+- `sql_dialect_advertised_bit_sends_normalized_text` - `true` sends the exact
+  normalized text.
+
+### Expected outcomes
+
+Every call returns `SQL_SUCCESS`; no row changes a SQLSTATE. `<probe>` is
+`SELECT TOP 2 [a] FROM [t]`; `<normalized>` is
+`SELECT "a" FROM "t" FETCH FIRST 2 ROWS ONLY`. Each library-level test asserts
+`exec_direct_queries()` is exactly one element.
+
+| Test | Driver | Dialect | Wire query | Return |
+|---|---|---|---|---|
+| `cli_sql_dialect_waves_run_both_modes` | library | raw, normalized, absent | `<probe>`, `<normalized>`, `<probe>` | `SQL_SUCCESS` per wave |
+| `cli_sql_dialect_rejects_an_unknown_mode` | library | `maybe` | none (usage error) | n/a |
+| `cli_sql_dialect_rejects_a_sidecar_wave` | library | raw | none (usage error) | n/a |
+| `cli_sql_dialect_rejects_a_golden_tier` | library / dm | raw | none (usage error) | n/a |
+| `sql_dialect_absent_bit_forwards_raw_text` | library | absent | `<probe>` | `SQL_SUCCESS` |
+| `sql_dialect_raw_wave_sends_raw_text` | library | raw | `<probe>` | `SQL_SUCCESS` |
+| `sql_dialect_advertised_bit_sends_normalized_text` | library | normalized | `<normalized>` | `SQL_SUCCESS` |
+
+The `normalized` text is exactly the golden pair's expected value; the two raw
+rows are the probe byte for byte.
+
+### Fixture and acceptance
+
+This task adds no SQL Server capture, no `tools/sqlserver-baseline/` scenario,
+no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry, and no
+`test-data/expected/*.json` or CSV change. The mock's hello reply is unchanged;
+the in-process CSV stub behind the existing golden tiers keeps advertising
+`supports_normalized_sql: false`, so the `--replay`, `--queries`, and
+`--parameters` tiers stay raw-only. Re-keying the mock and the golden fixtures
+to the normalized dialect is the next slice, `0-normalized-dual-mode-fixtures`.
+
+The fixture commit adds only this section and the tests; it is red by
+construction until the coder lands the CLI flag, `SqlDialect`, `QueryCapture`,
+`StubFactory::dialect`, and `run_dialect_wave`.
+
+**Acceptance command.**
+
+```powershell
+cargo test -q -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
+```
+
+### Replay plan
+
+- `DriverApi` methods needed: none beyond the existing helpers — the tests use
+  `alloc_handle`, `set_env_attr`, `driver_connect`, `exec_direct`,
+  `free_handle`, and `diagnostics`; the CLI waves reuse `run_dialect_wave`.
+- Replay test location and scenario filter:
+  `test-harness/tests/grpc_conformance.rs`; no `ScenarioDefinition` and no
+  harness replay filter is involved.
+- Classification: every scenario is a host-only SDK conformance test, so
+  `replay` / `portability` do not apply (`n/a`). None enters
+  `function-baselines.json`; none is captured.
+- `PENDING_REPLAY` entries added or removed: none.
+- Assertions: exact string equality on the captured `ExecDirectRequest.query`,
+  the exact `SQL_SUCCESS` return, and CLI text (`PASS  dialect <mode>` and the
+  conflicting flag name). No `match` fields. Each scenario's outcome: the three
+  library-level waves are green once `StubFactory::dialect` and `QueryCapture`
+  land; the four CLI scenarios are green once the flag, its validation, and the
+  wave printer land. Before that the whole test binary fails to compile, so the
+  fixture commit adds no passing assertion.
+
+### Conflicts / pending
+
+- No capture conflict and no reference ambiguity: no SQL Server capture is
+  involved, the reference leaves the wire text to the driver, and ADR 0017
+  §1/§2/§7 is the sole normative source for both dialect texts. Nothing is
+  recorded in `docs/deferred.md`.
+- Deliberately out of scope: the default flip that removes the raw branch
+  (ADR 0017 §7 stage 2) and the mock/golden rekey
+  (`0-normalized-dual-mode-fixtures`).
