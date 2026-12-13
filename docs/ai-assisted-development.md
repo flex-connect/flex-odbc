@@ -174,7 +174,7 @@ the architect to apply a minimal repair), the brief wins.
 | Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
 | Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor** | **Yes — the only actor** | Editing task code or bypassing the gate |
 | `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `task-tester`/`task-coder`/`task-reviewer` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**` |
-| Triage first responder | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol/`scripts/` |
+| Triage first responder | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol, and `scripts/` outside the task's declared `touches` |
 | Conflict-repair agent | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
 | `task-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
 | `task-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |

@@ -932,12 +932,24 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     if (-not $ChangedPaths -or $ChangedPaths.Count -eq 0) { return 'the fix changed no files' }
     # The gate result is verified by the runner on the committed tip, not
     # trusted from the child.
-    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/', '.github/workflows/', 'scripts/')
+    $forbidden = @('.claude/', 'test-data/expected/', 'docs/test-specs/', 'proto/', '.github/workflows/')
+    $taskTouches = @(Get-TaskTouches $Task)
     foreach ($path in @($ChangedPaths)) {
         $normalized = ([string]$path).Trim() -replace '\\', '/'
         foreach ($prefix in $forbidden) {
             if ($normalized -eq $prefix.TrimEnd('/') -or $normalized.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) {
                 return ('fix touches a forbidden path: {0}' -f $path)
+            }
+        }
+        # A tooling task may declare a scripts/ path in touches; a normal
+        # task may not silently edit scripts/.
+        if ($normalized.StartsWith('scripts/', [StringComparison]::OrdinalIgnoreCase)) {
+            $declared = $false
+            foreach ($touch in $taskTouches) {
+                if (Test-PathPrefixOverlap $normalized $touch) { $declared = $true; break }
+            }
+            if (-not $declared) {
+                return ('fix touches a scripts/ path outside the task touches: {0}' -f $path)
             }
         }
     }
@@ -5775,14 +5787,16 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'Harness: mirror' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*reviewed commit*') 'combined-replay-fix' 'amending a reviewed commit is refused'
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'fix: other' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*exactly one fix commit*') 'combined-replay-fix' 'multiple fix commits are refused'
     Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('other') @('sdk/a.rs') $true $true $true $true) -like '*missing*') 'combined-replay-fix' 'a replay that drops a reviewed subject is refused'
-    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('scripts/x.ps1') $true $true $true $true) -like '*forbidden path*') 'combined-replay-fix' 'a fix touching a forbidden path is refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('scripts/x.ps1') $true $true $true $true) -like '*outside the task touches*') 'combined-replay-fix' 'an undeclared scripts/ path is refused'
     Write-Host 'PASS combined-replay-fix'
 
     # --- triage-fix-gate ---------------------------------------------------
     $fixTask = [pscustomobject]@{ id = 'fix1'; branch = 'feat/x'; stage = 'pr_open' }
     $fixVerdict = [pscustomobject]@{ Action = 'fix'; Commit = 'abc1234'; Gate = 'gate.ps1 pass'; Reason = 'r'; Evidence = 'e' }
     Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) '' 'triage-fix-gate' 'a verified clean fix is allowed'
-    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('scripts/queue-runner.ps1') $true $true) -like 'fix touches a forbidden path*') 'triage-fix-gate' 'a scripts/ fix is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('scripts/queue-runner.ps1') $true $true) -like 'fix touches a scripts/ path outside the task touches*') 'triage-fix-gate' 'an undeclared scripts/ fix is refused'
+    $toolingFix = [pscustomobject]@{ id = 'fix2'; branch = 'fix/x'; stage = 'pr_open'; touches = @('scripts/test-dm.ps1') }
+    Assert-TlEqual (Get-TriageFixRefusal $toolingFix $fixVerdict 'old' 'abc1234' @('scripts/test-dm.ps1') $true $true) '' 'triage-fix-gate' 'a scripts/ path declared in touches is allowed'
     $fixtureFix = [pscustomobject]@{ id = 'fix0'; branch = 'feat/x'; stage = 'fixture' }
     Assert-TlTrue ((Get-TriageFixRefusal $fixtureFix $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) -like 'not a delivery-stage*') 'triage-fix-gate' 'a fixture-stage fix is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'old' @('sdk/a.rs') $true $true) -like '*nothing changed*') 'triage-fix-gate' 'an unchanged tip is refused'
