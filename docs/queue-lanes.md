@@ -277,6 +277,11 @@ write only that lane's sentinel; they do not start a run.
 .\scripts\queue-runner.ps1 -Status -All
 .\scripts\queue-runner.ps1 -Status -QueueNumber 2
 
+# A blocked task is displayed as `blocked (triaging)` in yellow while
+# triage/recovery is still in progress, and `blocked (operator)` in red after
+# an escalation, skip, defer, or operator block. The persisted `status` in
+# tasks.json remains `blocked`.
+
 # Draw the lane dependency flow after the task list.
 .\scripts\queue-runner.ps1 -Status -Diagram
 .\scripts\queue-runner.ps1 -Status -Diagram -All
