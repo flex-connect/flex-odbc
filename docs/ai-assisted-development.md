@@ -298,7 +298,7 @@ The workflow assumes things will go wrong and makes each failure recoverable.
 | CI flake | The runner waits within bounded budgets, reruns a failed run a limited number of times, and treats only a green rollup as success. |
 | Merge conflict during delivery | A bounded repair pass replays the reviewed commits and refetches before retrying; a failed lease never drops reviewed code. |
 | PR merged outside the runner | Delivery detects the merged state and records it instead of pushing again. |
-| A task blocks | The queue continues. Bounded read-only triage can inspect the failure, and a human unblocks with `-Unblock`. |
+| A task blocks | The queue continues. Triage is the first responder: it can fix a mechanical failure and commit it, or hand a diagnosis to the architect, which decides whether to fix it or spawn subagents. A human unblocks only when the failure is substantive or the bounded budgets are exhausted. |
 | Runaway effort | Stage and task timeouts, attempt caps, and a stop-after-current drain keep one task from consuming the day. |
 
 ## 10. What the human does

@@ -23,7 +23,11 @@ file does not exist. That is the only place the file is first created.
    ]}
 
 It validates the whole proposal before writing anything. `-AddsOnly` refuses
-any operation whose `op` is not `add`. `add` skips an id that is already live or
+any operation whose `op` is not `add`. A task whose `touches` overlap
+`.claude/` cannot run in a non-interactive lane, so `add` and `update` refuse
+it; pass `-AllowSensitiveDeliverable` to record the task as
+`sensitive_deliverable` instead (the runner still will not run it). `add`
+skips an id that is already live or
 repeated earlier in the proposal; `update` and `remove` refuse an unknown id;
 `remove` refuses a claimed task. `update` accepts only the planning fields
 `title`, `goal`, `phase`, `reference_url`, `spec`, `branch`, `depends_on`,
@@ -50,6 +54,7 @@ param(
     [string]$AddTask,
     [string]$ApplyProposal,
     [switch]$AddsOnly,
+    [switch]$AllowSensitiveDeliverable,
     [string]$Remove,
     [string]$SetLane,
     [string]$Block,
@@ -78,6 +83,7 @@ $controlQueueNumberSet = $PSBoundParameters.ContainsKey('QueueNumber')
 $controlAddTask = $AddTask
 $controlApplyProposal = $ApplyProposal
 $controlAddsOnly = [bool]$AddsOnly
+$controlAllowSensitiveDeliverable = [bool]$AllowSensitiveDeliverable
 $controlRemove = $Remove
 $controlSetLane = $SetLane
 $controlBlock = $Block
@@ -101,6 +107,7 @@ $script:QueueNumberSet = $controlQueueNumberSet
 $AddTask = $controlAddTask
 $ApplyProposal = $controlApplyProposal
 $AddsOnly = $controlAddsOnly
+$AllowSensitiveDeliverable = $controlAllowSensitiveDeliverable
 $Remove = $controlRemove
 $SetLane = $controlSetLane
 $Block = $controlBlock
@@ -172,6 +179,37 @@ function Read-Proposal([string]$Path) {
     $proposal
 }
 
+# The lane harness denies writes under .claude/ even when the task's own
+# permissions would allow them, so a deliverable there can never finish in a
+# non-interactive lane. Get-SensitiveDeliverableReason (queue-runner) decides
+# whether a task overlaps that guarded path; we reject it at intake unless the
+# operator explicitly records it with -AllowSensitiveDeliverable.
+function Get-QcSensitivePaths($Task) {
+    @(Get-TaskTouches $Task | Where-Object { Test-PathPrefixOverlap ([string]$_) '.claude' })
+}
+
+function Get-QcSensitiveReason($Task) {
+    $reason = Get-SensitiveDeliverableReason $Task
+    # Belt and braces: decide from the raw touches too, so a helper that only
+    # inspects task text cannot let a .claude/ touch through.
+    $paths = @(Get-QcSensitivePaths $Task)
+    if (-not $reason -and $paths.Count -gt 0) {
+        $reason = "deliverable under .claude/: $($paths -join ', ') (the non-interactive lane cannot approve the sensitive-path prompt)"
+    }
+    $reason
+}
+
+function Assert-SensitiveDeliverableAllowed($Task, [string]$Context) {
+    $reason = Get-QcSensitiveReason $Task
+    if (-not $reason) { return $false }
+    if (-not $AllowSensitiveDeliverable) {
+        $paths = @(Get-QcSensitivePaths $Task)
+        $where = if ($paths.Count -gt 0) { $paths -join ', ' } else { $reason }
+        throw ("{0} is a sensitive deliverable ({1}): {2}. The non-interactive lane cannot approve the .claude/** write prompt. Remove the .claude/ path from touches (or the text that asks for it), or pass -AllowSensitiveDeliverable to record the task as sensitive (it will still not run in a lane)." -f $Context, $where, $reason)
+    }
+    $true
+}
+
 function Assert-ProposalAddTask($Task) {
     if ($null -eq $Task -or $Task -is [array] -or $Task -isnot [pscustomobject]) {
         throw '-ApplyProposal add needs one task object.'
@@ -183,6 +221,7 @@ function Assert-ProposalAddTask($Task) {
         $branchError = Get-TaskBranchError ([string]$Task.branch)
         if ($branchError) { throw "-ApplyProposal $branchError." }
     }
+    [void](Assert-SensitiveDeliverableAllowed $Task "-ApplyProposal add task '$id'")
     $status = if ($Task.PSObject.Properties['status']) { [string]$Task.status } else { 'pending' }
     if ($status -ne 'pending') {
         throw "-ApplyProposal adds a pending task (got '$status')."
@@ -197,6 +236,9 @@ function Invoke-ApplyProposalToQueue([string]$Path) {
     try {
         $queue = if (Test-Path -LiteralPath $QueuePath) { Read-Queue } else { New-QueueSkeleton }
         $present = @{}
+        # Adds earlier in this proposal are not in $queue yet; remember their
+        # records so a later update can validate the merged touches.
+        $pendingTasks = @{}
         foreach ($task in (Get-Tasks $queue)) {
             if ($task.PSObject.Properties['id']) { $present[[string]$task.id] = [string]$task.status }
         }
@@ -230,6 +272,7 @@ function Invoke-ApplyProposalToQueue([string]$Path) {
                 } else {
                     $id = Assert-ProposalAddTask $task
                     $present[$id] = 'pending'
+                    $pendingTasks[$id] = $task
                 }
             } elseif ($kind -eq 'update') {
                 $id = if ($op.PSObject.Properties['id']) { [string]$op.id } else { '' }
@@ -254,6 +297,23 @@ function Invoke-ApplyProposalToQueue([string]$Path) {
                     $branchError = Get-TaskBranchError ([string]$fields.branch)
                     if ($branchError) { throw "Operation $index (update) $branchError." }
                 }
+                # Validate against the task the update would leave behind: new
+                # fields when supplied, otherwise the live ones. The helper
+                # also scans title/goal/notes/spec, so pass all of them.
+                $liveTask = if ($pendingTasks.ContainsKey($id)) { $pendingTasks[$id] } else { Find-Task $queue $id }
+                $mergedTask = [pscustomobject]@{ id = $id }
+                foreach ($name in @('title', 'goal', 'notes', 'spec', 'touches')) {
+                    $value = if ($fields.PSObject.Properties[$name]) {
+                        $fields.$name
+                    } elseif ($null -ne $liveTask -and $liveTask.PSObject.Properties[$name]) {
+                        $liveTask.$name
+                    } else {
+                        $null
+                    }
+                    if ($name -eq 'touches') { $value = @($value) }
+                    $mergedTask | Add-Member -NotePropertyName $name -NotePropertyValue $value -Force
+                }
+                [void](Assert-SensitiveDeliverableAllowed $mergedTask "Operation $index (update) task '$id'")
             } else {
                 $id = if ($op.PSObject.Properties['id']) { [string]$op.id } else { '' }
                 if (-not $id) { throw "Operation $index (remove) has no id." }
@@ -277,6 +337,12 @@ function Invoke-ApplyProposalToQueue([string]$Path) {
                 if ($entry.Skip) {
                     $skipped++
                 } else {
+                    # Validation above guarantees a sensitive add only reaches
+                    # here with -AllowSensitiveDeliverable. Stamp it so the
+                    # runner's pre-claim check still refuses to run it.
+                    if ($AllowSensitiveDeliverable -and (Get-QcSensitiveReason $entry.Op.task)) {
+                        $entry.Op.task | Add-Member -NotePropertyName sensitive_deliverable -NotePropertyValue $true -Force
+                    }
                     [void](Add-QueueTaskRecord $queue $entry.Op.task)
                     $added++
                 }
@@ -287,6 +353,15 @@ function Invoke-ApplyProposalToQueue([string]$Path) {
                 foreach ($name in @($fields.PSObject.Properties.Name)) {
                     if ($preserveLaneAndBranch -and ($name -eq 'branch' -or $name -eq 'queue')) { continue }
                     $task | Add-Member -NotePropertyName $name -NotePropertyValue $fields.$name -Force
+                }
+                # Keep the stamp truthful for the touches the update produced:
+                # set it only when they remain sensitive, clear a stale one.
+                if (Get-QcSensitiveReason $task) {
+                    if ($AllowSensitiveDeliverable) {
+                        $task | Add-Member -NotePropertyName sensitive_deliverable -NotePropertyValue $true -Force
+                    }
+                } elseif ($task.PSObject.Properties['sensitive_deliverable']) {
+                    $task.PSObject.Properties.Remove('sensitive_deliverable')
                 }
                 $updated++
             } else {
@@ -366,6 +441,41 @@ function Invoke-QueueControlSelfTests {
         Assert-QcEqual $task.attempts 0 'add' 'the added task starts with zero attempts'
         Assert-QcEqual $task.queue 1 'add' 'the added task keeps its lane'
         Write-Host 'PASS add'
+
+        # --- sensitive-deliverable -----------------------------------------
+        # A .claude/ deliverable can never run in a non-interactive lane, so
+        # intake refuses it; the operator override records it but the runner
+        # still blocks it before claiming.
+        $sensitiveQueue = Join-Path $testDir 'sensitive.json'
+        $sensitiveAdd = Join-Path $testDir 'sensitive-add.json'
+        Write-QcJson $sensitiveAdd ([pscustomobject]@{
+                id = 'sensitive-one'; title = 'Sensitive'; branch = 'feat/sensitive-one'
+                queue = 1; touches = @('.claude/rules/')
+            })
+        $threw = $false
+        try { & $scriptPath -AddTask $sensitiveAdd -QueuePath $sensitiveQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'sensitive-deliverable' 'a direct .claude/ add is refused'
+        & $scriptPath -AddTask $sensitiveAdd -QueuePath $sensitiveQueue -AllowSensitiveDeliverable | Out-Null
+        $queue = Read-QcQueue $sensitiveQueue
+        $sensitiveTask = Get-QcTask $queue 'sensitive-one'
+        Assert-QcEqual $sensitiveTask.sensitive_deliverable $true 'sensitive-deliverable' 'the override stamps the direct add'
+        $plainAdd = Join-Path $testDir 'plain-add.json'
+        Write-QcJson $plainAdd ([pscustomobject]@{
+                id = 'plain-one'; title = 'Plain'; branch = 'feat/plain-one'
+                queue = 1; touches = @('.claude-foo/')
+            })
+        & $scriptPath -AddTask $plainAdd -QueuePath $sensitiveQueue | Out-Null
+        Assert-QcTrue ($null -ne (Get-QcTask (Read-QcQueue $sensitiveQueue) 'plain-one')) 'sensitive-deliverable' 'a .claude-foo path is allowed'
+        $updateSensitive = Join-Path $testDir 'update-sensitive.json'
+        Write-QcJson $updateSensitive ([pscustomobject]@{
+                version = 1; mode = 'full'; operations = @(
+                    [pscustomobject]@{ op = 'update'; id = 'plain-one'; fields = [pscustomobject]@{ touches = @('.claude/rules/') } }
+                )
+            })
+        $threw = $false
+        try { & $scriptPath -ApplyProposal $updateSensitive -QueuePath $sensitiveQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'sensitive-deliverable' 'an update to .claude/ is refused'
+        Write-Host 'PASS sensitive-deliverable'
 
         # --- duplicate-add-skip --------------------------------------------
         $dupPath = Join-Path $testDir 'duplicate.json'
@@ -620,6 +730,11 @@ function Invoke-QueueControl {
             $record = Get-Content -LiteralPath $AddTask -Raw | ConvertFrom-Json
         } catch {
             throw "Could not read -AddTask JSON from '$AddTask': $($_.Exception.Message)"
+        }
+        # The operator override records the task but does not make it runnable;
+        # the runner's pre-claim guard still blocks the .claude/ deliverable.
+        if ($AllowSensitiveDeliverable -and (Get-QcSensitiveReason $record)) {
+            $record | Add-Member -NotePropertyName sensitive_deliverable -NotePropertyValue $true -Force
         }
         $lock = Enter-QueueLock
         try {

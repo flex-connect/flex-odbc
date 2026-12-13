@@ -269,7 +269,7 @@ write only that lane's sentinel; they do not start a run.
 .\scripts\queue-runner.ps1 -QueueNumber 1 -StopAfterCurrent
 .\scripts\queue-runner.ps1 -QueueNumber 2 -GracefullyStop
 
-# Run without read-only triage; triage is on by default.
+# Run without triage; triage is on by default.
 .\scripts\queue-runner.ps1 -QueueNumber 1 -NoTriageOnBlock
 
 # Show unfinished tasks with their lane; -All includes finished tasks.
@@ -655,44 +655,57 @@ wait instead of failing. A refusal, a failed listing or dismissal, or a failed
 restart writes a `triage` event with the reason and keeps the existing behavior:
 `checks-failed` and stop. `scripts/codeql-alerts.ps1` stays read-only.
 
-## Read-only triage on block
+## Triage and first response on block
 
 Triage is on by default; `-NoTriageOnBlock` opts out for a deterministic run.
-The runner spawns one read-only `claude -p` per blocked task, in the lane
-worktree, one child at a time, before the runner claims the next task, and
-again right after a delivery or architect outcome leaves a task blocked. An
-operator block — a task whose `last_error` starts with `operator block:` — is
-never triaged: only `-Unblock <id>` returns it to the queue, and `-Done <id>`
-can finish it. Triage uses `--permission-mode plan`, so the child can read but
-cannot Write or Edit.
-The brief states that the agent must not edit code, specs, or baselines, must
-not run git mutations or kill processes, and must return only strict JSON:
+The runner spawns one `claude -p` per blocked task, in the lane worktree, one
+child at a time, before the runner claims the next task, and again right after
+a delivery or architect outcome leaves a task blocked. An operator block — a
+task whose `last_error` starts with `operator block:` — is never triaged: only
+`-Unblock <id>` returns it to the queue, and `-Done <id>` can finish it.
+
+Triage is the **first responder**, not a read-only classifier. It runs with
+`--permission-mode acceptEdits` and may edit code, run builds/tests/gate, and
+commit on the task branch. It may not push, open a PR, merge, hand-edit
+`target/queue/tasks.json`, kill processes, or write under `.claude/`. It may
+not change specs, baselines, protocol definitions, or the CodeQL dismissal
+policy. The runner remains the sole mutator of the task record and applies the
+verdict under a fresh queue lock after re-checking that the task is still
+blocked and still needs triage. The verdict is strict JSON:
 
 ```json
-{"action":"retry|skip|defer|escalate|repair|tooling","reason":"...","evidence":"..."}
+{"action":"fix|retry|skip|defer|escalate|repair|tooling",
+ "reason":"...","evidence":"short","commit":"<sha or empty>",
+ "gate":"<one-line gate result>","substantive":false}
 ```
 
-The brief carries the compact task record, the progress timeline, the tail of
-the task's attempt log, `git status --short` and `git log --oneline -8` from
-the lane worktree, and the last CI conclusion. When the block came from a merge
-conflict, it also carries the PR number and branch, the latest `pr-conflict`
-paths and `pr-repair` detail, and the locally detected conflicting paths, with
-instructions to `retry` only when the branch can be replayed onto
-`origin/main` and to `defer` or `escalate` for a substantive spec, baseline, or
-protocol conflict. For a delivery-stage block whose branch merges
-`origin/main` cleanly but whose merged tree fails to build or test, the brief
-offers `repair`, which routes the task back to the architect. For a
-delivery-stage block whose failure is in the runner or its tooling (not in the
-task's driver code, spec, or baseline), the brief offers `tooling`, which
-queues a `fix/` task for the repair. The runner is the sole mutator and applies
-each verdict in a
-fresh queue lock after re-checking that the task is still blocked and still
-needs triage:
+The runner is the information authority. The brief carries the compact task
+record, the progress timeline, the tail of the task's attempt log,
+`git status --short` and `git log --oneline -8` from the lane worktree, the
+current branch tip, the last CI conclusion, and a bounded excerpt of the actual
+failed CI log (fetched once by the runner with `gh run view --log-failed`).
+When the block came from a merge conflict, it also carries the PR number and
+branch, the latest `pr-conflict` paths and `pr-repair` detail, and the locally
+detected conflicting paths.
 
+- `fix` — triage repaired a mechanical failure itself. It must commit on the
+  task branch and report the commit SHA; it may run narrow tests, but the
+  runner is the gate authority and runs the full D3 gate on the committed tip
+  in a child process. The runner also verifies that the commit exists, is the
+  branch tip, advanced the branch, left a clean tracked tree, and touched no
+  forbidden path (`.claude/`, `test-data/expected/`, `docs/test-specs/`,
+  `proto/`, `.github/workflows/`, `scripts/`). A green runner gate then sets
+  the task to `pending` at stage `reviewed` with `attempts = 0` and records a
+  `triage-fix` event; delivery pushes, opens/updates the PR, and merges. A
+  refused fix records `triage escalate: fix refused: <reason>` and keeps the
+  task blocked. Triage is told to spawn `odbc-reviewer` for a code fix.
 - `retry` — reset to `pending` with `attempts = 0` and record
   `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
   entries and stops at two per task; a third draw records
-  `triage retry budget exhausted: <reason>` and leaves the task blocked.
+  `triage retry budget exhausted: <reason>` and leaves the task blocked. A
+  retry is refused when the last two `checks-failed` entries share a
+  deterministic fingerprint on the current tip: the same tree and checks would
+  only repeat the same failure.
 - `skip` — keep the task blocked, set `last_error` to `triage skip: <reason>`,
   and record the verdict. A skipped task does not satisfy dependents.
 - `defer` — leave it blocked, record `triage defer: <reason>`, and print a
@@ -702,26 +715,31 @@ needs triage:
   note. The lane keeps running on the other queued tasks; the escalated task
   stays blocked until an operator unblocks it with `-Unblock <id>`. An
   escalation never kills a lane or child.
-- `repair` — route a delivery-stage block back to the architect for a minimal
-  code fix. Allowed only when the task is blocked at `reviewed` or `pr_open`,
-  its branch merges `origin/main` textually cleanly, and the merged tree fails
-  to build or test. The runner resets the task to `pending` at stage
-  `implemented` with `attempts = 0`, clears the claim and `last_error`, and
-  records one `architect-repair` event with detail
-  `architect repair <n>/<limit>: <reason>`; it does not append a trailing
-  `triage` event. The repair architect fast-forwards the branch to its remote
-  head, merge-forwards `origin/main`, spawns one `odbc-coder` for the
-  compile/test fallout, runs the full D3 gate once, commits the fix, and
-  checkpoints `reviewed` with `-Notes`; it does not push, open a PR, or merge.
-  The hard budget is one architect repair per task, counted only from
-  `architect-repair` events and independent of `conflict_repair_attempts` and
-  `pr-repair`. A `repair` verdict whose evidence names a substantive spec,
-  baseline, or protocol item (`test-data/expected/`, `function-baselines.json`,
+- `repair` — route a delivery-stage block back to the architect with the
+  triage diagnosis, the CI excerpt, and the full task context. Allowed only
+  when the task is blocked at `reviewed` or `pr_open`, its branch merges
+  `origin/main` textually cleanly, and the merged tree fails to build or test.
+  The runner resets the task to `pending` at stage `implemented` with
+  `attempts = 0`, clears the claim and `last_error`, and records an
+  `architect-repair` event with detail
+  `architect repair <n>/3: <reason>`; it does not append a trailing `triage`
+  event. The repair architect is the authority: it may fix the failure itself
+  or spawn `odbc-tester`, `odbc-coder`, and `odbc-reviewer`; it fast-forwards
+  the branch, merge-forwards `origin/main`, runs the full D3 gate, commits the
+  fix, and checkpoints `reviewed` with `-Notes`. It does not push, open a PR,
+  or merge. The budget is one repair per distinct failure signature, with a
+  hard cap of three, counted only from `architect-repair` events and
+  independent of `conflict_repair_attempts` and `pr-repair`. The same
+  fingerprint is refused (`this failure signature was already repaired`), so a
+  newly revealed, distinct CI failure gets a new repair while a loop cannot.
+  A `repair` verdict whose evidence names a substantive spec, baseline, or
+  protocol item (`test-data/expected/`, `function-baselines.json`,
   `query-baselines.json`, `docs/test-specs/`, `proto/`, or a spec/baseline/
-  protocol conflict) is refused: the task stays blocked with
+  protocol conflict) is refused unless the verdict carries
+  `"substantive": false`; marker matching ignores a marker inside a negated
+  clause ("not a protocol conflict"). A refusal keeps the task blocked with
   `triage escalate: architect repair refused: <reason>` and a settling
-  `triage` event. Use `retry` for transient or mechanical problems and
-  `escalate` or `defer` for the substantive case.
+  `triage` event.
 - `tooling` — queue a runner or tooling hotfix and leave the blocked task for
   it to unblock. Allowed only when the task is blocked at `reviewed` or
   `pr_open`, the failure is in the runner or its tooling rather than the task's
@@ -743,16 +761,47 @@ needs triage:
   never queues another. The hard budget is one tooling fix per task, counted
   only from `tooling-fix-queued` events.
 
+### Delivery failure fingerprints
+
+Every `checks-failed` event records a `fingerprint` (a hash of the sorted
+failing check names and the normalized first failing assertion), the branch
+`tip` that produced it, and a `kind` (`deterministic`, `check-wait`,
+`stale-base`, or `unknown`). The task record mirrors `failure_signature`,
+`failure_tip`, and `failure_kind`. The fingerprint excludes the branch tip, so
+a repair that changes the tip but not the failure is recognized as the same
+failure.
+
+Before claiming a `pr_open` task, the runner compares the trailing two
+`checks-failed` entries with the current tip. When both carry the same
+`deterministic` fingerprint and the tip is unchanged, the runner records
+`delivery-blocked-identical`, blocks the task, and does **not** spend another
+attempt: re-running the same tree would only reproduce the same checks. The
+task then goes to triage (or `fix`/`repair`). A different tip, a different
+fingerprint, or a `check-wait`/`unknown` outcome does not trigger the guard.
+
+### Sensitive deliverables
+
+A task whose `touches` overlap `.claude/` cannot run in a non-interactive lane:
+the harness denies the write, and `Edit(**)` does not override it. Queue intake
+(`queue-control.ps1 -AddTask` and `-ApplyProposal`) refuses such a task; pass
+`-AllowSensitiveDeliverable` only to record an operator-applied task, which
+stamps `sensitive_deliverable` and is still blocked by the runner's pre-claim
+guard with an `operator block:`. The queue planner and proposer are told never
+to schedule a `.claude/` deliverable; if the change is required, it goes in
+the task's `notes` (or `docs/agent-changes/`) for the main session to apply.
+
 An invalid or missing verdict is recorded as a `triage-invalid` progress event
 with detail `triage invalid: ...` and changes no status, so a bad response
-cannot move a task. It is not a settled verdict, so a later poll may triage the
-task again; after two consecutive `triage-invalid` events the runner records a
-settling `triage` event so a persistently bad child is not respawned on every
-poll. The guard that skips a blocked task whose latest progress entry is
-`triage` keeps `skip`, `defer`, `escalate`, a refused `repair`, and an accepted
-`tooling` from spawning a child on every poll; a `retry` or an allowed `repair`
-re-claims the task, so its next block is triaged again. Every
-verdict and triage stdout is appended to the task's attempt log, or to
+cannot move a task. Credential-shaped text is scrubbed from `last_error` and
+triage details, and the `[claude-code:unrecognized_model]` banner is never used
+as a failure reason. It is not a settled verdict, so a later poll may triage
+the task again; after two consecutive `triage-invalid` events the runner
+records a settling `triage` event so a persistently bad child is not respawned
+on every poll. The guard that skips a blocked task whose latest progress entry
+is `triage` keeps `skip`, `defer`, `escalate`, a refused `repair`/`fix`, and an
+accepted `tooling` from spawning a child on every poll; a `retry`, an allowed
+`repair`, or a `fix` re-claims the task, so its next block is triaged again.
+Every verdict and triage stdout is appended to the task's attempt log, or to
 `<task>-triage.log` in the queue logs directory when no attempt log exists.
 
 ## Locking contract

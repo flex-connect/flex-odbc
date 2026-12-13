@@ -31,34 +31,93 @@ const ZERO_BUFFER_UNITS: usize = 4;
 const ATTRIBUTE_SQL: &[u8] = b"select name from customers where 1 = 0";
 
 /// Run the eleven wide-entrypoint scenarios, printing the three required
-/// `PASS` lines.
+/// `PASS` lines and reporting every failure.
 pub fn run_coverage(
     manager: &DriverManager,
     env: SQLHANDLE,
     dbc: SQLHANDLE,
     dsn: &str,
 ) -> Result<(), Failure> {
-    connect_checks(manager, env, dsn)?;
-    println!("PASS  SQLDriverConnectW (echo and truncation)");
-    println!("PASS  SQLDriverConnectW (argument validation)");
+    let mut failures = Vec::new();
 
-    attribute_checks(manager, dbc)?;
-    println!("PASS  SQLColAttributeW (byte counts and argument validation)");
-    Ok(())
+    match connect_checks(manager, env, dsn) {
+        Ok(()) => {
+            println!("PASS  SQLDriverConnectW (echo and truncation)");
+            println!("PASS  SQLDriverConnectW (argument validation)");
+        }
+        Err(failure) => failures.push(failure),
+    }
+
+    match attribute_checks(manager, dbc) {
+        Ok(()) => println!("PASS  SQLColAttributeW (byte counts and argument validation)"),
+        Err(failure) => failures.push(failure),
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::coverage("wide entrypoint coverage", failures))
+    }
 }
 
-/// The seven `SQLDriverConnectW` probes, in scenario order.
+/// The seven `SQLDriverConnectW` probes, in scenario order. A failed completed
+/// echo skips only the probes that need it.
 fn connect_checks(manager: &DriverManager, env: SQLHANDLE, dsn: &str) -> Result<(), Failure> {
     let input = format!("DSN={dsn};");
-    let completed = completed_echo(manager, env, &input)?;
+    let mut failures = Vec::new();
 
-    scenario_echo_truncation(manager, env, &input, &completed)?;
-    scenario_exact_fit(manager, env, &input, &completed)?;
-    scenario_null_output(manager, env, &input, &completed)?;
-    scenario_null_input(manager, env)?;
-    scenario_negative_input_length(manager, env, &input)?;
-    scenario_negative_buffer_length(manager, env, &input)?;
-    scenario_zero_buffer_length(manager, env, &input, &completed)
+    let completed = match completed_echo(manager, env, &input) {
+        Ok(completed) => Some(completed),
+        Err(failure) => {
+            failures.push(failure);
+            None
+        }
+    };
+
+    if let Some(completed) = completed.as_deref() {
+        record(
+            scenario_echo_truncation(manager, env, &input, completed),
+            &mut failures,
+        );
+        record(
+            scenario_exact_fit(manager, env, &input, completed),
+            &mut failures,
+        );
+        record(
+            scenario_null_output(manager, env, &input, completed),
+            &mut failures,
+        );
+    }
+
+    record(scenario_null_input(manager, env), &mut failures);
+    record(
+        scenario_negative_input_length(manager, env, &input),
+        &mut failures,
+    );
+    record(
+        scenario_negative_buffer_length(manager, env, &input),
+        &mut failures,
+    );
+
+    if let Some(completed) = completed.as_deref() {
+        record(
+            scenario_zero_buffer_length(manager, env, &input, completed),
+            &mut failures,
+        );
+    }
+
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::coverage("SQLDriverConnectW coverage", failures))
+    }
+}
+
+/// Accumulate a scenario's failure, leaving successes alone.
+fn record(result: Result<(), Failure>, failures: &mut Vec<Failure>) {
+    if let Err(failure) = result {
+        failures.push(failure);
+    }
 }
 
 /// The Driver Manager's completed connection string, captured with a full
