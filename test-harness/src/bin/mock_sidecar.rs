@@ -222,6 +222,8 @@ const SQL_GUID: i32 = -11;
 /// those columns and `REMARKS` are NULL.
 const SAMPLE_TABLES: [&str; 2] = ["customers", "orders"];
 const TABLE_TYPE: &str = "TABLE";
+const SAMPLE_CATALOG: &str = "flex_odbc_test";
+const SAMPLE_SCHEMA: &str = "dbo";
 
 /// The sample catalog's primary keys, one row per key column. The mock mirrors
 /// the CSV samples: the first column of each table, sequence 1.
@@ -1916,6 +1918,26 @@ fn catalog_or_schema_matches(filter: &Option<String>) -> bool {
     filter.is_none()
 }
 
+/// Whether a catalog filter selects the sample catalog. A null filter is
+/// unconstrained; the captured catalog name matches the sample catalog; the
+/// empty literal keeps its meaning (the sample has no empty-named catalog).
+fn catalog_matches(filter: &Option<String>) -> bool {
+    match filter {
+        None => true,
+        Some(value) => value == SAMPLE_CATALOG,
+    }
+}
+
+/// Whether a schema filter selects the sample schema. A null filter is
+/// unconstrained; the captured schema name matches the sample schema; the
+/// empty literal keeps its meaning (the sample has no empty-named schema).
+fn schema_matches(filter: &Option<String>) -> bool {
+    match filter {
+        None => true,
+        Some(value) => value == SAMPLE_SCHEMA,
+    }
+}
+
 /// The mock's procedures have no catalog, so a null catalog and the empty
 /// literal (which denotes procedures without a catalog) match; any other
 /// literal does not.
@@ -1942,6 +1964,21 @@ fn table_type_matches(filter: &Option<String>, table_type: &str) -> bool {
     }
 }
 
+/// One catalog row for the `SQL_ALL_CATALOGS` enumeration: `TABLE_CAT` is the
+/// sample catalog and every other column is NULL.
+fn catalog_row() -> Row {
+    Row {
+        bookmark: 0,
+        cells: vec![
+            text_cell(SAMPLE_CATALOG),
+            null_cell(),
+            null_cell(),
+            null_cell(),
+            null_cell(),
+        ],
+    }
+}
+
 /// Apply the four `SQLTables` filters to the sample catalog.
 fn filtered_tables(
     catalog: &Option<String>,
@@ -1949,7 +1986,15 @@ fn filtered_tables(
     table: &Option<String>,
     table_type: &Option<String>,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+    // `SQLTables("%", "", "", "")` is the SQL_ALL_CATALOGS enumeration.
+    if catalog.as_deref() == Some("%")
+        && schema.as_deref() == Some("")
+        && table.as_deref() == Some("")
+        && table_type.as_deref() == Some("")
+    {
+        return vec![catalog_row()];
+    }
+    if !catalog_matches(catalog) || !schema_matches(schema) {
         return Vec::new();
     }
     SAMPLE_TABLES
@@ -2125,7 +2170,7 @@ fn filtered_columns(
     table: &Option<String>,
     column: &Option<String>,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+    if !catalog_matches(catalog) || !schema_matches(schema) {
         return Vec::new();
     }
     let mut rows = Vec::new();
@@ -2193,7 +2238,7 @@ fn filtered_primary_keys(
     schema: &Option<String>,
     table: &str,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+    if !catalog_matches(catalog) || !schema_matches(schema) {
         return Vec::new();
     }
     SAMPLE_PRIMARY_KEYS
@@ -2761,10 +2806,10 @@ fn filtered_foreign_keys(
     fk_schema: &Option<String>,
     fk_table: &Option<String>,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(pk_catalog)
-        || !catalog_or_schema_matches(pk_schema)
-        || !catalog_or_schema_matches(fk_catalog)
-        || !catalog_or_schema_matches(fk_schema)
+    if !catalog_matches(pk_catalog)
+        || !schema_matches(pk_schema)
+        || !catalog_matches(fk_catalog)
+        || !schema_matches(fk_schema)
     {
         return Vec::new();
     }
@@ -7513,13 +7558,38 @@ mod tests {
         );
         assert!(filtered_tables(&None, &None, &Some("zzz".to_owned()), &None).is_empty());
         assert!(filtered_tables(&None, &None, &Some(String::new()), &None).is_empty());
+        assert_eq!(
+            names(&filtered_tables(
+                &Some("flex_odbc_test".to_owned()),
+                &Some("dbo".to_owned()),
+                &None,
+                &None
+            )),
+            ["customers", "orders"],
+            "the captured catalog and schema select the sample catalog"
+        );
+        let catalogs = filtered_tables(
+            &Some("%".to_owned()),
+            &Some(String::new()),
+            &Some(String::new()),
+            &Some(String::new()),
+        );
+        assert_eq!(catalogs.len(), 1, "SQL_ALL_CATALOGS returns one catalog");
+        assert_eq!(
+            text_cell_value(&catalogs[0].cells[0]),
+            Some("flex_odbc_test")
+        );
+        assert!(
+            catalogs[0].cells[1..].iter().all(|cell| cell.null),
+            "every non-TABLE_CAT column is NULL"
+        );
         assert!(
             filtered_tables(&Some(String::new()), &None, &None, &None).is_empty(),
-            "the sample catalog has no catalog name"
+            "the sample catalog has no empty catalog name"
         );
         assert!(
             filtered_tables(&None, &Some("%".to_owned()), &None, &None).is_empty(),
-            "the sample catalog has no schema name"
+            "the sample catalog has no pattern schema"
         );
         assert_eq!(
             names(&filtered_tables(
@@ -7700,11 +7770,29 @@ mod tests {
         );
         assert!(
             filtered_columns(&Some(String::new()), &None, &None, &None).is_empty(),
-            "the sample catalog has no catalog name"
+            "the sample catalog has no empty catalog name"
         );
         assert!(
             filtered_columns(&None, &Some("%".to_owned()), &None, &None).is_empty(),
-            "the sample catalog has no schema name"
+            "the sample catalog has no pattern schema"
+        );
+        assert_eq!(
+            column_names(&filtered_columns(
+                &Some("flex_odbc_test".to_owned()),
+                &Some("dbo".to_owned()),
+                &Some("orders".to_owned()),
+                &None
+            )),
+            [
+                "order_id",
+                "customer_id",
+                "revenue",
+                "order_ts",
+                "discount_rate",
+                "quantity",
+                "paid",
+            ],
+            "the captured catalog and schema select the sample catalog"
         );
     }
 
@@ -7782,14 +7870,20 @@ mod tests {
         );
         assert!(filtered_primary_keys(&None, &None, "").is_empty());
         assert!(filtered_primary_keys(&None, &None, "no_such_table_xyz").is_empty());
-        assert!(
-            filtered_primary_keys(&Some("flex_odbc_test".to_owned()), &None, "customers")
-                .is_empty(),
-            "the sample catalog has no catalog name"
+        assert_eq!(
+            filtered_primary_keys(&Some("flex_odbc_test".to_owned()), &None, "customers").len(),
+            1,
+            "the captured catalog name selects the sample catalog"
+        );
+        assert_eq!(
+            filtered_primary_keys(&None, &Some("dbo".to_owned()), "customers").len(),
+            1,
+            "the captured schema name selects the sample schema"
         );
         assert!(
-            filtered_primary_keys(&None, &Some("dbo".to_owned()), "customers").is_empty(),
-            "the sample catalog has no schema name"
+            filtered_primary_keys(&Some("no_such_catalog_xyz".to_owned()), &None, "customers")
+                .is_empty(),
+            "an unknown catalog selects nothing"
         );
     }
 

@@ -9,8 +9,8 @@ use std::collections::HashSet;
 
 use flex_odbc_test_harness::parameter_baselines::{ParameterBinding, ParameterValue};
 use flex_odbc_test_harness::{
-    SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NO_DATA, SQL_PARAM_INPUT,
-    SQLRETURN,
+    FilterArg, SQL_C_CHAR, SQL_HANDLE_DBC, SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NO_DATA,
+    SQL_PARAM_INPUT, SQLRETURN,
 };
 
 use crate::backend::{Backend, Handle, success};
@@ -249,6 +249,8 @@ struct Actual {
     return_code: SQLRETURN,
     value: Option<ActualValue>,
     diagnostic: Option<crate::backend::DiagnosticRecord>,
+    /// The SQLSTATE `SQLGetDiagRec` wrote, when the record exists.
+    sql_state: Option<String>,
 }
 
 impl Actual {
@@ -257,6 +259,7 @@ impl Actual {
             return_code,
             value: None,
             diagnostic: None,
+            sql_state: None,
         }
     }
 }
@@ -370,6 +373,7 @@ fn dispatch(
                 return_code,
                 value: Some(ActualValue::ColumnCount(count)),
                 diagnostic: None,
+                sql_state: None,
             })
         }
         "SQLColAttribute" | "SQLColAttributeW" => {
@@ -390,6 +394,7 @@ fn dispatch(
                         string_length,
                     }),
                     diagnostic: None,
+                    sql_state: None,
                 })
             } else {
                 let (return_code, value) = backend.col_attribute_numeric(stmt, column, field);
@@ -397,6 +402,7 @@ fn dispatch(
                     return_code,
                     value: Some(ActualValue::Numeric(value)),
                     diagnostic: None,
+                    sql_state: None,
                 })
             }
         }
@@ -426,6 +432,7 @@ fn dispatch(
                 return_code,
                 value: Some(ActualValue::Data { indicator, text }),
                 diagnostic: None,
+                sql_state: None,
             })
         }
         "SQLDisconnect" => {
@@ -471,6 +478,7 @@ fn dispatch(
                     numeric: (numeric != 0).then_some(numeric),
                 }),
                 diagnostic: None,
+                sql_state: None,
             })
         }
         "SQLGetFunctions" => {
@@ -484,11 +492,83 @@ fn dispatch(
                 return_code,
                 value: Some(ActualValue::Numeric(value)),
                 diagnostic: None,
+                sql_state: None,
             })
         }
         "SQLMoreResults" => {
             let stmt = handle(state, &step.args.handle)?;
             Ok(Actual::code(backend.more_results(stmt)))
+        }
+        "SQLTables" | "SQLTablesW" => {
+            let stmt = handle(state, &step.args.handle)?;
+            let return_code = backend.tables(
+                stmt,
+                filter_arg(&step.args.catalog_name),
+                filter_arg(&step.args.schema_name),
+                filter_arg(&step.args.table_name),
+                filter_arg(&step.args.table_type),
+            );
+            Ok(Actual::code(return_code))
+        }
+        "SQLColumns" | "SQLColumnsW" => {
+            let stmt = handle(state, &step.args.handle)?;
+            let return_code = backend.columns(
+                stmt,
+                filter_arg(&step.args.catalog_name),
+                filter_arg(&step.args.schema_name),
+                filter_arg(&step.args.table_name),
+                filter_arg(&step.args.column_name),
+            );
+            Ok(Actual::code(return_code))
+        }
+        "SQLPrimaryKeys" | "SQLPrimaryKeysW" => {
+            let stmt = handle(state, &step.args.handle)?;
+            let return_code = backend.primary_keys(
+                stmt,
+                filter_arg(&step.args.catalog_name),
+                filter_arg(&step.args.schema_name),
+                filter_arg(&step.args.table_name),
+            );
+            Ok(Actual::code(return_code))
+        }
+        "SQLForeignKeys" | "SQLForeignKeysW" => {
+            let stmt = handle(state, &step.args.handle)?;
+            let return_code = backend.foreign_keys(
+                stmt,
+                filter_arg(&step.args.pk_catalog_name),
+                filter_arg(&step.args.pk_schema_name),
+                filter_arg(&step.args.pk_table_name),
+                filter_arg(&step.args.fk_catalog_name),
+                filter_arg(&step.args.fk_schema_name),
+                filter_arg(&step.args.fk_table_name),
+            );
+            Ok(Actual::code(return_code))
+        }
+        "SQLGetTypeInfo" | "SQLGetTypeInfoW" => {
+            let stmt = handle(state, &step.args.handle)?;
+            let data_type = step
+                .args
+                .data_type
+                .ok_or_else(|| format!("{call}: no data type"))?;
+            Ok(Actual::code(backend.get_type_info(stmt, data_type)))
+        }
+        "SQLGetDiagRec" | "SQLGetDiagRecW" => {
+            let handle_type = step
+                .args
+                .handle_type
+                .ok_or_else(|| format!("{call}: no handle type"))?;
+            let record = step
+                .args
+                .record_number
+                .ok_or_else(|| format!("{call}: no record number"))?;
+            let raw = handle(state, &step.args.handle)?;
+            let (return_code, sql_state) = backend.get_diag_rec(handle_type, raw, record);
+            Ok(Actual {
+                return_code,
+                value: None,
+                diagnostic: None,
+                sql_state,
+            })
         }
         other => Err(format!("{other}: the simulator has no dispatcher")),
     }
@@ -496,6 +576,17 @@ fn dispatch(
 
 fn scalar(value: &Option<serde_json::Value>) -> Option<i64> {
     value.as_ref().and_then(serde_json::Value::as_i64)
+}
+
+/// Build a catalog filter from the captured field shape: an omitted field is
+/// the application's null pointer, an empty string is a valid zero-length
+/// filter, and every other value is NUL-terminated text.
+fn filter_arg(value: &Option<String>) -> FilterArg {
+    match value {
+        None => FilterArg::null(),
+        Some(text) if text.is_empty() => FilterArg::explicit(&[], 0),
+        Some(text) => FilterArg::nts(text.as_bytes()),
+    }
 }
 
 /// Build the harness binding for a captured `SQLBindParameter` step.
@@ -604,15 +695,24 @@ fn classify(step: &Step, actual: &Actual, options: &Options) -> (Status, String,
 
     if let Some(expected_state) = &step.expect.sql_state {
         let expected_code = step.expect.return_code.unwrap_or(0) as SQLRETURN;
-        if !success(expected_code) {
-            match &actual.diagnostic {
-                Some(record) if record.sql_state == *expected_state => {}
-                Some(record) => {
+        // A failed call carries its SQLSTATE in the handle's diagnostic
+        // record. `SQLGetDiagRec` is the exception: it returns the record's
+        // state in an output buffer, on a success return as well.
+        let diag_rec = is_diag_rec(&step.call);
+        if diag_rec || !success(expected_code) {
+            let actual_state = if diag_rec {
+                actual.sql_state.as_deref()
+            } else {
+                actual
+                    .diagnostic
+                    .as_ref()
+                    .map(|record| record.sql_state.as_str())
+            };
+            match actual_state {
+                Some(state) if state == expected_state => {}
+                Some(state) => {
                     matched = false;
-                    notes.push(format!(
-                        "SQLSTATE expected {expected_state}, got {}",
-                        record.sql_state
-                    ));
+                    notes.push(format!("SQLSTATE expected {expected_state}, got {state}"));
                 }
                 None => {
                     matched = false;
@@ -683,6 +783,10 @@ fn codes_match(expected: SQLRETURN, actual: SQLRETURN) -> bool {
     (success(expected) && success(actual)) || expected == actual
 }
 
+fn is_diag_rec(call: &str) -> bool {
+    matches!(call, "SQLGetDiagRec" | "SQLGetDiagRecW")
+}
+
 fn expected_description(step: &Step) -> String {
     let mut parts = Vec::new();
     if let Some(name) = &step.expect.return_name {
@@ -739,6 +843,9 @@ fn describe_actual(actual: &Actual) -> String {
     }
     if let Some(record) = &actual.diagnostic {
         parts.push(format!("{}: {}", record.sql_state, record.message));
+    }
+    if let Some(state) = &actual.sql_state {
+        parts.push(format!("sqlState={state}"));
     }
     parts.join(" ")
 }
@@ -1024,8 +1131,8 @@ mod tests {
     fn pending_reasons_distinguish_missing_exports_from_wide_thunks() {
         // Exported but direct replay does not dispatch it, ANSI or wide.
         assert!(pending_reason("SQLCopyDesc").contains("not dispatched"));
-        assert!(pending_reason("SQLGetDiagRecW").contains("not dispatched"));
-        assert!(pending_reason("SQLTablesW").contains("SQLTablesW"));
+        assert!(pending_reason("SQLDescribeColW").contains("not dispatched"));
+        assert!(pending_reason("SQLColumnPrivilegesW").contains("not dispatched"));
         assert!(pending_reason("SQLMoreResults").contains("not dispatched"));
         // The W form is absent but its ANSI base is exported.
         let wide = pending_reason("SQLRowCountW");

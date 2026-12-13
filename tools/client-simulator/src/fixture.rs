@@ -79,6 +79,9 @@ pub struct CapturedWith {
     pub driver_version: String,
     #[serde(skip_serializing_if = "String::is_empty")]
     pub dbms: String,
+    /// The trace threads this fixture was extracted from, in session order.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub threads: Vec<String>,
 }
 
 /// One connection's call sequence. The capture interleaves sessions; the
@@ -192,6 +195,38 @@ pub struct Args {
     pub connection_string: Option<String>,
     #[serde(default, skip_serializing_if = "is_false")]
     pub connection_string_redacted: bool,
+    /// A catalog function's catalog filter. An omitted field is the null
+    /// pointer; an empty string is a valid zero-length filter.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub catalog_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table_type: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub column_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pk_catalog_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pk_schema_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub pk_table_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fk_catalog_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fk_schema_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub fk_table_name: Option<String>,
+    /// `SQLGetTypeInfo`'s data type and its captured symbol.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_type: Option<i32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub data_type_name: Option<String>,
+    /// `SQLGetDiagRec`'s 1-based record number.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub record_number: Option<i32>,
 }
 
 /// What the capture observed for a call. A missing value means the trace lost
@@ -614,6 +649,7 @@ pub fn captured_with(trace: &Trace, application: Option<&str>, mode: Option<&str
         driver,
         driver_version,
         dbms,
+        threads: Vec::new(),
     }
 }
 
@@ -789,6 +825,52 @@ fn build_step(
                 .args
                 .get(2)
                 .and_then(|arg| trace::output_integer(&arg.value));
+        }
+        "SQLTablesW" => {
+            args.handle = symbol_for(call, 0, handles);
+            args.catalog_name = wide_filter(call, 1);
+            args.schema_name = wide_filter(call, 3);
+            args.table_name = wide_filter(call, 5);
+            args.table_type = wide_filter(call, 7);
+        }
+        "SQLColumnsW" => {
+            args.handle = symbol_for(call, 0, handles);
+            args.catalog_name = wide_filter(call, 1);
+            args.schema_name = wide_filter(call, 3);
+            args.table_name = wide_filter(call, 5);
+            args.column_name = wide_filter(call, 7);
+        }
+        "SQLPrimaryKeysW" => {
+            args.handle = symbol_for(call, 0, handles);
+            args.catalog_name = wide_filter(call, 1);
+            args.schema_name = wide_filter(call, 3);
+            args.table_name = wide_filter(call, 5);
+        }
+        "SQLForeignKeysW" => {
+            args.handle = symbol_for(call, 0, handles);
+            args.pk_catalog_name = wide_filter(call, 1);
+            args.pk_schema_name = wide_filter(call, 3);
+            args.pk_table_name = wide_filter(call, 5);
+            args.fk_catalog_name = wide_filter(call, 7);
+            args.fk_schema_name = wide_filter(call, 9);
+            args.fk_table_name = wide_filter(call, 11);
+        }
+        "SQLGetTypeInfo" | "SQLGetTypeInfoW" => {
+            args.handle = symbol_for(call, 0, handles);
+            args.data_type = arg_integer(call, 1).and_then(|value| i32::try_from(value).ok());
+            args.data_type_name = arg_angle_name(call, 1);
+        }
+        "SQLGetDiagRecW" => {
+            args.handle_type = arg_integer(call, 0).and_then(|value| i32::try_from(value).ok());
+            args.handle_type_name = arg_angle_name(call, 0);
+            args.handle = symbol_for(call, 1, handles);
+            args.record_number = arg_integer(call, 2).and_then(|value| i32::try_from(value).ok());
+            // The EXIT line prints the SQLSTATE output buffer. A record that
+            // does not exist returns SQL_NO_DATA and writes no state.
+            expect.sql_state = arg(call, 3)
+                .and_then(trace::quoted)
+                .map(|(_, text)| text)
+                .filter(|text| !text.is_empty());
         }
         "SQLExecDirectW" => {
             args.handle = symbol_for(call, 0, handles);
@@ -986,6 +1068,20 @@ fn arg_angle_name(call: &Call, index: usize) -> Option<String> {
     arg(call, index).and_then(trace::angle_name)
 }
 
+/// Read one wide catalog filter. A null pointer is the unconstrained filter
+/// (an omitted field); a zero-length buffer is the empty string; otherwise the
+/// quoted text is the filter value.
+fn wide_filter(call: &Call, index: usize) -> Option<String> {
+    let value = arg(call, index)?;
+    if value.contains("<null pointer>") {
+        return None;
+    }
+    if value.contains("<zero length>") {
+        return Some(String::new());
+    }
+    trace::quoted(value).map(|(_, text)| text)
+}
+
 fn arg_handle(call: &Call, index: usize) -> Option<u64> {
     arg(call, index).and_then(trace::pointer_value)
 }
@@ -1079,6 +1175,12 @@ fn short_id(call: &Call, args: &Args) -> String {
         "SQLBindParameter" => format!("bind_parameter_{}", args.parameter.unwrap_or(0)),
         "SQLMoreResults" => "more_results".to_owned(),
         "SQLDisconnect" => "disconnect".to_owned(),
+        "SQLTablesW" => "tables".to_owned(),
+        "SQLColumnsW" => "columns".to_owned(),
+        "SQLPrimaryKeysW" => "primary_keys".to_owned(),
+        "SQLForeignKeysW" => "foreign_keys".to_owned(),
+        "SQLGetTypeInfo" => "get_type_info".to_owned(),
+        "SQLGetDiagRecW" => format!("get_diag_rec_{}", args.record_number.unwrap_or(0)),
         other => sanitize(other),
     }
 }

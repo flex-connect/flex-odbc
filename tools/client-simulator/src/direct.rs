@@ -12,7 +12,8 @@ use std::sync::LazyLock;
 
 use flex_odbc_test_harness::parameter_baselines::ParameterBinding;
 use flex_odbc_test_harness::{
-    DriverApi, DriverMode, SQL_NTS_LEN, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT,
+    DriverApi, DriverMode, FilterArg, SQL_NTS_LEN, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN,
+    SQLSMALLINT,
 };
 
 use crate::backend::{Backend, DiagnosticRecord, Handle};
@@ -285,6 +286,74 @@ impl Backend for DirectBackend {
     fn more_results(&mut self, stmt: Handle) -> SQLRETURN {
         self.api.more_results(stmt)
     }
+
+    fn get_type_info(&mut self, stmt: Handle, data_type: i32) -> SQLRETURN {
+        let Ok(data_type) = i16::try_from(data_type) else {
+            return flex_odbc_test_harness::SQL_ERROR;
+        };
+        self.api.get_type_info(stmt, data_type)
+    }
+
+    fn tables(
+        &mut self,
+        stmt: Handle,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        table_type: FilterArg,
+    ) -> SQLRETURN {
+        self.api.tables(stmt, catalog, schema, table, table_type)
+    }
+
+    fn columns(
+        &mut self,
+        stmt: Handle,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+        column: FilterArg,
+    ) -> SQLRETURN {
+        self.api.columns(stmt, catalog, schema, table, column)
+    }
+
+    fn primary_keys(
+        &mut self,
+        stmt: Handle,
+        catalog: FilterArg,
+        schema: FilterArg,
+        table: FilterArg,
+    ) -> SQLRETURN {
+        self.api.primary_keys(stmt, catalog, schema, table)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn foreign_keys(
+        &mut self,
+        stmt: Handle,
+        pk_catalog: FilterArg,
+        pk_schema: FilterArg,
+        pk_table: FilterArg,
+        fk_catalog: FilterArg,
+        fk_schema: FilterArg,
+        fk_table: FilterArg,
+    ) -> SQLRETURN {
+        self.api.foreign_keys(
+            stmt, pk_catalog, pk_schema, pk_table, fk_catalog, fk_schema, fk_table,
+        )
+    }
+
+    fn get_diag_rec(
+        &mut self,
+        handle_type: i32,
+        handle: Handle,
+        record: i32,
+    ) -> (SQLRETURN, Option<String>) {
+        let (Ok(handle_type), Ok(record)) = (i16::try_from(handle_type), i16::try_from(record))
+        else {
+            return (flex_odbc_test_harness::SQL_ERROR, None);
+        };
+        self.api.get_diag_rec(handle_type, handle, record)
+    }
 }
 
 #[cfg(test)]
@@ -309,16 +378,21 @@ mod tests {
     }
 
     #[test]
-    fn missing_functions_are_not_supported() {
+    fn catalog_calls_are_dispatched() {
         for call in [
+            "SQLTables",
             "SQLTablesW",
+            "SQLColumns",
             "SQLColumnsW",
+            "SQLPrimaryKeys",
             "SQLPrimaryKeysW",
+            "SQLForeignKeys",
             "SQLForeignKeysW",
             "SQLGetTypeInfo",
+            "SQLGetDiagRec",
             "SQLGetDiagRecW",
         ] {
-            assert!(!supports_call(call), "{call} should be pending");
+            assert!(supports_call(call), "{call} should be dispatched");
         }
     }
 
@@ -334,7 +408,7 @@ mod tests {
     fn export_list_has_the_documented_counts() {
         assert_eq!(EXPORTS.all.len(), 92);
         assert_eq!(ansi_exports().len(), 62);
-        assert_eq!(EXPORTS.direct.len(), 22);
+        assert_eq!(EXPORTS.direct.len(), 33);
     }
 
     #[test]
@@ -375,7 +449,7 @@ mod tests {
         }
         for call in ["SQLTablesW", "SQLGetDiagRecW"] {
             assert!(is_exported(call), "{call} is not exported");
-            assert!(!supports_call(call), "{call} should not be dispatched");
+            assert!(supports_call(call), "{call} should be dispatched");
         }
         for call in ["SQLSetConnectAttrW", "SQLSetStmtAttrW"] {
             assert!(is_exported(call), "{call} is not exported");
