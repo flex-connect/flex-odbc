@@ -695,6 +695,31 @@
         "normalized": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id"
       },
       {
+        "name": "golden.empty_result",
+        "raw": "select customer_id, name, country from customers where 1 = 0",
+        "normalized": "select customer_id, name, country from customers where 1 = 0"
+      },
+      {
+        "name": "golden.many_rows",
+        "raw": "with n as (select 1 as value union all select value + 1 from n where value < 120) select value, value * 2 as doubled from n order by value option (maxrecursion 0)",
+        "normalized": "with n as (select 1 as value union all select value + 1 from n where value < 120) select value, value * 2 as doubled from n order by value option (maxrecursion 0)"
+      },
+      {
+        "name": "golden.scalar_edge_values",
+        "raw": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as float) as double_zero, cast(null as float) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, cast('2024-01-02 03:04:05.123' as datetime) as ts_value, cast(null as datetime) as ts_null",
+        "normalized": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as float) as double_zero, cast(null as float) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, cast('2024-01-02 03:04:05.123' as datetime) as ts_value, cast(null as datetime) as ts_null"
+      },
+      {
+        "name": "golden.unicode_wchar",
+        "raw": "select N'caf' + NCHAR(233) as accented_text, N'hi' + NCHAR(55357) + NCHAR(56832) as emoji_text",
+        "normalized": "select N'caf' + NCHAR(233) as accented_text, N'hi' + NCHAR(55357) + NCHAR(56832) as emoji_text"
+      },
+      {
+        "name": "golden.wide_text",
+        "raw": "select replicate('abcdefghij', 30) as long_text, N'caf' + NCHAR(233) as accented_text",
+        "normalized": "select replicate('abcdefghij', 30) as long_text, N'caf' + NCHAR(233) as accented_text"
+      },
+      {
         "name": "replay.customer_id_and_name",
         "raw": "select customer_id, name from customers order by customer_id",
         "normalized": "select customer_id, name from customers order by customer_id"

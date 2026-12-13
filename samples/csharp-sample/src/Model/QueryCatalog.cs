@@ -13,6 +13,6 @@ public static class QueryCatalog
             new ColumnSpec("created_at", 93, 23, 3, false),
             new ColumnSpec("credit_limit", 3, 10, 2, false),
             new ColumnSpec("active", -7, 1, 0, false),
-            new ColumnSpec("rating", 8, 53, 0, false),
+            new ColumnSpec("rating", 6, 53, 0, false),
         });
 }

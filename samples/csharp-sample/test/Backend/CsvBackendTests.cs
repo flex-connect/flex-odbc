@@ -138,7 +138,7 @@ public class CsvBackendTests
                 ("created_at", 93, 23UL, 3, false),
                 ("credit_limit", 3, 10UL, 2, false),
                 ("active", -7, 1UL, 0, false),
-                ("rating", 8, 53UL, 0, false),
+                ("rating", 6, 53UL, 0, false),
             },
             columns);
 

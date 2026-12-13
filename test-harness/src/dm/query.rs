@@ -4,7 +4,10 @@
 //! `SQLExecDirect` -> result metadata -> mixed `SQLBindCol` -> `SQLFetch` ->
 //! `SQLGetData`, plus NULL handling and character/wide truncation. The row
 //! oracle is the checked-in query baseline, compared with
-//! [`compare_rows`](crate::query_baselines::compare_rows).
+//! [`compare_rows`](crate::query_baselines::compare_rows). The checked-in
+//! document is v2, so a case whose expected rows contain a NULL cell is
+//! skipped here (the `--dm` tier reads text only); the dedicated NULL probe
+//! still covers NULL handling.
 
 use flex_odbc::odbc::convert::types::{
     SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
@@ -1100,7 +1103,8 @@ fn fixed_indicator_problem(target_type: SQLSMALLINT, indicator: SQLLEN) -> Optio
         .then(|| format!("expected an indicator of {size}, got {indicator}"))
 }
 
-/// The checked-in capture is v1, so every expected cell is present as text.
+/// Every expected cell of a case the `--dm` coverage runs; NULL-cell cases are
+/// skipped before they reach here, so every cell is present as text.
 fn expected_text_rows(case: &QueryCase) -> Result<Vec<Vec<String>>, Failure> {
     case.expected
         .iter()

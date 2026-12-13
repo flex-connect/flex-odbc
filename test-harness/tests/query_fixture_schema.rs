@@ -193,10 +193,7 @@ fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
         "wide_text must force a 01004 part read"
     );
     let accented = wide.expected[0][1].as_deref().expect("accented text");
-    assert!(
-        accented.chars().any(|character| !character.is_ascii()),
-        "wide_text needs a non-ASCII value"
-    );
+    assert!(!accented.is_ascii(), "wide_text needs a non-ASCII value");
 
     // unicode_wchar: SQL_C_WCHAR read of accented and emoji text.
     let unicode = by_name("unicode_wchar");

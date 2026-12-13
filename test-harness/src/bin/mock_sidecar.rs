@@ -447,7 +447,8 @@ struct GoldenColumn {
 struct GoldenCase {
     sql: &'static str,
     columns: &'static [GoldenColumn],
-    rows: &'static [&'static [&'static str]],
+    /// One cell per column; `None` is an explicit SQL_NULL_DATA cell.
+    rows: &'static [&'static [Option<&'static str>]],
 }
 
 /// The captured query cases. These mirror
@@ -461,7 +462,7 @@ const GOLDEN_CASES: &[GoldenCase] = &[
         columns: &[
             GoldenColumn {
                 name: "country",
-                type_code: SQL_WVARCHAR,
+                type_code: SQL_VARCHAR,
                 column_size: 2,
                 decimal_digits: 0,
                 nullable: false,
@@ -469,16 +470,16 @@ const GOLDEN_CASES: &[GoldenCase] = &[
             GoldenColumn {
                 name: "revenue",
                 type_code: SQL_DECIMAL,
-                column_size: 10,
+                column_size: 38,
                 decimal_digits: 2,
                 nullable: true,
             },
         ],
         rows: &[
-            &["CA", "50.25"],
-            &["DE", "300.00"],
-            &["FR", "100.00"],
-            &["US", "400.00"],
+            &[Some("CA"), Some("50.25")],
+            &[Some("DE"), Some("300.00")],
+            &[Some("FR"), Some("100.00")],
+            &[Some("US"), Some("400.00")],
         ],
     },
     GoldenCase {
@@ -501,7 +502,7 @@ const GOLDEN_CASES: &[GoldenCase] = &[
             },
             GoldenColumn {
                 name: "country",
-                type_code: SQL_WVARCHAR,
+                type_code: SQL_VARCHAR,
                 column_size: 2,
                 decimal_digits: 0,
                 nullable: false,
@@ -529,7 +530,7 @@ const GOLDEN_CASES: &[GoldenCase] = &[
             },
             GoldenColumn {
                 name: "rating",
-                type_code: SQL_DOUBLE,
+                type_code: SQL_FLOAT,
                 column_size: 53,
                 decimal_digits: 0,
                 nullable: false,
@@ -537,58 +538,58 @@ const GOLDEN_CASES: &[GoldenCase] = &[
         ],
         rows: &[
             &[
-                "1",
-                "Alice",
-                "US",
-                "2023-01-15T10:30:00Z",
-                "5000.00",
-                "true",
-                "4.5",
+                Some("1"),
+                Some("Alice"),
+                Some("US"),
+                Some("2023-01-15T10:30:00Z"),
+                Some("5000.00"),
+                Some("true"),
+                Some("4.5"),
             ],
             &[
-                "2",
-                "Bob",
-                "US",
-                "2023-02-20T08:00:00Z",
-                "2500.50",
-                "true",
-                "3.8",
+                Some("2"),
+                Some("Bob"),
+                Some("US"),
+                Some("2023-02-20T08:00:00Z"),
+                Some("2500.50"),
+                Some("true"),
+                Some("3.8"),
             ],
             &[
-                "3",
-                "Carol",
-                "CA",
-                "2023-03-05T12:15:30Z",
-                "7500.00",
-                "false",
-                "4.9",
+                Some("3"),
+                Some("Carol"),
+                Some("CA"),
+                Some("2023-03-05T12:15:30Z"),
+                Some("7500.00"),
+                Some("false"),
+                Some("4.9"),
             ],
             &[
-                "4",
-                "Dan",
-                "DE",
-                "2023-04-10T16:45:00Z",
-                "1000.00",
-                "true",
-                "2.5",
+                Some("4"),
+                Some("Dan"),
+                Some("DE"),
+                Some("2023-04-10T16:45:00Z"),
+                Some("1000.00"),
+                Some("true"),
+                Some("2.5"),
             ],
             &[
-                "5",
-                "Eve",
-                "FR",
-                "2023-05-25T09:05:10Z",
-                "3000.75",
-                "true",
-                "4.2",
+                Some("5"),
+                Some("Eve"),
+                Some("FR"),
+                Some("2023-05-25T09:05:10Z"),
+                Some("3000.75"),
+                Some("true"),
+                Some("4.2"),
             ],
             &[
-                "6",
-                "Frank",
-                "US",
-                "2023-06-30T23:59:59Z",
-                "0.00",
-                "false",
-                "1.0",
+                Some("6"),
+                Some("Frank"),
+                Some("US"),
+                Some("2023-06-30T23:59:59Z"),
+                Some("0.00"),
+                Some("false"),
+                Some("1.0"),
             ],
         ],
     },
@@ -626,7 +627,7 @@ const GOLDEN_CASES: &[GoldenCase] = &[
             },
             GoldenColumn {
                 name: "discount_rate",
-                type_code: SQL_DOUBLE,
+                type_code: SQL_FLOAT,
                 column_size: 53,
                 decimal_digits: 0,
                 nullable: false,
@@ -648,69 +649,401 @@ const GOLDEN_CASES: &[GoldenCase] = &[
         ],
         rows: &[
             &[
-                "1001",
-                "1",
-                "120.50",
-                "2024-01-02T13:00:00Z",
-                "0.05",
-                "3",
-                "true",
+                Some("1001"),
+                Some("1"),
+                Some("120.50"),
+                Some("2024-01-02T13:00:00Z"),
+                Some("0.05"),
+                Some("3"),
+                Some("true"),
             ],
             &[
-                "1002",
-                "1",
-                "79.50",
-                "2024-01-03T14:30:00Z",
-                "0.0",
-                "1",
-                "true",
+                Some("1002"),
+                Some("1"),
+                Some("79.50"),
+                Some("2024-01-03T14:30:00Z"),
+                Some("0.0"),
+                Some("1"),
+                Some("true"),
             ],
             &[
-                "1003",
-                "2",
-                "200.00",
-                "2024-01-05T09:15:00Z",
-                "0.1",
-                "2",
-                "false",
+                Some("1003"),
+                Some("2"),
+                Some("200.00"),
+                Some("2024-01-05T09:15:00Z"),
+                Some("0.1"),
+                Some("2"),
+                Some("false"),
             ],
             &[
-                "1004",
-                "3",
-                "50.25",
-                "2024-01-07T18:45:00Z",
-                "0.025",
-                "5",
-                "true",
+                Some("1004"),
+                Some("3"),
+                Some("50.25"),
+                Some("2024-01-07T18:45:00Z"),
+                Some("0.025"),
+                Some("5"),
+                Some("true"),
             ],
             &[
-                "1005",
-                "4",
-                "300.00",
-                "2024-01-10T11:20:00Z",
-                "0.0",
-                "10",
-                "true",
+                Some("1005"),
+                Some("4"),
+                Some("300.00"),
+                Some("2024-01-10T11:20:00Z"),
+                Some("0.0"),
+                Some("10"),
+                Some("true"),
             ],
             &[
-                "1006",
-                "5",
-                "99.99",
-                "2024-01-12T20:00:00Z",
-                "0.15",
-                "1",
-                "false",
+                Some("1006"),
+                Some("5"),
+                Some("99.99"),
+                Some("2024-01-12T20:00:00Z"),
+                Some("0.15"),
+                Some("1"),
+                Some("false"),
             ],
             &[
-                "1007",
-                "5",
-                "0.01",
-                "2024-01-13T07:05:00Z",
-                "0.0",
-                "1",
-                "true",
+                Some("1007"),
+                Some("5"),
+                Some("0.01"),
+                Some("2024-01-13T07:05:00Z"),
+                Some("0.0"),
+                Some("1"),
+                Some("true"),
             ],
         ],
+    },
+    GoldenCase {
+        sql: "select customer_id, name, country from customers where 1 = 0",
+        columns: &[
+            GoldenColumn {
+                name: "customer_id",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "name",
+                type_code: SQL_WVARCHAR,
+                column_size: 64,
+                decimal_digits: 0,
+                nullable: false,
+            },
+            GoldenColumn {
+                name: "country",
+                type_code: SQL_VARCHAR,
+                column_size: 2,
+                decimal_digits: 0,
+                nullable: false,
+            },
+        ],
+        rows: &[],
+    },
+    GoldenCase {
+        sql: "with n as (select 1 as value union all select value + 1 from n where value < 120) select value, value * 2 as doubled from n order by value option (maxrecursion 0)",
+        columns: &[
+            GoldenColumn {
+                name: "value",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "doubled",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+            },
+        ],
+        rows: &[
+            &[Some("1"), Some("2")],
+            &[Some("2"), Some("4")],
+            &[Some("3"), Some("6")],
+            &[Some("4"), Some("8")],
+            &[Some("5"), Some("10")],
+            &[Some("6"), Some("12")],
+            &[Some("7"), Some("14")],
+            &[Some("8"), Some("16")],
+            &[Some("9"), Some("18")],
+            &[Some("10"), Some("20")],
+            &[Some("11"), Some("22")],
+            &[Some("12"), Some("24")],
+            &[Some("13"), Some("26")],
+            &[Some("14"), Some("28")],
+            &[Some("15"), Some("30")],
+            &[Some("16"), Some("32")],
+            &[Some("17"), Some("34")],
+            &[Some("18"), Some("36")],
+            &[Some("19"), Some("38")],
+            &[Some("20"), Some("40")],
+            &[Some("21"), Some("42")],
+            &[Some("22"), Some("44")],
+            &[Some("23"), Some("46")],
+            &[Some("24"), Some("48")],
+            &[Some("25"), Some("50")],
+            &[Some("26"), Some("52")],
+            &[Some("27"), Some("54")],
+            &[Some("28"), Some("56")],
+            &[Some("29"), Some("58")],
+            &[Some("30"), Some("60")],
+            &[Some("31"), Some("62")],
+            &[Some("32"), Some("64")],
+            &[Some("33"), Some("66")],
+            &[Some("34"), Some("68")],
+            &[Some("35"), Some("70")],
+            &[Some("36"), Some("72")],
+            &[Some("37"), Some("74")],
+            &[Some("38"), Some("76")],
+            &[Some("39"), Some("78")],
+            &[Some("40"), Some("80")],
+            &[Some("41"), Some("82")],
+            &[Some("42"), Some("84")],
+            &[Some("43"), Some("86")],
+            &[Some("44"), Some("88")],
+            &[Some("45"), Some("90")],
+            &[Some("46"), Some("92")],
+            &[Some("47"), Some("94")],
+            &[Some("48"), Some("96")],
+            &[Some("49"), Some("98")],
+            &[Some("50"), Some("100")],
+            &[Some("51"), Some("102")],
+            &[Some("52"), Some("104")],
+            &[Some("53"), Some("106")],
+            &[Some("54"), Some("108")],
+            &[Some("55"), Some("110")],
+            &[Some("56"), Some("112")],
+            &[Some("57"), Some("114")],
+            &[Some("58"), Some("116")],
+            &[Some("59"), Some("118")],
+            &[Some("60"), Some("120")],
+            &[Some("61"), Some("122")],
+            &[Some("62"), Some("124")],
+            &[Some("63"), Some("126")],
+            &[Some("64"), Some("128")],
+            &[Some("65"), Some("130")],
+            &[Some("66"), Some("132")],
+            &[Some("67"), Some("134")],
+            &[Some("68"), Some("136")],
+            &[Some("69"), Some("138")],
+            &[Some("70"), Some("140")],
+            &[Some("71"), Some("142")],
+            &[Some("72"), Some("144")],
+            &[Some("73"), Some("146")],
+            &[Some("74"), Some("148")],
+            &[Some("75"), Some("150")],
+            &[Some("76"), Some("152")],
+            &[Some("77"), Some("154")],
+            &[Some("78"), Some("156")],
+            &[Some("79"), Some("158")],
+            &[Some("80"), Some("160")],
+            &[Some("81"), Some("162")],
+            &[Some("82"), Some("164")],
+            &[Some("83"), Some("166")],
+            &[Some("84"), Some("168")],
+            &[Some("85"), Some("170")],
+            &[Some("86"), Some("172")],
+            &[Some("87"), Some("174")],
+            &[Some("88"), Some("176")],
+            &[Some("89"), Some("178")],
+            &[Some("90"), Some("180")],
+            &[Some("91"), Some("182")],
+            &[Some("92"), Some("184")],
+            &[Some("93"), Some("186")],
+            &[Some("94"), Some("188")],
+            &[Some("95"), Some("190")],
+            &[Some("96"), Some("192")],
+            &[Some("97"), Some("194")],
+            &[Some("98"), Some("196")],
+            &[Some("99"), Some("198")],
+            &[Some("100"), Some("200")],
+            &[Some("101"), Some("202")],
+            &[Some("102"), Some("204")],
+            &[Some("103"), Some("206")],
+            &[Some("104"), Some("208")],
+            &[Some("105"), Some("210")],
+            &[Some("106"), Some("212")],
+            &[Some("107"), Some("214")],
+            &[Some("108"), Some("216")],
+            &[Some("109"), Some("218")],
+            &[Some("110"), Some("220")],
+            &[Some("111"), Some("222")],
+            &[Some("112"), Some("224")],
+            &[Some("113"), Some("226")],
+            &[Some("114"), Some("228")],
+            &[Some("115"), Some("230")],
+            &[Some("116"), Some("232")],
+            &[Some("117"), Some("234")],
+            &[Some("118"), Some("236")],
+            &[Some("119"), Some("238")],
+            &[Some("120"), Some("240")],
+        ],
+    },
+    GoldenCase {
+        sql: "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as float) as double_zero, cast(null as float) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, cast('2024-01-02 03:04:05.123' as datetime) as ts_value, cast(null as datetime) as ts_null",
+        columns: &[
+            GoldenColumn {
+                name: "int_min",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "int_max",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "int_zero",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "int_null",
+                type_code: SQL_INTEGER,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "text_empty",
+                type_code: SQL_VARCHAR,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "text_null",
+                type_code: SQL_VARCHAR,
+                column_size: 10,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "decimal_value",
+                type_code: SQL_DECIMAL,
+                column_size: 10,
+                decimal_digits: 2,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "decimal_null",
+                type_code: SQL_DECIMAL,
+                column_size: 10,
+                decimal_digits: 2,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "double_zero",
+                type_code: SQL_FLOAT,
+                column_size: 53,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "double_null",
+                type_code: SQL_FLOAT,
+                column_size: 53,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "bit_true",
+                type_code: SQL_BIT,
+                column_size: 1,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "bit_null",
+                type_code: SQL_BIT,
+                column_size: 1,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "ts_value",
+                type_code: SQL_TYPE_TIMESTAMP,
+                column_size: 23,
+                decimal_digits: 3,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "ts_null",
+                type_code: SQL_TYPE_TIMESTAMP,
+                column_size: 23,
+                decimal_digits: 3,
+                nullable: true,
+            },
+        ],
+        rows: &[&[
+            Some("-2147483648"),
+            Some("2147483647"),
+            Some("0"),
+            None,
+            Some(""),
+            None,
+            Some("12345.67"),
+            None,
+            Some("0.0"),
+            None,
+            Some("1"),
+            None,
+            Some("2024-01-02T03:04:05.123Z"),
+            None,
+        ]],
+    },
+    GoldenCase {
+        sql: "select N'caf' + NCHAR(233) as accented_text, N'hi' + NCHAR(55357) + NCHAR(56832) as emoji_text",
+        columns: &[
+            GoldenColumn {
+                name: "accented_text",
+                type_code: SQL_WVARCHAR,
+                column_size: 4,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "emoji_text",
+                type_code: SQL_WVARCHAR,
+                column_size: 4,
+                decimal_digits: 0,
+                nullable: true,
+            },
+        ],
+        rows: &[&[Some("café"), Some("hi😀")]],
+    },
+    GoldenCase {
+        sql: "select replicate('abcdefghij', 30) as long_text, N'caf' + NCHAR(233) as accented_text",
+        columns: &[
+            GoldenColumn {
+                name: "long_text",
+                type_code: SQL_VARCHAR,
+                column_size: 300,
+                decimal_digits: 0,
+                nullable: true,
+            },
+            GoldenColumn {
+                name: "accented_text",
+                type_code: SQL_WVARCHAR,
+                column_size: 4,
+                decimal_digits: 0,
+                nullable: true,
+            },
+        ],
+        rows: &[&[
+            Some(
+                "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+            ),
+            Some("café"),
+        ]],
     },
 ];
 
@@ -737,12 +1070,12 @@ const REPLAY_CASES: &[GoldenCase] = &[
             },
         ],
         rows: &[
-            &["1", "Alice"],
-            &["2", "Bob"],
-            &["3", "Carol"],
-            &["4", "Dan"],
-            &["5", "Eve"],
-            &["6", "Frank"],
+            &[Some("1"), Some("Alice")],
+            &[Some("2"), Some("Bob")],
+            &[Some("3"), Some("Carol")],
+            &[Some("4"), Some("Dan")],
+            &[Some("5"), Some("Eve")],
+            &[Some("6"), Some("Frank")],
         ],
     },
     GoldenCase {
@@ -755,12 +1088,12 @@ const REPLAY_CASES: &[GoldenCase] = &[
             nullable: false,
         }],
         rows: &[
-            &["5000.00"],
-            &["2500.50"],
-            &["7500.00"],
-            &["1000.00"],
-            &["3000.75"],
-            &["0.00"],
+            &[Some("5000.00")],
+            &[Some("2500.50")],
+            &[Some("7500.00")],
+            &[Some("1000.00")],
+            &[Some("3000.75")],
+            &[Some("0.00")],
         ],
     },
     GoldenCase {
@@ -772,7 +1105,14 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["4.5"], &["3.8"], &["4.9"], &["2.5"], &["4.2"], &["1.0"]],
+        rows: &[
+            &[Some("4.5")],
+            &[Some("3.8")],
+            &[Some("4.9")],
+            &[Some("2.5")],
+            &[Some("4.2")],
+            &[Some("1.0")],
+        ],
     },
     GoldenCase {
         sql: "select active from customers order by customer_id",
@@ -784,12 +1124,12 @@ const REPLAY_CASES: &[GoldenCase] = &[
             nullable: false,
         }],
         rows: &[
-            &["true"],
-            &["true"],
-            &["false"],
-            &["true"],
-            &["true"],
-            &["false"],
+            &[Some("true")],
+            &[Some("true")],
+            &[Some("false")],
+            &[Some("true")],
+            &[Some("true")],
+            &[Some("false")],
         ],
     },
     GoldenCase {
@@ -802,12 +1142,12 @@ const REPLAY_CASES: &[GoldenCase] = &[
             nullable: false,
         }],
         rows: &[
-            &["2023-01-15T10:30:00Z"],
-            &["2023-02-20T08:00:00Z"],
-            &["2023-03-05T12:15:30Z"],
-            &["2023-04-10T16:45:00Z"],
-            &["2023-05-25T09:05:10Z"],
-            &["2023-06-30T23:59:59Z"],
+            &[Some("2023-01-15T10:30:00Z")],
+            &[Some("2023-02-20T08:00:00Z")],
+            &[Some("2023-03-05T12:15:30Z")],
+            &[Some("2023-04-10T16:45:00Z")],
+            &[Some("2023-05-25T09:05:10Z")],
+            &[Some("2023-06-30T23:59:59Z")],
         ],
     },
     GoldenCase {
@@ -819,7 +1159,14 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["US"], &["US"], &["CA"], &["DE"], &["FR"], &["US"]],
+        rows: &[
+            &[Some("US")],
+            &[Some("US")],
+            &[Some("CA")],
+            &[Some("DE")],
+            &[Some("FR")],
+            &[Some("US")],
+        ],
     },
     GoldenCase {
         sql: "select revenue from orders order by order_id",
@@ -831,13 +1178,13 @@ const REPLAY_CASES: &[GoldenCase] = &[
             nullable: false,
         }],
         rows: &[
-            &["120.50"],
-            &["79.50"],
-            &["200.00"],
-            &["50.25"],
-            &["300.00"],
-            &["99.99"],
-            &["0.01"],
+            &[Some("120.50")],
+            &[Some("79.50")],
+            &[Some("200.00")],
+            &[Some("50.25")],
+            &[Some("300.00")],
+            &[Some("99.99")],
+            &[Some("0.01")],
         ],
     },
     GoldenCase {
@@ -866,12 +1213,12 @@ const REPLAY_CASES: &[GoldenCase] = &[
             },
         ],
         rows: &[
-            &["2023-01-15T10:30:00Z", "true", "4.5"],
-            &["2023-02-20T08:00:00Z", "true", "3.8"],
-            &["2023-03-05T12:15:30Z", "false", "4.9"],
-            &["2023-04-10T16:45:00Z", "true", "2.5"],
-            &["2023-05-25T09:05:10Z", "true", "4.2"],
-            &["2023-06-30T23:59:59Z", "false", "1.0"],
+            &[Some("2023-01-15T10:30:00Z"), Some("true"), Some("4.5")],
+            &[Some("2023-02-20T08:00:00Z"), Some("true"), Some("3.8")],
+            &[Some("2023-03-05T12:15:30Z"), Some("false"), Some("4.9")],
+            &[Some("2023-04-10T16:45:00Z"), Some("true"), Some("2.5")],
+            &[Some("2023-05-25T09:05:10Z"), Some("true"), Some("4.2")],
+            &[Some("2023-06-30T23:59:59Z"), Some("false"), Some("1.0")],
         ],
     },
     // The two aliased IRD-name reads in the descriptor replay. The projection is
@@ -911,7 +1258,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["1234.56"]],
+        rows: &[&[Some("1234.56")]],
     },
     GoldenCase {
         sql: "select cast('12x' as varchar(20)) as num_text",
@@ -922,7 +1269,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["12x"]],
+        rows: &[&[Some("12x")]],
     },
     GoldenCase {
         sql: "select cast('2023-01-15' as varchar(20)) as date_text",
@@ -933,7 +1280,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["2023-01-15"]],
+        rows: &[&[Some("2023-01-15")]],
     },
     GoldenCase {
         sql: "select cast('10:30:00' as varchar(20)) as time_text",
@@ -944,7 +1291,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["10:30:00"]],
+        rows: &[&[Some("10:30:00")]],
     },
     GoldenCase {
         sql: "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text",
@@ -955,7 +1302,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["2023-01-15 10:30:00"]],
+        rows: &[&[Some("2023-01-15 10:30:00")]],
     },
     GoldenCase {
         sql: "select cast('2023-13-45' as varchar(20)) as bad_text",
@@ -966,7 +1313,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["2023-13-45"]],
+        rows: &[&[Some("2023-13-45")]],
     },
     GoldenCase {
         sql: "select 'INTERVAL ''163'' YEAR' as iv_text",
@@ -977,7 +1324,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["INTERVAL '163' YEAR"]],
+        rows: &[&[Some("INTERVAL '163' YEAR")]],
     },
     GoldenCase {
         sql: "select 'INTERVAL ''abc'' YEAR' as iv_text",
@@ -988,7 +1335,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: false,
         }],
-        rows: &[&["INTERVAL 'abc' YEAR"]],
+        rows: &[&[Some("INTERVAL 'abc' YEAR")]],
     },
     GoldenCase {
         sql: "select 'INTERVAL ''63'' YEAR' as c1, \
@@ -1098,19 +1445,19 @@ const REPLAY_CASES: &[GoldenCase] = &[
             },
         ],
         rows: &[&[
-            "INTERVAL '63' YEAR",
-            "INTERVAL '11' MONTH",
-            "INTERVAL '63' DAY",
-            "INTERVAL '12' HOUR",
-            "INTERVAL '39' MINUTE",
-            "INTERVAL '59.163' SECOND(3)",
-            "INTERVAL '63-11' YEAR TO MONTH",
-            "INTERVAL '63 12' DAY TO HOUR",
-            "INTERVAL '63 12:39' DAY TO MINUTE",
-            "INTERVAL '63 12:39:59.163' DAY TO SECOND(3)",
-            "INTERVAL '12:39' HOUR TO MINUTE",
-            "INTERVAL '12:39:59.163' HOUR TO SECOND(3)",
-            "INTERVAL '39:59.163' MINUTE TO SECOND(3)",
+            Some("INTERVAL '63' YEAR"),
+            Some("INTERVAL '11' MONTH"),
+            Some("INTERVAL '63' DAY"),
+            Some("INTERVAL '12' HOUR"),
+            Some("INTERVAL '39' MINUTE"),
+            Some("INTERVAL '59.163' SECOND(3)"),
+            Some("INTERVAL '63-11' YEAR TO MONTH"),
+            Some("INTERVAL '63 12' DAY TO HOUR"),
+            Some("INTERVAL '63 12:39' DAY TO MINUTE"),
+            Some("INTERVAL '63 12:39:59.163' DAY TO SECOND(3)"),
+            Some("INTERVAL '12:39' HOUR TO MINUTE"),
+            Some("INTERVAL '12:39:59.163' HOUR TO SECOND(3)"),
+            Some("INTERVAL '39:59.163' MINUTE TO SECOND(3)"),
         ]],
     },
     // The unnamed expression: SQL Server reports no column name or alias, so
@@ -1125,7 +1472,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
             decimal_digits: 0,
             nullable: true,
         }],
-        rows: &[&["2"]],
+        rows: &[&[Some("2")]],
     },
 ];
 
@@ -3112,7 +3459,7 @@ fn page_from_typed(values: &[&str], type_code: i32, decimal_digits: i32) -> Page
     }
 }
 
-fn page_from_rows(rows: &[&[&str]], columns: &[GoldenColumn]) -> Page {
+fn page_from_rows(rows: &[&[Option<&str>]], columns: &[GoldenColumn]) -> Page {
     for values in rows {
         assert_eq!(
             values.len(),
@@ -3128,7 +3475,7 @@ fn page_from_rows(rows: &[&[&str]], columns: &[GoldenColumn]) -> Page {
                 cells: values
                     .iter()
                     .zip(columns)
-                    .map(|(value, column)| golden_cell(column, value))
+                    .map(|(value, column)| golden_cell(column, *value))
                     .collect(),
             })
             .collect(),
@@ -3137,9 +3484,55 @@ fn page_from_rows(rows: &[&[&str]], columns: &[GoldenColumn]) -> Page {
     }
 }
 
-/// Parse one golden text literal into the typed value its column describes.
-fn golden_cell(column: &GoldenColumn, text: &str) -> Cell {
-    typed_cell(column.type_code, column.decimal_digits, text)
+/// Parse one golden text literal into the typed value its column describes; a
+/// missing literal is a NULL cell.
+fn golden_cell(column: &GoldenColumn, value: Option<&str>) -> Cell {
+    match value {
+        Some(text) => typed_cell(column.type_code, column.decimal_digits, text),
+        None => Cell {
+            null: true,
+            ..Default::default()
+        },
+    }
+}
+
+/// The first page of a golden case, bounded by the execute request's
+/// `max_rows`; any remainder is retained for the statement's next fetch.
+/// Returns `None` when the SQL is not a golden case.
+fn golden_page(
+    session: &mut Session,
+    connection_id: u64,
+    statement_id: u64,
+    query: &str,
+    max_rows: u32,
+) -> Option<Page> {
+    let case = golden_case(query)?;
+    let mut page = page_from_rows(case.rows, case.columns);
+    let size = usize::try_from(if max_rows == 0 {
+        DEFAULT_PAGE_ROWS
+    } else {
+        max_rows
+    })
+    .unwrap_or(usize::MAX);
+    if page.rows.len() > size {
+        let remaining = page.rows.split_off(size);
+        let remaining_count = remaining.len();
+        page.has_more = true;
+        session.pending_fetch.insert(
+            (connection_id, statement_id),
+            Page {
+                rows: remaining,
+                has_more: false,
+                ..Default::default()
+            },
+        );
+        report_line(&format!(
+            "golden_page {connection_id} {statement_id} rows={} has_more={} remaining={remaining_count}",
+            page.rows.len(),
+            page.has_more,
+        ));
+    }
+    Some(page)
 }
 
 fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
@@ -3224,7 +3617,11 @@ fn parse_timestamp(text: &str) -> TimestampValue {
     let day: u32 = parse_field(date.next(), "day");
     let hour: u32 = parse_field(time.next(), "hour");
     let minute: u32 = parse_field(time.next(), "minute");
-    let second: u32 = parse_field(time.next(), "second");
+    let second_field = time.next().unwrap_or_default();
+    let (second, fraction) = second_field.split_once('.').unwrap_or((second_field, ""));
+    let second: u32 = parse_field(Some(second), "second");
+    let digits = format!("{fraction:0<9}");
+    let nanosecond: u32 = parse_field(Some(digits.get(..9).unwrap_or_default()), "nanosecond");
     TimestampValue {
         year,
         month,
@@ -3232,7 +3629,7 @@ fn parse_timestamp(text: &str) -> TimestampValue {
         hour,
         minute,
         second,
-        nanosecond: 0,
+        nanosecond,
     }
 }
 
@@ -3765,12 +4162,15 @@ fn exec_direct_response(
             };
             result_operation(request_id, exec.connection_id, demo_result(query), first)
         } else {
-            result_operation(
-                request_id,
+            let page = golden_page(
+                session,
                 exec.connection_id,
-                demo_result(query),
-                demo_page(query),
+                exec.statement_id,
+                query,
+                exec.max_rows,
             )
+            .unwrap_or_else(|| demo_page(query));
+            result_operation(request_id, exec.connection_id, demo_result(query), page)
         }
     }
 }
@@ -4256,12 +4656,9 @@ fn execute_prepared(
                 .insert((connection_id, statement_id), snapshot);
             return result_operation(request_id, connection_id, demo_result(query), page);
         }
-        return result_operation(
-            request_id,
-            connection_id,
-            demo_result(query),
-            demo_page(query),
-        );
+        let page = golden_page(session, connection_id, statement_id, query, max_rows)
+            .unwrap_or_else(|| demo_page(query));
+        return result_operation(request_id, connection_id, demo_result(query), page);
     }
     operation(
         request_id,
@@ -7394,6 +7791,29 @@ mod tests {
     use flex_odbc::odbc::sql_normalize::mappings::normalize_units;
     use std::collections::HashSet;
 
+    /// The many_rows golden case is executed at `PAGE_SIZE` (100), so the first
+    /// page stops at 100 rows and the remaining 20 wait for a fetch request.
+    #[test]
+    fn golden_many_rows_paginates_at_the_requested_bound() {
+        let mut session = Session::new();
+        let query = GOLDEN_CASES
+            .iter()
+            .find(|case| case.sql.starts_with("with n as"))
+            .expect("many_rows golden case")
+            .sql;
+
+        let first = golden_page(&mut session, 1, 1, query, 100).expect("golden page");
+        assert_eq!(first.rows.len(), 100);
+        assert!(first.has_more);
+
+        let pending = session
+            .pending_fetch
+            .remove(&(1, 1))
+            .expect("the remaining page");
+        assert_eq!(pending.rows.len(), 20);
+        assert!(!pending.has_more);
+    }
+
     /// One raw/normalized fixture pair from the shared pair table.
     #[derive(serde::Deserialize)]
     struct FixturePair {
@@ -7450,32 +7870,32 @@ mod tests {
     #[test]
     fn golden_cells_parse_by_column_type() {
         assert_eq!(
-            kind(golden_cell(&column(SQL_INTEGER, 0), "42")),
+            kind(golden_cell(&column(SQL_INTEGER, 0), Some("42"))),
             value::Kind::Integer(42)
         );
         assert_eq!(
-            kind(golden_cell(&column(SQL_DECIMAL, 2), "5000.00")),
+            kind(golden_cell(&column(SQL_DECIMAL, 2), Some("5000.00"))),
             value::Kind::DecimalValue(DecimalValue {
                 unscaled: 500_000,
                 scale: 2,
             })
         );
         assert_eq!(
-            kind(golden_cell(&column(SQL_DOUBLE, 0), "4.5")),
+            kind(golden_cell(&column(SQL_DOUBLE, 0), Some("4.5"))),
             value::Kind::DoubleValue(4.5)
         );
         assert_eq!(
-            kind(golden_cell(&column(SQL_BIT, 0), "true")),
+            kind(golden_cell(&column(SQL_BIT, 0), Some("true"))),
             value::Kind::Bit(true)
         );
         assert_eq!(
-            kind(golden_cell(&column(SQL_BIT, 0), "false")),
+            kind(golden_cell(&column(SQL_BIT, 0), Some("false"))),
             value::Kind::Bit(false)
         );
         assert_eq!(
             kind(golden_cell(
                 &column(SQL_TYPE_TIMESTAMP, 0),
-                "2023-01-15T10:30:00Z"
+                Some("2023-01-15T10:30:00Z")
             )),
             value::Kind::Timestamp(TimestampValue {
                 year: 2023,
@@ -7488,9 +7908,10 @@ mod tests {
             })
         );
         assert_eq!(
-            kind(golden_cell(&column(SQL_WVARCHAR, 0), "Alice")),
+            kind(golden_cell(&column(SQL_WVARCHAR, 0), Some("Alice"))),
             value::Kind::Text("Alice".to_owned())
         );
+        assert!(golden_cell(&column(SQL_INTEGER, 0), None).null);
     }
 
     #[test]
@@ -8824,10 +9245,10 @@ mod tests {
                 .filter(|pair| pair.name.starts_with(prefix))
                 .count()
         };
-        assert_eq!(count("golden."), 3, "golden pair count");
+        assert_eq!(count("golden."), 8, "golden pair count");
         assert_eq!(count("replay."), 20, "replay pair count");
         assert_eq!(count("direct-query."), 12, "direct-query pair count");
-        assert_eq!(pairs.len(), 35, "total pair count");
+        assert_eq!(pairs.len(), 40, "total pair count");
     }
 
     #[test]
