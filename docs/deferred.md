@@ -28,6 +28,41 @@ driver behavior to resolve an item silently.
 
 ## Documentation and specifications
 
+### 2026-12-13 — Java epic — scheduled
+- Found by: architect, while `0-java-normalized-catalog` (owner decision 2026-12-13)
+- Observed: the Java sample is the strict showcase and performance target
+  (ADR 0015 §1), but its expanded acceptance is not the current required
+  job's bar: the job runs the existing strict tiers and stays green, while the
+  strict zero-skip acceptance, the H2 backend and default, and the
+  `JAVA_PENDING` policy are future work.
+- Scope: strict zero-skip acceptance (every replayable function scenario plus
+  the extended query fixture, its parameter cases, and lifecycle step 0) and
+  H2 are the epic's definition of done. H2 executes the host-normalized ANSI
+  text with no T-SQL dispatch; the catalog supplies metadata and the
+  sidecar-owned escape results (ADR 0015 §2). `JAVA_PENDING` stays a
+  visibility list, not a skip mechanism. The sidecar performance target
+  (provisional 50% p95) and the nightly DM perf job `0-perf-dm` are
+  scheduled after the starters and the SDK/harness chain. The deferred
+  `ConnectionFactory` → `Connection` → `Statement` seam ADR is the epic's
+  first slice, interface-first: the contract plus a golden test that runs one
+  scenario through both the seam and `SidecarBackend`; then the sample
+  interfaces, including catalog and metadata operations; then `CsvBackend`
+  adapted behind them; then H2 implementing the seam with JDBC confined to the
+  backend; then routing and the H2 default flip; then procedures and the
+  sidecar-owned escapes. `java.sql` types never appear in the seam or
+  `SidecarBackend`, metadata stays catalog-owned (never `DatabaseMetaData` or
+  `INFORMATION_SCHEMA`), and the backend handles `{call}`, `{escape}`, and
+  `{guid}` itself. The demo rationale: the sample shows a real embedded
+  database while remaining the sidecar performance target.
+- Start condition: after the starters and the SDK/harness chain (the
+  normalized catalog, the dual-mode fixtures, and the capability removal of
+  ADR 0017 §7) land.
+- Closes: the 2026-12-12 "Java H2 backend default flip and execution floor"
+  and 2026-12-12 "`ConnectionFactory` seam ADR" items, superseded by this
+  scheduled epic. The 2026-12-12 "Performance-gate promotion to a required CI
+  check" item stays open as an owner timing/tolerance decision; only the
+  nightly DM perf job is scheduled inside the epic.
+
 ### 2026-12-12 — ADR 0015 starter tier wording conflicts with the skip rule — open
 - Found by: architect, while `0-rust-starter`
 - Observed: ADR 0015 §4 lets `--allow-unsupported` skip only a declared,
@@ -85,7 +120,7 @@ driver behavior to resolve an item silently.
 - Needed: owner decision before the normalizer/dialect tasks flip the default.
   Not queued.
 
-### 2026-12-12 — Java H2 backend default flip and execution floor — open
+### 2026-12-12 — Java H2 backend default flip and execution floor — resolved (2026-12-13, scheduled in the Java epic)
 - Found by: architect, while `0-adr-migration-sections` (ADR 0015 amendment)
 - Observed: ADR 0015 §2 and §8 dispatch each query `H2_EXECUTABLE` or `MODEL`;
   the Java sample currently uses the CSV backend.
@@ -93,7 +128,10 @@ driver behavior to resolve an item silently.
   execute in H2 and when the shipped Java default flips from CSV to H2. The
   `H2_EXECUTABLE`/`MODEL` dispatch and the 722-scenario coverage test are
   settled in the ADR.
-- Needed: owner decision before the Java H2 implementation task. Not queued.
+- Resolution: the owner scheduled one Java epic on 2026-12-13 (see the
+  2026-12-13 "Java epic" entry). ADR 0015 §2 now says H2 executes the
+  host-normalized ANSI text with no per-query dispatch, and §8 states the
+  acceptance bar without a literal scenario count.
 
 ### 2026-12-12 — Performance-gate promotion to a required CI check — open
 - Found by: architect, while `0-adr-migration-sections` (ADR 0016 amendment)
@@ -104,7 +142,7 @@ driver behavior to resolve an item silently.
   approves any tolerance change (30% p95).
 - Needed: owner decision after the staged runs accumulate. Not queued.
 
-### 2026-12-12 — `ConnectionFactory` seam ADR — open
+### 2026-12-12 — `ConnectionFactory` seam ADR — resolved (2026-12-13, scheduled first in the Java epic)
 - Found by: architect, while `0-adr-migration-sections` (ADR 0015 amendment)
 - Observed: ADR 0015 §7 defers the sample-level `ConnectionFactory` →
   `Connection` → `Statement` seam to its own ADR; `SidecarBackend` remains the
@@ -112,8 +150,8 @@ driver behavior to resolve an item silently.
 - Expected: the deferred ADR states the seam's contract and adds a shared
   golden test that runs one scenario through both the seam and
   `SidecarBackend`.
-- Needed: the owner decides whether to schedule that ADR now or later. Not
-  queued.
+- Resolution: the owner scheduled the ADR as the first slice of the Java epic
+  on 2026-12-13 (see the 2026-12-13 "Java epic" entry), interface-first.
 
 ### 2026-12-12 — `.claude/rules` still reject output parameters and omit the wire direction — open
 - Found by: architecture-evaluator, while auditing `7-architecture-audit-round`
@@ -4995,15 +5033,19 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   boundary, keep the protocol on SQL text for the first form, and treat the
   protobuf plan (with sidecar plan execution) as a separate future ADR.
 
-### 2026-12-02 — Sidecar query catalogs must accept host-rewritten SQL — open
+### 2026-12-02 — Sidecar query catalogs must accept host-rewritten SQL — resolved (2026-12-13, tasks `0-starters-normalized`, `0-java-normalized-catalog`)
 - Found by: architect, while designing the object model (ADR 0003)
 - Observed: the Rust, C#, and Java samples normalize SQL and match exact
   catalog strings; host-side rewriting will change the text they receive.
 - Expected: the golden `--queries` tier compares the samples against the SQL
   Server oracle, so a catalog mismatch fails immediately.
-- Needed: either constrain the host's re-emission to text the catalogs already
-  accept, or teach the samples the rewritten forms; resolve with the host SQL
-  pipeline work.
+- Resolution: every sample catalog now stores the host normalizer's ANSI
+  output. The Rust and C# starters were rekeyed in `0-starters-normalized`;
+  the Java sample advertises `supports_normalized_sql` and rekeys the two
+  wide bracket-alias keys in `0-java-normalized-catalog`
+  (`docs/test-specs/phase-0/java-normalized-catalog.md`). A raw T-SQL
+  spelling that reaches a backend misses the one catalog and is `HYC00`; no
+  sample falls back to a raw lookup.
 
 ### 2026-12-02 — SQLRowCount for searched DML needs the response status shape — resolved (task `1-sql-row-count-searched-dml`)
 - Found by: architect, while designing the metadata slice (ADR 0003)
