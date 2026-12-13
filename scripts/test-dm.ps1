@@ -205,7 +205,7 @@ function Read-ProvisioningState {
         $text = [IO.File]::ReadAllText($Path)
     }
     catch {
-        throw "cannot read $Path: $($_.Exception.Message)"
+        throw "cannot read ${Path}: $($_.Exception.Message)"
     }
     try {
         $state = $text | ConvertFrom-Json
