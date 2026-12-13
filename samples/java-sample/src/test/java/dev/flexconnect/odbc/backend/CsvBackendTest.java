@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicInteger;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -507,6 +508,62 @@ class CsvBackendTest {
         assertEquals("08003", backend.execDirect(99, 1, "select 1", 0).getSqlState());
     }
 
+    /** A statement outside the one catalog is an execute-path miss (ADR 0017). */
+    private static void assertCatalogMiss(OperationResponse reply) {
+        assertFalse(reply.getSuccess());
+        assertEquals("HYC00", reply.getSqlState(), reply.getErrorMessage());
+        assertFalse(reply.getErrorMessage().isEmpty(), "a catalog miss carries a diagnostic");
+        assertNotEquals("IM001", reply.getSqlState());
+        assertNotEquals("HY000", reply.getSqlState());
+        assertFalse(reply.hasResult(), "a catalog miss returns no result");
+    }
+
+    @Test
+    void execDirectMatchesOnlyTheNormalizedCatalog() {
+        Connected fixture = connected();
+        // The host normalizer rewrites a bracketed identifier to a double-quoted
+        // one; the catalog stores only that ANSI output (ADR 0017 §3). Built from
+        // char constants so the source stays ASCII: `café😀` and `😀ab`.
+        String cafeEmoji = "caf" + (char) 0x00E9 + (char) 0xD83D + (char) 0xDE00;
+        String emojiAb = "" + (char) 0xD83D + (char) 0xDE00 + "ab";
+
+        for (String alias : new String[] {cafeEmoji, emojiAb}) {
+            OperationResponse normalized = fixture.backend().execDirect(
+                fixture.connectionId(),
+                1,
+                "select name as \"" + alias + "\" from customers where 1 = 0",
+                0);
+
+            assertTrue(normalized.getSuccess(), normalized.getErrorMessage());
+            assertEquals(1, normalized.getResult().getColumnsCount());
+            assertEquals(alias, normalized.getResult().getColumns(0).getName());
+            assertEquals(-9, normalized.getResult().getColumns(0).getTypeCode());
+            assertEquals(64L, normalized.getResult().getColumns(0).getColumnSize());
+            assertTrue(normalized.getPage().getRowsList().isEmpty());
+
+            // The raw bracketed spelling reaching the backend unnormalized is a
+            // miss, never a raw fallback.
+            assertCatalogMiss(fixture.backend().execDirect(
+                fixture.connectionId(),
+                1,
+                "select name as [" + alias + "] from customers where 1 = 0",
+                0));
+        }
+
+        // A plain `TOP` and a `{ fn convert(...) }` escape are host-normalizer
+        // rewrites; if one reaches the backend unnormalized it is a miss.
+        assertCatalogMiss(fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select top 1 name from customers order by customer_id",
+            0));
+        assertCatalogMiss(fixture.backend().execDirect(
+            fixture.connectionId(),
+            1,
+            "select { fn convert(customer_id, SQL_INTEGER) } from customers",
+            0));
+    }
+
     @Test
     void rejectsUnknownQueries() {
         Connected fixture = connected();
@@ -517,8 +574,7 @@ class CsvBackendTest {
             "select * from nowhere",
             0);
 
-        assertFalse(response.getSuccess());
-        assertEquals("HY000", response.getSqlState());
+        assertCatalogMiss(response);
     }
 
     @Test
@@ -929,12 +985,12 @@ class CsvBackendTest {
         assertEquals("HY010", fixture.backend()
             .execute(fixture.connectionId(), 1, 0).getSqlState());
 
-        // Unknown SQL prepares and surfaces its deferred error at execute.
+        // Unknown SQL prepares and surfaces its deferred error at execute,
+        // where a catalog miss is HYC00.
         assertTrue(fixture.backend().prepare(
             fixture.connectionId(), 1, "select * from missing_table").getSuccess());
         OperationResponse response = fixture.backend().execute(fixture.connectionId(), 1, 0);
-        assertFalse(response.getSuccess());
-        assertEquals("HY000", response.getSqlState());
+        assertCatalogMiss(response);
     }
 
     @Test

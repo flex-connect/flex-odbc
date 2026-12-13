@@ -1170,12 +1170,12 @@ rows are the probe byte for byte.
 This task adds no SQL Server capture, no `tools/sqlserver-baseline/` scenario,
 no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry, and no
 `test-data/expected/*.json` or CSV change. The in-process CSV stub behind the
-existing golden tiers and the Java sample sidecar still advertise
-`supports_normalized_sql: false`, while the Rust and C# starters advertise true
-as of task `0-starters-normalized` and therefore receive host-normalized text;
-the in-process and sample `--replay`, `--queries`, and `--parameters` tiers
-remain behaviorally unchanged because the query-tier text is a host-normalizer
-fixed point. The mock's hello reply is
+existing golden tiers still advertises `supports_normalized_sql: false`, while
+the Rust and C# starters advertise true as of task `0-starters-normalized` and
+the Java sample advertises true as of task `0-java-normalized-catalog`, and
+therefore receive host-normalized text; the in-process and sample `--replay`,
+`--queries`, and `--parameters` tiers remain behaviorally unchanged because the
+query-tier text is a host-normalizer fixed point. The mock's hello reply is
 unchanged by this task; `0-normalized-dual-mode-fixtures` flips that mock
 default to true and rekeys its catalogs, which moves only the mock's golden
 replay to normalized text.
@@ -1311,10 +1311,10 @@ is the normative source for the normalized text.
   `MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL`, runs the whole workspace suite with
   `--test-threads=1` (picking up the updated `sidecar_capabilities` test), and
   its sample golden tiers use the Rust/C#/Java sample sidecars: the Java sample
-  still advertises `false` and keeps the raw wire text, while the Rust and C#
-  starters advertise true as of task `0-starters-normalized` and receive the
-  normalized text (the tier still passes because the query case is a fixed
-  point).
+  advertises true as of task `0-java-normalized-catalog` and receives the
+  normalized text, and the Rust and C# starters advertise true as of task
+  `0-starters-normalized` (the tiers still pass because the query case is a
+  fixed point).
 
 ### Pair-table shape (decision)
 

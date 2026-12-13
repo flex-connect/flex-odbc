@@ -47,13 +47,21 @@ call sequences are.
 | Component | Role | Mode |
 |---|---|---|
 | Mock sidecar | Full conformance double for host behavior | Strict |
-| Java sample | Strict conformance, showcase, performance target | Strict |
+| Java sample | Strict conformance, showcase, performance target | Strict (current tiers) |
 | C# sample | Minimal starter (CSV, one all-types query) | `--allow-unsupported` |
 | Rust sample | Minimal starter (CSV, one all-types query) | `--allow-unsupported` |
 
 The SDK's conformance obligation is: when a sidecar returns correct values,
 the host returns correct values. That obligation is tested against the mock,
 not against every sample.
+
+Java keeps the strict showcase and performance-target role. The expanded
+strict acceptance bar — every replayable function scenario plus the extended
+query fixture, its parameter cases, and lifecycle step 0 with zero skips, the
+H2 backend and default, and the `JAVA_PENDING` policy — is the follow-on Java
+epic's definition of done (recorded in `docs/deferred.md`). Until that epic
+lands, the required Java job keeps its current strict tiers and stays green;
+only enforcement of the expanded bar is deferred.
 
 ### 2. Java sample: H2 conformance profile
 
@@ -63,14 +71,20 @@ not against every sample.
   lazy, once per accepted channel, as the CSV samples already do. Quoted
   identifiers remain case-sensitive, so the catalog emits them exactly as
   captured.
+- H2 executes the host-normalized ANSI text the sidecar receives under ADR
+  0017. There is no `H2_EXECUTABLE`/`MODEL` per-query dispatch and no T-SQL
+  dialect branch: one normalized statement shape reaches the backend, and the
+  backend never translates T-SQL. A construct the normalizer leaves in T-SQL
+  is either accepted by H2 as written or rejected.
 - The checked-in `ColumnCatalog`/`ResultSchema` model remains the source of
   result metadata and the catalog functions. The backend does **not** derive
   metadata from JDBC: H2's type names, sizes, and `INFORMATION_SCHEMA` rows do
   not reproduce the captured SQL Server-shaped baselines.
-- The catalog selects the answer path per query: `H2_EXECUTABLE` executes
-  through H2 and converts JDBC values to typed cells; `MODEL` answers from the
-  catalog. `SET NOCOUNT`, `#temp` DML, hex/GUID literals, and any construct the
-  normalizer leaves in T-SQL are `MODEL`.
+- The catalog supplies the result metadata and the sidecar-owned escape
+  results. `{call ...}`, `{escape ...}`, and `{guid '...'}` pass through the
+  host normalizer unchanged (ADR 0017 §3); the backend handles them itself and
+  returns the catalog's deterministic records rather than translating them to
+  H2 syntax or `DatabaseMetaData`/`INFORMATION_SCHEMA` queries.
 - Stored procedures are H2 `CREATE ALIAS` routines registered at startup and
   described by the catalog, so `SQLProcedures`, `SQLProcedureColumns`, and
   `{call ...}` have a deterministic model.
@@ -187,22 +201,25 @@ the wire protocol.
 The sample and harness changes ship as a dual-path transition, not a one-shot
 replacement:
 
-- **Java H2 dispatch.** The Java catalog marks every query `H2_EXECUTABLE` or
-  `MODEL` as described in §2. An exhaustive test asserts every one of the 722
-  runnable replayable scenarios resolves to exactly one path; an unmarked
-  scenario fails the test. The floor of constructs that must actually execute
-  in H2, and when the shipped Java default flips from CSV to H2, are owner
-  decisions recorded in `docs/deferred.md`.
-- **Acceptance bar.** Java passes all 722 replayable function scenarios plus
-  the query fixture, its parameter cases, and lifecycle step 0 with zero
-  skips.
+- **Java H2 dispatch.** The H2 backend and the default flip are the follow-on
+  Java epic's work, recorded in `docs/deferred.md`. The epic's acceptance run
+  covers every replayable function scenario plus the query fixture, its
+  parameter cases, and lifecycle step 0 with zero skips, and H2 executes the
+  host-normalized ANSI text as §2 describes. Until the epic lands, the Java
+  sample stays CSV-catalog-backed and its required job keeps its current
+  strict tiers.
+- **Acceptance bar.** The Java epic accepts when every replayable function
+  scenario passes, plus the query fixture, its parameter cases, and lifecycle
+  step 0 with zero skips. There is no literal scenario count in the bar: the
+  harness's coverage tests assert the replayable set, and the acceptance run
+  asserts the pass/pending/failed counts.
 - **Java-only deviations.** Java may not add a global `PENDING_REPLAY` entry.
   An unavoidable Java-only deviation goes to a separate `JAVA_PENDING` list
   with a coverage test, while the global list stays
   capture-versus-reference only. `JAVA_PENDING` is a visibility list, not a
-  skip mechanism: it starts empty, and any entry covering one of the 722
-  fails the acceptance run, so a deviation is owner-approved rather than a
-  silent skip.
+  skip mechanism: it starts empty, and any entry covering a replayable
+  scenario fails the acceptance run, so a deviation is owner-approved rather
+  than a silent skip.
 - **Unsupported-function capability.** A starter advertises its gaps through
   `HelloResponse.unimplemented_functions`; the mock and Java advertise nothing
   and reject `--allow-unsupported`. A stale declaration must be exercised and
@@ -254,8 +271,8 @@ replacement:
 - This ADR incorporates the 2026-12-12 grill review
   (`docs/adr/0015-0017-grill-notes.md`).
 - The H2 execution floor, the Java default-flip timing, and the deferred
-  `ConnectionFactory` ADR are owner decisions recorded in `docs/deferred.md`.
-  The `JAVA_PENDING` policy is stated in §8 and needs the owner's approval
-  before Java may rely on it.
+  `ConnectionFactory` ADR were settled by the owner on 2026-12-13 as one
+  scheduled Java epic, recorded in `docs/deferred.md`. The `JAVA_PENDING`
+  policy is stated in §8 and applies when that epic lands.
 - The Java sample's demo profile (generic JDBC URL) is a possible later
   addition, not part of this decision.
