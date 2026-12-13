@@ -19,8 +19,8 @@ the guard passes. Review the commit before handing it off.
 `document` writes `docs/architecture/doc-code-audit.md` with `D` finding IDs.
 `architecture` writes `docs/architecture/agreed-findings.md` with `F` IDs.
 `security` writes `docs/security/agreed-findings.md` with `S` IDs. It is
-read-only for source and policy, so it never adds findings to the queue
-regardless of `-Queue`.
+read-only for source and policy; accepted findings follow the same `-Queue`
+behavior as the other code audits.
 `workflow` writes `docs/workflow/agreed-findings.md` with `W` IDs. It is
 read-only for source, tests, specs, baselines, configuration, and queue state,
 so it never adds findings to the queue regardless of `-Queue`.
