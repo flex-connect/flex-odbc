@@ -62,16 +62,19 @@ exists to make the model's work checkable.
 ## 3. Who does what
 
 The project defines nine agents in `.claude/agents/`. Each has a narrow tool
-surface and a written boundary.
+surface and a written boundary. The runner also spawns two prompt-defined
+roles that are not checked-in agent files: triage and conflict repair.
 
 | Role | Responsibility | May it edit implementation? |
 |---|---|---|
 | Scheduler (main session) | Reads the roadmap, chooses the next work, runs the queue proposer, applies its proposal through queue control, runs the queue runner, relays results. | No |
 | `queue-proposer` | Turns the roadmap ledger, deferred log, and phase specs into an ordered proposal of add/update/remove operations; never writes the live queue. | No |
-| `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. | No (with one explicit, reported exception for a one-line fallout fix) |
+| `task-architect` | Owns exactly one queued task end to end. Runs the tester, coder, and reviewer in order, commits the fixture and the implementation, records stages. It is the task's truth authority: it receives the runner's full context, may apply a minimal targeted repair itself (especially in a delivery repair), and may pass that context to its subagents. | Yes, minimally; substantive implementation goes to `odbc-coder` |
 | `odbc-tester` | Fetches the reference, writes the verbatim digest and spec, adds SQL Server baseline scenarios, captures, and writes the replay spec. | No |
 | `odbc-coder` | Implements the function and its tests against the frozen spec and baselines. | Yes |
 | `odbc-reviewer` | Reviews the diff for correctness, wire neutrality, test-first compliance, and reference conformance. Read-only, and fetches the reference independently. | No |
+| `triage first responder` (runner-spawned prompt) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. | Yes, delivery-stage fixes only |
+| `conflict-repair agent` (runner-spawned prompt) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
 | `code-cartographer` / `architecture-evaluator` | Periodic architecture audit: inventory the code, evaluate anti-patterns, reconcile into one tracked findings file. | No |
 
 Two conventions make the cast work:
@@ -115,6 +118,73 @@ The last line matters. The architect stops at `reviewed`. A model does not
 push, merge, or approve its own work. The runner performs the mechanical
 delivery from the user's shell, where the repository permissions already
 apply.
+
+```mermaid
+flowchart TD
+    H["Human operator<br/>roadmap · ADRs · policy · .claude · unblock"]
+
+    subgraph QUEUE["Durable queue (git-ignored)"]
+        T[("target/queue/tasks.json")]
+    end
+
+    subgraph RUNNER["Runner — user shell · sole queue mutator and delivery authority"]
+        R["claim · spawn · checkpoint<br/>push · PR · CI wait · gate · squash merge"]
+    end
+
+    subgraph AGENTS["Model agents — no push · no PR · no merge · no queue mutation"]
+        A["task-architect<br/>truth authority"]
+        TEST["odbc-tester"]
+        COD["odbc-coder"]
+        REV["odbc-reviewer"]
+        TRI["triage first responder<br/>fix or diagnose"]
+        CR["conflict-repair agent<br/>replay + optional one fix"]
+    end
+
+    subgraph CI["GitHub / CI"]
+        G["PR checks · DM tier · protected merge"]
+    end
+
+    H -->|propose / add| T
+    T -->|claim| R
+    R -->|spawn + context + CI excerpt| A
+    A --> TEST
+    A --> COD
+    A --> REV
+    A -->|checkpoint| R
+    R -->|reviewed| G
+    G -->|checks failed| TRI
+    TRI -->|fix commit| R
+    TRI -->|repair + diagnosis| A
+    R -->|conflict + known failure| CR
+    CR -->|verified replay| R
+    R -->|squash merge| G
+```
+
+The runner is the only **automated** actor that pushes, opens or merges a PR,
+or mutates `tasks.json`; the human operator is the other authority and may do
+any of these deliberately. Agents act only inside the lane worktree and only
+within the brief the runner gives them. The runner brief is the operational
+contract: where it overrides an agent file's role text (for example, allowing
+the architect to apply a minimal repair), the brief wins.
+
+### 4.1 Boundaries and permissions
+
+| Actor | May write | May run | Push / PR / merge | Queue mutation | Explicitly denied |
+|---|---|---|---|---|---|
+| Human operator | Anything, including `.claude/**`, settings, and policy | Anything | Yes | All `queue-control` commands | Nothing except changing a documented invariant without an ADR |
+| Runner | No code edits | `git`, `gh`, the gate, the test tiers | **Yes — the only actor** | **Yes — the only actor** | Editing task code or bypassing the gate |
+| `task-architect` | Task branch code, tests, and docs | Tests, `gate.ps1`, `odbc-tester`/`odbc-coder`/`odbc-reviewer` | No | `queue-control -Checkpoint` only, per the brief | Push, PR, merge, specs/baselines, `.claude/**` |
+| Triage first responder | Task branch code and tests, then commit | Narrow tests; no full gate (the runner gates) | No | No | Push, PR, merge, `queue-control`, `.claude/**`, specs/baselines/protocol/`scripts/` |
+| Conflict-repair agent | Replay commits; at most one fix commit on top | Cherry-pick, `cargo fmt`, targeted `cargo check` | No (the runner pushes) | No | Amending a reviewed commit, substantive fixes, specs/baselines, `.claude/**` |
+| `odbc-tester` | Spec, fixture, scenarios, capture | Capture and baseline tools | No | No | Implementation code, hand-edited expectations |
+| `odbc-coder` | Implementation and its tests | Tests and the gate | No | No | Expectations, baselines, specs, push/PR/merge |
+| `odbc-reviewer` | Nothing (read-only) | Reference fetch, read-only checks | No | No | Any write |
+| `queue-proposer` | One proposal file under `target/queue/proposals/` | Roadmap/spec reads | No | No live queue writes | Implementation, applying its own proposal |
+
+The queue is mutated only through `scripts/queue-control.ps1` or the runner's
+locked execution transitions. A denial from the permission system is a
+question for the operator, never something to route around through another
+agent or a shell script.
 
 Stage ladder for one task:
 
@@ -176,6 +246,18 @@ Each record tracks `status`, `stage`, `attempts`, the claim owner and time,
 the last error, the PR URL, and a `progress` list of events. That record is
 what lets a fresh process resume a task without the previous conversation.
 
+Task ids are slugs: letters, digits, `.`, `_`, and `-`. A `/` or other path
+separator is rejected because attempt and triage log filenames are derived
+from the id.
+
+A `checks-failed` event carries a normalized `fingerprint`, the branch `tip`,
+and a `kind`; the task mirrors `failure_signature`, `failure_tip`, and
+`failure_kind`. Two trailing deterministic failures with the same fingerprint
+on an unchanged tip are **not** retried: the runner records
+`delivery-blocked-identical`, blocks the task, and spends no further attempt.
+That is the difference between a real retry and re-running the same failing
+tree.
+
 Two lanes run in parallel, each in its own linked worktree
 (`.worktrees/lane1`, `.worktrees/lane2`). The proposer assigns work so the two
 lanes do not touch the same files. Dependencies are evaluated across the whole
@@ -189,7 +271,8 @@ Bounded autonomy is part of the design:
   and retried;
 - a stale claim is reclaimed after the lease expires;
 - a task gets at most `max_attempts` (default 3) before it is blocked;
-- a blocked task never stops the queue; it waits for a human `-Unblock`.
+- a blocked task never stops the queue: triage is the first responder, and a
+  human `-Unblock` is only for substantive or budget-exhausted blocks.
 
 The runner writes every log under `target/queue/logs/`, so a failure is
 diagnosable after the fact instead of being lost with the process.
@@ -267,13 +350,20 @@ The repository is public and the workflow has to be safe by construction.
 - **Permissions are an allowlist.** A `claude -p` process may use only the
   tools allowed in `.claude/settings.local.json`: `Agent`, `Skill`,
   repo-scoped `Write`/`Edit`, `git add`/`commit`/`checkout`/`fetch`/`pull`, and
-  the queue scripts it calls, named in both spellings Claude Code matches
-  literally: `PowerShell(.\scripts\queue-control.ps1:*)` and
-  `PowerShell(scripts\queue-control.ps1:*)` for the architect's checkpoints and
-  the operator's mutations, plus `PowerShell(.\scripts\queue-proposer.ps1:*)`
-  and `PowerShell(scripts\queue-proposer.ps1:*)` for proposals. Anything else,
-  including `git push`, is denied. Mechanically, that is why the runner does
-  delivery from the shell.
+  the named queue scripts. Anything else, including `git push`, `gh pr`,
+  `git reset`, branch rewrites, worktrees, and queue mutations from triage or
+  conflict repair, is denied. The runner, in the user shell, is the only
+  process that pushes, opens or merges a PR, or mutates the queue.
+- **The runner is the gate authority.** A triage `fix` or a combined
+  replay-plus-fix is not trusted on the child's word: the runner validates the
+  commit, tree, paths, ancestry, and worktree, then runs the full D3 gate on the
+  exact tip before delivery. A green gate must be reproducible by the runner.
+- **Sensitive paths are operator-only.** The harness denies `.claude/**` writes
+  in a non-interactive lane, and `Edit(**)` does not override it. Queue intake
+  and the runner's pre-claim guard reject a task whose touches overlap
+  `.claude/`; an operator override records the task but never makes it
+  lane-runnable. The operator applies those files, commits on the task branch,
+  gates, checkpoints `reviewed`, and marks the task done.
 - **A denied action is not laundered.** If one agent is denied an operation,
   it comes back to me as a question. It is never forwarded to another agent or
   another session to perform on its behalf.
@@ -296,12 +386,161 @@ The workflow assumes things will go wrong and makes each failure recoverable.
 | Model guesses at behavior | The tester records the reference digest; the reviewer fetches the reference independently; the gate is anchored to captured baselines. |
 | Spec defect after implementation starts | The fixture commit is frozen. Work stops until a new fixture commit lands. |
 | CI flake | The runner waits within bounded budgets, reruns a failed run a limited number of times, and treats only a green rollup as success. |
-| Merge conflict during delivery | A bounded repair pass replays the reviewed commits and refetches before retrying; a failed lease never drops reviewed code. |
+| Merge conflict during delivery | A bounded repair pass replays the reviewed commits and refetches before retrying; a failed lease never drops reviewed code. When a known deterministic failure also exists, the same pass adds one fix commit, and the runner gates and pushes once. |
+| Identical failure on an unchanged tip | The runner records a fingerprint; two trailing deterministic failures with the same fingerprint on the same tip block the task before claiming it (`delivery-blocked-identical`) and spend no further attempt. |
 | PR merged outside the runner | Delivery detects the merged state and records it instead of pushing again. |
 | A task blocks | The queue continues. Triage is the first responder: it can fix a mechanical failure and commit it, or hand a diagnosis to the architect, which decides whether to fix it or spawn subagents. A human unblocks only when the failure is substantive or the bounded budgets are exhausted. |
+| A child claims a gate it did not run | The runner is the gate authority: it runs the full D3 gate on the exact committed tip for a triage fix or combined replay. |
+| A task delivers under `.claude/` | The lane cannot write there. Intake rejects the task; the pre-claim guard re-blocks an override; the operator applies the file and marks the task done. |
+| A credential appears in an error or CI log | `Remove-CredentialText` scrubs keys, tokens, passwords, JWTs, and URL userinfo from errors, progress details, and briefs; the `[claude-code:unrecognized_model]` banner is never recorded as a failure. |
+| A task id contains `/` | Intake rejects it as a non-slug, and the runner sanitizes log filenames as a backstop, so a malformed id cannot kill a lane. |
 | Runaway effort | Stage and task timeouts, attempt caps, and a stop-after-current drain keep one task from consuming the day. |
 
-## 10. What the human does
+### 9.1 Blocked-task recovery
+
+Triage is a first responder, not a second delivery path. The runner gives it the
+task record, progress timeline, attempt-log tail, git state, current tip, and a
+bounded excerpt of the failed CI log. It returns one action:
+
+| Action | What happens | Bound |
+|---|---|---|
+| `fix` | Triage commits a repair on the task branch; the runner validates the commit (descends from the pre-triage tip, is the branch tip, worktree on the branch, clean tree, no forbidden paths) and runs the full gate; the task moves to `reviewed` and delivery. | Delivery-stage blocks only |
+| `retry` | Reset to `pending`, attempts zero, replay the delivery. | 2 per task; refused on an identical failure at an unchanged tip |
+| `repair` | Route to the architect with the diagnosis, CI excerpt, and full context; the architect may fix it itself or spawn the tester/coder/reviewer. | One per distinct fingerprint, hard cap 3; same fingerprint refused |
+| `tooling` | Queue one `fix/` task for the runner or its helpers; the original stays blocked until that fix merges. | 1 per task |
+| `skip` / `defer` / `escalate` | Keep the task blocked. `defer` prints a ready-to-paste `docs/deferred.md` entry; `escalate` records an operator note and the lane continues. | n/a |
+
+An operator block (`operator block:`) is never triaged; only `-Unblock`
+returns it to the queue. A `.claude/` task is an operator block by design.
+
+### 9.2 Failure fingerprints and the identical-delivery guard
+
+Every `checks-failed` records a normalized hash of the sorted failing checks
+and the first failing assertion, the branch tip that produced it, and a kind
+(`deterministic`, `check-wait`, `stale-base`, `unknown`). The task mirrors
+`failure_signature`, `failure_tip`, and `failure_kind`. The fingerprint
+excludes the tip so a repair is recognized as the same failure.
+
+Before claiming a `pr_open` task, the runner compares the trailing two
+`checks-failed` events with the current tip. Two identical deterministic
+fingerprints on an unchanged tip block the task without spending an attempt; a
+`retry` verdict is refused in that state. The architect repair budget is also
+keyed by this fingerprint: one repair per distinct failure, hard cap 3.
+
+### 9.3 Combined replay and known-failure fix
+
+A delivery can need two things at once: a textual replay onto `origin/main` and
+a fix for a known deterministic failure. When the task has both a conflict and a
+known fingerprint with a bounded CI excerpt, and the evidence is not
+substantive, the conflict-repair agent does both in one pass:
+
+1. replay the reviewed commits onto `origin/main`, preserving every reviewed
+   subject;
+2. add exactly one fix commit on top, never amending a reviewed commit;
+3. the runner verifies the replay parent, the single fix commit, the allowed
+   paths, the worktree, and the clean tree; it runs the full gate on the final
+   tip; then it force-pushes once with the recorded remote tip as the lease.
+
+A substantive failure or a failed combined fix/gate leaves the task blocked and
+is not pushed. This removes one agent hop and one CI round; the DM tier still
+runs only in CI.
+
+### 9.4 Sensitive deliverables
+
+`.claude/**` is a harness-guarded sensitive path. A non-interactive lane cannot
+approve the write, and `Edit(**)` does not override it. Queue intake rejects a
+task whose touches overlap `.claude/`; the runner's pre-claim guard re-blocks an
+operator override with `operator block:`. To finish such a task, the operator
+applies the exact draft, commits on the task branch, runs the gate, checkpoints
+`reviewed`, and marks it done. It is never a lane task.
+
+## 10. Validating the workflow
+
+This guide is a contract, not a snapshot. The code and its self-tests are the
+authority; when they disagree with this page, fix the page in the same change.
+The checklist below is how a reviewer checks that the workflow has not drifted.
+
+### 10.1 Invariants
+
+1. The runner is the only actor that pushes, opens or merges a PR, or mutates
+   `tasks.json`.
+2. Models stop at `reviewed`; delivery is mechanical and happens in the user
+   shell.
+3. One task, one branch (`feat/` or `fix/`), one PR.
+4. Specs, baselines, and expectations are never edited to make a test pass. A
+   changed fixture is a new fixture commit.
+5. `.claude/**` is operator-only. A `.claude/` task is rejected at intake and
+   re-blocked before a claim; an override never makes it lane-runnable.
+6. Task ids are slugs; attempt and triage log filenames are sanitized.
+7. Every `checks-failed` has a fingerprint, tip, and kind. Two identical
+   deterministic failures on an unchanged tip are not retried.
+8. Architect repair is one per distinct fingerprint, hard cap 3; the same
+   fingerprint is refused.
+9. A triage fix or a combined replay is path-validated and gated by the runner
+   on the exact committed tip.
+10. The reviewer is independent and read-only; the gate covers the exact
+    reviewed tree.
+11. Queue state is mutated only under the lock, through queue-control or the
+    runner's execution transitions.
+12. The DM tier is CI-only; a local green gate does not mean the DM tier passed.
+
+### 10.2 Commands that validate it
+
+Run these before merging a workflow change; all must exit 0.
+
+```powershell
+.\scripts\queue-runner.ps1 -SelfTestTooling
+.\scripts\queue-runner.ps1 -SelfTestTriage
+.\scripts\queue-runner.ps1 -SelfTestRepair
+.\scripts\queue-runner.ps1 -SelfTestCheckWait
+.\scripts\queue-runner.ps1 -SelfTestLaneWorktree
+.\scripts\queue-runner.ps1 -SelfTestGracefulStop
+.\scripts\queue-control.ps1 -SelfTest
+.\scripts\gate.ps1 -Base origin/main
+```
+
+### 10.3 Source-of-truth map
+
+| Concept | Code | Self-tests | User-facing doc |
+|---|---|---|---|
+| Claims, lanes, delivery, merge | `scripts/queue-runner.ps1` claim/delivery loop | `-SelfTestLaneWorktree`, `-SelfTestCheckWait`, `-SelfTestRepair` | `docs/queue-lanes.md` |
+| Locked queue mutations | `scripts/queue-control.ps1`, `Enter-QueueLock` | `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` locking contract |
+| Triage first responder | `Invoke-TriageTask`, `Invoke-TriageVerdict`, `Invoke-TriageFixVerdict` | `-SelfTestTriage` | `docs/queue-lanes.md` triage section |
+| Failure fingerprints and identical guard | `Get-CiFailureFingerprint`, `Get-IdenticalDeliveryBlock` | `-SelfTestTooling` | `docs/queue-progress.md` |
+| Repair budget and substantive guard | `Get-ArchitectRepairRefusal` | `-SelfTestTooling` | `docs/queue-lanes.md` |
+| Conflict and combined replay | `Invoke-ConflictRepair`, `Get-CombinedReplayFixRefusal` | `-SelfTestRepair`, `-SelfTestTooling` | `docs/queue-lanes.md` |
+| `.claude/` guard | `Get-SensitiveDeliverableReason`, pre-claim guard | `-SelfTestTooling`, `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` |
+| Agent role boundaries | `.claude/agents/*`, runner briefs | role self-tests where applicable | this guide, section 4.1 |
+
+### 10.4 Change checklist
+
+- [ ] Change the runner/control code; keep the runner the sole queue mutator
+      and the only push/PR/merge actor.
+- [ ] Add or update a self-test for the new behavior, including a negative case.
+- [ ] Update `docs/queue-lanes.md`, `docs/queue-progress.md`, the agent file
+      and runner brief if a role's write scope changed, and this guide's
+      diagram or boundary table.
+- [ ] Run every self-test in 10.2 and `gate.ps1 -Base origin/main`.
+- [ ] Open a PR; do not push to `main`.
+- [ ] After merging, restart the lane shells so they load the new script.
+
+### 10.5 What divergence looks like
+
+Treat any of these as a bug, not a workaround opportunity:
+
+- a model pushes, opens a PR, or merges;
+- a queue write happens outside `queue-control` or the runner;
+- a task id contains `/`;
+- a baseline or expectation is edited to make a test pass;
+- a `.claude/` task is scheduled into a lane;
+- the repair budget falls back to one per task, or a retry runs the same
+  deterministic failure on an unchanged tip;
+- triage or conflict repair gains `git push`, `gh pr`, or queue-control;
+- a child's claimed gate is accepted without the runner running it;
+- an agent file and the runner brief disagree on a role's write scope; fix
+  both in the same change.
+
+## 11. What the human does
 
 The point of the workflow is not to remove judgment. It is to spend judgment
 where it matters.
@@ -323,7 +562,7 @@ A useful division of labor: the model is good at breadth, recall, and
 mechanical edits; I am responsible for scope, invariants, and the definition of
 done.
 
-## 11. What a new contributor should know
+## 12. What a new contributor should know
 
 1. Read `CLAUDE.md`, `DEVELOPMENT.md`, and `BUILD.md` before touching the
    queue. They define the layout, the test tiers, and the invariants.
@@ -335,7 +574,8 @@ done.
 5. Never hand-edit `target/queue/tasks.json`. Use `-AddTask`, `-Checkpoint`,
    `-SetLane`, `-Block`, `-Done`, `-Unblock`, and `-Remove`.
 6. When a task blocks, read `last_error`, the progress events, and the log
-   under `target/queue/logs/` before unblocking it.
+   under `target/queue/logs/`. Triage runs first; a human `-Unblock` is for a
+   substantive or budget-exhausted block, not a substitute for triage.
 7. Keep the reference and the capture separate in your head. The reference
    decides; the capture fills the gaps.
 8. If you change behavior, update the current-facing docs. History belongs in
@@ -344,16 +584,28 @@ done.
    Do not widen a PR to absorb it.
 10. If an agent is denied an action, ask. Do not route it around the permission
     boundary.
+11. Task ids are slugs: use `fix-local-dm-provisioning`, not
+    `fix/local-dm-provisioning`. A `/` is rejected at intake and sanitized in
+    log names.
+12. A `.claude/` deliverable is operator-applied. Do not unblock such a task
+    into a lane; apply the file, gate it, checkpoint `reviewed`, and mark it
+    done.
+13. When you change the workflow, change the code, its self-test,
+    `docs/queue-lanes.md`/`docs/queue-progress.md`, and this guide in the same
+    PR; run section 10.2.
+14. Run the lane runners from the primary checkout on `main`; each lane uses
+    its own worktree. Restart the lanes after merging a runner change.
 
-## 12. What this demonstrates
+## 13. What this demonstrates
 
 For a reviewer of my work, the interesting artifact is not that a model wrote
 Rust or a test. It is the system around the model:
 
-- **Designed a multi-agent software lifecycle** with seven narrow roles,
-  explicit tool surfaces, and enforced handoffs (tester to coder to reviewer to
-  a non-model delivery step) for a 91-entrypoint native ODBC driver with 30
-  wide forms and three sidecar implementations (Rust, C#, Java).
+- **Designed a multi-agent software lifecycle** with narrow roles, explicit
+  tool surfaces, and enforced handoffs (tester to coder to reviewer to a
+  non-model delivery step), plus a first-response triage and a bounded
+  conflict-plus-fix repair path, for a native ODBC driver with three sidecar
+  implementations (Rust, C#, Java).
 - **Built a durable, deterministic scheduler** (about 4,400 lines of
   PowerShell) with two worktree lanes, dependency-aware selection, locked
   state transitions, leases, stage and task timeouts, bounded retries, CI
@@ -376,4 +628,4 @@ Rust or a test. It is the system around the model:
   rules, four project skills, and this guide, so the workflow is reproducible
   by someone other than its author.
 
-*Last updated: 2026-12-09.*
+*Last updated: 2026-12-13.*
