@@ -185,7 +185,7 @@ function Read-Proposal([string]$Path) {
 # whether a task overlaps that guarded path; we reject it at intake unless the
 # operator explicitly records it with -AllowSensitiveDeliverable.
 function Get-QcSensitivePaths($Task) {
-    @(Get-TaskTouches $Task | Where-Object { Test-PathPrefixOverlap ([string]$_) '.claude' })
+    @(Get-TaskTouches $Task | Where-Object { Test-SensitivePath ([string]$_) })
 }
 
 function Get-QcSensitiveReason($Task) {
@@ -343,7 +343,7 @@ function Invoke-ApplyProposalToQueue([string]$Path) {
                     if ($AllowSensitiveDeliverable -and (Get-QcSensitiveReason $entry.Op.task)) {
                         $entry.Op.task | Add-Member -NotePropertyName sensitive_deliverable -NotePropertyValue $true -Force
                     }
-                    [void](Add-QueueTaskRecord $queue $entry.Op.task)
+                    [void](Add-QueueTaskRecord $queue $entry.Op.task -AllowSensitiveDeliverable:$AllowSensitiveDeliverable)
                     $added++
                 }
             } elseif ($entry.Kind -eq 'update') {
@@ -475,6 +475,14 @@ function Invoke-QueueControlSelfTests {
         $threw = $false
         try { & $scriptPath -ApplyProposal $updateSensitive -QueuePath $sensitiveQueue | Out-Null } catch { $threw = $true }
         Assert-QcTrue $threw 'sensitive-deliverable' 'an update to .claude/ is refused'
+        $declaredAdd = Join-Path $testDir 'declared-sensitive.json'
+        Write-QcJson $declaredAdd ([pscustomobject]@{
+                id = 'declared-one'; title = 'Declared'; branch = 'feat/declared-one'
+                queue = 1; touches = @('.claude/rules/'); sensitive_deliverable = $true
+            })
+        $threw = $false
+        try { & $scriptPath -AddTask $declaredAdd -QueuePath $sensitiveQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'sensitive-deliverable' 'a self-declared sensitive field does not bypass intake'
         Write-Host 'PASS sensitive-deliverable'
 
         # --- duplicate-add-skip --------------------------------------------
@@ -739,7 +747,7 @@ function Invoke-QueueControl {
         $lock = Enter-QueueLock
         try {
             $queue = Read-Queue
-            $added = Add-QueueTaskRecord $queue $record
+            $added = Add-QueueTaskRecord $queue $record -AllowSensitiveDeliverable:$AllowSensitiveDeliverable
             Save-Queue $queue
         } finally {
             $lock.Dispose()

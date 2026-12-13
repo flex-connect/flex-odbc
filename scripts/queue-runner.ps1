@@ -111,11 +111,15 @@ Blocked-task recovery is a triage first response by default. A `claude -p` in
 acceptEdits mode returns a strict JSON verdict
 `{"action":"fix|retry|skip|defer|escalate|repair|tooling","reason":"...",
 "evidence":"...","commit":"...","gate":"...","substantive":false}` and the
-runner, the sole mutator, applies it under a fresh queue lock. Triage receives
-the task record, progress timeline, attempt-log tail, git state, current tip,
-and the failed CI log excerpt; it may repair a mechanical failure itself,
-commit, and return `fix` (the runner verifies the commit, clean tracked tree,
-and allowed paths, runs the full gate itself, then delivers). It may also
+runner, the sole mutator, applies it under a fresh queue lock. The child also
+gets a `--disallowedTools` list for push, `gh pr`, branch rewrites, worktrees,
+and queue-control/runner calls. Triage receives the task record, progress
+timeline, attempt-log tail, git state, current tip, and the failed CI log
+excerpt; for a delivery-stage block it may repair a mechanical failure itself,
+commit, and return `fix` (the runner verifies the commit descends from the
+pre-triage tip, is the branch tip, the worktree is on the branch, the tracked
+tree is clean, and the paths are allowed, then runs the full gate itself and
+delivers). It may also
 return `retry` (hard budget of two), `skip`, `defer` (prints a ready-to-paste
 docs/deferred.md entry), `escalate` (operator note; the lane continues),
 `repair` (routes a delivery-stage block back to the architect with the
@@ -431,11 +435,13 @@ function Add-TaskProgressEvent($Task, [string]$Event, [string]$Detail, [hashtabl
     $entry = [ordered]@{
         at     = Get-UtcNow
         event  = $Event
-        detail = $Detail
+        detail = (Remove-CredentialText $Detail)
     }
     if ($Extra) {
         foreach ($key in $Extra.Keys) {
-            if ($key -and $null -ne $Extra[$key]) { $entry[$key] = $Extra[$key] }
+            $value = $Extra[$key]
+            if ($value -is [string]) { $value = Remove-CredentialText $value }
+            if ($key -and $null -ne $value) { $entry[$key] = $value }
         }
     }
     $record = [pscustomobject]$entry
@@ -489,7 +495,16 @@ function Set-TaskDone($Task, [string]$Now) {
     $Task | Add-Member -NotePropertyName claimed_at -NotePropertyValue $null -Force
     $Task | Add-Member -NotePropertyName claimed_by_pid -NotePropertyValue $null -Force
     $Task | Add-Member -NotePropertyName finished_at -NotePropertyValue $Now -Force
+    Clear-FailureFields $Task
     Add-TaskProgressEvent $Task 'done' 'marked done by operator'
+}
+
+# A success or a fix invalidates the previous failure identity; leaving it
+# would make the next distinct failure look "already repaired".
+function Clear-FailureFields($Task) {
+    foreach ($name in @('failure_signature', 'failure_tip', 'failure_kind')) {
+        if ($Task.PSObject.Properties[$name]) { $Task.PSObject.Properties.Remove($name) }
+    }
 }
 
 function Add-DeliveryProgress([string]$TaskId, [string]$Event, [string]$Detail, [hashtable]$Extra) {
@@ -511,6 +526,7 @@ function Add-DeliveryProgress([string]$TaskId, [string]$Event, [string]$Detail, 
                         $task | Add-Member -NotePropertyName failure_kind -NotePropertyValue ([string]$Extra['kind']) -Force
                     }
                 }
+                if ($Event -eq 'checks-passed') { Clear-FailureFields $task }
                 Save-Queue $queue
             }
         } finally {
@@ -528,9 +544,13 @@ function Remove-CredentialText([string]$Text) {
     $value = [regex]::Replace($value, '(?i)(?<![\w-])(sk-[A-Za-z0-9_-]{8,})', '<redacted-key>')
     $value = [regex]::Replace($value, '(?i)\b(ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|gho_[A-Za-z0-9]{20,})\b', '<redacted-token>')
     $value = [regex]::Replace($value, '(?i)\b(AKIA[0-9A-Z]{16})\b', '<redacted-token>')
-    $value = [regex]::Replace($value, '(?i)([?&](?:api[_-]?key|key|token|access_token|auth)=)[^&\s]+', '$1<redacted>')
+    $value = [regex]::Replace($value, '(?i)([?&;]\s*(?:api[_-]?key|key|token|access_token|auth|sig|signature)=)[^&\s]+', '$1<redacted>')
     $value = [regex]::Replace($value, '(?i)(authorization:\s*bearer\s+)\S+', '$1<redacted>')
     $value = [regex]::Replace($value, '(?i)(x-api-key:\s*)\S+', '$1<redacted>')
+    $value = [regex]::Replace($value, '(?i)\b(password|pwd|client_secret|accountkey|sharedaccesskey)\s*=\s*[^;\s]+', '$1=<redacted>')
+    $value = [regex]::Replace($value, '(?i)\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b', '<redacted-jwt>')
+    $value = [regex]::Replace($value, '(?i)(https?://)[^/\s:@]+:[^/\s@]+@', '$1<redacted>@')
+    $value = [regex]::Replace($value, '(?i)\b(ghs_|ghu_)[A-Za-z0-9]{20,}\b', '<redacted-token>')
     $value
 }
 
@@ -605,6 +625,9 @@ function Get-NormalizedFailureLine([string]$Line) {
     $value = [regex]::Replace($value, '\b\d+(\.\d+)?\s*(ms|s|m|min|sec)\b', '')
     $value = [regex]::Replace($value, '(?i)[A-Z]:\\[^\s''"]+', '<path>')
     $value = [regex]::Replace($value, '(?i)/(?:tmp|var/folders)/[^\s''"]+', '<path>')
+    # A repair can shift an assertion line; the line/column is not part of the
+    # failure identity.
+    $value = [regex]::Replace($value, '(?i)(\.[A-Za-z0-9_]+):\d+(?::\d+)?', '$1')
     $value.Trim()
 }
 
@@ -619,12 +642,16 @@ function Get-CiFailureFingerprint([string]$PrNumber, [string[]]$Failures, [strin
         if ($excerpt) {
             # Prefer an explicit failure line over a SKIP/PASS line that
             # happens to contain "expected".
+            # Sort and dedupe: gh pr checks ordering is not stable, and the
+            # same failure must fingerprint the same across runs.
             $candidate = @($excerpt -split "`r?`n" |
                 Where-Object { $_ -match '(?i)\bFAIL\b|error\[|panicked at|assertion' } |
+                Sort-Object -Unique |
                 Select-Object -First 1)
             if ($candidate.Count -eq 0) {
                 $candidate = @($excerpt -split "`r?`n" |
                     Where-Object { $_ -match '(?i)\bexpected\b' } |
+                    Sort-Object -Unique |
                     Select-Object -First 1)
             }
             if ($candidate.Count -gt 0) { $firstLine = [string]$candidate[0] }
@@ -711,14 +738,18 @@ function Get-IdenticalDeliveryBlock($Task, [string]$Tip = '') {
 # lane: the harness denies the write, and Edit(**) does not override it. The
 # queue must reject it at intake rather than spawning an architect that is
 # guaranteed to fail.
+# A .claude segment is guarded wherever it appears (repo root or nested).
+function Test-SensitivePath([string]$Path) {
+    $normalized = ([string]$Path).Trim() -replace '\\', '/'
+    $normalized = $normalized -replace '^\./', ''
+    $normalized = $normalized.Trim('/')
+    if (-not $normalized) { return $false }
+    ($normalized -match '(^|/)\.claude(/|$)')
+}
+
 function Get-SensitiveDeliverableReason($Task, [switch]$TouchesOnly) {
     foreach ($touch in @(Get-TaskTouches $Task)) {
-        $normalized = ([string]$touch).Trim() -replace '\\', '/'
-        # Strip a leading './' (not a leading dot: '.claude' must survive).
-        $normalized = $normalized -replace '^\./', ''
-        $normalized = $normalized.Trim('/')
-        if (-not $normalized) { continue }
-        if (Test-PathPrefixOverlap $normalized '.claude') {
+        if (Test-SensitivePath $touch) {
             return ("deliverable under .claude/: {0} (the non-interactive lane cannot approve the sensitive-path prompt)" -f $touch)
         }
     }
@@ -728,7 +759,7 @@ function Get-SensitiveDeliverableReason($Task, [switch]$TouchesOnly) {
         if ($Task.PSObject.Properties[$field] -and $Task.$field) { $text += [string]$Task.$field }
     }
     $joined = ($text -join ' ')
-    $match = [regex]::Match($joined, '(?i)(write|create|edit|update|add|modify|place|save)[^.\n]{0,60}\.claude[/\\]')
+    $match = [regex]::Match($joined, '(?i)\b(write|create|edit|update|add|modify|place|save|draft|make|put)\b[^.\n]{0,60}\.claude[/\\]')
     if ($match.Success) {
         # "do not write under .claude/" is not a deliverable.
         $prefix = $joined.Substring(0, $match.Index)
@@ -768,7 +799,10 @@ function Get-ArchitectRepairFingerprints($Task) {
 # refusal. The runner does not trust the child's word: it verifies that the
 # commit exists, is the branch tip, advanced the branch, left a clean tree,
 # and touched no forbidden path. The runner then runs the full gate itself.
-function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip, [string[]]$ChangedPaths, [bool]$TreeClean, [bool]$CommitExists) {
+function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip, [string[]]$ChangedPaths, [bool]$TreeClean, [bool]$CommitExists, [bool]$OldTipIsAncestor = $true, [bool]$HeadOnTaskBranch = $true) {
+    if ([string]$Task.stage -notin @('reviewed', 'pr_open')) {
+        return ('not a delivery-stage block (stage {0})' -f $Task.stage)
+    }
     $commit = if ($Verdict -and $Verdict.PSObject.Properties['Commit']) { [string]$Verdict.Commit } else { '' }
     if (-not $commit) { return 'fix verdict has no commit' }
     if (-not $CommitExists) { return ('fix commit {0} does not exist' -f $commit) }
@@ -776,6 +810,8 @@ function Get-TriageFixRefusal($Task, $Verdict, [string]$OldTip, [string]$NewTip,
     if (-not $NewTip) { return 'the task branch has no tip after the fix' }
     if ($NewTip -eq $OldTip) { return ('the fix commit is the pre-triage tip {0}; nothing changed' -f $OldTip) }
     if ($NewTip -ne $commit) { return ('the task branch tip {0} is not the fix commit {1}' -f $NewTip, $commit) }
+    if (-not $OldTipIsAncestor) { return 'the fix does not descend from the pre-triage tip' }
+    if (-not $HeadOnTaskBranch) { return 'the worktree is not on the task branch' }
     if (-not $TreeClean) { return 'the working tree is not clean after the fix' }
     if (-not $ChangedPaths -or $ChangedPaths.Count -eq 0) { return 'the fix changed no files' }
     # The gate result is verified by the runner on the committed tip, not
@@ -1034,7 +1070,7 @@ function Find-Task($queue, [string]$Id) {
     Get-Tasks $queue | Where-Object { $_.id -eq $Id } | Select-Object -First 1
 }
 
-function Add-QueueTaskRecord($queue, $record) {
+function Add-QueueTaskRecord($queue, $record, [switch]$AllowSensitiveDeliverable) {
     # Validate and normalize one new task record, then append it. Save-Queue
     # owns ordering, so the caller only needs the lock and a re-read.
     if ($null -eq $record -or $record -is [array]) {
@@ -1048,11 +1084,8 @@ function Add-QueueTaskRecord($queue, $record) {
         if ($branchError) { throw "-AddTask $branchError." }
     }
     $sensitive = Get-SensitiveDeliverableReason $record
-    if ($sensitive) {
-        $override = $record.PSObject.Properties['sensitive_deliverable'] -and [bool]$record.sensitive_deliverable
-        if (-not $override) {
-            throw "-AddTask refused: $sensitive. Use scripts/queue-control.ps1 -AllowSensitiveDeliverable only to record an operator-applied task; the lane still cannot run it."
-        }
+    if ($sensitive -and -not $AllowSensitiveDeliverable) {
+        throw "-AddTask refused: $sensitive. Use scripts/queue-control.ps1 -AllowSensitiveDeliverable only to record an operator-applied task; the lane still cannot run it."
     }
     if (Find-Task $queue $id) {
         throw "Task '$id' already exists; use scripts/queue-control.ps1 -Checkpoint to update it or -Remove first."
@@ -1212,12 +1245,16 @@ function Enter-QueueLock([int]$TimeoutSeconds = 30) {
     throw "Another queue runner holds $lockPath."
 }
 
-function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits') {
+function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '', [int]$StageTimeoutMinutes = 0, [string]$PermissionMode = 'acceptEdits', [string[]]$DisallowedTools = @()) {
     if (-not $script:ClaudePath) { $script:ClaudePath = Get-ClaudePath }
     $psi = [System.Diagnostics.ProcessStartInfo]::new()
     $psi.FileName = $script:ClaudePath
     foreach ($arg in @('-p', $Brief, '--permission-mode', $PermissionMode)) {
         $psi.ArgumentList.Add($arg)
+    }
+    if ($DisallowedTools -and $DisallowedTools.Count -gt 0) {
+        $psi.ArgumentList.Add('--disallowedTools')
+        foreach ($tool in $DisallowedTools) { $psi.ArgumentList.Add($tool) }
     }
     $psi.WorkingDirectory = $script:RepoRoot
     $psi.UseShellExecute = $false
@@ -1366,6 +1403,7 @@ function Get-RunnableTask($queue, [int]$Lane) {
 }
 
 function Set-TaskFailure($task, [string]$Message) {
+    $Message = Remove-CredentialText $Message
     $lock = Enter-QueueLock
     try {
         $queue = Read-Queue
@@ -1618,7 +1656,7 @@ function Get-ArchitectRepairRefusal($Task, $Verdict) {
     # authoritative when present; legacy verdicts fall back to marker
     # matching, which ignores a marker inside a negated clause.
     $substantive = $null
-    if ($Verdict -and $Verdict.PSObject.Properties['Substantive']) {
+    if ($Verdict -and $Verdict.PSObject.Properties['Substantive'] -and $null -ne $Verdict.Substantive) {
         $substantive = [bool]$Verdict.Substantive
     }
     $texts = @()
@@ -1677,6 +1715,10 @@ function Invoke-TriageFixGate([string]$Commit, [int]$TimeoutMinutes = 20) {
     if (-not (Test-Path -LiteralPath $gatePath)) {
         return [pscustomobject]@{ Ok = $false; Message = ("gate script not found: {0}" -f $gatePath) }
     }
+    # The gate compares against origin/main; refresh it before the run. A
+    # fetch failure is not fatal (offline), but the gate then uses the local
+    # origin/main ref.
+    try { [void](& git -C $script:RepoRoot fetch origin 2>$null) } catch { }
     $head = [string](& git -C $script:RepoRoot rev-parse HEAD 2>$null)
     if ($head.Trim() -ne $Commit) {
         return [pscustomobject]@{ Ok = $false; Message = ("the worktree HEAD {0} is not the fix commit {1}" -f $head.Trim(), $Commit) }
@@ -1814,7 +1856,10 @@ function Get-ArchitectContext($Task, [string]$QueuePath) {
     $attemptLog = Get-TaskAttemptLogPath ([string]$Task.id)
     $logTail = ''
     if ($attemptLog -and (Test-Path -LiteralPath $attemptLog)) {
-        try { $logTail = Remove-CredentialText ((@(Get-Content -LiteralPath $attemptLog -Tail 80) -join "`n")) } catch { }
+        try {
+            $logTail = Remove-CredentialText ((@(Get-Content -LiteralPath $attemptLog -Tail 80 |
+                        Where-Object { $_ -notmatch '^\[claude-code:' }) -join "`n"))
+        } catch { }
     }
     $gitStatus = (@(& git -C $script:RepoRoot status --short 2>$null) -join "`n")
     $gitLog = (@(& git -C $script:RepoRoot log --oneline -8 2>$null) -join "`n")
@@ -1973,7 +2018,10 @@ function Build-TriageBrief($Task, [string]$LogPath) {
     $timeline = Get-TriageTimeline $Task
     $logTail = ''
     if ($LogPath -and (Test-Path -LiteralPath $LogPath)) {
-        try { $logTail = (@(Get-Content -LiteralPath $LogPath -Tail 80) -join "`n") } catch { }
+        try {
+            $logTail = Remove-CredentialText ((@(Get-Content -LiteralPath $LogPath -Tail 80 |
+                        Where-Object { $_ -notmatch '^\[claude-code:' }) -join "`n"))
+        } catch { }
     }
     $gitStatus = (@(& git -C $script:RepoRoot status --short 2>$null) -join "`n")
     $gitLog = (@(& git -C $script:RepoRoot log --oneline -8 2>$null) -join "`n")
@@ -1983,6 +2031,8 @@ function Build-TriageBrief($Task, [string]$LogPath) {
     $prNumber = if ($pr -ne '(none)') { ($pr -replace '^.*/', '') } else { '' }
     $tip = Get-TaskBranchTip $branch
     if (-not $tip) { $tip = '(unknown)' }
+    $head = [string](& git -C $script:RepoRoot rev-parse --abbrev-ref HEAD 2>$null)
+    if (-not $head) { $head = '(detached or unknown)' }
     $failureInfo = Get-DeliveryFailureInfo $Task
     $ciExcerpt = if ($prNumber) { Get-CiFailureExcerpt $prNumber } else { '' }
     if (-not $ciExcerpt) { $ciExcerpt = '(no CI log excerpt)' }
@@ -2017,12 +2067,21 @@ push, open a PR, merge, hand-edit target/queue/tasks.json, or write under
 .claude/. Do not change specs, baselines, protocol definitions, or the CodeQL
 dismissal policy. Do not kill processes.
 
+Before you act, ensure the worktree is on the task branch: `git checkout
+<branch>` (or `git checkout -b <branch> origin/main` if it does not exist). Do
+not commit on another branch or a detached HEAD. If the worktree has
+uncommitted changes, inspect them; include only the intended fix in your commit
+or stop and return repair.
+
 Return strict JSON only, with no prose and no code fence:
 {"action":"fix|retry|skip|defer|escalate|repair|tooling","reason":"one line","evidence":"short","commit":"<sha or empty>","gate":"<one-line gate result>","substantive":false}
 
 Meaning:
-- fix: you found and fixed the failure yourself. Make the minimal repair and
-  commit it on the task branch. Run the narrowest tests you need (cargo test /
+- fix: you found and fixed the failure yourself. This is only for a
+  delivery-stage block (`reviewed` or `pr_open`); use repair for an earlier
+  stage. Run `git fetch origin` first
+  so the task branch and origin/main are current, then make the minimal repair
+  and commit it on the task branch. Run the narrowest tests you need (cargo test /
   dotnet test / mvn); the runner runs the full D3 gate on your committed tip
   and rejects the fix if it fails, so leave no uncommitted tracked changes and
   commit only the fix. Return action=fix with the new commit SHA and
@@ -2061,6 +2120,7 @@ Task record (JSON):
 $compact
 
 Current branch tip: $tip
+Current HEAD: $head
 Last delivery failure: fingerprint $($failureInfo.Fingerprint), kind $($failureInfo.Kind), tip $($failureInfo.Tip)
 
 Failed CI log excerpt:
@@ -2118,7 +2178,14 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
         $changedPaths = @(& git -C $script:RepoRoot diff --name-only ("{0}..{1}" -f $TipBefore, $commit) 2>$null |
             ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
     }
-    $refusal = Get-TriageFixRefusal $task $Verdict $TipBefore $newTip $changedPaths $treeClean $commitExists
+    $oldTipIsAncestor = $false
+    if ($commitExists -and $TipBefore) {
+        & git -C $script:RepoRoot merge-base --is-ancestor $TipBefore $commit 2>$null
+        $oldTipIsAncestor = ($LASTEXITCODE -eq 0)
+    }
+    $headBranch = [string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)
+    $headOnTaskBranch = ($headBranch.Trim() -eq [string]$task.branch)
+    $refusal = Get-TriageFixRefusal $task $Verdict $TipBefore $newTip $changedPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch
     $gateResult = $null
     if (-not $refusal) {
         # The runner, not the child, is the gate authority.
@@ -2133,7 +2200,18 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
     try {
         $queue = Read-Queue
         $task = Find-Task $queue $TaskId
-        if (-not $task -or -not (Test-TaskNeedsTriage $task)) { return }
+        if (-not $task -or -not (Test-TaskNeedsTriage $task)) {
+            # The state changed while the gate ran (operator unblock, another
+            # triage, remove). Record the commit so it is not delivered
+            # unreported.
+            if ($task) {
+                Add-TaskProgressEvent $task 'triage-fix-abandoned' ('state changed during the gate; commit {0} remains on {1}' -f $commit, $task.branch)
+                Save-Queue $queue
+            } else {
+                Write-Stamped ('triage {0}: fix abandoned; task removed during the gate (commit {1})' -f $TaskId, $commit)
+            }
+            return
+        }
         if (-not $refusal) {
             $task.status = 'pending'
             $task.stage = 'reviewed'
@@ -2141,6 +2219,7 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
             $task.claimed_at = $null
             $task.claimed_by_pid = $null
             $task.last_error = $null
+            Clear-FailureFields $task
             $short = $commit.Substring(0, [Math]::Min(12, $commit.Length))
             $gateText = if ($gateResult) { [string]$gateResult.Message } else { 'gate pass' }
             $detail = 'triage fix {0}: {1} (gate: {2})' -f $short, $reason, $gateText
@@ -2154,6 +2233,9 @@ function Invoke-TriageFixVerdict([string]$TaskId, $Verdict, [string]$LogPath, [s
             $task.status = 'blocked'
             $task.last_error = 'triage escalate: fix refused: {0}' -f $refusal
             $detail = $task.last_error
+            # Settle the refusal so the idle poll does not respawn triage and
+            # re-run a multi-minute gate forever.
+            Add-TaskProgressEvent $task 'triage' $detail
         }
         Save-Queue $queue
     } finally {
@@ -2328,9 +2410,20 @@ function Invoke-TriageTask([string]$TaskId) {
     $tipBefore = Get-TaskBranchTip ([string]$task.branch)
     $brief = Build-TriageBrief $task $logPath
     # acceptEdits: triage is the first responder and may repair a mechanical
-    # failure directly. It still runs under the lane settings and cannot push,
-    # open a PR, or merge; the runner owns delivery.
-    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits'
+    # failure directly. The disallow list enforces the brief: it cannot push,
+    # open/merge a PR, rewrite a branch, or mutate the queue itself. The runner
+    # owns delivery and remains the sole queue mutator.
+    $denied = @(
+        'Bash(git push:*)', 'PowerShell(git push:*)',
+        'Bash(gh pr:*)', 'PowerShell(gh pr:*)',
+        'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git checkout -B:*)', 'PowerShell(git checkout -B:*)',
+        'Bash(git branch -f:*)', 'PowerShell(git branch -f:*)',
+        'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
+        'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
+        'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
+    )
+    $result = Invoke-Claude $brief $timeout '' 0 'acceptEdits' $denied
     Add-TriageOutputToLog $logPath $result
     if ($result.TimedOut) {
         Register-InvalidTriageVerdict $TaskId ('triage timed out after {0} minutes' -f $timeout) $logPath
@@ -3780,7 +3873,7 @@ Generated by the task queue.
         Write-RunnerLog ('merged - ' + $detail)
         return [pscustomobject]@{ Ok = $true; Message = $detail }
     } catch {
-        $message = $_.Exception.Message
+        $message = Remove-CredentialText $_.Exception.Message
         $lock = Enter-QueueLock
         try {
             $queue = Read-Queue
@@ -5397,7 +5490,16 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-ArchitectRepairRefusal $negated ([pscustomobject]@{ Reason = 'this is CI wiring, not a spec/baseline/protocol conflict'; Evidence = 'Build FAILURE'; Substantive = $false })) '' 'architect-repair-budget' 'a negated marker is not substantive'
     Assert-TlTrue (-not (Test-SubstantiveMarker 'this is not a protocol conflict' 'protocol conflict')) 'architect-repair-budget' 'a negated marker does not match'
     Assert-TlTrue (Test-SubstantiveMarker 'this is a protocol conflict' 'protocol conflict') 'architect-repair-budget' 'an asserted marker matches'
+    $nullSubstantive = [pscustomobject]@{ stage = 'pr_open'; last_error = 'build failed'; progress = @() }
+    $nullVerdict = [pscustomobject]@{ Action = 'repair'; Reason = 'spec conflict in the wire protocol'; Evidence = ''; Substantive = $null }
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $nullSubstantive $nullVerdict) -like 'substantive*') 'architect-repair-budget' 'a null substantive flag still applies marker matching'
+    $parsedRepair = ConvertFrom-TriageVerdict '{"action":"repair","reason":"spec conflict in the wire protocol","evidence":""}'
+    Assert-TlTrue ((Get-ArchitectRepairRefusal $nullSubstantive $parsedRepair) -like 'substantive*') 'architect-repair-budget' 'a parser verdict without a substantive flag still applies marker matching'
     Assert-TlEqual (Get-NormalizedFailureLine "`e[32m2026-12-13T06:31:36.147Z FAIL x in D:\a\b\c.txt 12ms") 'FAIL x in <path>' 'architect-repair-budget' 'a failure line is normalized for fingerprinting'
+    Assert-TlEqual (Get-NormalizedFailureLine 'FAIL src/x.rs:42:7') 'FAIL src/x.rs' 'architect-repair-budget' 'a file line and column are not part of the fingerprint'
+    $staleFailure = [pscustomobject]@{ failure_signature = 'fp'; failure_tip = 'tip'; failure_kind = 'deterministic' }
+    Clear-FailureFields $staleFailure
+    Assert-TlTrue (-not $staleFailure.PSObject.Properties['failure_signature']) 'architect-repair-budget' 'a success clears the stale failure signature'
     Write-Host 'PASS architect-repair-budget'
 
     # --- triage-fix-gate ---------------------------------------------------
@@ -5405,11 +5507,15 @@ function Invoke-ToolingSelfTests {
     $fixVerdict = [pscustomobject]@{ Action = 'fix'; Commit = 'abc1234'; Gate = 'gate.ps1 pass'; Reason = 'r'; Evidence = 'e' }
     Assert-TlEqual (Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) '' 'triage-fix-gate' 'a verified clean fix is allowed'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('scripts/queue-runner.ps1') $true $true) -like 'fix touches a forbidden path*') 'triage-fix-gate' 'a scripts/ fix is refused'
+    $fixtureFix = [pscustomobject]@{ id = 'fix0'; branch = 'feat/x'; stage = 'fixture' }
+    Assert-TlTrue ((Get-TriageFixRefusal $fixtureFix $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true) -like 'not a delivery-stage*') 'triage-fix-gate' 'a fixture-stage fix is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'old' @('sdk/a.rs') $true $true) -like '*nothing changed*') 'triage-fix-gate' 'an unchanged tip is refused'
     $noGate = [pscustomobject]@{ Action = 'fix'; Commit = 'abc1234'; Gate = ''; Reason = 'r'; Evidence = 'e' }
     Assert-TlEqual (Get-TriageFixRefusal $fixTask $noGate 'old' 'abc1234' @('sdk/a.rs') $true $true) '' 'triage-fix-gate' 'the gate is verified by the runner, not the child'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask ([pscustomobject]@{ Action = 'fix'; Commit = ''; Gate = 'pass' }) 'old' 'abc1234' @('sdk/a.rs') $true $true) -like 'fix verdict has no commit*') 'triage-fix-gate' 'a missing commit is refused'
     Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $false $true) -like '*not clean*') 'triage-fix-gate' 'a dirty tree is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $false $true) -like '*does not descend*') 'triage-fix-gate' 'a rewritten history is refused'
+    Assert-TlTrue ((Get-TriageFixRefusal $fixTask $fixVerdict 'old' 'abc1234' @('sdk/a.rs') $true $true $true $false) -like '*not on the task branch*') 'triage-fix-gate' 'a commit on another branch is refused'
     Write-Host 'PASS triage-fix-gate'
 
     # --- identical-delivery-guard ------------------------------------------
@@ -5449,7 +5555,11 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('.claude/rules/') })) -like 'deliverable under .claude/*') 'sensitive-deliverable' 'a .claude touch is refused'
     Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('.claude-foo/') })) '' 'sensitive-deliverable' 'a .claude-foo path is allowed'
     Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'write a rule at .claude/rules/x.md' })) -like 'the task text asks*') 'sensitive-deliverable' 'a .claude goal is refused'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'draft a rule in .claude/rules/x.md' })) -like 'the task text asks*') 'sensitive-deliverable' 'a draft verb is refused'
     Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'do not write under .claude/' })) '' 'sensitive-deliverable' 'a negated .claude instruction is allowed'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('sdk/.claude/rules/x.md') })) -like 'deliverable under .claude/*') 'sensitive-deliverable' 'a nested .claude path is refused'
+    Assert-TlTrue ((Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('./.claude/rules/') })) -like 'deliverable under .claude/*') 'sensitive-deliverable' 'a dot-slash .claude path is refused'
+    Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @(); goal = 'Address the .claude/ rules prompt' })) '' 'sensitive-deliverable' 'a verb substring is not a write instruction'
     Assert-TlEqual (Get-SensitiveDeliverableReason ([pscustomobject]@{ touches = @('sdk/src/lib.rs') })) '' 'sensitive-deliverable' 'a normal path is allowed'
     Write-Host 'PASS sensitive-deliverable'
 
@@ -5458,6 +5568,10 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($scrubbed -notmatch 'sk-or-v1-abcdef1234567890') 'credential-hygiene' 'the key is removed'
     Assert-TlTrue ($scrubbed -match '<redacted') 'credential-hygiene' 'a redaction placeholder is present'
     Assert-TlEqual (Remove-CredentialText 'task-runner') 'task-runner' 'credential-hygiene' 'an ordinary sk- word is not redacted'
+    $connectionSecret = Remove-CredentialText 'Password=hunter2; sig=abc123; https://user:pass@host/x'
+    Assert-TlTrue ($connectionSecret -notmatch 'hunter2') 'credential-hygiene' 'a connection password is removed'
+    Assert-TlTrue ($connectionSecret -notmatch 'abc123') 'credential-hygiene' 'a SAS signature is removed'
+    Assert-TlTrue ($connectionSecret -notmatch 'user:pass') 'credential-hygiene' 'URL userinfo is removed'
     Assert-TlEqual (Get-MeaningfulError "[claude-code:unrecognized_model] x`nreal error") 'real error' 'credential-hygiene' 'the model banner is not the failure'
     Write-Host 'PASS credential-hygiene'
 
@@ -6122,6 +6236,25 @@ Done.
         $gateResult = Invoke-TriageFixGate $newTip
         Assert-TrTrue (-not $gateResult.Ok) 'triage-fix-routing' 'a failing runner gate is rejected'
         Assert-TrTrue ([string]$gateResult.Message -like 'gate exit 1*') 'triage-fix-routing' 'the gate failure names the exit code'
+
+        # A refused fix must settle the task: otherwise the idle poll
+        # repeatedly respawns triage and re-runs the gate.
+        $queue = Read-Queue
+        $queue.tasks = @($queue.tasks) + [pscustomobject]@{
+            id = 'fix2'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+            branch = 'feat/fix'; queue = 1; last_error = 'checks failed'
+            claimed_at = $null; claimed_by_pid = $null; progress = @()
+        }
+        Save-Queue $queue
+        $script:TriageFixGatePath = $gateOk
+        Invoke-TriageVerdict 'fix2' ([pscustomobject]@{
+                Action = 'fix'; Reason = 'bad commit'; Evidence = 'e'
+                Commit = '0000000000000000000000000000000000000000'; Gate = ''; Substantive = $false
+            }) '' $oldTip
+        $record2 = Find-Task (Read-Queue) 'fix2'
+        Assert-TrEqual ([string]$record2.status) 'blocked' 'triage-fix-routing' 'a refused fix stays blocked'
+        Assert-TrTrue (-not (Test-TaskNeedsTriage $record2)) 'triage-fix-routing' 'a refused fix is settled'
+        Assert-TrEqual (@($record2.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-fix-routing' 'a refused fix records a settling triage event'
     } finally {
         $script:RepoRoot = $savedRepoRoot
         $script:QueuePath = $savedQueuePath
@@ -6381,8 +6514,20 @@ try {
                 # A .claude/ deliverable can never run in a non-interactive
                 # lane. Block it as an operator block so triage is not wasted.
                 # Only touches are authoritative at claim time; a task may
-                # mention .claude/ in its notes without delivering there.
-                $sensitive = Get-SensitiveDeliverableReason $task -TouchesOnly
+                # mention .claude/ in its notes without delivering there. An
+                # operator override still records sensitive_deliverable and
+                # must never reach the lane.
+                $sensitive = if ($task.PSObject.Properties['sensitive_deliverable'] -and $task.sensitive_deliverable) {
+                    'the task is marked sensitive_deliverable; apply it outside the lane'
+                } else {
+                    $reason = Get-SensitiveDeliverableReason $task -TouchesOnly
+                    # Legacy text-only task: no touches to check. Scan the
+                    # planning text once rather than let it fail in the lane.
+                    if (-not $reason -and @(Get-TaskTouches $task).Count -eq 0) {
+                        $reason = Get-SensitiveDeliverableReason $task
+                    }
+                    $reason
+                }
                 if ($sensitive) {
                     $task.status = 'blocked'
                     $task.last_error = 'operator block: {0}' -f $sensitive

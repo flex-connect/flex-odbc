@@ -665,13 +665,17 @@ task whose `last_error` starts with `operator block:` — is never triaged: only
 `-Unblock <id>` returns it to the queue, and `-Done <id>` can finish it.
 
 Triage is the **first responder**, not a read-only classifier. It runs with
-`--permission-mode acceptEdits` and may edit code, run builds/tests/gate, and
-commit on the task branch. It may not push, open a PR, merge, hand-edit
-`target/queue/tasks.json`, kill processes, or write under `.claude/`. It may
-not change specs, baselines, protocol definitions, or the CodeQL dismissal
-policy. The runner remains the sole mutator of the task record and applies the
-verdict under a fresh queue lock after re-checking that the task is still
-blocked and still needs triage. The verdict is strict JSON:
+`--permission-mode acceptEdits` and may edit code, run builds/tests, and commit
+on the task branch. The runner also passes a `--disallowedTools` list that
+denies `git push`, `gh pr`, branch rewrites (`reset`, `checkout -B`,
+`branch -f`), worktree changes, and `queue-control`/`queue-runner` calls, so the
+child cannot push, open/merge a PR, or mutate the queue even if it ignores the
+brief. It may not hand-edit `target/queue/tasks.json`, kill processes, or write
+under `.claude/`. It may not change specs, baselines, protocol definitions, or
+the CodeQL dismissal policy. The runner remains the sole mutator of the task
+record and the gate authority; it applies the verdict under a fresh queue lock
+after re-checking that the task is still blocked and still needs triage. The
+verdict is strict JSON:
 
 ```json
 {"action":"fix|retry|skip|defer|escalate|repair|tooling",
@@ -688,17 +692,21 @@ When the block came from a merge conflict, it also carries the PR number and
 branch, the latest `pr-conflict` paths and `pr-repair` detail, and the locally
 detected conflicting paths.
 
-- `fix` — triage repaired a mechanical failure itself. It must commit on the
-  task branch and report the commit SHA; it may run narrow tests, but the
-  runner is the gate authority and runs the full D3 gate on the committed tip
-  in a child process. The runner also verifies that the commit exists, is the
-  branch tip, advanced the branch, left a clean tracked tree, and touched no
-  forbidden path (`.claude/`, `test-data/expected/`, `docs/test-specs/`,
-  `proto/`, `.github/workflows/`, `scripts/`). A green runner gate then sets
-  the task to `pending` at stage `reviewed` with `attempts = 0` and records a
-  `triage-fix` event; delivery pushes, opens/updates the PR, and merges. A
-  refused fix records `triage escalate: fix refused: <reason>` and keeps the
-  task blocked. Triage is told to spawn `odbc-reviewer` for a code fix.
+- `fix` — triage repaired a mechanical failure itself. Only for a
+  delivery-stage block (`reviewed` or `pr_open`). It must commit on the task
+  branch and report the commit SHA; it may run narrow tests, but the runner is
+  the gate authority and runs the full D3 gate on the committed tip in a child
+  process. The runner also verifies that the commit exists, descends from the
+  pre-triage tip, is the branch tip, the worktree is on the task branch, the
+  tracked tree is clean, and no forbidden path was touched (`.claude/`,
+  `test-data/expected/`, `docs/test-specs/`, `proto/`,
+  `.github/workflows/`, `scripts/`). A green runner gate then sets the task to
+  `pending` at stage `reviewed` with `attempts = 0` and records a `triage-fix`
+  event; delivery pushes, opens/updates the PR, and merges. A refused fix
+  records `triage escalate: fix refused: <reason>` with a settling `triage`
+  event, so it is not respawned on every poll. If the task state changes while
+  the gate runs, the runner records `triage-fix-abandoned` instead of applying
+  the fix. Triage is told to spawn `odbc-reviewer` for a code fix.
 - `retry` — reset to `pending` with `attempts = 0` and record
   `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
   entries and stops at two per task; a third draw records
