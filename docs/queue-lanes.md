@@ -642,8 +642,12 @@ deterministic helper self-tests need no queue file or network:
 
 The standing operator approval of 2026-12-12 lets delivery auto-dismiss CodeQL
 `rust/cleartext-logging` and `rust/hard-coded-cryptographic-value` alerts that
-are provably test-only; every other rule and location still needs human triage,
-and a test is never weakened to silence the scanner. The path engages only when
+are provably test-only. The 2026-12-13 approval adds one shipped-code false
+positive: `rust/cleartext-logging` at `tools/perf/src/lib.rs`, whose `serve()`
+error path logs an internal error message, not a credential. It is dismissed
+with reason `false positive`; any other rule or path in the perf tool still
+needs human triage, and a test is never weakened to silence the scanner. The
+path engages only when
 the rollup's only failure is the code-scanning `CodeQL` check (the check run
 named `CodeQL` with no Actions
 workflow; the workflow's `Analyze Rust` job is a different check). Delivery then
@@ -657,14 +661,18 @@ and dismisses nothing unless every listed alert:
   `rust/hard-coded-cryptographic-value`;
 - is test-only: a path under `test-harness/tests/` or `sdk/abi-tests/tests/`, or
   a `sdk/` line inside an enclosing `#[cfg(test)] mod ... { ... }` block resolved
-  conservatively from the lane worktree.
+  conservatively from the lane worktree, or the 2026-12-13 exception
+  `rust/cleartext-logging` at `tools/perf/src/lib.rs`.
 
 A missing file, line 0 or a line past the end of the file, brace tracking that
 cannot be resolved (an open string or comment, unbalanced braces), a path in
 neither category, another rule, or another PR's ref refuses the whole set. Each
-qualifying alert is dismissed with reason `used in tests` and a comment naming
-the standing approval; each writes a `codeql-dismissed` progress event with the
-alert number, rule, and `path:line`. Delivery then restarts the CodeQL analysis
+qualifying alert is dismissed with reason `used in tests` (or `false positive`
+for the perf-tool exception) and a comment naming the standing approval; each
+writes a `codeql-dismissed` progress event with the
+alert number, rule, and `path:line`. The approved rule/path classes are listed
+in `docs/security-review.md`; the per-alert audit trail is that progress event
+plus the GitHub dismissal comment. Delivery then restarts the CodeQL analysis
 (`gh run rerun --failed`, falling back to a full rerun) and resumes the check
 wait instead of failing. A refusal, a failed listing or dismissal, or a failed
 restart writes a `triage` event with the reason and keeps the existing behavior:
