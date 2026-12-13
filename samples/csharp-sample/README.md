@@ -6,8 +6,11 @@ listener. The host opens one channel per ODBC environment and creates one
 application session per accepted channel. This is the reduced CSV starter
 (ADR 0015): it answers one fixture query, `customer_types`; every other data
 operation, catalog request, forwarded attribute, and `SQLSetPos` is
-`SQL_ERROR`/`HYC00` with a diagnostic (never `IM001`). `prepare` and
-`describe_param` stay implemented so the harness lifecycle marker probe runs.
+`SQL_ERROR`/`HYC00` with a diagnostic (never `IM001`). The catalog has one key,
+the host normalizer's ANSI output for `customer_types`, and the hello advertises
+`SupportsNormalizedSql` (ADR 0017 §1), so an unnormalized T-SQL spelling misses
+and is `HYC00`. `prepare` and `describe_param` stay implemented so the harness
+lifecycle marker probe runs.
 The implementer-facing contract is
 [docs/sidecar-guide.md](../../docs/sidecar-guide.md).
 

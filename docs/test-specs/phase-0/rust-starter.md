@@ -109,7 +109,7 @@ configuration) are not the backend's.
 
 | Surface | Behavior after the reduction |
 |---|---|
-| `hello` | Unchanged capability bits, including `supports_static_cursor`/`supports_bookmarks`; `unimplemented_functions` is the exact list below. The advertised static/bookmark support is honored by the static `exec_direct` path. |
+| `hello` | `supports_normalized_sql` is `true` (transitional, ADR 0017 §1; see "Normalized-only starter catalogs"); every other capability bit is unchanged, including `supports_static_cursor`/`supports_bookmarks`; `unimplemented_functions` is the exact list below. The advertised static/bookmark support is honored by the static `exec_direct` path. |
 | `alloc_env`, `set_env_attr`, `free_env` | Unchanged (success). |
 | `alloc_connect`, `connect`, `disconnect`, `free_connect` | Unchanged; the connection set and connected flag survive. |
 | `auth_config`, `refresh_auth`, `cancel` | Unchanged (not ODBC entrypoints; routing survives). |
@@ -214,6 +214,108 @@ SQLTables
 
 `SQLGetFunctions` is not declarable (host-owned, per the reference digest).
 
+## Normalized-only starter catalogs (task `0-starters-normalized`)
+
+Task `0-starters-normalized` (Phase 0) makes the starter sample adopt a
+normalized-only query catalog under ADR 0017 §1/§2/§3/§7. This task adds no
+capture and no driver behavior: no `ScenarioDefinition`, no `REQUIRED_SCENARIOS`
+entry, no `PENDING_REPLAY` entry, and nothing under `tools/sqlserver-baseline/`
+or `test-data/expected/` changes. The host normalizer and its wire wiring are
+already in place; the sample only advertises the capability and keys its one
+catalog on the normalized text.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17
+
+### Reference digest
+
+Re-fetched once for this task (page `updated_at` 2026-08-24) and identical to
+the digest in `docs/test-specs/phase-0/sql-normalization.md`, which this section
+reuses **by pointer** for the full sixteen-row SQLSTATE table and the argument
+rules. The statements it relies on, verbatim:
+
+- **Summary.** SQLNativeSql returns the SQL string as modified by the driver.
+  SQLNativeSql does not execute the SQL statement.
+- **Returns.** SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or
+  SQL_INVALID_HANDLE.
+- *InStatementText* [Input] SQL text string to be translated.
+
+The reference leaves the transformation to the driver ("as modified by the
+driver") and defines no normalization mapping, so ADR 0017 §1/§2/§3 is the
+normative source for the catalog text. This task adds no entrypoint argument and
+no SQLSTATE.
+
+### Catalog rule (normative)
+
+1. **Capability bit.** The starter `hello` reply advertises
+   `supports_normalized_sql = true` (`samples/rust-sample/src/view/response_factory.rs`,
+   replacing the current `false`). This is the transitional capability of
+   ADR 0017 §1; task `0-drop-normalized-capability` deletes it later. Every
+   other capability bit (`supports_cancel`, `supports_auth_material`,
+   `supports_auth_config`, `supports_static_cursor`, `supports_bookmarks`,
+   `supports_auth_refresh`, `supports_output_parameters`,
+   `supports_integrated_auth`, `supports_set_pos`) stays unchanged.
+2. **Exactly one catalog key.** The catalog stores the host normalizer's ANSI
+   output for the `customer_types` query-tier case, exactly:
+
+   ```text
+   select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id
+   ```
+
+   That value is already the exported `CUSTOMER_TYPES_SQL` and is a host
+   normalizer fixed point. There is no raw T-SQL key, no dual catalog, no mode
+   selection, and no raw-to-normalized fallback: a miss is a miss.
+3. **The sample-local `QueryNormalizer` is a comparison fold only.** The
+   whitespace-collapse + lowercase fold in `samples/rust-sample/src/model/query_normalizer.rs`
+   is the same role the mock's `normalize_sql` plays under the one-catalog rule.
+   It is **not** the host normalizer and must never transform T-SQL; it only
+   folds both sides so casing and spacing do not affect an exact-text match.
+   The catalog stores the normalized text.
+4. **No T-SQL handling in the sample.** A T-SQL-only spelling that reaches the
+   backend unnormalized does not match the one catalog and is `SQL_ERROR`/`HYC00`
+   with a diagnostic. Examples: a plain `TOP` (`select top 6 ...`), a bracketed
+   identifier (`select [customer_id], ...`), and an ODBC `{ fn ... }` escape.
+   The host, when the hello bit is advertised, is what makes the query tier
+   receive normalized text (see the "Host wiring" section of
+   `docs/test-specs/phase-0/sql-normalization.md`); the sample adds no T-SQL
+   handling.
+
+### Exact unit tests
+
+| Test id | Location | Assertion |
+|---|---|---|
+| `hello_declares_the_starter_gaps` | `samples/rust-sample/src/controller/mod.rs` tests | The routed hello's `supports_normalized_sql` is `true` (replacing the `assert!(!hello.supports_normalized_sql)`); the exact 14-name `unimplemented_functions` and every other capability bit are unchanged. |
+| `exec_direct_matches_only_the_normalized_catalog` | `samples/rust-sample/src/backend/csv_backend.rs` tests | `exec_direct` of `CUSTOMER_TYPES_SQL` (the one normalized key) returns success with the 7 columns and first page; the raw T-SQL variant `select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id` reaching the backend unchanged is `!success`, `sql_state == "HYC00"`, with a non-empty diagnostic (never `IM001`, never `HY000`). The bracketed-identifier and `{ fn ... }` spellings are `HYC00` the same way. |
+
+### Expected outcomes
+
+| Check | Sample | Expected |
+|---|---|---|
+| hello capability | Rust starter | `supports_normalized_sql` true; every other bit unchanged |
+| `exec_direct` of the one normalized key | Rust starter | `SQL_SUCCESS`; the `customer_types` 7-column first page |
+| raw T-SQL spelling at the backend | Rust starter | `SQL_ERROR`/`HYC00` with a diagnostic |
+| query tier with the bit advertised | Rust starter via the host | host sends the normalized text; `PASS  customer_types` |
+
+### Replay plan
+
+- `DriverApi` methods needed: none new.
+- Replay test location and scenario filter: none. No `ScenarioDefinition` is
+  added or changed, so `replay`/`portability` do not apply (`n/a`), the golden
+  set is unchanged, and no capture is involved.
+- `PENDING_REPLAY` entries this spec adds or removes: none.
+- Assertions: not applicable (`step_matches` is not used).
+
+### Conflicts / pending
+
+- No capture conflict and no reference ambiguity: no SQL Server capture is
+  involved, the reference leaves the transformation to the driver, and
+  ADR 0017 §1/§2/§3 is the sole normative source for the catalog text. No
+  `docs/deferred.md` entry is needed.
+- The capability bit is temporary: ADR 0017 §7 stage 2 removes it via
+  `0-drop-normalized-capability`, an owner decision already tracked in
+  `docs/deferred.md`; it is not this task.
+
 ## CI and script contract
 
 ### `.github/actions/sample-conformance/action.yml`
@@ -308,7 +410,7 @@ fixture-backed backend.
 
 | Test id | Location | Assertion |
 |---|---|---|
-| `hello_declares_the_starter_gaps` | `samples/rust-sample/src/controller/mod.rs` tests (or `view/response_factory.rs` tests) | The routed `HelloResponse.unimplemented_functions` equals the exact 14-name list above; `supports_normalized_sql` stays `false` and the other capability bits (including static/bookmarks) are unchanged. |
+| `hello_declares_the_starter_gaps` | `samples/rust-sample/src/controller/mod.rs` tests (or `view/response_factory.rs` tests) | The routed `HelloResponse.unimplemented_functions` equals the exact 14-name list above; `supports_normalized_sql` is `true` (see "Normalized-only starter catalogs") and the other capability bits (including static/bookmarks) are unchanged. |
 | `customer_types_result_matches_the_query_baseline` | `samples/rust-sample/src/backend/csv_backend.rs` tests | `exec_direct` of `CUSTOMER_TYPES_SQL` returns success with the 7 columns and metadata below; pages are 2 + 2 + 2 rows with `has_more` true, true, false, then an empty page; row 1 and row 6 cells are as below. |
 | `static_exec_direct_returns_a_static_page` | same | `exec_direct_with(..., static_cursor = true, row_limit = 0)` returns a static initial page with `first_row = 1` and `row_count = 6` (the snapshot total; 2 rows in the page); with `row_limit = 3`, `row_count = 3` and the pages are 2 + 1 rows and stop. The default forward `exec_direct` path is unchanged. |
 | `exec_direct_unknown_query_is_hyc00` | same | `exec_direct(..., "select * from nowhere", ...)` is `!success`, `sql_state == "HYC00"`, non-empty `error_message` (never `IM001`, never `HY000`). |
