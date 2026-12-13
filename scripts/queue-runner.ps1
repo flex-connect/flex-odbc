@@ -6835,7 +6835,7 @@ if ($Status) {
         $laneText = if ($task.PSObject.Properties['queue'] -and $null -ne $task.queue) { [string]$lane } else { "$lane (absent)" }
         $pr = if ($task.pr) { $task.pr } else { 'none' }
         $display = Get-TaskDisplayState $task
-        $line = ('{0} - {1}/{2} - lane {3} - attempts {4} - pr {5} - {6}' -f $task.id, $display, $task.stage, $laneText, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
+        $line = ('lane {0} - {1} - {2}/{3} - attempts {4} - pr {5} - {6}' -f $laneText, $task.id, $display, $task.stage, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
         $color = Get-TaskStatusColor $task
         if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
     }
