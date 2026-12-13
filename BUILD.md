@@ -214,7 +214,8 @@ No build flag or extra dependency is needed: the OAuth2 HTTP client uses the
 ```
 
 That script builds the release driver, the mock sidecar, and the samples, runs
-`cargo test --workspace -- --test-threads=1`, and verifies with
+`cargo test --workspace --exclude flex-odbc-perf -- --test-threads=1`, and
+verifies with
 `dumpbin /exports` that all 91 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
 golden tiers: the lifecycle plus `--queries --case customer_types` against the

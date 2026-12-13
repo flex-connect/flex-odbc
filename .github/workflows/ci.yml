@@ -145,6 +145,13 @@ jobs:
       - name: Lint
         run: cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
 
+      # The benchmark crate is outside the default gate; build and test it
+      # explicitly (ADR 0016 decision 6). The perf measurement job is separate.
+      - name: Build and test the performance benchmark
+        run: |
+          cargo build -p flex-odbc-perf
+          cargo test -p flex-odbc-perf -- --test-threads=1
+
       - name: Build driver
         run: cargo build --release -p flex-odbc
 

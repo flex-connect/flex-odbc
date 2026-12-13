@@ -169,8 +169,10 @@ impl Fixture {
     /// Discard a statement's buffered cursor without a sidecar round trip.
     ///
     /// `SQLFreeStmt(SQL_CLOSE)` sends `free_cursor` and fails on a host-only
-    /// environment; the local reset discards the buffered result directly, the
-    /// same state `SQL_CLOSE` reaches once its notification succeeds.
+    /// environment. The local reset drops only the buffered result; the
+    /// statement stays executed, which is what the type-info phase needs:
+    /// `SQLGetTypeInfo` accepts a statement with no cursor and installs its
+    /// own result.
     pub fn clear_cursor(&self, handle: SQLHSTMT) {
         let id = handles::from_handle(handle).expect("a statement token");
         let statement = handles::get_stmt(id).expect("the statement object");
@@ -381,8 +383,9 @@ impl Fixture {
             &mut (),
             |_| {
                 // A host-only environment has no sidecar to release the
-                // cursor, so discard the buffered result locally. The FFI
-                // `SQLFreeStmt(SQL_CLOSE)` would send `free_cursor` and fail.
+                // cursor, so drop the buffered result locally. `SQLGetTypeInfo`
+                // installs its own result and does not need the executed flag
+                // cleared.
                 statement.clear_cursor();
             },
             |_| {
