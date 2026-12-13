@@ -30,27 +30,29 @@ Every entry is one object:
 ## Log format
 
 The lane console and the attempt log use a log4j-style line. The timestamp is
-time-only; the actor column is padded, and the stage follows immediately, so
+time-only; the actor column is padded, and the status follows immediately, so
 there is no gap before the message:
 
 ```text
-14:02:32 architect: fixture - task 0-perf-core start in .worktrees/lane1, branch feat/perf-core
-14:02:50 tester   : test - spawned task-tester
-14:05:00 tester   : fixtured - spec committed
-14:06:00 coder    : code - implementation in progress
-14:10:00 coder    : coded - implementation committed
-14:18:00 reviewer : review - review started
-14:19:00 reviewer : rev_done - review provided: 2 finding(s)
-14:19:30 coder    : fix - task-coder: fixing the first finding
-14:24:00 coder    : fix_done - task-coder: fixed; gate pass
-14:25:00 architect: pr_on - PR #559 submitted (https://github.com/...)
-14:40:00 architect: pr_merged - PR #559 merged
+14:02:32 architect: start - task 0-perf-core in .worktrees/lane1, branch feat/perf-core
+14:02:50 tester   : start - start writing test fixtures
+14:05:00 tester   : done - test fixtures committed
+14:06:00 coder    : start - start coding
+14:10:00 coder    : done - implementation committed
+14:18:00 reviewer : start - start reviewing
+14:19:00 reviewer : done - review provided: 2 finding(s)
+14:19:30 coder    : fix - start fixing finding 1
+14:24:00 coder    : done - fix committed; gate pass
+14:25:00 architect: pr - PR #559 submitted (https://github.com/...)
+14:40:00 architect: merged - PR #559 merged
 14:40:01 runner   : total - 00:37:29
 ```
 
-The task record keeps the event slugs in the table below; the runner maps them
-to the actor and stage shown here. A `claimed` event at a delivery stage logs
-`runner: deliver`. Lane-level messages use `runner: lane`, and every attempt
+The status is an action or state (`start`, `done`, `step`, `gate`, `fix`,
+`pr`, `merged`, `claim`, `checks`, `blocked`, `total`, ...), not a duplicate of
+the message. The task record keeps the event slugs in the table below; the
+runner maps them to the actor and status. A `claimed` event at a delivery stage
+logs `runner: start`. Lane-level messages use `runner: lane`, and every attempt
 ends with `runner: total`.
 
 | Event | Written by | When |

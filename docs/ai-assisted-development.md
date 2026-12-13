@@ -276,12 +276,12 @@ Bounded autonomy is part of the design:
 
 The runner writes every log under `target/queue/logs/`, so a failure is
 diagnosable after the fact instead of being lost with the process. Lane console
-and attempt logs use a log4j-style line, `<HH:mm:ss> <actor (padded)>: <stage> -
-<message>` (for example `14:02:32 architect: fixture - ...`); the actor column
-is padded but the stage is short and is followed immediately by the message.
-`runner: total` closes each attempt. The event slugs in the task record are
-unchanged; the runner maps them to the actor/stage labels. See
-`docs/queue-progress.md` for the full mapping.
+and attempt logs use a log4j-style line, `<HH:mm:ss> <actor (padded)>: <status>
+- <message>` (for example `14:02:32 architect: start - ...`); the actor column
+is padded and the status (`start`, `done`, `fix`, `pr`, `merged`, `total`, ...)
+sits immediately before the message. `runner: total` closes each attempt. The
+event slugs in the task record are unchanged; the runner maps them to the
+actor/status labels. See `docs/queue-progress.md` for the full mapping.
 
 ## 7. Running the workflow
 
