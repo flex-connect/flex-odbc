@@ -13755,7 +13755,10 @@ fn exec_direct_capability_absent_forwards_raw_text() {
 
     with_mock_env(
         "",
-        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        &[
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -13838,7 +13841,10 @@ fn exec_direct_w_capability_absent_forwards_raw_text() {
 
     with_mock_env(
         "",
-        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        &[
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14006,7 +14012,10 @@ fn prepare_capability_absent_forwards_raw_text() {
 
     with_mock_env(
         "",
-        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        &[
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14137,7 +14146,10 @@ fn prepare_w_capability_absent_forwards_raw_text() {
 
     with_mock_env(
         "",
-        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        &[
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14221,7 +14233,10 @@ fn native_sql_capability_absent_returns_raw_text() {
 
     with_mock_env(
         "",
-        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        &[
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14392,7 +14407,10 @@ fn native_sql_w_capability_absent_returns_raw_units() {
 
     with_mock_env(
         "",
-        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        &[
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
+        ],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);

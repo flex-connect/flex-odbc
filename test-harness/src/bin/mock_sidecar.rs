@@ -876,7 +876,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
     // the fixture `name` column (SQL_WVARCHAR, 64, not null); the capture records
     // no rows for the `where 1 = 0` execute.
     GoldenCase {
-        sql: "select name as [café😀] from customers where 1 = 0",
+        sql: "select name as \"café😀\" from customers where 1 = 0",
         columns: &[GoldenColumn {
             name: "café😀",
             type_code: SQL_WVARCHAR,
@@ -887,7 +887,7 @@ const REPLAY_CASES: &[GoldenCase] = &[
         rows: &[],
     },
     GoldenCase {
-        sql: "select name as [😀ab] from customers where 1 = 0",
+        sql: "select name as \"😀ab\" from customers where 1 = 0",
         columns: &[GoldenColumn {
             name: "😀ab",
             type_code: SQL_WVARCHAR,
@@ -1205,7 +1205,7 @@ fn direct_query_case(query: &str) -> Option<&'static DirectQueryCase> {
     direct_query_cases().queries.iter().find(|case| {
         case.contains
             .iter()
-            .all(|fragment| normalized.contains(fragment))
+            .all(|fragment| normalized.contains(&normalize_sql(fragment)))
     })
 }
 
@@ -5545,8 +5545,14 @@ impl MockState {
                         supports_output_parameters: mode != "no-output-parameters",
                         // Only the `set-pos` mode mutates its static snapshot.
                         supports_set_pos: mode == "set-pos",
-                        // Advertised only when a test opts in (ADR 0017).
-                        supports_normalized_sql: env_flag("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL"),
+                        // Advertised by default; a present control value opts
+                        // out with anything but its truthy spellings (ADR 0017).
+                        supports_normalized_sql: match env_var(
+                            "MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL",
+                        ) {
+                            None => true,
+                            Some(_) => env_flag("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL"),
+                        },
                         // Advertised only when a test opts in (ADR 0015).
                         unimplemented_functions: env_list("MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS"),
                     }),
@@ -7374,6 +7380,45 @@ mod grpc_mode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use flex_odbc::odbc::sql_normalize::mappings::normalize_units;
+
+    /// One raw/normalized fixture pair from the shared pair table.
+    #[derive(serde::Deserialize)]
+    struct FixturePair {
+        name: String,
+        raw: String,
+        normalized: String,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FixtureTable {
+        fixtures: FixtureGroup,
+    }
+
+    #[derive(serde::Deserialize)]
+    struct FixtureGroup {
+        pairs: Vec<FixturePair>,
+    }
+
+    static FIXTURE_PAIRS: OnceLock<Vec<FixturePair>> = OnceLock::new();
+
+    /// The shared raw/normalized pair table the mock fixtures are rekeyed from.
+    fn fixture_pairs() -> &'static [FixturePair] {
+        FIXTURE_PAIRS
+            .get_or_init(|| {
+                let table: FixtureTable = serde_json::from_str(include_str!(
+                    "../../../test-data/expected/sql-normalization.json"
+                ))
+                .expect("the sql-normalization fixture parses");
+                table.fixtures.pairs
+            })
+            .as_slice()
+    }
+
+    /// The UTF-16 code units of `text`, the host normalizer's input and output.
+    fn units(text: &str) -> Vec<u16> {
+        text.encode_utf16().collect()
+    }
 
     fn column(type_code: i32, decimal_digits: i32) -> GoldenColumn {
         GoldenColumn {
@@ -8645,9 +8690,126 @@ mod tests {
     }
 
     #[test]
-    fn direct_query_cases_route_filtered_joins_before_the_unfiltered_shape() {
+    fn fixture_pairs_are_unique_and_referenced() {
+        let pairs = fixture_pairs();
+        let mut names = HashSet::new();
+        for pair in pairs {
+            assert!(
+                names.insert(pair.name.as_str()),
+                "duplicate pair {}",
+                pair.name
+            );
+            assert!(!pair.raw.is_empty(), "{} has an empty raw", pair.name);
+            assert!(
+                !pair.normalized.is_empty(),
+                "{} has an empty normalized",
+                pair.name
+            );
+        }
+        let count = |prefix: &str| {
+            pairs
+                .iter()
+                .filter(|pair| pair.name.starts_with(prefix))
+                .count()
+        };
+        assert_eq!(count("golden."), 3, "golden pair count");
+        assert_eq!(count("replay."), 22, "replay pair count");
+        assert_eq!(count("direct-query."), 12, "direct-query pair count");
+        assert_eq!(pairs.len(), 37, "total pair count");
+    }
+
+    #[test]
+    fn fixture_pairs_are_host_normalizer_output() {
+        for pair in fixture_pairs() {
+            if pair.name == "direct-query.created_at_count_projection" {
+                // The host moves this region's `TOP` operand to the whole
+                // statement's trailing fetch clause, outside the fragment.
+                assert_eq!(
+                    pair.raw.replacen("select top 1000001 ", "select ", 1),
+                    pair.normalized,
+                    "{} TOP-removal relation",
+                    pair.name
+                );
+                continue;
+            }
+            assert_eq!(
+                normalize_units(&units(&pair.raw)),
+                units(&pair.normalized),
+                "{} is not the host normalizer output",
+                pair.name
+            );
+        }
+    }
+
+    #[test]
+    fn mock_catalog_matches_the_pair_normalized_text() {
+        let pairs = fixture_pairs();
+        for (prefix, cases) in [("golden.", GOLDEN_CASES), ("replay.", REPLAY_CASES)] {
+            let group: Vec<&FixturePair> = pairs
+                .iter()
+                .filter(|pair| pair.name.starts_with(prefix))
+                .collect();
+            assert_eq!(group.len(), cases.len(), "{prefix} pair count");
+            for case in cases {
+                let matching: Vec<&FixturePair> = group
+                    .iter()
+                    .copied()
+                    .filter(|pair| pair.normalized == case.sql)
+                    .collect();
+                assert_eq!(
+                    matching.len(),
+                    1,
+                    "{} must name exactly one {prefix} pair",
+                    case.sql
+                );
+                assert_eq!(
+                    normalize_units(&units(case.sql)),
+                    units(case.sql),
+                    "{} is not host-normalizer output",
+                    case.sql
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn direct_query_fragments_match_the_pair_normalized_text() {
+        let pairs: Vec<&FixturePair> = fixture_pairs()
+            .iter()
+            .filter(|pair| pair.name.starts_with("direct-query."))
+            .collect();
+        assert_eq!(pairs.len(), 12, "direct-query pair count");
+        let mut fragments = HashSet::new();
+        let mut referenced = HashSet::new();
+        for case in &direct_query_cases().queries {
+            for fragment in &case.contains {
+                fragments.insert(fragment.as_str());
+                let matching: Vec<&FixturePair> = pairs
+                    .iter()
+                    .copied()
+                    .filter(|pair| pair.normalized == *fragment)
+                    .collect();
+                assert_eq!(
+                    matching.len(),
+                    1,
+                    "fragment {fragment} must name exactly one pair"
+                );
+                referenced.insert(matching[0].name.as_str());
+                assert_eq!(
+                    normalize_units(&units(fragment)),
+                    units(fragment),
+                    "fragment {fragment} is not host-normalizer output"
+                );
+            }
+        }
+        assert_eq!(fragments.len(), 12, "distinct fragment count");
+        assert_eq!(referenced.len(), 12, "referenced pair count");
+    }
+
+    #[test]
+    fn direct_query_cases_route_normalized_text() {
         let sums = "select sum(\"revenue\") as \"c1\", \
-                    sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"";
+                    sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c2\"";
         assert_eq!(
             direct_query_case(&format!(
                 "{sums} where \"itbl\".\"created_at\" >= '2023-01-01 00:00:00' \
@@ -8667,6 +8829,21 @@ mod tests {
             direct_query_case(&format!("{sums} group by \"country\""))
                 .map(|case| case.name.as_str()),
             Some("join-revenue-quantity")
+        );
+
+        // There is no raw fallback: a `TOP` or `{ fn convert ... }` shape is
+        // not in the normalized catalog.
+        let raw_top = "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" \
+                       group by \"country\" order by \"country\"";
+        assert_eq!(
+            direct_query_case(raw_top).map(|case| case.name.as_str()),
+            None
+        );
+        let raw_convert = "select sum({ fn convert(\"quantity\", sql_float) }) as \"c1\" \
+                           from \"flex_odbc_test\".\"dbo\".\"orders\"";
+        assert_eq!(
+            direct_query_case(raw_convert).map(|case| case.name.as_str()),
+            None
         );
     }
 }
