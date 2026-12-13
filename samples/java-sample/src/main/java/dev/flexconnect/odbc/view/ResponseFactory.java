@@ -120,6 +120,9 @@ public final class ResponseFactory {
                 .setVersion(PROTOCOL_VERSION)
                 .setImplementation(implementation)
                 .setSupportsCancel(true)
+                // The catalog keys are the host normalizer's ANSI output, so
+                // the host sends normalized text (ADR 0017 §1).
+                .setSupportsNormalizedSql(true)
                 .setSupportsAuthMaterial(true)
                 .setSupportsAuthConfig(true)
                 .setSupportsStaticCursor(true)

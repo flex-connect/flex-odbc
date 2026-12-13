@@ -531,7 +531,7 @@ public final class CsvBackend implements SidecarBackend {
             batchResults.remove(key);
             prepared.remove(key);
             directExecuted.remove(key);
-            return ResponseFactory.failure("HY000", "unknown query");
+            return ResponseFactory.failure("HYC00", "unknown query");
         }
         // A searched DML reports its affected-row outcome, or NO_DATA when no
         // row matched; its cursor is replaced by no result.
@@ -641,7 +641,7 @@ public final class CsvBackend implements SidecarBackend {
         if (selected == null) {
             batchResults.remove(key);
             cursors.remove(key);
-            return ResponseFactory.failure("HY000", "unknown query");
+            return ResponseFactory.failure("HYC00", "unknown query");
         }
         // A searched DML reports its affected-row outcome, or NO_DATA when no
         // row matched; the prepared query is kept for re-execution.
@@ -830,7 +830,7 @@ public final class CsvBackend implements SidecarBackend {
         } else {
             QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(item.query()));
             if (spec == null) {
-                return ResponseFactory.failure("HY000", "unknown query");
+                return ResponseFactory.failure("HYC00", "unknown query");
             }
             // Build the next result before consuming the batch item, so a
             // cancel leaves the prior result and the batch untouched.
@@ -1249,11 +1249,11 @@ public final class CsvBackend implements SidecarBackend {
         }
         List<BatchItem> items = planBatch(statements);
         if (items == null) {
-            return ResponseFactory.failure("HY000", "unknown query");
+            return ResponseFactory.failure("HYC00", "unknown query");
         }
         QueryCatalog.Spec spec = QueryCatalog.lookup(QueryNormalizer.normalize(statements.get(0)));
         if (spec == null) {
-            return ResponseFactory.failure("HY000", "unknown query");
+            return ResponseFactory.failure("HYC00", "unknown query");
         }
         Key key = new Key(connectionId, statementId);
         switch (spec.kind()) {

@@ -153,11 +153,13 @@ public final class QueryCatalog {
             case "select name from customers where 1 = 0":
                 return new Spec(Kind.NO_ROWS, nameResult());
             // The wide descriptor-field alias reads: the IRD reports the alias
-            // text and the fixture `name` column's type, with no rows.
-            case "select name as [" + CAFE_EMOJI_NAME + "] from customers where 1 = 0":
+            // text and the fixture `name` column's type, with no rows. The key
+            // is the host normalizer's ANSI output: a delimited identifier in
+            // double quotes, not the source `[...]` spelling (ADR 0017 §3).
+            case "select name as \"" + CAFE_EMOJI_NAME + "\" from customers where 1 = 0":
                 return new Spec(Kind.NO_ROWS,
                     result(new ColumnSpec(CAFE_EMOJI_NAME, -9, 64, 0, false)));
-            case "select name as [" + EMOJI_AB_NAME + "] from customers where 1 = 0":
+            case "select name as \"" + EMOJI_AB_NAME + "\" from customers where 1 = 0":
                 return new Spec(Kind.NO_ROWS,
                     result(new ColumnSpec(EMOJI_AB_NAME, -9, 64, 0, false)));
             case "select customer_id, name, country, credit_limit, active, created_at, rating from customers where 1 = 0":
