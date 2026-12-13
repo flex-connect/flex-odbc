@@ -85,6 +85,7 @@ function Invoke-SelfTest {
             # A host without the preference behaves as Legacy; do not set it.
             $probeMode = if ($hasArgumentMode) { $mode } else { '' }
             $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
+                -ExtraArgs @('--queries', '--case', 'customer_types') `
                 -ArgumentPassingMode $probeMode -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $output = @(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
                       @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)
@@ -98,19 +99,20 @@ function Invoke-SelfTest {
 
         # Two negative forwarding probes. Each value must reach the harness and
         # be rejected there, proving it survived the invocation without running
-        # a wave.
+        # a wave. The first probe uses --parameters (not a query-bearing tier)
+        # so --case is rejected by the harness's query-bearing requirement.
         $savedFunctions = [Environment]::GetEnvironmentVariable('MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS')
         try {
             # Clear the advertisement so the mock is strict for the second probe.
             [Environment]::SetEnvironmentVariable('MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS', $null)
 
             $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
-                -ExtraArgs @('--case', 'self-test-case') `
+                -ExtraArgs @('--parameters', '--case', 'self-test-case') `
                 -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $output = (@(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
                        @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)) -join "`n"
-            if (($exitCode -eq 0) -or -not ($output.Contains('--case') -and $output.Contains('--queries'))) {
-                Write-Output 'self-test case-forwarding: --case without --queries was not rejected'
+            if (($exitCode -eq 0) -or -not ($output.Contains('--case') -and $output.Contains('query-bearing'))) {
+                Write-Output 'self-test case-forwarding: --case without a query-bearing run was not rejected'
                 Write-Output ("  exit {0}: {1}" -f $exitCode, $output)
                 $failed++
             }
@@ -169,19 +171,17 @@ $dll = Join-Path $workspace 'artifacts\flex_odbc_test.dll'
 $path = Join-Path $workspace $SidecarPath
 $sidecar = New-SidecarCommandLine -Prefix $SidecarPrefix -Path $path
 
-$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar
-if ($exitCode -ne 0) { throw 'base conformance failed' }
-
-# The base invocation (the --dll lifecycle) is unchanged for every tier.
+# The base invocation with no tier flag is the unified run, so every form
+# selects its tiers explicitly. Starter mode runs one query case and no
+# function-replay wave; strict mode runs the full wave and --case rides the
+# query-bearing selection.
 if ($AllowUnsupported) {
-    # Starter mode: one query case and no function-replay wave.
-    $secondExtra = Get-StarterQueryArgs -Case $Case
+    $extra = Get-StarterQueryArgs -Case $Case
 } else {
-    # --case rides the query-bearing invocation.
     $caseArgs = @()
     foreach ($name in $Case) { $caseArgs += @('--case', $name) }
-    $secondExtra = @('--replay', '--queries', '--parameters') + $caseArgs
+    $extra = @('--replay', '--queries', '--parameters') + $caseArgs
 }
 
-$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs $secondExtra
-if ($exitCode -ne 0) { throw 'second conformance invocation failed' }
+$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs $extra
+if ($exitCode -ne 0) { throw 'conformance invocation failed' }

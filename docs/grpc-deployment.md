@@ -397,8 +397,9 @@ retry and no reconnect after any of these failures.
 
 - A deployment can be exercised without a database through the harness:
   `cargo build -p flex-odbc-test-harness`, then
-  `target\debug\flex-odbc-test-harness.exe --dll <dll> --queries` (or
-  `--replay`). Without a `--sidecar` command it starts an in-process TLS CSV
+  `target\debug\flex-odbc-test-harness.exe --dll <dll>` (the unified run over
+  every tier; the deprecated tier aliases and `--case`/`--scenario` still work).
+  Without a `--sidecar` command it starts an in-process TLS CSV
   server; with one, each `--sidecar` entry is a gRPC server command started
   once with minted PKI and a token.
 - The sample data comes from `FLEX_ODBC_SAMPLE_DATA`; the harness sets it for

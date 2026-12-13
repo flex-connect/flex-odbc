@@ -320,12 +320,14 @@ function Invoke-HarnessMatrix {
         @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--queries') + $csharpCaseArgs + @('--sidecar', $csharp) },
         @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $javaCaseArgs + @('--sidecar', $java) },
         @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
-        @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $csharp) },
-        @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $java) },
-        @{ Name = 'lifecycle-rust';       FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $rust) },
-        @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--sidecar', $rust) },
+        @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $csharpCaseArgs + @('--sidecar', $csharp) },
+        @{ Name = 'lifecycle-java';       FilePath = $harness; Args = @('--dll', $Dll, '--replay', '--queries', '--parameters') + $javaCaseArgs + @('--sidecar', $java) },
+        @{ Name = 'lifecycle-rust';       FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
+        @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
-        @{ Name = 'in-process-lifecycle'; FilePath = $harness; Args = @('--library') },
+        # The unified run and the deprecated replay alias must agree on the
+        # replay summary counts (the strict mock is the fixture).
+        @{ Name = 'parity-guard';         FilePath = 'pwsh'; Args = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\harness-parity.ps1'), '-Harness', $harness, '-Mock', (Join-Path $RepoRoot 'target\debug\flex-odbc-mock-sidecar.exe')) },
         @{ Name = 'in-process-query';     FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs },
         # The ABI query tier CI runs. Its argument list lives in
         # scripts\abi-query-tier.ps1, so the local job and CI cannot drift.
@@ -542,8 +544,14 @@ try {
         $replayTimer = [System.Diagnostics.Stopwatch]::StartNew()
         if (-not $Parallel) {
             Write-Host "Running the harness against the Rust sample..." -ForegroundColor Cyan
+            # The Rust starter runs the query tier only (ADR 0015), and a base
+            # invocation with no tier flag is now the unified run.
+            $starterCaseArgs = @()
+            foreach ($name in $Case) { $starterCaseArgs += @('--case', $name) }
+            if ($Case.Count -eq 0) { $starterCaseArgs = @('--case', 'customer_types') }
             $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library `
-                -SidecarCommand (New-SidecarCommandLine -Prefix '' -Path $Sidecar)
+                -SidecarCommand (New-SidecarCommandLine -Prefix '' -Path $Sidecar) `
+                -ExtraArgs (@('--queries') + $starterCaseArgs)
             if ($exitCode -ne 0) {
                 throw "Harness (library) failed with exit code $exitCode"
             }
@@ -583,17 +591,9 @@ try {
             Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $TestDll -SampleCommands $SampleCommands -Throttle $Throttle `
                 -Case $Case
         } else {
-            Write-Host "Running the cross-language host lifecycle through the DLL against all samples..." -ForegroundColor Cyan
-            foreach ($Sample in $SampleCommands) {
-                $exitCode = Invoke-SampleHarness -Harness $Harness -Mode dll -Dll $TestDll -SidecarCommand $Sample
-                if ($exitCode -ne 0) {
-                    throw "Harness DLL lifecycle failed for $Sample"
-                }
-            }
-
-            Write-Host "Running the function replay, query, and parameter tiers against all samples..." -ForegroundColor Cyan
-            # sample order is Rust, C#, Java: the Rust and C# starters run the
-            # query tier only (ADR 0015), the Java sample keeps the replay,
+            # A base invocation with no tier flag is the unified run, so every
+            # wave selects its tiers explicitly. The Rust and C# starters run
+            # the query tier only (ADR 0015), the Java sample keeps the replay,
             # query, and parameter tiers, and --case rides every query-bearing
             # invocation.
             $sequentialCaseArgs = @()
@@ -605,6 +605,25 @@ try {
             } else {
                 @('--case', 'country_revenue', '--case', 'customer_types', '--case', 'order_types')
             }
+
+            Write-Host "Running the cross-language host lifecycle and tiers through the DLL against all samples..." -ForegroundColor Cyan
+            for ($index = 0; $index -lt $SampleCommands.Count; $index++) {
+                $Sample = $SampleCommands[$index]
+                if ($index -eq 0) {
+                    $dllSampleExtra = @('--queries') + $rustCaseArgs
+                } elseif ($index -eq 1) {
+                    $dllSampleExtra = @('--queries') + $csharpCaseArgs
+                } else {
+                    $dllSampleExtra = @('--replay', '--queries', '--parameters') + $javaCaseArgs
+                }
+                $exitCode = Invoke-SampleHarness -Harness $Harness -Mode dll -Dll $TestDll -SidecarCommand $Sample `
+                    -ExtraArgs $dllSampleExtra
+                if ($exitCode -ne 0) {
+                    throw "Harness DLL tier failed for $Sample"
+                }
+            }
+
+            Write-Host "Running the function replay, query, and parameter tiers against all samples..." -ForegroundColor Cyan
             for ($index = 0; $index -lt $SampleCommands.Count; $index++) {
                 $Sample = $SampleCommands[$index]
                 if ($index -eq 0) {
@@ -638,10 +657,11 @@ try {
                 throw "Harness (DLL, in-process) query tier failed with exit code $LASTEXITCODE"
             }
 
-            Write-Host "Running the in-process waves..." -ForegroundColor Cyan
-            cargo run -q -p flex-odbc-test-harness -- --library
+            Write-Host "Running the unified-run parity guard..." -ForegroundColor Cyan
+            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'harness-parity.ps1') -Harness $Harness `
+                -Mock (Join-Path $RepoRoot 'target\debug\flex-odbc-mock-sidecar.exe')
             if ($LASTEXITCODE -ne 0) {
-                throw "In-process lifecycle failed with exit code $LASTEXITCODE"
+                throw "Harness parity guard failed with exit code $LASTEXITCODE"
             }
             $inProcessExtra = @('--library', '--queries', '--case', 'customer_types')
             cargo run -q -p flex-odbc-test-harness -- @inProcessExtra

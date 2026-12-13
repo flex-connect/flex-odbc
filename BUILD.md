@@ -217,9 +217,9 @@ That script builds the release driver, the mock sidecar, and the samples, runs
 `cargo test --workspace -- --test-threads=1`, and verifies with
 `dumpbin /exports` that all 91 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
-golden tiers: the lifecycle against the Rust sample, `--queries --case
-customer_types` against the Rust starter, and `--replay`/`--queries` against
-C# and Java.
+golden tiers: the lifecycle plus `--queries --case customer_types` against the
+Rust starter, the strict tiers against Java, and the unified-versus-alias
+parity guard against the mock.
 
 The gRPC TLS tiers need the fixture's minted CA to be trusted. The release
 driver is system-store-only (ADR 0008 decision 2), so the gate builds a
@@ -352,13 +352,17 @@ cargo run -p flex-odbc-test-harness -- --dll target\test-dll\debug\flex_odbc.dll
   started once with freshly minted PKI and a token. If omitted, the harness
   reads newline-separated command lines from `FLEX_ODBC_CONFORMANCE_SIDECARS`;
   with neither, it runs an in-process CSV server.
-- `--replay` runs the captured function baselines; `--queries` runs the
-  execute/fetch/get-data tier against `query-baselines.json`. The harness supplies
-  `FLEX_ODBC_SAMPLE_DATA` (the `test-data` directory) to every sidecar
-  it starts, so the CSV-backed samples need no manual environment setup.
+- With no tier flag the harness runs the unified suite in order: the lifecycle,
+  the captured function baselines, the execute/fetch/get-data query tier against
+  `query-baselines.json`, and the bound-value parameter tier. The deprecated
+  `--replay`/`--queries`/`--parameters` aliases still select one tier each and
+  are hidden from `--help`; `--scenario` and `--case` filter the replay and
+  query tiers. The harness supplies `FLEX_ODBC_SAMPLE_DATA` (the `test-data`
+  directory) to every sidecar it starts, so the CSV-backed samples need no
+  manual environment setup.
 - It covers the currently implemented lifecycle: environment and connection
   allocation, connect/disconnect, SQLSTATE diagnostics, reconnect, truncation,
-  non-ASCII values, and free. `--replay` also drives the captured
+  non-ASCII values, and free. The replay tier also drives the captured
   `SQLPrepare`, `SQLExecute`, `SQLExecDirect`, `SQLFreeStmt`, `SQLCloseCursor`,
   `SQLFetch`, `SQLBindCol`, `SQLGetData`, `SQLNumResultCols`, `SQLDescribeCol`,
   `SQLColAttribute`, and `SQLRowCount` function scenarios (execute re-runs the

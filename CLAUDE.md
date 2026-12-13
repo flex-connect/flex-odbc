@@ -42,9 +42,9 @@ While iterating, run only the affected tests, quietly:
 
 - `cargo test -q -p <crate> --test <name> -- --test-threads=1` (this cargo
   already passes `-q` through to libtest; a second `-q` after `--` errors)
-- replay only, after `cargo build -q -p flex-odbc-test-harness` (that build
-  produces the mock):
-  `cargo run -q -p flex-odbc-test-harness -- --library --replay --sidecar "$PWD\target\debug\flex-odbc-mock-sidecar.exe"`
+- the unified golden run, after `cargo build -q -p flex-odbc-test-harness`
+  (that build produces the mock):
+  `cargo run -q -p flex-odbc-test-harness -- --library --sidecar "$PWD\target\debug\flex-odbc-mock-sidecar.exe"`
 
 Once, right before handoff — and the reviewer runs this once, not per finding —
 run `.\scripts\gate.ps1`. It skips the Rust gate when the branch diff against
@@ -52,8 +52,8 @@ run `.\scripts\gate.ps1`. It skips the Rust gate when the branch diff against
 otherwise runs `cargo fmt --all -- --check`, `cargo clippy --workspace
 --all-targets -- -D warnings`, and `.\scripts\test.ps1 -Parallel`. Pass
 `-Sequential` to run the canonical sequential test gate. That script builds the
-release DLL, the mock, and the samples, runs the suite and the golden
-`--replay` / `--queries` tiers, and checks the export table. `cargo build
+release DLL, the mock, and the samples, runs the suite, the unified golden run,
+and the unified-versus-alias parity guard, and checks the export table. `cargo build
 --release -p flex-odbc` writes `target\release\flex_odbc.dll`.
 `.\scripts\build-sdk.ps1` builds the DLL and sample sidecar and stages
 `config\setup-schema.json` beside the DLL.
@@ -63,7 +63,7 @@ Test tiers:
 - unit — `#[cfg(test)]` in `sdk/src/**`, plus `samples/rust-sample` backend tests
 - ABI — `sdk/abi-tests` loads the DLL with `libloading`; `FLEX_ODBC_ODBCINST_ROOT` points at a throwaway driver key for the mock
 - SDK conformance — `test-harness/tests/` against `test-harness/src/bin/mock_sidecar.rs`,
-  including `--replay` / `--queries`. Fault-injection and host-only tests stay here.
+  including the golden tiers. Fault-injection and host-only tests stay here.
 - cross-implementation — `flex-odbc-test-harness` with `--library` or `--dll <path>` and
   `FLEX_ODBC_CONFORMANCE_SIDECARS`. Samples compile first and never depend on the harness.
 - C# — xunit in `samples/csharp-sample/test` (router and both backends)

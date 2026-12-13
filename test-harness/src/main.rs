@@ -31,6 +31,7 @@ fn run() -> Result<bool, String> {
     let mut do_parameters = false;
     let mut allow_unsupported = false;
     let mut case_names: Vec<String> = Vec::new();
+    let mut scenario_names: Vec<String> = Vec::new();
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -77,6 +78,10 @@ fn run() -> Result<bool, String> {
                 let name = args.next().ok_or("--case needs a case name")?;
                 case_names.push(name);
             }
+            "--scenario" => {
+                let name = args.next().ok_or("--scenario needs a scenario name")?;
+                scenario_names.push(name);
+            }
             "-h" | "--help" => {
                 print_usage();
                 return Ok(true);
@@ -85,9 +90,30 @@ fn run() -> Result<bool, String> {
         }
     }
 
-    if !case_names.is_empty() && !do_queries {
+    // No tier flag selects the unified run: the lifecycle plus every tier.
+    // The deprecated tier aliases still select exactly their own tier.
+    let run_all = !do_replay && !do_queries && !do_parameters;
+    let replay = do_replay || run_all;
+    let queries = do_queries || run_all;
+    let parameters = do_parameters || run_all;
+
+    if !case_names.is_empty() && !queries {
         return Err(format!(
-            "--case is valid only with --queries\n\n{}",
+            "--case requires a query-bearing run (the unified form or the query tier)\n\n{}",
+            usage()
+        ));
+    }
+
+    if !scenario_names.is_empty() && !replay {
+        return Err(format!(
+            "--scenario requires a replay-bearing run (the unified form or the replay tier)\n\n{}",
+            usage()
+        ));
+    }
+
+    if allow_unsupported && !replay {
+        return Err(format!(
+            "--allow-unsupported requires a replay-bearing run\n\n{}",
             usage()
         ));
     }
@@ -140,6 +166,18 @@ fn run() -> Result<bool, String> {
                 usage()
             ));
         }
+        if !case_names.is_empty() {
+            return Err(format!("--case is not valid with --dm\n\n{}", usage()));
+        }
+        if !scenario_names.is_empty() {
+            return Err(format!("--scenario is not valid with --dm\n\n{}", usage()));
+        }
+        if allow_unsupported {
+            return Err(format!(
+                "--allow-unsupported is not valid with --dm\n\n{}",
+                usage()
+            ));
+        }
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
@@ -168,25 +206,18 @@ fn run() -> Result<bool, String> {
     } else {
         commands
     };
-    if commands.is_empty() {
-        return grpc_conformance::run_cli(
-            &mode,
-            do_replay,
-            do_queries,
-            do_parameters,
-            allow_unsupported,
-            &case_names,
-        );
-    }
-    grpc_conformance::run_cli_sidecars(
-        &mode,
-        &commands,
-        do_replay,
-        do_queries,
-        do_parameters,
+    let selection = grpc_conformance::RunSelection {
+        replay,
+        queries,
+        parameters,
         allow_unsupported,
-        &case_names,
-    )
+        case_names: &case_names,
+        scenario_names: &scenario_names,
+    };
+    if commands.is_empty() {
+        return grpc_conformance::run_cli(&mode, &selection);
+    }
+    grpc_conformance::run_cli_sidecars(&mode, &commands, &selection)
 }
 
 /// Inject the minted server certificate into the DLL the Driver Manager loads.
@@ -240,23 +271,27 @@ fn newest_driver_dll() -> Option<PathBuf> {
 fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>]
        [--sidecar <command>]... [--allow-unsupported]
-       [--replay] [--queries] [--parameters] [--case <name>]...
+       [--case <name>]... [--scenario <name>]...
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
                               [--test-trust-dll <path> --test-trust-roots <pem>]
 
-Runs the SDK conformance lifecycle (connect, reconnect, disconnect, SQLConnect,
-non-ASCII, free) against each sidecar implementation. With --replay, runs the
-captured function-baseline scenarios (the flex/portable subset that is not in
-PENDING_REPLAY). With --queries, runs the execute/fetch/get-data query tier
-against the captured query baselines. With --parameters, runs the bound-value
-tier against the parameter fixture: it binds each case's values with
-SQLBindParameter, executes, and compares the rows. The flags may be combined.
-With --allow-unsupported, a function wave skips a scenario whose first failing
-step is a declared unimplemented function that returned SQL_ERROR/HYC00 or
-IM001; the declaration list comes from each sidecar's own hello reply, so the
-flag is an error for a strict sidecar (the mock, the Java sample, and the
-in-process CSV server) and inert without --replay. With --case, --queries runs
-only the named query cases in fixture order; every name must match exactly.
+With no tier flag, one run executes every tier in order: the SDK conformance
+lifecycle (connect, reconnect, disconnect, SQLConnect, non-ASCII, free) as
+step 0, the captured function-baseline replay (the flex/portable subset that
+is not in PENDING_REPLAY), the execute/fetch/get-data query tier against the
+captured query baselines, and the bound-value tier against the parameter
+fixture (it binds each case's values with SQLBindParameter, executes, and
+compares the rows). The deprecated single-tier aliases are still accepted but
+hidden from this help; each selects exactly its own tier, and they may
+combine. Every tier prints one stable `SUMMARY tier=<tier> ...` line.
+With --allow-unsupported, the function wave skips a scenario whose first
+failing step is a declared unimplemented function that returned
+SQL_ERROR/HYC00 or IM001; the declaration list comes from each sidecar's own
+hello reply, so the flag requires a replay-bearing run and is an error for a
+strict sidecar (the mock, the Java sample, and the in-process CSV server).
+With --case, the query tier runs only the named query cases in fixture order;
+every name must match exactly. With --scenario, the function replay runs only
+the named baseline scenarios in fixture order; every name must match exactly.
 With --dm, runs the environment/connection lifecycle, the execute/fetch/get-data
 query coverage, and the diagnostics and disconnect/cleanup coverage through the
 Windows Driver Manager against an already-registered driver and DSN; it is
@@ -267,26 +302,24 @@ with one it starts each command once as a gRPC server.
   --library            Use the SDK library linked into this harness.
   --dll <path>         Load a built flex_odbc DLL (default: target/release/flex_odbc.dll
                        when present, otherwise --library).
-  --replay             Replay the captured function baselines (see
-                       test-harness/src/function_baseline_replay.rs for the policy and pending list).
-  --queries            Run the query tier (query_cases() vs query-baselines.json).
-  --parameters         Run the bound-value tier (parameter_cases() vs
-                       parameter-baselines.json): bind every input parameter,
-                       execute, fetch, and compare the rows.
-  --case <name>        With --queries, run only the query case with this exact
-                       name; repeat for several. Unknown names fail the run
-                       before any tier runs. Filtered runs are bisection only.
+  --case <name>        Run only the query case with this exact name; repeat for
+                       several. Valid only for a query-bearing run. Unknown
+                       names fail the run before any tier starts. Filtered runs
+                       are bisection only.
+  --scenario <name>    Run only the function-baseline scenario with this exact
+                       name; repeat for several. Valid only for a replay-bearing
+                       run. Unknown names fail the run before any server starts.
   --allow-unsupported  Skip a function-baseline scenario whose first failing step
                        is a function the sidecar declared unimplemented in its
                        hello reply and that returned HYC00/IM001. Legal only for
-                       a starter sidecar; inert without --replay.
+                       a starter sidecar and only for a replay-bearing run.
   --sidecar <command>  gRPC server command line; repeat for multiple
                        implementations. If omitted, reads newline-separated
                        commands from FLEX_ODBC_CONFORMANCE_SIDECARS. Without a
                        command, runs the in-process CSV server (one session per
                        channel). Each command is started once with freshly
-                       minted PKI and a token, and the lifecycle, --replay,
-                       --queries, and --parameters tiers run against it.
+                       minted PKI and a token, and the lifecycle and every
+                       selected tier run against it.
   --dm                 Run the Driver Manager lifecycle through odbc32.dll:
                        allocate the environment, set SQL_ATTR_ODBC_VERSION,
                        allocate and connect the DBC with SQLConnectW, then run
@@ -299,8 +332,7 @@ with one it starts each command once as a gRPC server.
                        disconnect), disconnect, and free. Prints PASS per
                        step, SKIP when the host or the registration is
                        unavailable, and FAIL otherwise. Cannot be combined
-                       with --library, --dll, --replay, --queries,
-                       --parameters, or --sidecar.
+                       with --library, --dll, a tier selection, or --sidecar.
   --dm-config-failure <missing|unusable>
                        With --dm and --dsn, observe the config-failure
                        diagnostic through the Driver Manager for one shape.
@@ -323,7 +355,7 @@ with one it starts each command once as a gRPC server.
 
 Example:
   flex-odbc-test-harness --dll target/release/flex_odbc.dll --sidecar \"my-sidecar\"
-  flex-odbc-test-harness --library --queries
+  flex-odbc-test-harness --library --case customer_types
   flex-odbc-test-harness --dm --dsn \"flex-odbc Test\""
 }
 

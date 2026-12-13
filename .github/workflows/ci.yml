@@ -388,6 +388,13 @@ jobs:
       - name: Build callback helper fixture
         run: cargo build -p flex-odbc-oauth-callback
 
+      - name: Build harness and mock sidecar
+        run: cargo build -p flex-odbc-test-harness
+
+      - name: Unified run parity
+        shell: pwsh
+        run: .\scripts\harness-parity.ps1
+
       - name: Harness and SDK conformance tests (mock sidecar)
         run: cargo test -p flex-odbc-test-harness -- --test-threads=1
 
@@ -453,6 +460,7 @@ jobs:
       - name: Build Rust sample
         run: cargo build -p flex-odbc-rust-sample
 
+      # The reduced Rust starter's tier-alias use is the documented exception (ADR 0015 §8).
       - name: Cross-implementation host tiers over gRPC
         uses: ./.github/actions/sample-conformance
         with:
@@ -490,6 +498,7 @@ jobs:
       - name: Build C# sample
         run: dotnet build samples/csharp-sample/src/Sidecar.csproj -c Release --nologo
 
+      # The reduced C# starter's tier-alias use is the documented exception (ADR 0015 §8).
       - name: Cross-implementation host tiers over gRPC
         uses: ./.github/actions/sample-conformance
         with:
@@ -522,6 +531,7 @@ jobs:
       - name: Test Java sample
         run: mvn -B -f samples/java-sample/pom.xml verify
 
+      # The Java sample's tier-alias use is the documented exception (ADR 0015 §8).
       - name: Cross-implementation host tiers over gRPC
         uses: ./.github/actions/sample-conformance
         with:
