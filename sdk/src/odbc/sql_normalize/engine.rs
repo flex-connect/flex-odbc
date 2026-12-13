@@ -224,7 +224,7 @@ fn skip_block_comment(units: &[u16], start: usize) -> (usize, bool) {
 ///
 /// Escaping is decoded and re-encoded, not copied: a `]]` escape and an
 /// embedded `"` both become the ANSI doubled quote `""` (ADR 0017 section 2).
-fn push_bracket_identifier(output: &mut Vec<u16>, content: &[u16]) {
+pub(crate) fn push_bracket_identifier(output: &mut Vec<u16>, content: &[u16]) {
     output.push(DOUBLE_QUOTE);
     let mut index = 0;
     while index < content.len() {
