@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using FlexConnect.Odbc.Proto;
 
 namespace FlexOdbc.Sidecar.CSharp.View;
@@ -6,6 +7,29 @@ namespace FlexOdbc.Sidecar.CSharp.View;
 public static class ResponseFactory
 {
     public const uint ProtocolVersion = 1;
+
+    /// <summary>
+    /// The #530 classifier's sidecar-attributed calls the reduced starter
+    /// declines. Defined once here and used by every <c>HelloResponse</c>; the
+    /// list must never name a host-local or host-pre-round-trip call.
+    /// </summary>
+    public static IReadOnlyList<string> UnimplementedFunctions { get; } = new[]
+    {
+        "SQLColumnPrivileges",
+        "SQLColumns",
+        "SQLForeignKeys",
+        "SQLGetConnectAttr",
+        "SQLGetStmtAttr",
+        "SQLPrimaryKeys",
+        "SQLProcedureColumns",
+        "SQLProcedures",
+        "SQLSetConnectAttr",
+        "SQLSetStmtAttr",
+        "SQLSpecialColumns",
+        "SQLStatistics",
+        "SQLTablePrivileges",
+        "SQLTables",
+    };
 
     public static OperationResponse Success(ulong connectionId = 0)
     {
@@ -126,30 +150,33 @@ public static class ResponseFactory
         bool supportsBookmarks,
         bool supportsSetPos = true)
     {
+        var hello = new HelloResponse
+        {
+            Version = ProtocolVersion,
+            Implementation = implementation,
+            // The backend observes the per-call token between rows and stops a
+            // cancelled scan with HY008.
+            SupportsCancel = true,
+            SupportsAuthMaterial = true,
+            SupportsAuthConfig = true,
+            SupportsStaticCursor = supportsStaticCursor,
+            SupportsBookmarks = supportsBookmarks,
+            SupportsSetPos = supportsSetPos,
+            // Kept advertised to mirror the Rust starter's unchanged hello; the
+            // retained surface no longer returns output-parameter records.
+            SupportsOutputParameters = true,
+            // The backend holds and replaces one access token per connection.
+            SupportsAuthRefresh = true,
+            // The CSV backend acknowledges the integrated marker; it does not
+            // run real SSPI (ADR 0011 decision 2).
+            SupportsIntegratedAuth = true,
+        };
+        hello.UnimplementedFunctions.AddRange(UnimplementedFunctions);
         return new Response
         {
             ProtocolVersion = ProtocolVersion,
             RequestId = requestId,
-            Hello = new HelloResponse
-            {
-                Version = ProtocolVersion,
-                Implementation = implementation,
-                // The backend observes the per-call token between rows and
-                // stops a cancelled scan with HY008.
-                SupportsCancel = true,
-                SupportsAuthMaterial = true,
-                SupportsAuthConfig = true,
-                SupportsStaticCursor = supportsStaticCursor,
-                SupportsBookmarks = supportsBookmarks,
-                SupportsSetPos = supportsSetPos,
-                // The CSV backend returns deterministic output-parameter records.
-                SupportsOutputParameters = true,
-                // The backend holds and replaces one access token per connection.
-                SupportsAuthRefresh = true,
-                // The CSV backend acknowledges the integrated marker; it does
-                // not run real SSPI (ADR 0011 decision 2).
-                SupportsIntegratedAuth = true,
-            },
+            Hello = hello,
         };
     }
 

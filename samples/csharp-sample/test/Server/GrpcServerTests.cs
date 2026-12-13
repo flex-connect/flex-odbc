@@ -342,7 +342,15 @@ public sealed class GrpcServerTests
         Assert.Equal("ca.pem", parsed.ClientCaPath);
         Assert.Equal("token", parsed.TokenFilePath);
         Assert.Equal(1234, parsed.IdleTimeoutMs);
-        Assert.False(parsed.UseOdbc);
+
+        // The ODBC backend flag was removed; it is an unknown flag now.
+        GrpcUsageException odbc = Assert.Throws<GrpcUsageException>(
+            () => GrpcOptions.Parse(new[]
+            {
+                "--odbc", "--tls-cert", "cert.pem", "--tls-key", "key.pem",
+                "--token-file", "token",
+            }));
+        Assert.Contains("unknown flag: --odbc", odbc.Message);
 
         GrpcOptions defaults = GrpcOptions.Parse(new[]
         {

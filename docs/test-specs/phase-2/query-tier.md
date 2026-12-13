@@ -378,6 +378,11 @@ cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --quer
 
 ## OdbcBackend cursor contract (`--odbc`)
 
+> Superseded for the C# sample (phase-0 `csharp-starter`, ADR 0015): the
+> `OdbcBackend` stack and the `--odbc` flag were removed. The C# sample is now
+> a CSV starter that answers one `customer_types` query and `HYC00` elsewhere.
+> This section remains the historical contract for the deleted backend.
+
 `OdbcBackend` runs against a real DSN and is selected with `--odbc`. It keeps
 buffered cursor state keyed by `(connection_id, statement_id)` so a result set
 larger than one host page loses no row and stops at the true end. The sample
@@ -456,6 +461,10 @@ over 6–7 rows), and `--odbc` needs a real DSN, so the tier does not drive
 `OdbcBackend`; neither the harness code nor the `--queries` procedure changes.
 
 ## OdbcBackend metadata contract (`--odbc`)
+
+> Superseded for the C# sample (phase-0 `csharp-starter`, ADR 0015): the
+> `OdbcBackend` stack and the `--odbc` flag were removed. This is the
+> historical contract for the deleted backend.
 
 `OdbcBackend` reports the executed reader's real column metadata and typed
 cells, replacing the placeholder `VARCHAR(0)`/`nullable = true` descriptors and
@@ -588,13 +597,16 @@ PR):
 - `docs/deferred.md` “2026-12-01 — C# OdbcBackend ExecDirect uses placeholder
   column metadata — open”: task 2-csharp-odbc-backend-metadata maps the reader
   schema and typed cells per “OdbcBackend metadata contract (`--odbc`)” above.
+  The `--odbc` backend was later removed by the phase-0 C# starter reduction
+  (ADR 0015), so the section is historical.
 
 Not resolved:
 
 - C# `OdbcBackend` metadata is covered by the section “OdbcBackend metadata
   contract (`--odbc`)” above and its unit-test plan; the lookahead-row defect
   is fixed by the cursor contract. This tier does not exercise the real-DB
-  backend.
+  backend. The backend itself was later removed by the phase-0 C# starter
+  reduction (ADR 0015).
 - Metadata (`SQLNumResultCols`/`SQLDescribeCol`), `SQLBindCol`, wide
   entrypoints, and typed/NULL cells remain separate work.
 - Timeouts and cancellation (#1, ADR 0002).
