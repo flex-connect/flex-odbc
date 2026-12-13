@@ -344,12 +344,14 @@ function Get-TaskBranchError([string]$Branch) {
 
 function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
 
-function Get-LogTimestamp { (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') }
+function Get-LogTimestamp { (Get-Date).ToString('HH:mm:ss') }
 
-# Log4j-style line: "<local timestamp> <actor>: <stage> - <message>".
+# Log4j-style line: "<local time> <actor (padded)>: <stage (padded)> - <message>".
+# The actor and stage are padded so the messages line up; long values are not
+# truncated, they simply push the message out.
 function Format-LogLine([string]$Actor, [string]$Stage, [string]$Message, [string]$Timestamp = '') {
     if (-not $Timestamp) { $Timestamp = Get-LogTimestamp }
-    if ($Actor -and $Stage) { return ("{0} {1}: {2} - {3}" -f $Timestamp, $Actor, $Stage, $Message) }
+    if ($Actor -and $Stage) { return ("{0} {1,-9}: {2,-18} - {3}" -f $Timestamp, $Actor, $Stage, $Message) }
     if ($Actor) { return ("{0} {1} - {2}" -f $Timestamp, $Actor, $Message) }
     ("{0} {1}" -f $Timestamp, $Message)
 }
@@ -5866,7 +5868,8 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS task-log-path'
 
     # --- log-format ---------------------------------------------------------
-    Assert-TlEqual (Format-LogLine 'architect' 'fixturing' 'start' '2026-12-13 14:02:32') '2026-12-13 14:02:32 architect: fixturing - start' 'log-format' 'the log4j line shape is stable'
+    $expectedLog = "14:02:32 " + 'architect'.PadRight(9) + ": " + 'fixturing'.PadRight(18) + " - start"
+    Assert-TlEqual (Format-LogLine 'architect' 'fixturing' 'start' '14:02:32') $expectedLog 'log-format' 'the log4j line shape is stable'
     Assert-TlEqual (Get-LogStageLabel 'fixture') 'fixturing' 'log-format' 'the fixture stage is logged as fixturing'
     Assert-TlEqual (Get-LogStageLabel 'pr_open') 'pr_on' 'log-format' 'the pr_open stage is logged as pr_on'
     $fields = Get-EventLogFields 'tester-start' $null

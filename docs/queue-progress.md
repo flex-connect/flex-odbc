@@ -23,24 +23,25 @@ Every entry is one object:
 ```
 
 - `at` is UTC ISO-8601 (`Get-Date -AsUTC -Format o`). The runner stamps the
-  printed line with local time in `yyyy-MM-dd HH:mm:ss`.
+  printed line with local time in `HH:mm:ss`.
 - `event` is one of the slugs below.
 - `detail` is one human-readable line without newlines.
 
 ## Log format
 
-The lane console and the attempt log use a log4j-style line:
+The lane console and the attempt log use a log4j-style line. The timestamp is
+time-only, and the actor and stage columns are padded so the messages align:
 
 ```text
-2026-12-13 14:02:32 architect: fixturing - task 0-perf-core start in .worktrees/lane1, branch feat/perf-core
-2026-12-13 14:02:50 tester: test - spawned task-tester
-2026-12-13 14:05:00 tester: test_committed - spec committed
-2026-12-13 14:06:00 coder: code - implementation in progress
-2026-12-13 14:10:00 coder: code_committed - implementation committed
-2026-12-13 14:20:00 reviewer: review - review started
-2026-12-13 14:25:00 architect: pr_on - PR #559 submitted (https://github.com/...)
-2026-12-13 14:40:00 architect: pr_merged - PR #559 merged
-2026-12-13 14:40:01 runner: total - 00:37:29
+14:02:32 architect: fixturing          - task 0-perf-core start in .worktrees/lane1, branch feat/perf-core
+14:02:50 tester   : test               - spawned task-tester
+14:05:00 tester   : test_committed     - spec committed
+14:06:00 coder    : code               - implementation in progress
+14:10:00 coder    : code_committed     - implementation committed
+14:20:00 reviewer : review             - review started
+14:25:00 architect: pr_on              - PR #559 submitted (https://github.com/...)
+14:40:00 architect: pr_merged          - PR #559 merged
+14:40:01 runner   : total              - 00:37:29
 ```
 
 The task record keeps the event slugs in the table below; the runner maps them
