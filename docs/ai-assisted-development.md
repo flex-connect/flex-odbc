@@ -61,7 +61,7 @@ exists to make the model's work checkable.
 
 ## 3. Who does what
 
-The project defines nine agents in `.claude/agents/`. Each has a narrow tool
+The project defines thirteen agents in `.claude/agents/`. Each has a narrow tool
 surface and a written boundary. The runner also spawns two prompt-defined
 roles that are not checked-in agent files: triage and conflict repair.
 
@@ -76,6 +76,8 @@ roles that are not checked-in agent files: triage and conflict repair.
 | `triage first responder` (runner-spawned prompt) | Diagnoses a blocked task with the runner's task record, timeline, git state, and failed-CI excerpt. For a delivery-stage block it may fix a mechanical failure itself and commit it (the runner validates the commit, tree, paths, and runs the gate), or return `repair` with a diagnosis for the architect. | Yes, delivery-stage fixes only |
 | `conflict-repair agent` (runner-spawned prompt) | Replays the reviewed commits onto `origin/main` while preserving every reviewed subject. When the task also has a known deterministic failure and a bounded CI excerpt, it adds one fix commit on top of the replay; the runner validates and gates it, then force-pushes. | Yes, replay plus one known-failure fix |
 | `architecture-cartographer` / `architecture-evaluator` | Periodic architecture audit: inventory the code, evaluate anti-patterns, reconcile into one tracked findings file. | No |
+| `security-cartographer` / `security-evaluator` | Periodic security audit: re-review every dismissed CodeQL alert against the policy and the code, check `docs/security-review.md` against the implementation and tests in both directions, and reconcile into `docs/security/agreed-findings.md`. Read-only for source and policy. | No |
+| `workflow-cartographer` / `workflow-evaluator` | Periodic workflow audit: map every documented role, boundary, invariant, rule, stage, status, and log mapping to code and a self-test, find drift in both directions between this guide and the queue code, and reconcile into the cumulative ledger `docs/workflow/agreed-findings.md`. Read-only for source, tests, specs, baselines, configuration, and queue state. | No |
 
 Two conventions make the cast work:
 
@@ -492,6 +494,8 @@ applies the exact draft, commits on the task branch, runs the gate, checkpoints
 This guide is a contract, not a snapshot. The code and its self-tests are the
 authority; when they disagree with this page, fix the page in the same change.
 The checklist below is how a reviewer checks that the workflow has not drifted.
+The workflow-audit skill applies that checklist mechanically and records drift
+in the cumulative ledger [docs/workflow/agreed-findings.md](./workflow/agreed-findings.md).
 
 ### 10.1 Invariants
 
@@ -543,7 +547,9 @@ Run these before merging a workflow change; all must exit 0.
 | Repair budget and substantive guard | `Get-ArchitectRepairRefusal` | `-SelfTestTooling` | `docs/queue-lanes.md` |
 | Conflict and combined replay | `Invoke-ConflictRepair`, `Get-CombinedReplayFixRefusal` | `-SelfTestRepair`, `-SelfTestTooling` | `docs/queue-lanes.md` |
 | `.claude/` guard | `Get-SensitiveDeliverableReason`, pre-claim guard | `-SelfTestTooling`, `queue-control.ps1 -SelfTest` | `docs/queue-lanes.md` |
+| Security policy, dismissed CodeQL alerts, and the cumulative security ledger | `Get-CodeQlAlertLocationClass`, `Get-CodeQlDismissalDecision`, `Invoke-CodeQlAlertDismissal`, `scripts/codeql-alerts.ps1` | `-SelfTestTooling` (`delivery-codeql-dismissal`), `check-audit-deliverable.ps1 -Prefix S -SelfTest` | `docs/security-review.md`, `docs/queue-lanes.md` CodeQL section, `docs/security/agreed-findings.md` |
 | Agent role boundaries | `.claude/agents/*`, runner briefs | role self-tests where applicable | this guide, section 4.1 |
+| Workflow audit (docs to code and code to docs) | the functions in the rows above, plus `Format-LogLine`, `Get-EventLogFields`, `Get-ArchitectBlockReason`, `Add-QueueTaskRecord`, `Get-SafeTaskLogId` | `-SelfTestTooling`, `-SelfTestTriage`, `-SelfTestRepair`, `-SelfTestCheckWait`, `queue-control.ps1 -SelfTest`, `check-audit-deliverable.ps1 -Prefix W -SelfTest` | `docs/workflow/agreed-findings.md`, `docs/queue-lanes.md`, `docs/queue-progress.md`, this guide |
 
 ### 10.4 Change checklist
 

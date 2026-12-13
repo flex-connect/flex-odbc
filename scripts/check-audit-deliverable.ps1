@@ -1,17 +1,18 @@
 # Offline guard: an audit deliverable must keep every prior finding ID.
 #
-# The document and architecture audits are cumulative. A repeated or scheduled
-# run may update a finding's status and evidence, but it must not drop a finding
-# the baseline already recorded. This script extracts the finding IDs (`D<n>`
-# or `F<n>`) from a baseline ref or file and from the working-tree deliverable,
-# and exits 1 listing every baseline ID the new file lost.
+# The document, architecture, security, and workflow audits are cumulative. A
+# repeated or scheduled run may update a finding's status and evidence, but it
+# must not drop a finding the baseline already recorded. This script extracts
+# the finding IDs (`D<n>`, `F<n>`, `S<n>`, or `W<n>`) from a baseline ref or
+# file and from the working-tree deliverable, and exits 1 listing every
+# baseline ID the new file lost.
 #
 # It reads only git and the repository; no network and no build. Use
 # `-BaselineRef` for a committed baseline (the gate passes the branch point) or
 # `-BaselinePath` for a snapshot a runner wrote before the audit.
 param(
     [string]$Deliverable = 'docs/architecture/doc-code-audit.md',
-    [ValidateSet('D', 'F')][string]$Prefix = 'D',
+    [ValidateSet('D', 'F', 'S', 'W')][string]$Prefix = 'D',
     [string]$BaselineRef = 'HEAD',
     [string]$BaselinePath = '',
     [switch]$SelfTest,
@@ -39,15 +40,19 @@ function Compare-FindingIds([string]$BaselineText, [string]$NewText, [string]$Pr
 
 if ($SelfTest) {
     $cases = @(
-        @{ Name = 'preserved'; Baseline = "| D1 | a |`n| D2 | b |`nD3 is fixed.`n"; New = "| D1 | a |`n| D2 | b |`nD3 is fixed.`n| D4 | c |`n"; Missing = @() },
-        @{ Name = 'missing'; Baseline = "| D1 | a |`n| D2 | b |`n| D3 | c |`n"; New = "| D1 | a |`n| D3 | c |`n"; Missing = @('D2') },
-        @{ Name = 'emptied'; Baseline = "| D1 | a |`n| D2 | b |`n"; New = ''; Missing = @('D1', 'D2') },
-        @{ Name = 'prefix-scoped'; Baseline = "| F1 | a |`n| D1 | b |`n| F2 | c |`n"; New = "| F1 | a |`n| F2 | c |`n"; Missing = @() }
+        @{ Name = 'preserved'; Prefix = 'D'; Baseline = "| D1 | a |`n| D2 | b |`nD3 is fixed.`n"; New = "| D1 | a |`n| D2 | b |`nD3 is fixed.`n| D4 | c |`n"; Missing = @() },
+        @{ Name = 'missing'; Prefix = 'D'; Baseline = "| D1 | a |`n| D2 | b |`n| D3 | c |`n"; New = "| D1 | a |`n| D3 | c |`n"; Missing = @('D2') },
+        @{ Name = 'emptied'; Prefix = 'D'; Baseline = "| D1 | a |`n| D2 | b |`n"; New = ''; Missing = @('D1', 'D2') },
+        @{ Name = 'prefix-scoped'; Prefix = 'F'; Baseline = "| F1 | a |`n| D1 | b |`n| F2 | c |`n"; New = "| F1 | a |`n| F2 | c |`n"; Missing = @() },
+        @{ Name = 'security-preserved'; Prefix = 'S'; Baseline = "| S1 | a |`n| S2 | b |`nS3 is open.`n"; New = "| S1 | a |`n| S2 | b |`nS3 is open.`n| S4 | c |`n"; Missing = @() },
+        @{ Name = 'security-missing'; Prefix = 'S'; Baseline = "| S1 | a |`n| S2 | b |`n"; New = "| S1 | a |`n"; Missing = @('S2') },
+        @{ Name = 'security-scoped'; Prefix = 'S'; Baseline = "| S1 | a |`n| W1 | b |`n| F1 | c |`n"; New = "| S1 | a |`n"; Missing = @() },
+        @{ Name = 'workflow-preserved'; Prefix = 'W'; Baseline = "| W1 | a |`n| W2 | b |`n"; New = "| W1 | a |`n| W2 | b |`n| W3 | c |`n"; Missing = @() },
+        @{ Name = 'workflow-missing'; Prefix = 'W'; Baseline = "| W1 | a |`n| W2 | b |`n"; New = "| W1 | a |`n"; Missing = @('W2') }
     )
     $failed = 0
     foreach ($case in $cases) {
-        $prefix = if ($case.Name -eq 'prefix-scoped') { 'F' } else { 'D' }
-        $result = Compare-FindingIds $case.Baseline $case.New $prefix
+        $result = Compare-FindingIds $case.Baseline $case.New $case.Prefix
         $actual = @($result.Missing)
         if ((@($actual) -join ',') -ne (@($case.Missing) -join ',')) {
             Write-Output ("self-test {0}: expected [{1}] got [{2}]" -f $case.Name, (@($case.Missing) -join ','), (@($actual) -join ','))
