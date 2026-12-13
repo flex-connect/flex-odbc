@@ -6,7 +6,7 @@ ODBC lifecycle against any sidecar command line. The contract the server must
 implement is in [docs/sidecar-guide.md](../docs/sidecar-guide.md).
 
 ```
-cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--queries] [--parameters] [--sidecar <command>]...
+cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--queries] [--parameters] [--sql-dialect <raw|normalized|absent>]... [--sidecar <command>]...
 ```
 
 - `--library` — drive the SDK library linked into the harness.
@@ -24,6 +24,18 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
   `SQLBindParameter`, execute, fetch, and compare the rows with
   `query_baselines::compare_rows`. The `--replay`, `--queries`, and
   `--parameters` tiers combine.
+- `--sql-dialect <raw|normalized|absent>` — repeatable. Run one SQL dialect
+  wave per occurrence, in argument order, and exit. Each wave starts an
+  in-process stub gRPC server whose `HelloResponse` advertises the mode
+  (`normalized`: `supports_normalized_sql: true`; `raw`: an explicit `false`;
+  `absent`: the proto3 default, modeling a pre-capability version-1 sidecar),
+  executes the frozen probe `SELECT TOP 2 [a] FROM [t]` with `SQLExecDirect`,
+  and asserts the wire query equals the raw text or the normalized
+  `SELECT "a" FROM "t" FETCH FIRST 2 ROWS ONLY`. It prints `PASS  dialect
+  <mode>` or `FAIL  dialect <mode>` plus a reason, then `<n> passed, <m>
+  failed`, and exits non-zero when any wave fails. It runs only these waves and
+  cannot be combined with `--sidecar`, `--dm`, `--replay`, `--queries`,
+  `--parameters`, or `--allow-unsupported`.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every
 sidecar it spawns, so the CSV-backed samples read the source fixtures without

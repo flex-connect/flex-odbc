@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 use std::process::ExitCode;
 
-use flex_odbc_test_harness::grpc_conformance;
+use flex_odbc_test_harness::grpc_conformance::{self, SqlDialect};
 use flex_odbc_test_harness::{
     DllTrustRootsGuard, DriverMode, configured_sidecar_commands, dm, target_dir,
 };
@@ -31,6 +31,7 @@ fn run() -> Result<bool, String> {
     let mut do_parameters = false;
     let mut allow_unsupported = false;
     let mut case_names: Vec<String> = Vec::new();
+    let mut sql_dialects: Vec<SqlDialect> = Vec::new();
     let mut args = std::env::args().skip(1);
 
     while let Some(argument) = args.next() {
@@ -77,11 +78,47 @@ fn run() -> Result<bool, String> {
                 let name = args.next().ok_or("--case needs a case name")?;
                 case_names.push(name);
             }
+            "--sql-dialect" => {
+                let value = args.next().ok_or_else(|| {
+                    format!("--sql-dialect needs raw|normalized|absent\n\n{}", usage())
+                })?;
+                let dialect = SqlDialect::parse(&value).ok_or_else(|| {
+                    format!(
+                        "--sql-dialect must be raw, normalized, or absent, not '{value}'\n\n{}",
+                        usage()
+                    )
+                })?;
+                sql_dialects.push(dialect);
+            }
             "-h" | "--help" => {
                 print_usage();
                 return Ok(true);
             }
             other => return Err(format!("unknown argument '{other}'\n\n{}", usage())),
+        }
+    }
+
+    if !sql_dialects.is_empty() {
+        let conflict = if explicit_sidecar {
+            Some("--sidecar")
+        } else if do_dm {
+            Some("--dm")
+        } else if do_replay {
+            Some("--replay")
+        } else if do_queries {
+            Some("--queries")
+        } else if do_parameters {
+            Some("--parameters")
+        } else if allow_unsupported {
+            Some("--allow-unsupported")
+        } else {
+            None
+        };
+        if let Some(flag) = conflict {
+            return Err(format!(
+                "--sql-dialect cannot be combined with {flag}; it runs only its own dialect waves\n\n{}",
+                usage()
+            ));
         }
     }
 
@@ -160,6 +197,11 @@ fn run() -> Result<bool, String> {
         return Err(format!("--dsn is only valid with --dm\n\n{}", usage()));
     }
 
+    if !sql_dialects.is_empty() {
+        let mode = mode.unwrap_or_else(default_mode);
+        return run_dialect_waves(&mode, &sql_dialects);
+    }
+
     let mode = mode.unwrap_or_else(default_mode);
     println!("mode: {mode:?}");
 
@@ -187,6 +229,26 @@ fn run() -> Result<bool, String> {
         allow_unsupported,
         &case_names,
     )
+}
+
+/// Run each `--sql-dialect` wave in argument order and print its summary.
+fn run_dialect_waves(mode: &DriverMode, dialects: &[SqlDialect]) -> Result<bool, String> {
+    let mut passed = 0;
+    let mut failed = 0;
+    for dialect in dialects {
+        match grpc_conformance::run_dialect_wave(mode, *dialect) {
+            Ok(()) => {
+                println!("PASS  dialect {}", dialect.as_str());
+                passed += 1;
+            }
+            Err(reason) => {
+                println!("FAIL  dialect {}\n      {reason}", dialect.as_str());
+                failed += 1;
+            }
+        }
+    }
+    println!("      {passed} passed, {failed} failed");
+    Ok(failed == 0)
 }
 
 /// Inject the minted server certificate into the DLL the Driver Manager loads.
@@ -241,6 +303,7 @@ fn usage() -> &'static str {
     "Usage: flex-odbc-test-harness [--library | --dll <path>]
        [--sidecar <command>]... [--allow-unsupported]
        [--replay] [--queries] [--parameters] [--case <name>]...
+       [--sql-dialect <raw|normalized|absent>]...
        flex-odbc-test-harness --dm --dsn <name> [--dm-config-failure <missing|unusable>]
                               [--test-trust-dll <path> --test-trust-roots <pem>]
 
@@ -257,6 +320,8 @@ IM001; the declaration list comes from each sidecar's own hello reply, so the
 flag is an error for a strict sidecar (the mock, the Java sample, and the
 in-process CSV server) and inert without --replay. With --case, --queries runs
 only the named query cases in fixture order; every name must match exactly.
+With --sql-dialect (repeatable), runs only the requested dialect waves against
+in-process stubs and no lifecycle or golden tier.
 With --dm, runs the environment/connection lifecycle, the execute/fetch/get-data
 query coverage, and the diagnostics and disconnect/cleanup coverage through the
 Windows Driver Manager against an already-registered driver and DSN; it is
@@ -276,6 +341,19 @@ with one it starts each command once as a gRPC server.
   --case <name>        With --queries, run only the query case with this exact
                        name; repeat for several. Unknown names fail the run
                        before any tier runs. Filtered runs are bisection only.
+  --sql-dialect <raw|normalized|absent>
+                       Run one SQL dialect wave per occurrence, in argument
+                       order, then exit. Each wave starts an in-process stub
+                       gRPC server whose hello reply advertises the mode
+                       (normalized: supports_normalized_sql true; raw: an
+                       explicit false; absent: the proto3 default), executes
+                       the frozen probe SELECT TOP 2 [a] FROM [t] through the
+                       selected driver with SQLExecDirect, and asserts the wire
+                       query equals the raw or normalized golden text. Prints
+                       PASS/FAIL dialect <mode> per wave and a
+                       '<n> passed, <m> failed' summary. Runs only these waves:
+                       cannot be combined with --sidecar, --dm, --replay,
+                       --queries, --parameters, or --allow-unsupported.
   --allow-unsupported  Skip a function-baseline scenario whose first failing step
                        is a function the sidecar declared unimplemented in its
                        hello reply and that returned HYC00/IM001. Legal only for
