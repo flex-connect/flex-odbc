@@ -5,7 +5,7 @@
       "name": "join-revenue-quantity-rating-filtered",
       "contains": [
         "sum(\"revenue\") as \"c1\"",
-        "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"",
+        "sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c2\"",
         "\"itbl\".\"rating\" >="
       ],
       "columns": [
@@ -22,7 +22,7 @@
       "name": "join-revenue-quantity-created-at-filtered",
       "contains": [
         "sum(\"revenue\") as \"c1\"",
-        "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"",
+        "sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c2\"",
         "where \"itbl\".\"created_at\" >="
       ],
       "columns": [
@@ -41,7 +41,7 @@
       "name": "join-revenue-quantity",
       "contains": [
         "sum(\"revenue\") as \"c1\"",
-        "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\""
+        "sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c2\""
       ],
       "columns": [
         { "name": "country", "typeCode": 12, "columnSize": 20, "decimalDigits": 0, "nullable": true },
@@ -58,7 +58,7 @@
     {
       "name": "join-quantity",
       "contains": [
-        "sum({ fn convert(\"quantity\", sql_float) }) as \"c1\""
+        "sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c1\""
       ],
       "columns": [
         { "name": "country", "typeCode": 12, "columnSize": 20, "decimalDigits": 0, "nullable": true },
@@ -74,7 +74,7 @@
     {
       "name": "country-group",
       "contains": [
-        "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\""
+        "select \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\" FETCH FIRST 501 ROWS ONLY"
       ],
       "columns": [
         { "name": "country", "typeCode": 12, "columnSize": 20, "decimalDigits": 0, "nullable": true }
@@ -89,7 +89,7 @@
     {
       "name": "created-at-count",
       "contains": [
-        "select top 1000001 \"created_at\", count(",
+        "select \"created_at\", count(",
         "from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\""
       ],
       "columns": [
@@ -108,7 +108,7 @@
     {
       "name": "created-at-group",
       "contains": [
-        "select top 1000001 \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\""
+        "select \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\" FETCH FIRST 1000001 ROWS ONLY"
       ],
       "columns": [
         { "name": "created_at", "typeCode": 93, "columnSize": 23, "decimalDigits": 0, "nullable": true }
@@ -126,7 +126,7 @@
       "name": "count-case-customers",
       "contains": [
         "from \"flex_odbc_test\".\"dbo\".\"customers\"",
-        "{ fn convert(count(distinct(\"customer_id\")), sql_float) }"
+        "CAST(count(distinct(\"customer_id\")) AS DOUBLE PRECISION)"
       ],
       "columns": [
         { "name": "C1", "typeCode": 4, "columnSize": 10, "decimalDigits": 0, "nullable": false },
@@ -140,7 +140,7 @@
       "name": "count-case-orders",
       "contains": [
         "from \"flex_odbc_test\".\"dbo\".\"orders\"",
-        "{ fn convert(count(distinct(\"customer_id\")), sql_float) }"
+        "CAST(count(distinct(\"customer_id\")) AS DOUBLE PRECISION)"
       ],
       "columns": [
         { "name": "C1", "typeCode": 4, "columnSize": 10, "decimalDigits": 0, "nullable": false },

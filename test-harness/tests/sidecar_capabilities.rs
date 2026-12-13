@@ -2,10 +2,11 @@
 //!
 //! `HelloResponse.supports_normalized_sql` and `HelloResponse.unimplemented_functions`
 //! are additive version-1 fields (ADR 0017 §1/§5, ADR 0015 §4/§8). A capability
-//! is reported from the handshake reply, defaults to absent, and changes no
-//! forwarded SQL. The mock's control variables drive both fields; this file
-//! pins the default, the advertised, and the cleared values on a fresh ENV each
-//! time. One test per binary: the mock controls are process-global.
+//! is reported from the handshake reply and changes no forwarded SQL. The mock
+//! advertises normalized SQL by default, with a control variable for the
+//! advertised and explicit-false values; this file pins those and the empty
+//! function list on a fresh ENV each time. One test per binary: the mock
+//! controls are process-global.
 
 use flex_odbc_test_harness::*;
 
@@ -33,8 +34,9 @@ fn read_capabilities() -> (bool, Vec<String>) {
 fn sidecar_capabilities() {
     let config = SidecarConfig::new(std::path::Path::new(MOCK));
 
-    // Absent capabilities decode to false and an empty list.
-    assert_eq!(read_capabilities(), (false, Vec::new()));
+    // The mock advertises normalized SQL by default; the wire-default (absent)
+    // branch is covered by the in-process `SqlDialect::Absent` stub.
+    assert_eq!(read_capabilities(), (true, Vec::new()));
 
     // Both controls reach the handshake reply and are recorded.
     config.set_supports_normalized_sql(true);
@@ -44,7 +46,8 @@ fn sidecar_capabilities() {
         (true, vec!["SQLColumns".to_owned(), "SQLGetData".to_owned()])
     );
 
-    // Clearing both controls returns the environment to the default report.
+    // An explicit false advertises false; clearing the unimplemented list
+    // returns it to the empty report.
     config.set_supports_normalized_sql(false);
     config.set_unimplemented_functions(&[]);
     assert_eq!(read_capabilities(), (false, Vec::new()));

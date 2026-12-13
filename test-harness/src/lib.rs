@@ -191,12 +191,14 @@ impl SidecarConfig {
     }
 
     /// Advertise normalized ANSI SQL support on the mock's hello reply.
+    ///
+    /// The mock advertises it by default, so `false` writes an explicit `0`
+    /// rather than removing the variable (which would restore the default).
     pub fn set_supports_normalized_sql(&self, supported: bool) {
-        if supported {
-            self.env.set("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1");
-        } else {
-            self.env.remove("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL");
-        }
+        self.env.set(
+            "MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL",
+            if supported { "1" } else { "0" },
+        );
     }
 
     /// Advertise unimplemented ODBC functions on the mock's hello reply.

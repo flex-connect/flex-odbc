@@ -963,11 +963,14 @@ no `test-data/` change, no SQL Server capture, no
 `MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL` already exists and is not a fixture
 change.
 
-The ABI tests that assert raw passthrough today stay valid and unchanged
-because they run without the bit: `native_sql_through_the_dll`,
-`native_sql_w_through_the_dll`, `exec_direct_w_through_the_dll`,
-`prepare_through_the_dll`, `prepare_w_through_the_dll`, and
-`data_at_execution_through_the_dll` all exercise the capability-absent branch.
+The ABI tests that assert raw passthrough today stay valid: the six dedicated
+capability-absent tests pass an explicit `MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL=0`
+once the mock's default flips to true (see "Mock normalized fixtures" below).
+`native_sql_through_the_dll`, `native_sql_w_through_the_dll`,
+`exec_direct_w_through_the_dll`, `prepare_through_the_dll`,
+`prepare_w_through_the_dll`, and `data_at_execution_through_the_dll` need no
+environment override because their SQL text is a host-normalizer fixed point,
+so they exercise the capability-present branch without a text change.
 
 **Acceptance commands** (PowerShell, from the repository root):
 
@@ -1166,11 +1169,13 @@ rows are the probe byte for byte.
 
 This task adds no SQL Server capture, no `tools/sqlserver-baseline/` scenario,
 no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry, and no
-`test-data/expected/*.json` or CSV change. The mock's hello reply is unchanged;
-the in-process CSV stub behind the existing golden tiers keeps advertising
-`supports_normalized_sql: false`, so the `--replay`, `--queries`, and
-`--parameters` tiers stay raw-only. Re-keying the mock and the golden fixtures
-to the normalized dialect is the next slice, `0-normalized-dual-mode-fixtures`.
+`test-data/expected/*.json` or CSV change. The in-process CSV stub behind the
+existing golden tiers advertises `supports_normalized_sql: false`, as do the
+Rust/C#/Java sample sidecars, so the in-process and sample `--replay`,
+`--queries`, and `--parameters` tiers stay raw-only. The mock's hello reply is
+unchanged by this task; `0-normalized-dual-mode-fixtures` flips that mock
+default to true and rekeys its catalogs, which moves only the mock's golden
+replay to normalized text.
 
 The fixture commit adds only this section and the tests; it is red by
 construction until the coder lands the CLI flag, `SqlDialect`, `QueryCapture`,
@@ -1211,3 +1216,308 @@ cargo test -q -p flex-odbc-test-harness --test grpc_conformance -- --test-thread
 - Deliberately out of scope: the default flip that removes the raw branch
   (ADR 0017 §7 stage 2) and the mock/golden rekey
   (`0-normalized-dual-mode-fixtures`).
+
+## Mock normalized fixtures (task `0-normalized-dual-mode-fixtures`)
+
+This section is the fixture for task `0-normalized-dual-mode-fixtures`, the
+mock-and-golden rekey of ADR 0017 §7 stage 1. The queue record's current goal
+supersedes the earlier dual-catalog plan. There is **one catalog**, and its
+text is the exact host-normalizer output. The mock's hello reply advertises
+`supports_normalized_sql: true` by default, so the gated host sends that text;
+there is no raw catalog, no dual-mode run, and no fallback between dialects.
+The capability-removal task `0-drop-normalized-capability` deletes the
+advertisement and the harness's dual-mode control; that removal is out of
+scope here.
+
+This task adds no capture and no driver behavior. It rekeys the mock's three
+exact-text consumers — `GOLDEN_CASES`, `REPLAY_CASES`, and the DirectQuery
+case fragments — to the normalized text and freezes the shared
+raw/normalized pair table the drift guard reads. `direct-query-cases.json`
+alone is not enough: the mock replay and the golden catalog are exact-text
+fixtures too, and all three move together.
+
+### Normative sources
+
+- `docs/adr/0017-host-sql-normalization.md` §3 (the mapping table the
+  normalized text must equal), §6 (the captured corpus replays through the
+  normalizer), and §7 stage 1 (the capability gate). §7's "one catalog per
+  dialect mode" wording is superseded for this task by the queue record: the
+  mock has one normalized catalog, and raw/absent behavior stays proven by the
+  in-process harness stub (`grpc_conformance::SqlDialect::Absent`) until the
+  capability is removed.
+- `docs/test-specs/phase-0/sql-normalization.md` "Mappings" and "Host wiring"
+  above (the mapping golden pairs and the capability gate).
+- `test-data/expected/function-baselines.json` (the replayed statements),
+  `test-data/expected/query-baselines.json` (the golden cases), and
+  `test-data/power-bi/direct-query/power-bi-directquery.json` (the DirectQuery
+  trace text). None of those files changes.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17
+
+### Reference digest
+
+Re-fetched once for this task (page `updated_at` 2026-08-24) and identical to
+the engine section's digest, which this section reuses **by pointer** for its
+**Returns**, its full sixteen-row **SQLSTATE** table, and its **Argument
+rules**. The statements this task relies on, verbatim:
+
+- **Summary.** SQLNativeSql returns the SQL string as modified by the driver.
+  SQLNativeSql does not execute the SQL statement.
+- **Returns.** SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or
+  SQL_INVALID_HANDLE.
+- *InStatementText* [Input] SQL text string to be translated.
+
+Nothing in the digest is stale and nothing is duplicated. This task adds no
+entrypoint argument and no SQLSTATE: it changes only which frozen text the mock
+catalog answers and which text the gated host sends. The reference leaves the
+transformation to the driver ("as modified by the driver"), so ADR 0017 §2/§3
+is the normative source for the normalized text.
+
+### The one-catalog rule (normative)
+
+- The mock selects **no** dialect. Its `GOLDEN_CASES`, `REPLAY_CASES`, and
+  DirectQuery fragments store the host normalizer's output; a request is
+  matched against that one catalog. There is no raw catalog and a miss is a
+  miss.
+- The mock's existing `normalize_sql` (whitespace collapse + ASCII lower-case)
+  is only a comparison fold. It is **not** the host normalizer and must never
+  produce the fixture's normalized text. The catalog text is the host
+  normalizer's ADR 0017 §3 output, frozen here.
+- Golden-case matching keeps the fold on both sides (`normalize_sql(query) ==
+  normalize_sql(case.sql)`), so the stored text may keep the host's case and
+  spacing. DirectQuery matching applies the same fold to the query **and** to
+  each fragment (`normalized.contains(&normalize_sql(fragment))`) so the
+  fixture can store the exact normalized text (`CAST`, `FETCH FIRST`) without
+  lower-casing it in the file. The first case whose fragments all match wins,
+  most-specific first, unchanged.
+- The mock advertises `HelloResponse.supports_normalized_sql: true` by default.
+  `MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL` remains an override with the existing
+  `env_flag` truthiness: absent means true; a present value is true only for
+  `1`/`true`/`yes` and false otherwise (`0`/`false`/`no` included).
+  `SidecarConfig::set_supports_normalized_sql(false)` must therefore set `0`
+  instead of removing the variable; `SidecarConfig::new` still removes it, so
+  a fresh mock advertises true. The helper is
+  `match env_var("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL") { None => true, Some(_) => env_flag("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL") }`.
+- The host's capability-absent (proto3-default) branch remains covered by the
+  in-process stub in `test-harness/tests/grpc_conformance.rs` (`SqlDialect::
+  Absent` leaves the field at its wire default), not by the mock. The mock's
+  explicit `0` covers the false branch that the ABI tests need.
+- `scripts/test.ps1` needs no change: it sets no
+  `MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL`, runs the whole workspace suite with
+  `--test-threads=1` (picking up the updated `sidecar_capabilities` test), and
+  its sample golden tiers use the Rust/C#/Java sample sidecars, which keep
+  advertising `false` and therefore keep the raw wire text.
+
+### Pair-table shape (decision)
+
+The drift guard reads a sibling group, `fixtures.pairs`, in
+`test-data/expected/sql-normalization.json`:
+
+```json
+"fixtures": {
+  "pairs": [
+    { "name": "...", "raw": "...", "normalized": "..." }
+  ]
+}
+```
+
+The group stays a sibling so the host tests that index `engine` and
+`mappings` ignore it. It holds 37 pairs: 3 `golden.*`, 22 `replay.*`, and 12
+`direct-query.*`. Each mock fixture has exactly one pair. The two bracket-alias
+catalog pairs and the six rewritten DirectQuery fragments carry a `raw` that
+differs from `normalized`; the rest store both explicitly with equal text.
+
+One DirectQuery fragment is a region, not a standalone statement:
+`direct-query.created_at_count_projection` (`select top 1000001 "created_at",
+count(`). The host moves the `TOP` operand to a `FETCH FIRST 1000001 ROWS ONLY`
+clause appended to the whole statement, outside this fragment, so
+`normalize(raw)` would append the clause inside `count(`. Its `normalized` is
+the corresponding region of the whole statement; the guard asserts the exact
+`TOP`-removal relation below instead of calling `normalize` on it. Every other
+pair's `normalized` is the literal `normalize_units(raw)` output.
+
+### Audit of every exact-text SQL match
+
+`GOLDEN_CASES` (3) and `REPLAY_CASES` (22): 23 texts are host-normalizer fixed
+points and stay byte-identical. The two aliased IRD cases rewrite the bracketed
+identifier only:
+
+- `replay.ird_alias_bmp_and_astral` — `select name as [café😀] ...` ↦
+  `select name as "café😀" ...`.
+- `replay.ird_alias_astral_first` — `select name as [😀ab] ...` ↦
+  `select name as "😀ab" ...`.
+
+DirectQuery (9 cases, 12 distinct fragments): six rewrite and six stay
+identical. The rewritten ones are the two `sum({ fn convert("quantity",
+sql_float) })` fragments, the two whole-`TOP` fragments, the `created-at-count`
+projection fragment, and the `{ fn convert(count(distinct(...)), sql_float) }`
+fragment. The identity ones are `sum("revenue") as "c1"`, the rating and
+created-at filters, the created-at `group by`, and the two `from` fragments.
+
+Special-cased strings in the mock are already fixed points and need no rekey:
+`set nocount on`, `select n from many_rows`, `select cast(null as int) as
+nullable_value` (bare and `... from customers order by customer_id`), `select
+'ab😀cd' as pair_text`, `select '😀' as pair_text`, the parameterized
+`select name from customers where customer_id = ?` and
+`... cast(customer_id as varchar(10)) = cast(` shapes, the four modeled batch
+selects, and the DirectQuery parameter substitution. None contains a plain
+`SELECT TOP`, an ODBC `{...}` escape, or a bracketed identifier.
+
+The captured baselines need no text edit: the function replay's two
+`SQLNativeSql`/`W` inputs contain an escape but their scenarios match only
+`return` (the `result.text` field is not asserted), and the one prepared
+`[name?column]` statement also matches only `return`; its prepare still
+succeeds because the mock models no metadata for it. The two bracketed IRD
+executes are the rekeyed `REPLAY_CASES` entries.
+
+### Tests (one line each)
+
+All new or changed tests are `#[cfg(test)]` unit tests in
+`test-harness/src/bin/mock_sidecar.rs` unless named otherwise. Each is green
+once the coder lands the changes below.
+
+- `fixture_pairs_are_unique_and_referenced` - the pair table parses; names are unique; `raw`/`normalized` are non-empty; the counts are 3 `golden.`, 22 `replay.`, 12 `direct-query.` (37 total); the catalog and fragment tests below assert every pair is referenced, so no orphan pair survives.
+- `fixture_pairs_are_host_normalizer_output` - for every pair, `normalize_units(&pair.raw.encode_utf16().collect::<Vec<_>>())` equals `pair.normalized.encode_utf16().collect::<Vec<_>>()`, except `direct-query.created_at_count_projection`, for which `raw.replacen("select top 1000001 ", "select ", 1)` equals `normalized`. A failure names the pair. This is the proof that no `normalized` text was guessed.
+- `mock_catalog_matches_the_pair_normalized_text` - for `GOLDEN_CASES` (prefix `golden.`) and `REPLAY_CASES` (prefix `replay.`), the pair count equals the case count (3 and 22); each case has exactly one pair whose `normalized` equals `case.sql` byte for byte with the matching prefix; and `normalize_units(case.sql)` equals `case.sql` (the fixture is already host output, so a stale bracket or escape fails).
+- `direct_query_fragments_match_the_pair_normalized_text` - the `direct-query.` pair count is 12; each `contains` fragment equals exactly one pair's `normalized` byte for byte; the number of distinct fragments is 12 and the number of referenced pairs is 12; and `normalize_units(fragment)` equals `fragment` for every fragment (no raw construct can hide in a fragment).
+- `direct_query_cases_route_normalized_text` - replaces the existing routing test's raw inputs with the normalized `sum(...)`/`CAST(...)` text and asserts the rating-filtered → created-at-filtered → unfiltered order; a raw `select top ...` or `{ fn convert ... }` query returns `None`, proving there is no raw fallback.
+- `sidecar_capabilities` (`test-harness/tests/sidecar_capabilities.rs`) - a fresh `SidecarConfig` reports `(true, Vec::new())`; `set_supports_normalized_sql(true)` still reports `(true, vec!["SQLColumns", "SQLGetData"])`; `set_supports_normalized_sql(false)` reports `(false, Vec::new())`. The test no longer claims an absent bit decodes false for the mock; `SqlDialect::Absent` owns that wire-default branch.
+- Capability-absent ABI tests (`sdk/abi-tests/tests/statement.rs`, coder-owned): `exec_direct_capability_absent_forwards_raw_text`, `exec_direct_w_capability_absent_forwards_raw_text`, `prepare_capability_absent_forwards_raw_text`, `prepare_w_capability_absent_forwards_raw_text`, `native_sql_capability_absent_returns_raw_text`, and `native_sql_w_capability_absent_returns_raw_units` add `("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0")` to their `with_mock_env` extras. Their assertions and every other ABI test are unchanged; the other mock-backed ABI statements (`SELECT 1`, `select customer_id ...`) are normalizer fixed points.
+
+### Expected outcomes
+
+Every row is `SQL_SUCCESS` and no SQLSTATE changes; these are fixture texts, not
+calls. "Same" means the normalized text is byte-identical to the raw text (the
+pair table still stores both explicitly). Pair names are keys in
+`fixtures.pairs`.
+
+**Mock catalogs (`GOLDEN_CASES` / `REPLAY_CASES`, 25 cases).**
+
+| Pair | Fixture | Raw text | Normalized text |
+|---|---|---|---|
+| `golden.country_revenue` | `GOLDEN_CASES[0]` | `select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country` | Same |
+| `golden.customer_projection` | `GOLDEN_CASES[1]` | `select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id` | Same |
+| `golden.order_projection` | `GOLDEN_CASES[2]` | `select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id` | Same |
+| `replay.customer_id_and_name` | `REPLAY_CASES[0]` | `select customer_id, name from customers order by customer_id` | Same |
+| `replay.credit_limit` | `REPLAY_CASES[1]` | `select credit_limit from customers order by customer_id` | Same |
+| `replay.rating` | `REPLAY_CASES[2]` | `select rating from customers order by customer_id` | Same |
+| `replay.active` | `REPLAY_CASES[3]` | `select active from customers order by customer_id` | Same |
+| `replay.created_at` | `REPLAY_CASES[4]` | `select created_at from customers order by customer_id` | Same |
+| `replay.country` | `REPLAY_CASES[5]` | `select country from customers order by customer_id` | Same |
+| `replay.revenue` | `REPLAY_CASES[6]` | `select revenue from orders order by order_id` | Same |
+| `replay.created_at_active_rating` | `REPLAY_CASES[7]` | `select created_at, active, rating from customers order by customer_id` | Same |
+| `replay.ird_alias_bmp_and_astral` | `REPLAY_CASES[8]` | `select name as [café😀] from customers where 1 = 0` | `select name as "café😀" from customers where 1 = 0` |
+| `replay.ird_alias_astral_first` | `REPLAY_CASES[9]` | `select name as [😀ab] from customers where 1 = 0` | `select name as "😀ab" from customers where 1 = 0` |
+| `replay.binary_value` | `REPLAY_CASES[10]` | `select cast(0x0001ff as varbinary(3)) as bin_value` | Same |
+| `replay.guid_value` | `REPLAY_CASES[11]` | `select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value` | Same |
+| `replay.numeric_text` | `REPLAY_CASES[12]` | `select cast('1234.56' as varchar(20)) as num_text` | Same |
+| `replay.numeric_text_invalid` | `REPLAY_CASES[13]` | `select cast('12x' as varchar(20)) as num_text` | Same |
+| `replay.date_text` | `REPLAY_CASES[14]` | `select cast('2023-01-15' as varchar(20)) as date_text` | Same |
+| `replay.time_text` | `REPLAY_CASES[15]` | `select cast('10:30:00' as varchar(20)) as time_text` | Same |
+| `replay.timestamp_text` | `REPLAY_CASES[16]` | `select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text` | Same |
+| `replay.bad_date_text` | `REPLAY_CASES[17]` | `select cast('2023-13-45' as varchar(20)) as bad_text` | Same |
+| `replay.interval_year_text` | `REPLAY_CASES[18]` | `select 'INTERVAL ''163'' YEAR' as iv_text` | Same |
+| `replay.interval_year_text_invalid` | `REPLAY_CASES[19]` | `select 'INTERVAL ''abc'' YEAR' as iv_text` | Same |
+| `replay.interval_columns` | `REPLAY_CASES[20]` | the 13-column `select 'INTERVAL ''63'' YEAR' as c1, … as c13` case in the pair table | Same |
+| `replay.unnamed_expression` | `REPLAY_CASES[21]` | `select 1 + 1` | Same |
+
+**DirectQuery fragments (`direct-query-cases.json`, 9 cases and 12 distinct
+fragments).** The `contains` list stores the normalized text below; the mock's
+fold is applied to both the query and each fragment at match time.
+
+| Pair | Case(s) | Raw fragment | Normalized fragment |
+|---|---|---|---|
+| `direct-query.sum_revenue_c1` | rating-filtered, created-at-filtered, unfiltered join | `sum("revenue") as "c1"` | Same |
+| `direct-query.sum_convert_quantity_c2` | rating-filtered, created-at-filtered, unfiltered join | `sum({ fn convert("quantity", sql_float) }) as "c2"` | `sum(CAST("quantity" AS DOUBLE PRECISION)) as "c2"` |
+| `direct-query.sum_convert_quantity_c1` | join-quantity | `sum({ fn convert("quantity", sql_float) }) as "c1"` | `sum(CAST("quantity" AS DOUBLE PRECISION)) as "c1"` |
+| `direct-query.rating_filter` | rating-filtered | `"itbl"."rating" >=` | Same |
+| `direct-query.created_at_filter` | rating-filtered, created-at-filtered | `where "itbl"."created_at" >=` | Same |
+| `direct-query.country_group` | country-group | `select top 501 "country" from "flex_odbc_test"."dbo"."customers" group by "country" order by "country"` | `select "country" from "flex_odbc_test"."dbo"."customers" group by "country" order by "country" FETCH FIRST 501 ROWS ONLY` |
+| `direct-query.created_at_count_projection` | created-at-count | `select top 1000001 "created_at", count(` | `select "created_at", count(` |
+| `direct-query.created_at_count_group_by` | created-at-count | `from "flex_odbc_test"."dbo"."customers" group by "created_at"` | Same |
+| `direct-query.created_at_group` | created-at-group | `select top 1000001 "created_at" from "flex_odbc_test"."dbo"."customers" group by "created_at"` | `select "created_at" from "flex_odbc_test"."dbo"."customers" group by "created_at" FETCH FIRST 1000001 ROWS ONLY` |
+| `direct-query.count_case_from_customers` | count-case-customers | `from "flex_odbc_test"."dbo"."customers"` | Same |
+| `direct-query.count_case_convert` | count-case-customers, count-case-orders | `{ fn convert(count(distinct("customer_id")), sql_float) }` | `CAST(count(distinct("customer_id")) AS DOUBLE PRECISION)` |
+| `direct-query.count_case_from_orders` | count-case-orders | `from "flex_odbc_test"."dbo"."orders"` | Same |
+
+### Fixture and acceptance
+
+The fixture commit (tester) changes exactly three files:
+
+- this section;
+- `test-data/power-bi/direct-query/direct-query-cases.json`: each case's single
+  `contains` list holds the normalized fragments above;
+- `test-data/expected/sql-normalization.json`: the `fixtures.pairs` group.
+
+The coder then changes `test-harness/src/bin/mock_sidecar.rs` (rekey the two
+catalog entries, fold DirectQuery fragments, default the capability to true,
+add the drift-guard tests and update the routing test),
+`test-harness/src/lib.rs` (`set_supports_normalized_sql(false)` writes `0`),
+`test-harness/tests/sidecar_capabilities.rs`, and the six capability-absent
+cases in `sdk/abi-tests/tests/statement.rs` listed above. No `sdk/src/`,
+`proto/`, `samples/`, or script change; no SQL Server capture; no
+`function-baselines.json`, `query-baselines.json`, or CSV change; no
+`REQUIRED_SCENARIOS` or `PENDING_REPLAY` change.
+
+**Acceptance commands** (PowerShell, from the repository root):
+
+```powershell
+cargo test -q -p flex-odbc --lib sql_normalize -- --test-threads=1
+cargo build -q -p flex-odbc-test-harness
+cargo test -q -p flex-odbc-test-harness -- --test-threads=1
+cargo run -q -p flex-odbc-test-harness -- --library --replay --sidecar "$PWD\target\debug\flex-odbc-mock-sidecar.exe"
+cargo run -q -p flex-odbc-test-harness -- --library --queries --sidecar "$PWD\target\debug\flex-odbc-mock-sidecar.exe"
+cargo build --release -p flex-odbc
+cargo test -q -p flex-odbc-abi-tests --test statement -- --test-threads=1
+```
+
+The first command proves the sibling `fixtures` key is ignored by the host
+golden. The harness suite builds the mock and now replays the normalized
+catalog (the mock advertises true); the `--replay` and `--queries` tiers are
+the golden normalized replay. The last two rerun the capability-absent ABI
+branch with the explicit `0` and require the release DLL.
+
+### Replay plan
+
+- `DriverApi` methods needed: none beyond the existing replay surface
+  (`alloc_handle`, `set_env_attr`, `driver_connect`, `exec_direct`,
+  `prepare`/`execute`, `bind_parameter`, `fetch`, `get_data`, `free_handle`).
+- Replay test location and scenario filter: `test-harness` unit/integration
+  tests plus the mock-sidecar golden `--replay` and `--queries` tiers; no
+  `ScenarioDefinition` and no harness replay filter is involved.
+- Classification: every scenario is a fixture/drift-guard or host-only SDK
+  conformance test, so `replay` / `portability` do not apply (`n/a`). None
+  enters `function-baselines.json`; none is captured. The existing flex/portable
+  scenarios replay once, against the normalized catalog; the passed set and
+  every `PENDING_REPLAY` entry are unchanged.
+- `PENDING_REPLAY` entries added or removed: none. This task resolves no
+  deviation and introduces none.
+- Assertions: exact byte equality between each fixture text and the pair table
+  (or the explicit `TOP`-removal relation for the one fragment region), exact
+  `SQL_SUCCESS` returns for the replay tiers, and the existing matchers. The
+  fixture commit itself is red until the coder lands the rekey: the current
+  mock still routes the old raw fragments, so
+  `direct_query_cases_route_filtered_joins_before_the_unfiltered_shape` fails
+  on the new normalized `contains` list, and the two bracket `REPLAY_CASES`
+  would fail once the default capability flips. Both go green in the coder's
+  commit, not by weakening a fixture.
+
+### Conflicts / pending
+
+- No capture conflict and no reference ambiguity: no SQL Server capture is
+  involved; the reference leaves the wire text to the driver, and ADR 0017
+  §3 is the sole normative source for each normalized text. Nothing is
+  recorded in `docs/deferred.md`.
+- The normalized texts were taken from the host normalizer itself (the mapping
+  module), not guessed: the two catalog texts and the six rewritten fragments
+  were checked byte for byte, and the guard recomputes them with
+  `normalize_units`.
+- The prior "Mock dual dialect fixtures" text was a draft under the superseded
+  dual-catalog plan; the queue record's "there are no raw-mode fixtures and no
+  dual-mode run" replaces it. That is a plan-currency change, not a deviation.
+- Deliberately out of scope: `0-drop-normalized-capability` (delete the
+  advertisement and the harness's dual-mode control and raw wave), the sample
+  catalogs and `docs/sidecar-guide.md` (separate consumers), and any
+  `--sql-dialect` CLI change.
