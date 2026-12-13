@@ -146,8 +146,44 @@ function Get-StateFilePath {
     if (-not $StateRoot) {
         return $null
     }
-    Assert-DriverName $DriverName
     return Join-Path (Join-Path $StateRoot $DriverName) "provisioning.json"
+}
+
+# A persisted material path is user-writable, so a deletion or read path must be
+# a direct child of the state directory. Refuse a null/empty value or one that
+# escapes it.
+function Assert-MaterialPath {
+    param([string]$Path, [string]$StateDirectory)
+    if ([string]::IsNullOrWhiteSpace($Path)) {
+        throw "the persisted material path is empty; refusing to modify it"
+    }
+    $full = [IO.Path]::GetFullPath([string]$Path)
+    $leaf = [IO.Path]::GetFileName($full)
+    $recordedLeaf = [IO.Path]::GetFileName([string]$Path)
+    $parent = [IO.Path]::GetDirectoryName($full)
+    $expected = [IO.Path]::GetFullPath([string]$StateDirectory)
+    if ([string]::IsNullOrEmpty($leaf) -or
+        -not [string]::Equals($leaf, $recordedLeaf, [StringComparison]::OrdinalIgnoreCase) -or
+        -not [string]::Equals($parent, $expected, [StringComparison]::OrdinalIgnoreCase)) {
+        throw "the persisted material path $Path points outside the state directory; refusing to modify it"
+    }
+}
+
+# True when a registry key exists, has no child keys, and has no values, so a key
+# this run created is only removed when a foreign process left nothing in it.
+function Test-KeyEmpty {
+    param([string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) {
+        return $false
+    }
+    $item = Get-Item -LiteralPath $Path -ErrorAction SilentlyContinue
+    if ($null -eq $item) {
+        return $false
+    }
+    if (@($item.GetValueNames()).Count -gt 0) {
+        return $false
+    }
+    return (@(Get-ChildItem -LiteralPath $Path -ErrorAction SilentlyContinue).Count -eq 0)
 }
 
 function Save-ProvisioningState {
@@ -180,12 +216,23 @@ function Read-ProvisioningState {
     if ($null -eq $state -or $state -isnot [pscustomobject]) {
         throw "$Path does not contain a provisioning object"
     }
-    if ($null -ne $state.PSObject.Properties["version"] -and [int]$state.version -ne 1) {
-        throw "$Path has unsupported version '$($state.version)' (expected 1)"
-    }
     foreach ($field in $StateRequiredFields) {
         if ($null -eq $state.PSObject.Properties[$field]) {
             throw "$Path is missing the required field '$field'"
+        }
+    }
+    $version = 0
+    if (-not [int]::TryParse([string]$state.version, [ref]$version) -or $version -ne 1) {
+        throw "$Path has unsupported version '$($state.version)' (expected 1)"
+    }
+    $port = 0
+    if (-not [int]::TryParse([string]$state.port, [ref]$port) -or $port -lt 1 -or $port -gt 65535) {
+        throw "$Path has an invalid port '$($state.port)' (expected 1-65535)"
+    }
+    foreach ($field in @("certPath", "keyPath", "tokenPath")) {
+        $value = $state.$field
+        if ($value -isnot [string] -or [string]::IsNullOrWhiteSpace($value)) {
+            throw "$Path has an empty or non-string '$field'"
         }
     }
     return $state
@@ -299,35 +346,43 @@ function Start-GrpcSidecar {
         return Start-GrpcSidecarProcess -Material $Material -Bind "127.0.0.1:0" -TimeoutSeconds 30
     }
 
+    # Probe for the port up to a bounded number of attempts; a listener still
+    # closing from the prior run is tolerated. Once the port is free, start the
+    # server exactly once so a real startup failure (bad cert/token) surfaces as
+    # its own error rather than the port message.
     $attempts = 10
+    $free = $false
     for ($attempt = 1; $attempt -le $attempts; $attempt++) {
-        # Probe the port first so a holder from the prior run is retried rather
-        # than reported as a mock startup failure.
         $listener = $null
         try {
             $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, $Port)
             $listener.Start()
+            $free = $true
         }
         catch {
-            Start-Sleep -Milliseconds 300
-            continue
+            $free = $false
         }
         finally {
             if ($listener) {
                 $listener.Stop()
             }
         }
-
-        try {
-            return Start-GrpcSidecarProcess -Material $Material -Bind "127.0.0.1:$Port" -TimeoutSeconds 5
+        if ($free) {
+            break
         }
-        catch {
-            Stop-GrpcSidecar
-            Start-Sleep -Milliseconds 300
-        }
+        Start-Sleep -Milliseconds 500
+    }
+    if (-not $free) {
+        throw "the recorded port $Port is still in use after $attempts attempts; stop the holder or rotate"
     }
 
-    throw "the recorded port $Port is still in use after $attempts attempts; stop the holder or rotate"
+    try {
+        return Start-GrpcSidecarProcess -Material $Material -Bind "127.0.0.1:$Port" -TimeoutSeconds 30
+    }
+    catch {
+        Stop-GrpcSidecar
+        throw
+    }
 }
 
 # Start one mock sidecar process and wait for its listening line.
@@ -753,7 +808,9 @@ function Resolve-PersistentContext {
     )
 
     $state = Read-ProvisioningState -Path $StatePath
+    $stateDirectory = Split-Path -Parent $StatePath
     foreach ($path in @($state.certPath, $state.keyPath, $state.tokenPath)) {
+        Assert-MaterialPath -Path $path -StateDirectory $stateDirectory
         if (-not (Test-Path $path)) {
             throw "the persisted file $path is missing; run -Unpersist then -Persist."
         }
@@ -997,6 +1054,30 @@ function Invoke-Unpersist {
         Fail $_.Exception.Message
     }
 
+    # The state file is user-writable; this run is elevated. Refuse a material
+    # path or parent key that could target anything but this state directory or
+    # the two known ODBC parents.
+    $stateDirectory = Split-Path -Parent $statePath
+    try {
+        foreach ($path in @($state.certPath, $state.keyPath, $state.tokenPath)) {
+            Assert-MaterialPath -Path $path -StateDirectory $stateDirectory
+        }
+        $createdParentKeys = @()
+        if ($null -ne $state.createdParentKeys) {
+            $createdParentKeys = @($state.createdParentKeys)
+        }
+        foreach ($key in $createdParentKeys) {
+            $text = [string]$key
+            if (-not ([string]::Equals($text, "HKCU:\SOFTWARE\ODBC", [StringComparison]::OrdinalIgnoreCase) -or
+                    [string]::Equals($text, "HKCU:\SOFTWARE", [StringComparison]::OrdinalIgnoreCase))) {
+                throw "the persisted createdParentKeys entry '$text' is not an ODBC parent key; refusing to modify it"
+            }
+        }
+    }
+    catch {
+        Fail $_.Exception.Message
+    }
+
     if ($state.driverName -ne $DriverName) {
         Fail "the persisted state records driver '$($state.driverName)', not '$DriverName'; refusing to modify it"
     }
@@ -1032,11 +1113,8 @@ function Invoke-Unpersist {
     if ($state.createdSourcesValue -and (Test-Value $SourcesKey $DsnName)) {
         Remove-ItemProperty -Path $SourcesKey -Name $DsnName -ErrorAction SilentlyContinue
     }
-    if ($state.createdSourcesKey) {
-        $remaining = Get-ChildItem -Path $SourcesKey -ErrorAction SilentlyContinue
-        if (-not $remaining) {
-            Remove-Item -Path $SourcesKey -Force -ErrorAction SilentlyContinue
-        }
+    if ($state.createdSourcesKey -and (Test-KeyEmpty -Path $SourcesKey)) {
+        Remove-Item -Path $SourcesKey -Force -ErrorAction SilentlyContinue
     }
     if ($state.createdDsnKey) {
         Remove-Item -Path $DsnKey -Recurse -Force -ErrorAction SilentlyContinue
@@ -1047,23 +1125,14 @@ function Invoke-Unpersist {
     if ($state.createdDriverKey) {
         Remove-Item -Path $DriverKey -Recurse -Force -ErrorAction SilentlyContinue
     }
-    if ($state.createdDriverListKey) {
-        $remaining = Get-ChildItem -Path $DriverListKey -ErrorAction SilentlyContinue
-        if (-not $remaining) {
-            Remove-Item -Path $DriverListKey -Force -ErrorAction SilentlyContinue
-        }
+    if ($state.createdDriverListKey -and (Test-KeyEmpty -Path $DriverListKey)) {
+        Remove-Item -Path $DriverListKey -Force -ErrorAction SilentlyContinue
     }
-    if ($state.createdIniRoot) {
-        $remaining = Get-ChildItem -Path $IniRoot -ErrorAction SilentlyContinue
-        if (-not $remaining) {
-            Remove-Item -Path $IniRoot -Force -ErrorAction SilentlyContinue
-        }
+    if ($state.createdIniRoot -and (Test-KeyEmpty -Path $IniRoot)) {
+        Remove-Item -Path $IniRoot -Force -ErrorAction SilentlyContinue
     }
-    foreach ($key in @($state.createdParentKeys)) {
-        if (-not $key) {
-            continue
-        }
-        if ((Test-Path $key) -and -not (Get-ChildItem -Path $key -ErrorAction SilentlyContinue)) {
+    foreach ($key in $createdParentKeys) {
+        if (Test-KeyEmpty -Path $key) {
             Remove-Item -Path $key -Force -ErrorAction SilentlyContinue
         }
     }
@@ -1072,7 +1141,6 @@ function Invoke-Unpersist {
         Remove-Item -Path $path -Force -ErrorAction SilentlyContinue
     }
     Remove-Item -Path $statePath -Force -ErrorAction SilentlyContinue
-    $stateDirectory = Split-Path -Parent $statePath
     if ((Test-Path $stateDirectory) -and -not (Get-ChildItem -Path $stateDirectory -ErrorAction SilentlyContinue)) {
         Remove-Item -Path $stateDirectory -Force -ErrorAction SilentlyContinue
     }
