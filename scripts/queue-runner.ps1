@@ -414,10 +414,21 @@ function Ensure-LogDirectory {
     }
 }
 
+# Task ids are slugs, but a log path is derived from the id. Sanitize any
+# path separators or other unsafe characters so a malformed id cannot make
+# Start-TaskLog write under a nonexistent subdirectory and kill the lane.
+function Get-SafeTaskLogId([string]$TaskId) {
+    if (-not $TaskId) { return 'task' }
+    $safe = ($TaskId -replace '[^A-Za-z0-9_.-]', '-').Trim('-')
+    if (-not $safe) { return 'task' }
+    $safe
+}
+
 function Start-TaskLog([string]$TaskId, [int]$Attempt) {
     Ensure-LogDirectory
     $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
-    $script:LogPath = Join-Path (Get-LogDirectory) ("{0}-attempt{1}-{2}.log" -f $TaskId, $Attempt, $stamp)
+    $safeId = Get-SafeTaskLogId $TaskId
+    $script:LogPath = Join-Path (Get-LogDirectory) ("{0}-attempt{1}-{2}.log" -f $safeId, $Attempt, $stamp)
     Add-Content -LiteralPath $script:LogPath -Value ("=== {0} attempt {1} started {2} ===" -f $TaskId, $Attempt, (Get-UtcNow)) -Encoding utf8
 }
 
@@ -1078,6 +1089,9 @@ function Add-QueueTaskRecord($queue, $record, [switch]$AllowSensitiveDeliverable
     }
     $id = if ($record.PSObject.Properties['id']) { [string]$record.id } else { '' }
     if (-not $id) { throw '-AddTask task record has no id.' }
+    if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') {
+        throw "Task id '$id' must be a slug (letters, digits, '.', '_', '-'); '/' and path separators are not allowed."
+    }
     [void](Get-TaskLane $record)
     if ($record.PSObject.Properties['branch'] -and $record.branch) {
         $branchError = Get-TaskBranchError ([string]$record.branch)
@@ -1914,7 +1928,8 @@ function Get-TaskAttemptLogPath([string]$TaskId) {
     try {
         $dir = Get-LogDirectory
         if (-not (Test-Path -LiteralPath $dir)) { return '' }
-        $log = Get-ChildItem -LiteralPath $dir -Filter ("{0}-attempt*.log" -f $TaskId) -File -ErrorAction SilentlyContinue |
+        $safeId = Get-SafeTaskLogId $TaskId
+        $log = Get-ChildItem -LiteralPath $dir -Filter ("{0}-attempt*.log" -f $safeId) -File -ErrorAction SilentlyContinue |
             Sort-Object LastWriteTime | Select-Object -Last 1
         if ($log) { return $log.FullName }
     } catch { }
@@ -1925,7 +1940,7 @@ function Get-TriageLogPath([string]$TaskId) {
     $attempt = Get-TaskAttemptLogPath $TaskId
     if ($attempt) { return $attempt }
     if (-not $TaskId) { return '' }
-    Join-Path (Get-LogDirectory) ("{0}-triage.log" -f $TaskId)
+    Join-Path (Get-LogDirectory) ("{0}-triage.log" -f (Get-SafeTaskLogId $TaskId))
 }
 
 function Get-LastCiConclusion($Task) {
@@ -5611,7 +5626,30 @@ function Invoke-ToolingSelfTests {
     $threw = $false
     try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'bad-lane'; queue = 3 }) } catch { $threw = $true }
     Assert-TlTrue $threw 'add-task-record' 'an invalid lane must be refused'
+    $threw = $false
+    try { Add-QueueTaskRecord $q ([pscustomobject]@{ id = 'fix/slash'; queue = 2 }) } catch { $threw = $true }
+    Assert-TlTrue $threw 'add-task-record' 'a slash in the task id must be refused'
     Write-Host 'PASS add-task-record'
+
+    # --- task-log-path -----------------------------------------------------
+    Assert-TlEqual (Get-SafeTaskLogId 'fix/local-dm-provisioning') 'fix-local-dm-provisioning' 'task-log-path' 'a slash id is sanitized for the log name'
+    Assert-TlEqual (Get-SafeTaskLogId '0-query-fixture-cases') '0-query-fixture-cases' 'task-log-path' 'a normal id is unchanged for the log name'
+    $savedQueuePath = $script:QueuePath
+    $savedLogPath = $script:LogPath
+    $logDir = Join-Path ([System.IO.Path]::GetTempPath()) ('flex-log-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force -Path $logDir | Out-Null
+    try {
+        $script:QueuePath = Join-Path $logDir 'tasks.json'
+        $script:LogPath = ''
+        Start-TaskLog 'fix/slash' 1
+        Assert-TlTrue (Test-Path -LiteralPath $script:LogPath) 'task-log-path' 'a slash id writes a log file instead of throwing'
+        Assert-TlTrue ((Split-Path -Leaf $script:LogPath) -like 'fix-slash-attempt1-*') 'task-log-path' 'the log file uses the sanitized id'
+    } finally {
+        $script:QueuePath = $savedQueuePath
+        $script:LogPath = $savedLogPath
+        Remove-Item -LiteralPath $logDir -Recurse -Force -ErrorAction SilentlyContinue
+    }
+    Write-Host 'PASS task-log-path'
 
     # --- checkpoint-notes --------------------------------------------------
     $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'fixture'; notes = $null }

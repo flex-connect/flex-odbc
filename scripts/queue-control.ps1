@@ -216,6 +216,9 @@ function Assert-ProposalAddTask($Task) {
     }
     $id = if ($Task.PSObject.Properties['id']) { [string]$Task.id } else { '' }
     if (-not $id) { throw '-ApplyProposal add task record has no id.' }
+    if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9_.-]*$') {
+        throw "-ApplyProposal add task id '$id' must be a slug (letters, digits, '.', '_', '-'); '/' and path separators are not allowed."
+    }
     [void](Get-TaskLane $Task)
     if ($Task.PSObject.Properties['branch'] -and $Task.branch) {
         $branchError = Get-TaskBranchError ([string]$Task.branch)
@@ -441,6 +444,18 @@ function Invoke-QueueControlSelfTests {
         Assert-QcEqual $task.attempts 0 'add' 'the added task starts with zero attempts'
         Assert-QcEqual $task.queue 1 'add' 'the added task keeps its lane'
         Write-Host 'PASS add'
+
+        # --- task-id-slug ---------------------------------------------------
+        $slashPath = Join-Path $testDir 'slash-id.json'
+        Write-QcJson $slashPath ([pscustomobject]@{
+                version = 1; mode = 'full'; operations = @(
+                    [pscustomobject]@{ op = 'add'; task = [pscustomobject]@{ id = 'fix/slash'; title = 'Slash'; branch = 'fix/slash'; queue = 1 } }
+                )
+            })
+        $threw = $false
+        try { & $scriptPath -ApplyProposal $slashPath -QueuePath $testQueue | Out-Null } catch { $threw = $true }
+        Assert-QcTrue $threw 'task-id-slug' 'a proposal add with a slash id is refused'
+        Write-Host 'PASS task-id-slug'
 
         # --- sensitive-deliverable -----------------------------------------
         # A .claude/ deliverable can never run in a non-interactive lane, so
