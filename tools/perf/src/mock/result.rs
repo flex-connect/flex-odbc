@@ -260,47 +260,85 @@ mod tests {
         row.cells[index].value.as_ref().expect("a non-null cell")
     }
 
+    fn kind(row: &Row, index: usize) -> &value::Kind {
+        cell(row, index).kind.as_ref().expect("a non-null kind")
+    }
+
     #[test]
     fn deterministic_rows() {
-        let first = row(QUERY_SCAN, 1).expect("row 1");
-        assert!(matches!(
-            cell(&first, 0).kind,
-            Some(value::Kind::Text(ref text)) if text == "row-1"
-        ));
-        assert!(matches!(
-            cell(&first, 2).kind,
-            Some(value::Kind::Bit(false))
-        ));
-        assert!(matches!(
-            cell(&first, 3).kind,
-            Some(value::Kind::DecimalValue(DecimalValue {
-                unscaled: 1,
-                scale: 2
-            }))
-        ));
-        assert!(matches!(
-            cell(&first, 4).kind,
-            Some(value::Kind::Integer(1))
-        ));
-        assert!(matches!(
-            cell(&first, 7).kind,
-            Some(value::Kind::Binary(ref bytes)) if bytes == &[1, 0, 0, 0]
-        ));
+        fn assert_row(row: &Row, i: u64) {
+            let expected = format!("row-{i}");
+            for column in [0, 1] {
+                match kind(row, column) {
+                    value::Kind::Text(text) => assert_eq!(text, &expected, "column {column}"),
+                    _ => panic!("column {column} of row {i} is not text"),
+                }
+            }
+            match kind(row, 2) {
+                value::Kind::Bit(bit) => assert_eq!(*bit, i % 2 == 0, "bit of row {i}"),
+                _ => panic!("column 2 of row {i} is not bit"),
+            }
+            match kind(row, 3) {
+                value::Kind::DecimalValue(decimal) => {
+                    assert_eq!(
+                        decimal.unscaled,
+                        (i % 1_000_000) as i64,
+                        "decimal of row {i}"
+                    );
+                    assert_eq!(decimal.scale, 2, "decimal scale of row {i}");
+                }
+                _ => panic!("column 3 of row {i} is not decimal"),
+            }
+            match kind(row, 4) {
+                value::Kind::Integer(integer) => {
+                    assert_eq!(*integer, i as i64, "integer of row {i}");
+                }
+                _ => panic!("column 4 of row {i} is not integer"),
+            }
+            match kind(row, 5) {
+                value::Kind::DoubleValue(double) => {
+                    assert_eq!(*double, i as f64 / 8.0, "double of row {i}");
+                }
+                _ => panic!("column 5 of row {i} is not double"),
+            }
+            match kind(row, 6) {
+                value::Kind::Timestamp(timestamp) => {
+                    assert_eq!(timestamp.year, 2023, "timestamp year of row {i}");
+                    assert_eq!(timestamp.month, 1, "timestamp month of row {i}");
+                    assert_eq!(timestamp.day, 15, "timestamp day of row {i}");
+                    assert_eq!(
+                        timestamp.hour,
+                        ((i / 3600) % 24) as u32,
+                        "timestamp hour of row {i}"
+                    );
+                    assert_eq!(
+                        timestamp.minute,
+                        ((i / 60) % 60) as u32,
+                        "timestamp minute of row {i}"
+                    );
+                    assert_eq!(
+                        timestamp.second,
+                        (i % 60) as u32,
+                        "timestamp second of row {i}"
+                    );
+                    assert_eq!(timestamp.nanosecond, 0, "timestamp nanosecond of row {i}");
+                }
+                _ => panic!("column 6 of row {i} is not a timestamp"),
+            }
+            match kind(row, 7) {
+                value::Kind::Binary(bytes) => assert_eq!(
+                    bytes,
+                    &[i as u8, (i >> 8) as u8, (i >> 16) as u8, (i >> 24) as u8],
+                    "binary of row {i}"
+                ),
+                _ => panic!("column 7 of row {i} is not binary"),
+            }
+        }
 
-        let last = row(QUERY_SCAN, 250).expect("row 250");
-        assert!(matches!(
-            cell(&last, 0).kind,
-            Some(value::Kind::Text(ref text)) if text == "row-250"
-        ));
-        assert!(matches!(cell(&last, 2).kind, Some(value::Kind::Bit(true))));
-        assert!(matches!(
-            cell(&last, 4).kind,
-            Some(value::Kind::Integer(250))
-        ));
-        assert!(matches!(
-            cell(&last, 7).kind,
-            Some(value::Kind::Binary(ref bytes)) if bytes == &[250, 0, 0, 0]
-        ));
+        for i in [1, 101, 250] {
+            let row = row(QUERY_SCAN, i).expect("a deterministic row");
+            assert_row(&row, i);
+        }
     }
 
     #[test]

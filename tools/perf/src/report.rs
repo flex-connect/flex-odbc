@@ -411,28 +411,98 @@ mod tests {
         assert_eq!(decoded.comparison, None);
     }
 
+    fn sorted_keys(value: &Value) -> Vec<&str> {
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
     #[test]
     fn mock_report_round_trip() {
-        let mut report = sample_report();
-        report.mode = "mock".to_owned();
-        report.target = Some("mock".to_owned());
-        report.transport = Some("library".to_owned());
-        report.machine_tag.target = Some("mock".to_owned());
-        report.machine_tag.transport = Some("library".to_owned());
+        // Both mock transports serialize the same way.
+        for transport in ["library", "dll"] {
+            let mut report = sample_report();
+            report.mode = "mock".to_owned();
+            report.target = Some("mock".to_owned());
+            report.transport = Some(transport.to_owned());
+            report.machine_tag.target = Some("mock".to_owned());
+            report.machine_tag.transport = Some(transport.to_owned());
 
-        let value = serde_json::to_value(&report).expect("report serializes");
-        assert_eq!(value["mode"], "mock");
-        assert_eq!(value["target"], "mock");
-        assert_eq!(value["transport"], "library");
-        assert_eq!(value["machine_tag"]["target"], "mock");
-        assert_eq!(value["machine_tag"]["transport"], "library");
+            let value = serde_json::to_value(&report).expect("report serializes");
+            assert_eq!(value["mode"], "mock");
+            assert_eq!(value["target"], "mock");
+            assert_eq!(value["transport"], transport);
+            assert_eq!(value["machine_tag"]["target"], "mock");
+            assert_eq!(value["machine_tag"]["transport"], transport);
 
-        let text = serde_json::to_string_pretty(&report).expect("report serializes");
-        let decoded: Report = serde_json::from_str(&text).expect("report deserializes");
-        assert_eq!(decoded.target.as_deref(), Some("mock"));
-        assert_eq!(decoded.transport.as_deref(), Some("library"));
-        assert_eq!(decoded.machine_tag.target.as_deref(), Some("mock"));
-        assert_eq!(decoded.machine_tag.transport.as_deref(), Some("library"));
+            // Exactly the required top-level keys; `comparison` is optional and
+            // absent when no baseline was supplied.
+            assert_eq!(
+                sorted_keys(&value),
+                [
+                    "cargo_profile",
+                    "generated_at",
+                    "iterations",
+                    "machine_tag",
+                    "mode",
+                    "phases",
+                    "schema",
+                    "target",
+                    "transport",
+                    "warmup",
+                ]
+            );
+
+            let text = serde_json::to_string_pretty(&report).expect("report serializes");
+            let decoded: Report = serde_json::from_str(&text).expect("report deserializes");
+            assert_eq!(decoded.target.as_deref(), Some("mock"));
+            assert_eq!(decoded.transport.as_deref(), Some(transport));
+            assert_eq!(decoded.machine_tag.target.as_deref(), Some("mock"));
+            assert_eq!(decoded.machine_tag.transport.as_deref(), Some(transport));
+            assert_eq!(decoded.comparison, None);
+        }
+
+        // A supplied comparison adds only the optional `comparison` key.
+        let mut compared = sample_report();
+        compared.mode = "mock".to_owned();
+        compared.target = Some("mock".to_owned());
+        compared.transport = Some("dll".to_owned());
+        compared.machine_tag.target = Some("mock".to_owned());
+        compared.machine_tag.transport = Some("dll".to_owned());
+        compared.comparison = Some(Comparison {
+            matched: true,
+            tolerance_percent: 50.0,
+            phases: Vec::new(),
+        });
+        let value = serde_json::to_value(&compared).expect("report serializes");
+        assert_eq!(
+            sorted_keys(&value),
+            [
+                "cargo_profile",
+                "comparison",
+                "generated_at",
+                "iterations",
+                "machine_tag",
+                "mode",
+                "phases",
+                "schema",
+                "target",
+                "transport",
+                "warmup",
+            ]
+        );
+
+        // A `--local` report carries neither optional tag member.
+        let local = sample_report();
+        let value = serde_json::to_value(&local).expect("report serializes");
+        let machine_tag = value["machine_tag"].as_object().expect("a machine tag");
+        assert!(!machine_tag.contains_key("target"));
+        assert!(!machine_tag.contains_key("transport"));
     }
 
     #[test]

@@ -478,8 +478,71 @@ mod tests {
     use flex_odbc_proto::{
         AllocConnectRequest, AllocEnvRequest, ConnectRequest, ExecDirectRequest, ExecuteRequest,
         FetchRequest, FreeCursorRequest, FreeEnvRequest, FreeStmtRequest, GetInfoRequest,
-        GetTablesRequest, HelloRequest, PrepareRequest,
+        GetTablesRequest, HelloRequest, PrepareRequest, value,
     };
+
+    fn kind(cell: &flex_odbc_proto::Cell) -> &value::Kind {
+        cell.value
+            .as_ref()
+            .and_then(|value| value.kind.as_ref())
+            .expect("a non-null cell value")
+    }
+
+    /// Assert one row against the deterministic all-family table.
+    fn assert_deterministic_row(cells: &[flex_odbc_proto::Cell], i: u64) {
+        let expected = format!("row-{i}");
+        for column in [0, 1] {
+            match kind(&cells[column]) {
+                value::Kind::Text(text) => assert_eq!(text, &expected, "column {column}"),
+                _ => panic!("column {column} is not text"),
+            }
+        }
+        match kind(&cells[2]) {
+            value::Kind::Bit(bit) => assert_eq!(*bit, i % 2 == 0, "bit_col"),
+            _ => panic!("column 2 is not bit"),
+        }
+        match kind(&cells[3]) {
+            value::Kind::DecimalValue(decimal) => {
+                assert_eq!(decimal.unscaled, (i % 1_000_000) as i64, "decimal_col");
+                assert_eq!(decimal.scale, 2, "decimal_col scale");
+            }
+            _ => panic!("column 3 is not decimal"),
+        }
+        match kind(&cells[4]) {
+            value::Kind::Integer(integer) => {
+                assert_eq!(*integer, i as i64, "integer_col");
+            }
+            _ => panic!("column 4 is not integer"),
+        }
+        match kind(&cells[5]) {
+            value::Kind::DoubleValue(double) => {
+                assert_eq!(*double, i as f64 / 8.0, "double_col");
+            }
+            _ => panic!("column 5 is not double"),
+        }
+        match kind(&cells[6]) {
+            value::Kind::Timestamp(timestamp) => {
+                assert_eq!(timestamp.year, 2023, "timestamp year");
+                assert_eq!(timestamp.month, 1, "timestamp month");
+                assert_eq!(timestamp.day, 15, "timestamp day");
+                assert_eq!(timestamp.hour, ((i / 3600) % 24) as u32, "timestamp hour");
+                assert_eq!(timestamp.minute, ((i / 60) % 60) as u32, "timestamp minute");
+                assert_eq!(timestamp.second, (i % 60) as u32, "timestamp second");
+                assert_eq!(timestamp.nanosecond, 0, "timestamp nanosecond");
+            }
+            _ => panic!("column 6 is not a timestamp"),
+        }
+        match kind(&cells[7]) {
+            value::Kind::Binary(bytes) => {
+                assert_eq!(
+                    bytes,
+                    &[i as u8, (i >> 8) as u8, (i >> 16) as u8, (i >> 24) as u8],
+                    "binary_col"
+                );
+            }
+            _ => panic!("column 7 is not binary"),
+        }
+    }
 
     fn request(request_id: u64, body: request::Body) -> Request {
         Request {
@@ -564,27 +627,9 @@ mod tests {
             (201, 50, false)
         );
 
-        // Row 1 and row 250 are the deterministic all-family values.
-        let row1 = &first.rows[0];
-        assert!(matches!(
-            row1.cells[0].value.as_ref().and_then(|value| value.kind.as_ref()),
-            Some(flex_odbc_proto::value::Kind::Text(text)) if text == "row-1"
-        ));
-        let row250 = &third.rows[49];
-        assert!(matches!(
-            row250.cells[0]
-                .value
-                .as_ref()
-                .and_then(|value| value.kind.as_ref()),
-            Some(flex_odbc_proto::value::Kind::Text(text)) if text == "row-250"
-        ));
-        assert!(matches!(
-            row250.cells[7]
-                .value
-                .as_ref()
-                .and_then(|value| value.kind.as_ref()),
-            Some(flex_odbc_proto::value::Kind::Binary(bytes)) if bytes == &[250, 0, 0, 0]
-        ));
+        // Row 1 and row 250 are exactly the deterministic all-family values.
+        assert_deterministic_row(&first.rows[0].cells, 1);
+        assert_deterministic_row(&third.rows[49].cells, 250);
     }
 
     #[test]
