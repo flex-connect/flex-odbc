@@ -945,8 +945,8 @@ hand-written, so the non-ASCII assertion stays code-page portable.
 | `native_sql_returns_normalized_text` (truncation) | SQLNativeSql | present | same input, `BufferLength` one byte below the normalized length ↦ `SQL_SUCCESS_WITH_INFO`/`01004`, `BufferLength - 1` bytes plus NUL written, `TextLength2Ptr` = full normalized byte length |
 | `native_sql_returns_normalized_text` (null out) | SQLNativeSql | present | same input, null `OutStatementText`, negative `BufferLength` ↦ `SQL_SUCCESS`, `TextLength2Ptr` = full normalized byte length, nothing written |
 | `native_sql_w_capability_absent_returns_raw_units` | SQLNativeSqlW | absent | units `SELECT [<D800>a] FROM t` (18 units) ↦ same 18 units, `TextLength2Ptr` 18 |
-| `native_sql_w_returns_normalized_units` | SQLNativeSqlW | present | units `SELECT [<D800>a] FROM t` ↦ 20 units `SELECT "<D800>a" FROM "t"` with `<D800>` at index 8, `TextLength2Ptr` 20 |
-| `native_sql_w_returns_normalized_units` (truncation) | SQLNativeSqlW | present | same input, `BufferLength` 10 units ↦ `SQL_SUCCESS_WITH_INFO`/`01004`, first 9 units plus NUL written, `TextLength2Ptr` 20 |
+| `native_sql_w_returns_normalized_units` | SQLNativeSqlW | present | units `SELECT [<D800>a] FROM t` ↦ 18 units `SELECT "<D800>a" FROM t` with `<D800>` at index 8, `TextLength2Ptr` 18 |
+| `native_sql_w_returns_normalized_units` (truncation) | SQLNativeSqlW | present | same input, `BufferLength` 10 units ↦ `SQL_SUCCESS_WITH_INFO`/`01004`, first 9 units plus NUL written, `TextLength2Ptr` 18 |
 
 All other assertions are the entrypoints' today's behavior, unchanged: the
 `HY009` null-text and `HY090` bad-length checks run before normalization, a
