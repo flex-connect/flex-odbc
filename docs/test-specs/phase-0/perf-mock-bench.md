@@ -226,11 +226,11 @@ before the next mode: the environment is process-global and the suite runs
 
 | Test | Assertion |
 | --- | --- |
-| `mock_bench_golden_rows_match` | `bench`: `query_baselines::query_cases().expect(...)` (8 cases); `run_query_cases(&LibraryDriver::default(), &cases)` has `cases.len()` outcomes and every `QueryOutcome.result` is `Ok` — the rows equal the captured golden rows. |
-| `mock_bench_is_not_empty` | `bench`: direct `DriverApi` on `many_rows`; fetched row count is exactly 120 across two pages (page 1 `has_more`, page 2 final); this is the non-vacuity proof. |
-| `mock_bench_prepared_execute_matches` | `bench`: `prepare` + `execute` `many_rows` yields the same 120 rows and two-page shape as `ok` (covers the prepared-execute path, which `run_query_cases` does not). |
+| `mock_bench_golden_rows_match` | `bench`: `query_baselines::query_cases().expect(...)` (8 cases); `run_query_cases(&LibraryDriver::default(), &cases)` has `cases.len()` outcomes and every `QueryOutcome.result` is `Ok` — the rows equal the captured golden rows. **Dispatch proof:** `config.reported()` has a line starting with `bench_build ` (only the bench cache emits it), so the assertion fails with "bench dispatch was not taken" if the bench branch is missing. |
+| `mock_bench_is_not_empty` | `bench`: direct `DriverApi` on `many_rows`; fetched row count is exactly 120 across two pages (page 1 `has_more`, page 2 final); this is the non-vacuity proof. Also asserts a `bench_build ` report line (dispatch proof). |
+| `mock_bench_prepared_execute_matches` | `bench`: `prepare` + `execute` `many_rows` yields the same 120 rows and two-page shape as `ok` (covers the prepared-execute path, which `run_query_cases` does not). The bench block also asserts a `bench_build ` report line (dispatch proof). |
 | `mock_bench_floor_is_empty` | `bench-floor`: `exec_direct` `many_rows` is `SQL_SUCCESS`; `SQLNumResultCols` reports 0; `SQLFetch` is `SQL_ERROR`/`24000` (successful non-query, no result set). |
-| `mock_bench_default_ok_unchanged` | no mode: the same 8 query cases all succeed (`run_query_cases` all `Ok`), proving default `ok` is unchanged. |
+| `mock_bench_default_ok_unchanged` | no mode: the same 8 query cases all succeed (`run_query_cases` all `Ok`), proving default `ok` is unchanged; asserts `config.reported()` has **no** `bench_build ` line (default never builds the cache). |
 
 `tools/perf/src/mock/server.rs` `#[cfg(test)] mod tests` (unit, access to the
 cache counter):
@@ -289,6 +289,7 @@ run explicitly.
 | build counter > 1 for a repeated identical key | bench still constructs per request |
 | bench `many_rows` returns one 120-row page | paging/remainder parity broken |
 | bench serves one raw spelling's page to another spelling | the cache keyed on normalized text instead of the exact raw query |
+| the bench report has no `bench_build ` line | the bench dispatch was not taken (the mode fell through to `ok`) |
 | bench diverges on a static-cursor or batch execute | bench took the cache path where `ok` must be used unchanged |
 | a floor `fetch` returns a page or `SQL_SUCCESS` | floor must have no cursor (`24000` for the successful non-query) |
 
@@ -308,9 +309,9 @@ Per-test outcome:
 
 | Test | Classification | Fixture commit (red) | After implementation |
 | --- | --- | --- | --- |
-| `mock_bench_golden_rows_match` | host-only tooling | red: `bench` mode does not exist | **green** |
-| `mock_bench_is_not_empty` | host-only tooling | red: no `bench` mode | **green** |
-| `mock_bench_prepared_execute_matches` | host-only tooling | red: no `bench` mode | **green** |
+| `mock_bench_golden_rows_match` | host-only tooling | green already (parity guard; the `bench_build` dispatch proof makes it fail if the bench branch is deleted) | **green** |
+| `mock_bench_is_not_empty` | host-only tooling | green already (parity guard; `bench_build` dispatch proof) | **green** |
+| `mock_bench_prepared_execute_matches` | host-only tooling | green already (parity guard; `bench_build` dispatch proof) | **green** |
 | `mock_bench_floor_is_empty` | host-only tooling | red: no `bench-floor` mode | **green** |
 | `mock_bench_default_ok_unchanged` | host-only tooling | green already (guards `ok`) | **green** |
 | `mock_bench_server_parity` | host-only tooling | red: no bench mode in `--serve` | **green** |
@@ -334,6 +335,14 @@ Per-test outcome:
   `sdk/src/odbc/ffi/statement.rs` (`mark_executed` on every successful execute).
   `bench-floor` is exactly that successful non-query; the spec now uses `24000`
   throughout, and the `empty_result` distinction is unchanged.
+- **Review round 1: parity tests were vacuous as dispatch proofs.** An
+  unrecognized `MOCK_SIDECAR_MODE` falls through to the unchanged `ok` path, so
+  identical rows would still pass if the `else if mode == "bench"` branches were
+  deleted; the three parity tests are green already on pre-change code, not
+  red. The tests now assert a `bench_build ` line in `config.reported()`, which
+  the mock emits only inside its bench cache builder, so deleting the bench
+  dispatch fails them; `mock_bench_default_ok_unchanged` asserts the line is
+  absent. The `bench_build` report line is the dispatch proof.
 - No capture question and no reference ambiguity: the ODBC reference does not
   decide any behavior here, and the golden rows are the existing capture the
   replay already checks.

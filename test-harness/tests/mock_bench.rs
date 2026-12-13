@@ -159,6 +159,17 @@ fn mock_bench_golden_rows_match() {
             outcome.result
         );
     }
+
+    // An unrecognized mode falls through to `ok`, so identical rows alone do
+    // not prove the bench branch was taken. The mock reports `bench_build` only
+    // when the bench cache builds an entry.
+    assert!(
+        config
+            .reported()
+            .lines()
+            .any(|line| line.starts_with("bench_build ")),
+        "bench dispatch was not taken: the mock reported no bench_build line"
+    );
 }
 
 /// The `bench` result is non-empty: `many_rows` fetches all 120 rows across
@@ -181,6 +192,13 @@ fn mock_bench_is_not_empty() {
         .filter(|line| line.starts_with("fetch "))
         .count();
     assert_eq!(fetches, 1, "one fetch request serves the 20-row remainder");
+    assert!(
+        config
+            .reported()
+            .lines()
+            .any(|line| line.starts_with("bench_build ")),
+        "bench dispatch was not taken: the mock reported no bench_build line"
+    );
 }
 
 /// `bench` prepared execute yields the same rows and paging as `ok`.
@@ -208,6 +226,13 @@ fn mock_bench_prepared_execute_matches() {
             .lines()
             .filter(|line| line.starts_with("fetch "))
             .count();
+        assert!(
+            config
+                .reported()
+                .lines()
+                .any(|line| line.starts_with("bench_build ")),
+            "bench dispatch was not taken: the mock reported no bench_build line"
+        );
         (rows, fetches)
     };
 
@@ -260,7 +285,7 @@ fn mock_bench_floor_is_empty() {
 /// With no mode set, the default `ok` mode still returns the captured rows.
 #[test]
 fn mock_bench_default_ok_unchanged() {
-    let _config = mock();
+    let config = mock();
 
     let cases = query_baselines::query_cases().expect("query baselines load");
     assert_eq!(cases.len(), 8, "unexpected golden query set");
@@ -274,4 +299,13 @@ fn mock_bench_default_ok_unchanged() {
             outcome.result
         );
     }
+
+    // Default `ok` must never build the bench cache.
+    assert!(
+        !config
+            .reported()
+            .lines()
+            .any(|line| line.starts_with("bench_build ")),
+        "default ok mode unexpectedly built the bench cache"
+    );
 }
