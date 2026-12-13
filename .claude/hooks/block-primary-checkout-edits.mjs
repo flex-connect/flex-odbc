@@ -1,0 +1,101 @@
+// PreToolUse guard: keep file edits out of the repository's primary checkout.
+//
+// Linked worktrees (.worktrees/<name>, .claude/worktrees/<name>) are allowed;
+// their .git is a file. The primary checkout's .git is a directory, and every
+// linked worktree shares that directory as its common git dir, so the primary
+// root can be derived even when this script runs from inside a worktree.
+
+import { execFileSync } from 'node:child_process';
+import { readFileSync, realpathSync, statSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+function canonical(path) {
+  try {
+    return realpathSync.native(path);
+  } catch {
+    return resolve(path);
+  }
+}
+
+function samePath(left, right) {
+  const a = canonical(left);
+  const b = canonical(right);
+  return process.platform === 'win32'
+    ? a.toLowerCase() === b.toLowerCase()
+    : a === b;
+}
+
+function git(args, cwd) {
+  return execFileSync('git', ['-C', cwd, ...args], {
+    encoding: 'utf8',
+    stdio: ['ignore', 'pipe', 'ignore'],
+  }).trim();
+}
+
+let payload;
+try {
+  payload = JSON.parse(readFileSync(0, 'utf8'));
+} catch {
+  process.exit(0);
+}
+
+const input = payload.tool_input ?? {};
+const target = input.file_path ?? input.notebook_path;
+if (typeof target !== 'string' || target.length === 0) process.exit(0);
+
+const scriptDir = dirname(fileURLToPath(import.meta.url));
+
+let commonDir;
+try {
+  commonDir = git(
+    ['rev-parse', '--path-format=absolute', '--git-common-dir'],
+    scriptDir,
+  );
+} catch {
+  try {
+    commonDir = resolve(
+      scriptDir,
+      git(['rev-parse', '--git-common-dir'], scriptDir),
+    );
+  } catch {
+    process.exit(0);
+  }
+}
+
+const primaryRoot = dirname(canonical(commonDir));
+const cwd = typeof payload.cwd === 'string' ? payload.cwd : process.cwd();
+const targetPath = resolve(cwd, target);
+
+let dir = targetPath;
+try {
+  if (!statSync(dir).isDirectory()) dir = dirname(dir);
+} catch {
+  dir = dirname(dir);
+}
+
+let repoRoot = null;
+let gitIsDirectory = false;
+for (;;) {
+  try {
+    gitIsDirectory = statSync(join(dir, '.git')).isDirectory();
+    repoRoot = dir;
+    break;
+  } catch {
+    const parent = dirname(dir);
+    if (parent === dir) break;
+    dir = parent;
+  }
+}
+
+// No repository, or a linked worktree (its .git is a file): allow.
+if (!repoRoot || !gitIsDirectory) process.exit(0);
+// A different clone of the repository: allow.
+if (!samePath(repoRoot, primaryRoot)) process.exit(0);
+
+process.stderr.write(
+  `Blocked: ${targetPath} is in the primary checkout (${primaryRoot}).\n` +
+    'Edit files in a linked worktree instead: .worktrees/<name> or ' +
+    '.claude/worktrees/<name>.\n',
+);
+process.exit(2);
