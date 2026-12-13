@@ -81,10 +81,16 @@ The harness drives the implemented statement surface through `--replay`
 `test-data/customers.csv` and `test-data/orders.csv` are the source data the
 CSV-backed samples load from `FLEX_ODBC_SAMPLE_DATA`. The SQL Server capture is the oracle:
 
-- `test-data/expected/query-baselines.json` — the machine-readable cases. The JSON
-  keys are `name`, `sql`, `ordered`, `columns`, and `rows`;
+- `test-data/expected/query-baselines.json` — the machine-readable cases at
+  `schemaVersion: 2`. The JSON keys are `name`, `sql`, `ordered`, optional
+  `readAs` (`char`/`wchar`), `columns`, and `rows`. Every column is an object
+  with `name`, `typeCode`, `columnSize`, `decimalDigits`, and `nullable`; every
+  cell is a string or JSON `null` (a `SQL_NULL_DATA` cell).
   `query_baselines::query_cases()` surfaces `rows` as `QueryCase::expected`;
-- `test-data/expected/*.csv` — generated human-readable views of the same rows.
+  the loader still accepts `schemaVersion: 1` text columns;
+- `test-data/expected/*.csv` — generated human-readable views of the same rows;
+  a `NULL` token marks a NULL cell. The `# name:`, `# query:`, and
+  `# readAs:` lines are the only authoring input.
 
 `test-data/expected/parameter-baselines.json` is a separate, hand-authored,
 schema-version-1 fixture for `--parameters`; it is not a SQL Server capture.
@@ -102,8 +108,9 @@ reused or cached binding shows up as a `Carol` answer for the `"6"` case.
 The test layers read the JSON; they never parse CSV. The mock sidecar
 hard-codes rows mirroring these cases, and `test-harness/tests/query_baseline_replay.rs`
 fails if the two drift. Each expected CSV starts with
-`# name: <case>` and `# query: <the SQL this case runs>` metadata, followed by
-a CSV header and the captured rows. The query lives in the data, not in code.
+`# name: <case>` and `# query: <the SQL this case runs>` metadata (plus an
+optional `# readAs:` line), followed by a CSV header and the captured rows. The
+query lives in the data, not in code.
 
 ### `customers.csv`
 
@@ -144,9 +151,21 @@ a CSV header and the captured rows. The query lives in the data, not in code.
 - `expected/customers.csv` — every typed customer column, ordered by
   `customer_id`.
 - `expected/orders.csv` — every typed order column, ordered by `order_id`.
+- `expected/scalar_edge_values.csv` — one literal row covering NULL, min, max,
+  zero, empty text, and the integer/text/decimal/float/bit/timestamp families.
+- `expected/wide_text.csv` — a 300-byte value (the 256-byte part read) and an
+  accented value read as `SQL_C_CHAR`.
+- `expected/unicode_wchar.csv` — `# readAs: wchar`: accented and emoji text
+  read as `SQL_C_WCHAR`.
+- `expected/many_rows.csv` — 120 ordered rows, crossing the 100-row page.
+- `expected/empty_result.csv` — a real three-column schema with zero rows.
 
-`query_cases()` returns all three cases (`country_revenue`, `customer_types`,
-`order_types`; the names come from each file's `# name:` line).
+`query_cases()` returns all eight cases (`country_revenue`, `customer_types`,
+`order_types`, `scalar_edge_values`, `wide_text`, `unicode_wchar`, `many_rows`,
+`empty_result`; the names come from each file's `# name:` line). The reduced
+Rust/C#/Java samples implement the three legacy cases; their CI waves select
+those names, while the mock and the host tier with the mock run the full
+matrix.
 
 ### SQL Server baselines
 

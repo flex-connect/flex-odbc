@@ -788,12 +788,16 @@ The query baselines under `test-data/expected/` are SQL Server
 captures. `query-baselines.json` is the machine oracle the tests read where
 the ODBC reference is silent or explicitly driver-defined; a capture that
 contradicts the reference is a documented deviation in `docs/deferred.md`, not
-an expectation. `expected/*.csv` are generated human-readable views. The
-`tools/sqlserver-baseline` console app creates the `flex_odbc_test` database
-from the source CSVs, loads them, runs each case's `# query:` line through the
-installed SQL Server ODBC driver, and rewrites both artifacts. It is a local
-development step, not part of CI. To add a case, create
-`expected/<case>.csv` with `# name:` and `# query:` lines and re-capture.
+an expectation. It is `schemaVersion: 2`: each column carries the
+`SQLDescribeCol` metadata (`typeCode`, `columnSize`, `decimalDigits`,
+`nullable`), a JSON `null` cell is `SQL_NULL_DATA`, and a case may set
+`readAs: wchar`. `expected/*.csv` are generated human-readable views (a `NULL`
+token marks a NULL cell). The `tools/sqlserver-baseline` console app creates
+the `flex_odbc_test` database from the source CSVs, loads them, runs each
+case's `# query:` line through the installed SQL Server ODBC driver, and
+rewrites both artifacts. It is a local development step, not part of CI. To add
+a case, create `expected/<case>.csv` with `# name:`, `# query:`, and optionally
+`# readAs:` lines and re-capture.
 
 Function-level expectations follow the same rule: the reference decides
 behavior and SQLSTATEs, and the capture is the oracle only where the reference

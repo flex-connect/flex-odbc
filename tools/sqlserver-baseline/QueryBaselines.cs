@@ -8,11 +8,13 @@ namespace SqlServerBaseline;
 
 /// <summary>
 /// Captures the query cases through the ODBC API exactly as a host application
-/// would: execute with SQLExecDirect, describe the columns, fetch, and read
-/// every cell with SQLGetData(SQL_C_CHAR) part reads. The expected text is the
-/// driver's own canonical conversion, not a .NET client-side re-formatting, so
-/// bit values read <c>"0"</c>/<c>"1"</c> and timestamps read
-/// <c>YYYY-MM-DD HH:MM:SS[.f...]</c>.
+/// would: execute with SQLExecDirect, describe every result column with
+/// SQLDescribeCol, fetch, and read every cell with SQLGetData part reads
+/// (SQL_C_CHAR, or SQL_C_WCHAR for a case authored with <c># readAs: wchar</c>).
+/// A NULL cell is written as JSON null and rendered as a <c>NULL</c> token in
+/// the CSV view. The expected text is the driver's own canonical conversion,
+/// not a .NET client-side re-formatting, so bit values read <c>"0"</c>/<c>"1"</c>
+/// and timestamps read <c>YYYY-MM-DD HH:MM:SS[.f...]</c>.
 /// </summary>
 internal static class QueryBaselines
 {
@@ -20,8 +22,15 @@ internal static class QueryBaselines
     private const int ConnectionStringBufferLength = 1024;
     private const int NameBufferLength = 256;
 
+    /// <summary>The query document's tool tag; it names the v2 typed shape.</summary>
+    private const string QueryTool = "sqlserver-baseline/2";
+
+    /// <summary>How the CSV view renders a NULL cell so it cannot read as text.</summary>
+    private const string NullCellText = "NULL";
+
     private static readonly Regex QueryPattern = new(@"^#\s*query:\s*(.+)$", RegexOptions.Compiled);
     private static readonly Regex NamePattern = new(@"^#\s*name:\s*(.+)$", RegexOptions.Compiled);
+    private static readonly Regex ReadAsPattern = new(@"^#\s*readAs:\s*(.+)$", RegexOptions.Compiled);
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -92,9 +101,23 @@ internal static class QueryBaselines
                 cases.Add(Update(connection, file, csvPath));
             }
 
+            // Copy the shared capture metadata and retag this document: the
+            // function baseline keeps sqlserver-baseline/1, the v2 query shape
+            // is sqlserver-baseline/2.
+            CapturedWith queryCapturedWith = new()
+            {
+                Tool = QueryTool,
+                Driver = capturedWith.Driver,
+                DriverVersion = capturedWith.DriverVersion,
+                DbmsName = capturedWith.DbmsName,
+                DbmsVersion = capturedWith.DbmsVersion,
+                Server = capturedWith.Server,
+                Database = capturedWith.Database,
+                OdbcVersion = capturedWith.OdbcVersion,
+            };
             QueryBaselineDocument document = new()
             {
-                CapturedWith = capturedWith,
+                CapturedWith = queryCapturedWith,
                 Cases = cases,
             };
             string json = JsonSerializer.Serialize(document, JsonOptions).Replace("\r\n", "\n");
@@ -129,10 +152,11 @@ internal static class QueryBaselines
     {
         string[] lines = File.ReadAllLines(path);
 
-        // Leading '# name:' / '# query:' metadata lines are authoring input and
-        // are preserved verbatim in the rewritten CSV.
+        // Leading '# name:' / '# query:' / '# readAs:' metadata lines are
+        // authoring input and are preserved verbatim in the rewritten CSV.
         string? name = null;
         string? sql = null;
+        string? readAs = null;
         int metadataCount = 0;
         for (; metadataCount < lines.Length; metadataCount++)
         {
@@ -151,12 +175,22 @@ internal static class QueryBaselines
             {
                 sql = queryMatch.Groups[1].Value.Trim();
             }
+            Match readAsMatch = ReadAsPattern.Match(line);
+            if (readAsMatch.Success)
+            {
+                readAs = readAsMatch.Groups[1].Value.Trim().ToLowerInvariant();
+            }
         }
 
         if (string.IsNullOrEmpty(sql))
         {
             throw new InvalidOperationException(
                 $"{path}: leading metadata must include '# query: <sql>'.");
+        }
+        if (readAs is not null && readAs is not ("char" or "wchar"))
+        {
+            throw new InvalidOperationException(
+                $"{path}: '# readAs:' must be 'char' or 'wchar', not '{readAs}'.");
         }
         name = string.IsNullOrEmpty(name)
             ? Path.GetFileNameWithoutExtension(path)
@@ -172,17 +206,21 @@ internal static class QueryBaselines
             ExecDirect(statement, sql);
 
             short columnCount = NumResultCols(statement);
-            List<string> header = new(columnCount);
+            List<QueryColumnRecord> columns = new(columnCount);
             for (int index = 0; index < columnCount; index++)
             {
-                header.Add(DescribeColumnName(statement, checked((ushort)(index + 1))));
+                columns.Add(DescribeColumn(
+                    statement,
+                    checked((ushort)(index + 1)),
+                    name,
+                    checked((ushort)(index + 1))));
             }
-            foreach (string columnName in header)
+            foreach (QueryColumnRecord column in columns)
             {
-                Validate(path, "column name", columnName);
+                Validate(path, "column name", column.Name);
             }
 
-            List<List<string>> rows = new();
+            List<List<string?>> rows = new();
             while (true)
             {
                 short rc = Odbc.SQLFetch(statement);
@@ -195,32 +233,28 @@ internal static class QueryBaselines
                     throw Failure("SQLFetch", rc, Odbc.SQL_HANDLE_STMT, statement);
                 }
 
-                List<string> cells = new(columnCount);
+                List<string?> cells = new(columnCount);
                 for (int index = 0; index < columnCount; index++)
                 {
                     string? cell = GetDataText(
                         statement,
                         checked((ushort)(index + 1)),
                         name,
-                        checked((ushort)(index + 1)));
-                    if (cell is null)
+                        checked((ushort)(index + 1)),
+                        readAs == "wchar");
+                    if (cell is not null)
                     {
-                        throw new InvalidOperationException(
-                            $"{Path.GetFileName(path)}: case '{name}' returned a NULL cell in "
-                            + $"column {index + 1}; the fixture query cases have no NULLs");
+                        Validate(path, "cell", cell);
                     }
                     cells.Add(cell);
-                }
-                foreach (string cell in cells)
-                {
-                    Validate(path, "cell", cell);
                 }
                 rows.Add(cells);
             }
 
             List<string> output = lines.Take(metadataCount).ToList();
-            output.Add(string.Join(",", header));
-            output.AddRange(rows.Select(cells => string.Join(",", cells)));
+            output.Add(string.Join(",", columns.Select(column => column.Name)));
+            output.AddRange(rows.Select(
+                cells => string.Join(",", cells.Select(cell => cell ?? NullCellText))));
             string? csvDirectory = Path.GetDirectoryName(Path.GetFullPath(csvOutputPath));
             if (!string.IsNullOrEmpty(csvDirectory))
             {
@@ -235,7 +269,8 @@ internal static class QueryBaselines
                 Name = name,
                 Sql = sql,
                 Ordered = true,
-                Columns = header,
+                ReadAs = readAs,
+                Columns = columns,
                 Rows = rows,
             };
         }
@@ -249,15 +284,20 @@ internal static class QueryBaselines
     }
 
     /// <summary>
-    /// Read one cell as canonical SQL_C_CHAR text, repeating the call for each
-    /// truncated part (`SQL_SUCCESS_WITH_INFO` / `01004`) and concatenating.
+    /// Read one cell as canonical text, repeating the call for each truncated
+    /// part (`SQL_SUCCESS_WITH_INFO` / `01004`) and concatenating. A
+    /// <paramref name="wide"/> read uses <c>SQL_C_WCHAR</c> and decodes each
+    /// UTF-16LE part; otherwise it is the ANSI <c>SQL_C_CHAR</c> path. A NULL
+    /// cell returns null.
     /// </summary>
     private static string? GetDataText(
         IntPtr statement,
         ushort column,
         string caseName,
-        ushort columnNumber)
+        ushort columnNumber,
+        bool wide)
     {
+        short targetType = wide ? Odbc.SQL_C_WCHAR : Odbc.SQL_C_CHAR;
         IntPtr buffer = Marshal.AllocHGlobal(CellBufferLength);
         try
         {
@@ -267,7 +307,7 @@ internal static class QueryBaselines
                 short rc = Odbc.SQLGetData(
                     statement,
                     column,
-                    Odbc.SQL_C_CHAR,
+                    targetType,
                     buffer,
                     CellBufferLength,
                     out nint indicator);
@@ -280,7 +320,9 @@ internal static class QueryBaselines
 
                     byte[] bytes = new byte[CellBufferLength];
                     Marshal.Copy(buffer, bytes, 0, CellBufferLength);
-                    text.Append(AnsiCodePage.Decode(bytes, CellBufferLength));
+                    text.Append(wide
+                        ? DecodeWcharPart(bytes)
+                        : AnsiCodePage.Decode(bytes, CellBufferLength));
 
                     if (rc == Odbc.SQL_SUCCESS)
                     {
@@ -311,7 +353,26 @@ internal static class QueryBaselines
         }
     }
 
-    private static string DescribeColumnName(IntPtr statement, ushort column)
+    /// <summary>Decode one SQL_C_WCHAR part up to the first NUL code unit.</summary>
+    private static string DecodeWcharPart(byte[] bytes)
+    {
+        int units = bytes.Length / 2;
+        for (int index = 0; index < units; index++)
+        {
+            if (bytes[2 * index] == 0 && bytes[(2 * index) + 1] == 0)
+            {
+                units = index;
+                break;
+            }
+        }
+        return Encoding.Unicode.GetString(bytes, 0, units * 2);
+    }
+
+    private static QueryColumnRecord DescribeColumn(
+        IntPtr statement,
+        ushort column,
+        string caseName,
+        ushort columnNumber)
     {
         byte[] name = new byte[NameBufferLength];
         short rc = Odbc.SQLDescribeCol(
@@ -320,15 +381,28 @@ internal static class QueryBaselines
             name,
             (short)name.Length,
             out short nameLength,
-            out _,
-            out _,
-            out _,
-            out _);
+            out short dataType,
+            out nuint columnSize,
+            out short decimalDigits,
+            out short nullable);
         if (rc != Odbc.SQL_SUCCESS && rc != Odbc.SQL_SUCCESS_WITH_INFO)
         {
             throw Failure("SQLDescribeCol", rc, Odbc.SQL_HANDLE_STMT, statement);
         }
-        return AnsiCodePage.Decode(name, nameLength);
+        if (nullable != Odbc.SQL_NO_NULLS && nullable != Odbc.SQL_NULLABLE)
+        {
+            throw new InvalidOperationException(
+                $"case '{caseName}' column {columnNumber}: SQLDescribeCol reported nullable "
+                + $"{nullable}; the v2 fixture can only express SQL_NO_NULLS or SQL_NULLABLE");
+        }
+        return new QueryColumnRecord
+        {
+            Name = AnsiCodePage.Decode(name, nameLength),
+            TypeCode = dataType,
+            ColumnSize = checked((ulong)columnSize),
+            DecimalDigits = decimalDigits,
+            Nullable = nullable == Odbc.SQL_NULLABLE,
+        };
     }
 
     private static short NumResultCols(IntPtr statement)

@@ -1,0 +1,5 @@
+# name: unicode_wchar
+# readAs: wchar
+# query: select N'caf' + NCHAR(233) as accented_text, N'hi' + NCHAR(55357) + NCHAR(56832) as emoji_text
+accented_text,emoji_text
+café,hi😀

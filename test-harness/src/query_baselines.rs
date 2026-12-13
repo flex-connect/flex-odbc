@@ -1,6 +1,6 @@
 //! Query baselines and expected-result validation.
 //!
-//! `tools/sqlserver-baseline` captures three query cases and writes
+//! `tools/sqlserver-baseline` captures the query cases and writes
 //! `test-data/expected/query-baselines.json` alongside the human-readable
 //! `test-data/expected/*.csv` views. This module loads the JSON oracle; it does
 //! not parse CSV. The samples read the **source** files
@@ -517,7 +517,7 @@ mod tests {
     #[test]
     fn checked_in_baselines_load_with_the_expected_cases() {
         let cases = query_cases().expect("query baselines load");
-        assert_eq!(cases.len(), 3);
+        assert_eq!(cases.len(), 8);
 
         let by_name = |name: &str| {
             cases
@@ -529,7 +529,6 @@ mod tests {
         let country = by_name("country_revenue");
         assert_eq!(country.columns.len(), 2);
         assert_eq!(country.expected.len(), 4);
-        assert!(country.sql.contains("group by c.country"));
 
         let customers = by_name("customer_types");
         assert_eq!(customers.columns.len(), 7);
@@ -542,21 +541,31 @@ mod tests {
         for case in &cases {
             assert!(!case.sql.trim().is_empty(), "{} has no sql", case.name);
             assert!(case.ordered, "{} should preserve capture order", case.name);
-            assert_eq!(case.read_as, ReadMode::Char, "{} readAs", case.name);
             assert!(case.parameters.is_empty(), "{} parameters", case.name);
             assert!(
-                case.columns.iter().all(|column| column.metadata.is_none()),
-                "{} should have no v2 metadata",
-                case.name
-            );
-            assert!(
-                case.expected
-                    .iter()
-                    .all(|row| row.iter().all(Option::is_some)),
-                "{} should have no NULL cells",
+                case.columns.iter().all(|column| column.metadata.is_some()),
+                "{} should carry v2 metadata",
                 case.name
             );
         }
+
+        let scalar = by_name("scalar_edge_values");
+        assert!(
+            scalar
+                .expected
+                .iter()
+                .any(|row| row.iter().any(Option::is_none)),
+            "scalar_edge_values should exercise NULL cells"
+        );
+
+        let unicode = by_name("unicode_wchar");
+        assert_eq!(unicode.read_as, ReadMode::Wchar);
+
+        let many = by_name("many_rows");
+        assert_eq!(many.expected.len(), 120);
+
+        let empty = by_name("empty_result");
+        assert!(empty.expected.is_empty());
     }
 
     #[test]
@@ -566,7 +575,7 @@ mod tests {
             &std::fs::read_to_string(query_baselines_path()).expect("baseline text"),
         )
         .expect("text loads");
-        assert_eq!(from_path.len(), 3);
+        assert_eq!(from_path.len(), 8);
         assert_eq!(from_path, from_text);
     }
 

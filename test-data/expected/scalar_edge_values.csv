@@ -1,0 +1,4 @@
+# name: scalar_edge_values
+# query: select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast('' as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as float) as double_zero, cast(null as float) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, cast('2024-01-02 03:04:05.123' as datetime) as ts_value, cast(null as datetime) as ts_null
+int_min,int_max,int_zero,int_null,text_empty,text_null,decimal_value,decimal_null,double_zero,double_null,bit_true,bit_null,ts_value,ts_null
+-2147483648,2147483647,0,NULL,,NULL,12345.67,NULL,0.0,NULL,1,NULL,2024-01-02 03:04:05.123,NULL

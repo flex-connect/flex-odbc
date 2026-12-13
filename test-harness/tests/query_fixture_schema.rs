@@ -98,9 +98,25 @@ fn option_rows(rows: &[&[Option<&str>]]) -> Vec<Vec<Option<String>>> {
 }
 
 #[test]
-fn checked_in_v1_baseline_loads_with_three_cases_and_no_metadata() {
-    let cases = query_cases().expect("checked-in v1 baseline loads");
-    assert_eq!(cases.len(), 3, "unexpected golden query set");
+fn checked_in_v2_baseline_loads_with_the_edge_case_matrix() {
+    let cases = query_cases().expect("checked-in v2 baseline loads");
+    assert_eq!(cases.len(), 8, "unexpected golden query set");
+
+    let mut names: Vec<&str> = cases.iter().map(|case| case.name.as_str()).collect();
+    names.sort_unstable();
+    assert_eq!(
+        names,
+        vec![
+            "country_revenue",
+            "customer_types",
+            "empty_result",
+            "many_rows",
+            "order_types",
+            "scalar_edge_values",
+            "unicode_wchar",
+            "wide_text",
+        ]
+    );
 
     let by_name = |name: &str| {
         cases
@@ -122,27 +138,127 @@ fn checked_in_v1_baseline_loads_with_three_cases_and_no_metadata() {
     assert_eq!(orders.expected.len(), 7);
 
     for case in &cases {
-        assert_eq!(case.read_as, ReadMode::Char, "{} readAs", case.name);
+        assert!(case.ordered, "{} should preserve capture order", case.name);
         assert!(case.parameters.is_empty(), "{} parameters", case.name);
         assert!(
-            case.columns.iter().all(|column| column.metadata.is_none()),
-            "{} should have no v2 metadata",
+            case.columns.iter().all(|column| column.metadata.is_some()),
+            "{} should carry v2 metadata on every column",
             case.name
         );
-        assert!(
-            case.expected
-                .iter()
-                .all(|row| row.iter().all(|cell| cell.is_some())),
-            "{} should have no NULL cells",
-            case.name
-        );
+        let expected_read = if case.name == "unicode_wchar" {
+            ReadMode::Wchar
+        } else {
+            ReadMode::Char
+        };
+        assert_eq!(case.read_as, expected_read, "{} readAs", case.name);
+    }
+
+    // scalar_edge_values: NULL / min / max / zero / empty in one row.
+    let scalar = by_name("scalar_edge_values");
+    assert_eq!(scalar.columns.len(), 14);
+    assert_eq!(scalar.expected.len(), 1);
+    let row = &scalar.expected[0];
+    assert_eq!(row[0], Some("-2147483648".to_owned()));
+    assert_eq!(row[1], Some("2147483647".to_owned()));
+    assert_eq!(row[2], Some("0".to_owned()));
+    assert_eq!(row[3], None);
+    assert_eq!(row[4], Some(String::new()), "empty text cell");
+    assert_eq!(row[5], None);
+    assert_eq!(row[6], Some("12345.67".to_owned()));
+    assert_eq!(row[7], None);
+    assert_eq!(row[8], Some("0.0".to_owned()));
+    assert_eq!(row[9], None);
+    assert_eq!(row[10], Some("1".to_owned()));
+    assert_eq!(row[11], None);
+    assert_eq!(row[12], Some("2024-01-02 03:04:05.123".to_owned()));
+    assert_eq!(row[13], None);
+    let type_codes: Vec<i16> = scalar
+        .columns
+        .iter()
+        .map(|column| column.metadata.as_ref().expect("metadata").type_code)
+        .collect();
+    assert_eq!(
+        type_codes,
+        vec![4, 4, 4, 4, 12, 12, 3, 3, 6, 6, -7, -7, 93, 93],
+        "integer, text, decimal, double, bit, timestamp"
+    );
+
+    // wide_text: a char read over the 256-byte part boundary with a non-ASCII
+    // character that the active code page can carry.
+    let wide = by_name("wide_text");
+    assert_eq!(wide.columns.len(), 2);
+    let long_text = wide.expected[0][0].as_deref().expect("long text");
+    assert!(
+        long_text.len() > 256,
+        "wide_text must force a 01004 part read"
+    );
+    let accented = wide.expected[0][1].as_deref().expect("accented text");
+    assert!(
+        accented.chars().any(|character| !character.is_ascii()),
+        "wide_text needs a non-ASCII value"
+    );
+
+    // unicode_wchar: SQL_C_WCHAR read of accented and emoji text.
+    let unicode = by_name("unicode_wchar");
+    assert_eq!(unicode.read_as, ReadMode::Wchar);
+    assert_eq!(unicode.columns.len(), 2);
+    assert!(
+        unicode.expected[0]
+            .iter()
+            .all(|cell| cell.as_deref().is_some_and(|text| !text.is_ascii())),
+        "unicode_wchar needs non-ASCII text in every cell"
+    );
+
+    // many_rows: deterministic 120 rows, past PAGE_SIZE = 100.
+    let many = by_name("many_rows");
+    assert_eq!(many.expected.len(), 120);
+    assert_eq!(many.expected[0][0], Some("1".to_owned()));
+    assert_eq!(many.expected[119][0], Some("120".to_owned()));
+    assert_eq!(many.expected[119][1], Some("240".to_owned()));
+
+    // empty_result: a real three-column schema with zero rows.
+    let empty = by_name("empty_result");
+    assert_eq!(empty.columns.len(), 3);
+    assert!(empty.expected.is_empty());
+}
+
+#[test]
+fn checked_in_document_is_v2_with_metadata_for_every_case() {
+    let text = std::fs::read_to_string(query_baselines_path()).expect("baseline text");
+    let document: Value = serde_json::from_str(&text).expect("baseline JSON");
+    assert_eq!(document["schemaVersion"], json!(2));
+    assert_eq!(
+        document["capturedWith"]["tool"],
+        json!("sqlserver-baseline/2")
+    );
+
+    let cases = document["cases"].as_array().expect("cases array");
+    assert_eq!(cases.len(), 8);
+    for case in cases {
+        let columns = case["columns"].as_array().expect("column array");
+        assert!(!columns.is_empty());
+        for column in columns {
+            for field in [
+                "name",
+                "typeCode",
+                "columnSize",
+                "decimalDigits",
+                "nullable",
+            ] {
+                assert!(
+                    column.get(field).is_some(),
+                    "case {:?} is missing column field {field}",
+                    case["name"]
+                );
+            }
+        }
     }
 }
 
 #[test]
-fn load_query_cases_reads_the_checked_in_v1_path() {
+fn load_query_cases_reads_the_checked_in_v2_path() {
     let cases = load_query_cases(&query_baselines_path()).expect("checked-in path loads");
-    assert_eq!(cases.len(), 3);
+    assert_eq!(cases.len(), 8);
 }
 
 #[test]

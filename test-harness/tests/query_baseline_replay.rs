@@ -13,11 +13,22 @@ fn golden_queries_against_the_mock() {
     )));
 
     let cases = query_baselines::query_cases().expect("query baselines load");
-    assert_eq!(cases.len(), 3, "unexpected golden query set");
-    assert!(
-        cases.iter().any(|case| case.name == "country_revenue"),
-        "the golden set is missing country_revenue"
-    );
+    assert_eq!(cases.len(), 8, "unexpected golden query set");
+    for name in [
+        "country_revenue",
+        "customer_types",
+        "empty_result",
+        "many_rows",
+        "order_types",
+        "scalar_edge_values",
+        "unicode_wchar",
+        "wide_text",
+    ] {
+        assert!(
+            cases.iter().any(|case| case.name == name),
+            "the golden set is missing {name}"
+        );
+    }
 
     let outcomes = query_baseline_replay::run_query_cases(&LibraryDriver::default(), &cases);
     assert_eq!(outcomes.len(), cases.len());

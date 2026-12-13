@@ -22,8 +22,9 @@ dotnet run --project tools\sqlserver-baseline -c Release -- all
 - `load` — create the database, recreate `dbo.customers`/`dbo.orders`, and load
   the source CSVs.
 - `queries` — load, then rewrite `test-data/expected/*.csv` and
-  `query-baselines.json` from each case's `# name:` / `# query:` lines. The
-  JSON is the machine oracle; the CSVs are human-readable views.
+  `query-baselines.json` from each case's `# name:` / `# query:` / optional
+  `# readAs:` lines. The JSON is the machine oracle; the CSVs are
+  human-readable views.
 - `functions` — load, then capture
   `test-data/expected/function-baselines.json`.
 - `all` — load once, then run both captures.
@@ -108,27 +109,44 @@ A step may also carry `nativeError`, `message`, `diagnostics`, and `result`
 `match` names the fields the harness asserts; everything else is reference
 material, because SQL Server message text and native errors are not portable.
 
-The `queries` command writes `query-baselines.json`, the machine oracle the
-harness reads:
+The `queries` command writes `query-baselines.json` (`schemaVersion: 2`), the
+machine oracle the harness reads:
 
 ```json
 {
-  "schemaVersion": 1,
-  "capturedWith": { "tool": "sqlserver-baseline/1", "driver": "..." },
+  "schemaVersion": 2,
+  "capturedWith": { "tool": "sqlserver-baseline/2", "driver": "..." },
   "cases": [
     {
       "name": "country_revenue",
       "sql": "select c.country, sum(o.revenue) as revenue ...",
       "ordered": true,
-      "columns": ["country", "revenue"],
+      "columns": [
+        { "name": "country", "typeCode": 12, "columnSize": 2,
+          "decimalDigits": 0, "nullable": false },
+        { "name": "revenue", "typeCode": 3, "columnSize": 38,
+          "decimalDigits": 2, "nullable": true }
+      ],
       "rows": [["CA", "50.25"], ["DE", "300.00"]]
     }
   ]
 }
 ```
 
-Rows use the same `FormatCell` text as the CSV views. Both artifacts come from
-one capture; never hand-edit either.
+- Every column object carries the `SQLDescribeCol` fields the harness asserts:
+  `name`, `typeCode`, `columnSize`, `decimalDigits`, and `nullable`
+  (`SQL_NO_NULLS`/`SQL_NULLABLE` as a boolean).
+- `readAs` (`"char"` or `"wchar"`) is copied from the case's optional
+  `# readAs:` line and omitted when unauthored; the loader defaults to `char`.
+  A `wchar` case is captured with `SQLGetData(SQL_C_WCHAR)` and decoded as
+  UTF-16LE.
+- A JSON `null` cell is `SQL_NULL_DATA`; the CSV view renders it as the
+  `NULL` token so it cannot be read as text. Rows use the same canonical text
+  as before for non-NULL cells.
+- `ordered` is always `true`: the SQL text fixes the order.
+- Both artifacts come from one capture; the `# name:` / `# query:` /
+  `# readAs:` lines are preserved verbatim and the rows below the header are
+  generated. Never hand-edit `query-baselines.json` or the CSV rows.
 
 Adding a flex/portable scenario also changes the harness's pinned replayable
 set (`replayable_scenarios_are_the_expected_set` in

@@ -59,7 +59,7 @@ internal sealed class DiagRecord
 /// <summary>Captured query cases and their expected result rows.</summary>
 internal sealed class QueryBaselineDocument
 {
-    public int SchemaVersion { get; set; } = 1;
+    public int SchemaVersion { get; set; } = 2;
     public CapturedWith CapturedWith { get; set; } = new();
     public List<QueryCaseRecord> Cases { get; set; } = new();
 }
@@ -70,6 +70,19 @@ internal sealed class QueryCaseRecord
     public string Name { get; set; } = "";
     public string Sql { get; set; } = "";
     public bool Ordered { get; set; } = true;
-    public List<string> Columns { get; set; } = new();
-    public List<List<string>> Rows { get; set; } = new();
+    /// <summary>Authoring <c># readAs:</c>; null means the schema default (char).</summary>
+    public string? ReadAs { get; set; }
+    public List<QueryColumnRecord> Columns { get; set; } = new();
+    /// <summary>A null element is a SQL_NULL_DATA cell.</summary>
+    public List<List<string?>> Rows { get; set; } = new();
+}
+
+/// <summary>One result column and the SQLDescribeCol metadata to assert.</summary>
+internal sealed class QueryColumnRecord
+{
+    public string Name { get; set; } = "";
+    public short TypeCode { get; set; }
+    public ulong ColumnSize { get; set; }
+    public short DecimalDigits { get; set; }
+    public bool Nullable { get; set; }
 }

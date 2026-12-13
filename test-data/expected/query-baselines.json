@@ -1,9 +1,9 @@
 {
-  "schemaVersion": 1,
+  "schemaVersion": 2,
   "capturedWith": {
-    "tool": "sqlserver-baseline/1",
-    "driver": "SQLSRV32.DLL",
-    "driverVersion": "10.00.26100",
+    "tool": "sqlserver-baseline/2",
+    "driver": "msodbcsql18.dll",
+    "driverVersion": "18.07.0001",
     "dbmsName": "Microsoft SQL Server",
     "dbmsVersion": "16.00.4245",
     "server": "localhost,1433",
@@ -16,8 +16,20 @@
       "sql": "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
       "ordered": true,
       "columns": [
-        "country",
-        "revenue"
+        {
+          "name": "country",
+          "typeCode": 12,
+          "columnSize": 2,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "revenue",
+          "typeCode": 3,
+          "columnSize": 38,
+          "decimalDigits": 2,
+          "nullable": true
+        }
       ],
       "rows": [
         [
@@ -43,13 +55,55 @@
       "sql": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
       "ordered": true,
       "columns": [
-        "customer_id",
-        "name",
-        "country",
-        "created_at",
-        "credit_limit",
-        "active",
-        "rating"
+        {
+          "name": "customer_id",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "typeCode": -9,
+          "columnSize": 64,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "country",
+          "typeCode": 12,
+          "columnSize": 2,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "created_at",
+          "typeCode": 93,
+          "columnSize": 23,
+          "decimalDigits": 3,
+          "nullable": false
+        },
+        {
+          "name": "credit_limit",
+          "typeCode": 3,
+          "columnSize": 10,
+          "decimalDigits": 2,
+          "nullable": false
+        },
+        {
+          "name": "active",
+          "typeCode": -7,
+          "columnSize": 1,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "rating",
+          "typeCode": 6,
+          "columnSize": 53,
+          "decimalDigits": 0,
+          "nullable": false
+        }
       ],
       "rows": [
         [
@@ -109,17 +163,591 @@
       ]
     },
     {
+      "name": "empty_result",
+      "sql": "select customer_id, name, country from customers where 1 = 0",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "customer_id",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "name",
+          "typeCode": -9,
+          "columnSize": 64,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "country",
+          "typeCode": 12,
+          "columnSize": 2,
+          "decimalDigits": 0,
+          "nullable": false
+        }
+      ],
+      "rows": []
+    },
+    {
+      "name": "many_rows",
+      "sql": "with n as (select 1 as value union all select value \u002B 1 from n where value \u003C 120) select value, value * 2 as doubled from n order by value option (maxrecursion 0)",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "value",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "doubled",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": true
+        }
+      ],
+      "rows": [
+        [
+          "1",
+          "2"
+        ],
+        [
+          "2",
+          "4"
+        ],
+        [
+          "3",
+          "6"
+        ],
+        [
+          "4",
+          "8"
+        ],
+        [
+          "5",
+          "10"
+        ],
+        [
+          "6",
+          "12"
+        ],
+        [
+          "7",
+          "14"
+        ],
+        [
+          "8",
+          "16"
+        ],
+        [
+          "9",
+          "18"
+        ],
+        [
+          "10",
+          "20"
+        ],
+        [
+          "11",
+          "22"
+        ],
+        [
+          "12",
+          "24"
+        ],
+        [
+          "13",
+          "26"
+        ],
+        [
+          "14",
+          "28"
+        ],
+        [
+          "15",
+          "30"
+        ],
+        [
+          "16",
+          "32"
+        ],
+        [
+          "17",
+          "34"
+        ],
+        [
+          "18",
+          "36"
+        ],
+        [
+          "19",
+          "38"
+        ],
+        [
+          "20",
+          "40"
+        ],
+        [
+          "21",
+          "42"
+        ],
+        [
+          "22",
+          "44"
+        ],
+        [
+          "23",
+          "46"
+        ],
+        [
+          "24",
+          "48"
+        ],
+        [
+          "25",
+          "50"
+        ],
+        [
+          "26",
+          "52"
+        ],
+        [
+          "27",
+          "54"
+        ],
+        [
+          "28",
+          "56"
+        ],
+        [
+          "29",
+          "58"
+        ],
+        [
+          "30",
+          "60"
+        ],
+        [
+          "31",
+          "62"
+        ],
+        [
+          "32",
+          "64"
+        ],
+        [
+          "33",
+          "66"
+        ],
+        [
+          "34",
+          "68"
+        ],
+        [
+          "35",
+          "70"
+        ],
+        [
+          "36",
+          "72"
+        ],
+        [
+          "37",
+          "74"
+        ],
+        [
+          "38",
+          "76"
+        ],
+        [
+          "39",
+          "78"
+        ],
+        [
+          "40",
+          "80"
+        ],
+        [
+          "41",
+          "82"
+        ],
+        [
+          "42",
+          "84"
+        ],
+        [
+          "43",
+          "86"
+        ],
+        [
+          "44",
+          "88"
+        ],
+        [
+          "45",
+          "90"
+        ],
+        [
+          "46",
+          "92"
+        ],
+        [
+          "47",
+          "94"
+        ],
+        [
+          "48",
+          "96"
+        ],
+        [
+          "49",
+          "98"
+        ],
+        [
+          "50",
+          "100"
+        ],
+        [
+          "51",
+          "102"
+        ],
+        [
+          "52",
+          "104"
+        ],
+        [
+          "53",
+          "106"
+        ],
+        [
+          "54",
+          "108"
+        ],
+        [
+          "55",
+          "110"
+        ],
+        [
+          "56",
+          "112"
+        ],
+        [
+          "57",
+          "114"
+        ],
+        [
+          "58",
+          "116"
+        ],
+        [
+          "59",
+          "118"
+        ],
+        [
+          "60",
+          "120"
+        ],
+        [
+          "61",
+          "122"
+        ],
+        [
+          "62",
+          "124"
+        ],
+        [
+          "63",
+          "126"
+        ],
+        [
+          "64",
+          "128"
+        ],
+        [
+          "65",
+          "130"
+        ],
+        [
+          "66",
+          "132"
+        ],
+        [
+          "67",
+          "134"
+        ],
+        [
+          "68",
+          "136"
+        ],
+        [
+          "69",
+          "138"
+        ],
+        [
+          "70",
+          "140"
+        ],
+        [
+          "71",
+          "142"
+        ],
+        [
+          "72",
+          "144"
+        ],
+        [
+          "73",
+          "146"
+        ],
+        [
+          "74",
+          "148"
+        ],
+        [
+          "75",
+          "150"
+        ],
+        [
+          "76",
+          "152"
+        ],
+        [
+          "77",
+          "154"
+        ],
+        [
+          "78",
+          "156"
+        ],
+        [
+          "79",
+          "158"
+        ],
+        [
+          "80",
+          "160"
+        ],
+        [
+          "81",
+          "162"
+        ],
+        [
+          "82",
+          "164"
+        ],
+        [
+          "83",
+          "166"
+        ],
+        [
+          "84",
+          "168"
+        ],
+        [
+          "85",
+          "170"
+        ],
+        [
+          "86",
+          "172"
+        ],
+        [
+          "87",
+          "174"
+        ],
+        [
+          "88",
+          "176"
+        ],
+        [
+          "89",
+          "178"
+        ],
+        [
+          "90",
+          "180"
+        ],
+        [
+          "91",
+          "182"
+        ],
+        [
+          "92",
+          "184"
+        ],
+        [
+          "93",
+          "186"
+        ],
+        [
+          "94",
+          "188"
+        ],
+        [
+          "95",
+          "190"
+        ],
+        [
+          "96",
+          "192"
+        ],
+        [
+          "97",
+          "194"
+        ],
+        [
+          "98",
+          "196"
+        ],
+        [
+          "99",
+          "198"
+        ],
+        [
+          "100",
+          "200"
+        ],
+        [
+          "101",
+          "202"
+        ],
+        [
+          "102",
+          "204"
+        ],
+        [
+          "103",
+          "206"
+        ],
+        [
+          "104",
+          "208"
+        ],
+        [
+          "105",
+          "210"
+        ],
+        [
+          "106",
+          "212"
+        ],
+        [
+          "107",
+          "214"
+        ],
+        [
+          "108",
+          "216"
+        ],
+        [
+          "109",
+          "218"
+        ],
+        [
+          "110",
+          "220"
+        ],
+        [
+          "111",
+          "222"
+        ],
+        [
+          "112",
+          "224"
+        ],
+        [
+          "113",
+          "226"
+        ],
+        [
+          "114",
+          "228"
+        ],
+        [
+          "115",
+          "230"
+        ],
+        [
+          "116",
+          "232"
+        ],
+        [
+          "117",
+          "234"
+        ],
+        [
+          "118",
+          "236"
+        ],
+        [
+          "119",
+          "238"
+        ],
+        [
+          "120",
+          "240"
+        ]
+      ]
+    },
+    {
       "name": "order_types",
       "sql": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id",
       "ordered": true,
       "columns": [
-        "order_id",
-        "customer_id",
-        "revenue",
-        "order_ts",
-        "discount_rate",
-        "quantity",
-        "paid"
+        {
+          "name": "order_id",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "customer_id",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "revenue",
+          "typeCode": 3,
+          "columnSize": 10,
+          "decimalDigits": 2,
+          "nullable": false
+        },
+        {
+          "name": "order_ts",
+          "typeCode": 93,
+          "columnSize": 23,
+          "decimalDigits": 3,
+          "nullable": false
+        },
+        {
+          "name": "discount_rate",
+          "typeCode": 6,
+          "columnSize": 53,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "quantity",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": false
+        },
+        {
+          "name": "paid",
+          "typeCode": -7,
+          "columnSize": 1,
+          "decimalDigits": 0,
+          "nullable": false
+        }
       ],
       "rows": [
         [
@@ -184,6 +812,184 @@
           "0.0",
           "1",
           "1"
+        ]
+      ]
+    },
+    {
+      "name": "scalar_edge_values",
+      "sql": "select cast(-2147483648 as int) as int_min, cast(2147483647 as int) as int_max, cast(0 as int) as int_zero, cast(null as int) as int_null, cast(\u0027\u0027 as varchar(10)) as text_empty, cast(null as varchar(10)) as text_null, cast(12345.67 as decimal(10,2)) as decimal_value, cast(null as decimal(10,2)) as decimal_null, cast(0.0 as float) as double_zero, cast(null as float) as double_null, cast(1 as bit) as bit_true, cast(null as bit) as bit_null, cast(\u00272024-01-02 03:04:05.123\u0027 as datetime) as ts_value, cast(null as datetime) as ts_null",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "int_min",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "int_max",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "int_zero",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "int_null",
+          "typeCode": 4,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "text_empty",
+          "typeCode": 12,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "text_null",
+          "typeCode": 12,
+          "columnSize": 10,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "decimal_value",
+          "typeCode": 3,
+          "columnSize": 10,
+          "decimalDigits": 2,
+          "nullable": true
+        },
+        {
+          "name": "decimal_null",
+          "typeCode": 3,
+          "columnSize": 10,
+          "decimalDigits": 2,
+          "nullable": true
+        },
+        {
+          "name": "double_zero",
+          "typeCode": 6,
+          "columnSize": 53,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "double_null",
+          "typeCode": 6,
+          "columnSize": 53,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "bit_true",
+          "typeCode": -7,
+          "columnSize": 1,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "bit_null",
+          "typeCode": -7,
+          "columnSize": 1,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "ts_value",
+          "typeCode": 93,
+          "columnSize": 23,
+          "decimalDigits": 3,
+          "nullable": true
+        },
+        {
+          "name": "ts_null",
+          "typeCode": 93,
+          "columnSize": 23,
+          "decimalDigits": 3,
+          "nullable": true
+        }
+      ],
+      "rows": [
+        [
+          "-2147483648",
+          "2147483647",
+          "0",
+          null,
+          "",
+          null,
+          "12345.67",
+          null,
+          "0.0",
+          null,
+          "1",
+          null,
+          "2024-01-02 03:04:05.123",
+          null
+        ]
+      ]
+    },
+    {
+      "name": "unicode_wchar",
+      "sql": "select N\u0027caf\u0027 \u002B NCHAR(233) as accented_text, N\u0027hi\u0027 \u002B NCHAR(55357) \u002B NCHAR(56832) as emoji_text",
+      "ordered": true,
+      "readAs": "wchar",
+      "columns": [
+        {
+          "name": "accented_text",
+          "typeCode": -9,
+          "columnSize": 4,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "emoji_text",
+          "typeCode": -9,
+          "columnSize": 4,
+          "decimalDigits": 0,
+          "nullable": true
+        }
+      ],
+      "rows": [
+        [
+          "caf\u00E9",
+          "hi\uD83D\uDE00"
+        ]
+      ]
+    },
+    {
+      "name": "wide_text",
+      "sql": "select replicate(\u0027abcdefghij\u0027, 30) as long_text, N\u0027caf\u0027 \u002B NCHAR(233) as accented_text",
+      "ordered": true,
+      "columns": [
+        {
+          "name": "long_text",
+          "typeCode": 12,
+          "columnSize": 300,
+          "decimalDigits": 0,
+          "nullable": true
+        },
+        {
+          "name": "accented_text",
+          "typeCode": -9,
+          "columnSize": 4,
+          "decimalDigits": 0,
+          "nullable": true
+        }
+      ],
+      "rows": [
+        [
+          "abcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghijabcdefghij",
+          "caf\u00E9"
         ]
       ]
     }
