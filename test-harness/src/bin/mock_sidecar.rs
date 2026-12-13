@@ -5,7 +5,16 @@
 //! gRPC service, with all logging on stderr.
 //!
 //! Behaviour is driven by environment variables:
-//! - `MOCK_SIDECAR_MODE=ok|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//! - `MOCK_SIDECAR_MODE=ok|bench|bench-floor|fail|exec-fail|exec-no-data|exec-success-with-info|exec-success-with-info-affected|exec-affected-rows-overflow|execute-fail|execute-no-data|prepare-fail|tables-fail|columns-fail|primary-keys-fail|statistics-fail|procedures-fail|table-privileges-fail|column-privileges-fail|procedure-columns-fail|tables-no-result|tables-no-result-with-info|columns-no-result|columns-no-result-with-info|tables-no-page|columns-no-page|wrong-request-id|no-response-body|alloc-env-fail|bad-version|die-after-env|die-after-connect|die-after-prepare|die-after-execute|more-results-fail|more-results-wrong-body|more-results-empty|free-stmt-fail|free-cursor-fail|fetch-batches|exec-malformed-cell|columns-batches|get-info-fail|get-info-malformed|describe-param-malformed|exec-direct-wrong-body|fetch-wrong-body|fetch-success-no-page|disconnect-wrong-body|hang|hang-<operation>|slow|cancel-hang|cancel-exec-direct|cancel-execute|cancel-fetch|cancel-scan|no-output-parameters|connect-success-with-info|auth-none|auth-material-only|auth-config-only|auth-both|auth-config-empty|auth-config-fail|auth-config-malformed|auth-config-hang|auth-reject|auth-record|auth-refresh|auth-refresh-reject|auth-refresh-malformed|auth-refresh-closed|auth-refresh-hang|auth-refresh-cancel|auth-reject-no-refresh`
+//!
+//! The default is `ok`. `bench` clones a prebuilt `Result` and first `Page`
+//! (and the multi-page remainder) from a process cache keyed by the exact raw
+//! query text and effective page bound, instead of constructing them per
+//! request; the first request for each key builds the entry once. The cache
+//! covers only the single-statement, non-static query path: static-cursor,
+//! batch, DML, catalog, `get_info`, lifecycle, attribute, auth, cancel, and
+//! fault-mode replies keep the `ok` path. `bench-floor` is the null-result
+//! control: query-execution replies succeed with no result and no page.
 //!
 //! The `auth-refresh*` modes advertise `supports_auth_refresh` and reject the
 //! first post-connect data operation with `28000` (`MOCK_SIDECAR_AUTH_REJECT_COUNT`
@@ -108,7 +117,9 @@
 
 use std::collections::HashMap;
 use std::io::Write;
-use std::sync::OnceLock;
+#[cfg(test)]
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 use serde::Deserialize;
 
@@ -3535,6 +3546,87 @@ fn golden_page(
     Some(page)
 }
 
+/// The effective page bound `golden_page` uses: the request's `max_rows`, or
+/// the default when the request left it at zero.
+fn effective_page_bound(max_rows: u32) -> u32 {
+    if max_rows == 0 {
+        DEFAULT_PAGE_ROWS
+    } else {
+        max_rows
+    }
+}
+
+/// One prebuilt `bench` reply: the result metadata, the first page, and the
+/// remainder the fetch handler serves later, if the result spans more pages.
+#[derive(Clone)]
+struct BenchEntry {
+    result: ResultMeta,
+    page: Page,
+    remainder: Option<Page>,
+}
+
+/// Build the `bench` entry for one raw query text and effective page bound with
+/// the same `ok` builders: `demo_result` for the metadata, and the
+/// `golden_page` split plus `demo_page` fallback for the pages. Pure, so it
+/// never touches a session.
+fn build_bench_entry(query: &str, page_bound: u32) -> BenchEntry {
+    let result = demo_result(query);
+    let Some(case) = golden_case(query) else {
+        return BenchEntry {
+            result,
+            page: demo_page(query),
+            remainder: None,
+        };
+    };
+    let mut page = page_from_rows(case.rows, case.columns);
+    let size = usize::try_from(page_bound).unwrap_or(usize::MAX);
+    let remainder = if page.rows.len() > size {
+        let remaining = page.rows.split_off(size);
+        page.has_more = true;
+        Some(Page {
+            rows: remaining,
+            has_more: false,
+            ..Default::default()
+        })
+    } else {
+        None
+    };
+    BenchEntry {
+        result,
+        page,
+        remainder,
+    }
+}
+
+/// The process-wide `bench` cache, keyed by the exact raw query text and the
+/// effective page bound, so the two raw spellings the `ok` builders route
+/// differently never share an entry.
+static BENCH_CACHE: OnceLock<Mutex<HashMap<(String, u32), BenchEntry>>> = OnceLock::new();
+
+/// Counts `bench` cache builds so a unit test can prove a repeated key clones
+/// instead of building again.
+#[cfg(test)]
+static BENCH_BUILDS: AtomicUsize = AtomicUsize::new(0);
+
+/// The `bench` entry for one raw query text, built once per key and cloned
+/// afterwards.
+fn bench_entry(query: &str, page_bound: u32) -> BenchEntry {
+    let cache = BENCH_CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut entries = cache
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    let key = (query.to_owned(), page_bound);
+    if let Some(entry) = entries.get(&key) {
+        return entry.clone();
+    }
+    #[cfg(test)]
+    BENCH_BUILDS.fetch_add(1, Ordering::SeqCst);
+    let entry = build_bench_entry(query, page_bound);
+    report_line(&format!("bench_build {query} {page_bound}"));
+    entries.insert(key, entry.clone());
+    entry
+}
+
 fn typed_cell(type_code: i32, decimal_digits: i32, text: &str) -> Cell {
     let kind = match type_code {
         SQL_INTEGER => value::Kind::Integer(
@@ -4161,6 +4253,18 @@ fn exec_direct_response(
                 }
             };
             result_operation(request_id, exec.connection_id, demo_result(query), first)
+        } else if mode == "bench" {
+            let entry = bench_entry(query, effective_page_bound(exec.max_rows));
+            if let Some(remainder) = entry.remainder {
+                session
+                    .pending_fetch
+                    .insert((exec.connection_id, exec.statement_id), remainder);
+            }
+            result_operation(request_id, exec.connection_id, entry.result, entry.page)
+        } else if mode == "bench-floor" {
+            // The null-result control: a success with no columns and no cursor.
+            session.deactivate(exec.connection_id, exec.statement_id);
+            operation(request_id, true, "", "", exec.connection_id, None)
         } else {
             let page = golden_page(
                 session,
@@ -4605,6 +4709,7 @@ fn execute_prepared(
     static_cursor: bool,
     row_limit: u64,
     max_rows: u32,
+    mode: &str,
 ) -> Response {
     let statements = split_batch(query);
     if statements.len() > 1 {
@@ -4655,6 +4760,20 @@ fn execute_prepared(
                 .static_snapshots
                 .insert((connection_id, statement_id), snapshot);
             return result_operation(request_id, connection_id, demo_result(query), page);
+        }
+        if mode == "bench" {
+            let entry = bench_entry(query, effective_page_bound(max_rows));
+            if let Some(remainder) = entry.remainder {
+                session
+                    .pending_fetch
+                    .insert((connection_id, statement_id), remainder);
+            }
+            return result_operation(request_id, connection_id, entry.result, entry.page);
+        }
+        if mode == "bench-floor" {
+            // The null-result control: a success with no columns and no cursor.
+            session.deactivate(connection_id, statement_id);
+            return operation(request_id, true, "", "", connection_id, None);
         }
         let page = golden_page(session, connection_id, statement_id, query, max_rows)
             .unwrap_or_else(|| demo_page(query));
@@ -6989,7 +7108,13 @@ impl MockState {
                                     )
                                 });
                         }
-                        let result = known_result(&prepare.query);
+                        // `bench` returns the same metadata the cache holds; the
+                        // null-result control carries none.
+                        let result = if mode == "bench-floor" {
+                            None
+                        } else {
+                            known_result(&prepare.query)
+                        };
                         session.clear_catalog_cursor(prepare.connection_id, prepare.statement_id);
                         session.clear_batch_results(prepare.connection_id, prepare.statement_id);
                         session
@@ -7066,6 +7191,7 @@ impl MockState {
                                         execute.static_cursor,
                                         execute.row_limit,
                                         execute.max_rows,
+                                        &mode,
                                     );
                                     let reply = attach_output_parameters(
                                         reply,
@@ -7107,6 +7233,11 @@ impl MockState {
                     fetch.connection_id,
                     None,
                 ),
+                Some(true) if mode == "bench-floor" => {
+                    // The null-result control has no cursor, so a fetch is the
+                    // same empty success.
+                    operation(request_id, true, "", "", fetch.connection_id, None)
+                }
                 Some(true) if mode == "fetch-wrong-body" => unexpected_body(request_id),
                 Some(true) if mode == "fetch-success-no-page" => {
                     operation(request_id, true, "", "", fetch.connection_id, None)
@@ -7812,6 +7943,29 @@ mod tests {
             .expect("the remaining page");
         assert_eq!(pending.rows.len(), 20);
         assert!(!pending.has_more);
+    }
+
+    /// A repeated `bench` key clones the cached entry instead of building it
+    /// again, and the cached pages match the `golden_page` split.
+    #[test]
+    fn bench_builds_one_entry_per_key() {
+        let query = GOLDEN_CASES
+            .iter()
+            .find(|case| case.sql.starts_with("with n as"))
+            .expect("many_rows golden case")
+            .sql;
+        let before = BENCH_BUILDS.load(Ordering::SeqCst);
+        let first = bench_entry(query, 100);
+        let second = bench_entry(query, 100);
+        assert_eq!(BENCH_BUILDS.load(Ordering::SeqCst) - before, 1);
+        assert_eq!(first.result, second.result);
+        assert_eq!(first.page, second.page);
+        assert_eq!(first.page.rows.len(), 100);
+        assert!(first.page.has_more);
+        assert_eq!(
+            first.remainder.as_ref().map(|page| page.rows.len()),
+            Some(20)
+        );
     }
 
     /// One raw/normalized fixture pair from the shared pair table.
