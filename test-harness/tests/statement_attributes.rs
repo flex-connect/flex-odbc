@@ -1212,7 +1212,8 @@ fn statement_row_number() {
     expect_no_row("row number after SQLFreeStmt(SQL_CLOSE)");
 
     // A successful non-query installs no result set.
-    let mut non_query = b"set nocount on\0".to_vec();
+    let mut non_query =
+        b"create table row_count_temp (id int not null, name varchar(20) null)\0".to_vec();
     assert_eq!(
         exec_direct(stmt, Some(non_query.as_mut_slice()), SQL_NTS.into()),
         SQL_SUCCESS

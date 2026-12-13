@@ -181,8 +181,8 @@ fn statement_bind_col() {
 
     // --- The remaining target families ------------------------------------
     // SQL_C_DEFAULT resolves from the column's concise SQL type; the numeric,
-    // GUID, interval, binary, and character-parsed targets convert through the
-    // same matrix as SQLGetData.
+    // interval, and character-parsed targets convert through the same matrix
+    // as SQLGetData.
     for (query, target_type, buffer_length, expected) in [
         (
             CUSTOMER_QUERY,
@@ -196,32 +196,6 @@ fn statement_bind_col() {
             SQL_C_NUMERIC,
             0,
             hex("04000188130000000000000000000000000000"),
-        ),
-        (
-            GUID_QUERY,
-            SQL_C_GUID,
-            0,
-            hex("ff19966f868b11d0b42d00c04fc964ff"),
-        ),
-        (
-            GUID_QUERY,
-            SQL_C_BINARY,
-            16,
-            hex("ff19966f868b11d0b42d00c04fc964ff"),
-        ),
-        (
-            GUID_QUERY,
-            SQL_C_DEFAULT,
-            16,
-            hex("ff19966f868b11d0b42d00c04fc964ff"),
-        ),
-        (BINARY_QUERY, SQL_C_BINARY, 16, hex("0001ff")),
-        (BINARY_QUERY, SQL_C_CHAR, 64, b"0001FF".to_vec()),
-        (
-            GUID_QUERY,
-            SQL_C_CHAR,
-            64,
-            b"6F9619FF-8B86-D011-B42D-00C04FC964FF".to_vec(),
         ),
         (
             INTERVAL_QUERY,
@@ -283,25 +257,24 @@ fn statement_bind_col() {
         (4, 1234_i32.to_le_bytes().as_slice())
     );
 
-    // A bound SQL_C_BINARY buffer reports the full length and warns 01004 when
-    // the buffer is too small.
-    reexecute(stmt, BINARY_QUERY);
-    let mut short = [0xAAu8; 2];
-    indicator = 0;
-    assert_eq!(
-        bind(
-            stmt,
-            1,
-            SQL_C_BINARY,
-            short.as_mut_ptr().cast(),
-            short.len() as SQLLEN,
-            &mut indicator,
-        ),
-        SQL_SUCCESS
-    );
-    assert_eq!(fetch(stmt), SQL_SUCCESS_WITH_INFO);
-    expect_sqlstate(SQL_HANDLE_STMT, stmt, "01004", "bound binary truncation");
-    assert_eq!((indicator, &short), (3, &[0x00, 0x01]));
+    // A binary literal or the `uniqueidentifier` type is recognized T-SQL-only
+    // text that the host rejects before the wire (ADR 0017 §3). Their
+    // conversion matrix stays covered by the convert unit tests.
+    for (query, construct) in [
+        (BINARY_QUERY, "binary literal"),
+        (GUID_QUERY, "uniqueidentifier type"),
+    ] {
+        let _ = close_cursor(stmt);
+        let mut text = query.to_vec();
+        assert_eq!(exec_direct(stmt, Some(text.as_mut_slice()), NTS), SQL_ERROR);
+        expect_sqlstate(SQL_HANDLE_STMT, stmt, "HYC00", "recognized T-SQL rejected");
+        assert!(
+            diagnostics(SQL_HANDLE_STMT, stmt).contains(&format!(
+                "T-SQL-only construct rejected by host SQL normalization: {construct}"
+            )),
+            "missing rejection diagnostic for {construct}"
+        );
+    }
 
     // Invalid character numeric and temporal text fails the bound fetch.
     reexecute(stmt, BAD_NUM_TEXT_QUERY);

@@ -287,8 +287,9 @@ fn exec_direct_w_through_the_dll() {
         );
         assert_eq!(&value[..6], b"Alice\0");
 
-        let mut nocount = wide("set nocount on");
-        assert_eq!(exec_direct_w(stmt, nocount.as_mut_ptr(), -3), SQL_SUCCESS);
+        let mut non_query =
+            wide("create table row_count_temp (id int not null, name varchar(20) null)");
+        assert_eq!(exec_direct_w(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 0);
 
@@ -415,7 +416,8 @@ fn num_result_cols_through_the_dll() {
         assert_eq!(count, 2);
 
         // A successful non-query reports 0.
-        let mut non_query = b"set nocount on\0".to_vec();
+        let mut non_query =
+            b"create table row_count_temp (id int not null, name varchar(20) null)\0".to_vec();
         assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 0);
@@ -648,7 +650,8 @@ fn row_count_through_the_dll() {
         assert_eq!(row_count(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 0);
 
-        let mut non_query = b"set nocount on\0".to_vec();
+        let mut non_query =
+            b"create table row_count_temp (id int not null, name varchar(20) null)\0".to_vec();
         assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(row_count(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, -1);
@@ -1378,7 +1381,8 @@ fn describe_col_w_through_the_dll() {
         );
 
         // 16. A successful non-query reports 07005 before the index check.
-        let mut non_query = b"set nocount on\0".to_vec();
+        let mut non_query =
+            b"create table row_count_temp (id int not null, name varchar(20) null)\0".to_vec();
         assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(
             describe(
@@ -2341,7 +2345,8 @@ fn col_attribute_w_through_the_dll() {
         );
 
         // 15. A non-query reports count 0 and 07005 before the index check.
-        let mut non_query = b"set nocount on\0".to_vec();
+        let mut non_query =
+            b"create table row_count_temp (id int not null, name varchar(20) null)\0".to_vec();
         assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(
             attribute(
@@ -3055,7 +3060,8 @@ fn prepare_through_the_dll() {
         assert_eq!(count, 2);
 
         // A prepared non-query reports 0 columns.
-        let mut non_query = b"set nocount on\0".to_vec();
+        let mut non_query =
+            b"create table row_count_temp (id int not null, name varchar(20) null)\0".to_vec();
         assert_eq!(prepare(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 0);
@@ -3246,11 +3252,15 @@ fn prepare_w_through_the_dll() {
         );
 
         // 2. A prepared non-query reports zero columns and echoes exactly.
-        let mut non_query = wide("set nocount on");
+        let mut non_query =
+            wide("create table row_count_temp (id int not null, name varchar(20) null)");
         assert_eq!(prepare_w(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
         assert_eq!(count, 0);
-        assert_eq!(last_prepare_text(), "set nocount on");
+        assert_eq!(
+            last_prepare_text(),
+            "create table row_count_temp (id int not null, name varchar(20) null)"
+        );
 
         // 3. TextLength counts SQLWCHAR units: an explicit 8 selects
         // `SELECT 1` and excludes the ignored tail.
@@ -3749,7 +3759,8 @@ fn attributes_through_the_dll() {
         expect_row_number_24000!("row number after SQLFreeStmt(SQL_CLOSE)");
 
         // A non-query execute installs no result set.
-        let mut non_query = b"set nocount on\0".to_vec();
+        let mut non_query =
+            b"create table row_count_temp (id int not null, name varchar(20) null)\0".to_vec();
         assert_eq!(exec_direct(stmt, non_query.as_mut_ptr(), -3), SQL_SUCCESS);
         expect_row_number_24000!("row number after a non-query execute");
 
@@ -12964,87 +12975,29 @@ fn get_data_c_targets_through_the_dll() {
             ][..]
         );
 
-        // SQL_BINARY part reads and character rendering.
-        positioned(*exec_direct, *fetch, stmt, binary);
-        assert_eq!(
-            get_data(
-                stmt,
-                1,
-                SQL_C_BINARY,
-                big.as_mut_ptr().cast(),
-                2,
-                &mut indicator,
-            ),
-            SQL_SUCCESS_WITH_INFO
-        );
-        assert_eq!(
-            &diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
-            b"01004"
-        );
-        assert_eq!((indicator, &big[..2]), (3, &[0x00, 0x01][..]));
-        assert_eq!(
-            get_data(
-                stmt,
-                1,
-                SQL_C_BINARY,
-                big.as_mut_ptr().cast(),
-                8,
-                &mut indicator,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!((indicator, &big[..1]), (1, &[0xff][..]));
-        positioned(*exec_direct, *fetch, stmt, binary);
-        assert_eq!(
-            get_data(
-                stmt,
-                1,
-                SQL_C_CHAR,
-                big.as_mut_ptr().cast(),
-                64,
-                &mut indicator,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!((indicator, &big[..6]), (6, &b"0001FF"[..]));
-
-        // SQL_GUID -> SQLGUID and character text.
-        positioned(*exec_direct, *fetch, stmt, guid);
-        assert_eq!(
-            get_data(
-                stmt,
-                1,
-                SQL_C_GUID,
-                value.as_mut_ptr().cast(),
-                0,
-                &mut indicator,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(indicator, 16);
-        assert_eq!(
-            &value[..16],
-            &[
-                0xff, 0x19, 0x96, 0x6f, 0x86, 0x8b, 0x11, 0xd0, 0xb4, 0x2d, 0x00, 0xc0, 0x4f, 0xc9,
-                0x64, 0xff
-            ][..]
-        );
-        positioned(*exec_direct, *fetch, stmt, guid);
-        assert_eq!(
-            get_data(
-                stmt,
-                1,
-                SQL_C_CHAR,
-                big.as_mut_ptr().cast(),
-                64,
-                &mut indicator,
-            ),
-            SQL_SUCCESS
-        );
-        assert_eq!(
-            (indicator, &big[..36]),
-            (36, &b"6F9619FF-8B86-D011-B42D-00C04FC964FF"[..])
-        );
+        // A SQL_BINARY or SQL_GUID source is reachable only through a binary
+        // literal or the `uniqueidentifier` type, both recognized T-SQL-only
+        // constructs that SQLExecDirect rejects before the wire (ADR 0017 §3).
+        // The conversion matrix for these source families stays covered by the
+        // convert unit tests.
+        for (sql, construct) in [
+            (&binary[..], "binary literal"),
+            (&guid[..], "uniqueidentifier type"),
+        ] {
+            let mut text = sql.to_vec();
+            assert_eq!(exec_direct(stmt, text.as_mut_ptr(), -3), SQL_ERROR);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_STMT, stmt),
+                *b"HYC00"
+            );
+            let message =
+                String::from_utf8_lossy(&diagnostic_message(*get_diag_rec, SQL_HANDLE_STMT, stmt))
+                    .into_owned();
+            assert_eq!(
+                message,
+                format!("T-SQL-only construct rejected by host SQL normalization: {construct}")
+            );
+        }
 
         // Character numeric and temporal text parse into the typed targets.
         positioned(*exec_direct, *fetch, stmt, num_text);

@@ -14,7 +14,8 @@ use flex_odbc_test_harness::*;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const NORMAL_QUERY: &[u8] = b"select customer_id from customers order by customer_id\0";
-const NO_RESULT_QUERY: &[u8] = b"set nocount on\0";
+const NO_RESULT_QUERY: &[u8] =
+    b"create table row_count_temp (id int not null, name varchar(20) null)\0";
 
 /// A bound data buffer left at this sentinel means the driver wrote nothing.
 const SLONG_SENTINEL: i32 = 0x7F7F_7F7F;

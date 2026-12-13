@@ -106,7 +106,7 @@
 //! synthetic single-column shapes answer the function-replay scenarios. `fetch` returns
 //! the next `Page`, or an empty one when nothing remains.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::io::Write;
 use std::sync::OnceLock;
 
@@ -899,31 +899,9 @@ const REPLAY_CASES: &[GoldenCase] = &[
         }],
         rows: &[],
     },
-    // New source families for the remaining SQL-to-C targets. A binary or GUID
-    // cell carries the canonical bytes; the character cells carry the numeric,
-    // temporal, and interval text the conversion parses.
-    GoldenCase {
-        sql: "select cast(0x0001ff as varbinary(3)) as bin_value",
-        columns: &[GoldenColumn {
-            name: "bin_value",
-            type_code: SQL_BINARY,
-            column_size: 3,
-            decimal_digits: 0,
-            nullable: false,
-        }],
-        rows: &[&["0001ff"]],
-    },
-    GoldenCase {
-        sql: "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value",
-        columns: &[GoldenColumn {
-            name: "guid_value",
-            type_code: SQL_GUID,
-            column_size: 36,
-            decimal_digits: 0,
-            nullable: false,
-        }],
-        rows: &[&["6f9619ff8b86d011b42d00c04fc964ff"]],
-    },
+    // New source families for the remaining SQL-to-C targets. The character
+    // cells carry the numeric, temporal, and interval text the conversion
+    // parses.
     GoldenCase {
         sql: "select cast('1234.56' as varchar(20)) as num_text",
         columns: &[GoldenColumn {
@@ -1461,8 +1439,6 @@ struct Session {
     /// Remaining post-connect data operations an `auth-refresh*` mode rejects
     /// before it accepts a refreshed token (`MOCK_SIDECAR_AUTH_REJECT_COUNT`).
     reject_remaining: u32,
-    /// Connections on which `set nocount on` suppresses affected-row counts.
-    nocount: HashSet<u64>,
     /// Forwarded statement attribute values stored by the sidecar policy,
     /// keyed by statement and raw `SQL_ATTR_*` identifier.
     statement_attributes: HashMap<(u64, u64), HashMap<i32, u64>>,
@@ -1729,7 +1705,6 @@ impl Session {
             active_statement: HashMap::new(),
             late_reject: None,
             reject_remaining: 0,
-            nocount: HashSet::new(),
             statement_attributes: HashMap::new(),
             connection_attributes: HashMap::new(),
         }
@@ -3371,9 +3346,8 @@ fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u
     )
 }
 
-/// A searched DML whose affected-row count the backend suppressed (for
-/// example `SET NOCOUNT ON`): the count is unavailable, so the host caches
-/// `-1` rather than a page-based fallback.
+/// A successful searched DML whose affected-row count the backend cannot
+/// report. The host caches "not available" (`-1`) instead of the page fallback.
 fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> Response {
     response(
         request_id,
@@ -3402,6 +3376,8 @@ enum DmlReply {
     NoCount,
     /// The statement matched no rows: `NO_DATA` with no diagnostic.
     NoData,
+    /// The statement succeeded but the backend cannot report its count.
+    Unavailable,
 }
 
 /// One remaining result of an executed batch. The immediate first result has
@@ -3438,14 +3414,28 @@ fn dml_reply(normalized: &str) -> Option<DmlReply> {
         "delete from #row_count_temp where id <= 2" => Some(DmlReply::Affected(2)),
         "update #row_count_temp set name = name where id = 99" => Some(DmlReply::NoData),
         "delete from #row_count_temp where id = 99" => Some(DmlReply::NoData),
+        // The same modeled DML on an ANSI table name. The host now rejects the
+        // `#` temp-table form before the wire (ADR 0017 §3), so host-local tests
+        // exercise these shapes with a forwarded identifier instead.
+        "create table row_count_temp (id int not null, name varchar(20) null)" => {
+            Some(DmlReply::NoCount)
+        }
+        "insert into row_count_temp (id, name) values (1, 'a')" => Some(DmlReply::Affected(1)),
+        "insert into row_count_temp (id, name) values (1, 'a'), (2, 'b')" => {
+            Some(DmlReply::Affected(2))
+        }
+        "delete from row_count_temp where id <= 2" => Some(DmlReply::Affected(2)),
+        "update row_count_temp set name = name where id = 99" => Some(DmlReply::NoData),
+        "delete from row_count_temp where id = 99" => Some(DmlReply::NoData),
+        // A forwarded searched DML whose count the backend cannot report. The
+        // separate table name marks the reply, not the result.
+        "update row_count_unavailable set name = name where id = 99" => Some(DmlReply::Unavailable),
         _ => None,
     }
 }
 
-/// Build the reply for a modeled searched DML. `SET NOCOUNT ON` suppresses the
-/// count, so an affected DML replies with `affected_rows_unavailable` (`-1` at
-/// the host) instead of a count.
-fn dml_operation(request_id: u64, connection_id: u64, reply: &DmlReply, nocount: bool) -> Response {
+/// Build the reply for a modeled searched DML.
+fn dml_operation(request_id: u64, connection_id: u64, reply: &DmlReply) -> Response {
     match reply {
         DmlReply::NoData => operation_with_status(
             request_id,
@@ -3457,10 +3447,8 @@ fn dml_operation(request_id: u64, connection_id: u64, reply: &DmlReply, nocount:
             None,
         ),
         DmlReply::NoCount => operation(request_id, true, "", "", connection_id, None),
-        DmlReply::Affected(_) if nocount => {
-            affected_rows_unavailable_operation(request_id, connection_id)
-        }
         DmlReply::Affected(rows) => affected_rows_operation(request_id, connection_id, *rows),
+        DmlReply::Unavailable => affected_rows_unavailable_operation(request_id, connection_id),
     }
 }
 
@@ -3693,22 +3681,6 @@ fn exec_direct_response(
             exec.connection_id,
             None,
         )
-    } else if normalize_sql(query) == "set nocount on" {
-        // A successful non-query has no result set and no page, so the host
-        // reports a column count of 0. Its cursor is replaced by no result, so
-        // the statement releases the connection's slot and any retained
-        // snapshot. NOCOUNT is connection-scoped: a later DML suppresses its
-        // affected-row count.
-        session.clear_catalog_cursor(exec.connection_id, exec.statement_id);
-        session
-            .pending_fetch
-            .remove(&(exec.connection_id, exec.statement_id));
-        session
-            .static_snapshots
-            .remove(&(exec.connection_id, exec.statement_id));
-        session.deactivate(exec.connection_id, exec.statement_id);
-        session.nocount.insert(exec.connection_id);
-        operation(request_id, true, "", "", exec.connection_id, None)
     } else if let Some(reply) = dml_reply(&normalize_sql(query)) {
         // A searched DML is a non-query: it replaces the statement's cursor
         // with no result and carries only its affected-row outcome.
@@ -3720,8 +3692,7 @@ fn exec_direct_response(
             .static_snapshots
             .remove(&(exec.connection_id, exec.statement_id));
         session.deactivate(exec.connection_id, exec.statement_id);
-        let nocount = session.nocount.contains(&exec.connection_id);
-        dml_operation(request_id, exec.connection_id, &reply, nocount)
+        dml_operation(request_id, exec.connection_id, &reply)
     } else if session.is_busy(exec.connection_id, exec.statement_id) {
         // SQL_MAX_CONCURRENT_ACTIVITIES is 1: another statement already has
         // results pending. Leave every piece of state unchanged.
@@ -3808,19 +3779,23 @@ fn exec_direct_response(
 /// `SQLMoreResults` serves: a result set with its page, or a row count. A
 /// searched DML that affects no rows still advances with SQL_SUCCESS in a
 /// batch, so it becomes a zero count rather than `NO_DATA`.
-fn batch_result_item(statement: &str, nocount: bool) -> Option<BatchResult> {
+fn batch_result_item(statement: &str) -> Option<BatchResult> {
     let normalized = normalize_sql(statement);
     if let Some(reply) = dml_reply(&normalized) {
         return Some(match reply {
             DmlReply::Affected(rows) => BatchResult::Count {
                 affected: rows,
-                unavailable: nocount,
+                unavailable: false,
             },
             DmlReply::NoData => BatchResult::Count {
                 affected: 0,
                 unavailable: false,
             },
             DmlReply::NoCount => BatchResult::Count {
+                affected: 0,
+                unavailable: true,
+            },
+            DmlReply::Unavailable => BatchResult::Count {
                 affected: 0,
                 unavailable: true,
             },
@@ -3847,10 +3822,9 @@ fn batch_response(
     if session.is_busy(connection_id, statement_id) {
         return busy_operation(request_id, connection_id);
     }
-    let nocount = session.nocount.contains(&connection_id);
     let mut remaining = Vec::new();
     for statement in &statements[1..] {
-        let Some(item) = batch_result_item(statement, nocount) else {
+        let Some(item) = batch_result_item(statement) else {
             return operation(
                 request_id,
                 false,
@@ -3877,7 +3851,7 @@ fn batch_response(
         // the rest queued.
         session.activate(connection_id, statement_id);
         session.batch_results.insert(key, remaining);
-        return dml_operation(request_id, connection_id, &reply, nocount);
+        return dml_operation(request_id, connection_id, &reply);
     }
     if !modeled_query(first) {
         return operation(
@@ -4244,7 +4218,7 @@ fn execute_prepared(
     }
     session.clear_batch_results(connection_id, statement_id);
     let normalized = normalize_sql(query);
-    let non_query = normalized.is_empty() || normalized == "set nocount on";
+    let non_query = normalized.is_empty();
     if !non_query && session.is_busy(connection_id, statement_id) {
         // SQL_MAX_CONCURRENT_ACTIVITIES is 1: another statement already has
         // results pending. Leave every piece of state unchanged.
@@ -4261,17 +4235,13 @@ fn execute_prepared(
     ));
     if non_query {
         // A non-query replaces the statement's cursor with no result, so it
-        // releases the connection's slot. NOCOUNT is connection-scoped.
+        // releases the connection's slot.
         session.deactivate(connection_id, statement_id);
-        if normalized == "set nocount on" {
-            session.nocount.insert(connection_id);
-        }
         return operation(request_id, true, "", "", connection_id, None);
     }
     if let Some(reply) = dml_reply(&normalized) {
         session.deactivate(connection_id, statement_id);
-        let nocount = session.nocount.contains(&connection_id);
-        return dml_operation(request_id, connection_id, &reply, nocount);
+        return dml_operation(request_id, connection_id, &reply);
     }
     if modeled_query(query) {
         session.activate(connection_id, statement_id);
@@ -5868,7 +5838,6 @@ impl MockState {
                             session.clear_static_snapshots_connection(disconnect.connection_id);
                             session.clear_active_connection(disconnect.connection_id);
                             session.clear_statement_attributes_connection(disconnect.connection_id);
-                            session.nocount.remove(&disconnect.connection_id);
                             operation(request_id, true, "", "", disconnect.connection_id, None)
                         }
                         None => operation(
@@ -5895,7 +5864,6 @@ impl MockState {
                 session.clear_active_connection(free.connection_id);
                 session.clear_statement_attributes_connection(free.connection_id);
                 session.clear_connection_attributes(free.connection_id);
-                session.nocount.remove(&free.connection_id);
                 operation(request_id, true, "", "", free.connection_id, None)
             }
             request::Body::GetInfo(get_info) => {
@@ -7424,6 +7392,7 @@ mod grpc_mode {
 mod tests {
     use super::*;
     use flex_odbc::odbc::sql_normalize::mappings::normalize_units;
+    use std::collections::HashSet;
 
     /// One raw/normalized fixture pair from the shared pair table.
     #[derive(serde::Deserialize)]
@@ -8856,9 +8825,9 @@ mod tests {
                 .count()
         };
         assert_eq!(count("golden."), 3, "golden pair count");
-        assert_eq!(count("replay."), 22, "replay pair count");
+        assert_eq!(count("replay."), 20, "replay pair count");
         assert_eq!(count("direct-query."), 12, "direct-query pair count");
-        assert_eq!(pairs.len(), 37, "total pair count");
+        assert_eq!(pairs.len(), 35, "total pair count");
     }
 
     #[test]
@@ -8876,7 +8845,7 @@ mod tests {
                 continue;
             }
             assert_eq!(
-                normalize_units(&units(&pair.raw)),
+                normalize_units(&units(&pair.raw)).expect("pair raw is not rejected"),
                 units(&pair.normalized),
                 "{} is not the host normalizer output",
                 pair.name
@@ -8906,7 +8875,7 @@ mod tests {
                     case.sql
                 );
                 assert_eq!(
-                    normalize_units(&units(case.sql)),
+                    normalize_units(&units(case.sql)).expect("catalog SQL is not rejected"),
                     units(case.sql),
                     "{} is not host-normalizer output",
                     case.sql
@@ -8939,7 +8908,7 @@ mod tests {
                 );
                 referenced.insert(matching[0].name.as_str());
                 assert_eq!(
-                    normalize_units(&units(fragment)),
+                    normalize_units(&units(fragment)).expect("fragment is not rejected"),
                     units(fragment),
                     "fragment {fragment} is not host-normalizer output"
                 );

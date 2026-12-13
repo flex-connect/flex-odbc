@@ -525,8 +525,15 @@ pub unsafe extern "system" fn SQLExecDirect(
             }
         };
         // Normalize the validated CP_ACP bytes to ANSI before the wire.
-        // Normalization is unconditional (ADR 0017 §7).
-        let normalized = mappings::normalize_ansi(&bytes);
+        // Normalization is unconditional (ADR 0017 §7); a recognized T-SQL-only
+        // construct is rejected before any request is built.
+        let normalized = match mappings::normalize_ansi(&bytes) {
+            Ok(normalized) => normalized,
+            Err(rejection) => {
+                stmt.diags.set("HYC00", 0, rejection.message());
+                return SQL_ERROR;
+            }
+        };
         let query = decode_ansi(&normalized);
 
         exec_direct(&dbc, &stmt, stmt_id, query)
@@ -587,9 +594,16 @@ pub unsafe extern "system" fn SQLExecDirectW(
                 return SQL_ERROR;
             }
         };
-        // Normalize the validated code units unconditionally (ADR 0017 §7);
-        // the lossy UTF-8 conversion is unchanged.
-        let normalized = mappings::normalize_units(&units);
+        // Normalize the validated code units unconditionally (ADR 0017 §7); a
+        // recognized T-SQL-only construct is rejected before the lossy UTF-8
+        // conversion and before any request.
+        let normalized = match mappings::normalize_units(&units) {
+            Ok(normalized) => normalized,
+            Err(rejection) => {
+                stmt.diags.set("HYC00", 0, rejection.message());
+                return SQL_ERROR;
+            }
+        };
         let query = String::from_utf16_lossy(&normalized);
 
         exec_direct(&dbc, &stmt, stmt_id, query)
@@ -739,8 +753,15 @@ pub unsafe extern "system" fn SQLPrepare(
         }
 
         // Normalize the validated CP_ACP bytes to ANSI before the wire.
-        // Normalization is unconditional (ADR 0017 §7).
-        let normalized = mappings::normalize_ansi(&bytes);
+        // Normalization is unconditional (ADR 0017 §7); a recognized T-SQL-only
+        // construct is rejected before any request is built.
+        let normalized = match mappings::normalize_ansi(&bytes) {
+            Ok(normalized) => normalized,
+            Err(rejection) => {
+                stmt.diags.set("HYC00", 0, rejection.message());
+                return SQL_ERROR;
+            }
+        };
         let query = decode_ansi(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
@@ -814,9 +835,16 @@ pub unsafe extern "system" fn SQLPrepareW(
             return SQL_ERROR;
         }
 
-        // Normalize the validated code units unconditionally (ADR 0017 §7);
-        // the lossy UTF-8 conversion is unchanged.
-        let normalized = mappings::normalize_units(&units);
+        // Normalize the validated code units unconditionally (ADR 0017 §7); a
+        // recognized T-SQL-only construct is rejected before the lossy UTF-8
+        // conversion and before any request.
+        let normalized = match mappings::normalize_units(&units) {
+            Ok(normalized) => normalized,
+            Err(rejection) => {
+                stmt.diags.set("HYC00", 0, rejection.message());
+                return SQL_ERROR;
+            }
+        };
         let query = String::from_utf16_lossy(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
@@ -3915,7 +3943,7 @@ unsafe fn describe_col(
     };
 
     // A successful non-query execute has no result set; report that before the
-    // descriptor-index check so `set nocount on` is `07005`.
+    // descriptor-index check so a non-query is `07005`.
     if count == 0 {
         stmt.diags.set(
             "07005",
@@ -4127,7 +4155,7 @@ unsafe fn col_attribute(
     }
 
     // A successful non-query execute has no result set; report that before
-    // the descriptor-index check so `set nocount on` is `07005`.
+    // the descriptor-index check so a non-query is `07005`.
     if count == 0 {
         stmt.diags.set(
             "07005",
