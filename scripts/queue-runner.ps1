@@ -365,6 +365,44 @@ function Get-ArchitectBlockReason($Task) {
     ''
 }
 
+# A blocked task is still scheduler-blocked, but the display should distinguish
+# recovery-in-progress from a block that needs the operator. The persisted
+# `status` stays `blocked`; only the display string changes.
+function Get-TaskDisplayState($Task) {
+    $status = [string]$Task.status
+    if ($status -ne 'blocked') { return $status }
+    $lastError = [string]$Task.last_error
+    if ($lastError -match '^operator block:' -or
+        $lastError -match '^triage (escalate|skip|defer)' -or
+        $lastError -match 'architect needs human input') {
+        return 'blocked (operator)'
+    }
+    if ($Task.PSObject.Properties['progress'] -and $Task.progress) {
+        $entries = @($Task.progress)
+        for ($i = $entries.Count - 1; $i -ge 0; $i--) {
+            $entry = $entries[$i]
+            if ([string]$entry.event -eq 'triage') {
+                if ([string]$entry.detail -match '^triage (escalate|skip|defer)') { return 'blocked (operator)' }
+                break
+            }
+            if ([string]$entry.event -eq 'triage-invalid') { break }
+        }
+    }
+    'blocked (triaging)'
+}
+
+function Get-TaskStatusColor($Task) {
+    switch (Get-TaskDisplayState $Task) {
+        'blocked (operator)' { return 'Red' }
+        'blocked (triaging)' { return 'Yellow' }
+        'claimed' { return 'Green' }
+        default {
+            if ([string]$Task.status -ne 'done' -and $Task.last_error) { return 'Yellow' }
+            return $null
+        }
+    }
+}
+
 function Get-ReviewFixActor([string]$Detail) {
     if ($Detail -match '(?i)\b(task-coder|odbc-coder|coder)\b') { return 'coder' }
     if ($Detail -match '(?i)\barchitect\b') { return 'architect' }
@@ -4569,7 +4607,7 @@ function Get-DiagramLines($Tasks, [int]$LaneFilter, [bool]$All) {
         $ordered = Get-DependencyOrder $laneTasks
         for ($i = 0; $i -lt $ordered.Count; $i++) {
             $task = $ordered[$i]
-            $status = if ($task.status) { [string]$task.status } else { 'pending' }
+            $status = Get-TaskDisplayState $task
             $stage = if ($task.stage) { [string]$task.stage } else { '-' }
             $attempts = if ($null -ne $task.attempts) { [int]$task.attempts } else { 0 }
             $lines.Add(('  [{0}] {1}  stage {2}  attempts {3}' -f $status, $task.id, $stage, $attempts))
@@ -5909,6 +5947,25 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-ArchitectBlockReason $normalTask) '' 'architect-block' 'a normal trailing event is not a block'
     Write-Host 'PASS architect-block'
 
+    # --- display-state ------------------------------------------------------
+    $bt = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed for PR #1'; progress = @([pscustomobject]@{ event = 'checks-failed'; detail = 'x' }) }
+    Assert-TlEqual (Get-TaskDisplayState $bt) 'blocked (triaging)' 'display-state' 'a blocked task awaiting triage is triaging'
+    Assert-TlEqual (Get-TaskStatusColor $bt) 'Yellow' 'display-state' 'triaging is yellow'
+    $bt.last_error = 'triage escalate: needs an operator security decision'
+    Assert-TlEqual (Get-TaskDisplayState $bt) 'blocked (operator)' 'display-state' 'an escalated task is operator-blocked'
+    Assert-TlEqual (Get-TaskStatusColor $bt) 'Red' 'display-state' 'operator block is red'
+    $btTriage = [pscustomobject]@{ status = 'blocked'; last_error = 'checks failed'; progress = @([pscustomobject]@{ event = 'triage'; detail = 'triage escalate: x' }) }
+    Assert-TlEqual (Get-TaskDisplayState $btTriage) 'blocked (operator)' 'display-state' 'a trailing escalated triage event is operator-blocked'
+    $btOperator = [pscustomobject]@{ status = 'blocked'; last_error = 'operator block: x'; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $btOperator) 'blocked (operator)' 'display-state' 'an operator block is operator-blocked'
+    $pending = [pscustomobject]@{ status = 'pending'; last_error = 'checks failed'; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $pending) 'pending' 'display-state' 'a pending task keeps its status'
+    Assert-TlEqual (Get-TaskStatusColor $pending) 'Yellow' 'display-state' 'a pending task with an error is yellow'
+    $claimed = [pscustomobject]@{ status = 'claimed'; last_error = $null; progress = @() }
+    Assert-TlEqual (Get-TaskDisplayState $claimed) 'claimed' 'display-state' 'a claimed task keeps its status'
+    Assert-TlEqual (Get-TaskStatusColor $claimed) 'Green' 'display-state' 'a claimed task is green'
+    Write-Host 'PASS display-state'
+
     # --- checkpoint-notes --------------------------------------------------
     $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'fixture'; notes = $null }
     Set-TaskCheckpoint -Task $task -Now '2026-12-10T00:00:00.0000000Z' `
@@ -6661,14 +6718,9 @@ if ($Status) {
         $printed = $true
         $laneText = if ($task.PSObject.Properties['queue'] -and $null -ne $task.queue) { [string]$lane } else { "$lane (absent)" }
         $pr = if ($task.pr) { $task.pr } else { 'none' }
-        $line = ('{0} - {1}/{2} - lane {3} - attempts {4} - pr {5} - {6}' -f $task.id, $task.status, $task.stage, $laneText, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
-        $color = switch ($task.status) {
-            'claimed' { 'Green' }
-            'blocked' { 'Red' }
-            default {
-                if ($task.status -ne 'done' -and $task.last_error) { 'Yellow' } else { $null }
-            }
-        }
+        $display = Get-TaskDisplayState $task
+        $line = ('{0} - {1}/{2} - lane {3} - attempts {4} - pr {5} - {6}' -f $task.id, $display, $task.stage, $laneText, $task.attempts, $pr, $task.last_error).TrimEnd(' -')
+        $color = Get-TaskStatusColor $task
         if ($color) { Write-Host $line -ForegroundColor $color } else { Write-Host $line }
     }
     if (-not $printed) {
