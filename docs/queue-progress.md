@@ -34,6 +34,7 @@ time-only; the actor column is padded, and the status follows immediately, so
 there is no gap before the message:
 
 ```text
+14:02:32 runner   : task      - ====== begin task 0-perf-core attempt 1 (full, stage fixture) ======
 14:02:32 architect: start - task 0-perf-core in .worktrees/lane1, branch feat/perf-core
 14:02:50 tester   : start - start writing test fixtures
 14:05:00 tester   : done - test fixtures committed
@@ -43,17 +44,25 @@ there is no gap before the message:
 14:19:00 reviewer : done - review provided: 2 finding(s)
 14:19:30 coder    : fix - start fixing finding 1
 14:24:00 coder    : done - fix committed; gate pass
-14:25:00 architect: pr - PR #559 submitted (https://github.com/...)
+14:25:00 architect: pr - PR #559 submitted
 14:40:00 architect: merged - PR #559 merged
-14:40:01 runner   : total - 00:37:29
+14:40:01 runner   : summary - setup 00:02 | fixture 00:03 | coder 00:08 | review 00:09 | delivery 00:15 | coder-events 7/7
+14:40:01 runner   : total - total elapsed 00:37:29
+14:40:01 runner   : task      - ====== end task 0-perf-core attempt 1 (done, PR #559, 00:37:29) ======
 ```
 
 The status is an action or state (`start`, `done`, `step`, `gate`, `fix`,
-`pr`, `merged`, `claim`, `checks`, `blocked`, `total`, ...), not a duplicate of
-the message. The task record keeps the event slugs in the table below; the
-runner maps them to the actor and status. A `claimed` event at a delivery stage
-logs `runner: start`. Lane-level messages use `runner: lane`, and every attempt
-ends with `runner: total`.
+`pr`, `merged`, `claim`, `checks`, `blocked`, `summary`, `total`, `task`, ...),
+not a duplicate of the message. The task record keeps the event slugs in the
+table below; the runner maps them to the actor and status. A `claimed` event at
+a delivery stage logs `runner: start`. Lane-level messages use `runner: lane`.
+
+Every attempt is bracketed by two wide `======` boundary lines naming the task
+id, the attempt number, and either the mode and stage (begin) or the outcome,
+PR, and elapsed time (end). The begin line is printed right after the attempt
+is claimed, so a delivery-only attempt resumed at `reviewed` or `pr_open` still
+opens with a visible task line; the end line follows `runner: total` and is the
+last line of the attempt.
 
 | Event | Written by | When |
 |---|---|---|
