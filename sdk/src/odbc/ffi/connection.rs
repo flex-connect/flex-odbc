@@ -14,6 +14,7 @@ use crate::odbc::connect::{
 };
 use crate::odbc::handles::{self, Connection};
 use crate::odbc::info::{self, InfoError, InfoValue};
+use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
 
 use super::common::{
@@ -22,7 +23,7 @@ use super::common::{
 };
 use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
-    MAX_STRING_UNITS, quote_value, read_bytes, read_string, read_wide_string, write_output_string,
+    quote_value, read_bytes, read_string, read_wide_string, read_wide_units, write_output_string,
     write_wide_output_string, write_wide_output_string_bytes,
 };
 
@@ -1227,11 +1228,12 @@ unsafe fn get_connect_attr(
     }
 }
 
-/// `SQLNativeSql`: return the input SQL text unchanged.
+/// `SQLNativeSql`: return the SQL text the host would put on the wire.
 ///
-/// The host has no parser or dialect rewriter, and no sidecar
-/// native-dialect contract, so the text is a host-local passthrough in ANSI
-/// bytes (the active code page; no conversion). Validation order: the handle
+/// When the connected sidecar advertised normalized SQL the validated `CP_ACP`
+/// bytes are normalized to ANSI (ADR 0017); otherwise the application's bytes
+/// are returned unchanged. Both branches are host-local ANSI bytes (the active
+/// code page; no conversion). Validation order: the handle
 /// (`SQL_INVALID_HANDLE`), the open connection (`08003`), then the arguments
 /// (null input `HY009`, negative `TextLength1` other than `SQL_NTS` `HY090`,
 /// negative `BufferLength` only when `OutStatementText` is non-null `HY090`).
@@ -1239,8 +1241,9 @@ unsafe fn get_connect_attr(
 /// `SQL_NTS` uses the NUL-terminated length and an explicit non-negative
 /// `TextLength1` selects exactly that prefix. A null `OutStatementText` writes
 /// no text and succeeds. Otherwise at most `BufferLength - 1` bytes plus a NUL
-/// are copied; `TextLength2Ptr` always receives the untruncated byte length,
-/// and a buffer too small for the text plus its terminator warns `01004`.
+/// are copied; `TextLength2Ptr` always receives the untruncated byte length of
+/// the returned text, and a buffer too small for the text plus its terminator
+/// warns `01004`.
 #[unsafe(no_mangle)]
 pub unsafe extern "system" fn SQLNativeSql(
     connection_handle: SQLHDBC,
@@ -1279,13 +1282,19 @@ pub unsafe extern "system" fn SQLNativeSql(
 
         // SAFETY: the caller guarantees the input pointer/length pair is
         // readable.
-        let text = match unsafe { read_bytes(in_statement_text, text_length_1) } {
+        let mut text = match unsafe { read_bytes(in_statement_text, text_length_1) } {
             Ok(bytes) => bytes,
             Err(_) => {
                 dbc.diags.set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
         };
+        // Return the text the host would put on the wire: normalized ANSI when
+        // the connected sidecar advertised normalized SQL, the application's
+        // CP_ACP bytes otherwise.
+        if handles::get_env(dbc.env).is_some_and(|env| env.supports_normalized_sql()) {
+            text = mappings::normalize_ansi(&text);
+        }
 
         let full_length = text.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
         if !text_length_2.is_null() {
@@ -1320,17 +1329,18 @@ pub unsafe extern "system" fn SQLNativeSql(
     })
 }
 
-/// `SQLNativeSqlW`: return the input SQL text unchanged, counting `SQLWCHAR`
-/// (16-bit) units.
+/// `SQLNativeSqlW`: return the SQL text the host would put on the wire,
+/// counting `SQLWCHAR` (16-bit) units.
 ///
-/// Like the ANSI form, this is a host-local passthrough: the driver has no
-/// parser or dialect rewriter and no sidecar native-dialect contract, so the
-/// text is returned as supplied (no conversion). `TextLength1` and
-/// `BufferLength` are unit counts; `TextLength2Ptr` is the untruncated unit
-/// count. Validation order: the handle (`SQL_INVALID_HANDLE`), the open
-/// connection (`08003`), then the arguments (null input `HY009`, negative
-/// `TextLength1` other than `SQL_NTS` `HY090`, negative `BufferLength` only
-/// when `OutStatementText` is non-null `HY090`).
+/// When the connected sidecar advertised normalized SQL the validated units are
+/// normalized to ANSI (ADR 0017); otherwise they are returned as supplied.
+/// Neither branch round-trips through UTF-8, so a lone surrogate survives end
+/// to end. `TextLength1` and `BufferLength` are unit counts; `TextLength2Ptr` is
+/// the untruncated unit count of the returned text. Validation order: the
+/// handle (`SQL_INVALID_HANDLE`), the open connection (`08003`), then the
+/// arguments (null input `HY009`, negative `TextLength1` other than `SQL_NTS`
+/// `HY090`, negative `BufferLength` only when `OutStatementText` is non-null
+/// `HY090`).
 ///
 /// `SQL_NTS` uses the NUL-terminated length and an explicit non-negative
 /// `TextLength1` selects exactly that unit prefix. A null `OutStatementText`
@@ -1377,31 +1387,19 @@ pub unsafe extern "system" fn SQLNativeSqlW(
         // SAFETY: the caller guarantees the input pointer/length pair is
         // readable. The units are kept as supplied so a lone surrogate is
         // preserved, matching the captured unit-boundary behavior.
-        let units = if text_length_1 == SQL_NTS as SQLINTEGER {
-            let mut len = 0usize;
-            loop {
-                if len >= MAX_STRING_UNITS {
-                    dbc.diags.set("HY090", 0, "Invalid string or buffer length");
-                    return SQL_ERROR;
-                }
-                // SAFETY: the caller guarantees a readable NUL-terminated
-                // buffer.
-                if unsafe { *in_statement_text.add(len) } == 0 {
-                    break;
-                }
-                len += 1;
-            }
-            // SAFETY: `len` units precede the NUL.
-            unsafe { std::slice::from_raw_parts(in_statement_text, len).to_vec() }
-        } else {
-            let len = text_length_1 as usize;
-            if len > MAX_STRING_UNITS {
+        let mut units = match unsafe { read_wide_units(in_statement_text, text_length_1) } {
+            Ok(units) => units,
+            Err(_) => {
                 dbc.diags.set("HY090", 0, "Invalid string or buffer length");
                 return SQL_ERROR;
             }
-            // SAFETY: the caller guarantees `len` readable units.
-            unsafe { std::slice::from_raw_parts(in_statement_text, len).to_vec() }
         };
+        // Return the units the host would put on the wire: normalized ANSI when
+        // the connected sidecar advertised normalized SQL, the application's
+        // units otherwise. Normalization preserves lone surrogates.
+        if handles::get_env(dbc.env).is_some_and(|env| env.supports_normalized_sql()) {
+            units = mappings::normalize_units(&units);
+        }
 
         let full_length = units.len().min(SQLINTEGER::MAX as usize) as SQLINTEGER;
         if !text_length_2.is_null() {

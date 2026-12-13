@@ -4,6 +4,7 @@ mod common;
 
 use common::*;
 use flex_odbc::odbc::SQLULEN;
+use flex_odbc::platform::{decode_ansi, encode_ansi};
 
 /// `SQLExecDirectW` through the real DLL: UTF-16 text, `SQLWCHAR`-counted
 /// lengths, the shared validation order, the sidecar round trip, and statement
@@ -13722,4 +13723,787 @@ fn set_pos_through_the_dll() {
             assert_eq!(free(SQL_HANDLE_ENV, env), SQL_SUCCESS);
         }
     });
+}
+
+/// The number of report lines that start with `prefix`.
+fn reported_lines(report: &Path, prefix: &str) -> usize {
+    std::fs::read_to_string(report)
+        .unwrap_or_default()
+        .lines()
+        .filter(|line| line.starts_with(prefix))
+        .count()
+}
+
+/// The trailing query field of the last report line that starts with `prefix`,
+/// after `leading_fields` space-separated leading fields.
+fn reported_query(report: &Path, prefix: &str, leading_fields: usize) -> Option<String> {
+    std::fs::read_to_string(report)
+        .ok()?
+        .lines()
+        .rfind(|line| line.starts_with(prefix))
+        .and_then(|line| line.splitn(leading_fields + 1, ' ').nth(leading_fields))
+        .map(str::to_owned)
+}
+
+/// `SQLExecDirect` with the normalized-SQL capability absent forwards the
+/// application bytes unchanged.
+#[test]
+fn exec_direct_capability_absent_forwards_raw_text() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let exec_direct: Symbol<'_, ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = b"SELECT TOP 3 a FROM t\0".to_vec();
+                assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "exec_direct ", 5).as_deref(),
+                Some("SELECT TOP 3 a FROM t")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLExecDirect` normalizes `TOP` to ANSI before the wire when the connected
+/// sidecar advertised normalized SQL.
+#[test]
+fn exec_direct_normalizes_before_the_wire() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let exec_direct: Symbol<'_, ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = b"SELECT TOP 3 a FROM t\0".to_vec();
+                assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "exec_direct ", 5).as_deref(),
+                Some("SELECT a FROM t FETCH FIRST 3 ROWS ONLY")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLExecDirectW` with the capability absent forwards the application units
+/// unchanged.
+#[test]
+fn exec_direct_w_capability_absent_forwards_raw_text() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let exec_direct_w: Symbol<'_, ExecDirectWFn> =
+                unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = wide("SELECT [col] FROM [t]");
+                assert_eq!(exec_direct_w(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "exec_direct ", 5).as_deref(),
+                Some("SELECT [col] FROM [t]")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLExecDirectW` normalizes bracketed identifiers before the wire when the
+/// capability is present.
+#[test]
+fn exec_direct_w_normalizes_before_the_wire() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let exec_direct_w: Symbol<'_, ExecDirectWFn> =
+                unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = wide("SELECT [col] FROM [t]");
+                assert_eq!(exec_direct_w(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "exec_direct ", 5).as_deref(),
+                Some("SELECT \"col\" FROM \"t\"")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// The text retained across the data-at-execution split and sent on the final
+/// `SQLParamData` is the normalized text.
+#[test]
+fn exec_direct_data_at_execution_retains_normalized_text() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let bind_parameter: Symbol<'_, BindParameterFn> =
+                unsafe { library.get(b"SQLBindParameter\0") }.expect("SQLBindParameter");
+            let exec_direct: Symbol<'_, ExecDirectFn> =
+                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
+            let param_data: Symbol<'_, ParamDataFn> =
+                unsafe { library.get(b"SQLParamData\0") }.expect("SQLParamData");
+            let put_data: Symbol<'_, PutDataFn> =
+                unsafe { library.get(b"SQLPutData\0") }.expect("SQLPutData");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+
+                let token = 7usize as *mut c_void;
+                let mut indicator: isize = SQL_DATA_AT_EXEC;
+                assert_eq!(
+                    bind_parameter(
+                        stmt,
+                        1,
+                        SQL_PARAM_INPUT,
+                        SQL_C_CHAR,
+                        SQL_VARCHAR,
+                        10,
+                        0,
+                        token,
+                        0,
+                        &mut indicator,
+                    ),
+                    SQL_SUCCESS
+                );
+
+                // The data-at-execution split is host-local: no wire line before
+                // the final SQLParamData.
+                let mut sql = b"SELECT [name] FROM [customers] WHERE customer_id = ?\0".to_vec();
+                assert_eq!(reported_lines(&report, "exec_direct "), 0);
+                assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_NEED_DATA);
+                assert_eq!(reported_lines(&report, "exec_direct "), 0);
+
+                let mut reported: *mut c_void = std::ptr::null_mut();
+                assert_eq!(param_data(stmt, &mut reported), SQL_NEED_DATA);
+                assert_eq!(reported, token);
+
+                let mut chunk = b"1".to_vec();
+                assert_eq!(put_data(stmt, chunk.as_mut_ptr().cast(), 1), SQL_SUCCESS);
+
+                assert_eq!(reported_lines(&report, "exec_direct "), 0);
+                let mut reported: *mut c_void = std::ptr::null_mut();
+                assert_eq!(param_data(stmt, &mut reported), SQL_SUCCESS);
+                assert_eq!(reported_lines(&report, "exec_direct "), 1);
+
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "exec_direct ", 5).as_deref(),
+                Some("SELECT \"name\" FROM \"customers\" WHERE customer_id = '1'")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLPrepare` with the capability absent forwards the application bytes
+/// unchanged.
+#[test]
+fn prepare_capability_absent_forwards_raw_text() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let prepare: Symbol<'_, PrepareFn> =
+                unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = b"SELECT {d '2020-01-31'} FROM t\0".to_vec();
+                assert_eq!(prepare(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "prepare ", 3).as_deref(),
+                Some("SELECT {d '2020-01-31'} FROM t")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLPrepare` normalizes a date escape before the wire when the capability is
+/// present.
+#[test]
+fn prepare_normalizes_before_the_wire() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let prepare: Symbol<'_, PrepareFn> =
+                unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = b"SELECT {d '2020-01-31'} FROM t\0".to_vec();
+                assert_eq!(prepare(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "prepare ", 3).as_deref(),
+                Some("SELECT DATE '2020-01-31' FROM t")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// Normalization preserves `?` positions, so a prepared parametrized statement
+/// reports the same `SQLNumParams` count.
+#[test]
+fn prepare_marker_count_unchanged_after_normalization() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let prepare: Symbol<'_, PrepareFn> =
+                unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
+            let num_params: Symbol<'_, NumParamsFn> =
+                unsafe { library.get(b"SQLNumParams\0") }.expect("SQLNumParams");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            let mut count: i16 = -1;
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = b"UPDATE [t] SET [a] = ? WHERE [b] = ?\0".to_vec();
+                assert_eq!(prepare(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(num_params(stmt, &mut count), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(count, 2);
+            assert_eq!(
+                reported_query(&report, "prepare ", 3).as_deref(),
+                Some("UPDATE \"t\" SET \"a\" = ? WHERE \"b\" = ?")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLPrepareW` with the capability absent forwards the application units
+/// unchanged.
+#[test]
+fn prepare_w_capability_absent_forwards_raw_text() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let prepare_w: Symbol<'_, PrepareWFn> =
+                unsafe { library.get(b"SQLPrepareW\0") }.expect("SQLPrepareW");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = wide("SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t");
+                assert_eq!(prepare_w(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "prepare ", 3).as_deref(),
+                Some("SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLPrepareW` normalizes a `{fn CONVERT}` escape before the wire when the
+/// capability is present.
+#[test]
+fn prepare_w_normalizes_before_the_wire() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+
+    with_mock_env(
+        "",
+        &[
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let alloc: Symbol<'_, AllocHandleFn> =
+                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
+            let free: Symbol<'_, FreeHandleFn> =
+                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
+            let prepare_w: Symbol<'_, PrepareWFn> =
+                unsafe { library.get(b"SQLPrepareW\0") }.expect("SQLPrepareW");
+
+            let mut stmt: SqlHandle = std::ptr::null_mut();
+            // SAFETY: the connection is live and the buffers outlive the calls.
+            unsafe {
+                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
+                let mut sql = wide("SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t");
+                assert_eq!(prepare_w(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
+                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
+            }
+
+            assert_eq!(
+                reported_query(&report, "prepare ", 3).as_deref(),
+                Some("SELECT CAST(c AS INTEGER) FROM t")
+            );
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLNativeSql` with the capability absent returns the `CP_ACP` application
+/// text and its byte length, and sends nothing.
+#[test]
+fn native_sql_capability_absent_returns_raw_text() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    let input = encode_ansi("SELECT [café], 'naïve €' FROM t");
+
+    with_mock_env(
+        "",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let native_sql: Symbol<'_, NativeSqlFn> =
+                unsafe { library.get(b"SQLNativeSql\0") }.expect("SQLNativeSql");
+
+            let before = std::fs::read_to_string(&report).unwrap_or_default();
+            let mut text = input.clone();
+            let mut out = [0xAAu8; 128];
+            let mut length: i32 = -1;
+            // SAFETY: the connection is live and the buffers outlive the call.
+            let return_code = unsafe {
+                native_sql(
+                    handles.dbc,
+                    text.as_mut_ptr(),
+                    input.len() as i32,
+                    out.as_mut_ptr(),
+                    out.len() as i32,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(length, input.len() as i32);
+            assert_eq!(&out[..input.len()], input.as_slice());
+            assert_eq!(out[input.len()], 0);
+
+            // Host-local: no data request reached the sidecar.
+            assert_eq!(std::fs::read_to_string(&report).unwrap_or_default(), before);
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLNativeSql` with the capability present returns the normalized `CP_ACP`
+/// text; truncation, the null output pointer, and `TextLength2Ptr` are all
+/// measured on the normalized text.
+#[test]
+fn native_sql_returns_normalized_text() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    let input = encode_ansi("SELECT [café], 'naïve €' FROM t");
+    let expected = encode_ansi("SELECT \"café\", 'naïve €' FROM t");
+    assert_ne!(input, expected);
+
+    with_mock_env(
+        "",
+        &[
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let native_sql: Symbol<'_, NativeSqlFn> =
+                unsafe { library.get(b"SQLNativeSql\0") }.expect("SQLNativeSql");
+            let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+                unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+            let before = std::fs::read_to_string(&report).unwrap_or_default();
+            let mut text = input.clone();
+            let mut length: i32 = -1;
+
+            // Exact fit: the normalized bytes are returned and the non-ASCII
+            // characters survive the CP_ACP round trip.
+            let mut out = vec![0xAAu8; expected.len() + 1];
+            // SAFETY: the connection is live and the buffers outlive the call.
+            let return_code = unsafe {
+                native_sql(
+                    handles.dbc,
+                    text.as_mut_ptr(),
+                    input.len() as i32,
+                    out.as_mut_ptr(),
+                    out.len() as i32,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(length, expected.len() as i32);
+            assert_eq!(&out[..expected.len()], expected.as_slice());
+            assert_eq!(out[expected.len()], 0);
+            assert_eq!(
+                decode_ansi(&out[..expected.len()]),
+                "SELECT \"café\", 'naïve €' FROM t"
+            );
+
+            // One byte below the normalized length truncates and warns 01004,
+            // measured on the normalized text.
+            let mut short = vec![0xAAu8; expected.len() + 1];
+            // SAFETY: the buffers outlive the call.
+            let return_code = unsafe {
+                native_sql(
+                    handles.dbc,
+                    text.as_mut_ptr(),
+                    input.len() as i32,
+                    short.as_mut_ptr(),
+                    expected.len() as i32 - 1,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+                *b"01004"
+            );
+            assert_eq!(length, expected.len() as i32);
+            assert_eq!(
+                &short[..expected.len() - 2],
+                &expected[..expected.len() - 2]
+            );
+            assert_eq!(short[expected.len() - 2], 0);
+
+            // A null output pointer with a negative BufferLength succeeds and
+            // reports the full normalized length.
+            // SAFETY: the buffers outlive the call.
+            let return_code = unsafe {
+                native_sql(
+                    handles.dbc,
+                    text.as_mut_ptr(),
+                    input.len() as i32,
+                    std::ptr::null_mut(),
+                    -1,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(length, expected.len() as i32);
+
+            assert_eq!(std::fs::read_to_string(&report).unwrap_or_default(), before);
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// The wide `SQLNativeSqlW` input with a lone high surrogate in a bracketed
+/// identifier: 18 units.
+fn surrogate_native_sql_input() -> Vec<u16> {
+    "SELECT ["
+        .encode_utf16()
+        .chain([0xD800u16])
+        .chain("a] FROM t".encode_utf16())
+        .collect()
+}
+
+/// The normalized form of [`surrogate_native_sql_input`] per the golden
+/// `wide_lone_surrogate_in_bracket_identifier`: the bracket identifier becomes
+/// a double-quoted one and the plain `t` is unchanged, so the unit count stays
+/// 18 with the lone surrogate at index 8.
+fn surrogate_native_sql_expected() -> Vec<u16> {
+    "SELECT \""
+        .encode_utf16()
+        .chain([0xD800u16])
+        .chain("a\" FROM t".encode_utf16())
+        .collect()
+}
+
+/// `SQLNativeSqlW` with the capability absent returns the application units and
+/// their unit length, preserving a lone surrogate.
+#[test]
+fn native_sql_w_capability_absent_returns_raw_units() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    let input = surrogate_native_sql_input();
+    assert_eq!(input.len(), 18);
+
+    with_mock_env(
+        "",
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let native_sql_w: Symbol<'_, NativeSqlWFn> =
+                unsafe { library.get(b"SQLNativeSqlW\0") }.expect("SQLNativeSqlW");
+
+            let before = std::fs::read_to_string(&report).unwrap_or_default();
+            let mut text = input.clone();
+            let mut out = [0xAAAAu16; 32];
+            let mut length: i32 = -1;
+            // SAFETY: the connection is live and the buffers outlive the call.
+            let return_code = unsafe {
+                native_sql_w(
+                    handles.dbc,
+                    text.as_mut_ptr(),
+                    input.len() as i32,
+                    out.as_mut_ptr(),
+                    out.len() as i32,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(length, 18);
+            assert_eq!(&out[..18], input.as_slice());
+            assert_eq!(out[8], 0xD800);
+            assert_eq!(out[18], 0);
+
+            assert_eq!(std::fs::read_to_string(&report).unwrap_or_default(), before);
+            free_pair(library, &handles);
+        },
+    );
+}
+
+/// `SQLNativeSqlW` with the capability present returns normalized units,
+/// preserving a lone surrogate end to end; truncation is measured on the
+/// normalized units.
+#[test]
+fn native_sql_w_returns_normalized_units() {
+    let temp = tempfile::tempdir().expect("tempdir");
+    let report = temp.path().join("report.log");
+    let report_text = report.to_str().expect("report path").to_owned();
+    let input = surrogate_native_sql_input();
+    let expected = surrogate_native_sql_expected();
+    assert_eq!(input.len(), 18);
+    assert_eq!(expected.len(), 18);
+    assert_ne!(input, expected);
+
+    with_mock_env(
+        "",
+        &[
+            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
+            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
+        ],
+        |library| {
+            let handles = alloc_pair(library);
+            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
+
+            let native_sql_w: Symbol<'_, NativeSqlWFn> =
+                unsafe { library.get(b"SQLNativeSqlW\0") }.expect("SQLNativeSqlW");
+            let get_diag_rec: Symbol<'_, GetDiagRecFn> =
+                unsafe { library.get(b"SQLGetDiagRec\0") }.expect("SQLGetDiagRec");
+
+            let before = std::fs::read_to_string(&report).unwrap_or_default();
+            let mut text = input.clone();
+            let mut length: i32 = -1;
+
+            // Full normalized text: the lone surrogate survives end to end.
+            let mut out = [0xAAAAu16; 32];
+            // SAFETY: the connection is live and the buffers outlive the call.
+            let return_code = unsafe {
+                native_sql_w(
+                    handles.dbc,
+                    text.as_mut_ptr(),
+                    input.len() as i32,
+                    out.as_mut_ptr(),
+                    out.len() as i32,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS);
+            assert_eq!(length, 18);
+            assert_eq!(&out[..18], expected.as_slice());
+            assert_eq!(out[8], 0xD800);
+            assert_eq!(out[18], 0);
+
+            // A 10-unit BufferLength keeps the first 9 units plus the NUL and
+            // warns 01004, measuring the full normalized unit count.
+            let mut short = [0xAAAAu16; 16];
+            // SAFETY: the buffers outlive the call.
+            let return_code = unsafe {
+                native_sql_w(
+                    handles.dbc,
+                    text.as_mut_ptr(),
+                    input.len() as i32,
+                    short.as_mut_ptr(),
+                    10,
+                    &mut length,
+                )
+            };
+            assert_eq!(return_code, SQL_SUCCESS_WITH_INFO);
+            assert_eq!(
+                diagnostic_state(*get_diag_rec, SQL_HANDLE_DBC, handles.dbc),
+                *b"01004"
+            );
+            assert_eq!(length, 18);
+            assert_eq!(&short[..9], &expected[..9]);
+            assert_eq!(short[9], 0);
+
+            assert_eq!(std::fs::read_to_string(&report).unwrap_or_default(), before);
+            free_pair(library, &handles);
+        },
+    );
 }

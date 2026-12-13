@@ -34,8 +34,9 @@ use crate::odbc::result_set::{
     self, BoundRow, CursorStep, CursorType, FetchMode, FetchOrientation, ResultSet, RowOutcome,
     RowsetPosition, rowset_return_code, rowset_statuses,
 };
+use crate::odbc::sql_normalize::mappings;
 use crate::odbc::*;
-use crate::platform::encode_ansi;
+use crate::platform::{decode_ansi, encode_ansi};
 
 use super::common::{
     guard_with_handle, handle_attribute_reply, handle_operation, handle_operation_ref,
@@ -44,9 +45,10 @@ use super::common::{
 };
 use super::env::TEARDOWN_TIMEOUT;
 use super::strings::{
-    read_string, read_wide_string, write_desc_rec_name, write_desc_rec_name_wide,
-    write_output_string, write_output_string_whole_chars, write_wide_output_string,
-    write_wide_output_string_bytes, write_wide_output_string_bytes_whole_units,
+    read_bytes, read_string, read_wide_string, read_wide_units, write_desc_rec_name,
+    write_desc_rec_name_wide, write_output_string, write_output_string_whole_chars,
+    write_wide_output_string, write_wide_output_string_bytes,
+    write_wide_output_string_bytes_whole_units,
 };
 
 /// Map a statement operation reply onto ODBC state.
@@ -511,8 +513,8 @@ pub unsafe extern "system" fn SQLExecDirect(
 
         // SAFETY: the caller guarantees the buffer is readable for
         // `text_length` bytes, or NUL-terminated for SQL_NTS.
-        let query = match unsafe { read_string(statement_text, text_length) } {
-            Ok(query) => query,
+        let bytes = match unsafe { read_bytes(statement_text, text_length) } {
+            Ok(bytes) => bytes,
             Err(error) => {
                 stmt.diags.set(
                     "HY090",
@@ -522,6 +524,13 @@ pub unsafe extern "system" fn SQLExecDirect(
                 return SQL_ERROR;
             }
         };
+        // Normalize the validated CP_ACP bytes to ANSI when the connected
+        // sidecar advertised normalized SQL; otherwise forward them unchanged.
+        let normalized = match handles::get_env(dbc.env) {
+            Some(env) if env.supports_normalized_sql() => mappings::normalize_ansi(&bytes),
+            _ => bytes,
+        };
+        let query = decode_ansi(&normalized);
 
         exec_direct(&dbc, &stmt, stmt_id, query)
     })
@@ -570,8 +579,8 @@ pub unsafe extern "system" fn SQLExecDirectW(
 
         // SAFETY: the caller guarantees the buffer is readable for
         // `text_length` units, or NUL-terminated for SQL_NTS.
-        let query = match unsafe { read_wide_string(statement_text, text_length) } {
-            Ok(query) => query,
+        let units = match unsafe { read_wide_units(statement_text, text_length) } {
+            Ok(units) => units,
             Err(error) => {
                 stmt.diags.set(
                     "HY090",
@@ -581,6 +590,13 @@ pub unsafe extern "system" fn SQLExecDirectW(
                 return SQL_ERROR;
             }
         };
+        // Normalize the validated code units when the connected sidecar
+        // advertised normalized SQL; the lossy UTF-8 conversion is unchanged.
+        let normalized = match handles::get_env(dbc.env) {
+            Some(env) if env.supports_normalized_sql() => mappings::normalize_units(&units),
+            _ => units,
+        };
+        let query = String::from_utf16_lossy(&normalized);
 
         exec_direct(&dbc, &stmt, stmt_id, query)
     })
@@ -706,8 +722,8 @@ pub unsafe extern "system" fn SQLPrepare(
 
         // SAFETY: the caller guarantees the buffer is readable for
         // `text_length` bytes, or NUL-terminated for SQL_NTS.
-        let query = match unsafe { read_string(statement_text, text_length) } {
-            Ok(query) => query,
+        let bytes = match unsafe { read_bytes(statement_text, text_length) } {
+            Ok(bytes) => bytes,
             Err(error) => {
                 stmt.diags.set(
                     "HY090",
@@ -717,7 +733,6 @@ pub unsafe extern "system" fn SQLPrepare(
                 return SQL_ERROR;
             }
         };
-
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
         if handles::lock(&stmt.result).is_some() {
@@ -728,6 +743,14 @@ pub unsafe extern "system" fn SQLPrepare(
             );
             return SQL_ERROR;
         }
+
+        // Normalize the validated CP_ACP bytes to ANSI when the connected
+        // sidecar advertised normalized SQL; otherwise forward them unchanged.
+        let normalized = match handles::get_env(dbc.env) {
+            Some(env) if env.supports_normalized_sql() => mappings::normalize_ansi(&bytes),
+            _ => bytes,
+        };
+        let query = decode_ansi(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
     })
@@ -778,8 +801,8 @@ pub unsafe extern "system" fn SQLPrepareW(
 
         // SAFETY: the caller guarantees the buffer is readable for
         // `text_length` units, or NUL-terminated for SQL_NTS.
-        let query = match unsafe { read_wide_string(statement_text, text_length) } {
-            Ok(query) => query,
+        let units = match unsafe { read_wide_units(statement_text, text_length) } {
+            Ok(units) => units,
             Err(error) => {
                 stmt.diags.set(
                     "HY090",
@@ -789,7 +812,6 @@ pub unsafe extern "system" fn SQLPrepareW(
                 return SQL_ERROR;
             }
         };
-
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
         if handles::lock(&stmt.result).is_some() {
@@ -800,6 +822,14 @@ pub unsafe extern "system" fn SQLPrepareW(
             );
             return SQL_ERROR;
         }
+
+        // Normalize the validated code units when the connected sidecar
+        // advertised normalized SQL; the lossy UTF-8 conversion is unchanged.
+        let normalized = match handles::get_env(dbc.env) {
+            Some(env) if env.supports_normalized_sql() => mappings::normalize_units(&units),
+            _ => units,
+        };
+        let query = String::from_utf16_lossy(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
     })
