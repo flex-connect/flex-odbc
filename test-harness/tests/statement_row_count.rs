@@ -24,6 +24,7 @@ const INSERT_ONE: &[u8] = b"insert into row_count_temp (id, name) values (1, 'a'
 const DELETE_TWO: &[u8] = b"delete from row_count_temp where id <= 2\0";
 const ZERO_ROW_UPDATE: &[u8] = b"update row_count_temp set name = name where id = 99\0";
 const ZERO_ROW_DELETE: &[u8] = b"delete from row_count_temp where id = 99\0";
+const UNAVAILABLE_UPDATE: &[u8] = b"update row_count_unavailable set name = name where id = 99\0";
 const CREATE_TEMP: &[u8] =
     b"create table row_count_temp (id int not null, name varchar(20) null)\0";
 
@@ -192,6 +193,14 @@ fn statement_row_count_searched_dml() {
     assert_eq!(prepare_bytes(stmt, UPDATED_ROWS), SQL_SUCCESS);
     assert_eq!(flex_odbc_test_harness::execute(stmt), SQL_SUCCESS);
     assert_eq!(row_count(stmt), (SQL_SUCCESS, 2));
+
+    // A searched DML whose count the backend cannot report caches "not
+    // available" instead of the page fallback, directly and when prepared.
+    assert_eq!(exec_direct_bytes(stmt, UNAVAILABLE_UPDATE), SQL_SUCCESS);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
+    assert_eq!(prepare_bytes(stmt, UNAVAILABLE_UPDATE), SQL_SUCCESS);
+    assert_eq!(flex_odbc_test_harness::execute(stmt), SQL_SUCCESS);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
 
     // A DDL non-query's count does not apply, so it keeps the page-based
     // fallback: -1 when executed directly and 0 when prepared.

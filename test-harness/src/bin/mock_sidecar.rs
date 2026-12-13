@@ -3346,6 +3346,26 @@ fn affected_rows_operation(request_id: u64, connection_id: u64, affected_rows: u
     )
 }
 
+/// A successful searched DML whose affected-row count the backend cannot
+/// report. The host caches "not available" (`-1`) instead of the page fallback.
+fn affected_rows_unavailable_operation(request_id: u64, connection_id: u64) -> Response {
+    response(
+        request_id,
+        response::Body::Operation(OperationResponse {
+            success: true,
+            sql_state: String::new(),
+            error_message: String::new(),
+            connection_id,
+            result: None,
+            page: None,
+            status: OperationStatus::Success as i32,
+            affected_rows: None,
+            affected_rows_unavailable: Some(true),
+            output_parameters: Vec::new(),
+        }),
+    )
+}
+
 /// The searched-DML shapes the SQLRowCount scenarios use, matched on
 /// normalized SQL. Anything else is not modeled here.
 enum DmlReply {
@@ -3356,6 +3376,8 @@ enum DmlReply {
     NoCount,
     /// The statement matched no rows: `NO_DATA` with no diagnostic.
     NoData,
+    /// The statement succeeded but the backend cannot report its count.
+    Unavailable,
 }
 
 /// One remaining result of an executed batch. The immediate first result has
@@ -3405,6 +3427,9 @@ fn dml_reply(normalized: &str) -> Option<DmlReply> {
         "delete from row_count_temp where id <= 2" => Some(DmlReply::Affected(2)),
         "update row_count_temp set name = name where id = 99" => Some(DmlReply::NoData),
         "delete from row_count_temp where id = 99" => Some(DmlReply::NoData),
+        // A forwarded searched DML whose count the backend cannot report. The
+        // separate table name marks the reply, not the result.
+        "update row_count_unavailable set name = name where id = 99" => Some(DmlReply::Unavailable),
         _ => None,
     }
 }
@@ -3423,6 +3448,7 @@ fn dml_operation(request_id: u64, connection_id: u64, reply: &DmlReply) -> Respo
         ),
         DmlReply::NoCount => operation(request_id, true, "", "", connection_id, None),
         DmlReply::Affected(rows) => affected_rows_operation(request_id, connection_id, *rows),
+        DmlReply::Unavailable => affected_rows_unavailable_operation(request_id, connection_id),
     }
 }
 
@@ -3766,6 +3792,10 @@ fn batch_result_item(statement: &str) -> Option<BatchResult> {
                 unavailable: false,
             },
             DmlReply::NoCount => BatchResult::Count {
+                affected: 0,
+                unavailable: true,
+            },
+            DmlReply::Unavailable => BatchResult::Count {
                 affected: 0,
                 unavailable: true,
             },

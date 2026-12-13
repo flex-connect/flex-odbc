@@ -12,6 +12,7 @@ use flex_odbc_test_support::EnvGuard;
 const NTS: SQLINTEGER = SQL_NTS as SQLINTEGER;
 
 const BATCH_QUERY: &[u8] = b"select customer_id from customers where customer_id <= 2 order by customer_id; select customer_id, name from customers where customer_id <= 2 order by customer_id\0";
+const UNAVAILABLE_COUNT_BATCH: &[u8] = b"select customer_id from customers where customer_id <= 2 order by customer_id; update row_count_unavailable set name = name where id = 99\0";
 
 fn connect(dbc: SQLHDBC) {
     let mut input = b"DSN=mock;\0".to_vec();
@@ -179,4 +180,39 @@ fn statement_more_results() {
     expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT after 08S01");
     expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC after 08S01");
     expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV after 08S01");
+}
+
+#[test]
+fn statement_more_results_unavailable_count_caches_minus_one() {
+    let _config = SidecarConfig::new(std::path::Path::new(env!(
+        "CARGO_BIN_EXE_flex-odbc-mock-sidecar"
+    )));
+
+    let env = alloc_env();
+    let dbc = alloc_connect(env);
+    connect(dbc);
+    let (stmt_return, stmt) = alloc_handle(SQL_HANDLE_STMT, dbc);
+    assert_eq!(stmt_return, SQL_SUCCESS);
+
+    let mut text = UNAVAILABLE_COUNT_BATCH.to_vec();
+    assert_eq!(
+        exec_direct(stmt, Some(text.as_mut_slice()), NTS),
+        SQL_SUCCESS,
+        "exec_direct batch: {}",
+        diagnostics(SQL_HANDLE_STMT, stmt)
+    );
+    // The first result set reports "not available".
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
+
+    // The row-count-only result suppresses its count, so the host caches "not
+    // available" rather than the zero-row searched-DML SQL_NO_DATA rule.
+    assert_eq!(more_results(stmt), SQL_SUCCESS);
+    assert_eq!(row_count(stmt), (SQL_SUCCESS, -1));
+
+    // The batch is exhausted afterwards.
+    assert_eq!(more_results(stmt), SQL_NO_DATA);
+
+    expect_success(free_handle(SQL_HANDLE_STMT, stmt), "free STMT");
+    expect_success(free_handle(SQL_HANDLE_DBC, dbc), "free DBC");
+    expect_success(free_handle(SQL_HANDLE_ENV, env), "free ENV");
 }
