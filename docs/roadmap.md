@@ -755,7 +755,10 @@ scrollable fetch, and wide entrypoints.
   baseline to make code pass. Once implementation starts the fixture is frozen
   unless a genuine capture/spec defect surfaces; the coder raises it through
   the architect, the tester revises the spec/test code and re-captures, and a
-  new fixture commit is made before implementation continues.
+  new fixture commit is made before implementation continues. Iteration is
+  bounded: at most 3 rounds of coder-tester spec/test revision and 3 rounds of
+  coder-reviewer finding resolution; then the architect decides, and
+  checkpoints `architect-blocked` if human input is needed.
 - **Delivery overlap and the review gate.** The runner watches the record and
   submits the PR as soon as the architect checkpoints `implemented`: it pushes
   the branch, opens or finds the PR, records `pr-submitted`, and leaves the

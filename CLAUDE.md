@@ -164,6 +164,10 @@ task; the main session is only the scheduler.
 - After implementation starts, the fixture is frozen unless a real capture/spec
   defect surfaces; that defect is resolved by a new fixture commit from the
   tester, with the reason recorded. Never hand-edit the baseline.
+- Iteration is bounded: at most 3 rounds of coder↔tester spec/test revision
+  and 3 rounds of coder↔reviewer finding resolution. After 3, the architect
+  decides; if human input is needed, checkpoint `architect-blocked` and the
+  runner blocks the task.
 
 Guardrails:
 

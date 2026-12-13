@@ -79,8 +79,10 @@ Stage machine:
   open a PR, or merge.
 - `pr_open`, `merged` — delivery stages owned by the runner. Do not act on
   them; if you are started at one, stop and report.
-- `blocked` — stop. The scheduler moves to the next task; a blocked task is
-  retried only with `/queue unblock <id>` (or `-Unblock`), not automatically.
+- `blocked` — if you need a human decision, checkpoint `architect-blocked` with
+  `-Detail 'needs human input: <one-line question>'` and stop. The runner turns
+  that into an operator block; only `-Unblock` clears it. Do not use `-Block`
+  on your own claimed task.
 
 A killed stage can leave the working tree dirty. On a retry, inspect
 `git status` and continue from the recorded stage; do not discard uncommitted
@@ -107,6 +109,12 @@ Rules:
   scenarios, commit the new fixture, re-checkpoint `fixture-committed`, then
   resume the coder. Never hand-edit `test-data/expected/*`,
   `function-baselines.json`, or `query-baselines.json`.
+- This is not a waterfall. The coder may question the tester's spec/test code
+  and the reviewer's findings through you; relay the questions. Allow at most
+  **3 rounds** of coder↔tester spec/test revision and at most **3 rounds** of
+  coder↔reviewer finding resolution. After 3 rounds, you decide. If the
+  decision still needs a human, checkpoint `architect-blocked` with the
+  one-line question and stop.
 - Use PowerShell, not the Bash tool, for cargo, dotnet, and Maven.
 - Report in 40 lines or fewer: task id, stages completed, commits, PR, gate
   result, deferred items, and the next stage if you stopped.

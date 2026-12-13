@@ -87,6 +87,7 @@ ends with `runner: total`.
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage; credential-shaped text is scrubbed |
 | `delivery-blocked-identical` | runner | before claiming, two trailing `checks-failed` events had the same deterministic fingerprint on the unchanged branch tip; the task is blocked and no attempt is spent |
 | `architect-repair` | runner | a triage `repair` verdict routed a delivery-stage block back to the architect; `detail` is `architect repair <n>/3: <reason>`; the event may carry `fingerprint`, `tip`, `kind`, `diagnosis`, and `substantive` |
+| `architect-blocked` | architect | the architect needs a human decision; `detail` is the one-line question. The runner turns a trailing event into an operator block (`operator block: architect needs human input: ...`) |
 | `tooling-fix-queued` | runner | a triage `tooling` verdict queued a `fix/` hotfix task; `detail` names the fix task id and the original task stays blocked |
 | `tooling-fix-merged` | runner | a tooling hotfix merged and its original task was reset to `pending`; `detail` names the fix PR and original task id |
 | `blocked` | queue-control | `-Block` records an operator block; `detail` is `operator: <reason>` |
