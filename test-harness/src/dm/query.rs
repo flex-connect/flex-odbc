@@ -103,8 +103,8 @@ pub fn run_coverage(
     let mut failures = Vec::new();
 
     for case in cases {
-        // The `--dm` tier reads ANSI text only; a case it cannot read that way
-        // is covered by the dedicated probe or the host query tier instead.
+        // Each case runs with its own `readAs` C target; only a NULL-cell case
+        // is skipped, and the dedicated NULL probe covers that.
         if let Some(reason) = dm_skip_reason(case) {
             println!("SKIP  query {} ({reason})", case.name);
             continue;
