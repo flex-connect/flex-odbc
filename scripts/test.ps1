@@ -318,7 +318,10 @@ function Invoke-HarnessMatrix {
         @{ Name = 'library-lifecycle';    FilePath = $harness; Args = @('--library', '--sidecar', $rust) },
         @{ Name = 'dll-replay-rust';      FilePath = $harness; Args = @('--dll', $Dll, '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'in-process-lifecycle'; FilePath = $harness; Args = @('--library') },
-        @{ Name = 'in-process-query';     FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs }
+        @{ Name = 'in-process-query';     FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs },
+        # The ABI query tier CI runs. Its argument list lives in
+        # scripts\abi-query-tier.ps1, so the local job and CI cannot drift.
+        @{ Name = 'abi-query-tier';       FilePath = 'pwsh'; Args = @('-NoProfile', '-File', (Join-Path $RepoRoot 'scripts\abi-query-tier.ps1'), '-Harness', $harness, '-Dll', $Dll) }
     )
     $null = Invoke-ParallelJobs -Jobs $jobs -Throttle $Throttle -RepoRoot $RepoRoot
 }
@@ -612,6 +615,14 @@ try {
                 -ExtraArgs $dllExtra
             if ($exitCode -ne 0) {
                 throw "Harness (DLL) query tier failed with exit code $exitCode"
+            }
+
+            # The same ABI query tier CI runs, through the shared definition:
+            # --dll with no --sidecar uses the harness's in-process server.
+            Write-Host "Running the query tier through the DLL over the in-process server..." -ForegroundColor Cyan
+            & pwsh -NoProfile -File (Join-Path $PSScriptRoot 'abi-query-tier.ps1') -Harness $Harness -Dll $TestDll
+            if ($LASTEXITCODE -ne 0) {
+                throw "Harness (DLL, in-process) query tier failed with exit code $LASTEXITCODE"
             }
 
             Write-Host "Running the in-process waves..." -ForegroundColor Cyan

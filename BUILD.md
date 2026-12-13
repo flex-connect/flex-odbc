@@ -271,13 +271,16 @@ mvn -B -f samples\java-sample\pom.xml verify
 
 The end-to-end gRPC conformance tier runs the harness against an in-process TLS
 server with minted PKI and the unchanged `DriverApi` lifecycle and golden tiers.
-Without a `--sidecar` command, the `--library` and `--dll` runs use that server:
+Without a `--sidecar` command, the `--library` and `--dll` runs use that server.
+The ABI query tier is `scripts\abi-query-tier.ps1`: it owns the
+`--dll <dll> --queries --case customer_types` argument list, and both CI's
+`abi_test` job and `scripts/test.ps1` invoke it, so the two cannot drift:
 
 ```powershell
 cargo test -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
 cargo build -p flex-odbc-test-harness
 cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
-target\debug\flex-odbc-test-harness.exe --dll target\test-dll\debug\flex_odbc.dll --queries
+.\scripts\abi-query-tier.ps1 -Harness target\debug\flex-odbc-test-harness.exe -Dll target\test-dll\debug\flex_odbc.dll
 ```
 
 ### Security scanning and fuzzing
