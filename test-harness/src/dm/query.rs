@@ -56,51 +56,109 @@ impl Failure {
             detail: detail.into(),
         }
     }
+
+    /// Fold every failed scenario into one failure so a run reports them all.
+    pub(super) fn coverage(scope: impl Into<String>, failures: Vec<Failure>) -> Self {
+        let detail = failures
+            .iter()
+            .map(|failure| format!("{}: {}", failure.step, failure.detail))
+            .collect::<Vec<_>>()
+            .join("\n    ");
+        Self {
+            step: format!("{} ({} case(s) failed)", scope.into(), failures.len()),
+            detail,
+        }
+    }
 }
 
-/// Run every query-coverage scenario once, in order.
+/// Whether any expected row carries a NULL cell, which the text-only `--dm`
+/// coverage skips.
+fn has_null_cell(case: &QueryCase) -> bool {
+    case.expected
+        .iter()
+        .any(|row| row.iter().any(Option::is_none))
+}
+
+/// Run every query-coverage scenario once, in order, reporting every failure.
 pub fn run_coverage(
     manager: &DriverManager,
     dbc: SQLHANDLE,
     cases: &[QueryCase],
 ) -> Result<(), Failure> {
+    let mut failures = Vec::new();
+
     for case in cases {
-        check_case(manager, dbc, case)?;
-        println!("PASS  query {} (execute, metadata, rows)", case.name);
+        // The `--dm` tier reads text only; a case whose expected rows carry a
+        // NULL cell is covered by the dedicated NULL probe instead.
+        if has_null_cell(case) {
+            println!(
+                "SKIP  query {} (expected rows contain NULL cells)",
+                case.name
+            );
+            continue;
+        }
+        match check_case(manager, dbc, case) {
+            Ok(()) => println!("PASS  query {} (execute, metadata, rows)", case.name),
+            Err(failure) => failures.push(failure),
+        }
     }
 
-    let wide_case = ascii_query_case(cases)
-        .ok_or_else(|| Failure::mismatch("wide metadata", "no ASCII query case"))?;
-    check_wide_case(manager, dbc, wide_case)?;
-    println!("PASS  query {} (wide metadata)", wide_case.name);
+    match ascii_query_case(cases) {
+        Some(wide_case) => match check_wide_case(manager, dbc, wide_case) {
+            Ok(()) => println!("PASS  query {} (wide metadata)", wide_case.name),
+            Err(failure) => failures.push(failure),
+        },
+        None => failures.push(Failure::mismatch("wide metadata", "no ASCII query case")),
+    }
 
-    check_wide_metadata_truncation(manager, dbc)?;
-    println!("PASS  query (wide metadata truncation)");
+    match check_wide_metadata_truncation(manager, dbc) {
+        Ok(()) => println!("PASS  query (wide metadata truncation)"),
+        Err(failure) => failures.push(failure),
+    }
 
-    check_null_handling(manager, dbc)?;
-    println!("PASS  query (NULL handling)");
+    match check_null_handling(manager, dbc) {
+        Ok(()) => println!("PASS  query (NULL handling)"),
+        Err(failure) => failures.push(failure),
+    }
 
-    let customer_types = cases
-        .iter()
-        .find(|case| case.name == "customer_types")
-        .ok_or_else(|| Failure::mismatch("query coverage", "missing customer_types case"))?;
+    match cases.iter().find(|case| case.name == "customer_types") {
+        Some(customer_types) => {
+            match check_get_data_truncation(manager, dbc, customer_types) {
+                Ok(()) => println!("PASS  query (SQLGetData truncation)"),
+                Err(failure) => failures.push(failure),
+            }
 
-    check_get_data_truncation(manager, dbc, customer_types)?;
-    println!("PASS  query (SQLGetData truncation)");
+            match check_bound_truncation(manager, dbc, customer_types) {
+                Ok(()) => println!("PASS  query (bound truncation)"),
+                Err(failure) => failures.push(failure),
+            }
 
-    check_bound_truncation(manager, dbc, customer_types)?;
-    println!("PASS  query (bound truncation)");
+            match check_wide_truncation(manager, dbc, customer_types) {
+                Ok(()) => println!("PASS  query (wide truncation)"),
+                Err(failure) => failures.push(failure),
+            }
 
-    check_wide_truncation(manager, dbc, customer_types)?;
-    println!("PASS  query (wide truncation)");
+            match check_mixed_binding(manager, dbc, customer_types) {
+                Ok(()) => println!("PASS  query (mixed binding)"),
+                Err(failure) => failures.push(failure),
+            }
 
-    check_mixed_binding(manager, dbc, customer_types)?;
-    println!("PASS  query (mixed binding)");
+            match check_timestamp_binding(manager, dbc, customer_types) {
+                Ok(()) => println!("PASS  query (timestamp binding)"),
+                Err(failure) => failures.push(failure),
+            }
+        }
+        None => failures.push(Failure::mismatch(
+            "query coverage",
+            "missing customer_types case",
+        )),
+    }
 
-    check_timestamp_binding(manager, dbc, customer_types)?;
-    println!("PASS  query (timestamp binding)");
-
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(Failure::coverage("query coverage", failures))
+    }
 }
 
 /// The `SQL_TIMESTAMP_STRUCT` layout `SQLBindCol(SQL_C_TYPE_TIMESTAMP)` fills.
@@ -1180,5 +1238,20 @@ mod tests {
         let actual = vec![vec![bound_double_text(1.0), bound_double_text(4.5)]];
         let expected = vec![vec!["1.0".to_owned(), "4.5000000000000001".to_owned()]];
         compare_rows(&actual, &expected, true).expect("doubles should compare numerically");
+    }
+
+    #[test]
+    fn coverage_aggregation_names_every_failed_step() {
+        let failures = vec![
+            Failure::mismatch("SQLExecDirect(first)", "first problem"),
+            Failure::mismatch("SQLFetch(second)", "second problem"),
+        ];
+        let failure = Failure::coverage("query coverage", failures);
+
+        assert_eq!(failure.step, "query coverage (2 case(s) failed)");
+        assert_eq!(
+            failure.detail,
+            "SQLExecDirect(first): first problem\n    SQLFetch(second): second problem"
+        );
     }
 }

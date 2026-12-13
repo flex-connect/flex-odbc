@@ -14,11 +14,11 @@ Start by reading `CLAUDE.md`, the roadmap section for the task's phase
 and `docs/deferred.md`. Resume at the record's `stage`; do not redo a
 completed stage.
 
-Checkpoint the queue through the runner's locked command after every stage
+Checkpoint the queue through the locked control command after every stage
 transition and subagent spawn, before you wait:
 
 ```powershell
-.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
+.\scripts\queue-control.ps1 -Checkpoint <task-id> -QueuePath '<absolute queue path>' -Event <slug> -Detail '<one-line text>' [-Stage <stage>] [-Notes '<gate result>']
 ```
 
 It takes the shared queue lock, appends the progress event, refreshes

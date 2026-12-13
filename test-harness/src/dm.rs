@@ -1154,12 +1154,12 @@ mod windows {
             }
         };
         if let Err(failure) = super::query::run_coverage(&manager, dbc, &cases) {
-            println!("FAIL {}: {}", failure.step, failure.detail);
+            println!("FAIL {}:\n    {}", failure.step, failure.detail);
             return Outcome::Failure;
         }
 
         if let Err(failure) = super::wide_entrypoint::run_coverage(&manager, env, dbc, dsn) {
-            println!("FAIL {}: {}", failure.step, failure.detail);
+            println!("FAIL {}:\n    {}", failure.step, failure.detail);
             return Outcome::Failure;
         }
 

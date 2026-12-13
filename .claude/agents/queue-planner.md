@@ -52,6 +52,11 @@ implement, commit, build, or run tests.
   other lane only when its `touches` are disjoint from every other unfinished
   task in both lanes; a missing or inaccurate list prevents rebalancing and
   can put two lanes on the same file.
+- Never schedule a deliverable under `.claude/`, and never list `.claude/` in
+  `touches`. The lane runs headless (`claude -p`), which cannot approve the
+  harness's sensitive-path prompt, so the task could never complete. If a
+  `.claude/` change is required, record the exact intended text in `notes` (or
+  a `docs/agent-changes/` file) and do not create a lane task for it.
 - Merge with an existing queue by `id`: keep the recorded `status`, `stage`,
   `branch`, `pr`, and `attempts` for tasks that still belong; recompute
   `queue` and `touches` from the rules above, except that a task whose status
