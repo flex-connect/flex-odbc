@@ -85,6 +85,7 @@ function Invoke-SelfTest {
             # A host without the preference behaves as Legacy; do not set it.
             $probeMode = if ($hasArgumentMode) { $mode } else { '' }
             $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
+                -ExtraArgs @('--queries', '--case', 'customer_types') `
                 -ArgumentPassingMode $probeMode -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $output = @(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
                       @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)
@@ -169,19 +170,17 @@ $dll = Join-Path $workspace 'artifacts\flex_odbc_test.dll'
 $path = Join-Path $workspace $SidecarPath
 $sidecar = New-SidecarCommandLine -Prefix $SidecarPrefix -Path $path
 
-$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar
-if ($exitCode -ne 0) { throw 'base conformance failed' }
-
-# The base invocation (the --dll lifecycle) is unchanged for every tier.
+# The base invocation with no tier flag is the unified run, so every form
+# selects its tiers explicitly. Starter mode runs one query case and no
+# function-replay wave; strict mode runs the full wave and --case rides the
+# query-bearing selection.
 if ($AllowUnsupported) {
-    # Starter mode: one query case and no function-replay wave.
-    $secondExtra = Get-StarterQueryArgs -Case $Case
+    $extra = Get-StarterQueryArgs -Case $Case
 } else {
-    # --case rides the query-bearing invocation.
     $caseArgs = @()
     foreach ($name in $Case) { $caseArgs += @('--case', $name) }
-    $secondExtra = @('--replay', '--queries', '--parameters') + $caseArgs
+    $extra = @('--replay', '--queries', '--parameters') + $caseArgs
 }
 
-$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs $secondExtra
-if ($exitCode -ne 0) { throw 'second conformance invocation failed' }
+$exitCode = Invoke-SampleHarness -Harness $harness -Mode dll -Dll $dll -SidecarCommand $sidecar -ExtraArgs $extra
+if ($exitCode -ne 0) { throw 'conformance invocation failed' }

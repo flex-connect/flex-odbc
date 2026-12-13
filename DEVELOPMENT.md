@@ -532,9 +532,10 @@ and are asserted with the baseline matcher, including the host-local
 `SQLColAttribute`, and `SQLRowCount` scenarios; scenarios that cannot replay yet
 are listed in `PENDING_REPLAY` with reasons (a known deviation, or an
 entrypoint that has not landed). `test-harness/tests` runs the replay against
-the mock; the CLI runs it against any sidecar with `--replay`.
+the mock; the CLI runs it as the second step of the unified run against any
+sidecar.
 
-The `--queries` tier (`test-harness/src/query_baseline_replay.rs`) drives
+The query tier (`test-harness/src/query_baseline_replay.rs`) drives
 execute → fetch → `SQLGetData` against `query_baselines::query_cases()` and compares
 the accumulated text rows with `test-data/expected/query-baselines.json`. It derives
 the column count from the captured column descriptor (metadata functions do
@@ -545,7 +546,7 @@ so the CSV-backed samples read `test-data/customers.csv` and
 `test-harness/tests` against the mock, whose hard-coded rows mirror the JSON;
 drift fails that test.
 
-The `--parameters` tier (`test-harness/src/parameter_baseline_replay.rs`) binds
+The parameter tier (`test-harness/src/parameter_baseline_replay.rs`) binds
 each `test-data/expected/parameter-baselines.json` case's typed values with
 `SQLBindParameter(SQL_PARAM_INPUT)`, executes with `SQLExecDirect`, and reuses
 the query tier's fetch/`SQLGetData` loop and row comparison. The fixture is
@@ -553,7 +554,7 @@ hand-authored, not a SQL Server capture: its `customer_lookup_carol` and
 `customer_lookup_frank` cases target the parameterized customer lookup the mock
 and every CSV sample substitute, and the expected names come from the captured
 `customer_types` case. The same cases run in `test-harness/tests` against the
-mock and with `--parameters` against each sidecar.
+mock and in the unified run against each sidecar.
 
 The client simulator (`tools/client-simulator`) is a separate workspace
 member. `extract` turns a Windows DM `SQL.LOG` into a compact,
@@ -835,11 +836,12 @@ through the linked library (`--library`) or a built DLL (`--dll <path>`). CI's
 `flex-odbc-binaries` artifact. The `samples_rust`, `samples_csharp`, and
 `samples_java` jobs (`Rust sample`, `C# sample`, `Java sample`) download it,
 each build only their own sidecar, and run the downloaded harness in DLL mode
-against one `--sidecar` command through `scripts/sample-conformance.ps1`: a
-base lifecycle invocation plus a second invocation. The Rust starter's second
-invocation is `--queries --case customer_types` (no function-replay wave,
-ADR 0015); C# and Java run `--replay --queries`. All three
-jobs run on Windows. `tests/` itself stays SDK-only (mock sidecar).
+against one `--sidecar` command through `scripts/sample-conformance.ps1`. A
+no-tier invocation is now the unified run, so every sample selects its tiers
+explicitly: the Rust and C# starters run `--queries --case customer_types` (no
+function-replay wave, ADR 0015), and the Java sample keeps the strict
+`--replay --queries --parameters` tiers. The lifecycle is step 0 of each run.
+All three jobs run on Windows. `tests/` itself stays SDK-only (mock sidecar).
 
 The harness also has an opt-in Driver Manager tier,
 `flex-odbc-test-harness --dm --dsn <name>`, which drives the environment and
@@ -869,8 +871,8 @@ exits 0, prints `SKIP` with the reason and exits 0 when the host or the
 registration is unavailable, and prints `FAIL <step>: <SQLSTATE> <message>` and
 exits 1 otherwise. Only `IM002`/`IM003` from the first `SQLConnectW` diagnostic
 are skips; `IM004`/`IM005`/`IM006` and all driver, statement, or transport
-errors after that fail. `--dm` conflicts with `--library`, `--dll`, `--replay`,
-`--queries`, and `--sidecar`, `--dsn` requires `--dm`, and the Driver Manager
+errors after that fail. `--dm` conflicts with `--library`, `--dll`, a tier
+selection, and `--sidecar`; `--dsn` requires `--dm`, and the Driver Manager
 path requires
 no sidecar command because the driver discovers its own.
 `scripts/test-dm.ps1` provisions the registration and invokes it. The `abi-test`
@@ -967,11 +969,17 @@ $env:FLEX_ODBC_CONFORMANCE_SIDECARS = @(
 # The reduced Rust starter (ADR 0015) runs the lifecycle plus its one query case.
 cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
   --sidecar "target\debug\rust-sidecar.exe"
-# C# and Java run the full golden suite.
-cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --replay --queries `
-  --sidecar "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll" `
+# The Java sample runs the strict tiers; a no-tier invocation is the unified run.
+cargo run -p flex-odbc-test-harness -- --dll target\release\flex_odbc.dll --replay --queries --parameters `
   --sidecar "java -jar samples\java-sample\target\java-sidecar.jar"
 ```
+
+A no-tier invocation is the unified run: lifecycle step 0 plus every tier. The
+deprecated `--replay`/`--queries`/`--parameters` aliases still select one tier
+each (they are hidden from `--help`), and `--scenario`/`--case` filter the
+function-replay and query tiers for bisection. Every tier prints a stable
+`SUMMARY tier=<tier> ...` line, and `scripts/harness-parity.ps1` asserts the
+unified and `--replay` replay counts match against the strict mock.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data` for every
 sidecar it starts, so the CSV-backed samples need no manual environment.
@@ -984,10 +992,9 @@ the target directory, so run `cargo build -p flex-odbc-oauth-callback` first
 `dll_path()` loads the most recently built of the release and debug DLLs
 (override with `FLEX_ODBC_DLL`), so build the profile you mean to
 test; `scripts/test.ps1` builds `--release` first and is the reliable entry
-point. `scripts/test.ps1` builds the Rust, C#, and Java samples, runs
-the lifecycle in library and DLL modes against the Rust sample, runs
-`--queries --case customer_types` against it, and runs `--replay --queries`
-against C# and Java.
+point. `scripts/test.ps1` builds the Rust, C#, and Java samples; runs the DLL
+and library tiers against each (the starters query-only, Java strict); and runs
+the unified-versus-alias parity guard against the mock.
 
 The conformance tests set process-global environment variables that started
 sidecars inherit (`FLEX_ODBC_ODBCINST_ROOT`, `MOCK_SIDECAR_*`,

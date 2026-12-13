@@ -800,6 +800,47 @@ fn select_query_cases(case_names: &[String]) -> Result<Vec<query_baselines::Quer
         .collect())
 }
 
+/// Select function-baseline scenarios by exact case-sensitive name, preserving
+/// fixture order.
+///
+/// A repeated name selects its scenario once. Any unmatched name is an error
+/// that lists every unmatched name in argument order.
+fn select_scenarios(
+    document: function_baselines::BaselineDocument,
+    scenario_names: &[String],
+) -> Result<function_baselines::BaselineDocument, String> {
+    if scenario_names.is_empty() {
+        return Ok(document);
+    }
+    let unknown: Vec<&str> = scenario_names
+        .iter()
+        .map(String::as_str)
+        .filter(|name| {
+            !document
+                .scenarios
+                .iter()
+                .any(|scenario| scenario.name == *name)
+        })
+        .collect();
+    if !unknown.is_empty() {
+        return Err(format!(
+            "unknown function scenario(s): {}\n--scenario names must match a function-baseline scenario exactly (case-sensitive); --scenario also requires a replay-bearing run",
+            unknown.join(", ")
+        ));
+    }
+    let selected: std::collections::HashSet<&str> =
+        scenario_names.iter().map(String::as_str).collect();
+    let scenarios = document
+        .scenarios
+        .into_iter()
+        .filter(|scenario| selected.contains(scenario.name.as_str()))
+        .collect();
+    Ok(function_baselines::BaselineDocument {
+        scenarios,
+        ..document
+    })
+}
+
 /// Print one coverage row per declared function, returning the stale ones.
 ///
 /// A declared function with no observed skip is stale: it either kept working
@@ -833,24 +874,34 @@ fn report_coverage(
     stale
 }
 
+/// The tiers selected for one CLI run, plus their name filters.
+pub struct RunSelection<'a> {
+    pub replay: bool,
+    pub queries: bool,
+    pub parameters: bool,
+    pub allow_unsupported: bool,
+    pub case_names: &'a [String],
+    pub scenario_names: &'a [String],
+}
+
 /// The CLI in-process path: start one CSV server, install its config, and run
-/// the lifecycle or the requested golden tiers once.
-pub fn run_cli(
-    mode: &DriverMode,
-    do_replay: bool,
-    do_queries: bool,
-    do_parameters: bool,
-    allow_unsupported: bool,
-    case_names: &[String],
-) -> Result<bool, String> {
-    let cases = if do_queries {
-        Some(select_query_cases(case_names)?)
+/// the lifecycle and every selected tier once.
+pub fn run_cli(mode: &DriverMode, selection: &RunSelection<'_>) -> Result<bool, String> {
+    // Selection and unmatched-name checks precede any server start.
+    let cases = if selection.queries {
+        Some(select_query_cases(selection.case_names)?)
+    } else {
+        None
+    };
+    let document = if selection.replay {
+        let document = function_baselines::load(&function_baselines::baselines_path())?;
+        Some(select_scenarios(document, selection.scenario_names)?)
     } else {
         None
     };
     // The in-process CSV server has no separate channel and is strict by
     // construction, so it can never declare an unimplemented function.
-    if allow_unsupported && do_replay {
+    if selection.allow_unsupported && selection.replay {
         return Err(
             "sidecar in-process CSV server declares no unimplemented functions; \
              --allow-unsupported is legal only for a starter"
@@ -870,68 +921,77 @@ pub fn run_cli(
     )?;
     let driver = mode.driver()?;
 
-    if do_replay || do_queries || do_parameters {
-        let mut all_passed = true;
-        if do_replay {
-            let document = function_baselines::load(&function_baselines::baselines_path())?;
-            let summary = function_baseline_replay::replay_document(driver.as_ref(), &document);
-            for (name, reason) in &summary.pending {
-                println!("PEND  {name}\n      {reason}");
-            }
-            for (name, error) in &summary.failed {
-                println!("FAIL  {name}\n      {error}");
-            }
-            println!(
-                "      {} passed, {} pending, {} failed",
-                summary.passed.len(),
-                summary.pending.len(),
-                summary.failed.len()
-            );
-            all_passed &= summary.failed.is_empty();
-        }
-        if do_queries {
-            let cases = cases.expect("do_queries selects query cases before the run");
-            let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), &cases);
-            let mut passed = 0;
-            let mut failed = 0;
-            for outcome in outcomes {
-                match outcome.result {
-                    Ok(()) => {
-                        println!("PASS  {}", outcome.name);
-                        passed += 1;
-                    }
-                    Err(error) => {
-                        println!("FAIL  {}\n      {error}", outcome.name);
-                        failed += 1;
-                    }
-                }
-            }
-            println!("      {passed} passed, {failed} failed");
-            all_passed &= failed == 0;
-        }
-        if do_parameters {
-            let cases = parameter_baselines::parameter_cases()?;
-            let outcomes = parameter_baseline_replay::run_parameter_cases(driver.as_ref(), &cases);
-            let failed = print_parameter_outcomes(outcomes);
-            all_passed &= failed == 0;
-        }
-        return Ok(all_passed);
-    }
-
+    // The lifecycle is step 0 of every run, unified or tier-selected.
     let outcome = catch_unwind(AssertUnwindSafe(|| run_lifecycle(driver.as_ref(), &config)));
-    match outcome {
+    let lifecycle_passed = match outcome {
         Ok(()) => {
             println!("PASS  grpc lifecycle");
-            Ok(true)
+            true
         }
         Err(payload) => {
             println!(
                 "FAIL  grpc lifecycle\n      {}",
                 panic_message(payload.as_ref())
             );
-            Ok(false)
+            false
         }
+    };
+    println!(
+        "SUMMARY tier=lifecycle passed={} failed={}",
+        u8::from(lifecycle_passed),
+        u8::from(!lifecycle_passed)
+    );
+    let mut all_passed = lifecycle_passed;
+
+    if let Some(document) = &document {
+        let summary = function_baseline_replay::replay_document(driver.as_ref(), document);
+        for (name, reason) in &summary.pending {
+            println!("PEND  {name}\n      {reason}");
+        }
+        for (name, error) in &summary.failed {
+            println!("FAIL  {name}\n      {error}");
+        }
+        println!(
+            "      {} passed, {} pending, {} failed",
+            summary.passed.len(),
+            summary.pending.len(),
+            summary.failed.len()
+        );
+        println!(
+            "SUMMARY tier=replay passed={} failed={} pending={} skipped=0",
+            summary.passed.len(),
+            summary.failed.len(),
+            summary.pending.len()
+        );
+        all_passed &= summary.failed.is_empty();
     }
+    if let Some(cases) = &cases {
+        let outcomes = query_baseline_replay::run_query_cases(driver.as_ref(), cases);
+        let mut passed = 0;
+        let mut failed = 0;
+        for outcome in outcomes {
+            match outcome.result {
+                Ok(()) => {
+                    println!("PASS  {}", outcome.name);
+                    passed += 1;
+                }
+                Err(error) => {
+                    println!("FAIL  {}\n      {error}", outcome.name);
+                    failed += 1;
+                }
+            }
+        }
+        println!("      {passed} passed, {failed} failed");
+        println!("SUMMARY tier=queries passed={passed} failed={failed}");
+        all_passed &= failed == 0;
+    }
+    if selection.parameters {
+        let cases = parameter_baselines::parameter_cases()?;
+        let outcomes = parameter_baseline_replay::run_parameter_cases(driver.as_ref(), &cases);
+        let failed = print_parameter_outcomes(outcomes);
+        all_passed &= failed == 0;
+    }
+    Ok(all_passed)
 }
 
 /// Print one parameter tier result per case and return the failure count.
@@ -953,6 +1013,7 @@ fn print_parameter_outcomes(
         }
     }
     println!("      {passed} passed, {failed} failed");
+    println!("SUMMARY tier=parameters passed={passed} failed={failed}");
     failed
 }
 
@@ -1010,29 +1071,25 @@ fn grpc_registry(
 pub fn run_cli_sidecars(
     mode: &DriverMode,
     commands: &[String],
-    do_replay: bool,
-    do_queries: bool,
-    do_parameters: bool,
-    allow_unsupported: bool,
-    case_names: &[String],
+    selection: &RunSelection<'_>,
 ) -> Result<bool, String> {
     let driver = mode
         .driver()
         .map_err(|error| format!("could not create the driver: {error}"))?;
 
-    let document = if do_replay {
-        Some(function_baselines::load(
-            &function_baselines::baselines_path(),
-        )?)
+    // Selection and unmatched-name checks precede starting any sidecar.
+    let document = if selection.replay {
+        let document = function_baselines::load(&function_baselines::baselines_path())?;
+        Some(select_scenarios(document, selection.scenario_names)?)
     } else {
         None
     };
-    let cases = if do_queries {
-        Some(select_query_cases(case_names)?)
+    let cases = if selection.queries {
+        Some(select_query_cases(selection.case_names)?)
     } else {
         None
     };
-    let parameter_cases = if do_parameters {
+    let parameter_cases = if selection.parameters {
         Some(parameter_baselines::parameter_cases()?)
     } else {
         None
@@ -1047,7 +1104,7 @@ pub fn run_cli_sidecars(
         // The declared list comes from the sidecar's own hello reply, on the
         // harness's own channel. It is never a checked-in manifest or an
         // environment variable.
-        let declarations = if allow_unsupported && do_replay {
+        let declarations = if selection.allow_unsupported && selection.replay {
             match probe_declarations(&server) {
                 Ok(declared) => Some(declared),
                 Err(error) => {
@@ -1082,17 +1139,26 @@ pub fn run_cli_sidecars(
                 },
             )
         }));
-        match outcome {
-            Ok(()) => println!("PASS  {command}"),
+        let lifecycle_passed = match outcome {
+            Ok(()) => {
+                println!("PASS  {command}");
+                true
+            }
             Err(payload) => {
                 command_passed = false;
                 println!("FAIL  {command}\n      {}", panic_message(payload.as_ref()));
+                false
             }
-        }
+        };
+        println!(
+            "SUMMARY tier=lifecycle passed={} failed={}",
+            u8::from(lifecycle_passed),
+            u8::from(!lifecycle_passed)
+        );
 
         if let Some(document) = &document {
             let options = function_baseline_replay::ReplayOptions {
-                allow_unsupported: allow_unsupported && do_replay,
+                allow_unsupported: selection.allow_unsupported && selection.replay,
                 declared: declarations.as_deref().unwrap_or(&[]),
             };
             let summary =
@@ -1135,6 +1201,17 @@ pub fn run_cli_sidecars(
             for message in &stale {
                 println!("{message}");
             }
+            println!(
+                "SUMMARY tier=replay passed={} failed={} pending={} skipped={}",
+                summary.passed.len(),
+                summary.failed.len(),
+                summary.pending.len(),
+                if skips_in_effect {
+                    summary.skipped.len()
+                } else {
+                    0
+                }
+            );
             command_passed &= summary.failed.is_empty() && stale.is_empty();
         }
         if let Some(cases) = &cases {
@@ -1155,6 +1232,7 @@ pub fn run_cli_sidecars(
                 }
             }
             println!("      {passed} passed, {failed} failed");
+            println!("SUMMARY tier=queries passed={passed} failed={failed}");
             command_passed &= failed == 0;
         }
         if let Some(cases) = &parameter_cases {

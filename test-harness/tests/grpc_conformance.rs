@@ -932,11 +932,17 @@ fn cli_rejects_the_retired_grpc_flag() {
 
 #[test]
 fn cli_lifecycle_and_query_waves_pass() {
-    let (success, output) = run_cli(&["--library"]);
-    assert!(success, "the in-process lifecycle failed: {output}");
+    // A base invocation is the unified run; the in-process CSV server is a
+    // reduced starter, so the lifecycle passes as step 0 while the replay tier
+    // fails overall. Only the lifecycle is asserted here.
+    let (_, output) = run_cli(&["--library"]);
     assert!(
         output.contains("PASS  grpc lifecycle"),
         "the in-process lifecycle should pass: {output}"
+    );
+    assert!(
+        output.contains("SUMMARY tier=lifecycle passed=1 failed=0"),
+        "the lifecycle summary should be green: {output}"
     );
 
     let (success, output) = run_cli(&["--library", "--queries", "--case", "customer_types"]);
@@ -1382,16 +1388,22 @@ fn cli_unknown_case_is_an_error_naming_it() {
 fn cli_case_requires_the_query_wave() {
     let name = "customer_types";
 
+    // The unified form is query-bearing, so only the replay-only and
+    // parameter-only aliases reject --case.
     for args in [
-        vec!["--library", "--case", name],
         vec!["--library", "--replay", "--case", name],
         vec!["--library", "--parameters", "--case", name],
     ] {
         let (success, output) = run_cli(&args);
-        assert!(!success, "--case outside --queries must fail: {output}");
         assert!(
-            output.contains("--case") && output.contains("--queries"),
-            "the error must name --case and --queries: {output}"
+            !success,
+            "--case outside a query-bearing run must fail: {output}"
+        );
+        assert!(
+            output.contains("--case")
+                && output.contains("requires")
+                && output.contains("query-bearing"),
+            "the error must state --case requires a query-bearing run: {output}"
         );
     }
 
@@ -1401,12 +1413,13 @@ fn cli_case_requires_the_query_wave() {
 
 #[test]
 fn cli_allow_unsupported_requires_a_replayed_function_wave() {
-    // No function wave: accepted and inert.
-    let (success, output) = run_cli_with_env(&["--library", "--allow-unsupported"], &[]);
-    assert!(success, "the flag is inert without --replay: {output}");
+    // No replay-bearing tier: a usage error before any run.
+    let (success, output) =
+        run_cli_with_env(&["--library", "--queries", "--allow-unsupported"], &[]);
+    assert!(!success, "the flag requires a replay-bearing run: {output}");
     assert!(
-        output.contains("PASS  grpc lifecycle"),
-        "the lifecycle still runs: {output}"
+        output.contains("--allow-unsupported") && output.contains("replay-bearing"),
+        "the error must state --allow-unsupported requires a replay-bearing run: {output}"
     );
 }
 

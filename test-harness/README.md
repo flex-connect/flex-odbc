@@ -6,8 +6,12 @@ ODBC lifecycle against any sidecar command line. The contract the server must
 implement is in [docs/sidecar-guide.md](../docs/sidecar-guide.md).
 
 ```
-cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--queries] [--parameters] [--sidecar <command>]...
+cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--case <name>]... [--scenario <name>]... [--sidecar <command>]...
 ```
+
+With no tier flag the run is unified: one invocation runs the lifecycle (step
+0) and then every tier, in order — the captured function-baseline replay, the
+query tier, and the parameter tier.
 
 - `--library` — drive the SDK library linked into the harness.
 - `--dll <path>` — load a built driver DLL. Without either flag, the harness
@@ -16,19 +20,45 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
 - `--sidecar <command>` — repeat for multiple implementations. If omitted, the
   harness reads newline-separated command lines from
   `FLEX_ODBC_CONFORMANCE_SIDECARS`.
-- `--replay` — run the captured function-baseline scenarios (see below).
-- `--queries` — run the execute → fetch → `SQLGetData` query tier and compare
-  the rows with `test-data/expected/query-baselines.json`.
-- `--parameters` — run the bound-value tier: bind each
-  `test-data/expected/parameter-baselines.json` case's parameters with
-  `SQLBindParameter`, execute, fetch, and compare the rows with
-  `query_baselines::compare_rows`. The `--replay`, `--queries`, and
-  `--parameters` tiers combine.
+- `--case <name>` — repeat to run only the named query cases, in fixture order;
+  every name must match exactly. Valid only for a query-bearing run (the
+  unified form or the deprecated query alias).
+- `--scenario <name>` — repeat to run only the named function-baseline
+  scenarios, in fixture order; every name must match exactly. Valid only for a
+  replay-bearing run (the unified form or the deprecated replay alias). An
+  unmatched name fails before any server starts.
+- `--allow-unsupported` — skip a function-baseline scenario whose first failing
+  step is a function the sidecar declared unimplemented in its hello reply and
+  that returned `HYC00`/`IM001`. Legal only for a starter sidecar and only for
+  a replay-bearing run.
+
+The deprecated single-tier aliases (`--replay`, `--queries`, `--parameters`)
+are hidden from `--help` but still accepted; each selects exactly its own tier
+and they may combine. The unified form replaces them.
+
+The tiers are:
+- function replay — the captured function-baseline scenarios (see below).
+- query tier — execute → fetch → `SQLGetData`, compared with
+  `test-data/expected/query-baselines.json`.
+- parameter tier — bind each `test-data/expected/parameter-baselines.json`
+  case's parameters with `SQLBindParameter`, execute, fetch, and compare the
+  rows with `query_baselines::compare_rows`.
+
+Each tier that runs prints exactly one stable line for scripts and CI, in
+addition to the human `PASS`/`FAIL`/`PEND` output:
+
+```text
+SUMMARY tier=lifecycle passed=<n> failed=<n>
+SUMMARY tier=replay passed=<n> failed=<n> pending=<n> skipped=<n>
+SUMMARY tier=queries passed=<n> failed=<n>
+SUMMARY tier=parameters passed=<n> failed=<n>
+```
+
+`skipped` is `0` when no skip is in effect.
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every
 sidecar it spawns, so the CSV-backed samples read the source fixtures without
-manual environment setup. With none of `--replay`, `--queries`, or
-`--parameters`, it runs the fixed connection lifecycle instead.
+manual environment setup.
 
 The command is a full gRPC server command line, so quoted paths and runtimes
 work:
@@ -44,6 +74,11 @@ checks the connect/reconnect/disconnect SQLSTATEs, truncation and non-ASCII
 handling, `SQLConnect`, free-with-live-children, and that the sidecar exits when
 the environment is freed. It reports `PASS`/`FAIL` per sidecar and exits non-zero
 if any fail.
+
+`scripts/harness-parity.ps1` guards the unified form: it runs the unified form
+and the deprecated replay alias against the strict mock sidecar and fails when
+the replay `SUMMARY` counts differ, or when the unified run is missing its
+lifecycle, query, or parameter summary. The CI `conformance` job runs it.
 
 ## Package layout
 
