@@ -26,8 +26,9 @@ transition and subagent spawn, before you wait:
 It takes the shared queue lock, appends the progress event, refreshes
 `claimed_at`, and updates only this task; it is also how you record the gate
 result (`-Notes`). The checkpoint slugs are `tester-start`, `coder-start`,
-`reviewer-start`, and `review-fix-start`, and each stage transition sets
-`-Stage`. Never hand-edit `tasks.json`, and never print progress to stdout.
+`reviewer-start`, `reviewer-done`, `review-fix-start`, and `review-fix-done`,
+and each stage transition sets `-Stage`. Never hand-edit `tasks.json`, and
+never print progress to stdout.
 
 Stage machine:
 
@@ -52,11 +53,17 @@ Stage machine:
   Never push, open a PR, or merge yourself. If the coder asks a capture/spec
   question, resume the tester through a new Agent call, relay the answer, and
   continue; never edit the baseline.
-- `implemented` — spawn `task-reviewer` with the commit range. Wait. Triage
-  findings: a one-line fallout fix you may apply yourself and must name in
-  your report; anything substantive goes back to `task-coder` through a new
-  Agent call, then the reviewer again if needed. Record deferrals in
-  `docs/deferred.md`. Set `stage: reviewed`.
+- `implemented` — spawn `task-reviewer` with the commit range. Wait. When it
+  returns, checkpoint `reviewer-done` with `-Detail 'review provided: <clean |
+  n findings>'`, so the log records the review result. Triage findings: a
+  one-line fallout fix you may apply yourself and must name in your report;
+  anything substantive goes back to `task-coder` through a new Agent call, then
+  the reviewer again if needed. Before a fix starts, checkpoint
+  `review-fix-start` with `-Detail 'task-coder: <finding>'` (or
+  `'architect: <finding>'` when you fix it yourself); after the fix commit and
+  gate, checkpoint `review-fix-done` with `-Detail '<actor>: fixed <finding>;
+  gate <result>'`. Record deferrals in `docs/deferred.md`. Set `stage:
+  reviewed`.
 - `reviewed` — run the D3 gate once via `.\scripts\gate.ps1` if the reviewer
   has not, record the gate result in `notes`, set `stage: reviewed`, and stop.
   The reviewer need not repeat the full gate when the coder's green `gate-done`

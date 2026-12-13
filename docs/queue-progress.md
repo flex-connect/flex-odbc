@@ -30,23 +30,27 @@ Every entry is one object:
 ## Log format
 
 The lane console and the attempt log use a log4j-style line. The timestamp is
-time-only, and the actor and stage columns are padded so the messages align:
+time-only; the actor column is padded, and the stage follows immediately, so
+there is no gap before the message:
 
 ```text
-14:02:32 architect: fixturing          - task 0-perf-core start in .worktrees/lane1, branch feat/perf-core
-14:02:50 tester   : test               - spawned task-tester
-14:05:00 tester   : test_committed     - spec committed
-14:06:00 coder    : code               - implementation in progress
-14:10:00 coder    : code_committed     - implementation committed
-14:20:00 reviewer : review             - review started
-14:25:00 architect: pr_on              - PR #559 submitted (https://github.com/...)
-14:40:00 architect: pr_merged          - PR #559 merged
-14:40:01 runner   : total              - 00:37:29
+14:02:32 architect: fixture - task 0-perf-core start in .worktrees/lane1, branch feat/perf-core
+14:02:50 tester   : test - spawned task-tester
+14:05:00 tester   : fixtured - spec committed
+14:06:00 coder    : code - implementation in progress
+14:10:00 coder    : coded - implementation committed
+14:18:00 reviewer : review - review started
+14:19:00 reviewer : rev_done - review provided: 2 finding(s)
+14:19:30 coder    : fix - task-coder: fixing the first finding
+14:24:00 coder    : fix_done - task-coder: fixed; gate pass
+14:25:00 architect: pr_on - PR #559 submitted (https://github.com/...)
+14:40:00 architect: pr_merged - PR #559 merged
+14:40:01 runner   : total - 00:37:29
 ```
 
 The task record keeps the event slugs in the table below; the runner maps them
 to the actor and stage shown here. A `claimed` event at a delivery stage logs
-`runner: delivery`. Lane-level messages use `runner: lane`, and every attempt
+`runner: deliver`. Lane-level messages use `runner: lane`, and every attempt
 ends with `runner: total`.
 
 | Event | Written by | When |
@@ -63,7 +67,9 @@ ends with `runner: total`.
 | `gate-start` | task-coder | right before the D3 gate (`.\scripts\gate.ps1`) |
 | `gate-done` | task-coder | the D3 gate is green |
 | `reviewer-start` | architect | right after spawning `task-reviewer` |
-| `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings |
+| `reviewer-done` | architect | when `task-reviewer` returns; `detail` is `review provided: clean` or `review provided: <n> finding(s)` |
+| `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings; `detail` names the fixer (`task-coder` or `architect`) |
+| `review-fix-done` | architect | after the fix commit and gate; `detail` names the fixer and the gate result |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
 | `pr-repair` | runner | a bounded conflict-repair agent succeeded, failed, or was exhausted; when the task had a known deterministic failure and a CI excerpt, the success detail says it pushed a replay plus the known failure fix |

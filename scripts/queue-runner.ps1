@@ -351,16 +351,16 @@ function Get-LogTimestamp { (Get-Date).ToString('HH:mm:ss') }
 # truncated, they simply push the message out.
 function Format-LogLine([string]$Actor, [string]$Stage, [string]$Message, [string]$Timestamp = '') {
     if (-not $Timestamp) { $Timestamp = Get-LogTimestamp }
-    if ($Actor -and $Stage) { return ("{0} {1,-9}: {2,-18} - {3}" -f $Timestamp, $Actor, $Stage, $Message) }
+    if ($Actor -and $Stage) { return ("{0} {1,-9}: {2} - {3}" -f $Timestamp, $Actor, $Stage, $Message) }
     if ($Actor) { return ("{0} {1} - {2}" -f $Timestamp, $Actor, $Message) }
     ("{0} {1}" -f $Timestamp, $Message)
 }
 
 function Get-LogStageLabel([string]$Stage) {
     switch ($Stage) {
-        'fixture' { return 'fixturing' }
-        'fixture_committed' { return 'fixture_committed' }
-        'implemented' { return 'code_committed' }
+        'fixture' { return 'fixture' }
+        'fixture_committed' { return 'fixtured' }
+        'implemented' { return 'coded' }
         'reviewed' { return 'reviewed' }
         'pr_open' { return 'pr_on' }
         'merged' { return 'pr_merged' }
@@ -368,23 +368,31 @@ function Get-LogStageLabel([string]$Stage) {
     }
 }
 
-function Get-EventLogFields([string]$Event, $Task = $null) {
+function Get-ReviewFixActor([string]$Detail) {
+    if ($Detail -match '(?i)\b(task-coder|odbc-coder|coder)\b') { return 'coder' }
+    if ($Detail -match '(?i)\barchitect\b') { return 'architect' }
+    'architect'
+}
+
+function Get-EventLogFields([string]$Event, $Task = $null, [string]$Detail = '') {
     switch ($Event) {
         'claimed' {
             if ($Task -and [string]$Task.stage -in @('reviewed', 'pr_open')) {
-                return [pscustomobject]@{ Actor = 'runner'; Stage = 'delivery' }
+                return [pscustomobject]@{ Actor = 'runner'; Stage = 'deliver' }
             }
             $stage = if ($Task) { Get-LogStageLabel ([string]$Task.stage) } else { 'fixturing' }
             return [pscustomobject]@{ Actor = 'architect'; Stage = $stage }
         }
         'tester-start' { return [pscustomobject]@{ Actor = 'tester'; Stage = 'test' } }
-        { $_ -in @('fixture-committed', 'fixture_committed') } { return [pscustomobject]@{ Actor = 'tester'; Stage = 'test_committed' } }
+        { $_ -in @('fixture-committed', 'fixture_committed') } { return [pscustomobject]@{ Actor = 'tester'; Stage = 'fixtured' } }
         'coder-start' { return [pscustomobject]@{ Actor = 'coder'; Stage = 'code' } }
         { $_ -in @('sdk-implemented', 'mock-implemented', 'sample-rust', 'sample-csharp', 'sample-java') } { return [pscustomobject]@{ Actor = 'coder'; Stage = 'code' } }
         { $_ -in @('gate-start', 'gate-done') } { return [pscustomobject]@{ Actor = 'coder'; Stage = 'gate' } }
         'reviewer-start' { return [pscustomobject]@{ Actor = 'reviewer'; Stage = 'review' } }
-        'review-fix-start' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'review_fix' } }
-        'implemented' { return [pscustomobject]@{ Actor = 'coder'; Stage = 'code_committed' } }
+        'reviewer-done' { return [pscustomobject]@{ Actor = 'reviewer'; Stage = 'rev_done' } }
+        'review-fix-start' { return [pscustomobject]@{ Actor = (Get-ReviewFixActor $Detail); Stage = 'fix' } }
+        'review-fix-done' { return [pscustomobject]@{ Actor = (Get-ReviewFixActor $Detail); Stage = 'fix_done' } }
+        'implemented' { return [pscustomobject]@{ Actor = 'coder'; Stage = 'coded' } }
         'reviewed' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'reviewed' } }
         'pr-submitted' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'pr_on' } }
         { $_ -in @('checks-failed', 'checks-passed', 'codeql-dismissed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'checks' } }
@@ -393,7 +401,7 @@ function Get-EventLogFields([string]$Event, $Task = $null) {
         { $_ -in @('blocked', 'delivery-blocked-identical') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'blocked' } }
         'triage' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'triage' } }
         'triage-fix' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'fix' } }
-        'triage-fix-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandoned' } }
+        'triage-fix-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandon' } }
         'architect-repair' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'repair' } }
         { $_ -in @('tooling-fix-queued', 'tooling-fix-merged') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'tooling' } }
         { $_ -in @('pr-conflict', 'pr-repair', 'branch-updated', 'tip-replayed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'pr_on' } }
@@ -606,7 +614,7 @@ function Add-DeliveryProgress([string]$TaskId, [string]$Event, [string]$Detail, 
             $lock.Dispose()
         }
     } catch { }
-    $fields = Get-EventLogFields $Event $task
+    $fields = Get-EventLogFields $Event $task $Detail
     Write-RunnerLog $Detail $fields.Actor $fields.Stage
 }
 
@@ -1375,11 +1383,11 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
                 if ($progress.Count -lt $progressSeen) { $progressSeen = $progress.Count }
                 for ($i = $progressSeen; $i -lt $progress.Count; $i++) {
                     $entry = $progress[$i]
-                    $fields = Get-EventLogFields ([string]$entry.event) $current
                     $logDetail = [string]$entry.detail
                     if ([string]$entry.event -eq 'pr-submitted' -and $current -and $current.pr) {
                         $logDetail += " ($($current.pr))"
                     }
+                    $fields = Get-EventLogFields ([string]$entry.event) $current $logDetail
                     Write-RunnerLog $logDetail $fields.Actor $fields.Stage
                 }
                 $progressSeen = $progress.Count
@@ -1901,6 +1909,7 @@ Checkpoint with: .\scripts\queue-control.ps1 -Checkpoint '$($Task.id)' -QueuePat
 Run that from $script:RepoRoot. It takes the shared queue lock and updates only this task. Do not hand-edit tasks.json.
 Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
+Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
 Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 The runner submits the PR automatically when you checkpoint stage 'implemented'; do not push or open a PR yourself.
@@ -5868,9 +5877,9 @@ function Invoke-ToolingSelfTests {
     Write-Host 'PASS task-log-path'
 
     # --- log-format ---------------------------------------------------------
-    $expectedLog = "14:02:32 " + 'architect'.PadRight(9) + ": " + 'fixturing'.PadRight(18) + " - start"
-    Assert-TlEqual (Format-LogLine 'architect' 'fixturing' 'start' '14:02:32') $expectedLog 'log-format' 'the log4j line shape is stable'
-    Assert-TlEqual (Get-LogStageLabel 'fixture') 'fixturing' 'log-format' 'the fixture stage is logged as fixturing'
+    $expectedLog = "14:02:32 " + 'architect'.PadRight(9) + ": fixture - start"
+    Assert-TlEqual (Format-LogLine 'architect' 'fixture' 'start' '14:02:32') $expectedLog 'log-format' 'the log4j line shape is stable'
+    Assert-TlEqual (Get-LogStageLabel 'fixture') 'fixture' 'log-format' 'the fixture stage is logged as fixture'
     Assert-TlEqual (Get-LogStageLabel 'pr_open') 'pr_on' 'log-format' 'the pr_open stage is logged as pr_on'
     $fields = Get-EventLogFields 'tester-start' $null
     Assert-TlEqual $fields.Actor 'tester' 'log-format' 'tester-start is a tester event'
@@ -5883,7 +5892,16 @@ function Invoke-ToolingSelfTests {
     $claimedTask = [pscustomobject]@{ stage = 'fixture' }
     $fields = Get-EventLogFields 'claimed' $claimedTask
     Assert-TlEqual $fields.Actor 'architect' 'log-format' 'a fixture claim is an architect event'
-    Assert-TlEqual $fields.Stage 'fixturing' 'log-format' 'a fixture claim is the fixturing stage'
+    Assert-TlEqual $fields.Stage 'fixture' 'log-format' 'a fixture claim is the fixture stage'
+    $fields = Get-EventLogFields 'reviewer-done' $null
+    Assert-TlEqual $fields.Actor 'reviewer' 'log-format' 'reviewer-done is a reviewer event'
+    Assert-TlEqual $fields.Stage 'rev_done' 'log-format' 'reviewer-done is the rev_done stage'
+    $fields = Get-EventLogFields 'review-fix-start' $null 'task-coder: fix the finding'
+    Assert-TlEqual $fields.Actor 'coder' 'log-format' 'a coder review fix is a coder event'
+    Assert-TlEqual $fields.Stage 'fix' 'log-format' 'a review fix start is the fix stage'
+    $fields = Get-EventLogFields 'review-fix-done' $null 'architect: fixed the finding; gate pass'
+    Assert-TlEqual $fields.Actor 'architect' 'log-format' 'an architect review fix is an architect event'
+    Assert-TlEqual $fields.Stage 'fix_done' 'log-format' 'a review fix done is the fix_done stage'
     Write-Host 'PASS log-format'
 
     # --- checkpoint-notes --------------------------------------------------
