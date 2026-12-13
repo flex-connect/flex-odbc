@@ -515,5 +515,194 @@
         "expected_units": [83, 69, 76, 69, 67, 84, 32, 55296, 32, 70, 82, 79, 77, 32, 116, 32, 70, 69, 84, 67, 72, 32, 70, 73, 82, 83, 84, 32, 51, 32, 82, 79, 87, 83, 32, 79, 78, 76, 89]
       }
     ]
+  },
+  "fixtures": {
+    "pairs": [
+      {
+        "name": "golden.country_revenue",
+        "raw": "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country",
+        "normalized": "select c.country, sum(o.revenue) as revenue from customers c join orders o on c.customer_id = o.customer_id group by c.country order by c.country"
+      },
+      {
+        "name": "golden.customer_projection",
+        "raw": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
+        "normalized": "select customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id"
+      },
+      {
+        "name": "golden.order_projection",
+        "raw": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id",
+        "normalized": "select order_id, customer_id, revenue, order_ts, discount_rate, quantity, paid from orders order by order_id"
+      },
+      {
+        "name": "replay.customer_id_and_name",
+        "raw": "select customer_id, name from customers order by customer_id",
+        "normalized": "select customer_id, name from customers order by customer_id"
+      },
+      {
+        "name": "replay.credit_limit",
+        "raw": "select credit_limit from customers order by customer_id",
+        "normalized": "select credit_limit from customers order by customer_id"
+      },
+      {
+        "name": "replay.rating",
+        "raw": "select rating from customers order by customer_id",
+        "normalized": "select rating from customers order by customer_id"
+      },
+      {
+        "name": "replay.active",
+        "raw": "select active from customers order by customer_id",
+        "normalized": "select active from customers order by customer_id"
+      },
+      {
+        "name": "replay.created_at",
+        "raw": "select created_at from customers order by customer_id",
+        "normalized": "select created_at from customers order by customer_id"
+      },
+      {
+        "name": "replay.country",
+        "raw": "select country from customers order by customer_id",
+        "normalized": "select country from customers order by customer_id"
+      },
+      {
+        "name": "replay.revenue",
+        "raw": "select revenue from orders order by order_id",
+        "normalized": "select revenue from orders order by order_id"
+      },
+      {
+        "name": "replay.created_at_active_rating",
+        "raw": "select created_at, active, rating from customers order by customer_id",
+        "normalized": "select created_at, active, rating from customers order by customer_id"
+      },
+      {
+        "name": "replay.ird_alias_bmp_and_astral",
+        "raw": "select name as [café😀] from customers where 1 = 0",
+        "normalized": "select name as \"café😀\" from customers where 1 = 0"
+      },
+      {
+        "name": "replay.ird_alias_astral_first",
+        "raw": "select name as [😀ab] from customers where 1 = 0",
+        "normalized": "select name as \"😀ab\" from customers where 1 = 0"
+      },
+      {
+        "name": "replay.binary_value",
+        "raw": "select cast(0x0001ff as varbinary(3)) as bin_value",
+        "normalized": "select cast(0x0001ff as varbinary(3)) as bin_value"
+      },
+      {
+        "name": "replay.guid_value",
+        "raw": "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value",
+        "normalized": "select cast('6f9619ff-8b86-d011-b42d-00c04fc964ff' as uniqueidentifier) as guid_value"
+      },
+      {
+        "name": "replay.numeric_text",
+        "raw": "select cast('1234.56' as varchar(20)) as num_text",
+        "normalized": "select cast('1234.56' as varchar(20)) as num_text"
+      },
+      {
+        "name": "replay.numeric_text_invalid",
+        "raw": "select cast('12x' as varchar(20)) as num_text",
+        "normalized": "select cast('12x' as varchar(20)) as num_text"
+      },
+      {
+        "name": "replay.date_text",
+        "raw": "select cast('2023-01-15' as varchar(20)) as date_text",
+        "normalized": "select cast('2023-01-15' as varchar(20)) as date_text"
+      },
+      {
+        "name": "replay.time_text",
+        "raw": "select cast('10:30:00' as varchar(20)) as time_text",
+        "normalized": "select cast('10:30:00' as varchar(20)) as time_text"
+      },
+      {
+        "name": "replay.timestamp_text",
+        "raw": "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text",
+        "normalized": "select cast('2023-01-15 10:30:00' as varchar(30)) as ts_text"
+      },
+      {
+        "name": "replay.bad_date_text",
+        "raw": "select cast('2023-13-45' as varchar(20)) as bad_text",
+        "normalized": "select cast('2023-13-45' as varchar(20)) as bad_text"
+      },
+      {
+        "name": "replay.interval_year_text",
+        "raw": "select 'INTERVAL ''163'' YEAR' as iv_text",
+        "normalized": "select 'INTERVAL ''163'' YEAR' as iv_text"
+      },
+      {
+        "name": "replay.interval_year_text_invalid",
+        "raw": "select 'INTERVAL ''abc'' YEAR' as iv_text",
+        "normalized": "select 'INTERVAL ''abc'' YEAR' as iv_text"
+      },
+      {
+        "name": "replay.interval_columns",
+        "raw": "select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13",
+        "normalized": "select 'INTERVAL ''63'' YEAR' as c1, 'INTERVAL ''11'' MONTH' as c2, 'INTERVAL ''63'' DAY' as c3, 'INTERVAL ''12'' HOUR' as c4, 'INTERVAL ''39'' MINUTE' as c5, 'INTERVAL ''59.163'' SECOND(3)' as c6, 'INTERVAL ''63-11'' YEAR TO MONTH' as c7, 'INTERVAL ''63 12'' DAY TO HOUR' as c8, 'INTERVAL ''63 12:39'' DAY TO MINUTE' as c9, 'INTERVAL ''63 12:39:59.163'' DAY TO SECOND(3)' as c10, 'INTERVAL ''12:39'' HOUR TO MINUTE' as c11, 'INTERVAL ''12:39:59.163'' HOUR TO SECOND(3)' as c12, 'INTERVAL ''39:59.163'' MINUTE TO SECOND(3)' as c13"
+      },
+      {
+        "name": "replay.unnamed_expression",
+        "raw": "select 1 + 1",
+        "normalized": "select 1 + 1"
+      },
+      {
+        "name": "direct-query.sum_revenue_c1",
+        "raw": "sum(\"revenue\") as \"c1\"",
+        "normalized": "sum(\"revenue\") as \"c1\""
+      },
+      {
+        "name": "direct-query.sum_convert_quantity_c2",
+        "raw": "sum({ fn convert(\"quantity\", sql_float) }) as \"c2\"",
+        "normalized": "sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c2\""
+      },
+      {
+        "name": "direct-query.sum_convert_quantity_c1",
+        "raw": "sum({ fn convert(\"quantity\", sql_float) }) as \"c1\"",
+        "normalized": "sum(CAST(\"quantity\" AS DOUBLE PRECISION)) as \"c1\""
+      },
+      {
+        "name": "direct-query.rating_filter",
+        "raw": "\"itbl\".\"rating\" >=",
+        "normalized": "\"itbl\".\"rating\" >="
+      },
+      {
+        "name": "direct-query.created_at_filter",
+        "raw": "where \"itbl\".\"created_at\" >=",
+        "normalized": "where \"itbl\".\"created_at\" >="
+      },
+      {
+        "name": "direct-query.country_group",
+        "raw": "select top 501 \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\"",
+        "normalized": "select \"country\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"country\" order by \"country\" FETCH FIRST 501 ROWS ONLY"
+      },
+      {
+        "name": "direct-query.created_at_count_projection",
+        "raw": "select top 1000001 \"created_at\", count(",
+        "normalized": "select \"created_at\", count("
+      },
+      {
+        "name": "direct-query.created_at_count_group_by",
+        "raw": "from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\"",
+        "normalized": "from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\""
+      },
+      {
+        "name": "direct-query.created_at_group",
+        "raw": "select top 1000001 \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\"",
+        "normalized": "select \"created_at\" from \"flex_odbc_test\".\"dbo\".\"customers\" group by \"created_at\" FETCH FIRST 1000001 ROWS ONLY"
+      },
+      {
+        "name": "direct-query.count_case_from_customers",
+        "raw": "from \"flex_odbc_test\".\"dbo\".\"customers\"",
+        "normalized": "from \"flex_odbc_test\".\"dbo\".\"customers\""
+      },
+      {
+        "name": "direct-query.count_case_convert",
+        "raw": "{ fn convert(count(distinct(\"customer_id\")), sql_float) }",
+        "normalized": "CAST(count(distinct(\"customer_id\")) AS DOUBLE PRECISION)"
+      },
+      {
+        "name": "direct-query.count_case_from_orders",
+        "raw": "from \"flex_odbc_test\".\"dbo\".\"orders\"",
+        "normalized": "from \"flex_odbc_test\".\"dbo\".\"orders\""
+      }
+    ]
   }
 }
