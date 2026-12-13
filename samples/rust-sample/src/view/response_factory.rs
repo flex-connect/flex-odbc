@@ -206,9 +206,10 @@ impl ResponseFactory {
             supports_integrated_auth: true,
             // The CSV backend can update, delete, and refresh a snapshot row.
             supports_set_pos: true,
-            // The sample forwards raw SQL and declares its unimplemented
-            // sidecar-attributed calls.
-            supports_normalized_sql: false,
+            // The starter advertises the transitional normalized-SQL capability
+            // of ADR 0017 §1, so a gated host sends normalized ANSI text. A later
+            // change removes the capability and the raw branch (ADR 0017 §7).
+            supports_normalized_sql: true,
             unimplemented_functions: UNIMPLEMENTED_FUNCTIONS
                 .iter()
                 .map(|function| (*function).to_owned())

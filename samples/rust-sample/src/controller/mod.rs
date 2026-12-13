@@ -453,7 +453,7 @@ mod tests {
                         "SQLTables",
                     ]
                 );
-                assert!(!hello.supports_normalized_sql);
+                assert!(hello.supports_normalized_sql);
                 assert!(hello.supports_cancel);
                 assert!(hello.supports_auth_material);
                 assert!(hello.supports_auth_config);

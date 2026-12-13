@@ -167,6 +167,10 @@ public static class ResponseFactory
             SupportsOutputParameters = true,
             // The backend holds and replaces one access token per connection.
             SupportsAuthRefresh = true,
+            // The starter advertises the transitional normalized-SQL capability
+            // of ADR 0017 §1, so a gated host sends normalized ANSI text. A
+            // later change removes the capability and the raw branch (ADR 0017 §7).
+            SupportsNormalizedSql = true,
             // The CSV backend acknowledges the integrated marker; it does not
             // run real SSPI (ADR 0011 decision 2).
             SupportsIntegratedAuth = true,

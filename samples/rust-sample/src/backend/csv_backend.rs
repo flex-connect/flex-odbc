@@ -849,6 +849,35 @@ mod tests {
     }
 
     #[test]
+    fn exec_direct_matches_only_the_normalized_catalog() {
+        let (mut backend, id) = connected();
+        let reply = backend.exec_direct(id, 1, CUSTOMER_TYPES_SQL, &[], 0);
+        assert!(reply.success, "{}", reply.error_message);
+        let result = reply.result.expect("result metadata");
+        assert_eq!(result.columns.len(), 7);
+        let page = reply.page.expect("the first page");
+        assert_eq!(page.rows.len(), 2);
+        assert!(page.has_more);
+
+        // T-SQL-only spellings reach the backend unnormalized here and match no
+        // catalog key: there is one normalized key and no raw fallback.
+        let raw_variants = [
+            "select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id",
+            "select [customer_id], name, country, created_at, credit_limit, active, rating from customers order by customer_id",
+            "select { fn convert(name, SQL_VARCHAR) } from customers order by customer_id",
+        ];
+        for (index, text) in raw_variants.iter().enumerate() {
+            let statement = index as u64 + 2;
+            let reply = backend.exec_direct(id, statement, text, &[], 0);
+            assert!(!reply.success, "{text}");
+            assert_eq!(reply.sql_state, "HYC00", "{text}");
+            assert!(!reply.error_message.is_empty(), "{text}");
+            assert_ne!(reply.sql_state, "IM001", "{text}");
+            assert_ne!(reply.sql_state, "HY000", "{text}");
+        }
+    }
+
+    #[test]
     fn prepare_and_describe_param_report_markers() {
         let (mut backend, id) = connected();
         let marker_query = "select customer_id from customers where customer_id = ? and name = ?";
