@@ -1448,8 +1448,7 @@ The fixture commit (tester) changes exactly three files:
 
 - this section;
 - `test-data/power-bi/direct-query/direct-query-cases.json`: each case's single
-  `contains` list holds the normalized fragments above, and the stale
-  `containsNormalized` key is removed;
+  `contains` list holds the normalized fragments above;
 - `test-data/expected/sql-normalization.json`: the `fixtures.pairs` group.
 
 The coder then changes `test-harness/src/bin/mock_sidecar.rs` (rekey the two
