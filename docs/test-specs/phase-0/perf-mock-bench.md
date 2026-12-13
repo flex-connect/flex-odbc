@@ -61,7 +61,8 @@ Out of scope (deliberate):
   govern.
 - `.claude/rules/odbc-behavior.md` and `.claude/rules/wire-protocol.md`: the
   host-local reply handling (`SQLNumResultCols` non-query count 0, `SQLFetch`
-  `HY010` with no cursor, `has_more` fetch round trip) the tests rely on.
+  `HY010` with nothing executed and `24000` for a successful non-query, the
+  `has_more` fetch round trip) the tests rely on.
 - The current mock state to preserve (verified in `mock_sidecar.rs`): `Session {
   active_statement, pending_fetch, static_snapshots, prepared, direct_executed,
   batch_results, catalog_cursors, ... }`; `Session::activate`; and the reply
@@ -176,7 +177,9 @@ captured rows by the existing
 
 `bench-floor` is a successful reply carrying **no result**: `result: None`,
 `page: None`, so `SQLNumResultCols` reports 0 columns, `SQLRowCount` is the
-non-query value, and `SQLFetch` is `HY010` (no cursor). It is distinct from the
+non-query value, and `SQLFetch` is `SQL_ERROR`/`24000`: a successful non-query
+leaves the statement executed with no result set (not an unexecuted cursor). It
+is distinct from the
 legitimate `empty_result` golden case, which is a real result set: it has its
 captured column(s) (`result: Some(columns)`), an empty page
 (`page: Some(Page { rows: [], has_more: false })`), `SQLNumResultCols > 0`, and
@@ -209,7 +212,7 @@ assert:
 | `fetch` page 2 of `many_rows` (bench, ok) | `SQL_SUCCESS` | none | n/a |
 | `exec_direct` (bench-floor) | `SQL_SUCCESS` | none | n/a |
 | `SQLNumResultCols` after a floor execute | `SQL_SUCCESS`, count 0 | none | n/a |
-| `SQLFetch` after a floor execute | `SQL_ERROR` | `HY010` | n/a |
+| `SQLFetch` after a floor execute | `SQL_ERROR` | `24000` | n/a |
 | `SQLNumResultCols` after `empty_result` (bench, ok) | `SQL_SUCCESS`, count equal to the captured columns | none | n/a |
 
 ## Tests the coder must write
@@ -226,7 +229,7 @@ before the next mode: the environment is process-global and the suite runs
 | `mock_bench_golden_rows_match` | `bench`: `query_baselines::query_cases().expect(...)` (8 cases); `run_query_cases(&LibraryDriver::default(), &cases)` has `cases.len()` outcomes and every `QueryOutcome.result` is `Ok` — the rows equal the captured golden rows. |
 | `mock_bench_is_not_empty` | `bench`: direct `DriverApi` on `many_rows`; fetched row count is exactly 120 across two pages (page 1 `has_more`, page 2 final); this is the non-vacuity proof. |
 | `mock_bench_prepared_execute_matches` | `bench`: `prepare` + `execute` `many_rows` yields the same 120 rows and two-page shape as `ok` (covers the prepared-execute path, which `run_query_cases` does not). |
-| `mock_bench_floor_is_empty` | `bench-floor`: `exec_direct` `many_rows` is `SQL_SUCCESS`; `SQLNumResultCols` reports 0; `SQLFetch` is `SQL_ERROR`/`HY010`. |
+| `mock_bench_floor_is_empty` | `bench-floor`: `exec_direct` `many_rows` is `SQL_SUCCESS`; `SQLNumResultCols` reports 0; `SQLFetch` is `SQL_ERROR`/`24000` (successful non-query, no result set). |
 | `mock_bench_default_ok_unchanged` | no mode: the same 8 query cases all succeed (`run_query_cases` all `Ok`), proving default `ok` is unchanged. |
 
 `tools/perf/src/mock/server.rs` `#[cfg(test)] mod tests` (unit, access to the
@@ -287,7 +290,7 @@ run explicitly.
 | bench `many_rows` returns one 120-row page | paging/remainder parity broken |
 | bench serves one raw spelling's page to another spelling | the cache keyed on normalized text instead of the exact raw query |
 | bench diverges on a static-cursor or batch execute | bench took the cache path where `ok` must be used unchanged |
-| a floor `fetch` returns a page or `SQL_SUCCESS` | floor must have no cursor (`HY010`) |
+| a floor `fetch` returns a page or `SQL_SUCCESS` | floor must have no cursor (`24000` for the successful non-query) |
 
 ## Replay plan
 
@@ -323,6 +326,14 @@ Per-test outcome:
   `count-case-orders`); the file is the source of truth. The contract is "every
   case in that file", which is 9 today and grows with the file. Not a spec
   defect.
+- **Floor-fetch SQLSTATE corrected to `24000`.** The first draft said a floor
+  `SQLFetch` is `HY010`; implementation showed a successful execute with no
+  result set leaves the statement executed, so the fetch path reports
+  `SQL_ERROR`/`24000`. Evidence: `test-harness/tests/statement_fetch.rs`
+  ("fetch after non-query" asserts `24000`) and
+  `sdk/src/odbc/ffi/statement.rs` (`mark_executed` on every successful execute).
+  `bench-floor` is exactly that successful non-query; the spec now uses `24000`
+  throughout, and the `empty_result` distinction is unchanged.
 - No capture question and no reference ambiguity: the ODBC reference does not
   decide any behavior here, and the golden rows are the existing capture the
   replay already checks.
