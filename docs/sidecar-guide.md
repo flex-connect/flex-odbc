@@ -178,7 +178,6 @@ transport failure and leaves a host-only environment whose connect reports
 | `supports_output_parameters` | The sidecar returns `OutputParameter` records |
 | `supports_integrated_auth` | The sidecar can run the integrated (SSPI) exchange |
 | `supports_bookmarks` | The sidecar sets `Row.bookmark` and resolves `FetchRequest.bookmark`; meaningful only with `supports_static_cursor` |
-| `supports_normalized_sql` | The sidecar accepts the normalized ANSI subset in §5b, so the host normalizes SQL text before the wire |
 
 Advertise a capability only when the behavior is implemented. A false bit is
 always safe; a true bit that is not honored produces a host-side failure or a
@@ -328,25 +327,19 @@ The policy is synchronous and in-process, and must be cheap and non-blocking;
 an external decision service is out of scope. The SDKs ship no policy language,
 role model, or configuration file.
 
-# 5b. SQL text on the wire: native dialect and normalized ANSI
+# 5b. SQL text on the wire: normalized ANSI
 
-SQL text is negotiated by capability, not by a protocol version bump (ADR
-0017). `HelloResponse.supports_normalized_sql` is an additive version-1 bool
-that selects one of two dialect modes:
+SQL text is always normalized before the wire (ADR 0017). Every SQL-bearing
+host entrypoint normalizes the application's text before it builds the request,
+so `ExecDirectRequest.query` and `PrepareRequest.query` carry the ANSI subset
+below, and `SQLNativeSql`/`SQLNativeSqlW` return that same normalized text
+host-locally with no round trip. There is no capability bit, no driver-key
+opt-in, and no raw branch: normalization is unconditional, and text the
+normalizer does not recognize passes through unchanged.
 
-- **Native (default).** When the bit is absent or false, `ExecDirectRequest.query`
-  and `PrepareRequest.query` carry the application's text byte for byte,
-  exactly as written. Every version-1 sidecar that does not advertise the bit
-  keeps working unchanged and sees whatever dialect the application sent.
-- **Normalized ANSI.** When the bit is true, the host normalizes the SQL before
-  it builds the request, so the wire carries the ANSI subset below.
-  `SQLNativeSql` returns that same normalized text; it stays host-local with no
-  round trip.
-
-There is no driver-key opt-in. Advertising the bit means "I accept this
-subset"; a sidecar built against ANSI advertises it from the start. The end
-state is unconditional normalization: the capability and the raw branch are
-removed once no capability-absent sidecar ships (ADR 0017 §7).
+The protocol version stays 1. `HelloResponse` field 12 formerly carried
+`supports_normalized_sql`; it is removed and reserved, so a sidecar must neither
+read nor advertise it.
 
 ## What the host normalizes
 
@@ -429,14 +422,12 @@ that the text is valid ANSI; the host is not a validator.
 ## Exact-text consumers must be rekeyed
 
 A sidecar that matches query text exactly—a query catalog, a dispatched case, a
-golden fixture—keys on the text for the dialect mode it advertises. There is
-one catalog per dialect mode, and no lookup falls back from one mode's text to
-the other's. The consumers rekeyed together are the mock's `REPLAY_CASES` and
-`GOLDEN_CASES`, the DirectQuery case fragments
+golden fixture—must key on the normalized text the host puts on the wire, not
+on the application's original T-SQL, and no lookup falls back to the raw text.
+The consumers rekeyed together are the mock's `REPLAY_CASES` and `GOLDEN_CASES`,
+the DirectQuery case fragments
 (`test-data/power-bi/direct-query/direct-query-cases.json`), all three sample
-catalogs, and this guide. The capture itself is unchanged. A sidecar that
-advertises `supports_normalized_sql` must therefore key on normalized shapes,
-not on the application's original T-SQL.
+catalogs, and this guide. The capture itself is unchanged.
 
 # 6. The request and response contract for every operation
 
@@ -944,9 +935,9 @@ points for a Rust server.
   call and a matching `oneof` body.
 - Advertise only implemented capabilities. A false capability is safe; a false
   `supports_auth_material` makes bearer, API-key, and OAuth2 families `IM001`.
-- Advertise `supports_normalized_sql` only if you accept the normalized ANSI
-  subset in §5b, and key any exact-text lookup on the normalized text for that
-  dialect mode; never fall back to the raw application text.
+- Accept the normalized ANSI subset in §5b and key any exact-text lookup on the
+  normalized text; never fall back to the raw application text. There is no
+  capability bit to advertise or gate on.
 - A starter declares `unimplemented_functions` and answers a declared gap with
   `HYC00`; the mock and the Java sample declare nothing and run strict (§5,
   §11).

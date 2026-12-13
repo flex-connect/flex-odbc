@@ -9,10 +9,9 @@ channel. The implementer-facing contract is
 This is a reduced starter sample (ADR 0015). It answers the `customer_types`
 all-types fixture query and returns `HYC00` for every other statement, catalog
 call, and forwarded attribute, declaring those gaps in its `hello` reply.
-The catalog has one key, the host normalizer's ANSI output for `customer_types`,
-and the hello advertises `supports_normalized_sql` (ADR 0017 §1), so the gated
-host sends normalized text; an unnormalized T-SQL spelling misses and is
-`HYC00`. `prepare` accepts any text and `describe_param` reports `VARCHAR(10 * n)`
+The catalog has one key, the host normalizer's ANSI output for `customer_types`;
+the host normalizes unconditionally (ADR 0017 §7), so an unnormalized T-SQL
+spelling misses and is `HYC00`. `prepare` accepts any text and `describe_param` reports `VARCHAR(10 * n)`
 for its markers, which keeps the shared lifecycle tier runnable.
 
 ## Build

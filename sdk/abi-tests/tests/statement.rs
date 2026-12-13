@@ -7215,8 +7215,9 @@ fn get_cursor_name_w_through_the_dll() {
     }
 }
 
-/// `SQLNativeSql` through the real DLL: the host-local passthrough returns the
-/// input text unchanged (ANSI `SQL_NTS` or an explicit prefix), an exact fit
+/// `SQLNativeSql` through the real DLL: the host-local return is the normalized
+/// text (ANSI `SQL_NTS` or an explicit prefix; these inputs are normalizer fixed
+/// points), an exact fit
 /// succeeds, a shorter buffer copies `BufferLength - 1` bytes plus NUL and
 /// warns `01004` with the untruncated length (including `BufferLength` 0), a
 /// null `OutStatementText` reports the length and succeeds even with a negative
@@ -7539,9 +7540,9 @@ fn native_sql_through_the_dll() {
     }
 }
 
-/// `SQLNativeSqlW` through the real DLL: the host-local passthrough counts
-/// `SQLWCHAR` units, returns the input text unchanged (`SQL_NTS` or an explicit
-/// unit prefix), succeeds on an exact fit, copies `BufferLength - 1` units plus
+/// `SQLNativeSqlW` through the real DLL: the host-local return is the normalized
+/// text counted in `SQLWCHAR` units (`SQL_NTS` or an explicit unit prefix; these
+/// inputs are normalizer fixed points), succeeds on an exact fit, copies `BufferLength - 1` units plus
 /// NUL and warns `01004` with the untruncated unit count when the text does not
 /// fit (including `BufferLength` 0 and a split surrogate pair), reports the
 /// length for a null output even with a negative `BufferLength`, and owns
@@ -13745,51 +13746,7 @@ fn reported_query(report: &Path, prefix: &str, leading_fields: usize) -> Option<
         .map(str::to_owned)
 }
 
-/// `SQLExecDirect` with the normalized-SQL capability absent forwards the
-/// application bytes unchanged.
-#[test]
-fn exec_direct_capability_absent_forwards_raw_text() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let report = temp.path().join("report.log");
-    let report_text = report.to_str().expect("report path").to_owned();
-
-    with_mock_env(
-        "",
-        &[
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
-        ],
-        |library| {
-            let handles = alloc_pair(library);
-            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
-
-            let alloc: Symbol<'_, AllocHandleFn> =
-                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
-            let free: Symbol<'_, FreeHandleFn> =
-                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
-            let exec_direct: Symbol<'_, ExecDirectFn> =
-                unsafe { library.get(b"SQLExecDirect\0") }.expect("SQLExecDirect");
-
-            let mut stmt: SqlHandle = std::ptr::null_mut();
-            // SAFETY: the connection is live and the buffers outlive the calls.
-            unsafe {
-                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
-                let mut sql = b"SELECT TOP 3 a FROM t\0".to_vec();
-                assert_eq!(exec_direct(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
-                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
-            }
-
-            assert_eq!(
-                reported_query(&report, "exec_direct ", 5).as_deref(),
-                Some("SELECT TOP 3 a FROM t")
-            );
-            free_pair(library, &handles);
-        },
-    );
-}
-
-/// `SQLExecDirect` normalizes `TOP` to ANSI before the wire when the connected
-/// sidecar advertised normalized SQL.
+/// `SQLExecDirect` normalizes `TOP` to ANSI before the wire.
 #[test]
 fn exec_direct_normalizes_before_the_wire() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -13798,10 +13755,7 @@ fn exec_direct_normalizes_before_the_wire() {
 
     with_mock_env(
         "",
-        &[
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-        ],
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -13831,51 +13785,7 @@ fn exec_direct_normalizes_before_the_wire() {
     );
 }
 
-/// `SQLExecDirectW` with the capability absent forwards the application units
-/// unchanged.
-#[test]
-fn exec_direct_w_capability_absent_forwards_raw_text() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let report = temp.path().join("report.log");
-    let report_text = report.to_str().expect("report path").to_owned();
-
-    with_mock_env(
-        "",
-        &[
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
-        ],
-        |library| {
-            let handles = alloc_pair(library);
-            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
-
-            let alloc: Symbol<'_, AllocHandleFn> =
-                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
-            let free: Symbol<'_, FreeHandleFn> =
-                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
-            let exec_direct_w: Symbol<'_, ExecDirectWFn> =
-                unsafe { library.get(b"SQLExecDirectW\0") }.expect("SQLExecDirectW");
-
-            let mut stmt: SqlHandle = std::ptr::null_mut();
-            // SAFETY: the connection is live and the buffers outlive the calls.
-            unsafe {
-                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
-                let mut sql = wide("SELECT [col] FROM [t]");
-                assert_eq!(exec_direct_w(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
-                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
-            }
-
-            assert_eq!(
-                reported_query(&report, "exec_direct ", 5).as_deref(),
-                Some("SELECT [col] FROM [t]")
-            );
-            free_pair(library, &handles);
-        },
-    );
-}
-
-/// `SQLExecDirectW` normalizes bracketed identifiers before the wire when the
-/// capability is present.
+/// `SQLExecDirectW` normalizes bracketed identifiers before the wire.
 #[test]
 fn exec_direct_w_normalizes_before_the_wire() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -13884,10 +13794,7 @@ fn exec_direct_w_normalizes_before_the_wire() {
 
     with_mock_env(
         "",
-        &[
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-        ],
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -13927,10 +13834,7 @@ fn exec_direct_data_at_execution_retains_normalized_text() {
 
     with_mock_env(
         "",
-        &[
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-        ],
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14002,51 +13906,7 @@ fn exec_direct_data_at_execution_retains_normalized_text() {
     );
 }
 
-/// `SQLPrepare` with the capability absent forwards the application bytes
-/// unchanged.
-#[test]
-fn prepare_capability_absent_forwards_raw_text() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let report = temp.path().join("report.log");
-    let report_text = report.to_str().expect("report path").to_owned();
-
-    with_mock_env(
-        "",
-        &[
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
-        ],
-        |library| {
-            let handles = alloc_pair(library);
-            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
-
-            let alloc: Symbol<'_, AllocHandleFn> =
-                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
-            let free: Symbol<'_, FreeHandleFn> =
-                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
-            let prepare: Symbol<'_, PrepareFn> =
-                unsafe { library.get(b"SQLPrepare\0") }.expect("SQLPrepare");
-
-            let mut stmt: SqlHandle = std::ptr::null_mut();
-            // SAFETY: the connection is live and the buffers outlive the calls.
-            unsafe {
-                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
-                let mut sql = b"SELECT {d '2020-01-31'} FROM t\0".to_vec();
-                assert_eq!(prepare(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
-                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
-            }
-
-            assert_eq!(
-                reported_query(&report, "prepare ", 3).as_deref(),
-                Some("SELECT {d '2020-01-31'} FROM t")
-            );
-            free_pair(library, &handles);
-        },
-    );
-}
-
-/// `SQLPrepare` normalizes a date escape before the wire when the capability is
-/// present.
+/// `SQLPrepare` normalizes a date escape before the wire.
 #[test]
 fn prepare_normalizes_before_the_wire() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -14055,10 +13915,7 @@ fn prepare_normalizes_before_the_wire() {
 
     with_mock_env(
         "",
-        &[
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-        ],
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14098,10 +13955,7 @@ fn prepare_marker_count_unchanged_after_normalization() {
 
     with_mock_env(
         "",
-        &[
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-        ],
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14136,51 +13990,7 @@ fn prepare_marker_count_unchanged_after_normalization() {
     );
 }
 
-/// `SQLPrepareW` with the capability absent forwards the application units
-/// unchanged.
-#[test]
-fn prepare_w_capability_absent_forwards_raw_text() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let report = temp.path().join("report.log");
-    let report_text = report.to_str().expect("report path").to_owned();
-
-    with_mock_env(
-        "",
-        &[
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
-        ],
-        |library| {
-            let handles = alloc_pair(library);
-            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
-
-            let alloc: Symbol<'_, AllocHandleFn> =
-                unsafe { library.get(b"SQLAllocHandle\0") }.expect("SQLAllocHandle");
-            let free: Symbol<'_, FreeHandleFn> =
-                unsafe { library.get(b"SQLFreeHandle\0") }.expect("SQLFreeHandle");
-            let prepare_w: Symbol<'_, PrepareWFn> =
-                unsafe { library.get(b"SQLPrepareW\0") }.expect("SQLPrepareW");
-
-            let mut stmt: SqlHandle = std::ptr::null_mut();
-            // SAFETY: the connection is live and the buffers outlive the calls.
-            unsafe {
-                assert_eq!(alloc(SQL_HANDLE_STMT, handles.dbc, &mut stmt), SQL_SUCCESS);
-                let mut sql = wide("SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t");
-                assert_eq!(prepare_w(stmt, sql.as_mut_ptr(), -3), SQL_SUCCESS);
-                assert_eq!(free(SQL_HANDLE_STMT, stmt), SQL_SUCCESS);
-            }
-
-            assert_eq!(
-                reported_query(&report, "prepare ", 3).as_deref(),
-                Some("SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t")
-            );
-            free_pair(library, &handles);
-        },
-    );
-}
-
-/// `SQLPrepareW` normalizes a `{fn CONVERT}` escape before the wire when the
-/// capability is present.
+/// `SQLPrepareW` normalizes a `{fn CONVERT}` escape before the wire.
 #[test]
 fn prepare_w_normalizes_before_the_wire() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -14189,10 +13999,7 @@ fn prepare_w_normalizes_before_the_wire() {
 
     with_mock_env(
         "",
-        &[
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-        ],
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14222,58 +14029,9 @@ fn prepare_w_normalizes_before_the_wire() {
     );
 }
 
-/// `SQLNativeSql` with the capability absent returns the `CP_ACP` application
-/// text and its byte length, and sends nothing.
-#[test]
-fn native_sql_capability_absent_returns_raw_text() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let report = temp.path().join("report.log");
-    let report_text = report.to_str().expect("report path").to_owned();
-    let input = encode_ansi("SELECT [café], 'naïve €' FROM t");
-
-    with_mock_env(
-        "",
-        &[
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
-        ],
-        |library| {
-            let handles = alloc_pair(library);
-            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
-
-            let native_sql: Symbol<'_, NativeSqlFn> =
-                unsafe { library.get(b"SQLNativeSql\0") }.expect("SQLNativeSql");
-
-            let before = std::fs::read_to_string(&report).unwrap_or_default();
-            let mut text = input.clone();
-            let mut out = [0xAAu8; 128];
-            let mut length: i32 = -1;
-            // SAFETY: the connection is live and the buffers outlive the call.
-            let return_code = unsafe {
-                native_sql(
-                    handles.dbc,
-                    text.as_mut_ptr(),
-                    input.len() as i32,
-                    out.as_mut_ptr(),
-                    out.len() as i32,
-                    &mut length,
-                )
-            };
-            assert_eq!(return_code, SQL_SUCCESS);
-            assert_eq!(length, input.len() as i32);
-            assert_eq!(&out[..input.len()], input.as_slice());
-            assert_eq!(out[input.len()], 0);
-
-            // Host-local: no data request reached the sidecar.
-            assert_eq!(std::fs::read_to_string(&report).unwrap_or_default(), before);
-            free_pair(library, &handles);
-        },
-    );
-}
-
-/// `SQLNativeSql` with the capability present returns the normalized `CP_ACP`
-/// text; truncation, the null output pointer, and `TextLength2Ptr` are all
-/// measured on the normalized text.
+/// `SQLNativeSql` returns the normalized `CP_ACP` text; truncation, the null
+/// output pointer, and `TextLength2Ptr` are all measured on the normalized
+/// text.
 #[test]
 fn native_sql_returns_normalized_text() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -14285,10 +14043,7 @@ fn native_sql_returns_normalized_text() {
 
     with_mock_env(
         "",
-        &[
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-        ],
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
@@ -14395,59 +14150,8 @@ fn surrogate_native_sql_expected() -> Vec<u16> {
         .collect()
 }
 
-/// `SQLNativeSqlW` with the capability absent returns the application units and
-/// their unit length, preserving a lone surrogate.
-#[test]
-fn native_sql_w_capability_absent_returns_raw_units() {
-    let temp = tempfile::tempdir().expect("tempdir");
-    let report = temp.path().join("report.log");
-    let report_text = report.to_str().expect("report path").to_owned();
-    let input = surrogate_native_sql_input();
-    assert_eq!(input.len(), 18);
-
-    with_mock_env(
-        "",
-        &[
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "0"),
-        ],
-        |library| {
-            let handles = alloc_pair(library);
-            assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);
-
-            let native_sql_w: Symbol<'_, NativeSqlWFn> =
-                unsafe { library.get(b"SQLNativeSqlW\0") }.expect("SQLNativeSqlW");
-
-            let before = std::fs::read_to_string(&report).unwrap_or_default();
-            let mut text = input.clone();
-            let mut out = [0xAAAAu16; 32];
-            let mut length: i32 = -1;
-            // SAFETY: the connection is live and the buffers outlive the call.
-            let return_code = unsafe {
-                native_sql_w(
-                    handles.dbc,
-                    text.as_mut_ptr(),
-                    input.len() as i32,
-                    out.as_mut_ptr(),
-                    out.len() as i32,
-                    &mut length,
-                )
-            };
-            assert_eq!(return_code, SQL_SUCCESS);
-            assert_eq!(length, 18);
-            assert_eq!(&out[..18], input.as_slice());
-            assert_eq!(out[8], 0xD800);
-            assert_eq!(out[18], 0);
-
-            assert_eq!(std::fs::read_to_string(&report).unwrap_or_default(), before);
-            free_pair(library, &handles);
-        },
-    );
-}
-
-/// `SQLNativeSqlW` with the capability present returns normalized units,
-/// preserving a lone surrogate end to end; truncation is measured on the
-/// normalized units.
+/// `SQLNativeSqlW` returns normalized units, preserving a lone surrogate end to
+/// end; truncation is measured on the normalized units.
 #[test]
 fn native_sql_w_returns_normalized_units() {
     let temp = tempfile::tempdir().expect("tempdir");
@@ -14461,10 +14165,7 @@ fn native_sql_w_returns_normalized_units() {
 
     with_mock_env(
         "",
-        &[
-            ("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1"),
-            ("MOCK_SIDECAR_REPORT", report_text.as_str()),
-        ],
+        &[("MOCK_SIDECAR_REPORT", report_text.as_str())],
         |library| {
             let handles = alloc_pair(library);
             assert_eq!(sql_connect(library, handles.dbc, "", ""), SQL_SUCCESS);

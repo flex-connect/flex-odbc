@@ -112,7 +112,9 @@ message HelloResponse {
     bool supports_integrated_auth = 9; // the sidecar can run the SSPI exchange
     bool supports_bookmarks = 10; // the sidecar can serve bookmark fetches (with static)
     bool supports_set_pos = 11; // the sidecar can serve positioned update/delete/refresh
-    bool supports_normalized_sql = 12; // the sidecar accepts normalized ANSI SQL text (ADR 0017)
+    // Field 12 held the removed negotiated-normalization capability; the host
+    // now normalizes unconditionally (ADR 0017 §7). Do not reuse this number.
+    reserved 12;
     repeated string unimplemented_functions = 13; // ODBC functions the sidecar does not implement (ADR 0015)
 }
 

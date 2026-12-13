@@ -151,7 +151,7 @@ the ODBC entrypoint is named in parentheses where it differs.
 
 | Surface | Behavior after the reduction |
 |---|---|
-| `hello` | Every capability bit — `SupportsCancel`, `SupportsAuthMaterial`, `SupportsAuthConfig`, `SupportsStaticCursor`, `SupportsBookmarks`, `SupportsSetPos`, `SupportsOutputParameters`, `SupportsAuthRefresh`, `SupportsIntegratedAuth` — stays `true`; `SupportsNormalizedSql`/`supports_normalized_sql` is now `true` (transitional, ADR 0017 §1; see "Normalized-only starter catalogs"); `UnimplementedFunctions` is the exact 14-name list below. The advertised static/bookmark support is honored by the static `exec_direct` path. |
+| `hello` | Every remaining capability bit — `SupportsCancel`, `SupportsAuthMaterial`, `SupportsAuthConfig`, `SupportsStaticCursor`, `SupportsBookmarks`, `SupportsSetPos`, `SupportsOutputParameters`, `SupportsAuthRefresh`, `SupportsIntegratedAuth` — stays `true`; `SupportsNormalizedSql`/`supports_normalized_sql` is removed (field 12 reserved, ADR 0017 §7 stage 2; see "Normalized-only starter catalogs"); `UnimplementedFunctions` is the exact 14-name list below. The advertised static/bookmark support is honored by the static `exec_direct` path. |
 | `AllocEnv`, `SetEnvAttr`, `FreeEnv` | Unchanged (success; `SetEnvAttr` keeps its `HY024`/`HY092` validation). |
 | `AllocConnect`, `Connect`, `Disconnect`, `FreeConnect` | Unchanged; the connection set, connected flag, held tokens, and integrated marker survive. |
 | `AuthConfig`, `RefreshAuth`, `Cancel` (router) | Unchanged (not ODBC entrypoints; routing and token lifecycle survive). |
@@ -249,12 +249,13 @@ routed reply, not a second literal.
 ## Normalized-only starter catalogs (task `0-starters-normalized`)
 
 Task `0-starters-normalized` (Phase 0) makes the starter sample adopt a
-normalized-only query catalog under ADR 0017 §1/§2/§3/§7, matching the Rust
+normalized-only query catalog under ADR 0017 §2/§3/§7, matching the Rust
 starter. This task adds no capture and no driver behavior: no
 `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry,
 and nothing under `tools/sqlserver-baseline/` or `test-data/expected/` changes.
-The host normalizer and its wire wiring are already in place; the sample only
-advertises the capability and keys its one catalog on the normalized text.
+The host normalizer and its wire wiring are already in place; the sample no
+longer advertises a capability bit and keys its one catalog on the normalized
+text.
 
 ### Reference
 
@@ -274,20 +275,19 @@ rules. The statements it relies on, verbatim:
 - *InStatementText* [Input] SQL text string to be translated.
 
 The reference leaves the transformation to the driver ("as modified by the
-driver") and defines no normalization mapping, so ADR 0017 §1/§2/§3 is the
+driver") and defines no normalization mapping, so ADR 0017 §2/§3 is the
 normative source for the catalog text. This task adds no entrypoint argument and
 no SQLSTATE.
 
 ### Catalog rule (normative)
 
-1. **Capability bit.** The starter `hello` reply advertises
-   `SupportsNormalizedSql = true` (`samples/csharp-sample/src/View/ResponseFactory.cs`,
-   replacing the proto default `false`). This is the transitional capability of
-   ADR 0017 §1; task `0-drop-normalized-capability` deletes it later. Every
-   other capability bit (`SupportsCancel`, `SupportsAuthMaterial`,
-   `SupportsAuthConfig`, `SupportsStaticCursor`, `SupportsBookmarks`,
-   `SupportsSetPos`, `SupportsOutputParameters`, `SupportsAuthRefresh`,
-   `SupportsIntegratedAuth`) stays unchanged.
+1. **No capability bit.** The starter `hello` reply no longer carries
+   `SupportsNormalizedSql` (`samples/csharp-sample/src/View/ResponseFactory.cs`);
+   field 12 is reserved by ADR 0017 §7 stage 2 and the host normalizes
+   unconditionally. Every other capability bit (`SupportsCancel`,
+   `SupportsAuthMaterial`, `SupportsAuthConfig`, `SupportsStaticCursor`,
+   `SupportsBookmarks`, `SupportsSetPos`, `SupportsOutputParameters`,
+   `SupportsAuthRefresh`, `SupportsIntegratedAuth`) stays unchanged.
 2. **Exactly one catalog key.** The catalog stores the host normalizer's ANSI
    output for the `customer_types` query-tier case, exactly:
 
@@ -309,8 +309,8 @@ no SQLSTATE.
    backend unnormalized does not match the one catalog and is `SQL_ERROR`/`HYC00`
    with a diagnostic. Examples: a plain `TOP` (`select top 6 ...`), a bracketed
    identifier (`select [customer_id], ...`), and an ODBC `{ fn ... }` escape.
-   The host, when the hello bit is advertised, is what makes the query tier
-   receive normalized text (see the "Host wiring" section of
+   The host normalizes unconditionally, so it makes the query tier receive
+   normalized text (see the "Host wiring" section of
    `docs/test-specs/phase-0/sql-normalization.md`); the sample adds no T-SQL
    handling.
 
@@ -318,17 +318,17 @@ no SQLSTATE.
 
 | Test id | Location | Assertion |
 |---|---|---|
-| `HelloDeclaresTheStarterGaps` | `samples/csharp-sample/test/Controller/RequestRouterTests.cs` | `Assert.True(hello.SupportsNormalizedSql)` (replacing `Assert.False`); the exact 14-name `StarterGaps`, and every other capability bit, are unchanged. |
+| `HelloDeclaresTheStarterGaps` | `samples/csharp-sample/test/Controller/RequestRouterTests.cs` | The hello has no `SupportsNormalizedSql` field (removed; field 12 reserved), so the old `Assert.False(hello.SupportsNormalizedSql)` is deleted; the exact 14-name `StarterGaps`, and every other capability bit, are unchanged. |
 | `ExecDirectMatchesOnlyTheNormalizedCatalog` | `samples/csharp-sample/test/Backend/CsvBackendTests.cs` | `ExecDirect` of `CsvBackend.CustomerTypesSql` (the one normalized key) returns success with the 7 columns and first page; the raw T-SQL variant `select top 6 customer_id, name, country, created_at, credit_limit, active, rating from customers order by customer_id` reaching the backend unchanged is `!success`, `SqlState == "HYC00"`, with a non-empty message (never `IM001`, never `HY000`). The bracketed-identifier and `{ fn ... }` spellings are `HYC00` the same way. |
 
 ### Expected outcomes
 
 | Check | Sample | Expected |
 |---|---|---|
-| hello capability | C# starter | `SupportsNormalizedSql` true; every other bit unchanged |
+| hello capability | C# starter | no `SupportsNormalizedSql` field (field 12 reserved); every other bit unchanged |
 | `ExecDirect` of the one normalized key | C# starter | `SQL_SUCCESS`; the `customer_types` 7-column first page |
 | raw T-SQL spelling at the backend | C# starter | `SQL_ERROR`/`HYC00` with a diagnostic |
-| query tier with the bit advertised | C# starter via the host | host sends the normalized text; `PASS  customer_types` |
+| query tier (normalization unconditional) | C# starter via the host | host sends the normalized text; `PASS  customer_types` |
 
 ### Replay plan
 
@@ -343,11 +343,11 @@ no SQLSTATE.
 
 - No capture conflict and no reference ambiguity: no SQL Server capture is
   involved, the reference leaves the transformation to the driver, and
-  ADR 0017 §1/§2/§3 is the sole normative source for the catalog text. No
+  ADR 0017 §2/§3 is the sole normative source for the catalog text. No
   `docs/deferred.md` entry is needed.
-- The capability bit is temporary: ADR 0017 §7 stage 2 removes it via
-  `0-drop-normalized-capability`, an owner decision already tracked in
-  `docs/deferred.md`; it is not this task.
+- The capability bit was removed by `0-drop-normalized-capability`
+  (ADR 0017 §7 stage 2): the starter sets no `SupportsNormalizedSql` field and
+  field 12 is reserved.
 
 ## CI and script contract
 
@@ -598,7 +598,7 @@ number in the docs; after `dotnet test` is green, update
 
 | Test id | Location | Assertion |
 |---|---|---|
-| `HelloDeclaresTheStarterGaps` | `test/Controller/RequestRouterTests.cs` | The routed `HelloResponse.UnimplementedFunctions` equals the exact 14-name list; `SupportsNormalizedSql` is `true` (the transitional bit; see "Normalized-only starter catalogs"); every other capability bit (cancel/auth/static/bookmarks/set_pos/output/auth_refresh/integrated) is unchanged and true. |
+| `HelloDeclaresTheStarterGaps` | `test/Controller/RequestRouterTests.cs` | The routed `HelloResponse.UnimplementedFunctions` equals the exact 14-name list; the hello has no `SupportsNormalizedSql` field (removed; field 12 reserved; see "Normalized-only starter catalogs"); every other capability bit (cancel/auth/static/bookmarks/set_pos/output/auth_refresh/integrated) is unchanged and true. |
 | `CustomerTypesResultMatchesTheQueryBaseline` | `test/Backend/CsvBackendTests.cs` | `ExecDirect(CustomerTypesSql)` returns the 7-column result and metadata below; pages are 2 + 2 + 2 rows with `has_more` true/true/false, then an empty page; row 1 and row 6 cells match. The matcher keeps whitespace-collapse + lowercase. |
 | `StaticExecDirectReturnsAStaticPage` | same | `ExecDirect(..., staticCursor: true, rowLimit: 0)` gives `first_row = 1`, `row_count = 6` (2 rows in the page); `rowLimit = 3` gives `row_count = 3` and pages 2 + 1 then stop. Default forward `ExecDirect` is unchanged. |
 | `ExecDirectUnknownQueryIsHyc00` | same | A non-fixture query (e.g. `select * from nowhere`) is `!success`, `sql_state == "HYC00"`, non-empty message; never `IM001`, never `HY000`; a prior `customer_types` cursor is cleared. |
@@ -659,7 +659,8 @@ nullable). Rows ordered by `customer_id`: `(1, Alice, US, 2023-01-15 10:30:00,
 
 - The sample advertises no gaps: `ResponseFactory.Hello`
   (`samples/csharp-sample/src/View/ResponseFactory.cs:122-154`) sets no
-  `UnimplementedFunctions` and sets all capability bits.
+  `UnimplementedFunctions`, sets all remaining capability bits, and carries no
+  `SupportsNormalizedSql` field (removed; field 12 reserved).
 - The second backend exists: `Backend/OdbcBackend.cs`,
   `Backend/OdbcConnectionSource.cs`, `Backend/OdbcRowReader.cs`,
   `Backend/IBackendConnection.cs`, `Model/IRowReader.cs`,
@@ -802,8 +803,8 @@ is expected non-zero and is not acceptance (C1).
 
 - The architect keeps `SupportsSetPos` and `SupportsOutputParameters` true while
   `SetPos` returns `HYC00` and output parameters are deleted, mirroring the
-  Rust starter's hello (which now also advertises the normalized-SQL bit). This
-  is intentional; the harness skip rule
+  Rust starter's hello (which no longer carries the removed normalized-SQL
+  field). This is intentional; the harness skip rule
   cannot attribute a `HostLocal` `SetPos` `HYC00`, and the starter gate does not
   run the replay wave. `SupportsStaticCursor`/`SupportsBookmarks` are honored by
   the `customer_types` static path.

@@ -54,6 +54,9 @@ drift guard, flip owner, or removal criterion. Each ADR needs a
 - The wire impact line changes from "no proto change" to the additive field.
 - The end state stays unconditional normalization; the capability and the raw
   branch are removed once no capability-absent sidecar ships.
+- **Stage 2 landed 2026-12-13** (task `0-drop-normalized-capability`): the
+  capability and the raw branch are gone, `HelloResponse` field 12 is reserved,
+  and normalization is unconditional (ADR 0017 §7).
 
 ### Exact-text consumers are part of the migration
 
@@ -217,7 +220,9 @@ cover the braced form or assign it explicitly to the sidecar.
 - The dialect default-flip schedule and whether the request-side
   `HelloRequest.supports_normalized_sql` mirror is added (the griller's
   position: the response bit alone is sufficient; an unused symmetric field
-  invites false negotiation).
+  invites false negotiation). **Decided 2026-12-13:** stage 2 landed; the
+  response capability was removed entirely and no request-side mirror was
+  added.
 - Whether one prepared mock result makes `--local` a representative
   measurement.
 - Performance-gate promotion timing and whether the nightly DM run ever gates.

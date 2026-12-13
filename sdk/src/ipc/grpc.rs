@@ -1061,7 +1061,6 @@ mod tests {
                 supports_integrated_auth: false,
                 supports_bookmarks: false,
                 supports_set_pos: false,
-                supports_normalized_sql: false,
                 unimplemented_functions: Vec::new(),
             })),
         })

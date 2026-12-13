@@ -66,31 +66,6 @@ class RequestRouterTest {
     }
 
     @Test
-    void helloAdvertisesSupportsNormalizedSql() {
-        CsvBackend backend = TestData.backend();
-        Request request = Request.newBuilder()
-            .setProtocolVersion(1)
-            .setRequestId(6)
-            .setHello(HelloRequest.getDefaultInstance())
-            .build();
-
-        RoutingResult result = RequestRouter.route(request, backend);
-
-        assertEquals(Response.BodyCase.HELLO, result.response().getBodyCase());
-        assertTrue(result.response().getHello().getSupportsNormalizedSql());
-        // The other capability bits are unchanged by the normalized catalog.
-        assertTrue(result.response().getHello().getSupportsCancel());
-        assertTrue(result.response().getHello().getSupportsAuthMaterial());
-        assertTrue(result.response().getHello().getSupportsAuthConfig());
-        assertTrue(result.response().getHello().getSupportsStaticCursor());
-        assertTrue(result.response().getHello().getSupportsBookmarks());
-        assertTrue(result.response().getHello().getSupportsSetPos());
-        assertTrue(result.response().getHello().getSupportsOutputParameters());
-        assertTrue(result.response().getHello().getSupportsAuthRefresh());
-        assertTrue(result.response().getHello().getSupportsIntegratedAuth());
-    }
-
-    @Test
     void helloAdvertisesSupportsIntegratedAuth() {
         CsvBackend backend = TestData.backend();
         Request request = Request.newBuilder()

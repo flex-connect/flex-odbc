@@ -153,7 +153,6 @@ impl SidecarConfig {
             "MOCK_SIDECAR_AUTH_WITHHOLD_INTEGRATED_BIT",
             "MOCK_SIDECAR_AUTH_INTEGRATED_OUTCOME",
             "MOCK_SIDECAR_AUTH_INTEGRATED_CANCEL",
-            "MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL",
             "MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS",
         ] {
             env.remove(name);
@@ -188,17 +187,6 @@ impl SidecarConfig {
     /// Set one process-global mock variable for the sidecar this fixture spawns.
     pub fn set_env(&self, name: &'static str, value: &str) {
         self.env.set(name, value);
-    }
-
-    /// Advertise normalized ANSI SQL support on the mock's hello reply.
-    ///
-    /// The mock advertises it by default, so `false` writes an explicit `0`
-    /// rather than removing the variable (which would restore the default).
-    pub fn set_supports_normalized_sql(&self, supported: bool) {
-        self.env.set(
-            "MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL",
-            if supported { "1" } else { "0" },
-        );
     }
 
     /// Advertise unimplemented ODBC functions on the mock's hello reply.

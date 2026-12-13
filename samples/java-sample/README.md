@@ -7,9 +7,9 @@ application session per accepted channel. The CSV backend answers the fixture
 queries from the source CSVs. The implementer-facing contract is
 [docs/sidecar-guide.md](../../docs/sidecar-guide.md).
 
-The catalog keys are the host normalizer's ANSI output, and the hello advertises
-`supports_normalized_sql` (ADR 0017 §1), so the host sends normalized text; a
-raw T-SQL spelling that reaches the backend misses with `HYC00`. `prepare`
+The catalog keys are the host normalizer's ANSI output; the host normalizes
+unconditionally (ADR 0017 §7), so a raw T-SQL spelling that reaches the backend
+misses with `HYC00`. `prepare`
 accepts any text with no metadata, deferring validation to execute.
 
 ## Build

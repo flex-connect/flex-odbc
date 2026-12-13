@@ -149,7 +149,6 @@ impl SessionHandler for TestSession {
                         supports_auth_refresh: false,
                         supports_output_parameters: false,
                         supports_set_pos: false,
-                        supports_normalized_sql: false,
                         unimplemented_functions: Vec::new(),
                     }),
                 ),

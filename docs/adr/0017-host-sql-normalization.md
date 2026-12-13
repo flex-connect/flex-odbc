@@ -1,14 +1,15 @@
 # 0017 — Host SQL normalization to ANSI
 
-- **Status:** accepted (2026-12-12, project-owner direction)
+- **Status:** accepted (2026-12-12, project-owner direction); amended
+  (2026-12-13, stage 2 executed)
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
-- **Wire impact:** additive. `HelloResponse` gains
-  `supports_normalized_sql`; the dialect carried by `ExecDirectRequest.query`
-  and `PrepareRequest.query` becomes the normalized ANSI subset only when the
-  sidecar advertises the bit, and `SQLNativeSql` returns the normalized text.
-  No `PROTOCOL_VERSION` change; a sidecar that omits the bit keeps receiving
-  application text.
+- **Wire impact:** `HelloResponse` field 12 (the former
+  `supports_normalized_sql`) is removed and reserved; the dialect carried by
+  `ExecDirectRequest.query` and `PrepareRequest.query` is always the normalized
+  ANSI subset, and `SQLNativeSql` always returns the normalized text. No
+  `PROTOCOL_VERSION` change; text the normalizer does not recognize is
+  forwarded unchanged.
 
 ## Context
 
@@ -19,40 +20,39 @@ verbatim, so every sidecar that wants to serve those tools must implement
 T-SQL handling itself.
 
 The project owner directed on 2026-12-12 that the host normalize SQL to ANSI
-before the wire, so sidecars process one dialect. The transition is
-capability-negotiated (§1); the end state is unconditional normalization. The
-host is still database-agnostic in the sense that it does not translate ANSI
-to a target dialect: the sidecar owns that second stage, because only it knows
-its database.
+before the wire, so sidecars process one dialect. The transition was
+capability-negotiated and is now complete: normalization is unconditional
+(§1, §7). The host is still database-agnostic in the sense that it does not
+translate ANSI to a target dialect: the sidecar owns that second stage, because
+only it knows its database.
 
-`SQLNativeSql` is host-local today and returns the input text unchanged
-(`sdk/src/odbc/ffi/connection.rs:1230`); the ABI tests assert that behavior.
+`SQLNativeSql` was host-local and returned the input text unchanged before
+normalization landed; it now returns the normalized text (§4).
 The captured Power BI Import and DirectQuery traces provide a real T-SQL
 corpus for the normalizer.
 
 ## Decision
 
-### 1. Capability-negotiated normalization before the wire
+### 1. Unconditional normalization before the wire
 
 Every SQL-bearing host entrypoint normalizes its text before building a
-request when the connected sidecar advertised
-`HelloResponse.supports_normalized_sql`:
+request:
 
 - `SQLExecDirect` and `SQLExecDirectW`;
 - `SQLPrepare` and `SQLPrepareW`;
 - `SQLNativeSql` and `SQLNativeSqlW`;
 - any future host path that forwards SQL text.
 
-`supports_normalized_sql` is an additive, optional `HelloResponse` bool, so
-every version-1 sidecar keeps working unchanged: when the bit is absent the
-host forwards the application text raw, byte for byte, exactly as it does
-today. The protocol's SQL dialect is the normalized ANSI subset for every
-sidecar that advertises the bit. There is no driver-key opt-in.
+Normalization is not negotiated and there is no raw branch. The protocol's SQL
+dialect is always the normalized ANSI subset, and text the normalizer does not
+recognize passes through unchanged (§2). There is no driver-key opt-in. The
+protocol version stays 1: the former `HelloResponse.supports_normalized_sql`
+bool (field 12) is removed and reserved, and a sidecar must neither read nor
+advertise it.
 
-The end state is unconditional normalization, per the owner's direction. The
-capability and the raw branch are removed once no capability-absent sidecar
-ships; that flip is an owner decision recorded in "Migration and
-compatibility" (§7) and `docs/deferred.md`.
+The transition was capability-negotiated during the normalized-SQL epic (§7).
+Stage 2 is complete: the capability and the raw branch are gone, as the owner
+directed.
 
 ### 2. The normalizer is conservative, not a translator
 
@@ -149,21 +149,19 @@ guarantee that the text is valid ANSI.
 
 ### 4. `SQLNativeSql`
 
-`SQLNativeSql` returns the same text the host would put on the wire: the
-normalized text when the sidecar advertised `supports_normalized_sql`, the raw
-application text otherwise. It stays host-local with no round trip. Its ABI
-tests and the reference-behavior documentation cover both branches. If a
+`SQLNativeSql` and `SQLNativeSqlW` return the same normalized text the host
+puts on the wire. They stay host-local with no round trip. Their ABI tests and
+the reference-behavior documentation cover the normalized return. If a
 future application needs the sidecar's final target-dialect SQL, that is a
 separate request and a separate decision; this ADR does not add one.
 
 ### 5. Protocol contract
 
 `docs/sidecar-guide.md` defines the ANSI subset a sidecar receives, including
-the mapping and escape tables above and the explicit passthrough list, and
-documents the two dialect modes. The wire rules note that the query text is
-normalized, not application text, when `supports_normalized_sql` was
-advertised. The protocol version does not change; `supports_normalized_sql`
-is an additive field in the existing version.
+the mapping and escape tables above and the explicit passthrough list. The wire
+rules note that the query text is always the normalized subset, not the
+application's original text. The protocol version does not change; the former
+`supports_normalized_sql` field is removed and reserved.
 
 ### 6. Test corpus
 
@@ -185,31 +183,32 @@ is an additive field in the existing version.
 
 ### 7. Migration and compatibility
 
-Normalization ships as a dual path behind an additive capability, not as a
-silent default flip:
+Normalization shipped as a dual path behind an additive capability and then
+flipped to the unconditional end state in stage 2:
 
-- **Stage 1 — dual path.** The sidecar-capability change adds
-  `HelloResponse.supports_normalized_sql` to the proto without a
-  `PROTOCOL_VERSION` bump. The host normalizes only when the connected
-  sidecar's handshake advertised it and forwards raw text when the bit is
-  absent. The harness runs both dialect modes: raw mode asserts a T-SQL
-  construct reaches the wire unchanged; normalized mode asserts the exact
-  normalized wire text; and a handshake-negative test proves an absent bit
-  selects raw.
+- **Stage 1 — dual path (complete, removed).** The sidecar-capability change
+  added `HelloResponse.supports_normalized_sql` to the proto without a
+  `PROTOCOL_VERSION` bump. The host normalized only when the connected
+  sidecar's handshake advertised it and forwarded raw text when the bit was
+  absent. The harness ran both dialect modes and a handshake-negative test
+  proved an absent bit selected raw.
 - **Exact-text consumers are part of the migration.** Every consumer that
   keys on captured SQL text is rekeyed together: the mock's `REPLAY_CASES`
   and `GOLDEN_CASES`, the DirectQuery case fragments
   (`test-data/power-bi/direct-query/direct-query-cases.json`), all three
-  sample catalogs, and `docs/sidecar-guide.md`. There is one catalog per
-  dialect mode; no lookup falls back from one mode's text to the other's.
+  sample catalogs, and `docs/sidecar-guide.md`. Every catalog keys on the
+  normalized text; no lookup falls back to the application's original text.
 - **The corpus is not ANSI.** The DirectQuery trace and the modeled case
   fragments both carry `{ fn convert(..., SQL_FLOAT/sql_float) }`; the
   `CONVERT` type map in §3 is what makes the normalized text executable, so
   the map and its golden cases land with the normalizer, not later.
-- **Stage 2 — end state.** Once no capability-absent sidecar ships, the raw
-  branch and the capability are removed and normalization is unconditional,
-  as the owner directed. That removal is a separate owner-approved change;
-  until then both paths stay tested.
+- **Stage 2 — unconditional (landed 2026-12-13).** No capability-absent
+  sidecar ships, so the raw branch and the capability are removed and
+  normalization is unconditional, as the owner directed. `HelloResponse` field
+  12 is reserved and must not be reused, the harness loses its per-wave dialect
+  control and its raw/absent tests, and the mock and samples no longer
+  advertise the bit. Restoring ADR 0017 §2 pass-through after the epic is
+  tracked in `docs/deferred.md`.
 
 ## Consequences
 
@@ -219,11 +218,11 @@ silent default flip:
   discipline and the golden table are the mitigation.
 - T-SQL constructs outside the table pass through and must be handled or
   rejected by the sidecar. The sidecar guide says so explicitly.
-- `SQLNativeSql` behavior changes only for connections whose sidecar
-  advertised the capability; ABI tests cover both branches.
-- Sidecar samples (including Java/H2) advertise `supports_normalized_sql` and
-  are built against ANSI from the start; the normalizer and the capability
-  land before the Java H2 sample, per the owner's direction.
+- `SQLNativeSql` always returns the normalized text; the ABI tests cover that
+  return.
+- Sidecar samples (including Java/H2) are built against ANSI and no longer
+  advertise the capability; the normalizer landed before the Java H2 sample,
+  per the owner's direction.
 
 ## Alternatives considered
 
@@ -243,10 +242,10 @@ silent default flip:
 
 - This ADR incorporates the 2026-12-12 grill review
   (`docs/adr/0015-0017-grill-notes.md`).
-- The normalizer and the `supports_normalized_sql` capability land first,
-  before the Java H2 sample (owner direction).
-- The default flip to unconditional normalization, and whether a request-side
-  `HelloRequest.supports_normalized_sql` mirror is ever added, are owner
-  decisions recorded in `docs/deferred.md`.
+- The normalizer landed before the Java H2 sample (owner direction). Stage 2
+  (unconditional normalization, capability removed) is complete; no
+  request-side `HelloRequest.supports_normalized_sql` mirror was added.
+- Restoring ADR 0017 §2 pass-through after the normalized-SQL epic, and
+  deleting the interim host rejection, is tracked in `docs/deferred.md`.
 - If a later decision exposes the sidecar's final SQL through
   `SQLNativeSql`, it needs its own request and ADR.

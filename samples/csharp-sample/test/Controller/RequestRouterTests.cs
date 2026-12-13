@@ -45,7 +45,6 @@ public class RequestRouterTests
         Assert.Equal(1u, hello.Version);
         Assert.Equal(5ul, result.Response.RequestId);
         Assert.Equal(StarterGaps, hello.UnimplementedFunctions);
-        Assert.True(hello.SupportsNormalizedSql);
         // The starter keeps every other hello capability bit unchanged.
         Assert.True(hello.SupportsCancel);
         Assert.True(hello.SupportsAuthMaterial);

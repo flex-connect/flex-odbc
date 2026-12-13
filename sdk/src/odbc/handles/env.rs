@@ -112,14 +112,6 @@ impl Environment {
             .is_some_and(|sidecar| sidecar.supports_static_cursor())
     }
 
-    /// Whether the connected sidecar advertised normalized ANSI SQL text. A
-    /// host-only or idle-closed environment has no channel and reports false.
-    pub fn supports_normalized_sql(&self) -> bool {
-        self.channel
-            .sidecar()
-            .is_some_and(|sidecar| sidecar.supports_normalized_sql())
-    }
-
     /// The ODBC functions the connected sidecar advertised as unimplemented. A
     /// host-only or idle-closed environment has no channel and reports an
     /// empty list.
