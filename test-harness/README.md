@@ -316,7 +316,7 @@ lifecycle plus `--queries --case customer_types` and takes no part in the
 function-replay wave.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
-`odbc-tester` agent follows it.
+`task-tester` agent follows it.
 
 ### Status and comparison
 

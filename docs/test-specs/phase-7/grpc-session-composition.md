@@ -3,7 +3,7 @@
 Task: `7-grpc-session-composition`. Branch: `feat/grpc-session-composition`.
 Frozen contract for the coder; the architect owns this file.
 
-There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture. `task-tester` is not
 applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
 assertion exists. The normative sources are ADR 0007 §3 and §5, ADR 0002 §2,
 and the landed seam in `sdk/src/ipc/`. The oracle is the host unit tests below.

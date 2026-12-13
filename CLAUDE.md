@@ -131,13 +131,13 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
 - Tests come first. See `.claude/skills/odbc-test-author/SKILL.md`.
 
 Roles: scheduler (main session), `task-architect` (one queued task, launched
-as a fresh process), `queue-proposer`, `odbc-tester`, `odbc-coder`,
-`odbc-reviewer`.
+as a fresh process), `queue-proposer`, `task-tester`, `task-coder`,
+`task-reviewer`.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
 phase.
 
 **Role boundary (strict).** Every change under `sdk/`, `proto/`, the mock
-(`test-harness/src/bin/`), and `samples/` is implemented by `odbc-coder`, not by
+(`test-harness/src/bin/`), and `samples/` is implemented by `task-coder`, not by
 the architect. The architect orchestrates, settles protocol/spine shape, writes
 plans, ADRs, docs, and counts, commits, merges, and edits documentation; it does
 not implement a slice itself. If a coder run fails or a one-line fallout fix is
@@ -206,7 +206,7 @@ prefix. The main session never implements: it proposes with
 (`/queue init|next|status|unblock`), relaying the result. The runner starts a
 fresh `claude -p` process per task, so
 the model context resets every task; that process is the task's architect and
-spawns only `odbc-tester`, `odbc-coder`, and `odbc-reviewer`. Depth stops
+spawns only `task-tester`, `task-coder`, and `task-reviewer`. Depth stops
 there — no grand-subagents. The architect stops at `stage: reviewed`; the
 runner performs the mechanical push, PR, checks, and squash merge. Every stage
 is checkpointed to the queue, a stale claim is reclaimed after

@@ -1,6 +1,6 @@
 ---
 name: architecture-audit
-description: Run the three-stage architecture audit (code-cartographer, then architecture-evaluator, then a bounded reconciliation of at most two counter-rounds) and save docs/architecture/agreed-findings.md. Use when asked to refresh the code map, run the architecture evaluation, audit the codebase for anti-patterns, or re-run the two-agent review.
+description: Run the three-stage architecture audit (architecture-cartographer, then architecture-evaluator, then a bounded reconciliation of at most two counter-rounds) and save docs/architecture/agreed-findings.md. Use when asked to refresh the code map, run the architecture evaluation, audit the codebase for anti-patterns, or re-run the two-agent review.
 ---
 
 # Architecture audit
@@ -11,7 +11,7 @@ it is what turns two generated snapshots into the one tracked deliverable.
 
 ## Stage 1 — cartographer
 
-Spawn the `code-cartographer` agent with a brief like:
+Spawn the `architecture-cartographer` agent with a brief like:
 
 > Refresh `docs/architecture/code-map.md` against the current tree at
 > `<commit>`. Cover every area in your scope. Report gaps and open questions.

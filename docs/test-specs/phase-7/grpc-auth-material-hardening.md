@@ -4,7 +4,7 @@ Task: `7-grpc-auth-material-hardening`. Branch:
 `feat/grpc-auth-material-hardening`. Frozen contract for the coder; the
 architect owns this file.
 
-There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture. `task-tester` is not
 applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
 assertion exists. The normative sources are ADR 0008 §2, §5, and §9, and
 `docs/grpc-deployment.md` ("Certificates and keys", "Failure SQLSTATEs"). The

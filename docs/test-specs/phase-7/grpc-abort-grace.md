@@ -3,7 +3,7 @@
 Task: `7-grpc-abort-grace`. Branch: `feat/grpc-abort-grace`.
 This is a documentation/design resolution, not an ODBC entrypoint and not new
 protocol behavior. The architect owns the decision and the documentation edits;
-`odbc-tester` writes this spec. There is no SQL Server capture and no
+`task-tester` writes this spec. There is no SQL Server capture and no
 `tools/sqlserver-baseline/Scenarios/` change: the behavior is driver-internal
 transport construction, and the ADRs are the oracle. No `function-baselines.json`
 / `query-baselines.json` change, no `REQUIRED_SCENARIOS` change, no export-table

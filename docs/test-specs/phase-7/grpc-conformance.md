@@ -3,9 +3,9 @@
 Task: `7-grpc-conformance`. Branch: `feat/grpc-conformance`.
 The `7-grpc-mtls-conformance` follow-up appends its frozen contract in
 "Mutual-TLS cross-language matrix" below.
-Frozen contract for `odbc-coder`; the architect owns this file.
+Frozen contract for `task-coder`; the architect owns this file.
 
-There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture. `task-tester` is not
 applicable in its capture role: no baseline scenario, `REQUIRED_SCENARIOS`
 change, or `test-data/expected/*` change exists. The oracle is the new harness
 tests below. No `function-baselines.json` / `query-baselines.json` change, no
@@ -748,7 +748,7 @@ the backstop. Do not weaken or skip a test to make a local run pass.
 This section is the frozen cross-tier contract for this task; the landed
 sections above stay unchanged. The contract itself is in
 `grpc-transport-client.md` ("Server-reported per-request failures"). There is
-no ODBC entrypoint and no SQL Server capture, so `odbc-tester` contributes no
+no ODBC entrypoint and no SQL Server capture, so `task-tester` contributes no
 baseline change; the oracle is the harness case below plus the host transport
 test in `sdk/src/ipc/grpc.rs`.
 
@@ -784,7 +784,7 @@ Task: `7-grpc-csharp-java-host-tiers`. Branch:
 `docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`; the sections above
 are the landed Rust-side contract and stay unchanged.
 
-There is no ODBC entrypoint and no SQL Server capture; `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture; `task-tester` is not
 applicable. The oracles are the same checked-in `function-baselines.json` and
 `query-baselines.json` documents and the harness exit code.
 

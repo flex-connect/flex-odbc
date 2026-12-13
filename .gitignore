@@ -74,7 +74,7 @@ SQL.LOG
 # ==========================================
 # 🗺️ Generated audit snapshots
 # ==========================================
-# Regenerate with the code-cartographer and architecture-evaluator agents (or
+# Regenerate with the architecture-cartographer and architecture-evaluator agents (or
 # the document-cartographer and document-evaluator agents); only the actionable
 # deliverables (docs/architecture/agreed-findings.md and
 # docs/architecture/doc-code-audit.md) are tracked.

@@ -1,6 +1,6 @@
 # Queue command retarget — applyable proposal
 
-- Targets: `.claude/agents/odbc-coder.md`,
+- Targets: `.claude/agents/task-coder.md`,
   `.claude/agents/task-architect.md`, `.claude/commands/queue.md`, and
   `.claude/skills/document-audit/SKILL.md`
 - Status: open; apply after this PR merges and both lanes are quiet
@@ -35,7 +35,7 @@ Checked against the merged scripts on 2026-12-12:
   `scripts/queue-control.ps1 -Checkpoint`; only the harness-guarded `.claude/`
   files lag.
 
-## 1. `.claude/agents/odbc-coder.md:33-36` — before (verbatim)
+## 1. `.claude/agents/task-coder.md:33-36` — before (verbatim)
 
 ```markdown
 - Publish coder sub-stage progress through the runner's locked checkpoint as
@@ -44,7 +44,7 @@ Checked against the merged scripts on 2026-12-12:
   '<one-line text>' -QueuePath '<absolute queue path>'`. Slugs in order:
 ```
 
-## 1. `.claude/agents/odbc-coder.md:33-36` — after
+## 1. `.claude/agents/task-coder.md:33-36` — after
 
 ```markdown
 - Publish coder sub-stage progress through queue-control's locked checkpoint as

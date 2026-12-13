@@ -777,7 +777,7 @@ the handoff reports.
 ```text
 Target: <function> (Phase <n>).
 Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
-Read .claude/agents/odbc-tester.md and follow
+Read .claude/agents/task-tester.md and follow
 .claude/skills/odbc-test-author/SKILL.md exactly.
 Reference: <ODBC reference URL(s) for the function>. Fetch the page once and
 write the spec's verbatim Reference digest (Returns, SQLSTATE, argument rules).
@@ -799,7 +799,7 @@ No plan recap, logs, or diffs.
 ```text
 Target: <function> (Phase <n>).
 Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
-Read .claude/agents/odbc-coder.md and the spec at
+Read .claude/agents/task-coder.md and the spec at
 docs/test-specs/<phase>/<function>.md, including its Reference digest.
 Extract only this function's scenarios from
 test-data/expected/function-baselines.json (do not read the file whole).
@@ -840,7 +840,7 @@ and pass/fail; deferred items as {title, body, rationale}. No logs or diffs.
 ```text
 Review the diff for <function> (Phase <n>): <commit range>.
 Read the section for the target phase in docs/roadmap.md. Do not read that file whole.
-Read .claude/agents/odbc-reviewer.md and fetch the ODBC reference page(s)
+Read .claude/agents/task-reviewer.md and fetch the ODBC reference page(s)
 yourself: <ODBC reference URL(s) for the function>.
 Verify: the fixture commit precedes the implementation commit; no baseline
 was hand-edited; replay assertions come from captured Step data and

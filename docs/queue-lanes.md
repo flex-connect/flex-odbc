@@ -322,7 +322,7 @@ for `-SetLane`.
 .\scripts\queue-control.ps1 -AddTask .\target\queue\new-task.json
 
 # Locked checkpoint used by the architect; prints a one-line summary.
-.\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned odbc-coder at stage fixture_committed'
+.\scripts\queue-control.ps1 -Checkpoint 5-sqlgetcursornamew -Event coder-start -Detail 'spawned task-coder at stage fixture_committed'
 # 5-sqlgetcursornamew - claimed - stage fixture_committed - claimed_at 2026-12-06T...
 
 # Apply an ordered proposal; -AddsOnly refuses anything but add operations.
@@ -716,7 +716,7 @@ detected conflicting paths.
   records `triage escalate: fix refused: <reason>` with a settling `triage`
   event, so it is not respawned on every poll. If the task state changes while
   the gate runs, the runner records `triage-fix-abandoned` instead of applying
-  the fix. Triage is told to spawn `odbc-reviewer` for a code fix.
+  the fix. Triage is told to spawn `task-reviewer` for a code fix.
 - `retry` — reset to `pending` with `attempts = 0` and record
   `triage retry <n>/2: <reason>`. The runner counts prior `triage retry`
   entries and stops at two per task; a third draw records
@@ -742,7 +742,7 @@ detected conflicting paths.
   `architect-repair` event with detail
   `architect repair <n>/3: <reason>`; it does not append a trailing `triage`
   event. The repair architect is the authority: it may fix the failure itself
-  or spawn `odbc-tester`, `odbc-coder`, and `odbc-reviewer`; it fast-forwards
+  or spawn `task-tester`, `task-coder`, and `task-reviewer`; it fast-forwards
   the branch, merge-forwards `origin/main`, runs the full D3 gate, commits the
   fix, and checkpoints `reviewed` with `-Notes`. It does not push, open a PR,
   or merge. The budget is one repair per distinct failure signature, with a
