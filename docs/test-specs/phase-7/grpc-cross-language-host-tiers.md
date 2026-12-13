@@ -1,9 +1,9 @@
 # gRPC cross-language host tiers (Phase 7)
 
 Task: `7-grpc-csharp-java-host-tiers`. Branch: `feat/grpc-cross-language-host-tiers`.
-Frozen contract for `odbc-coder`; the architect owns this file.
+Frozen contract for `task-coder`; the architect owns this file.
 
-There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture. `task-tester` is not
 applicable in its capture role: no baseline scenario, no `REQUIRED_SCENARIOS`
 change, and no `test-data/expected/*` change. The oracle is the checked-in
 `test-data/expected/function-baselines.json` and `query-baselines.json` plus the
@@ -138,10 +138,10 @@ Passing counts may grow with the checked-in baselines; the assertion is
 ## Full cross-language matrix (7-grpc-csharp-java-matrix)
 
 Task: `7-grpc-csharp-java-matrix`. Branch: `feat/grpc-csharp-java-matrix`.
-Frozen contract for `odbc-coder`; the architect owns this file. The sections
+Frozen contract for `task-coder`; the architect owns this file. The sections
 above are the landed host-tiers contract and stay unchanged.
 
-There is no ODBC entrypoint and no SQL Server capture; `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture; `task-tester` is not
 applicable. The oracles are the checked-in `function-baselines.json` and
 `query-baselines.json` documents and the harness exit code. No
 `proto/*.proto`, `PROTOCOL_VERSION`, export-table, or baseline change.

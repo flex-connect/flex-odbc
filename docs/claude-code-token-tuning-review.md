@@ -33,7 +33,7 @@ Nothing here has been applied.
 | `docs/conformance-matrix.md` 47 KB | 46,955 bytes |
 | `.claude/rules/odbc-behavior.md` 37 KB / 535 lines | 37,478 bytes / 532 lines |
 | `CLAUDE.md` 15 KB | 15,284 bytes / 229 lines |
-| Architect and planner read `deferred.md` whole | Confirmed: `odbc-architect.md:13-14`, `queue-planner.md:12`; only the tester skill searches (`SKILL.md:102`) |
+| Architect and planner read `deferred.md` whole | Confirmed: `task-architect.md:13-14`, `queue-planner.md:12`; only the tester skill searches (`SKILL.md:102`) |
 | Runner passes no model/format/turns | Confirmed: `scripts/queue-runner.ps1:386` passes only `-p`, the brief, `--permission-mode acceptEdits` |
 | No `effort` / `maxTurns` on any agent | Confirmed on all seven agents |
 | `.claude/settings.json` has no `env` block | Confirmed |
@@ -80,7 +80,7 @@ name", keep "never read it whole". Lowest risk, largest single saving.
 ### 2. Split `deferred.md` open vs resolved — **Agree, with corrections**
 
 Counts are 100 open / 63 resolved. There are **8** references in `.claude/` and
-`CLAUDE.md` (not 5): `queue-planner:12`, `odbc-architect:14,41`,
+`CLAUDE.md` (not 5): `queue-planner:12`, `task-architect:14,41`,
 `SKILL.md:27,83,102`, `CLAUDE.md:123,171`, plus many docs. Do this after item 1;
 it is a large docs-only diff and item 1 captures most of the benefit.
 
@@ -192,7 +192,7 @@ fixture/PR discipline for no remaining work.
 
 ## Apply order, smallest risk first
 
-1. **Item 1** — deferred search in `odbc-architect.md` / `queue-planner.md`.
+1. **Item 1** — deferred search in `task-architect.md` / `queue-planner.md`.
    Tiny edit, low risk, biggest single saving.
 2. **Item 11 + new 6** — output caps in `settings.local.json` / `test.ps1`.
    Settings-only, low risk, measurable.

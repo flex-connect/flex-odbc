@@ -55,7 +55,7 @@ a lot of text, and the model routing.
 | `test-data/expected/function-baselines.json` | 3.2 MB | ~800k | must never be read whole (rules already say so) |
 
 Facts found:
-1. `odbc-architect.md` says: "Start by reading `CLAUDE.md`, the roadmap
+1. `task-architect.md` says: "Start by reading `CLAUDE.md`, the roadmap
    section..., the queue record, and `docs/deferred.md`." That reads like a
    **whole-file read of 176 KB** at the start of every task. `queue-planner.md`
    says the same. Only the tester skill says "search `docs/deferred.md` for this
@@ -77,8 +77,8 @@ Facts found:
 7. `.claude/settings.json` has no `env` block. Model pinning is said to live in
    the git-ignored `.claude/settings.local.json`, which I cannot see. I cannot
    tell which models the queue really uses. The log will show it.
-8. `odbc-reviewer` is `opus`. `architecture-evaluator` is `opus`. The
-   `odbc-architect` has **no `model:` line**, so it uses the main session's
+8. `task-reviewer` is `opus`. `architecture-evaluator` is `opus`. The
+   `task-architect` has **no `model:` line**, so it uses the main session's
    model. Since `claude -p` starts it, that is whatever `model` is in your
    settings (the DEVELOPMENT.md example uses `"model": "opus"`). The architect
    only orchestrates. It does not need Opus.
@@ -91,13 +91,13 @@ Format for each: Evidence, File, Saving (estimate), Risk.
 "Log check" says what to confirm in the CSV before you spend time.
 
 ### 1. Make the architect read only the needed part of `deferred.md`
-- **Evidence:** `odbc-architect.md` line 13-14 and `queue-planner.md` line 12.
+- **Evidence:** `task-architect.md` line 13-14 and `queue-planner.md` line 12.
   176 KB ≈ 44k tokens. That cost is paid once as new input, then re-sent on
   every later turn of that architect run (cheap if cache works, full price if it
   does not).
 - **Log check:** first request of each architect burst should have a prompt jump
   of ~40k+ tokens. Look at the prompt size of the first 3 calls in a burst.
-- **File:** `.claude/agents/odbc-architect.md`, `.claude/agents/queue-planner.md`.
+- **File:** `.claude/agents/task-architect.md`, `.claude/agents/queue-planner.md`.
 - **Change:** replace the text with:
   ```
   Start by reading `CLAUDE.md`, the roadmap section for the task's phase (search
@@ -122,12 +122,12 @@ Format for each: Evidence, File, Saving (estimate), Risk.
   Update the 5 places that name `docs/deferred.md`.
 
 ### 3. Pin the architect to a cheaper model
-- **Evidence:** no `model:` in `odbc-architect.md`. Its job is: read the queue,
+- **Evidence:** no `model:` in `task-architect.md`. Its job is: read the queue,
   spawn 3 agents, run git, run the gate, checkpoint. Its context grows large
   because it holds all agent reports and the gate output.
 - **Log check:** find the Opus calls. If Opus is a big cost share, split by
   burst position. The first and last calls of a burst are the architect.
-- **File:** `.claude/agents/odbc-architect.md` frontmatter. Note: the runner
+- **File:** `.claude/agents/task-architect.md` frontmatter. Note: the runner
   starts it by brief ("Read ... and follow it"), not `--agent`, so the
   frontmatter may not apply to the top-level process. To pin it, add
   `--model sonnet` to the runner's `claude -p` args (next item).
@@ -259,11 +259,11 @@ Format for each: Evidence, File, Saving (estimate), Risk.
   each re-sending the full context.
 - **Log check:** find bursts with very many calls on one model, or repeated
   similar calls. Cost per task outlier = a runaway loop.
-- **File:** `.claude/agents/odbc-coder.md`, `odbc-tester.md`, `odbc-reviewer.md`.
+- **File:** `.claude/agents/task-coder.md`, `task-tester.md`, `task-reviewer.md`.
   Example for the reviewer:
   ```yaml
   ---
-  name: odbc-reviewer
+  name: task-reviewer
   model: sonnet        # opus only for wire or guarded-rule changes (see item 10)
   effort: medium
   maxTurns: 60
@@ -278,12 +278,12 @@ Format for each: Evidence, File, Saving (estimate), Risk.
   with `effort` / `CLAUDE_CODE_EFFORT_LEVEL`, not `MAX_THINKING_TOKENS`.
 
 ### 10. Route the reviewer by risk (Opus only when needed)
-- **Evidence:** `odbc-reviewer.md` is `opus` for every function. Its job:
+- **Evidence:** `task-reviewer.md` is `opus` for every function. Its job:
   verify fixture-before-code, no baseline edits, scenario replay, fetch the
   Microsoft page itself, run the gate once. Most of that is checklist work.
 - **Log check:** Opus share of cost. If Opus is under ~15% of cost, skip this.
-- **File:** `odbc-reviewer.md` (`model: sonnet`), plus a rule in
-  `odbc-architect.md`: "For a task that touches `proto/`, `sdk/src/ipc/`, or
+- **File:** `task-reviewer.md` (`model: sonnet`), plus a rule in
+  `task-architect.md`: "For a task that touches `proto/`, `sdk/src/ipc/`, or
   an ADR, spawn the reviewer with `model: opus`." The docs say a spawn-time model
   beats the agent's `model`.
 - **Saving (estimate):** large on the reviewer's share, if Opus is much dearer

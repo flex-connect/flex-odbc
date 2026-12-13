@@ -1,7 +1,7 @@
 # SQLCancel / SQLCancelHandle(SQL_HANDLE_STMT) (Phase 7)
 
 Task: `7-sqlcancel-statement`. Branch: `feat/sqlcancel-statement`.
-Frozen contract for `odbc-coder`; the architect owns this file.
+Frozen contract for `task-coder`; the architect owns this file.
 
 The entrypoints are already exported. This task changes statement-cancel
 behavior: a statement cancel that matches the host's in-flight record is sent

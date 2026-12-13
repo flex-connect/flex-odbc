@@ -68,7 +68,7 @@ command. Also add the name to `REQUIRED_SCENARIOS` in
 `test-harness/src/function_baselines.rs`. Never hand-edit the generated JSON.
 
 The tester workflow is in `.claude/skills/odbc-test-author/SKILL.md`; the
-`odbc-tester` agent follows it.
+`task-tester` agent follows it.
 
 ## Output schema
 

@@ -3,7 +3,7 @@
 Task: `8-auth-test-spec`. Branch: `feat/data-source-auth-test-spec`.
 Frozen test contract for the coder; the architect owns this file.
 
-There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture. `task-tester` is not
 applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
 assertion exists. The oracle is the host tests named in the specs. ADR 0009
 is the frozen design and is normative over any capture; there are no captures

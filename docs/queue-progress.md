@@ -18,7 +18,7 @@ Every entry is one object:
 {
   "at": "2026-12-06T05:18:27.5814899Z",
   "event": "coder-start",
-  "detail": "spawned odbc-coder at stage fixture_committed"
+  "detail": "spawned task-coder at stage fixture_committed"
 }
 ```
 
@@ -33,7 +33,7 @@ The lane console and the attempt log use a log4j-style line:
 
 ```text
 2026-12-13 14:02:32 architect: fixturing - task 0-perf-core start in .worktrees/lane1, branch feat/perf-core
-2026-12-13 14:02:50 tester: test - spawned odbc-tester
+2026-12-13 14:02:50 tester: test - spawned task-tester
 2026-12-13 14:05:00 tester: test_committed - spec committed
 2026-12-13 14:06:00 coder: code - implementation in progress
 2026-12-13 14:10:00 coder: code_committed - implementation committed
@@ -52,16 +52,16 @@ ends with `runner: total`.
 |---|---|---|
 | `claimed` | runner | the runnable task is claimed for an attempt |
 | `rebalanced` | runner | an idle lane moved the task from the other lane and claimed it |
-| `tester-start` | architect | right after spawning `odbc-tester` |
-| `coder-start` | architect | right after spawning `odbc-coder` |
-| `sdk-implemented` | odbc-coder | host FFI, proto/dispatch, and replay wiring are done |
-| `mock-implemented` | odbc-coder | the mock handler and its failure modes are done |
-| `sample-rust` | odbc-coder | the Rust sample dispatcher is updated |
-| `sample-csharp` | odbc-coder | the C# sample dispatcher is updated |
-| `sample-java` | odbc-coder | the Java sample dispatcher is updated |
-| `gate-start` | odbc-coder | right before the D3 gate (`.\scripts\gate.ps1`) |
-| `gate-done` | odbc-coder | the D3 gate is green |
-| `reviewer-start` | architect | right after spawning `odbc-reviewer` |
+| `tester-start` | architect | right after spawning `task-tester` |
+| `coder-start` | architect | right after spawning `task-coder` |
+| `sdk-implemented` | task-coder | host FFI, proto/dispatch, and replay wiring are done |
+| `mock-implemented` | task-coder | the mock handler and its failure modes are done |
+| `sample-rust` | task-coder | the Rust sample dispatcher is updated |
+| `sample-csharp` | task-coder | the C# sample dispatcher is updated |
+| `sample-java` | task-coder | the Java sample dispatcher is updated |
+| `gate-start` | task-coder | right before the D3 gate (`.\scripts\gate.ps1`) |
+| `gate-done` | task-coder | the D3 gate is green |
+| `reviewer-start` | architect | right after spawning `task-reviewer` |
 | `review-fix-start` | architect | right after respawning a coder or reviewer to resolve findings |
 | `pr-submitted` | runner | the PR number is known (created or already open) |
 | `pr-conflict` | runner | the PR conflicts with `origin/main`; `detail` names the paths |
@@ -91,7 +91,7 @@ shared by two lane runners, so every write takes the queue lock; see
 
 ## Coder sub-stage events
 
-odbc-coder writes the seven sub-stage events through the same locked command as
+task-coder writes the seven sub-stage events through the same locked command as
 each sub-stage completes (pass `-QueuePath` with the absolute shared queue path
 when the coder runs in a lane worktree):
 
@@ -118,7 +118,7 @@ the previous event is that sub-stage's duration. Every checkpoint refreshes
 
 ```powershell
 .\scripts\queue-control.ps1 -Checkpoint <task-id> -Event coder-start `
-    -Detail 'spawned odbc-coder at stage fixture_committed' `
+    -Detail 'spawned task-coder at stage fixture_committed' `
     -Stage fixture_committed -QueuePath '<absolute queue path>'
 ```
 
@@ -133,7 +133,7 @@ Do not hand-edit `tasks.json`.
 
 On a triage `repair` route the runner claims the task at stage `implemented` and
 runs the delivery-repair brief instead of the fixture flow. That architect
-merge-forwards `origin/main`, spawns one `odbc-coder` for the minimal
+merge-forwards `origin/main`, spawns one `task-coder` for the minimal
 compile/test fix, runs the full D3 gate once, commits, and checkpoints
 `reviewed` with `-Notes` recording the repair and the gate result. It does not
 push, open a PR, or merge; the runner delivers after `reviewed`.
@@ -242,8 +242,8 @@ is not in local history, prints `unknown`.
 ```text
 sample-full  done/merged  pr https://github.com/flex-connect/flex-odbc/pull/149  samples=yes
   12-06 10:00:00Z  claimed
-  +02:00  tester-start       spawning odbc-tester
-  +10:00  coder-start        fixture frozen; spawning odbc-coder
+  +02:00  tester-start       spawning task-tester
+  +10:00  coder-start        fixture frozen; spawning task-coder
   +10:00  sdk-implemented    host FFI, proto/dispatch, replay wiring
   ...
   summary: setup 02:00 | fixture 10:00 | coder 36:00 | review 15:00 | delivery 17:00 | coder-events 7/7
@@ -451,8 +451,8 @@ temp-file-plus-move keeps each read valid while the architect writes.
 
 ## Agent files
 
-`.claude/agents/odbc-architect.md`, `.claude/agents/queue-proposer.md`,
-`.claude/agents/odbc-coder.md`, and `.claude/commands/queue.md` are
+`.claude/agents/task-architect.md`, `.claude/agents/queue-proposer.md`,
+`.claude/agents/task-coder.md`, and `.claude/commands/queue.md` are
 harness-guarded, so the runner brief in `scripts/queue-runner.ps1` and the
 coder brief in `docs/roadmap.md` carry the instruction to the agents, and this
 file is the contract. `docs/agent-changes/agent-progress-contract.md` records

@@ -1,6 +1,6 @@
 # Reviewer duplicate gate and early-PR contract — applyable proposal
 
-- Target: `.claude/agents/odbc-reviewer.md`, `.claude/agents/odbc-architect.md`
+- Target: `.claude/agents/task-reviewer.md`, `.claude/agents/task-architect.md`
 - Status: applied 2026-12-11 by the main session.
 - Contract: `docs/roadmap.md` D3 (lines 295-301), "Delivery overlap and the
   review gate" (lines 739-746), and the reviewer brief (lines 840-845);
@@ -16,18 +16,18 @@
 
 Apply both edits in one main-session change.
 
-1. `.claude/agents/odbc-reviewer.md`: replace the gate bullet (currently
+1. `.claude/agents/task-reviewer.md`: replace the gate bullet (currently
    lines 25-29) with the text below.
-2. `.claude/agents/odbc-architect.md`: replace the `fixture_committed` and
+2. `.claude/agents/task-architect.md`: replace the `fixture_committed` and
    `reviewed` bullets in the stage machine (currently lines 33-47) with the
    text below. The `implemented` bullet between them is unchanged.
 
-The two proposals that touch `.claude/agents/odbc-reviewer.md` do not
+The two proposals that touch `.claude/agents/task-reviewer.md` do not
 conflict: `docs/agent-changes/reviewer-security-checklist.md` inserts a bullet
 after the wire-neutrality bullet (line 23), while this edit replaces the gate
 bullet at lines 25-29. Either order applies cleanly.
 
-## 1. `.claude/agents/odbc-reviewer.md`
+## 1. `.claude/agents/task-reviewer.md`
 
 ### Before (verbatim, lines 25-29)
 
@@ -53,20 +53,20 @@ bullet at lines 25-29. Either order applies cleanly.
   coder gate to inherit, so run `gate.ps1` once yourself.
 ```
 
-## 2. `.claude/agents/odbc-architect.md`
+## 2. `.claude/agents/task-architect.md`
 
 ### Before (verbatim, lines 33-47)
 
 ```markdown
-- `fixture_committed` — spawn `odbc-coder` with the roadmap's coder brief and
+- `fixture_committed` — spawn `task-coder` with the roadmap's coder brief and
   the spec path. Wait. Review the report, confirm the fixture commit still
   precedes the implementation commit, and commit the implementation. Set
   `stage: implemented`. If the coder asks a capture/spec question, resume the
   tester through a new Agent call, relay the answer, and continue; never edit
   the baseline.
-- `implemented` — spawn `odbc-reviewer` with the commit range. Wait. Triage
+- `implemented` — spawn `task-reviewer` with the commit range. Wait. Triage
   findings: a one-line fallout fix you may apply yourself and must name in
-  your report; anything substantive goes back to `odbc-coder` through a new
+  your report; anything substantive goes back to `task-coder` through a new
   Agent call, then the reviewer again if needed. Record deferrals in
   `docs/deferred.md`. Set `stage: reviewed`.
 - `reviewed` — run the D3 gate once via `.\scripts\gate.ps1` if the reviewer
@@ -78,7 +78,7 @@ bullet at lines 25-29. Either order applies cleanly.
 ### After (verbatim replacement)
 
 ```markdown
-- `fixture_committed` — spawn `odbc-coder` with the roadmap's coder brief and
+- `fixture_committed` — spawn `task-coder` with the roadmap's coder brief and
   the spec path. Wait. Review the report, confirm the fixture commit still
   precedes the implementation commit, and commit the implementation. Set
   `stage: implemented`; that checkpoint also makes the runner push the branch,
@@ -86,9 +86,9 @@ bullet at lines 25-29. Either order applies cleanly.
   Never push, open a PR, or merge yourself. If the coder asks a capture/spec
   question, resume the tester through a new Agent call, relay the answer, and
   continue; never edit the baseline.
-- `implemented` — spawn `odbc-reviewer` with the commit range. Wait. Triage
+- `implemented` — spawn `task-reviewer` with the commit range. Wait. Triage
   findings: a one-line fallout fix you may apply yourself and must name in
-  your report; anything substantive goes back to `odbc-coder` through a new
+  your report; anything substantive goes back to `task-coder` through a new
   Agent call, then the reviewer again if needed. Record deferrals in
   `docs/deferred.md`. Set `stage: reviewed`.
 - `reviewed` — run the D3 gate once via `.\scripts\gate.ps1` if the reviewer
@@ -105,10 +105,10 @@ bullet at lines 25-29. Either order applies cleanly.
 
 ## Verification
 
-- `.claude/agents/odbc-reviewer.md:25-29` is the gate bullet quoted above;
+- `.claude/agents/task-reviewer.md:25-29` is the gate bullet quoted above;
   `:23` is the wire-neutrality bullet the security-checklist proposal inserts
   after, so the two edits are disjoint.
-- `.claude/agents/odbc-architect.md:33-47` holds the two stage bullets quoted
+- `.claude/agents/task-architect.md:33-47` holds the two stage bullets quoted
   above; `:39-43` is the unchanged `implemented` bullet.
 - `docs/roadmap.md:295-301` (D3) already states: run the gate once per commit,
   the reviewer does not repeat a green gate over the same tree when review

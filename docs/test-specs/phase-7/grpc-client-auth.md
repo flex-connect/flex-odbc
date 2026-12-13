@@ -3,7 +3,7 @@
 Task: `7-grpc-client-auth`. Branch: `feat/grpc-client-auth`.
 Frozen contract for the coder; the architect owns this file.
 
-There is no ODBC entrypoint and no SQL Server capture. `odbc-tester` is not
+There is no ODBC entrypoint and no SQL Server capture. `task-tester` is not
 applicable: no baseline scenario, `REQUIRED_SCENARIOS` change, or replay
 assertion exists. The normative sources are ADR 0008 (property keys, material
 shapes, endpoint rules, SQLSTATE mapping, secret handling), ADR 0007 §4–§5

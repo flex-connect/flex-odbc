@@ -14,7 +14,7 @@ behavior. The oracle is the ODBC reference's return-code and SQLSTATE rules for
 the diagnostics and disconnect/free calls, the Windows DM's documented `(DM)`
 screens, the existing lifecycle and query tiers, and the frozen decisions
 below. No scenario, `REQUIRED_SCENARIOS`, baseline, `PENDING_REPLAY`,
-mock-sidecar, or `tools/sqlserver-baseline` change; no odbc-tester.
+mock-sidecar, or `tools/sqlserver-baseline` change; no task-tester.
 
 Normative sources, in order: the roadmap DM section, the reference pages below,
 the frozen decisions in `docs/test-specs/phase-6/dm-harness-mode.md` and
