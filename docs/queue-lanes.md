@@ -780,9 +780,12 @@ detected conflicting paths.
   runner appends a `fix/tooling-<slug>-<n>` task whose `tooling_fix_for` is the
   blocked task's id, records `tooling-fix-queued`, and leaves the blocked task
   blocked. When that fix merges, delivery resets the original task to
-  `pending` with `attempts = 0`, clears its claim and `last_error`, records
-  `tooling-fix-merged`, and reloads the runner script from the primary
-  checkout. A `tooling` verdict whose evidence names a substantive spec,
+  `pending` with `attempts = 0`, clears its claim and `last_error`, and
+  records `tooling-fix-merged`. Delivery also sets the reload flag when any
+  merged PR changed `scripts/queue-runner.ps1`, so a runner fix merged by a
+  normal feature task is picked up too; the lane reloads from the primary
+  checkout only when that checkout is clean and on `main` and the script hash
+  actually changed. A `tooling` verdict whose evidence names a substantive spec,
   baseline, test-spec, protocol, or security-policy item
   (`test-data/expected/`, `function-baselines.json`, `query-baselines.json`,
   `docs/test-specs/`, `proto/`, a CodeQL dismissal, or a standing approval) is
@@ -811,6 +814,10 @@ Before claiming a `pr_open` task, the runner compares the trailing two
 attempt: re-running the same tree would only reproduce the same checks. The
 task then goes to triage (or `fix`/`repair`). A different tip, a different
 fingerprint, or a `check-wait`/`unknown` outcome does not trigger the guard.
+`checks-failed` entries recorded before the last `tooling-fix-merged` (or
+`runner-reloaded`) event are ignored: a runner fix changes the checks without
+changing the branch tip, so the failures from before the fix no longer predict
+the next run.
 
 ### Sensitive deliverables
 
