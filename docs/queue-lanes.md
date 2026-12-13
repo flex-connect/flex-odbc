@@ -626,10 +626,11 @@ deterministic helper self-tests need no queue file or network:
 ### CodeQL test-only alerts
 
 The standing operator approval of 2026-12-12 lets delivery auto-dismiss CodeQL
-`rust/cleartext-logging` alerts that are provably test-only; every other rule
-and location still needs human triage, and a test is never weakened to silence
-the scanner. The path engages only when the rollup's only failure is the
-code-scanning `CodeQL` check (the check run named `CodeQL` with no Actions
+`rust/cleartext-logging` and `rust/hard-coded-cryptographic-value` alerts that
+are provably test-only; every other rule and location still needs human triage,
+and a test is never weakened to silence the scanner. The path engages only when
+the rollup's only failure is the code-scanning `CodeQL` check (the check run
+named `CodeQL` with no Actions
 workflow; the workflow's `Analyze Rust` job is a different check). Delivery then
 lists the PR's open alerts with
 `gh api --paginate 'repos/{owner}/{repo}/code-scanning/alerts?state=open&pr=<pr>'`
@@ -637,7 +638,8 @@ and dismisses nothing unless every listed alert:
 
 - is attributable to this PR (`refs/pull/<pr>/merge` or `refs/pull/<pr>/head` in
   `most_recent_instance.ref`; anything else is ambiguous and refused);
-- has rule id exactly `rust/cleartext-logging`;
+- has rule id exactly `rust/cleartext-logging` or
+  `rust/hard-coded-cryptographic-value`;
 - is test-only: a path under `test-harness/tests/` or `sdk/abi-tests/tests/`, or
   a `sdk/` line inside an enclosing `#[cfg(test)] mod ... { ... }` block resolved
   conservatively from the lane worktree.
