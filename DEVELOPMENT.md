@@ -462,9 +462,12 @@ Save over the existing name and confirm the overwrite, reopen to Configure, and
 Remove with confirmation.
 
 `.\scripts\test-dm.ps1` is the Driver Manager tier runner. It is not
-referenced by `scripts/test.ps1`, which stays the hermetic local gate. By
-default it checks the staged DLLs/config and the HKLM driver / HKCU DSN keys,
-skips cleanly (exit 0, with the provisioning command) when anything is missing,
+referenced by `scripts/test.ps1`, which stays the hermetic local gate. The
+tier runs against the staged mock sidecar
+(`target\debug\flex-odbc-mock-sidecar.exe`) rather than the reduced Rust
+sample. By default it checks the staged DLLs/config and the HKLM driver /
+HKCU DSN keys, skips cleanly (exit 0, with the provisioning command) when
+anything is missing,
 and otherwise runs the harness DM lifecycle, query coverage, and wide-entrypoint
 application case (`--dm --dsn <DsnName>`) and propagates its exit code.
 `-ClientSimulator` replaces that harness run with the client simulator's DM

@@ -289,7 +289,7 @@ check a freed handle.
   `.\scripts\test.ps1` are green. `scripts/test.ps1` does not invoke the DM.
 - `.\scripts\test-dm.ps1 -Provision` passes the lifecycle, query coverage,
   diagnostics, and disconnect/cleanup checks through `odbc32.dll` against the
-  staged Rust sample sidecar, and removes every registry key and value it
+  staged mock sidecar, and removes every registry key and value it
   created.
 - A second `.\scripts\test-dm.ps1` with those keys removed prints `SKIP:` and
   exits 0; so does `flex-odbc-test-harness --dm --dsn <unregistered>`.
