@@ -27,8 +27,9 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
 - `--sql-dialect <raw|normalized|absent>` — repeatable. Run one SQL dialect
   wave per occurrence, in argument order, and exit. Each wave starts an
   in-process stub gRPC server whose `HelloResponse` advertises the mode
-  (`normalized`: `supports_normalized_sql: true`; `raw`: an explicit `false`;
-  `absent`: the proto3 default, modeling a pre-capability version-1 sidecar),
+  (`normalized`: `supports_normalized_sql: true`; `raw`: `false` with no wire
+  presence; `absent`: the proto3 default, modeling a pre-capability version-1
+  sidecar),
   executes the frozen probe `SELECT TOP 2 [a] FROM [t]` with `SQLExecDirect`,
   and asserts the wire query equals the raw text or the normalized
   `SELECT "a" FROM "t" FETCH FIRST 2 ROWS ONLY`. It prints `PASS  dialect
@@ -39,8 +40,9 @@ cargo run -p flex-odbc-test-harness -- [--library | --dll <path>] [--replay] [--
 
 The harness sets `FLEX_ODBC_SAMPLE_DATA` to `test-data/` for every
 sidecar it spawns, so the CSV-backed samples read the source fixtures without
-manual environment setup. With none of `--replay`, `--queries`, or
-`--parameters`, it runs the fixed connection lifecycle instead.
+manual environment setup. With none of `--replay`, `--queries`,
+`--parameters`, or `--sql-dialect`, it runs the fixed connection lifecycle
+instead.
 
 The command is a full gRPC server command line, so quoted paths and runtimes
 work:

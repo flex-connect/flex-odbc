@@ -1049,7 +1049,7 @@ and the `TOP` rewrite in one statement. This fixture adds no golden case.
 ### Reference digest
 
 Re-fetched once for this task and unchanged from the engine section's digest,
-which this section reuses by pointer for its fifteen-row **SQLSTATE** table and
+which this section reuses by pointer for its sixteen-row **SQLSTATE** table and
 its **Argument rules**. The statements this task relies on, verbatim:
 
 - **Summary.** SQLNativeSql returns the SQL string as modified by the driver.

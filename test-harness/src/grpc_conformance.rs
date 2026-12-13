@@ -344,9 +344,9 @@ pub fn wait_for_live(server: &GrpcServer, expected: usize) {
 
 /// The SQL dialect a stub advertises in its hello reply.
 ///
-/// `Normalized` advertises `supports_normalized_sql: true`; `Raw` advertises
-/// an explicit `false`; `Absent` leaves the proto3 default (wire-identical to
-/// `false`), modeling a pre-capability version-1 sidecar.
+/// `Normalized` advertises `supports_normalized_sql: true`; `Raw` and `Absent`
+/// both leave it `false` (a proto3 `bool` has no wire presence), with `Absent`
+/// modeling a pre-capability version-1 sidecar.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlDialect {
     Raw,

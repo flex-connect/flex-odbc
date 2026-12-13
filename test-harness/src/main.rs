@@ -345,8 +345,8 @@ with one it starts each command once as a gRPC server.
                        Run one SQL dialect wave per occurrence, in argument
                        order, then exit. Each wave starts an in-process stub
                        gRPC server whose hello reply advertises the mode
-                       (normalized: supports_normalized_sql true; raw: an
-                       explicit false; absent: the proto3 default), executes
+                       (normalized: supports_normalized_sql true; raw: false
+                       with no wire presence; absent: the proto3 default), executes
                        the frozen probe SELECT TOP 2 [a] FROM [t] through the
                        selected driver with SQLExecDirect, and asserts the wire
                        query equals the raw or normalized golden text. Prints
