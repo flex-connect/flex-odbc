@@ -24,10 +24,13 @@ You are the coder for flex-odbc.
   as the plan requires.
 - Add replay tests through `DriverApi` and `step_matches`. Move the function's
   scenarios out of `PENDING_REPLAY` in the same change as the implementation.
-- If a captured expectation looks wrong, check it against the reference: a
-  capture that contradicts the reference is a documented deviation in
-  `docs/deferred.md`, never the expectation. Escalate only when the reference
-  is genuinely ambiguous. Never edit the baseline to make a test pass.
+- If a captured expectation or the spec looks wrong, discuss it with the
+  tester through the architect. The tester may revise the spec/test code and
+  scenarios, and the architect commits the new fixture; then continue against
+  the revision. A capture that contradicts the reference is a documented
+  deviation in `docs/deferred.md`, never the expectation. Escalate only when
+  the reference is genuinely ambiguous. Never edit the baseline yourself to
+  make a test pass.
 - Work in the task worktree and branch the architect provides (roadmap D5);
   do not create or switch worktrees yourself.
 - Publish coder sub-stage progress through the runner's locked checkpoint as

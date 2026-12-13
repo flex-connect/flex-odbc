@@ -1896,6 +1896,7 @@ Run that from $script:RepoRoot. It takes the shared queue lock and updates only 
 Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
 Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
+If the coder raises a spec/test defect, resume task-tester; the tester may revise the spec/test code and scenarios. Commit the revised fixture, re-checkpoint 'fixture-committed', then resume the coder.
 Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 The runner submits the PR automatically when you checkpoint stage 'implemented'; do not push or open a PR yourself.

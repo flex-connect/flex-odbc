@@ -751,11 +751,11 @@ scrollable fetch, and wide entrypoints.
   variables, and the SQL Server capture/test share make parallel runs flaky
   (D5). Keep the tester resumable as a consultant: the coder routes questions
   through the architect, who resumes the tester and relays the answer. The
-  tester does not edit implementation; the coder does not edit the spec or
-  baseline and never asks for an expectation change to make code pass. Once
-  implementation starts the fixture commit is frozen; a genuine capture/spec
-  defect stops the work and is resolved by a new fixture commit/re-capture
-  before implementation continues.
+  tester does not edit implementation; the coder does not hand-edit the spec or
+  baseline to make code pass. Once implementation starts the fixture is frozen
+  unless a genuine capture/spec defect surfaces; the coder raises it through
+  the architect, the tester revises the spec/test code and re-captures, and a
+  new fixture commit is made before implementation continues.
 - **Delivery overlap and the review gate.** The runner watches the record and
   submits the PR as soon as the architect checkpoints `implemented`: it pushes
   the branch, opens or finds the PR, records `pr-submitted`, and leaves the

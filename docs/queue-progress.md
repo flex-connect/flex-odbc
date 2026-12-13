@@ -60,6 +60,7 @@ ends with `runner: total`.
 | `claimed` | runner | the runnable task is claimed for an attempt |
 | `rebalanced` | runner | an idle lane moved the task from the other lane and claimed it |
 | `tester-start` | architect | right after spawning `task-tester` |
+| `fixture-committed` | architect | after the tester's fixture is reviewed and committed; may be recorded again after a coder-raised spec/test revision |
 | `coder-start` | architect | right after spawning `task-coder` |
 | `sdk-implemented` | task-coder | host FFI, proto/dispatch, and replay wiring are done |
 | `mock-implemented` | task-coder | the mock handler and its failure modes are done |
