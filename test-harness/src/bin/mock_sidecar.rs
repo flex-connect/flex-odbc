@@ -1913,7 +1913,8 @@ fn literal_matches(filter: &Option<String>, name: &str) -> bool {
     }
 }
 
-/// The mock has no catalog or schema, so only a null filter can match.
+/// The mock's procedures have no catalog, so only a null catalog filter
+/// matches.
 fn catalog_or_schema_matches(filter: &Option<String>) -> bool {
     filter.is_none()
 }
@@ -2326,8 +2327,9 @@ fn statistics_index_row(statistics: &SampleStatistics) -> Row {
 
 /// Apply the literal `SQLStatistics` filters to the sample catalog.
 ///
-/// All three names are literal values, not search patterns. The sample has no
-/// catalog or schema, so only a null filter matches there; a null table is
+/// All three names are literal values, not search patterns. A null catalog or
+/// schema filter is unconstrained, the captured catalog and schema names select
+/// the sample catalog, and any other literal selects nothing; a null table is
 /// never forwarded (the host rejects it) and an empty name matches no table.
 /// The table statistic is returned for either `Unique` value; `SQL_INDEX_UNIQUE`
 /// restricts the index rows to unique indexes.
@@ -2337,7 +2339,7 @@ fn filtered_statistics(
     table: &str,
     unique: u32,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+    if !catalog_matches(catalog) || !schema_matches(schema) {
         return Vec::new();
     }
     SAMPLE_STATISTICS
@@ -2401,8 +2403,9 @@ fn special_column_row(column: &str) -> Row {
 
 /// Apply the `SQLSpecialColumns` arguments to the sample catalog.
 ///
-/// All three names are literal values, not search patterns. The sample has no
-/// catalog or schema, so only a null filter matches there. Only
+/// All three names are literal values, not search patterns. A null catalog or
+/// schema filter is unconstrained, the captured catalog and schema names select
+/// the sample catalog, and any other literal selects nothing. Only
 /// `SQL_BEST_ROWID` with `SQL_SCOPE_CURROW` returns rows; `SQL_ROWVER`, any
 /// other scope, and a non-matching table are a successful, empty result set.
 /// The sample's primary-key columns are non-null, so `SQL_NO_NULLS` does not
@@ -2417,7 +2420,7 @@ fn filtered_special_columns(
     if identifier_type != SQL_BEST_ROWID || scope != SQL_SCOPE_CURROW {
         return Vec::new();
     }
-    if !catalog_or_schema_matches(catalog) || !catalog_or_schema_matches(schema) {
+    if !catalog_matches(catalog) || !schema_matches(schema) {
         return Vec::new();
     }
     SAMPLE_PRIMARY_KEYS
@@ -2578,16 +2581,17 @@ fn column_privilege_row(table: &str, column: &str, privilege: &str) -> Row {
 
 /// Apply the `SQLTablePrivileges` filters to the sample catalog.
 ///
-/// The catalog is a literal value; the sample has no catalog, so only a null
-/// filter matches. The schema and table names are search patterns: a null
-/// filter is unconstrained and an empty pattern matches only the empty name.
-/// Rows are ordered by table, then privilege.
+/// The catalog is a literal value: a null filter is unconstrained, the captured
+/// catalog name selects the sample catalog, and any other literal selects
+/// nothing. The schema and table names are search patterns: a null filter is
+/// unconstrained and an empty pattern matches only the empty name. Rows are
+/// ordered by table, then privilege.
 fn filtered_table_privileges(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &Option<String>,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(catalog) || !table_name_matches(schema, "dbo") {
+    if !catalog_matches(catalog) || !table_name_matches(schema, "dbo") {
         return Vec::new();
     }
     SAMPLE_TABLE_PRIVILEGES
@@ -2603,18 +2607,19 @@ fn filtered_table_privileges(
 
 /// Apply the `SQLColumnPrivileges` filters to the sample catalog.
 ///
-/// The catalog is a literal value; the sample has no catalog, so only a null
-/// filter matches. The schema and table names are literal values, while the
-/// column name is a search pattern: a null filter is unconstrained and an
-/// empty pattern matches only the empty name. Rows are ordered by table,
-/// column, then privilege.
+/// The catalog is a literal value: a null filter is unconstrained, the captured
+/// catalog name selects the sample catalog, and any other literal selects
+/// nothing. The schema and table names are literal values, while the column
+/// name is a search pattern: a null filter is unconstrained and an empty
+/// pattern matches only the empty name. Rows are ordered by table, column, then
+/// privilege.
 fn filtered_column_privileges(
     catalog: &Option<String>,
     schema: &Option<String>,
     table: &Option<String>,
     column: &Option<String>,
 ) -> Vec<Row> {
-    if !catalog_or_schema_matches(catalog) || !literal_matches(schema, "dbo") {
+    if !catalog_matches(catalog) || !literal_matches(schema, "dbo") {
         return Vec::new();
     }
     // The reference orders the rows by TABLE_CAT, TABLE_SCHEM, TABLE_NAME,
@@ -2794,10 +2799,11 @@ fn foreign_key_row() -> Row {
 
 /// Apply the literal `SQLForeignKeys` filters to the sample catalog.
 ///
-/// All six names are literal values, not search patterns. The sample has no
-/// catalog or schema, so only a null filter matches there. A null table selects
-/// the mode; the host rejects both table names being null, so at least one
-/// table name is present. The sample pair is the only relationship.
+/// All six names are literal values, not search patterns. A null catalog or
+/// schema filter is unconstrained, the captured catalog and schema names select
+/// the sample catalog, and any other literal selects nothing. A null table
+/// selects the mode; the host rejects both table names being null, so at least
+/// one table name is present. The sample pair is the only relationship.
 fn filtered_foreign_keys(
     pk_catalog: &Option<String>,
     pk_schema: &Option<String>,
@@ -7955,20 +7961,41 @@ mod tests {
         assert!(filtered_statistics(&None, &None, "order_", SQL_INDEX_ALL).is_empty());
         assert!(filtered_statistics(&None, &None, "", SQL_INDEX_ALL).is_empty());
         assert!(filtered_statistics(&None, &None, "no_such_table_xyz", SQL_INDEX_ALL).is_empty());
-        assert!(
+        assert_eq!(
             filtered_statistics(
                 &Some("flex_odbc_test".to_owned()),
                 &None,
                 "customers",
                 SQL_INDEX_ALL
             )
-            .is_empty(),
-            "the sample catalog has no catalog name"
+            .len(),
+            2,
+            "the captured catalog name selects the sample catalog"
+        );
+        assert_eq!(
+            filtered_statistics(&None, &Some("dbo".to_owned()), "customers", SQL_INDEX_ALL).len(),
+            2,
+            "the captured schema name selects the sample schema"
         );
         assert!(
-            filtered_statistics(&None, &Some("dbo".to_owned()), "customers", SQL_INDEX_ALL)
-                .is_empty(),
-            "the sample catalog has no schema name"
+            filtered_statistics(
+                &Some("no_such_catalog_xyz".to_owned()),
+                &None,
+                "customers",
+                SQL_INDEX_ALL
+            )
+            .is_empty(),
+            "an unknown catalog selects nothing"
+        );
+        assert!(
+            filtered_statistics(
+                &None,
+                &Some("no_such_schema_xyz".to_owned()),
+                "customers",
+                SQL_INDEX_ALL
+            )
+            .is_empty(),
+            "an unknown schema selects nothing"
         );
     }
 
@@ -8084,26 +8111,48 @@ mod tests {
         assert!(
             filtered_special_columns(&None, &None, "", SQL_BEST_ROWID, SQL_SCOPE_CURROW).is_empty()
         );
-        // The sample catalog has no catalog or schema name.
-        assert!(
-            filtered_special_columns(
+        // The captured catalog and schema names select the sample catalog.
+        assert_eq!(
+            names(&filtered_special_columns(
                 &Some("flex_odbc_test".to_owned()),
                 &None,
                 "customers",
                 SQL_BEST_ROWID,
                 SQL_SCOPE_CURROW,
-            )
-            .is_empty()
+            )),
+            ["customer_id"]
         );
-        assert!(
-            filtered_special_columns(
+        assert_eq!(
+            names(&filtered_special_columns(
                 &None,
                 &Some("dbo".to_owned()),
                 "customers",
                 SQL_BEST_ROWID,
                 SQL_SCOPE_CURROW,
+            )),
+            ["customer_id"]
+        );
+        assert!(
+            filtered_special_columns(
+                &Some("no_such_catalog_xyz".to_owned()),
+                &None,
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
             )
-            .is_empty()
+            .is_empty(),
+            "an unknown catalog selects nothing"
+        );
+        assert!(
+            filtered_special_columns(
+                &None,
+                &Some("no_such_schema_xyz".to_owned()),
+                "customers",
+                SQL_BEST_ROWID,
+                SQL_SCOPE_CURROW,
+            )
+            .is_empty(),
+            "an unknown schema selects nothing"
         );
     }
 
@@ -8237,8 +8286,7 @@ mod tests {
     fn table_privileges_filters_are_literal_and_pattern_values() {
         let names = table_privilege_names;
 
-        // The catalog is literal; the sample has no catalog, so only a null
-        // filter matches.
+        // A null catalog filter is unconstrained: every sample table privilege.
         assert_eq!(
             names(&filtered_table_privileges(&None, &None, &None)),
             [
@@ -8254,8 +8302,16 @@ mod tests {
                 "orders",
             ]
         );
-        assert!(
-            filtered_table_privileges(&Some("flex_odbc_test".to_owned()), &None, &None).is_empty()
+        // The catalog is literal: the captured name selects the sample catalog,
+        // a pattern and the empty literal select nothing.
+        assert_eq!(
+            names(&filtered_table_privileges(
+                &Some("flex_odbc_test".to_owned()),
+                &None,
+                &None
+            ))
+            .len(),
+            10
         );
         assert!(filtered_table_privileges(&Some("fl%".to_owned()), &None, &None).is_empty());
         assert!(filtered_table_privileges(&Some(String::new()), &None, &None).is_empty());
@@ -8350,11 +8406,12 @@ mod tests {
             56
         );
 
-        // The catalog, schema, and table names are literal values; the sample
-        // catalog and schema are `dbo`-only and `%` matches itself.
-        assert!(
+        // The catalog, schema, and table names are literal values; the captured
+        // catalog name selects the sample catalog and `%` matches itself.
+        assert_eq!(
             filtered_column_privileges(&Some("flex_odbc_test".to_owned()), &None, &None, &None)
-                .is_empty()
+                .len(),
+            56
         );
         assert!(
             filtered_column_privileges(&Some("fl%".to_owned()), &None, &None, &None).is_empty()

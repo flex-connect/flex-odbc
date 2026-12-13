@@ -321,7 +321,7 @@ fn wchar(value: Option<&str>) -> Vec<String> {
             "WCHAR *             0x0000000000000000 <null pointer>".to_owned(),
             "SWORD                        0 ".to_owned(),
         ],
-        Some(text) if text.is_empty() => vec![
+        Some("") => vec![
             "WCHAR *             0x0000000000007000 <zero length>".to_owned(),
             "SWORD                        0 ".to_owned(),
         ],

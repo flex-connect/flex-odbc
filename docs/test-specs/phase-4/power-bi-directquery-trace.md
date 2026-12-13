@@ -807,6 +807,9 @@ three PENDING steps are the DM-only
   `SQLForeignKeysW`, `SQLGetTypeInfo`, and `SQLGetDiagRecW` `direct` in
   `sdk/abi-tests/exported-symbols.txt` (the capture uses the ANSI
   `SQLGetTypeInfo`; `SQLGetTypeInfoW` also exists and is not needed here).
+  The five ANSI siblings `SQLTables`, `SQLColumns`, `SQLPrimaryKeys`,
+  `SQLForeignKeys`, and `SQLGetDiagRec` are also marked `direct`, because the
+  export-table test requires a dispatched wide call to cover its ANSI base.
   Wide calls replay through the ANSI export with the `W→ANSI thunk` note.
 - New test: `tools/client-simulator/tests/replay_catalog.rs` loads the
   fixture, replays against the mock, and asserts the three session names and

@@ -210,7 +210,22 @@ fn statement_table_privileges() {
     }
 
     // --- The catalog is a literal value, not a search pattern ---
-    for catalog in ["flex_odbc_test", "fl%", ""] {
+    assert_eq!(
+        call(
+            stmt,
+            filter(Some("flex_odbc_test")),
+            FilterArg::null(),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        read_rows(stmt).len(),
+        10,
+        "the captured catalog selects the sample catalog"
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    for catalog in ["fl%", ""] {
         assert_eq!(
             call(
                 stmt,
