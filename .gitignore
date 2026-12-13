@@ -82,6 +82,10 @@ docs/architecture/code-map.md
 docs/architecture/design-review.md
 docs/architecture/doc-map.md
 docs/architecture/doc-review.md
+# Regenerate with the workflow-cartographer and workflow-evaluator agents; only
+# docs/workflow/agreed-findings.md is tracked.
+docs/workflow/workflow-map.md
+docs/workflow/workflow-review.md
 
 # ==========================================
 # 🌍 OS & IDE

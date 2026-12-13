@@ -3,8 +3,9 @@
 Run one flex-odbc audit with a cumulative-ledger guard.
 
 .DESCRIPTION
-Starts one `claude -p` process that invokes the document-audit or
-architecture-audit skill. Before the run it snapshots the tracked deliverable;
+Starts one `claude -p` process that invokes the document-audit,
+architecture-audit, or workflow-audit skill. Before the run it snapshots the
+tracked deliverable;
 after the run it verifies with `scripts/check-audit-deliverable.ps1` that every
 prior finding ID is still present. On a timeout, a nonzero exit, or a lost
 finding, it restores the snapshot and fails, so a repeated or scheduled run
@@ -17,6 +18,9 @@ the guard passes. Review the commit before handing it off.
 .PARAMETER Kind
 `document` writes `docs/architecture/doc-code-audit.md` with `D` finding IDs.
 `architecture` writes `docs/architecture/agreed-findings.md` with `F` IDs.
+`workflow` writes `docs/workflow/agreed-findings.md` with `W` IDs. It is
+read-only for source, tests, specs, baselines, configuration, and queue state,
+so it never adds findings to the queue regardless of `-Queue`.
 
 .PARAMETER Queue
 The default: accepted code findings are added with
@@ -35,11 +39,12 @@ audit runs, and no document, log, snapshot, or queue changes.
 .\scripts\audit.ps1 -Kind document
 .\scripts\audit.ps1 -Kind architecture -TimeoutMinutes 180
 .\scripts\audit.ps1 -Kind document -NoQueue
+.\scripts\audit.ps1 -Kind workflow -WhatIf
 .\scripts\audit.ps1 -Kind document -WhatIf
 #>
 [CmdletBinding(SupportsShouldProcess)]
 param(
-    [ValidateSet('document', 'architecture')][string]$Kind = 'document',
+    [ValidateSet('document', 'architecture', 'workflow')][string]$Kind = 'document',
     [string]$ClaudePath = '',
     [int]$TimeoutMinutes = 120,
     [switch]$Queue,
@@ -61,12 +66,11 @@ $auditQueue = -not [bool]$NoQueue
 $script:RepoRoot = (Resolve-Path -LiteralPath (Split-Path -Parent $PSScriptRoot)).Path
 $script:ClaudePath = $auditClaudePath
 
-$deliverable = if ($auditKind -eq 'document') {
-    'docs\architecture\doc-code-audit.md'
-} else {
-    'docs\architecture\agreed-findings.md'
+switch ($auditKind) {
+    'document' { $deliverable = 'docs\architecture\doc-code-audit.md'; $prefix = 'D' }
+    'architecture' { $deliverable = 'docs\architecture\agreed-findings.md'; $prefix = 'F' }
+    'workflow' { $deliverable = 'docs\workflow\agreed-findings.md'; $prefix = 'W' }
 }
-$prefix = if ($auditKind -eq 'document') { 'D' } else { 'F' }
 $skill = "$auditKind-audit"
 $deliverablePath = Join-Path $script:RepoRoot $deliverable
 
@@ -74,7 +78,9 @@ $base = (& git -C $script:RepoRoot rev-parse --short origin/main 2>$null)
 if ($LASTEXITCODE -ne 0 -or -not $base) { $base = 'origin/main' }
 $base = ($base | Select-Object -First 1).Trim()
 
-$queueLine = if ($auditQueue) {
+$queueLine = if ($auditKind -eq 'workflow') {
+    'This audit is read-only: do not change source, tests, specs, baselines, configuration, or queue state, and do not add tasks to the queue. Each accepted finding maps to one reviewable PR the operator opens later.'
+} elseif ($auditQueue) {
     'Add accepted code findings to the local queue with scripts/queue-control.ps1 -AddTask, under target/audit-queue/. Never queue a disputed finding. If the process is denied that command, print the JSON and command instead of failing.'
 } else {
     'Do not modify target/queue/tasks.json. Print the ready-to-run -AddTask commands and task JSON for accepted code findings instead.'
