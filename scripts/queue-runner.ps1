@@ -356,6 +356,15 @@ function Format-LogLine([string]$Actor, [string]$Stage, [string]$Message, [strin
     ("{0} {1}" -f $Timestamp, $Message)
 }
 
+function Get-ArchitectBlockReason($Task) {
+    if (-not $Task -or -not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return '' }
+    $entries = @($Task.progress)
+    if ($entries.Count -eq 0) { return '' }
+    $last = $entries[$entries.Count - 1]
+    if ([string]$last.event -eq 'architect-blocked') { return [string]$last.detail }
+    ''
+}
+
 function Get-ReviewFixActor([string]$Detail) {
     if ($Detail -match '(?i)\b(task-coder|odbc-coder|coder)\b') { return 'coder' }
     if ($Detail -match '(?i)\barchitect\b') { return 'architect' }
@@ -389,6 +398,7 @@ function Get-EventLogFields([string]$Event, $Task = $null, [string]$Detail = '')
         'triage-fix' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'fix' } }
         'triage-fix-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandon' } }
         'architect-repair' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'repair' } }
+        'architect-blocked' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'blocked' } }
         { $_ -in @('tooling-fix-queued', 'tooling-fix-merged') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'tooling' } }
         { $_ -in @('pr-conflict', 'pr-repair', 'branch-updated', 'tip-replayed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'pr' } }
         'rebalanced' { return [pscustomobject]@{ Actor = 'runner'; Stage = 'lane' } }
@@ -1896,6 +1906,8 @@ Run that from $script:RepoRoot. It takes the shared queue lock and updates only 
 Create or resume the feature branch without checking out local main: git fetch origin, then git checkout -b '$($Task.branch)' origin/main (or git checkout '$($Task.branch)' if it already exists). Never run git checkout main or git pull in this worktree.
 Publish progress after every stage transition and subagent spawn through scripts/queue-control.ps1 -Checkpoint; it also refreshes claimed_at in the same locked write.
 Checkpoint 'reviewer-done' when the reviewer returns; checkpoint 'review-fix-start' and 'review-fix-done' around any review fix, naming the fixer (task-coder or architect) and the gate result.
+If the coder raises a spec/test defect, resume task-tester; the tester may revise the spec/test code and scenarios. Commit the revised fixture, re-checkpoint 'fixture-committed', then resume the coder.
+Iteration: allow at most 3 rounds of coder<->tester spec/test revision and at most 3 rounds of coder<->reviewer finding resolution. After 3, you decide. If the decision still needs a human, checkpoint 'architect-blocked' with -Detail 'needs human input: <one-line question>' and stop; the runner turns it into an operator block.
 Do not write under .claude/; the harness guards it.
 Stop at stage 'reviewed'; the runner delivers (push, PR, checks, merge).
 The runner submits the PR automatically when you checkpoint stage 'implemented'; do not push or open a PR yourself.
@@ -5890,6 +5902,13 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual $fields.Stage 'done' 'log-format' 'a review fix done is the done status'
     Write-Host 'PASS log-format'
 
+    # --- architect-block ----------------------------------------------------
+    $blockedTask = [pscustomobject]@{ progress = @([pscustomobject]@{ event = 'architect-blocked'; detail = 'needs a human decision on the reference conflict' }) }
+    Assert-TlEqual (Get-ArchitectBlockReason $blockedTask) 'needs a human decision on the reference conflict' 'architect-block' 'a trailing architect-blocked event carries the question'
+    $normalTask = [pscustomobject]@{ progress = @([pscustomobject]@{ event = 'reviewed'; detail = 'reviewed' }) }
+    Assert-TlEqual (Get-ArchitectBlockReason $normalTask) '' 'architect-block' 'a normal trailing event is not a block'
+    Write-Host 'PASS architect-block'
+
     # --- checkpoint-notes --------------------------------------------------
     $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'fixture'; notes = $null }
     Set-TaskCheckpoint -Task $task -Now '2026-12-10T00:00:00.0000000Z' `
@@ -6901,7 +6920,27 @@ try {
         $ran++
 
         $after = Find-Task (Read-Queue) $task.id
-        if ($after -and $after.status -eq 'done') {
+        $architectBlock = if ($after) { Get-ArchitectBlockReason $after } else { '' }
+        if ($architectBlock) {
+            $reason = 'architect needs human input: {0}' -f $architectBlock
+            $lock = Enter-QueueLock
+            try {
+                $queue = Read-Queue
+                $current = Find-Task $queue $task.id
+                if ($current -and $current.status -eq 'claimed') {
+                    $current.status = 'blocked'
+                    $current | Add-Member -NotePropertyName last_error -NotePropertyValue ('operator block: {0}' -f $reason) -Force
+                    $current.claimed_at = $null
+                    $current.claimed_by_pid = $null
+                    Add-TaskProgressEvent $current 'blocked' ('operator: {0}' -f $reason)
+                    Save-Queue $queue
+                }
+            } finally {
+                $lock.Dispose()
+            }
+            Write-RunnerLog $reason 'architect' 'blocked'
+            Write-Tail $result.Stdout
+        } elseif ($after -and $after.status -eq 'done') {
             Write-RunnerLog ('done; pr {0} (log: {1})' -f $after.pr, $script:LogPath) 'runner' 'delivery'
         } elseif ($after -and $after.status -eq 'blocked') {
             Write-RunnerLog ('blocked: {0} (log: {1})' -f $after.last_error, $script:LogPath) 'runner' 'blocked'

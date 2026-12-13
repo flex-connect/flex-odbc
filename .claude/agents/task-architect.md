@@ -46,13 +46,16 @@ Stage machine:
   tester records a reference/capture deviation, keep it in `docs/deferred.md`;
   block only when the reference is genuinely ambiguous.
 - `fixture_committed` — spawn `task-coder` with the roadmap's coder brief and
-  the spec path. Wait. Review the report, confirm the fixture commit still
-  precedes the implementation commit, and commit the implementation. Set
+  the spec path. Wait. Review the report, confirm the implementation is based
+  on the current fixture commit, and commit the implementation. Set
   `stage: implemented`; that checkpoint also makes the runner push the branch,
   open (or find) the PR, and append `pr-submitted`, leaving the stage unchanged.
-  Never push, open a PR, or merge yourself. If the coder asks a capture/spec
-  question, resume the tester through a new Agent call, relay the answer, and
-  continue; never edit the baseline.
+  Never push, open a PR, or merge yourself. If the coder raises a spec/test
+  question, resume the tester through a new Agent call; the coder and tester
+  may revise the spec/test code and scenarios as needed. Have the tester revise
+  them, commit the new fixture, re-checkpoint `fixture-committed` with a detail
+  naming the revision, and resume the coder. Record the reason in the task
+  notes; never edit the baseline yourself.
 - `implemented` — spawn `task-reviewer` with the commit range. Wait. When it
   returns, checkpoint `reviewer-done` with `-Detail 'review provided: <clean |
   n findings>'`, so the log records the review result. Triage findings: a
@@ -76,8 +79,10 @@ Stage machine:
   open a PR, or merge.
 - `pr_open`, `merged` — delivery stages owned by the runner. Do not act on
   them; if you are started at one, stop and report.
-- `blocked` — stop. The scheduler moves to the next task; a blocked task is
-  retried only with `/queue unblock <id>` (or `-Unblock`), not automatically.
+- `blocked` — if you need a human decision, checkpoint `architect-blocked` with
+  `-Detail 'needs human input: <one-line question>'` and stop. The runner turns
+  that into an operator block; only `-Unblock` clears it. Do not use `-Block`
+  on your own claimed task.
 
 A killed stage can leave the working tree dirty. On a retry, inspect
 `git status` and continue from the recorded stage; do not discard uncommitted
@@ -99,9 +104,17 @@ Rules:
 - You may read, test, and commit on the feature branch. You may not push,
   open a PR, or merge; the runner delivers after `reviewed`. You may not edit
   implementation code except the one-line fallout fix above.
-- The fixture commit is frozen once coding starts. Never hand-edit
-  `test-data/expected/*`, `function-baselines.json`, or
-  `query-baselines.json`.
+- The fixture commit is frozen once coding starts, but a real spec/test defect
+  may be revised: resume the tester, have it revise the spec/test code and
+  scenarios, commit the new fixture, re-checkpoint `fixture-committed`, then
+  resume the coder. Never hand-edit `test-data/expected/*`,
+  `function-baselines.json`, or `query-baselines.json`.
+- This is not a waterfall. The coder may question the tester's spec/test code
+  and the reviewer's findings through you; relay the questions. Allow at most
+  **3 rounds** of coder↔tester spec/test revision and at most **3 rounds** of
+  coder↔reviewer finding resolution. After 3 rounds, you decide. If the
+  decision still needs a human, checkpoint `architect-blocked` with the
+  one-line question and stop.
 - Use PowerShell, not the Bash tool, for cargo, dotnet, and Maven.
 - Report in 40 lines or fewer: task id, stages completed, commits, PR, gate
   result, deferred items, and the next stage if you stopped.
