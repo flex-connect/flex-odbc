@@ -375,7 +375,7 @@ The test tiers are:
 | SDK conformance | `test-harness/tests/teardown_deadline.rs` | 4 | The fixed teardown deadline bounds `free_stmt`, `free_connect`, and disconnect notifications |
 | SDK conformance | `test-harness/tests/grpc_fixture.rs` | 9 | The gRPC mock-sidecar fixture: lifecycle, listening line, token/CA gate, and SQLSTATE switches |
 | SDK conformance | `test-harness/tests/test_isolation.rs` | 1 | The `ODBC.INI`/driver-key fixture restores its registry root |
-| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 20 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, and CLI usage |
+| gRPC end-to-end | `test-harness/tests/grpc_conformance.rs` | 37 | In-process TLS CSV and stub sessions, establish/auth failures, timeout fate, cancel, server shutdown, CLI usage, and the raw/normalized SQL dialect waves |
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 52 | Trace parsing, fixture building, scenario manifest, bind extraction, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 10 | Synthetic interleaved trace and hermetic Power BI Import and DirectQuery fixture replays |
