@@ -665,7 +665,9 @@ neither category, another rule, or another PR's ref refuses the whole set. Each
 qualifying alert is dismissed with reason `used in tests` (or `false positive`
 for the perf-tool exception) and a comment naming the standing approval; each
 writes a `codeql-dismissed` progress event with the
-alert number, rule, and `path:line`. Delivery then restarts the CodeQL analysis
+alert number, rule, and `path:line`. The approved rule/path classes are listed
+in `docs/security-review.md`; the per-alert audit trail is that progress event
+plus the GitHub dismissal comment. Delivery then restarts the CodeQL analysis
 (`gh run rerun --failed`, falling back to a full rerun) and resumes the check
 wait instead of failing. A refusal, a failed listing or dismissal, or a failed
 restart writes a `triage` event with the reason and keeps the existing behavior:

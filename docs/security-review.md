@@ -65,3 +65,13 @@ still requires human triage: the classifier refuses the whole set when any
 alert is another rule, outside `test-harness/tests/` or
 `sdk/abi-tests/tests/`, not inside an enclosing `#[cfg(test)]` module, or not
 attributable to the PR. A test is never weakened to silence the scanner.
+
+| Rule | Path / scope | Why it is ignored | Approval |
+|---|---|---|---|
+| `rust/cleartext-logging` | `test-harness/tests/**`, `sdk/abi-tests/tests/**`, or `sdk/**` inside `#[cfg(test)]` | provably test-only | 2026-12-12 |
+| `rust/hard-coded-cryptographic-value` | same test-only locations | provably test-only | 2026-12-12 |
+| `rust/cleartext-logging` | exactly `tools/perf/src/lib.rs` | perf tool `serve()` error message, not a credential (for example alert #103) | 2026-12-13 |
+
+Any other rule or location is not covered. The per-alert audit trail is the
+`codeql-dismissed` progress event (alert number, rule, `path:line`) plus the
+GitHub dismissal comment naming the standing approval; this table is the policy.
