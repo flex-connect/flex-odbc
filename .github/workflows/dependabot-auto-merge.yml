@@ -1,5 +1,9 @@
 name: Dependabot auto-merge
 
+# Distinguish this run from the other workflows on the same commit; see
+# ci.yml for why the default run name is ambiguous.
+run-name: "Dependabot auto-merge · ${{ github.event.pull_request.title }}"
+
 # `dependabot.yml` ignores major bumps, so every Dependabot pull request is a
 # minor or patch update that is meant to land without a human. This enables
 # auto-merge; the squash merge itself still waits for the required checks.
