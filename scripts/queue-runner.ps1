@@ -154,9 +154,13 @@ push (the agent's allowlist does not cover the force-push form). Before
 spawning it, the runner resolves the remote tip (`git rev-parse origin/<branch>`
 after a fetch), records the reviewed commit subjects from that tip, and tells
 the agent to replay from it rather than from the local branch tip, so a commit
-that exists only on the remote branch is never dropped. After a zero exit it
-requires a non-empty replay that still contains every recorded subject, then
-force-pushes with the remote tip as an explicit lease. A failed lease is a
+that exists only on the remote branch is never dropped. When the task also has
+a known deterministic `checks-failed` fingerprint and a bounded CI excerpt (and
+the evidence is not substantive), the agent adds one fix commit on top of the
+replay; the runner validates that single commit, its paths, and the worktree,
+runs the full gate, and the same force-push carries the replay plus the fix.
+After a zero exit it requires a non-empty replay that still contains every
+recorded subject, then force-pushes with the remote tip as an explicit lease. A failed lease is a
 failed repair, never a plain push. Repair is bounded by
 `conflict_repair_attempts` (default 1, per delivery attempt). An exhausted or
 failed repair blocks the task immediately, regardless of remaining attempts,
@@ -3067,6 +3071,56 @@ function Get-RepairReplayPlan([string]$Branch) {
     }
 }
 
+# The task's last deterministic failure, when a bounded CI excerpt is available
+# and the evidence is not substantive. The conflict-repair agent may fix it in
+# the same replay. Pure: the caller fetches the excerpt.
+function Get-KnownReplayFailure($Task, [string]$Excerpt) {
+    $info = Get-DeliveryFailureInfo $Task
+    if (-not $info.Fingerprint) {
+        return [pscustomobject]@{ Available = $false; Reason = 'no failure fingerprint'; Fingerprint = ''; Excerpt = '' }
+    }
+    if ($info.Kind -ne 'deterministic') {
+        return [pscustomobject]@{ Available = $false; Reason = ('failure kind is {0}' -f $info.Kind); Fingerprint = $info.Fingerprint; Excerpt = '' }
+    }
+    if (-not $Excerpt) {
+        return [pscustomobject]@{ Available = $false; Reason = 'no failed CI log excerpt'; Fingerprint = $info.Fingerprint; Excerpt = '' }
+    }
+    $markers = @(
+        'test-data/expected/', 'function-baselines.json', 'query-baselines.json',
+        'docs/test-specs/', 'proto/', 'wire protocol', 'protocol conflict',
+        'spec conflict', 'baseline conflict'
+    )
+    foreach ($marker in $markers) {
+        if (Test-SubstantiveMarker $Excerpt $marker) {
+            return [pscustomobject]@{ Available = $false; Reason = ('substantive failure evidence: {0}' -f $marker); Fingerprint = $info.Fingerprint; Excerpt = $Excerpt }
+        }
+    }
+    [pscustomobject]@{ Available = $true; Reason = ''; Fingerprint = $info.Fingerprint; Excerpt = $Excerpt }
+}
+
+# Empty string means the combined replay+fix is acceptable; otherwise a
+# one-line refusal. The replay parent must carry every reviewed subject and the
+# fix must be one allowed commit on top of it.
+function Get-CombinedReplayFixRefusal($Task, [string]$Tip, [string]$ReplayedTip, [string]$TipSubject, [string]$ReplayTipSubject, [string[]]$ReviewedSubjects, [string[]]$ReplayedSubjects, [string[]]$FixPaths, [bool]$TreeClean, [bool]$CommitExists, [bool]$OldTipIsAncestor, [bool]$HeadOnTaskBranch) {
+    if (-not $Tip) { return 'combined repair has no branch tip' }
+    if (-not $ReplayedTip) { return 'combined repair has no replay parent' }
+    if ($Tip -eq $ReplayedTip) { return 'combined repair has no fix commit on top of the replay' }
+    if ($TipSubject -and (@($ReviewedSubjects) -contains $TipSubject)) {
+        return ('the tip is a reviewed commit, not a new fix commit: {0}' -f $TipSubject)
+    }
+    if ($ReplayTipSubject -and (@($ReviewedSubjects) -notcontains $ReplayTipSubject)) {
+        return 'combined repair must add exactly one fix commit on top of the replayed commits'
+    }
+    $missing = @(Get-MissingReplaySubjects -Reviewed $ReviewedSubjects -Replayed $ReplayedSubjects)
+    if ($missing.Count -gt 0) {
+        return ('reviewed commits missing after replay: {0}' -f ($missing -join '; '))
+    }
+    $verdict = [pscustomobject]@{ Action = 'fix'; Commit = $Tip }
+    $refusal = Get-TriageFixRefusal $Task $verdict $ReplayedTip $Tip $FixPaths $TreeClean $CommitExists $OldTipIsAncestor $HeadOnTaskBranch
+    if ($refusal) { return $refusal }
+    ''
+}
+
 function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Paths) {
     $queue = Read-Queue
     $task = Find-Task $queue $TaskId
@@ -3085,6 +3139,26 @@ function Invoke-ConflictRepair([string]$TaskId, [string]$PrNumber, [string[]]$Pa
     }
     $replaySource = [string]$plan.SourceTip
     $reviewedSubjects = @($plan.Subjects)
+    $excerpt = if ($PrNumber) { Get-CiFailureExcerpt $PrNumber } else { '' }
+    $known = Get-KnownReplayFailure $task $excerpt
+    $combine = [bool]$known.Available
+    $combinedSection = ''
+    if ($combine) {
+        $combinedSection = @"
+The task has a known deterministic CI failure from the previous run:
+$($known.Excerpt)
+
+After the replay, add EXACTLY ONE fix commit on top of the replayed commits that
+addresses this failure. Do not amend the replayed commits. Prefer a fix that
+preserves coverage over skipping an assertion; for a wide-character fixture,
+honor its readAs mode rather than skipping the case. Do not change
+test-data/expected/*, function-baselines.json, query-baselines.json, specs,
+protocol, or .claude/ files. Run the narrowest tests you need; the runner runs
+the full D3 gate on the final tip. If the failure is substantive or you cannot
+fix it without dropping reviewed code, stop with a non-zero exit and a one-line
+reason; the runner will block the task for triage.
+"@
+    }
     $brief = @"
 You are the merge-conflict repair agent for queued task '$TaskId' on PR #$PrNumber.
 The runner detected that branch '$branch' conflicts with origin/main.
@@ -3102,6 +3176,8 @@ If the conflict is substantive (a spec, baseline, or protocol change), or you
 cannot resolve it without dropping reviewed code, stop, do not push, and exit
 with a non-zero status and a one-line reason.
 
+$combinedSection
+
 In $script:RepoRoot do exactly this:
 1. git fetch origin
 2. The replay base is the remote tip $replaySource. Do not replay from the
@@ -3112,12 +3188,22 @@ In $script:RepoRoot do exactly this:
    conflict as above.
 5. Verify with: cargo fmt --all -- --check and a targeted cargo check for the
    crates touched by the replay.
-6. Report the new branch tip: git rev-parse $branch
+6. If a known failure is listed above, add exactly one fix commit on top of the
+   replayed commits; otherwise do not change task behavior.
+7. Report the new branch tip: git rev-parse $branch
 
 Report what you did in one short paragraph, including the new branch tip. Do not
 merge the PR.
 "@
-    $result = Invoke-Claude $brief $timeout $TaskId
+    $denied = @(
+        'Bash(git push:*)', 'PowerShell(git push:*)',
+        'Bash(gh pr:*)', 'PowerShell(gh pr:*)',
+        'Bash(git reset:*)', 'PowerShell(git reset:*)',
+        'Bash(git worktree:*)', 'PowerShell(git worktree:*)',
+        'Bash(*queue-control.ps1*)', 'PowerShell(*queue-control.ps1*)',
+        'Bash(*queue-runner.ps1*)', 'PowerShell(*queue-runner.ps1*)'
+    )
+    $result = Invoke-Claude $brief $timeout $TaskId 0 'acceptEdits' $denied
     Write-ProcessOutput $result
     Write-Tail $result.Stdout
     if ($result.TimedOut) {
@@ -3137,13 +3223,56 @@ merge the PR.
     if ($missing.Count -gt 0) {
         return [pscustomobject]@{ Ok = $false; Reason = ('reviewed commits missing after replay: {0}' -f ($missing -join '; ')) }
     }
+    $fixApplied = $false
+    if ($combine) {
+        $tip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet $branch 2>$null)).Trim()
+        $replayedTip = ''
+        $tipSubject = ''
+        $replayTipSubject = ''
+        if ($tip) {
+            $replayedTip = ([string](& git -C $script:RepoRoot rev-parse --verify --quiet ("{0}^" -f $tip) 2>$null)).Trim()
+            $tipSubject = ([string](& git -C $script:RepoRoot log -1 --format=%s $tip 2>$null)).Trim()
+        }
+        if ($replayedTip) {
+            $replayTipSubject = ([string](& git -C $script:RepoRoot log -1 --format=%s $replayedTip 2>$null)).Trim()
+        }
+        $fixPaths = @()
+        if ($replayedTip -and $tip) {
+            $fixPaths = @(& git -C $script:RepoRoot diff --name-only ("{0}..{1}" -f $replayedTip, $tip) 2>$null |
+                ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+        }
+        $treeClean = ((@(& git -C $script:RepoRoot status --porcelain --untracked-files=no 2>$null) | Where-Object { $_ }).Count -eq 0)
+        $headBranch = ([string](& git -C $script:RepoRoot symbolic-ref --short -q HEAD 2>$null)).Trim()
+        $headOnTaskBranch = ($headBranch -eq $branch)
+        $commitExists = [bool]$tip
+        $oldTipIsAncestor = $false
+        if ($replayedTip -and $tip) {
+            & git -C $script:RepoRoot merge-base --is-ancestor $replayedTip $tip 2>$null
+            $oldTipIsAncestor = ($LASTEXITCODE -eq 0)
+        }
+        $replayedRange = @(Get-BranchCommitSubjects $replayedTip)
+        $refusal = Get-CombinedReplayFixRefusal $task $tip $replayedTip $tipSubject $replayTipSubject $reviewedSubjects $replayedRange $fixPaths $treeClean $commitExists $oldTipIsAncestor $headOnTaskBranch
+        if ($refusal) {
+            return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix refused: {0}' -f $refusal) }
+        }
+        $gateResult = Invoke-TriageFixGate $tip
+        if (-not $gateResult.Ok) {
+            return [pscustomobject]@{ Ok = $false; Reason = ('combined replay fix gate failed: {0}' -f $gateResult.Message) }
+        }
+        $fixApplied = $true
+    }
     $lease = 'refs/heads/{0}:{1}' -f $branch, $replaySource
     $pushOutput = @(& git -C $script:RepoRoot push "--force-with-lease=$lease" origin $branch 2>&1)
     if ($LASTEXITCODE -ne 0) {
         $firstPushError = ($pushOutput | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ } | Select-Object -First 1)
         return [pscustomobject]@{ Ok = $false; Reason = ('push failed (lease {0}): {1}' -f $replaySource, $firstPushError) }
     }
-    [pscustomobject]@{ Ok = $true; Reason = 'conflict repair succeeded' }
+    [pscustomobject]@{
+        Ok          = $true
+        Reason      = if ($fixApplied) { 'conflict repair plus known-failure fix succeeded' } else { 'conflict repair succeeded' }
+        FixApplied  = $fixApplied
+        Fingerprint = [string]$known.Fingerprint
+    }
 }
 
 function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
@@ -3171,7 +3300,12 @@ function Invoke-ConflictRepairCycle([string]$TaskId, [string]$PrNumber) {
     $script:ConflictRepairsUsed++
     Write-RunnerLog ('    PR #{0}: conflict repair {1}/{2} for {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $pathText)
     $result = Invoke-ConflictRepair $TaskId $PrNumber $paths
-    $summary = if ($result.Ok) { 'pushed a replay of the reviewed commits' } else { $result.Reason }
+    $summary = if ($result.Ok) {
+        $base = if ($result.PSObject.Properties['FixApplied'] -and $result.FixApplied) { 'pushed a replay plus the known failure fix' } else { 'pushed a replay of the reviewed commits' }
+        if ($result.PSObject.Properties['Fingerprint'] -and $result.Fingerprint) { $base + ' (fp ' + $result.Fingerprint + ')' } else { $base }
+    } else {
+        $result.Reason
+    }
     Add-DeliveryProgress $TaskId 'pr-repair' ('PR #{0} repair {1}/{2}: {3}' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary)
     Write-RunnerLog ('    PR #{0}: repair {1}/{2} - {3} (log: {4})' -f $PrNumber, $script:ConflictRepairsUsed, $limit, $summary, $script:LogPath)
     if ($result.Ok) { return $null }
@@ -5501,6 +5635,23 @@ function Invoke-ToolingSelfTests {
     Clear-FailureFields $staleFailure
     Assert-TlTrue (-not $staleFailure.PSObject.Properties['failure_signature']) 'architect-repair-budget' 'a success clears the stale failure signature'
     Write-Host 'PASS architect-repair-budget'
+
+    # --- combined-replay-fix ------------------------------------------------
+    $knownTask = [pscustomobject]@{ stage = 'pr_open'; failure_signature = 'fp-x'; failure_kind = 'deterministic'; progress = @() }
+    $known = Get-KnownReplayFailure $knownTask 'FAIL SQLGetData(unicode_wchar): expected "hi😀", got "hi??"'
+    Assert-TlTrue $known.Available 'combined-replay-fix' 'a deterministic failure with an excerpt is fixable in the replay'
+    $noFp = [pscustomobject]@{ stage = 'pr_open'; progress = @() }
+    Assert-TlTrue (-not (Get-KnownReplayFailure $noFp 'FAIL x').Available) 'combined-replay-fix' 'no fingerprint is not fixable in the replay'
+    Assert-TlTrue (-not (Get-KnownReplayFailure $knownTask 'FAIL query-baselines.json').Available) 'combined-replay-fix' 'a substantive failure is not auto-fixed'
+    Assert-TlTrue (-not (Get-KnownReplayFailure $knownTask '').Available) 'combined-replay-fix' 'an absent excerpt is not auto-fixed'
+    $fixTask = [pscustomobject]@{ id = 'cr'; status = 'blocked'; stage = 'pr_open'; branch = 'feat/x' }
+    Assert-TlEqual (Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) '' 'combined-replay-fix' 'one fix commit on the replay is allowed'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'samesha' 'samesha' 'x' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*no fix commit*') 'combined-replay-fix' 'a replay without a fix is refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'Harness: mirror' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*reviewed commit*') 'combined-replay-fix' 'amending a reviewed commit is refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'fix: other' @('Harness: mirror') @('Harness: mirror') @('sdk/a.rs') $true $true $true $true) -like '*exactly one fix commit*') 'combined-replay-fix' 'multiple fix commits are refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('other') @('sdk/a.rs') $true $true $true $true) -like '*missing*') 'combined-replay-fix' 'a replay that drops a reviewed subject is refused'
+    Assert-TlTrue ((Get-CombinedReplayFixRefusal $fixTask 'fixsha' 'replaysha' 'fix: known failure' 'Harness: mirror' @('Harness: mirror') @('Harness: mirror') @('scripts/x.ps1') $true $true $true $true) -like '*forbidden path*') 'combined-replay-fix' 'a fix touching a forbidden path is refused'
+    Write-Host 'PASS combined-replay-fix'
 
     # --- triage-fix-gate ---------------------------------------------------
     $fixTask = [pscustomobject]@{ id = 'fix1'; branch = 'feat/x'; stage = 'pr_open' }
