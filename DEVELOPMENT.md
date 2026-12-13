@@ -749,6 +749,11 @@ required checks unreported. The first post-merge documentation-only pull
 request is the live check that the skip works; any change under `.github/`
 counts as code, so a workflow change still runs the full suite.
 
+GitHub otherwise titles every run of a commit with that commit's message, so
+the runs one pull request starts are indistinguishable in the Actions list.
+Each workflow sets `run-name` to its own name followed by the pull request
+title, the head commit message on a push, or the branch on a schedule.
+
 Dependency updates are automated. `.github/dependabot.yml` groups minor and
 patch updates per ecosystem and ignores major bumps, which need code changes
 and are taken as an explicit upgrade task; GitHub Actions majors stay enabled
