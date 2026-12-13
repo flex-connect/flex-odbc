@@ -827,6 +827,11 @@ queue, and re-reads the file after acquiring it:
   failure);
 - `Set-TaskFailure` and the delivery progress events.
 
+Task ids are slugs: letters, digits, `.`, `_`, and `-`. `-AddTask` and
+`-ApplyProposal` reject `/` and other path separators because the attempt and
+triage log filenames are derived from the id; the runner sanitizes that name as
+a backstop.
+
 `scripts/queue-proposer.ps1` reads the live queue without the lock and never
 writes it.
 
