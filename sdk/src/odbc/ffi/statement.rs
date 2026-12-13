@@ -733,14 +733,6 @@ pub unsafe extern "system" fn SQLPrepare(
                 return SQL_ERROR;
             }
         };
-        // Normalize the validated CP_ACP bytes to ANSI when the connected
-        // sidecar advertised normalized SQL; otherwise forward them unchanged.
-        let normalized = match handles::get_env(dbc.env) {
-            Some(env) if env.supports_normalized_sql() => mappings::normalize_ansi(&bytes),
-            _ => bytes,
-        };
-        let query = decode_ansi(&normalized);
-
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
         if handles::lock(&stmt.result).is_some() {
@@ -751,6 +743,14 @@ pub unsafe extern "system" fn SQLPrepare(
             );
             return SQL_ERROR;
         }
+
+        // Normalize the validated CP_ACP bytes to ANSI when the connected
+        // sidecar advertised normalized SQL; otherwise forward them unchanged.
+        let normalized = match handles::get_env(dbc.env) {
+            Some(env) if env.supports_normalized_sql() => mappings::normalize_ansi(&bytes),
+            _ => bytes,
+        };
+        let query = decode_ansi(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
     })
@@ -812,14 +812,6 @@ pub unsafe extern "system" fn SQLPrepareW(
                 return SQL_ERROR;
             }
         };
-        // Normalize the validated code units when the connected sidecar
-        // advertised normalized SQL; the lossy UTF-8 conversion is unchanged.
-        let normalized = match handles::get_env(dbc.env) {
-            Some(env) if env.supports_normalized_sql() => mappings::normalize_units(&units),
-            _ => units,
-        };
-        let query = String::from_utf16_lossy(&normalized);
-
         // The reference does not permit preparing over an open cursor, whether
         // it was fetched or not; close it first.
         if handles::lock(&stmt.result).is_some() {
@@ -830,6 +822,14 @@ pub unsafe extern "system" fn SQLPrepareW(
             );
             return SQL_ERROR;
         }
+
+        // Normalize the validated code units when the connected sidecar
+        // advertised normalized SQL; the lossy UTF-8 conversion is unchanged.
+        let normalized = match handles::get_env(dbc.env) {
+            Some(env) if env.supports_normalized_sql() => mappings::normalize_units(&units),
+            _ => units,
+        };
+        let query = String::from_utf16_lossy(&normalized);
 
         prepare(&dbc, &stmt, stmt_id, query)
     })
