@@ -681,10 +681,12 @@ changes for this slice.
 
 In the connection-scope table, `samples` means the per-sample connection-policy
 unit tests — `samples/rust-sample/src/controller/connection_handler.rs`
-`#[cfg(test)]`, `samples/csharp-sample/test/Controller/ConnectionPolicyTests.cs`,
-and `samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/ConnectionPolicyTest.java`
+`#[cfg(test)]` and
+`samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/ConnectionPolicyTest.java`
 — not the cross-implementation harness, whose lifecycle and replay scenarios
-call no connection-attribute entrypoint.
+call no connection-attribute entrypoint. The reduced C# starter answers every
+forwarded attribute with `HYC00`, covered by
+`samples/csharp-sample/test/Backend/CsvBackendTests.cs::ForwardedAttributesAreHyc00`.
 
 ## Expected outcomes
 
@@ -955,10 +957,11 @@ call no connection-attribute entrypoint.
 - `samples/rust-sample/src/controller/statement_handler.rs` `#[cfg(test)]`
   `set_attribute_policy` / `get_attribute_policy` — the statement policy table
   at the backend/router boundary (unchanged).
-- `samples/csharp-sample/test/Controller/AttributePolicyTests.cs` and
-  `samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/AttributePolicyTest.java`
-  — the statement policy through `StatementHandler` and the router
-  (unchanged).
+- `samples/csharp-sample/test/Backend/CsvBackendTests.cs::ForwardedAttributesAreHyc00`
+  and `samples/java-sample/src/test/java/dev/flexconnect/odbc/controller/AttributePolicyTest.java`
+  — statement and connection attributes at the backend/router boundary; the
+  reduced C# starter returns `HYC00`, while the Java sample keeps the policy
+  table.
 - Cross-implementation: `flex-odbc-test-harness` with `--library` or `--dll`
   and `FLEX_ODBC_CONFORMANCE_SIDECARS` runs the shared connection lifecycle and
   the golden `--replay`/`--queries` tiers against each sample; the samples
@@ -983,7 +986,10 @@ call no connection-attribute entrypoint.
   `samples/rust-sample/src/backend/csv_backend.rs`;
   `samples/csharp-sample/src/Controller/ConnectionHandler.cs`,
   `RequestRouter.cs`, `src/Backend/{ISidecarBackend.cs,CsvBackend.cs}`, and
-  `test/Controller/ConnectionPolicyTests.cs` (new);
+  `test/Controller/ConnectionPolicyTests.cs` (new; the test and the C# attribute
+  policy were later removed by the phase-0 C# starter reduction — the starter
+  now returns `HYC00`, covered by
+  `test/Backend/CsvBackendTests.cs::ForwardedAttributesAreHyc00`);
   `samples/java-sample/src/main/java/dev/flexconnect/odbc/controller/{ConnectionHandler.java,RequestRouter.java}`,
   the backend store, and
   `src/test/java/dev/flexconnect/odbc/controller/ConnectionPolicyTest.java`

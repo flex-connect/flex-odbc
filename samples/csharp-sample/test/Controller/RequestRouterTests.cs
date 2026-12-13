@@ -1,3 +1,4 @@
+using System;
 using FlexConnect.Odbc.Proto;
 using FlexOdbc.Sidecar.CSharp.Backend;
 using FlexOdbc.Sidecar.CSharp.Controller;
@@ -7,10 +8,28 @@ namespace FlexOdbc.Sidecar.CSharp.Tests;
 
 public class RequestRouterTests
 {
-    [Fact]
-    public void HelloUsesProtocolVersionOne()
+    private static readonly string[] StarterGaps =
     {
-        using var backend = new OdbcBackend();
+        "SQLColumnPrivileges",
+        "SQLColumns",
+        "SQLForeignKeys",
+        "SQLGetConnectAttr",
+        "SQLGetStmtAttr",
+        "SQLPrimaryKeys",
+        "SQLProcedureColumns",
+        "SQLProcedures",
+        "SQLSetConnectAttr",
+        "SQLSetStmtAttr",
+        "SQLSpecialColumns",
+        "SQLStatistics",
+        "SQLTablePrivileges",
+        "SQLTables",
+    };
+
+    [Fact]
+    public void HelloDeclaresTheStarterGaps()
+    {
+        CsvBackend backend = FixtureData.Backend();
         var request = new Request
         {
             ProtocolVersion = 1,
@@ -22,10 +41,21 @@ public class RequestRouterTests
 
         Assert.False(result.Close);
         Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
-        Assert.Equal(1u, result.Response.Hello.Version);
+        HelloResponse hello = result.Response.Hello;
+        Assert.Equal(1u, hello.Version);
         Assert.Equal(5ul, result.Response.RequestId);
-        // The ODBC backend cannot retain a bounded snapshot.
-        Assert.False(result.Response.Hello.SupportsStaticCursor);
+        Assert.Equal(StarterGaps, hello.UnimplementedFunctions);
+        Assert.False(hello.SupportsNormalizedSql);
+        // The starter keeps every other hello capability bit unchanged.
+        Assert.True(hello.SupportsCancel);
+        Assert.True(hello.SupportsAuthMaterial);
+        Assert.True(hello.SupportsAuthConfig);
+        Assert.True(hello.SupportsStaticCursor);
+        Assert.True(hello.SupportsBookmarks);
+        Assert.True(hello.SupportsSetPos);
+        Assert.True(hello.SupportsOutputParameters);
+        Assert.True(hello.SupportsAuthRefresh);
+        Assert.True(hello.SupportsIntegratedAuth);
     }
 
     [Fact]
@@ -45,6 +75,7 @@ public class RequestRouterTests
         Assert.Equal(Response.BodyOneofCase.Hello, result.Response.BodyCase);
         Assert.True(result.Response.Hello.SupportsStaticCursor);
         Assert.True(result.Response.Hello.SupportsAuthRefresh);
+        Assert.Equal(StarterGaps, result.Response.Hello.UnimplementedFunctions);
     }
 
     [Fact]
@@ -171,7 +202,7 @@ public class RequestRouterTests
     [Fact]
     public void RejectsWrongProtocolVersionAndCloses()
     {
-        using var backend = new OdbcBackend();
+        CsvBackend backend = FixtureData.Backend();
         var request = new Request
         {
             ProtocolVersion = 2,
@@ -190,7 +221,7 @@ public class RequestRouterTests
     [Fact]
     public void FreeEnvClosesTheSidecar()
     {
-        using var backend = new OdbcBackend();
+        CsvBackend backend = FixtureData.Backend();
         var request = new Request
         {
             ProtocolVersion = 1,
@@ -207,7 +238,7 @@ public class RequestRouterTests
     [Fact]
     public void DispatchesAllocEnv()
     {
-        using var backend = new OdbcBackend();
+        CsvBackend backend = FixtureData.Backend();
         var request = new Request
         {
             ProtocolVersion = 1,
@@ -235,7 +266,7 @@ public class RequestRouterTests
             {
                 ConnectionId = connectionId,
                 StatementId = 1,
-                Query = "select customer_id from customers order by customer_id",
+                Query = CsvBackend.CustomerTypesSql,
                 MaxRows = 0,
             },
         };
@@ -244,48 +275,12 @@ public class RequestRouterTests
 
         Assert.False(result.Close);
         Assert.True(result.Response.Operation.Success);
-        Assert.Single(result.Response.Operation.Result.Columns);
+        Assert.Equal(7, result.Response.Operation.Result.Columns.Count);
         Assert.Equal(2, result.Response.Operation.Page.Rows.Count);
         Assert.True(result.Response.Operation.Page.HasMore);
-    }
-
-    [Fact]
-    public void DispatchesExecDirectParameters()
-    {
-        CsvBackend backend = FixtureData.Backend();
-        ulong connectionId = backend.AllocConnect().ConnectionId;
-        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
-        var request = new Request
-        {
-            ProtocolVersion = 1,
-            RequestId = 10,
-            ExecDirect = new ExecDirectRequest
-            {
-                ConnectionId = connectionId,
-                StatementId = 1,
-                Query = "select name from customers where customer_id = ?",
-                MaxRows = 0,
-                Parameters =
-                {
-                    new Parameter
-                    {
-                        Number = 1,
-                        SqlType = 4,
-                        Value = new Cell
-                        {
-                            Null = false,
-                            Value = new Value { Integer = 2 },
-                        },
-                    },
-                },
-            },
-        };
-
-        RoutingResult result = RequestRouter.Route(request, backend);
-
-        Assert.False(result.Close);
-        Assert.True(result.Response.Operation.Success);
-        Assert.Equal("Bob", result.Response.Operation.Page.Rows[0].Cells[0].Value.Text);
+        Assert.Equal(
+            "Alice",
+            result.Response.Operation.Page.Rows[0].Cells[1].Value.Text);
     }
 
     [Fact]
@@ -294,6 +289,11 @@ public class RequestRouterTests
         CsvBackend backend = FixtureData.Backend();
         ulong connectionId = backend.AllocConnect().ConnectionId;
         Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
+        Assert.True(backend.ExecDirect(
+            connectionId,
+            1,
+            CsvBackend.CustomerTypesSql,
+            0).Success);
         var request = new Request
         {
             ProtocolVersion = 1,
@@ -310,7 +310,11 @@ public class RequestRouterTests
 
         Assert.False(result.Close);
         Assert.True(result.Response.Operation.Success);
-        Assert.Empty(result.Response.Operation.Page.Rows);
+        Assert.Equal(2, result.Response.Operation.Page.Rows.Count);
+        Assert.True(result.Response.Operation.Page.HasMore);
+        Assert.Equal(
+            "Carol",
+            result.Response.Operation.Page.Rows[0].Cells[1].Value.Text);
     }
 
     [Fact]
@@ -335,12 +339,9 @@ public class RequestRouterTests
         RoutingResult result = RequestRouter.Route(request, backend);
 
         Assert.False(result.Close);
-        Assert.True(result.Response.Operation.Success);
-        Assert.Equal(5, result.Response.Operation.Result.Columns.Count);
-        Assert.Single(result.Response.Operation.Page.Rows);
-        Assert.Equal(
-            "customers",
-            result.Response.Operation.Page.Rows[0].Cells[2].Value.Text);
+        Assert.False(result.Response.Operation.Success);
+        Assert.Equal("HYC00", result.Response.Operation.SqlState);
+        Assert.False(string.IsNullOrEmpty(result.Response.Operation.ErrorMessage));
     }
 
     [Fact]
@@ -366,13 +367,9 @@ public class RequestRouterTests
         RoutingResult result = RequestRouter.Route(request, backend);
 
         Assert.False(result.Close);
-        Assert.True(result.Response.Operation.Success);
-        Assert.Equal(18, result.Response.Operation.Result.Columns.Count);
-        Assert.Equal(2, result.Response.Operation.Page.Rows.Count);
-        Assert.True(result.Response.Operation.Page.HasMore);
-        Assert.Equal(
-            "customer_id",
-            result.Response.Operation.Page.Rows[0].Cells[3].Value.Text);
+        Assert.False(result.Response.Operation.Success);
+        Assert.Equal("HYC00", result.Response.Operation.SqlState);
+        Assert.False(string.IsNullOrEmpty(result.Response.Operation.ErrorMessage));
     }
 
     [Fact]
@@ -409,7 +406,7 @@ public class RequestRouterTests
         Assert.True(backend.Prepare(
             connectionId,
             1,
-            "select customer_id from customers order by customer_id").Success);
+            CsvBackend.CustomerTypesSql).Success);
         var request = new Request
         {
             ProtocolVersion = 1,
@@ -425,51 +422,9 @@ public class RequestRouterTests
         RoutingResult result = RequestRouter.Route(request, backend);
 
         Assert.False(result.Close);
-        Assert.True(result.Response.Operation.Success);
-        Assert.Single(result.Response.Operation.Result.Columns);
-        Assert.Equal(2, result.Response.Operation.Page.Rows.Count);
-    }
-
-    [Fact]
-    public void DispatchesExecuteParameters()
-    {
-        CsvBackend backend = FixtureData.Backend();
-        ulong connectionId = backend.AllocConnect().ConnectionId;
-        Assert.True(backend.Connect(connectionId, "DSN=mock").Success);
-        Assert.True(backend.Prepare(
-            connectionId,
-            1,
-            "select name from customers where customer_id = ?").Success);
-        var request = new Request
-        {
-            ProtocolVersion = 1,
-            RequestId = 15,
-            Execute = new ExecuteRequest
-            {
-                ConnectionId = connectionId,
-                StatementId = 1,
-                MaxRows = 0,
-                Parameters =
-                {
-                    new Parameter
-                    {
-                        Number = 1,
-                        SqlType = 4,
-                        Value = new Cell
-                        {
-                            Null = false,
-                            Value = new Value { Integer = 4 },
-                        },
-                    },
-                },
-            },
-        };
-
-        RoutingResult result = RequestRouter.Route(request, backend);
-
-        Assert.False(result.Close);
-        Assert.True(result.Response.Operation.Success);
-        Assert.Equal("Dan", result.Response.Operation.Page.Rows[0].Cells[0].Value.Text);
+        Assert.False(result.Response.Operation.Success);
+        Assert.Equal("HYC00", result.Response.Operation.SqlState);
+        Assert.False(string.IsNullOrEmpty(result.Response.Operation.ErrorMessage));
     }
 
     [Fact]
@@ -486,7 +441,7 @@ public class RequestRouterTests
             {
                 ConnectionId = connectionId,
                 StatementId = 1,
-                Query = "select customer_id, name from customers order by customer_id",
+                Query = CsvBackend.CustomerTypesSql,
             },
         };
 
@@ -494,8 +449,24 @@ public class RequestRouterTests
 
         Assert.False(result.Close);
         Assert.True(result.Response.Operation.Success);
-        Assert.Equal(2, result.Response.Operation.Result.Columns.Count);
+        Assert.Equal(7, result.Response.Operation.Result.Columns.Count);
         Assert.Null(result.Response.Operation.Page);
+
+        // The lifecycle's marker-only text prepares without metadata.
+        var lifecycle = new Request
+        {
+            ProtocolVersion = 1,
+            RequestId = 11,
+            Prepare = new PrepareRequest
+            {
+                ConnectionId = connectionId,
+                StatementId = 2,
+                Query = "select customer_id from customers where customer_id = ?",
+            },
+        };
+        RoutingResult lifecycleResult = RequestRouter.Route(lifecycle, backend);
+        Assert.True(lifecycleResult.Response.Operation.Success);
+        Assert.Null(lifecycleResult.Response.Operation.Result);
     }
 
     [Fact]
@@ -703,7 +674,7 @@ public class RequestRouterTests
                     {
                         ConnectionId = connectionId,
                         StatementId = 13,
-                        Query = "select customer_id from customers order by customer_id",
+                        Query = CsvBackend.CustomerTypesSql,
                     },
                 }, Response.BodyOneofCase.Operation, false),
             ("fetch", new Request

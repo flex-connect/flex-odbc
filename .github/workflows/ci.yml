@@ -488,6 +488,8 @@ jobs:
         with:
           sidecar-prefix: dotnet
           sidecar-path: 'samples\csharp-sample\src\bin\Release\net10.0\CSharpSidecar.dll'
+          allow-unsupported: 'true'
+          case: 'customer_types'
 
   samples_java:
     name: Java sample

@@ -235,9 +235,8 @@ reply posts its own `sql_state`. The full table is ADR 0009 decision 8.
   `ffi/statement.rs`, keep their filter state on the statement
   (`handles/statement.rs`), and leave the catalogs and pattern/literal
   semantics to the sidecar backends
-  (`samples/csharp-sample/src/Model/*Catalog.cs` and
-  `samples/java-sample/src/main/java/dev/flexconnect/odbc/model/*Catalog.java`;
-  the reduced Rust starter implements none, ADR 0015).
+  (`samples/java-sample/src/main/java/dev/flexconnect/odbc/model/*Catalog.java`;
+  the reduced Rust and C# starters implement none, ADR 0015).
 - Exported functions keep the exact ODBC name (`SQLFetch`, `SQLGetData`).
   Internal wrappers and helpers drop the `SQL` prefix and are named for what
   they do (`connect`, `release_connection`, `alloc_env`).
@@ -262,8 +261,9 @@ main / Program / Main  ->  server  ->  controller  ->  backend  ->  model
 - `view` — projects the model onto protobuf `Result`/`Page`/`Row`/`Cell` and
   builds the response envelopes. The model's typed cells become `Value`; sidecars
   send typed values rather than preformatted text.
-- `backend` — the implementer surface plus the CSV-backed backend (and the C#
-  `OdbcBackend`); owns connection/cursor state and SQLSTATE decisions.
+- `backend` — the implementer surface plus the CSV-backed backend (the reduced
+  C# starter has the CSV backend only); owns connection/cursor state and
+  SQLSTATE decisions.
 - `controller` — `RequestRouter` and the environment/connection/statement
   handlers; owns version, missing-body, and close decisions.
 - `server` — the gRPC `Sidecar.Call` service: decodes the request envelope,
@@ -378,7 +378,7 @@ The test tiers are:
 | CLI usage | `test-harness/tests/cli_usage.rs` | 1 | The retired `--grpc` flag is rejected as an unknown argument |
 | Client simulator | `tools/client-simulator/src/**` | 52 | Trace parsing, fixture building, scenario manifest, bind extraction, dispatch, SQL selection, classification, report |
 | Client simulator | `tools/client-simulator/tests` | 10 | Synthetic interleaved trace and hermetic Power BI Import and DirectQuery fixture replays |
-| C# sample | `samples/csharp-sample/test` | 169 | Envelope routing, `OdbcBackend`, `CsvBackend`, parameter substitution, and the gRPC server |
+| C# sample | `samples/csharp-sample/test` | 90 | Envelope routing, the reduced CSV starter and marker scan, and the gRPC server |
 | Java sample | `samples/java-sample/src/test/java/dev/flexconnect/odbc` | 140 | Envelope routing, `CsvBackend`, parameter substitution, and the gRPC server |
 
 `docs/conformance-matrix.md` maps each of the 92 exports to the SQLSTATEs and
@@ -758,12 +758,14 @@ layers as the Rust sample:
 
 - `samples/csharp-sample/src/Program.cs` is the composition root. `Model/` and
   `Data/` are protobuf-free; `View/` projects onto `Result`/`Page` and builds
-  responses; `Backend/ISidecarBackend.cs` is the implementer surface,
-  `Backend/CsvBackend.cs` is the default, and `Backend/OdbcBackend.cs` (chosen
-  with `--odbc`) uses `System.Data.Odbc`; `Controller/RequestRouter.cs` owns
+  responses; `Backend/ISidecarBackend.cs` is the implementer surface, and
+  `Backend/CsvBackend.cs` is the reduced CSV starter (one `customer_types`
+  query, `HYC00` elsewhere, with the retained `prepare`/`describe_param`
+  marker scan in `Model/MarkerScan.cs`); `Controller/RequestRouter.cs` owns
   envelope routing and the per-domain handlers, and `Server/Grpc*.cs` is the
-  gRPC server loop, service, and session surface. Its xunit tests live in
-  `test/Backend`, `test/Controller`, and `test/Server`.
+  gRPC server loop, service, and session surface. There is no `OdbcBackend` and
+  no `--odbc` flag. Its xunit tests live in `test/Backend`, `test/Controller`,
+  `test/Model`, and `test/Server`.
 - `samples/java-sample/src/main/java/dev/flexconnect/odbc/Main.java` is the
   composition root with the same packages (`model`, `data`, `view`, `backend`,
   `controller`, `server`). `server/Grpc*.java` is the gRPC server loop, service,

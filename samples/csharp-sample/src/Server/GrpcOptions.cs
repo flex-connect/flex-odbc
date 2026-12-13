@@ -13,6 +13,17 @@ namespace FlexOdbc.Sidecar.CSharp.Server;
 /// <summary>The parsed command line.</summary>
 internal sealed class GrpcOptions
 {
+    private static readonly HashSet<string> KnownFlags = new(StringComparer.Ordinal)
+    {
+        "--tls-cert",
+        "--tls-key",
+        "--client-ca",
+        "--token-file",
+        "--bind",
+        "--idle-timeout-ms",
+        "--principal",
+    };
+
     public required IPEndPoint Bind { get; init; }
 
     public required string TlsCertPath { get; init; }
@@ -28,8 +39,6 @@ internal sealed class GrpcOptions
     /// <summary>The authenticated client population's name.</summary>
     public string Principal { get; init; } = "sidecar";
 
-    public bool UseOdbc { get; init; }
-
     /// <summary>Parse the server flags. Paths are not read here.</summary>
     public static GrpcOptions Parse(string[] args)
     {
@@ -40,17 +49,14 @@ internal sealed class GrpcOptions
         string? tokenFile = null;
         long idleTimeoutMs = (long)GrpcLimits.DefaultIdleTimeout.TotalMilliseconds;
         string principal = "sidecar";
-        bool useOdbc = false;
 
         int index = 0;
         while (index < args.Length)
         {
             string flag = args[index];
-            if (flag == "--odbc")
+            if (!KnownFlags.Contains(flag))
             {
-                useOdbc = true;
-                index++;
-                continue;
+                throw new GrpcUsageException($"unknown flag: {flag}");
             }
             if (index + 1 >= args.Length)
             {
@@ -125,7 +131,6 @@ internal sealed class GrpcOptions
             TokenFilePath = tokenFile,
             IdleTimeoutMs = idleTimeoutMs,
             Principal = principal,
-            UseOdbc = useOdbc,
         };
     }
 }
@@ -145,7 +150,7 @@ internal static class GrpcMode
     public const string Usage =
         "usage: csharp-sidecar --tls-cert <PEM> --tls-key <PEM>\n"
         + "           [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]\n"
-        + "           [--idle-timeout-ms <N>] [--principal <NAME>] [--odbc]";
+        + "           [--idle-timeout-ms <N>] [--principal <NAME>]";
 
     public static int Run(string[] args)
     {
@@ -173,7 +178,7 @@ internal static class GrpcMode
 
             using GrpcBoundServer bound = GrpcBoundServer.Bind(
                 config,
-                new CsvSessionFactory(options.UseOdbc));
+                new CsvSessionFactory());
             Console.Error.WriteLine(
                 $"csharp-sidecar: grpc listening on {bound.LocalAddress}");
             bound.ServeBlocking();
@@ -248,18 +253,8 @@ internal sealed class RouterSession : ISessionHandler
 /// <summary>Loads the fixture data per accepted channel.</summary>
 internal sealed class CsvSessionFactory : ISessionFactory
 {
-    private readonly bool useOdbc;
-
-    public CsvSessionFactory(bool useOdbc)
-    {
-        this.useOdbc = useOdbc;
-    }
-
     public ISessionHandler Create()
     {
-        ISidecarBackend backend = useOdbc
-            ? new OdbcBackend()
-            : CsvBackend.LoadFromEnvironment();
-        return new RouterSession(backend);
+        return new RouterSession(CsvBackend.LoadFromEnvironment());
     }
 }

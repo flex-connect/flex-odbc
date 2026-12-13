@@ -249,7 +249,9 @@ required check — keep the key and name stable) sets them:
           case: 'customer_types'
 ```
 
-`samples_csharp` and `samples_java` keep their current `with:` blocks.
+`samples_java` keeps its current `with:` block. `samples_csharp` now mirrors the
+Rust starter inputs (`allow-unsupported: 'true'` and `case: 'customer_types'`)
+after the phase-0 C# starter reduction; the job key and name stay unchanged.
 
 ### `scripts/sample-conformance.ps1`
 

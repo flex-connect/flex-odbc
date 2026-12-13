@@ -439,8 +439,8 @@ every file must be passed to codegen, not just `driver.proto`.
 - `samples/rust-sample` — a working Rust sidecar and the best starting point.
   It reads the fixture CSVs from `FLEX_ODBC_SAMPLE_DATA`. The crate is a library
   (`src/lib.rs`) with a thin `src/main.rs`.
-- `samples/csharp-sample` — a working C# sidecar (requires .NET 10); the
-  default backend is CSV-backed and `--odbc` selects `System.Data.Odbc`.
+- `samples/csharp-sample` — a working C# sidecar (requires .NET 10). It is the
+  reduced CSV starter: one `customer_types` query and `HYC00` elsewhere.
   `src/Program.cs` is the entry point, and `Server/Grpc*.cs` is the gRPC server.
 - `samples/java-sample` — a working Java sidecar with a CSV-backed backend
   (requires JDK 21 and Maven). `dev.flexconnect.odbc.Main` is the shaded jar's
@@ -455,10 +455,9 @@ gRPC over TLS. The harness starts each sample as a gRPC server with minted PKI;
 see the sample READMEs for the server flags.
 
 `mvn package` produces an executable `samples\java-sample\target\java-sidecar.jar`.
-The C# sample defaults to the CSV-backed backend; `--odbc` selects
-`OdbcBackend`, which opens the connection string through `System.Data.Odbc` and
-needs a real DSN. The CSV-backed samples require `FLEX_ODBC_SAMPLE_DATA` to name
-the fixture directory; the harness sets it for every sidecar it starts.
+The C# sample is a CSV-only starter (no `OdbcBackend` and no `--odbc` flag); the
+CSV-backed samples require `FLEX_ODBC_SAMPLE_DATA` to name the fixture
+directory; the harness sets it for every sidecar it starts.
 
 ### Sample tests
 

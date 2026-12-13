@@ -823,16 +823,18 @@ target\debug\flex-odbc-test-harness.exe --dll target\release\flex_odbc.dll `
 ```
 
 `--replay`, `--queries`, and `--parameters` are the golden suite. It runs
-against the mock in `test-harness/tests` and unchanged against the C# and Java
-samples. The Rust starter declares its gaps (ADR 0015) and runs the lifecycle
-plus `--queries --case customer_types`; it takes no part in the function-replay
-wave. The
-full request matrix (every protocol-v1 body, connect/disconnect, statement
-lifecycle, fetch, catalog/`get_info`/`describe_param`, auth, cancel, the 64 MiB
-bound, and the bounded idle close) is exercised in both samples' test suites
+against the mock in `test-harness/tests` and unchanged against the Java sample.
+The reduced Rust and C# starters declare their gaps (ADR 0015) and run the
+lifecycle plus `--queries --case customer_types`; they take no part in the
+function-replay wave. The full request matrix (every protocol-v1 body,
+connect/disconnect, statement lifecycle, fetch, catalog/`get_info`/
+`describe_param`, auth, cancel, the 64 MiB bound, and the bounded idle close) is
+exercised in the Java sample's test suite and in the C# server suite, which
+routes every body while the CSV starter answers the catalog, execute,
+`SQLSetPos`, and forwarded-attribute requests with `HYC00`
 (`dotnet test samples\csharp-sample\test\Sidecar.Tests.csproj --nologo` and
-`mvn -B -f samples\java-sample\pom.xml verify`) and through this tier in
-`scripts/test.ps1` and the `csharp-sample`/`java-sample` CI jobs; the contract
+`mvn -B -f samples\java-sample\pom.xml verify`), and through this tier in
+`scripts/test.ps1` and the `csharp-sample`/`java-sample` CI jobs. The contract
 is `docs/test-specs/phase-7/grpc-cross-language-host-tiers.md`.
 
 The SDK conformance fixture is `flex-odbc-mock-sidecar.exe`, built by
@@ -896,7 +898,11 @@ work when a statement cancel trips it. `SessionReply.close` marks the reply to
 a `free_env`; the SDK then runs `SessionHandler::close` exactly once.
 
 The C# sample uses Kestrel and ASP.NET Core gRPC; `Backend/ISidecarBackend.cs`
-is the implementer surface and `Server/Grpc*.cs` is the server. The Java
+is the implementer surface and `Server/Grpc*.cs` is the server. It is the
+reduced CSV starter (ADR 0015): it keeps the full `Backend` surface but answers
+only the `customer_types` query, and it declares the catalog, attribute,
+execute, and `set_pos` gaps rather than implementing them (`HYC00`), with the
+retained `prepare`/`describe_param` marker probe. The Java
 sample uses Netty; `backend/SidecarBackend.java` is the implementer surface and
 `server/Grpc*.java` is the server. Both keep the same model/data/view/backend/
 controller/server split as the Rust sample.

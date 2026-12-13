@@ -3,9 +3,12 @@
 A working C# sidecar for the flex-odbc host (requires .NET 10). It speaks
 protocol version 1 over the unary `Sidecar.Call` gRPC method on a TLS
 listener. The host opens one channel per ODBC environment and creates one
-application session per accepted channel. The default backend answers the
-fixture queries from the source CSVs; `--odbc` selects `OdbcBackend`, which
-opens a real DSN through `System.Data.Odbc`. The implementer-facing contract is
+application session per accepted channel. This is the reduced CSV starter
+(ADR 0015): it answers one fixture query, `customer_types`; every other data
+operation, catalog request, forwarded attribute, and `SQLSetPos` is
+`SQL_ERROR`/`HYC00` with a diagnostic (never `IM001`). `prepare` and
+`describe_param` stay implemented so the harness lifecycle marker probe runs.
+The implementer-facing contract is
 [docs/sidecar-guide.md](../../docs/sidecar-guide.md).
 
 ## Build
@@ -29,7 +32,7 @@ dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll `
 ```text
 csharp-sidecar --tls-cert <PEM> --tls-key <PEM>
     [--bind <ADDR>] [--client-ca <PEM>] [--token-file <PATH>]
-    [--idle-timeout-ms <N>] [--odbc]
+    [--idle-timeout-ms <N>] [--principal <NAME>]
 ```
 
 - `--tls-cert` and `--tls-key` are required. At least one of `--client-ca`
@@ -37,9 +40,8 @@ csharp-sidecar --tls-cert <PEM> --tls-key <PEM>
   required; there is no anonymous or plaintext mode.
 - `--bind` defaults to `127.0.0.1:8443` and `--idle-timeout-ms` to 300000;
   `--idle-timeout-ms 0` disables the idle close.
-- `--odbc` selects `OdbcBackend` per session; the default is the CSV backend.
-- A missing value, unknown flag, unreadable file, or invalid configuration is
-  a stderr usage error and a nonzero exit.
+- A missing value, unknown flag (including the removed `--odbc`), unreadable
+  file, or invalid configuration is a stderr usage error and a nonzero exit.
 - Each accepted channel gets one session; a `free_env` reply, channel close,
   idle close, or shutdown runs its cleanup exactly once. Log to stderr only. A
   successful bind writes `csharp-sidecar: grpc listening on <addr>` to stderr.
@@ -65,7 +67,7 @@ absolute or relative to the DLL directory.
 The CSV backend loads `customers.csv` and `orders.csv` from the directory named
 by `FLEX_ODBC_SAMPLE_DATA` when it creates a channel's session; an unset
 variable or a missing or malformed file rejects that channel and is reported
-on stderr. `--odbc` needs a real DSN instead.
+on stderr.
 
 ## Data-source authentication
 
@@ -92,11 +94,12 @@ per-channel sessions and cleanup, auth before dispatch, cancel/`HY008`,
 configuration validation and redaction, and flag parsing.
 
 The harness can drive the compiled DLL as an external process. It appends its
-own TLS material flags, so pass a bare command line:
+own TLS material flags, so pass a bare command line. The starter runs the
+lifecycle plus its one query case, not the function-replay wave:
 
 ```powershell
 $sidecar = "dotnet samples\csharp-sample\src\bin\Debug\net10.0\CSharpSidecar.dll"
-cargo run -p flex-odbc-test-harness -- --library --replay --queries `
+cargo run -p flex-odbc-test-harness -- --library --queries --case customer_types `
   --sidecar $sidecar
 ```
 
@@ -108,13 +111,13 @@ Program -> server -> controller -> backend -> model
                                      +-> view --+-> data
 ```
 
-- `Program.cs` — composition root and backend selection (`--odbc`).
+- `Program.cs` — composition root.
 - `Model/` — fixture entities, result metadata, row values, cursor and page
-  policy, and normalized-query dispatch. No protobuf.
+  policy, the marker scan, and normalized-query dispatch. No protobuf.
 - `Data/` — CSV discovery, headers, parsing, and validation. No protobuf.
 - `View/` — protobuf `Result`/`Page`/`Row`/`Cell` projection and response
   factories.
-- `Backend/` — `ISidecarBackend` and the CSV/ODBC backends; owns
+- `Backend/` — `ISidecarBackend` and the CSV starter backend; owns
   connection/cursor state and SQLSTATE decisions.
 - `Controller/` — `RequestRouter` and the environment/connection/statement
   handlers.

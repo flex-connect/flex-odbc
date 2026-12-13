@@ -16,8 +16,8 @@
 param(
     [switch]$Parallel,
     [int]$Throttle = 4,
-    # Opt-in starter-tier switches: forwarded to replay waves against the Rust
-    # and C# starters only (never the mock, Java, or the in-process server).
+    # Accepted for compatibility: the reduced Rust and C# starters run the query
+    # tier only, so there is no replay wave to skip.
     [switch]$AllowUnsupported,
     # Query bisection names: forwarded as repeated --case to --queries waves.
     [string[]]$Case = @()
@@ -286,7 +286,6 @@ function Invoke-HarnessMatrix {
         [string]$Dll,
         [string[]]$SampleCommands,
         [int]$Throttle,
-        [switch]$AllowUnsupported,
         [string[]]$Case = @()
     )
 
@@ -298,21 +297,19 @@ function Invoke-HarnessMatrix {
     $csharp = $SampleCommands[1]
     $java = $SampleCommands[2]
 
-    # --case rides only query-bearing waves; --allow-unsupported only replay
-    # waves against a starter (Rust/C#), never the Java sample or the
-    # in-process server.
+    # --case rides only query-bearing waves; the Java sample keeps the full
+    # replay + query + parameter wave.
     $caseArgs = @()
     foreach ($name in $Case) { $caseArgs += @('--case', $name) }
-    $starterArgs = @()
-    if ($AllowUnsupported) { $starterArgs += '--allow-unsupported' }
 
-    # The reduced Rust starter has no function-replay wave (ADR 0015): its jobs
-    # run the query tier only, selecting the caller's cases or the starter's
-    # one implemented case.
+    # The reduced Rust and C# starters have no function-replay wave (ADR 0015):
+    # their jobs run the query tier only, selecting the caller's cases or the
+    # starter's one implemented case.
     $rustCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
+    $csharpCaseArgs = if ($Case.Count -gt 0) { $caseArgs } else { @('--case', 'customer_types') }
 
     $jobs = @(
-        @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + $starterArgs + @('--sidecar', $csharp) },
+        @{ Name = 'replay-csharp';        FilePath = $harness; Args = @('--library', '--queries') + $csharpCaseArgs + @('--sidecar', $csharp) },
         @{ Name = 'replay-java';          FilePath = $harness; Args = @('--library', '--replay', '--queries', '--parameters') + $caseArgs + @('--sidecar', $java) },
         @{ Name = 'replay-rust';          FilePath = $harness; Args = @('--library', '--queries') + $rustCaseArgs + @('--sidecar', $rust) },
         @{ Name = 'lifecycle-csharp';     FilePath = $harness; Args = @('--dll', $Dll, '--sidecar', $csharp) },
@@ -573,7 +570,7 @@ try {
         if ($Parallel) {
             Write-Host "Running the harness matrix..." -ForegroundColor Cyan
             Invoke-HarnessMatrix -RepoRoot $RepoRoot -Dll $TestDll -SampleCommands $SampleCommands -Throttle $Throttle `
-                -AllowUnsupported:$AllowUnsupported -Case $Case
+                -Case $Case
         } else {
             Write-Host "Running the cross-language host lifecycle through the DLL against all samples..." -ForegroundColor Cyan
             foreach ($Sample in $SampleCommands) {
@@ -584,20 +581,22 @@ try {
             }
 
             Write-Host "Running the function replay, query, and parameter tiers against all samples..." -ForegroundColor Cyan
-            # sample order is Rust, C#, Java: the Rust starter runs the query
-            # tier only (ADR 0015), the C# starter receives
-            # --allow-unsupported, and --case rides every query-bearing
+            # sample order is Rust, C#, Java: the Rust and C# starters run the
+            # query tier only (ADR 0015), the Java sample keeps the replay,
+            # query, and parameter tiers, and --case rides every query-bearing
             # invocation.
             $sequentialCaseArgs = @()
             foreach ($name in $Case) { $sequentialCaseArgs += @('--case', $name) }
             $rustCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
+            $csharpCaseArgs = if ($Case.Count -gt 0) { $sequentialCaseArgs } else { @('--case', 'customer_types') }
             for ($index = 0; $index -lt $SampleCommands.Count; $index++) {
                 $Sample = $SampleCommands[$index]
                 if ($index -eq 0) {
                     $sampleExtra = @('--queries') + $rustCaseArgs
+                } elseif ($index -eq 1) {
+                    $sampleExtra = @('--queries') + $csharpCaseArgs
                 } else {
                     $sampleExtra = @('--replay', '--queries', '--parameters') + $sequentialCaseArgs
-                    if ($AllowUnsupported -and $index -lt 2) { $sampleExtra += '--allow-unsupported' }
                 }
                 $exitCode = Invoke-SampleHarness -Harness $Harness -Mode library -SidecarCommand $Sample `
                     -ExtraArgs $sampleExtra
