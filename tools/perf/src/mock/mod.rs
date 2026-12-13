@@ -1,5 +1,9 @@
 //! The mock target: the real host over TLS gRPC against the perf-owned
 //! sidecar, driven through the linked SDK or a built DLL.
+//!
+//! The `--serve` sidecar reads `MOCK_SIDECAR_MODE` once: `ok` (default)
+//! constructs each reply, `bench` clones a prebuilt result and first page per
+//! session, and `bench-floor` answers query execution with an empty success.
 
 pub mod client;
 pub mod result;

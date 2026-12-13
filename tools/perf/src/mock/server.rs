@@ -3,6 +3,12 @@
 //! One session per accepted channel, one `SessionFactory` per process. It
 //! answers the small protocol subset the benchmark drives; anything else is an
 //! operation failure.
+//!
+//! `--serve` honors `MOCK_SIDECAR_MODE`, read once at startup: `ok` (default)
+//! constructs each result and page per request, `bench` clones a prebuilt
+//! result and first page from a per-session cache, and `bench-floor` answers
+//! the query-execution requests with an empty success (no result, no page).
+//! `get_info` and the catalog requests are the same in every mode.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -21,6 +27,28 @@ use flex_odbc_server::{
 };
 
 use super::result::{self, PAGE_SIZE, SCAN_ROWS};
+
+/// How the sidecar answers the query-execution requests.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Mode {
+    /// Construct each result and page per request.
+    Ok,
+    /// Clone a prebuilt result and first page from a per-session cache.
+    Bench,
+    /// Answer with a successful empty reply (no result and no page).
+    BenchFloor,
+}
+
+impl Mode {
+    /// The mode named by `MOCK_SIDECAR_MODE`; any other value is `ok`.
+    fn parse(value: &str) -> Self {
+        match value {
+            "bench" => Self::Bench,
+            "bench-floor" => Self::BenchFloor,
+            _ => Self::Ok,
+        }
+    }
+}
 
 /// The options the hidden `--serve` mode parses.
 #[derive(Debug, Clone)]
@@ -53,10 +81,20 @@ pub fn serve(options: &ServeOptions) -> Result<(), String> {
         principal: "perf-sidecar".to_owned(),
         policy: None,
     };
+    // The spawned child inherits the process environment; `mock::run` does not
+    // set the variable, so the default stays `ok`.
+    let mode = Mode::parse(
+        std::env::var("MOCK_SIDECAR_MODE")
+            .ok()
+            .filter(|value| !value.is_empty())
+            .as_deref()
+            .unwrap_or("ok"),
+    );
     let bound = flex_odbc_server::bind(
         config,
         PerfFactory {
             scan_rows: SCAN_ROWS,
+            mode,
         },
     )
     .map_err(|error| error.to_string())?;
@@ -67,13 +105,14 @@ pub fn serve(options: &ServeOptions) -> Result<(), String> {
 /// One session per accepted channel.
 pub struct PerfFactory {
     scan_rows: usize,
+    mode: Mode,
 }
 
 impl SessionFactory for PerfFactory {
     type Session = PerfSession;
 
     fn create(&self) -> Result<Self::Session, String> {
-        Ok(PerfSession::new(self.scan_rows))
+        Ok(PerfSession::with_mode(self.scan_rows, self.mode))
     }
 }
 
@@ -86,6 +125,14 @@ struct Cursor {
 /// Per-channel session state.
 pub struct PerfSession {
     scan_rows: usize,
+    mode: Mode,
+    /// The `bench` cache: the result metadata and first page of a normalized
+    /// query at one page size, keyed by `(query.trim().to_lowercase(), page_size)`.
+    bench: HashMap<(String, usize), (flex_odbc_proto::Result, flex_odbc_proto::Page)>,
+    /// Counts `bench` cache builds so a unit test can prove a repeated key
+    /// clones instead of building again.
+    #[cfg(test)]
+    bench_builds: usize,
     next_connection_id: u64,
     connections: HashMap<u64, bool>,
     prepared: HashMap<(u64, u64), String>,
@@ -132,9 +179,19 @@ fn operation_reply(
 }
 
 impl PerfSession {
+    /// A session in the default `ok` mode.
     pub fn new(scan_rows: usize) -> Self {
+        Self::with_mode(scan_rows, Mode::Ok)
+    }
+
+    /// A session in the requested mode.
+    fn with_mode(scan_rows: usize, mode: Mode) -> Self {
         Self {
             scan_rows,
+            mode,
+            bench: HashMap::new(),
+            #[cfg(test)]
+            bench_builds: 0,
             next_connection_id: 1,
             connections: HashMap::new(),
             prepared: HashMap::new(),
@@ -209,6 +266,41 @@ impl PerfSession {
 
     fn page_size(raw: u32) -> usize {
         if raw == 0 { PAGE_SIZE } else { raw as usize }
+    }
+
+    /// The `bench` result metadata and first page for one query and page size,
+    /// built once per key and cloned afterwards.
+    fn bench_entry(
+        &mut self,
+        query: &str,
+        page_size: usize,
+    ) -> (flex_odbc_proto::Result, flex_odbc_proto::Page) {
+        let key = (query.trim().to_lowercase(), page_size);
+        if let Some(entry) = self.bench.get(&key) {
+            return entry.clone();
+        }
+        let result = result::result(query).expect("a known query result");
+        let page =
+            result::page(query, 1, page_size, self.scan_rows).expect("page 1 of a known query");
+        #[cfg(test)]
+        {
+            self.bench_builds += 1;
+        }
+        self.bench.insert(key, (result.clone(), page.clone()));
+        (result, page)
+    }
+
+    /// The result metadata the cache holds for a query, or the pure
+    /// construction when no entry exists yet. The metadata is independent of
+    /// the page size, so a prepare does not build a page.
+    fn bench_result(&self, query: &str) -> Option<flex_odbc_proto::Result> {
+        let normalized = query.trim().to_lowercase();
+        for ((cached, _), (result, _)) in &self.bench {
+            if *cached == normalized {
+                return Some(result.clone());
+            }
+        }
+        result::result(query)
     }
 }
 
@@ -294,15 +386,25 @@ impl SessionHandler for PerfSession {
                 let Some(result) = result::result(&query) else {
                     return self.error(request_id, "42000", "unknown query", connection_id);
                 };
+                // `bench` reports the cached metadata; the null control has
+                // none.
+                let prepared_result = match self.mode {
+                    Mode::BenchFloor => None,
+                    Mode::Bench => self.bench_result(&query),
+                    Mode::Ok => Some(result),
+                };
                 self.prepared.insert((connection_id, statement_id), query);
                 self.cursors.remove(&(connection_id, statement_id));
+                if self.mode == Mode::BenchFloor {
+                    return self.ok(request_id, connection_id);
+                }
                 operation_reply(
                     request_id,
                     OperationStatus::Success,
                     "",
                     "",
                     connection_id,
-                    Some(result),
+                    prepared_result,
                     None,
                 )
             }
@@ -348,6 +450,11 @@ impl SessionHandler for PerfSession {
             }) => {
                 if let Err((state, message)) = self.require_open(connection_id) {
                     return self.error(request_id, state, message, connection_id);
+                }
+                if self.mode == Mode::BenchFloor {
+                    // The null control has no cursor, so a fetch is the same
+                    // empty success.
+                    return self.ok(request_id, connection_id);
                 }
                 let Some(cursor) = self.cursors.get_mut(&(connection_id, statement_id)) else {
                     return self.error(request_id, "HY010", "no cursor", connection_id);
@@ -457,10 +564,17 @@ impl PerfSession {
         query: &str,
         max_rows: u32,
     ) -> SessionReply {
-        let result = result::result(query).expect("a known query result");
         let page_size = Self::page_size(max_rows);
-        let page =
-            result::page(query, 1, page_size, self.scan_rows).expect("page 1 of a known query");
+        let (result, page) = match self.mode {
+            Mode::BenchFloor => return self.ok(request_id, connection_id),
+            Mode::Bench => self.bench_entry(query, page_size),
+            Mode::Ok => {
+                let result = result::result(query).expect("a known query result");
+                let page = result::page(query, 1, page_size, self.scan_rows)
+                    .expect("page 1 of a known query");
+                (result, page)
+            }
+        };
         self.cursors.insert(
             (connection_id, statement_id),
             Cursor {
@@ -696,5 +810,232 @@ mod tests {
             assert_eq!(reply.response.request_id, request_id);
             assert_eq!(reply.response.protocol_version, 1);
         }
+    }
+
+    fn connected(mode: Mode) -> (PerfSession, u64) {
+        let mut session = PerfSession::with_mode(250, mode);
+        let connection_id = connect(&mut session);
+        (session, connection_id)
+    }
+
+    fn exec_direct(
+        session: &mut PerfSession,
+        connection_id: u64,
+        statement_id: u64,
+        query: &str,
+        request_id: u64,
+    ) -> SessionReply {
+        session.call(request(
+            request_id,
+            request::Body::ExecDirect(ExecDirectRequest {
+                connection_id,
+                statement_id,
+                query: query.to_owned(),
+                max_rows: PAGE_SIZE as u32,
+                ..ExecDirectRequest::default()
+            }),
+        ))
+    }
+
+    fn fetch(
+        session: &mut PerfSession,
+        connection_id: u64,
+        statement_id: u64,
+        request_id: u64,
+    ) -> SessionReply {
+        session.call(request(
+            request_id,
+            request::Body::Fetch(FetchRequest {
+                connection_id,
+                statement_id,
+                max_rows: PAGE_SIZE as u32,
+                ..FetchRequest::default()
+            }),
+        ))
+    }
+
+    /// `bench` replies equal `ok` replies field for field for every query
+    /// family, including the scan's first page and its later fetch pages.
+    #[test]
+    fn mock_bench_server_parity() {
+        let (mut ok_session, ok_connection) = connected(Mode::Ok);
+        let (mut bench_session, bench_connection) = connected(Mode::Bench);
+
+        for (index, query) in [result::QUERY_SMALL, result::QUERY_ROW, result::QUERY_SCAN]
+            .iter()
+            .enumerate()
+        {
+            let statement_id = index as u64 + 1;
+            let ok_reply = exec_direct(&mut ok_session, ok_connection, statement_id, query, 10);
+            let bench_reply = exec_direct(
+                &mut bench_session,
+                bench_connection,
+                statement_id,
+                query,
+                10,
+            );
+            assert_eq!(
+                operation(&ok_reply),
+                operation(&bench_reply),
+                "exec_direct parity for {query}"
+            );
+        }
+
+        let statement_id = 4;
+        let ok_first = exec_direct(
+            &mut ok_session,
+            ok_connection,
+            statement_id,
+            result::QUERY_SCAN,
+            20,
+        );
+        let bench_first = exec_direct(
+            &mut bench_session,
+            bench_connection,
+            statement_id,
+            result::QUERY_SCAN,
+            20,
+        );
+        assert_eq!(
+            operation(&ok_first).page,
+            operation(&bench_first).page,
+            "scan first page"
+        );
+        for step in 0..2 {
+            let ok_page = fetch(&mut ok_session, ok_connection, statement_id, 30 + step);
+            let bench_page = fetch(
+                &mut bench_session,
+                bench_connection,
+                statement_id,
+                30 + step,
+            );
+            assert_eq!(
+                operation(&ok_page).page,
+                operation(&bench_page).page,
+                "scan fetch {step}"
+            );
+        }
+    }
+
+    /// `bench-floor` answers every query-execution request with an empty
+    /// success, while the catalog and info replies are unchanged.
+    #[test]
+    fn mock_bench_server_floor_empty() {
+        let (mut session, connection_id) = connected(Mode::BenchFloor);
+
+        let reply = exec_direct(&mut session, connection_id, 1, result::QUERY_SMALL, 10);
+        let empty = operation(&reply);
+        assert!(empty.success);
+        assert!(empty.result.is_none(), "floor exec_direct result");
+        assert!(empty.page.is_none(), "floor exec_direct page");
+
+        let reply = session.call(request(
+            11,
+            request::Body::Prepare(PrepareRequest {
+                connection_id,
+                statement_id: 2,
+                query: result::QUERY_SMALL.to_owned(),
+            }),
+        ));
+        assert!(operation(&reply).result.is_none(), "floor prepare result");
+        let reply = session.call(request(
+            12,
+            request::Body::Execute(ExecuteRequest {
+                connection_id,
+                statement_id: 2,
+                max_rows: PAGE_SIZE as u32,
+                ..ExecuteRequest::default()
+            }),
+        ));
+        let empty = operation(&reply);
+        assert!(empty.success);
+        assert!(empty.result.is_none(), "floor execute result");
+        assert!(empty.page.is_none(), "floor execute page");
+
+        let reply = session.call(request(
+            13,
+            request::Body::GetTables(GetTablesRequest {
+                connection_id,
+                statement_id: 3,
+                max_rows: PAGE_SIZE as u32,
+                ..GetTablesRequest::default()
+            }),
+        ));
+        let catalog = operation(&reply);
+        assert!(catalog.success);
+        assert!(catalog.result.is_some(), "catalog result");
+        assert!(catalog.page.is_some(), "catalog page");
+
+        let reply = session.call(request(
+            14,
+            request::Body::GetInfo(GetInfoRequest {
+                connection_id,
+                info_type: u32::from(SQL_DBMS_NAME),
+            }),
+        ));
+        match reply.response.body.as_ref().expect("a body") {
+            response::Body::GetInfo(info) => {
+                assert!(info.success);
+                assert!(matches!(
+                    info.value,
+                    Some(flex_odbc_proto::get_info_response::Value::Text(ref text))
+                        if text == "perf-mock"
+                ));
+            }
+            other => panic!("expected a get_info reply, got {other:?}"),
+        }
+    }
+
+    /// Two identical `bench` executes build the cached entry once.
+    #[test]
+    fn mock_bench_server_builds_once() {
+        let (mut session, connection_id) = connected(Mode::Bench);
+        let first = exec_direct(&mut session, connection_id, 1, result::QUERY_SCAN, 10);
+        let second = exec_direct(&mut session, connection_id, 1, result::QUERY_SCAN, 11);
+        assert_eq!(session.bench_builds, 1, "one build for a repeated key");
+        assert_eq!(operation(&first), operation(&second));
+    }
+
+    /// A session in the default `ok` mode keeps the page boundaries and the
+    /// catalog and info replies.
+    #[test]
+    fn mock_bench_server_default_ok() {
+        let mut session = PerfSession::new(250);
+        let connection_id = connect(&mut session);
+
+        let reply = exec_direct(&mut session, connection_id, 1, result::QUERY_SCAN, 10);
+        let first = operation(&reply).page.clone().expect("page 1");
+        assert_eq!(
+            (first.first_row, first.row_count, first.has_more),
+            (1, 100, true)
+        );
+        let reply = fetch(&mut session, connection_id, 1, 11);
+        let second = operation(&reply).page.clone().expect("page 2");
+        assert_eq!(
+            (second.first_row, second.row_count, second.has_more),
+            (101, 100, true)
+        );
+
+        let reply = session.call(request(
+            12,
+            request::Body::GetTables(GetTablesRequest {
+                connection_id,
+                statement_id: 2,
+                max_rows: PAGE_SIZE as u32,
+                ..GetTablesRequest::default()
+            }),
+        ));
+        assert!(operation(&reply).result.is_some());
+        let reply = session.call(request(
+            13,
+            request::Body::GetInfo(GetInfoRequest {
+                connection_id,
+                info_type: u32::from(SQL_DBMS_NAME),
+            }),
+        ));
+        assert!(matches!(
+            reply.response.body.as_ref().expect("a body"),
+            response::Body::GetInfo(info) if info.success
+        ));
     }
 }
