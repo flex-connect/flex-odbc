@@ -253,6 +253,40 @@ through the exported functions.
 the sample crate does not depend on the harness. See
 [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) for what each test tier covers.
 
+### Persistent Driver Manager provisioning
+
+The CI Driver Manager tier provisions ephemerally. For a local non-elevated
+lane, provision once per worktree from an elevated shell:
+
+```powershell
+cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
+cargo build -p flex-odbc-test-harness
+.\scripts\build-sdk.ps1
+.\scripts\test-dm.ps1 -Persist
+```
+
+`-Persist` mints a ~365-day self-signed `localhost`/`127.0.0.1` certificate, its
+key, and a token into `%LOCALAPPDATA%\flex-odbc-dm\<DriverName>\`, records them
+with a free loopback port in `provisioning.json` in that directory, and writes
+the same HKLM driver values and HKCU user DSN as `-Provision`. It writes no
+system trust store entry and starts no server. The lane then runs without
+elevation and without `-Provision`:
+
+```powershell
+.\scripts\test-dm.ps1 -RequireRun
+```
+
+It reads the registration as read-only input, starts the mock sidecar on the
+recorded port with the persisted material, and injects the persisted certificate
+through the `test-trust-roots` seam exactly as `-Provision` does. The state is
+per worktree because the recorded DLL paths point into that worktree; the HKLM
+key is global per `-DriverName`, so concurrent worktrees must pass distinct
+`-DriverName`/`-DsnName` values. Rotate before the certificate expires (the lane
+fails inside one day) with `-Unpersist` then `-Persist`, which also picks a new
+port and token. `-Unpersist` (elevated) removes exactly what `-Persist`
+recorded. Because `odbcad32.exe` cannot trust the persisted self-signed
+certificate, `-SetupSmoke` is unavailable while persistent provisioning exists.
+
 The gRPC server SDK (`crates/flex-odbc-server`) is built unconditionally, as is
 the Rust sample's gRPC server. `flex-odbc-server` requires TLS and at least one
 credential (a bearer token or a client CA), serves one application session per
