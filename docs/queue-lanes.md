@@ -669,7 +669,7 @@ The brief states that the agent must not edit code, specs, or baselines, must
 not run git mutations or kill processes, and must return only strict JSON:
 
 ```json
-{"action":"retry|skip|defer|escalate|repair","reason":"...","evidence":"..."}
+{"action":"retry|skip|defer|escalate|repair|tooling","reason":"...","evidence":"..."}
 ```
 
 The brief carries the compact task record, the progress timeline, the tail of
@@ -681,8 +681,11 @@ instructions to `retry` only when the branch can be replayed onto
 `origin/main` and to `defer` or `escalate` for a substantive spec, baseline, or
 protocol conflict. For a delivery-stage block whose branch merges
 `origin/main` cleanly but whose merged tree fails to build or test, the brief
-offers `repair`, which routes the task back to the architect. The runner is the
-sole mutator and applies each verdict in a
+offers `repair`, which routes the task back to the architect. For a
+delivery-stage block whose failure is in the runner or its tooling (not in the
+task's driver code, spec, or baseline), the brief offers `tooling`, which
+queues a `fix/` task for the repair. The runner is the sole mutator and applies
+each verdict in a
 fresh queue lock after re-checking that the task is still blocked and still
 needs triage:
 
@@ -719,6 +722,26 @@ needs triage:
   `triage escalate: architect repair refused: <reason>` and a settling
   `triage` event. Use `retry` for transient or mechanical problems and
   `escalate` or `defer` for the substantive case.
+- `tooling` — queue a runner or tooling hotfix and leave the blocked task for
+  it to unblock. Allowed only when the task is blocked at `reviewed` or
+  `pr_open`, the failure is in the runner or its tooling rather than the task's
+  driver code, and no earlier `tooling-fix-queued` event spent the budget. The
+  runner appends a `fix/tooling-<slug>-<n>` task whose `tooling_fix_for` is the
+  blocked task's id, records `tooling-fix-queued`, and leaves the blocked task
+  blocked. When that fix merges, delivery resets the original task to
+  `pending` with `attempts = 0`, clears its claim and `last_error`, records
+  `tooling-fix-merged`, and reloads the runner script from the primary
+  checkout. A `tooling` verdict whose evidence names a substantive spec,
+  baseline, test-spec, protocol, or security-policy item
+  (`test-data/expected/`, `function-baselines.json`, `query-baselines.json`,
+  `docs/test-specs/`, `proto/`, a CodeQL dismissal, or a standing approval) is
+  refused: the task stays blocked with
+  `triage escalate: tooling repair refused: <reason>` and a settling `triage`
+  event. The fix task is limited to `scripts/` and `docs/`; delivery refuses
+  its PR when the diff touches anything else, is empty, or edits a dismissed
+  rule list or the standing approval, and a task that is itself a tooling fix
+  never queues another. The hard budget is one tooling fix per task, counted
+  only from `tooling-fix-queued` events.
 
 An invalid or missing verdict is recorded as a `triage-invalid` progress event
 with detail `triage invalid: ...` and changes no status, so a bad response
@@ -726,9 +749,9 @@ cannot move a task. It is not a settled verdict, so a later poll may triage the
 task again; after two consecutive `triage-invalid` events the runner records a
 settling `triage` event so a persistently bad child is not respawned on every
 poll. The guard that skips a blocked task whose latest progress entry is
-`triage` keeps `skip`, `defer`, `escalate`, and a refused `repair` from
-spawning a child on every poll; a `retry` or an allowed `repair` re-claims the
-task, so its next block is triaged again. Every
+`triage` keeps `skip`, `defer`, `escalate`, a refused `repair`, and an accepted
+`tooling` from spawning a child on every poll; a `retry` or an allowed `repair`
+re-claims the task, so its next block is triaged again. Every
 verdict and triage stdout is appended to the task's attempt log, or to
 `<task>-triage.log` in the queue logs directory when no attempt log exists.
 
