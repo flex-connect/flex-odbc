@@ -718,7 +718,10 @@ pre-registered DSN; the `E2E tests` job provisions one with
 
 The DLL query tier over gRPC runs inside `abi-test` against the same default
 build; gRPC is the only transport, so it needs no separate job or
-feature-scoped cache. The Rust harness suite covers mutual TLS against the mock
+feature-scoped cache. The local gate runs the same tier: `scripts/test.ps1`
+invokes the shared `scripts/abi-query-tier.ps1` in both parallel and sequential
+modes, so the CI and local harness argument lists cannot drift. The Rust harness
+suite covers mutual TLS against the mock
 sidecar, and the C# and Java sample suites cover it in their own sample jobs, so
 there is no separate mTLS job. All Rust jobs share one
 `Windows-cargo-<Cargo.lock>` cache; `build` saves it and the other jobs restore

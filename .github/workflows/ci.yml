@@ -310,10 +310,9 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
-          $PSNativeCommandUseErrorActionPreference = $true
-          & "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" `
-              --dll "${{ github.workspace }}\artifacts\flex_odbc_test.dll" --queries --case customer_types
-          if ($LASTEXITCODE -ne 0) { throw "the DLL query tier failed" }
+          .\scripts\abi-query-tier.ps1 `
+              -Harness "${{ github.workspace }}\target\debug\flex-odbc-test-harness.exe" `
+              -Dll "${{ github.workspace }}\artifacts\flex_odbc_test.dll"
 
       - name: Check for pre-existing ODBC registrations
         shell: pwsh
