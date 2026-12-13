@@ -56,13 +56,13 @@ they are conflict-free. The queue proposer emits `touches` for every task, and
 
 ## Idle watching
 
-A lane runner with no runnable task does not exit. It sleeps 30 seconds,
+A lane runner with no runnable task does not exit. It sleeps 10 seconds,
 re-reads the queue, and claims the next task that becomes runnable — a
 dependency reaching `done`, a `-SetLane` move into the lane, an `-Unblock`, or
 a task `scripts/queue-control.ps1` adds. It logs the lane's own counts (not the whole queue)
 whenever done, blocked, pending, or running changes, so the idle line stays
 short and a change is never missed. When the lane has nothing running, the line
-ends with `checking every 30 seconds`. `-Once` runs at most one task and exits;
+ends with `checking every 10 seconds`. `-Once` runs at most one task and exits;
 use `-StopAfterCurrent` or `-GracefullyStop`, the lane sentinel, or Ctrl+C to
 stop a lane without abandoning work (see
 [Graceful stop and draining](#graceful-stop-and-draining)).
@@ -505,13 +505,13 @@ registration-plus-watch worst case is `2 x n` minutes:
    run appears; on expiry the task fails with
    `CI checks did not register for PR #<pr> within <n> minute(s)`;
 2. **completion** — a fresh `n`-minute budget bounds
-   `gh pr checks <pr> --watch --interval 30`; then `gh pr view <pr> --json
+   `gh pr checks <pr> --watch --interval 10`; then `gh pr view <pr> --json
    statusCheckRollup` decides, and only an `Ok` rollup is merged. A timed-out
    watch is logged and is not treated as success by itself.
 
 The rollup is the final verdict. A check that is still `IN_PROGRESS` or
 `QUEUED` when the completion budget expires is pending, not failed: the runner
-keeps polling the rollup every 30 seconds under a hard cap of **one more**
+keeps polling the rollup every 10 seconds under a hard cap of **one more**
 `n`-minute budget. Only a `COMPLETED` check with a non-success conclusion (or a
 StatusContext `ERROR`/`FAILURE`) is a failure. If checks are still pending at
 the hard cap, the task records `checks-failed` naming the pending checks and

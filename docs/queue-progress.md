@@ -4,7 +4,7 @@
 can only read that process's stdout when it exits, so a task that runs for an
 hour shows nothing until it finishes. Progress is therefore published through
 the task record: the architect appends an event after each step, and the
-runner's 15-second poll prints every new event with a timestamp.
+runner's 10-second poll prints every new event with a timestamp.
 
 ## Contract
 
@@ -221,14 +221,14 @@ sets `finished_at`, and appends a `done` progress event.
 
 ## Idle watching
 
-A lane runner that finds nothing runnable does not exit. It sleeps 30 seconds,
+A lane runner that finds nothing runnable does not exit. It sleeps 10 seconds,
 re-reads the shared queue, and claims the next
 task that becomes runnable — a dependency reaching `done`, a `-SetLane` move
 into the lane, an `-Unblock`, or a task `scripts/queue-control.ps1` adds. It logs only its own lane's counts, not the whole queue, and only
 when one of them changes:
 
 ```text
-[10:04:12] lane 1 idle: 12 done, 1 blocked, 3 pending, 0 running (check depends_on or attempts); checking every 30 seconds
+[10:04:12] lane 1 idle: 12 done, 1 blocked, 3 pending, 0 running (check depends_on or attempts); checking every 10 seconds
 [10:05:42] lane 1 idle: 12 done, 1 blocked, 3 pending, 1 running (check depends_on or attempts)
 ```
 
@@ -239,7 +239,7 @@ poll prints nothing. While the lane has nothing running, the line then appends
 is running there is nothing to poll for and that suffix is omitted. Stop a lane
 with `-StopAfterCurrent`, `-GracefullyStop`, the lane sentinel, Ctrl+C, or
 TaskStop. `-Once` prints the idle line once, without the trailing
-`checking every 30 seconds`, and exits.
+`checking every 10 seconds`, and exits.
 
 ## Timing report
 
