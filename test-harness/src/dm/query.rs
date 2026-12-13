@@ -5,9 +5,9 @@
 //! `SQLGetData`, plus NULL handling and character/wide truncation. The row
 //! oracle is the checked-in query baseline, compared with
 //! [`compare_rows`](crate::query_baselines::compare_rows). The `--dm` tier
-//! reads ANSI text only, so it skips a case whose expected rows contain a NULL
-//! cell and a case tagged `readAs: wchar`; the dedicated NULL probe and the
-//! host query tier (which honors `readAs`) still cover them.
+//! reads each case with its `readAs` C target (`SQL_C_CHAR` or `SQL_C_WCHAR`)
+//! through the ANSI `SQLGetData` entrypoint, so it skips only a case whose
+//! expected rows contain a NULL cell; the dedicated NULL probe covers that.
 
 use flex_odbc::odbc::convert::types::{
     SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
@@ -82,15 +82,13 @@ fn has_null_cell(case: &QueryCase) -> bool {
         .any(|row| row.iter().any(Option::is_none))
 }
 
-/// Why the ANSI-text `--dm` coverage cannot run a case, if it cannot.
+/// Why the `--dm` coverage cannot run a case, if it cannot.
 ///
-/// A NULL cell has no text, and a `wchar` case is read through `SQL_C_WCHAR`;
-/// the host query tier reads both with the case's `readAs` mode.
+/// A NULL cell has no text to read; the dedicated NULL probe covers that. Every
+/// other case runs with its own `readAs` C target, ANSI or wide.
 fn dm_skip_reason(case: &QueryCase) -> Option<&'static str> {
     if has_null_cell(case) {
         Some("expected rows contain NULL cells")
-    } else if case.read_as == ReadMode::Wchar {
-        Some("the case reads wide text; the --dm tier reads ANSI text")
     } else {
         None
     }
@@ -313,7 +311,7 @@ fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Resu
     }
 
     let step = format!("SQLGetData({})", case.name);
-    let rows = read_text_rows(manager, &stmt, expected, case.expected.len())?;
+    let rows = read_rows(manager, &stmt, expected, case.expected.len(), case.read_as)?;
     let expected_rows = expected_text_rows(case)?;
     compare_rows(&rows, &expected_rows, case.ordered)
         .map_err(|error| Failure::mismatch(&step, error))?;
@@ -852,12 +850,14 @@ fn check_timestamp_binding(
     Ok(())
 }
 
-/// Every text row, reading each column with the part-read loop.
-fn read_text_rows(
+/// Every row, reading each column with the case's `readAs` C target and the
+/// matching part-read loop.
+fn read_rows(
     manager: &DriverManager,
     stmt: &Statement<'_>,
     columns: usize,
     max_rows: usize,
+    read_as: ReadMode,
 ) -> Result<Vec<Vec<String>>, Failure> {
     let mut rows = Vec::new();
     loop {
@@ -879,7 +879,13 @@ fn read_text_rows(
         let mut row = Vec::with_capacity(columns);
         for column in 1..=columns {
             let column = u16::try_from(column).unwrap_or(u16::MAX);
-            row.push(read_column_text(manager, stmt.handle, column)?.0);
+            let text = match read_as {
+                ReadMode::Char => read_column_text(manager, stmt.handle, column)?.0,
+                ReadMode::Wchar => {
+                    read_column_wide_parts(manager, stmt.handle, column, VALUE_BUFFER_LENGTH)?.0
+                }
+            };
+            row.push(text);
         }
         rows.push(row);
         if rows.len() > max_rows {
@@ -1252,13 +1258,10 @@ mod tests {
     }
 
     #[test]
-    fn coverage_skips_cases_the_ansi_text_tier_cannot_read() {
+    fn coverage_skips_only_cases_with_null_cells() {
         let mut wide = case("wide", "select name from customers", &["name"]);
         wide.read_as = ReadMode::Wchar;
-        assert_eq!(
-            dm_skip_reason(&wide),
-            Some("the case reads wide text; the --dm tier reads ANSI text")
-        );
+        assert_eq!(dm_skip_reason(&wide), None);
 
         let mut null = case("null", "select cast(null as int) as value", &["value"]);
         null.expected = vec![vec![None]];
