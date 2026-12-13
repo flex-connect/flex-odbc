@@ -273,7 +273,15 @@ $script:TriageEnabled = -not [bool]$NoTriageOnBlock
 # merged tree fails to build or test gets at most one architect repair,
 # independent of `conflict_repair_attempts`.
 $script:ArchitectRepairLimit = 1
+# A delivery-stage block whose failure is in the queue runner's own tooling
+# queues at most one fix/ task, independent of the architect and conflict
+# repair budgets.
+$script:ToolingRepairLimit = 1
+$script:ReloadCheckPending = $false
 $RepoRoot = Split-Path -Parent $PSScriptRoot
+$script:PrimaryRoot = Split-Path -Parent $PSScriptRoot
+$script:RunnerScriptPath = $PSCommandPath
+$script:RunnerScriptHash = (Get-FileHash -LiteralPath $script:RunnerScriptPath -Algorithm SHA256).Hash
 # Resolve against the caller's PowerShell location, not the process working
 # directory (where the shell was started), so a relative -QueuePath works.
 # .NET's GetFullPath uses the process CWD and would resolve
@@ -1107,6 +1115,156 @@ function Get-ArchitectRepairCount($Task) {
     @($Task.progress | Where-Object { [string]$_.event -eq 'architect-repair' }).Count
 }
 
+# Tooling repairs are counted only from `tooling-fix-queued` events on the
+# blocked task. The fix task itself is the repair.
+function Get-ToolingRepairCount($Task) {
+    if (-not $Task.PSObject.Properties['progress'] -or -not $Task.progress) { return 0 }
+    @($Task.progress | Where-Object { [string]$_.event -eq 'tooling-fix-queued' }).Count
+}
+
+# Empty string means a tooling fix is allowed; otherwise a one-line refusal.
+# Only a delivery-stage block with budget left, no substantive spec/baseline/
+# protocol evidence, and no change to the dismissal policy qualifies.
+function Get-ToolingRepairRefusal($Task, $Verdict) {
+    if ([string]$Task.stage -notin @('reviewed', 'pr_open')) {
+        return ('not a delivery-stage block (stage {0})' -f $Task.stage)
+    }
+    # A tooling fix that itself fails delivery must not queue another one.
+    if ($Task.PSObject.Properties['tooling_fix_for'] -and $Task.tooling_fix_for) {
+        return ('the task is itself a tooling fix for {0}' -f $Task.tooling_fix_for)
+    }
+    $prior = Get-ToolingRepairCount $Task
+    if ($prior -ge $script:ToolingRepairLimit) {
+        return ('tooling repair budget spent ({0}/{1})' -f $prior, $script:ToolingRepairLimit)
+    }
+    $texts = @()
+    if ($Task.last_error) { $texts += [string]$Task.last_error }
+    if ($Verdict) {
+        if ($Verdict.PSObject.Properties['Reason'] -and $Verdict.Reason) { $texts += [string]$Verdict.Reason }
+        if ($Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { $texts += [string]$Verdict.Evidence }
+    }
+    $text = ($texts -join ' ')
+    foreach ($pattern in @(
+            'test-data/expected/',
+            'function-baselines\.json',
+            'query-baselines\.json',
+            'docs/test-specs/',
+            '(^|[^a-z])proto/',
+            'CodeQL dismissal',
+            'standing approval')) {
+        if ($text -match $pattern) {
+            return ('substantive item in the evidence: {0}' -f $pattern)
+        }
+    }
+    ''
+}
+
+function Get-ToolingFixSlug([string]$TaskId) {
+    $slug = ($TaskId.ToLowerInvariant() -replace '[^a-z0-9]+', '-').Trim('-')
+    if (-not $slug) { return 'task' }
+    if ($slug.Length -gt 40) { $slug = $slug.Substring(0, 40).Trim('-') }
+    $slug
+}
+
+# Builds the fix/ task that a `tooling` verdict appends to the queue. It carries
+# tooling_fix_for, so delivery resets the blocked task once the fix merges.
+function New-ToolingFixTask($BlockedTask, $Verdict, [int]$Lane) {
+    $n = (Get-ToolingRepairCount $BlockedTask) + 1
+    $slug = Get-ToolingFixSlug ([string]$BlockedTask.id)
+    $errorText = [string]$BlockedTask.last_error
+    $evidence = if ($Verdict -and $Verdict.PSObject.Properties['Evidence'] -and $Verdict.Evidence) { [string]$Verdict.Evidence } else { '(none)' }
+    $goal = @"
+The queue runner failed while delivering task '$($BlockedTask.id)' with:
+$errorText
+
+Triage evidence: $evidence
+
+This is tooling, not an ODBC function: skip the tester and fixture stages.
+Fix the mechanical defect, add a regression self-test, run the self-tests and
+the gate, then checkpoint reviewed.
+
+Scope:
+- Change only scripts/ (the queue runner and its helpers) and docs.
+- Add or extend a regression case under .\scripts\queue-runner.ps1 -SelfTestTooling
+  (or -SelfTestTriage when the defect is in triage routing).
+- Run the matching self-tests and .\scripts\gate.ps1.
+- Do not change ODBC behavior, tests, expectations, test-data/expected/,
+  tools/sqlserver-baseline/, docs/test-specs/, proto/, sdk/, samples/, or
+  test-harness/.
+- Do not change the gate, the CodeQL dismissal policy, its allowlist, or the
+  standing approval text. If the fix needs any of those, stop and report the
+  conflict instead of implementing it.
+"@
+    [pscustomobject]@{
+        id              = ('tooling-fix-{0}-{1}' -f $slug, $n)
+        title           = ('Tooling: repair the queue runner failure blocking {0}' -f $BlockedTask.id)
+        phase           = 0
+        goal            = $goal
+        reference_url   = ''
+        spec            = 'docs/queue-lanes.md'
+        branch          = ('fix/tooling-{0}-{1}' -f $slug, $n)
+        depends_on      = @()
+        queue           = $Lane
+        touches         = @('scripts/', 'docs/')
+        status          = 'pending'
+        stage           = 'fixture'
+        pr              = $null
+        attempts        = 0
+        claimed_by_pid  = $null
+        last_error      = $null
+        progress        = @()
+        notes           = ''
+        claimed_at      = $null
+        tooling_fix_for = [string]$BlockedTask.id
+    }
+}
+
+# A tooling fix may change only scripts/ and docs/. An empty list is refused:
+# a diff that cannot be read must not merge.
+function Test-ToolingFixDiff([string[]]$Paths) {
+    $items = @($Paths | Where-Object { $_ } | ForEach-Object { ([string]$_).Trim() -replace '\\', '/' })
+    if ($items.Count -eq 0) { return $false }
+    foreach ($path in $items) {
+        if ($path -notmatch '^(scripts|docs)/') { return $false }
+    }
+    $true
+}
+
+# A changed runner script reloads in place only when the primary checkout is
+# clean and on main; otherwise the lane needs an operator restart.
+function Get-RunnerReloadDecision([string]$BeforeHash, [string]$AfterHash, [string]$PrimaryBranch, [bool]$PrimaryDirty) {
+    if ($BeforeHash -eq $AfterHash) { return 'none' }
+    if ($PrimaryBranch -ne 'main' -or $PrimaryDirty) { return 'restart' }
+    'reload'
+}
+
+# Pulls the primary checkout's main branch after a tooling fix and reports
+# whether the runner script changed. A dirty primary or another branch is not
+# touched: the lane logs that a restart is required instead.
+function Update-RunnerScript {
+    $primary = $script:PrimaryRoot
+    $branch = ([string](& git -C $primary rev-parse --abbrev-ref HEAD 2>$null)).Trim()
+    $dirty = @(& git -C $primary status --porcelain 2>$null | Where-Object { $_ }).Count -gt 0
+    if ($branch -ne 'main' -or $dirty) {
+        $state = if ($dirty) { 'dirty' } else { "on '$branch'" }
+        Write-Stamped ('lane {0}: runner update pending but the primary checkout is {1}; restart the lane to load it' -f $QueueNumber, $state)
+        return $false
+    }
+    & git -C $primary fetch origin --quiet 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $before = $script:RunnerScriptHash
+    & git -C $primary pull --ff-only --quiet 2>$null | Out-Null
+    if ($LASTEXITCODE -ne 0) { return $false }
+    $after = (Get-FileHash -LiteralPath $script:RunnerScriptPath -Algorithm SHA256).Hash
+    $decision = Get-RunnerReloadDecision $before $after 'main' $false
+    $script:RunnerScriptHash = $after
+    if ($decision -eq 'reload') {
+        Write-Stamped ('lane {0}: runner script updated; reloading' -f $QueueNumber)
+        return $true
+    }
+    $false
+}
+
 # A triage `repair` routes the task back through the normal claim and architect
 # run: status pending, stage implemented, plus one trailing `architect-repair`
 # event. Scan progress from the end; the first of the lifecycle events decides.
@@ -1291,7 +1449,7 @@ function ConvertFrom-TriageVerdict([string]$Text) {
     try { $obj = $json | ConvertFrom-Json } catch { return $null }
     if ($null -eq $obj -or -not $obj.PSObject.Properties['action']) { return $null }
     $action = ([string]$obj.action).Trim().ToLowerInvariant()
-    if ($action -notin @('retry', 'skip', 'defer', 'escalate', 'repair')) { return $null }
+    if ($action -notin @('retry', 'skip', 'defer', 'escalate', 'repair', 'tooling')) { return $null }
     $reason = if ($obj.PSObject.Properties['reason']) { [string]$obj.reason } else { '' }
     $evidence = if ($obj.PSObject.Properties['evidence']) { [string]$obj.evidence } else { '' }
     [pscustomobject]@{ Action = $action; Reason = $reason; Evidence = $evidence }
@@ -1351,7 +1509,7 @@ kill processes or start long builds. Inspect the material below and decide the
 next action.
 
 Return strict JSON only, with no prose and no code fence:
-{"action":"retry|skip|defer|escalate|repair","reason":"one line","evidence":"short"}
+{"action":"retry|skip|defer|escalate|repair|tooling","reason":"one line","evidence":"short"}
 
 Meaning:
 - retry: the block is a transient or fixable environment problem AND a replay
@@ -1368,6 +1526,13 @@ Meaning:
   retry for transient or mechanical problems and escalate or defer for a
   substantive spec, baseline, or protocol conflict. The runner allows one
   architect repair per task.
+- tooling: the delivery-stage block is in the queue runner's own tooling
+  (scripts/queue-runner.ps1 or its helpers), not in the task's driver code, and
+  a minimal mechanical fix can resolve it. Name the failing script, function,
+  and error in evidence. The runner queues one fix/ task for the lane architect
+  and keeps this task blocked until that fix merges. Use escalate when the fix
+  would change tests, expectations, baselines, specs, the gate, or the CodeQL
+  dismissal policy.
 - skip: the task should stay blocked; its reason is recorded and it does not
   satisfy dependents.
 - defer: the issue is real but must be recorded in docs/deferred.md first.
@@ -1461,6 +1626,23 @@ function Invoke-TriageVerdict([string]$TaskId, $Verdict, [string]$LogPath) {
                 } else {
                     $task.status = 'blocked'
                     $task.last_error = 'triage escalate: architect repair refused: {0}' -f $refusal
+                    $detail = $task.last_error
+                }
+            }
+            'tooling' {
+                $refusal = Get-ToolingRepairRefusal $task $Verdict
+                if (-not $refusal) {
+                    $fix = New-ToolingFixTask $task $Verdict (Get-TaskLane $task)
+                    if (-not (Find-Task $queue $fix.id)) {
+                        $queue.tasks = @($queue.tasks) + $fix
+                    }
+                    $task.status = 'blocked'
+                    $detail = 'triage tooling: fix queued as {0}' -f $fix.id
+                    $task.last_error = $detail
+                    Add-TaskProgressEvent $task 'tooling-fix-queued' $detail
+                } else {
+                    $task.status = 'blocked'
+                    $task.last_error = 'triage escalate: tooling repair refused: {0}' -f $refusal
                     $detail = $task.last_error
                 }
             }
@@ -2905,6 +3087,21 @@ Generated by the task queue.
                 }
             }
 
+            if ($task.PSObject.Properties['tooling_fix_for'] -and $task.tooling_fix_for) {
+                $changed = @(gh pr diff $prNumber --name-only 2>$null | ForEach-Object { ([string]$_).Trim() } | Where-Object { $_ })
+                if (-not (Test-ToolingFixDiff $changed)) {
+                    $outside = @($changed | Where-Object { (([string]$_).Trim() -replace '\\', '/') -notmatch '^(scripts|docs)/' })
+                    $why = if ($changed.Count -eq 0) { 'the changed-file list could not be read' } else { 'paths outside scripts/ and docs/: ' + ($outside -join ', ') }
+                    throw ('tooling fix PR #{0} refused: {1}' -f $prNumber, $why)
+                }
+                $diffText = @(gh pr diff $prNumber 2>$null) -join "`n"
+                foreach ($pattern in @('dismissibleRules =', 'standing operator approval of 2026-12-12')) {
+                    if ($diffText -match [regex]::Escape($pattern)) {
+                        throw ('tooling fix PR #{0} refused: it changes the CodeQL dismissal policy ({1})' -f $prNumber, $pattern)
+                    }
+                }
+            }
+
             $mergeOutput = @(gh pr merge $prNumber --squash --delete-branch 2>&1)
             if ($LASTEXITCODE -ne 0) {
                 $text = (@($mergeOutput) | Where-Object { $_ }) -join ' '
@@ -2931,6 +3128,18 @@ Generated by the task queue.
                 $current.claimed_by_pid = $null
                 $current | Add-Member -NotePropertyName finished_at -NotePropertyValue (Get-UtcNow) -Force
                 Add-TaskProgressEvent $current 'merged' $detail
+                if ($current.PSObject.Properties['tooling_fix_for'] -and $current.tooling_fix_for) {
+                    $origin = Find-Task $queue ([string]$current.tooling_fix_for)
+                    if ($origin -and $origin.status -eq 'blocked') {
+                        $origin.status = 'pending'
+                        $origin.attempts = 0
+                        $origin.claimed_at = $null
+                        $origin.claimed_by_pid = $null
+                        $origin.last_error = $null
+                        Add-TaskProgressEvent $origin 'tooling-fix-merged' ('tooling fix {0} merged in PR #{1}; retrying' -f $current.id, $prNumber)
+                    }
+                    $script:ReloadCheckPending = $true
+                }
                 Save-Queue $queue
             }
         } finally {
@@ -2951,7 +3160,8 @@ Generated by the task queue.
                 # A failed merge-conflict repair is substantive, not a
                 # transient CI flake: block it now and let triage decide.
                 $conflictFailure = $message -match '^merge conflict repair failed for PR #\d+'
-                if ($conflictFailure -or [int]$current.attempts -ge (Get-MaxAttempts $queue)) {
+                $toolingFailure = $message -match '^tooling fix PR #\d+ refused'
+                if ($conflictFailure -or $toolingFailure -or [int]$current.attempts -ge (Get-MaxAttempts $queue)) {
                     $current.status = 'blocked'
                 } else {
                     $current.status = 'pending'
@@ -4781,6 +4991,28 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual (Get-CodeQlAlertDismissUrl 42) 'repos/{owner}/{repo}/code-scanning/alerts/42' 'delivery-codeql-dismissal' 'the dismissal URL keeps the gh placeholders and appends the alert number'
     Write-Host 'PASS delivery-codeql-dismissal'
 
+    # --- tooling-repair helpers -------------------------------------------
+    Assert-TlTrue (Test-ToolingFixDiff @('scripts/queue-runner.ps1', 'docs/queue-lanes.md')) 'tooling-repair' 'scripts and docs are in scope'
+    Assert-TlTrue (-not (Test-ToolingFixDiff @('sdk/abi-tests/tests/statement.rs'))) 'tooling-repair' 'sdk paths are refused'
+    Assert-TlTrue (-not (Test-ToolingFixDiff @('scripts/queue-runner.ps1', 'proto/driver.proto'))) 'tooling-repair' 'one outside path refuses the set'
+    Assert-TlTrue (-not (Test-ToolingFixDiff @())) 'tooling-repair' 'an unreadable diff is refused'
+
+    Assert-TlEqual (Get-RunnerReloadDecision 'a' 'a' 'main' $false) 'none' 'tooling-repair' 'an unchanged script does not reload'
+    Assert-TlEqual (Get-RunnerReloadDecision 'a' 'b' 'main' $false) 'reload' 'tooling-repair' 'a changed script reloads on clean main'
+    Assert-TlEqual (Get-RunnerReloadDecision 'a' 'b' 'fix/x' $false) 'restart' 'tooling-repair' 'another primary branch needs a restart'
+    Assert-TlEqual (Get-RunnerReloadDecision 'a' 'b' 'main' $true) 'restart' 'tooling-repair' 'a dirty primary needs a restart'
+
+    $fix = New-ToolingFixTask ([pscustomobject]@{ id = 'demo-task'; last_error = 'Error formatting a string near offset 7' }) ([pscustomobject]@{ Reason = 'runner crash'; Evidence = 'scripts/queue-runner.ps1:1863' }) 1
+    Assert-TlEqual $fix.id 'tooling-fix-demo-task-1' 'tooling-repair' 'the fix task id is deterministic'
+    Assert-TlEqual $fix.branch 'fix/tooling-demo-task-1' 'tooling-repair' 'the fix task uses a fix/ branch'
+    Assert-TlEqual $fix.queue 1 'tooling-repair' 'the fix task keeps the lane'
+    Assert-TlEqual $fix.status 'pending' 'tooling-repair' 'the fix task is pending'
+    Assert-TlEqual $fix.stage 'fixture' 'tooling-repair' 'the fix task starts at fixture'
+    Assert-TlTrue ($null -eq (Get-TaskBranchError $fix.branch)) 'tooling-repair' 'the fix branch passes the branch gate'
+    Assert-TlTrue ([string]$fix.goal -like '*Error formatting a string near offset 7*') 'tooling-repair' 'the goal carries the error'
+    Assert-TlTrue ([string]$fix.goal -like '*CodeQL dismissal policy*') 'tooling-repair' 'the goal forbids policy changes'
+    Write-Host 'PASS tooling-repair-helpers'
+
 }
 
 # Deterministic drain cases: the pure decision and the lane-scoped sentinel
@@ -5001,8 +5233,74 @@ function Invoke-TriageSelfTests {
     Assert-TrEqual (Get-ArchitectRepairCount $record) 0 'triage-repair-routing' 'a non-delivery refusal spends no budget'
     Write-Host 'PASS triage-repair-routing'
 
+    # --- triage-tooling-routing --------------------------------------------
+    function Invoke-ToolingTriageCase($Fields, $VerdictFields) {
+        $dir = Join-Path $script:RepoRoot ('target\selftest-tooling-' + [guid]::NewGuid().ToString('N'))
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        $queuePath = Join-Path $dir 'tasks.json'
+        @{ updated_at = (Get-UtcNow); tasks = @([pscustomobject]$Fields) } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath $queuePath -Encoding utf8
+        $savedQueuePath = $script:QueuePath
+        $savedLogPath = $script:LogPath
+        try {
+            $script:QueuePath = $queuePath
+            $script:LogPath = ''
+            Invoke-TriageVerdict ([string]$Fields.id) ([pscustomobject]$VerdictFields) ''
+            $queue = Read-Queue
+            [pscustomobject]@{ Task = (Find-Task $queue ([string]$Fields.id)); Queue = $queue }
+        } finally {
+            $script:QueuePath = $savedQueuePath
+            $script:LogPath = $savedLogPath
+            Remove-Item -LiteralPath $dir -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool1'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1
+        last_error = 'delivery failed: Error formatting a string near offset 7'
+    } @{ Action = 'tooling'; Reason = 'runner format crash'; Evidence = 'scripts/queue-runner.ps1:1863 -f {owner}' }
+    Assert-TrEqual ([string]$case.Task.status) 'blocked' 'triage-tooling' 'the blocked task stays blocked'
+    Assert-TrTrue ([string]$case.Task.last_error -like 'triage tooling: fix queued as tooling-fix-tool1-1') 'triage-tooling' 'the fix is named in last_error'
+    $fix = @($case.Queue.tasks | Where-Object { $_.id -eq 'tooling-fix-tool1-1' })
+    Assert-TrEqual $fix.Count 1 'triage-tooling' 'one fix task is queued'
+    Assert-TrEqual ([string]$fix[0].status) 'pending' 'triage-tooling' 'the fix task is pending'
+    Assert-TrEqual ([string]$fix[0].branch) 'fix/tooling-tool1-1' 'triage-tooling' 'the fix task uses a fix/ branch'
+    Assert-TrEqual ([string]$fix[0].tooling_fix_for) 'tool1' 'triage-tooling' 'the fix task records its origin'
+    Assert-TrEqual (@($case.Task.progress | Where-Object { [string]$_.event -eq 'tooling-fix-queued' }).Count) 1 'triage-tooling' 'one queued event is recorded'
+    Assert-TrEqual (@($case.Task.progress | Where-Object { [string]$_.event -eq 'triage' }).Count) 1 'triage-tooling' 'the triage verdict settles'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool2'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+        progress = @([pscustomobject]@{ at = 't'; event = 'tooling-fix-queued'; detail = 'triage tooling: fix queued as tooling-fix-tool2-1' })
+    } @{ Action = 'tooling'; Reason = 'crash again'; Evidence = 'scripts/queue-runner.ps1' }
+    Assert-TrTrue ([string]$case.Task.last_error -like 'triage escalate: tooling repair refused: *budget*') 'triage-tooling' 'a spent budget refuses the repair'
+    Assert-TrEqual (@($case.Queue.tasks | Where-Object { $_.id -like 'tooling-fix-tool2-*' }).Count) 0 'triage-tooling' 'no second fix task is queued'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool3'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'fix needs a new baseline'; Evidence = 'test-data/expected/function-baselines.json' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*substantive item*') 'triage-tooling' 'substantive evidence is refused'
+    Assert-TrEqual (@($case.Queue.tasks).Count) 1 'triage-tooling' 'a refused repair queues nothing'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool4'; status = 'blocked'; stage = 'fixture'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'runner crash'
+    } @{ Action = 'tooling'; Reason = 'crash'; Evidence = 'scripts/queue-runner.ps1' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*not a delivery-stage*') 'triage-tooling' 'a non-delivery stage is refused'
+
+    $case = Invoke-ToolingTriageCase @{
+        id = 'tool5'; status = 'blocked'; stage = 'pr_open'; attempts = 1
+        claimed_at = $null; claimed_by_pid = $null; queue = 1; last_error = 'tooling fix PR #9 refused: paths outside scripts/ and docs/: sdk/x.rs'
+        tooling_fix_for = 'tool1'
+    } @{ Action = 'tooling'; Reason = 'guardrail refused'; Evidence = 'scripts/queue-runner.ps1' }
+    Assert-TrTrue ([string]$case.Task.last_error -like '*itself a tooling fix*') 'triage-tooling' 'a tooling fix cannot queue another tooling fix'
+    Assert-TrEqual (@($case.Queue.tasks).Count) 1 'triage-tooling' 'no recursive fix task is queued'
+    Write-Host 'PASS triage-tooling-routing'
+
     # --- verdict-parsing ---------------------------------------------------
-    foreach ($action in @('retry', 'skip', 'defer', 'escalate', 'repair')) {
+    foreach ($action in @('retry', 'skip', 'defer', 'escalate', 'repair', 'tooling')) {
         $parsed = ConvertFrom-TriageVerdict ('{"action":"' + $action + '","reason":"r","evidence":"e"}')
         Assert-TrEqual $parsed.Action $action 'verdict-parsing' ('valid action ' + $action)
         Assert-TrEqual $parsed.Reason 'r' 'verdict-parsing' 'reason is carried'
@@ -5239,6 +5537,20 @@ try {
         if ($decision -eq 'exit') {
             Write-Stamped ("lane {0} drained; exiting" -f $QueueNumber)
             break
+        }
+
+        # A merged tooling fix changes the script on disk. Reload in place so
+        # the lane picks it up without an operator restart; a primary checkout
+        # that is dirty or on another branch only logs that a restart is due.
+        if ($script:ReloadCheckPending) {
+            $script:ReloadCheckPending = $false
+            if (Update-RunnerScript) {
+                $reloadParams = @{ QueueNumber = $QueueNumber; QueuePath = $QueuePath }
+                if ($script:ClaudePath) { $reloadParams.ClaudePath = $script:ClaudePath }
+                if (-not $script:TriageEnabled) { $reloadParams.NoTriageOnBlock = $true }
+                & $script:RunnerScriptPath @reloadParams
+                break
+            }
         }
 
         if ($script:TriageEnabled) {

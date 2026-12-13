@@ -37,9 +37,10 @@ use flex_odbc_test_support::{
 
 use crate::query_baselines::data_dir;
 use crate::{
-    DriverApi, DriverMode, Expectations, LifecycleConfig, function_baseline_replay,
-    function_baselines, parameter_baseline_replay, parameter_baselines, query_baseline_replay,
-    query_baselines, run_ok_path,
+    DriverApi, DriverMode, Expectations, LifecycleConfig, SQL_ATTR_ODBC_VERSION, SQL_HANDLE_DBC,
+    SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NTS, SQL_OV_ODBC3, SQL_SUCCESS, SQLHANDLE, SQLINTEGER,
+    SQLLEN, function_baseline_replay, function_baselines, parameter_baseline_replay,
+    parameter_baselines, query_baseline_replay, query_baselines, run_ok_path,
 };
 
 /// The protocol version the envelope carries (ADR 0007; no bump for gRPC).
@@ -341,6 +342,44 @@ pub fn wait_for_live(server: &GrpcServer, expected: usize) {
 // Stub sessions
 // -------------------------------------------------------------------------
 
+/// The SQL dialect a stub advertises in its hello reply.
+///
+/// `Normalized` advertises `supports_normalized_sql: true`; `Raw` and `Absent`
+/// both leave it `false` (a proto3 `bool` has no wire presence), with `Absent`
+/// modeling a pre-capability version-1 sidecar.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SqlDialect {
+    Raw,
+    Normalized,
+    Absent,
+}
+
+impl SqlDialect {
+    /// Parse the CLI spelling; returns `None` for an unknown value.
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "raw" => Some(Self::Raw),
+            "normalized" => Some(Self::Normalized),
+            "absent" => Some(Self::Absent),
+            _ => None,
+        }
+    }
+
+    /// The CLI spelling.
+    pub fn as_str(&self) -> &'static str {
+        match self {
+            Self::Raw => "raw",
+            Self::Normalized => "normalized",
+            Self::Absent => "absent",
+        }
+    }
+}
+
+/// The probe and its normalized wire text: the frozen golden pair
+/// `top_and_bracket_compose`.
+const DIALECT_PROBE: &str = "SELECT TOP 2 [a] FROM [t]";
+const DIALECT_PROBE_NORMALIZED: &str = "SELECT \"a\" FROM \"t\" FETCH FIRST 2 ROWS ONLY";
+
 /// The envelope calls a stub mode can target.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StubCall {
@@ -418,9 +457,29 @@ struct StubState {
     action: Mutex<Option<StubAction>>,
     /// A `has_more` first page for the `ExecDirect` reply, so a `Fetch` follows.
     exec_direct_result: Option<OperationResponse>,
+    /// The `supports_normalized_sql` bit the hello reply advertises.
+    supports_normalized_sql: bool,
+    /// Every `ExecDirect` query the stub received, shared with its `QueryCapture`.
+    exec_direct_queries: Arc<Mutex<Vec<String>>>,
 }
 
 impl StubState {
+    fn new(action: Option<StubAction>, exec_direct_result: Option<OperationResponse>) -> Self {
+        Self {
+            action: Mutex::new(action),
+            exec_direct_result,
+            supports_normalized_sql: false,
+            exec_direct_queries: Arc::new(Mutex::new(Vec::new())),
+        }
+    }
+
+    fn record_exec_direct(&self, query: &str) {
+        self.exec_direct_queries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .push(query.to_owned());
+    }
+
     fn take(&self, call: StubCall) -> Option<StubAction> {
         let mut action = self
             .action
@@ -437,6 +496,22 @@ impl StubState {
     }
 }
 
+/// A dump of the `ExecDirect` queries a [`StubFactory::dialect`] stub received.
+#[derive(Clone)]
+pub struct QueryCapture {
+    queries: Arc<Mutex<Vec<String>>>,
+}
+
+impl QueryCapture {
+    /// Every `exec_direct` query the stub has received so far, in order.
+    pub fn exec_direct_queries(&self) -> Vec<String> {
+        self.queries
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .clone()
+    }
+}
+
 /// A session factory whose replies are canned; at most one injected fault.
 pub struct StubFactory {
     state: Arc<StubState>,
@@ -447,12 +522,25 @@ impl StubFactory {
         Self::with_action(None)
     }
 
+    /// A stub that advertises `dialect` in its hello reply and records every
+    /// `exec_direct` query, answering success.
+    pub fn dialect(dialect: SqlDialect) -> (Self, QueryCapture) {
+        let mut state = StubState::new(None, None);
+        state.supports_normalized_sql = dialect == SqlDialect::Normalized;
+        let capture = QueryCapture {
+            queries: Arc::clone(&state.exec_direct_queries),
+        };
+        (
+            Self {
+                state: Arc::new(state),
+            },
+            capture,
+        )
+    }
+
     fn with_action(action: Option<StubAction>) -> Self {
         Self {
-            state: Arc::new(StubState {
-                action: Mutex::new(action),
-                exec_direct_result: None,
-            }),
+            state: Arc::new(StubState::new(action, None)),
         }
     }
 
@@ -499,19 +587,19 @@ impl StubFactory {
         let (started_tx, started_rx) = std::sync::mpsc::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
         let factory = Self {
-            state: Arc::new(StubState {
-                action: Mutex::new(Some(StubAction::Block {
+            state: Arc::new(StubState::new(
+                Some(StubAction::Block {
                     target: StubCall::Fetch,
                     started: started_tx,
                     release: release_rx,
-                })),
-                exec_direct_result: Some(OperationResponse {
+                }),
+                Some(OperationResponse {
                     success: true,
                     result: Some(result),
                     page: Some(page),
                     ..Default::default()
                 }),
-            }),
+            )),
         };
         (
             factory,
@@ -562,6 +650,9 @@ impl SessionHandler for StubSession {
     fn call(&mut self, request: Request) -> SessionReply {
         let call = StubCall::of(&request.body);
         let action = call.and_then(|call| self.state.take(call));
+        if let Some(request::Body::ExecDirect(exec_direct)) = &request.body {
+            self.state.record_exec_direct(&exec_direct.query);
+        }
 
         let mut request_id = request.request_id;
         let mut body = match call {
@@ -578,7 +669,7 @@ impl SessionHandler for StubSession {
                 supports_integrated_auth: false,
                 supports_bookmarks: false,
                 supports_set_pos: false,
-                supports_normalized_sql: false,
+                supports_normalized_sql: self.state.supports_normalized_sql,
                 unimplemented_functions: Vec::new(),
             }),
             Some(StubCall::AllocConnect) => response::Body::Operation(OperationResponse {
@@ -930,6 +1021,117 @@ pub fn run_cli(
             Ok(false)
         }
     }
+}
+
+/// Run one `--sql-dialect` wave: an in-process stub advertises `dialect`,
+/// the driver executes the probe once, and the captured wire query must equal
+/// the frozen golden text. Every handle is freed best-effort before returning.
+pub fn run_dialect_wave(mode: &DriverMode, dialect: SqlDialect) -> Result<(), String> {
+    let wave = dialect.as_str();
+    let expected = match dialect {
+        SqlDialect::Normalized => DIALECT_PROBE_NORMALIZED,
+        SqlDialect::Raw | SqlDialect::Absent => DIALECT_PROBE,
+    };
+
+    let pki = Pki::generate();
+    let (stub, capture) = StubFactory::dialect(dialect);
+    let server = GrpcServer::start(server_config(&pki, Some(LOOPBACK_TOKEN), None), stub);
+    let config = GrpcConfig::for_mode(
+        mode,
+        server.local_addr(),
+        GrpcConfigOptions {
+            ca_pem: &pki.server_cert,
+            token: Some(LOOPBACK_TOKEN),
+            client: None,
+        },
+    )
+    .map_err(|error| {
+        format!("the {wave} dialect wave could not install the driver config: {error}")
+    })?;
+    let driver = mode
+        .driver()
+        .map_err(|error| format!("the {wave} dialect wave could not create the driver: {error}"))?;
+
+    let mut env: Option<SQLHANDLE> = None;
+    let mut dbc: Option<SQLHANDLE> = None;
+    let mut stmt: Option<SQLHANDLE> = None;
+    let result = (|| -> Result<(), String> {
+        let (return_code, env_handle) = driver.alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut());
+        if return_code != SQL_SUCCESS || env_handle.is_null() {
+            return Err(format!(
+                "the {wave} dialect wave could not allocate an environment ({return_code})"
+            ));
+        }
+        env = Some(env_handle);
+        let return_code =
+            driver.set_env_attr(env_handle, SQL_ATTR_ODBC_VERSION, SQL_OV_ODBC3 as SQLLEN);
+        if return_code != SQL_SUCCESS {
+            return Err(format!(
+                "the {wave} dialect wave could not set SQL_ATTR_ODBC_VERSION ({return_code})"
+            ));
+        }
+
+        let (return_code, dbc_handle) = driver.alloc_handle(SQL_HANDLE_DBC, env_handle);
+        if return_code != SQL_SUCCESS || dbc_handle.is_null() {
+            return Err(format!(
+                "the {wave} dialect wave could not allocate a connection ({return_code})"
+            ));
+        }
+        dbc = Some(dbc_handle);
+
+        let mut input = b"DSN=grpc;\0".to_vec();
+        let mut output = [0u8; 128];
+        let (return_code, _) = driver.driver_connect(dbc_handle, &mut input, &mut output);
+        if return_code != SQL_SUCCESS {
+            return Err(format!(
+                "the {wave} dialect wave could not connect ({return_code}): {}",
+                driver.diagnostics(SQL_HANDLE_DBC, dbc_handle)
+            ));
+        }
+
+        let (return_code, stmt_handle) = driver.alloc_handle(SQL_HANDLE_STMT, dbc_handle);
+        if return_code != SQL_SUCCESS || stmt_handle.is_null() {
+            return Err(format!(
+                "the {wave} dialect wave could not allocate a statement ({return_code})"
+            ));
+        }
+        stmt = Some(stmt_handle);
+
+        let mut text = DIALECT_PROBE.as_bytes().to_vec();
+        text.push(0);
+        let return_code = driver.exec_direct(
+            stmt_handle,
+            Some(text.as_mut_slice()),
+            SQL_NTS as SQLINTEGER,
+        );
+        if return_code != SQL_SUCCESS {
+            return Err(format!(
+                "the {wave} dialect wave's SQLExecDirect returned {return_code}: {}",
+                driver.diagnostics(SQL_HANDLE_STMT, stmt_handle)
+            ));
+        }
+
+        let queries = capture.exec_direct_queries();
+        if queries.len() != 1 || queries[0] != expected {
+            return Err(format!(
+                "the {wave} dialect wave sent {queries:?}, expected exactly [{expected:?}]"
+            ));
+        }
+        Ok(())
+    })();
+
+    if let Some(handle) = stmt {
+        let _ = driver.free_handle(SQL_HANDLE_STMT, handle);
+    }
+    if let Some(handle) = dbc {
+        let _ = driver.free_handle(SQL_HANDLE_DBC, handle);
+    }
+    if let Some(handle) = env {
+        let _ = driver.free_handle(SQL_HANDLE_ENV, handle);
+    }
+    drop(server);
+    drop(config);
+    result
 }
 
 /// Print one parameter tier result per case and return the failure count.

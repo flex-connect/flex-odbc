@@ -804,3 +804,410 @@ cargo test -q -p flex-odbc --lib sql_normalize::mappings -- --test-threads=1
 - No `PENDING_REPLAY`, `REQUIRED_SCENARIOS`, or baseline-tool change: the
   fixture commit adds no runtime assertion until the coder lands the mapping
   module, so it is green by construction.
+
+## Host wiring (task `0-host-sql-normalizer-wiring`)
+
+This section is the fixture for task `0-host-sql-normalizer-wiring`, the gated
+wiring of the composed mapping normalizer into the six SQL-bearing
+entrypoints: `SQLExecDirect`, `SQLExecDirectW`, `SQLPrepare`, `SQLPrepareW`,
+`SQLNativeSql`, and `SQLNativeSqlW`. The normalizer, the capability accessor
+(`handles::Environment::supports_normalized_sql()`, set from
+`HelloResponse.supports_normalized_sql`), and ADR 0017 §1/§2/§4 are already on
+`origin/main`; this task adds no normalizer behavior and no mapping. It is
+spec-only: no SQL Server capture, no `function-baselines.json`,
+`query-baselines.json`, or CSV change, no `REQUIRED_SCENARIOS`, no
+`PENDING_REPLAY`, and no new golden JSON.
+
+The Composition subsection above already fixes that the wiring calls one
+normalizer per width — `normalize_ansi` for the ANSI exports and
+`normalize_units` for the wide exports — and not a scanner followed by a
+separate mapping pass. This section fixes only where and when each entrypoint
+calls it.
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17
+
+The Reference digest above is reused by pointer and is unchanged; it was
+re-verified against that page for this task (Returns, the full SQLSTATE table,
+and the argument rules are identical). Nothing is duplicated here and nothing
+is missing: the wiring adds no argument rule and no SQLSTATE. The page leaves
+the transformation to the driver — `SQLNativeSql` "returns the SQL string as
+modified by the driver" — so ADR 0017 §1/§2 defines the normalization and §4
+fixes the returned text. `SQLExecDirect`, `SQLExecDirectW`, `SQLPrepare`, and
+`SQLPrepareW` change no text semantics or diagnostics in the reference; their
+existing host SQLSTATEs and validation order stay exactly as the ODBC behavior
+rule documents them.
+
+### Wiring rules (normative)
+
+- **Call site and order.** Each of the six exports normalizes inside its
+  existing `guard_with_handle` closure after every handle, connection-state,
+  pointer, and length validation and after the application text is read to its
+  validated extent, and before any request is built (`SQLExecDirect`/`W`,
+  `SQLPrepare`/`W`) or any output is measured or written (`SQLNativeSql`/`W`).
+  Exactly one normalizer call per invocation. A validation that already fails
+  keeps its current SQLSTATE and is never normalized.
+- **Gate.** `Environment::supports_normalized_sql()` decides. False — including
+  a host-only environment with no channel — forwards and returns the
+  application text byte-for-byte (wide: unit-for-unit): today's behavior and
+  SQLSTATEs, unchanged. All six entrypoints still require an open connection
+  first; `08003` and the other existing failures are unchanged and
+  normalization is never reached for them.
+- **ANSI.** `SQLExecDirect`, `SQLPrepare`, and `SQLNativeSql` pass the validated
+  `CP_ACP` byte extent to `normalize_ansi` and continue with the normalized
+  bytes (decoded to the existing `String` for the request, or written as the
+  ANSI output). Do not normalize UTF-8 bytes.
+- **Wide.** `SQLExecDirectW`, `SQLPrepareW`, and `SQLNativeSqlW` pass the
+  validated `[u16]` extent to `normalize_units`, before the existing lossy
+  UTF-8 conversion that builds the request. That conversion is otherwise
+  unchanged: a lone surrogate in ExecDirectW/PrepareW text still becomes the
+  replacement character on the wire, as today. `SQLNativeSqlW` returns units
+  with no UTF-8 round trip, so a lone surrogate survives end to end.
+- **ExecDirect.** Normalize before the data-at-execution split in the shared
+  direct-execute path, so the text retained for the final `SQLParamData`
+  execution is the normalized text. The split itself, the parameter snapshot,
+  and every parameter-conversion SQLSTATE are unchanged.
+- **Prepare.** The statement's retained prepared text is the normalized text;
+  `?` marker positions are preserved, so `SQLNumParams` reports the same count
+  and `SQLDescribeParam` (which carries no text) is unchanged. The open-cursor
+  `24000` gate and the validation order are unchanged: the gate runs before any
+  request, and normalization adds no request.
+- **NativeSql.** The returned text is exactly the text the host would put on
+  the wire: normalized when the bit was advertised, raw otherwise. A null
+  `OutStatementText`, `TextLength2Ptr`, `BufferLength`, and the `01004`
+  truncation warning are all measured on the returned (normalized) text, in
+  today's units — ANSI bytes, wide `SQLWCHAR` units. Normalization can change
+  the length (a `{d '...'}` escape grows by one byte; a plain `TOP n` grows by
+  the appended clause), so a buffer that fit the raw text can truncate the
+  normalized text.
+- **No new SQLSTATE.** The composed normalizer is conservative and never
+  rejects, so it cannot fail a call. Every existing diagnostic, including the
+  truncation `01004`, keeps its trigger and message.
+- **Exactly once.** Do not normalize the retained prepared text again at
+  `SQLExecute`, the retained direct text at `SQLParamData`, or the NativeSql
+  output a second time.
+
+### Scenarios
+
+One line per scenario. All are ABI tests in
+`sdk/abi-tests/tests/statement.rs`; none is a `ScenarioDefinition` and none is
+a capture. The capability-present cases use
+`with_mock_env("", &[("MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL", "1")], ...)`
+(the empty mode selects no mock fault mode); the absent cases omit that
+variable, so the mock's default `false` applies. The present cases observe the
+wire text through `MOCK_SIDECAR_REPORT`: the existing
+`prepare <c> <s> <query>` line and the single-statement `exec_direct` line,
+which this task extends with the query as its trailing field —
+`exec_direct <c> <s> static_cursor=<bool> row_limit=<n> <query>` — an approved
+additive test-observability change in the mock. NativeSql is host-local, so its
+scenarios assert the returned buffer and that the report gained no data-request
+line.
+
+- `exec_direct_capability_absent_forwards_raw_text` - `SQLExecDirect` with the bit absent sends the application bytes unchanged.
+- `exec_direct_normalizes_before_the_wire` - `SQLExecDirect` with the bit present sends the normalized `TOP` text.
+- `exec_direct_w_capability_absent_forwards_raw_text` - `SQLExecDirectW` with the bit absent sends the application units unchanged.
+- `exec_direct_w_normalizes_before_the_wire` - `SQLExecDirectW` with the bit present sends the normalized bracketed-identifier text.
+- `exec_direct_data_at_execution_retains_normalized_text` - with the bit present, the text retained across the data-at-execution split and sent on the final `SQLParamData` is normalized, not the application text.
+- `prepare_capability_absent_forwards_raw_text` - `SQLPrepare` with the bit absent sends the application bytes unchanged.
+- `prepare_normalizes_before_the_wire` - `SQLPrepare` with the bit present sends the normalized `{d '...'}` text.
+- `prepare_marker_count_unchanged_after_normalization` - normalization preserves `?` positions, so a prepared `UPDATE ... ? ... ?` reports the same `SQLNumParams` count.
+- `prepare_w_capability_absent_forwards_raw_text` - `SQLPrepareW` with the bit absent sends the application units unchanged.
+- `prepare_w_normalizes_before_the_wire` - `SQLPrepareW` with the bit present sends the normalized `{fn CONVERT}` text.
+- `native_sql_capability_absent_returns_raw_text` - `SQLNativeSql` with the bit absent returns the CP_ACP application text and its length and sends nothing.
+- `native_sql_returns_normalized_text` - `SQLNativeSql` with the bit present returns the normalized CP_ACP text, keeps a non-ASCII round trip, and measures `TextLength2Ptr`, `01004` truncation, and a null `OutStatementText` on the normalized text.
+- `native_sql_w_capability_absent_returns_raw_units` - `SQLNativeSqlW` with the bit absent returns the application units and their unit length.
+- `native_sql_w_returns_normalized_units` - `SQLNativeSqlW` with the bit present returns normalized units, preserves a lone surrogate end to end, and measures the unit count and `01004` truncation on the normalized units.
+
+### Expected outcomes
+
+Every row returns `SQL_SUCCESS` except where noted, and no row changes a
+SQLSTATE. `<D800>` is the single code unit `0xD800`. `<c>` and `<s>` are the
+mock's connection and statement ids, which the assertions do not pin. CP_ACP
+text is encoded and decoded with `flex_odbc::platform::encode_ansi` /
+`decode_ansi` (the `flex_odbc` dev-dependency) on both sides, never
+hand-written, so the non-ASCII assertion stays code-page portable.
+
+| Scenario | API | Bit | Input ↦ observed text |
+|---|---|---|---|
+| `exec_direct_capability_absent_forwards_raw_text` | SQLExecDirect | absent | `SELECT TOP 3 a FROM t` ↦ wire query `SELECT TOP 3 a FROM t` |
+| `exec_direct_normalizes_before_the_wire` | SQLExecDirect | present | `SELECT TOP 3 a FROM t` ↦ wire query `SELECT a FROM t FETCH FIRST 3 ROWS ONLY` |
+| `exec_direct_w_capability_absent_forwards_raw_text` | SQLExecDirectW | absent | `SELECT [col] FROM [t]` ↦ wire query `SELECT [col] FROM [t]` |
+| `exec_direct_w_normalizes_before_the_wire` | SQLExecDirectW | present | `SELECT [col] FROM [t]` ↦ wire query `SELECT "col" FROM "t"` |
+| `exec_direct_data_at_execution_retains_normalized_text` | SQLExecDirect | present | `SELECT [name] FROM [customers] WHERE customer_id = ?` with a data-at-execution `SQL_C_CHAR` value `1` ↦ `SQL_NEED_DATA`, `SQL_NEED_DATA`, `SQL_SUCCESS`; no `exec_direct` line before the final `SQLParamData`, then one line whose query is `SELECT "name" FROM "customers" WHERE customer_id = '1'` (the mock substitutes a text literal) |
+| `prepare_capability_absent_forwards_raw_text` | SQLPrepare | absent | `SELECT {d '2020-01-31'} FROM t` ↦ `prepare <c> <s> SELECT {d '2020-01-31'} FROM t` |
+| `prepare_normalizes_before_the_wire` | SQLPrepare | present | `SELECT {d '2020-01-31'} FROM t` ↦ `prepare <c> <s> SELECT DATE '2020-01-31' FROM t` |
+| `prepare_marker_count_unchanged_after_normalization` | SQLPrepare | present | `UPDATE [t] SET [a] = ? WHERE [b] = ?` ↦ `prepare <c> <s> UPDATE "t" SET "a" = ? WHERE "b" = ?`; `SQLNumParams` reports 2 |
+| `prepare_w_capability_absent_forwards_raw_text` | SQLPrepareW | absent | `SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t` ↦ `prepare <c> <s> SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t` |
+| `prepare_w_normalizes_before_the_wire` | SQLPrepareW | present | `SELECT {fn CONVERT(c, SQL_INTEGER)} FROM t` ↦ `prepare <c> <s> SELECT CAST(c AS INTEGER) FROM t` |
+| `native_sql_capability_absent_returns_raw_text` | SQLNativeSql | absent | CP_ACP `SELECT [café], 'naïve €' FROM t` ↦ identical bytes, `TextLength2Ptr` = input byte length, no report line |
+| `native_sql_returns_normalized_text` | SQLNativeSql | present | CP_ACP `SELECT [café], 'naïve €' FROM t` ↦ CP_ACP `SELECT "café", 'naïve €' FROM t`, `TextLength2Ptr` = normalized byte length, no report line |
+| `native_sql_returns_normalized_text` (truncation) | SQLNativeSql | present | same input, `BufferLength` one byte below the normalized length ↦ `SQL_SUCCESS_WITH_INFO`/`01004`, `BufferLength - 1` bytes plus NUL written, `TextLength2Ptr` = full normalized byte length |
+| `native_sql_returns_normalized_text` (null out) | SQLNativeSql | present | same input, null `OutStatementText`, negative `BufferLength` ↦ `SQL_SUCCESS`, `TextLength2Ptr` = full normalized byte length, nothing written |
+| `native_sql_w_capability_absent_returns_raw_units` | SQLNativeSqlW | absent | units `SELECT [<D800>a] FROM t` (18 units) ↦ same 18 units, `TextLength2Ptr` 18 |
+| `native_sql_w_returns_normalized_units` | SQLNativeSqlW | present | units `SELECT [<D800>a] FROM t` ↦ 18 units `SELECT "<D800>a" FROM t` with `<D800>` at index 8, `TextLength2Ptr` 18 |
+| `native_sql_w_returns_normalized_units` (truncation) | SQLNativeSqlW | present | same input, `BufferLength` 10 units ↦ `SQL_SUCCESS_WITH_INFO`/`01004`, first 9 units plus NUL written, `TextLength2Ptr` 18 |
+
+All other assertions are the entrypoints' today's behavior, unchanged: the
+`HY009` null-text and `HY090` bad-length checks run before normalization, a
+disconnected connection keeps its current code, and the Prepare open-cursor
+`24000` gate posts no request and no normalizer call.
+
+### Fixture and acceptance
+
+This task is the spec only. The fixture commit adds no test and no golden file:
+no `test-data/` change, no SQL Server capture, no
+`tools/sqlserver-baseline/` scenario, no `REQUIRED_SCENARIOS`, no
+`PENDING_REPLAY`, and no new JSON. The coder adds the scenarios as ABI tests in
+`sdk/abi-tests/tests/statement.rs` and makes the one-line mock change above;
+`MOCK_SIDECAR_SUPPORTS_NORMALIZED_SQL` already exists and is not a fixture
+change.
+
+The ABI tests that assert raw passthrough today stay valid and unchanged
+because they run without the bit: `native_sql_through_the_dll`,
+`native_sql_w_through_the_dll`, `exec_direct_w_through_the_dll`,
+`prepare_through_the_dll`, `prepare_w_through_the_dll`, and
+`data_at_execution_through_the_dll` all exercise the capability-absent branch.
+
+**Acceptance commands** (PowerShell, from the repository root):
+
+```powershell
+cargo build -p flex-odbc-test-harness
+cargo build --release -p flex-odbc
+cargo test -q -p flex-odbc-abi-tests --test statement -- --test-threads=1
+```
+
+The ABI package is `flex-odbc-abi-tests` (test target `statement`), and those
+tests load `target\release\flex_odbc.dll`; a debug-only build leaves the old
+release DLL in place and would exercise the unwired host.
+
+### Replay plan
+
+- `DriverApi` methods needed: none beyond the ABI symbols the tests resolve
+  directly — `SQLAllocHandle`, `SQLFreeHandle`, `SQLSetEnvAttr`,
+  `SQLDriverConnect`, `SQLDisconnect`, `SQLBindParameter`, `SQLExecDirect`/`W`,
+  `SQLPrepare`/`W`, `SQLNativeSql`/`W`, `SQLParamData`, `SQLPutData`,
+  `SQLNumParams`, and `SQLGetDiagRec`.
+- Replay test location and scenario filter: `sdk/abi-tests/tests/statement.rs`,
+  run with `--test statement`; the harness replay runner is not involved.
+- Classification: every scenario is an ABI test of host behavior, so `replay`
+  and `portability` do not apply (`n/a`). They are not flex/portable
+  `ScenarioDefinition`s, never enter `function-baselines.json`, and are never
+  captured. There is no `PENDING_REPLAY` entry and none is removed.
+- Assertions: exact text equality on the report line's trailing query field and
+  on the returned buffer; return codes exactly as above; no `match` fields.
+  Each scenario's outcome: the six absent-bit rows assert the unchanged raw
+  path, so they pass with or without the wiring; the eight present-bit rows
+  (including the data-at-execution and marker-count rows) are green only after
+  the coder lands the wiring. The fixture commit itself is green by
+  construction because it adds no assertion.
+
+### Conflicts / pending
+
+- No capture conflict: no SQL Server capture is involved, and the reference
+  explicitly leaves the transformation to the driver ("as modified by the
+  driver"), so ADR 0017 is the sole normative source for what normalization
+  does. No deviation is recorded in `docs/deferred.md`.
+- The raw branch and the capability bit are temporary: ADR 0017 §7 stage 2
+  removes them once no capability-absent sidecar ships, an owner decision
+  already tracked in `docs/deferred.md`; it is not this task.
+- Deliberately out of scope: `SQLExecDirectW`/`SQLPrepareW` wire text stays
+  lossy for a lone surrogate because the existing UTF-8 conversion is
+  unchanged; only `SQLNativeSqlW` carries units end to end.
+
+## Harness dual dialect modes (task `0-normalized-dual-mode`)
+
+This section is the fixture for task `0-normalized-dual-mode`, stage 1 of ADR
+0017 §7. The host wiring (task `0-host-sql-normalizer-wiring`) already
+normalizes SQL before the wire when the connected sidecar advertised
+`HelloResponse.supports_normalized_sql`, and forwards raw bytes when the bit is
+absent. This task adds per-wave capability control to the
+`flex-odbc-test-harness` CLI and proves both dialect modes end to end: the
+driver under test (`--library` or `--dll`) executes one probe statement against
+a harness-owned, in-process recording stub gRPC server whose hello reply
+advertises the wave's capability.
+
+The probe is the frozen golden pair `top_and_bracket_compose` from
+`test-data/expected/sql-normalization.json`; it exercises the bracket rewrite
+and the `TOP` rewrite in one statement. This fixture adds no golden case.
+
+### Normative sources
+
+- `docs/adr/0017-host-sql-normalization.md` §1 (capability-negotiated
+  normalization) and §7 stage 1 (raw and normalized dual-mode runs).
+- `docs/test-specs/phase-0/sidecar-capabilities.md` (the
+  `supports_normalized_sql` hello capability the stub advertises).
+- `test-data/expected/sql-normalization.json` `mappings.cases`
+  `top_and_bracket_compose` (the probe and its normalized text).
+- The "Host wiring" section above (the gated entrypoint behavior the waves
+  observe).
+
+### Reference
+
+- https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlnativesql-function?view=sql-server-ver17
+
+### Reference digest
+
+Re-fetched once for this task and unchanged from the engine section's digest,
+which this section reuses by pointer for its sixteen-row **SQLSTATE** table and
+its **Argument rules**. The statements this task relies on, verbatim:
+
+- **Summary.** SQLNativeSql returns the SQL string as modified by the driver.
+  SQLNativeSql does not execute the SQL statement.
+- **Returns.** SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_ERROR, or
+  SQL_INVALID_HANDLE.
+- *InStatementText* [Input] SQL text string to be translated.
+
+No entrypoint behavior changes: the dialect waves drive `SQLExecDirect`, add no
+Returns value and no SQLSTATE, and assert only the query text that reaches the
+wire. The reference leaves that text to the driver ("as modified by the
+driver"), so ADR 0017 §1/§2 fixes what "normalized" text is.
+
+### CLI contract
+
+`flex-odbc-test-harness` gains `--sql-dialect <raw|normalized|absent>`,
+repeatable; each occurrence is one wave, and the waves run in argument order.
+Each wave:
+
+1. Starts a fresh, harness-owned, in-process recording stub gRPC server with
+   the same TLS/PKI and `GrpcConfig::for_mode` machinery the CLI already uses.
+   Its `HelloResponse` advertisement is:
+   - `normalized`: `supports_normalized_sql: true`;
+   - `raw`: `supports_normalized_sql` explicitly `false`;
+   - `absent`: the field left at its proto3 default (wire-identical to
+     `false`), modeling a pre-capability version-1 sidecar.
+2. Connects through the selected driver, allocates one statement, and executes
+   exactly one probe with `SQLExecDirect` (see the wire table).
+3. Asserts the stub received exactly one `ExecDirectRequest` whose `query`
+   equals the expected text and that `SQLExecDirect` returned `SQL_SUCCESS`.
+4. Prints `PASS  dialect <mode>`; on failure `FAIL  dialect <mode>` plus an
+   indented reason. The run prints `      <n> passed, <m> failed` like the other
+   tiers, and exits non-zero when any wave fails.
+
+Validation (each is a distinct usage error naming the conflicting flag):
+
+- `--sql-dialect` with an unknown value is an error naming `raw`,
+  `normalized`, and `absent`.
+- `--sql-dialect` cannot be combined with `--sidecar`, `--dm`, `--replay`,
+  `--queries`, `--parameters`, or `--allow-unsupported`: it runs only its own
+  waves, so no two driver configurations are ever alive at once.
+- `--library` / `--dll` select the driver as today; neither is required.
+
+Library API the coder provides (the fixture names it so it is not reinvented):
+
+- `flex_odbc_test_harness::grpc_conformance::SqlDialect` enum `Raw`,
+  `Normalized`, `Absent`; `SqlDialect::parse(&str) -> Option<Self>`;
+  `SqlDialect::as_str(&self) -> &'static str`.
+- `StubFactory::dialect(dialect: SqlDialect) -> (Self, QueryCapture)` — a stub
+  that records every `exec_direct` query and answers success.
+- `QueryCapture::exec_direct_queries(&self) -> Vec<String>`.
+- `grpc_conformance::run_dialect_wave(mode: &DriverMode, dialect: SqlDialect)
+  -> Result<(), String>` — the one-wave driver body, reusable from tests.
+
+### Wire assertion table
+
+| Mode | Sidecar advertisement | Probe input | Expected wire query |
+|---|---|---|---|
+| `raw` | `supports_normalized_sql: false` | `SELECT TOP 2 [a] FROM [t]` | `SELECT TOP 2 [a] FROM [t]` |
+| `absent` | field at proto3 default (decodes `false`) | `SELECT TOP 2 [a] FROM [t]` | `SELECT TOP 2 [a] FROM [t]` |
+| `normalized` | `supports_normalized_sql: true` | `SELECT TOP 2 [a] FROM [t]` | `SELECT "a" FROM "t" FETCH FIRST 2 ROWS ONLY` |
+
+The probe and its normalized text are the frozen golden pair
+`mappings.cases.top_and_bracket_compose`; a wire query that differs by any byte
+fails that wave.
+
+### Scenarios
+
+One line per test, all in `test-harness/tests/grpc_conformance.rs`.
+
+CLI validation and waves:
+
+- `cli_sql_dialect_waves_run_both_modes` - one invocation with
+  `--library --sql-dialect raw --sql-dialect normalized --sql-dialect absent`
+  exits success and prints all three `PASS  dialect <mode>` lines.
+- `cli_sql_dialect_rejects_an_unknown_mode` - `--sql-dialect maybe` fails and
+  names `raw`, `normalized`, and `absent`.
+- `cli_sql_dialect_rejects_a_sidecar_wave` - `--sidecar <mock> --sql-dialect
+  raw` fails and names `--sidecar`.
+- `cli_sql_dialect_rejects_a_golden_tier` - `--replay`, `--queries`,
+  `--parameters`, `--allow-unsupported`, and `--dm --dsn <name>` each fail with
+  `--sql-dialect` and name the conflicting flag.
+
+Library-level waves (`StubFactory::dialect` + `LibraryDriver`):
+
+- `sql_dialect_absent_bit_forwards_raw_text` - the proto3-default advertisement
+  forwards the probe verbatim.
+- `sql_dialect_raw_wave_sends_raw_text` - an explicit `false` forwards the probe
+  verbatim.
+- `sql_dialect_advertised_bit_sends_normalized_text` - `true` sends the exact
+  normalized text.
+
+### Expected outcomes
+
+Every call returns `SQL_SUCCESS`; no row changes a SQLSTATE. `<probe>` is
+`SELECT TOP 2 [a] FROM [t]`; `<normalized>` is
+`SELECT "a" FROM "t" FETCH FIRST 2 ROWS ONLY`. Each library-level test asserts
+`exec_direct_queries()` is exactly one element.
+
+| Test | Driver | Dialect | Wire query | Return |
+|---|---|---|---|---|
+| `cli_sql_dialect_waves_run_both_modes` | library | raw, normalized, absent | `<probe>`, `<normalized>`, `<probe>` | `SQL_SUCCESS` per wave |
+| `cli_sql_dialect_rejects_an_unknown_mode` | library | `maybe` | none (usage error) | n/a |
+| `cli_sql_dialect_rejects_a_sidecar_wave` | library | raw | none (usage error) | n/a |
+| `cli_sql_dialect_rejects_a_golden_tier` | library / dm | raw | none (usage error) | n/a |
+| `sql_dialect_absent_bit_forwards_raw_text` | library | absent | `<probe>` | `SQL_SUCCESS` |
+| `sql_dialect_raw_wave_sends_raw_text` | library | raw | `<probe>` | `SQL_SUCCESS` |
+| `sql_dialect_advertised_bit_sends_normalized_text` | library | normalized | `<normalized>` | `SQL_SUCCESS` |
+
+The `normalized` text is exactly the golden pair's expected value; the two raw
+rows are the probe byte for byte.
+
+### Fixture and acceptance
+
+This task adds no SQL Server capture, no `tools/sqlserver-baseline/` scenario,
+no `REQUIRED_SCENARIOS` entry, no `PENDING_REPLAY` entry, and no
+`test-data/expected/*.json` or CSV change. The mock's hello reply is unchanged;
+the in-process CSV stub behind the existing golden tiers keeps advertising
+`supports_normalized_sql: false`, so the `--replay`, `--queries`, and
+`--parameters` tiers stay raw-only. Re-keying the mock and the golden fixtures
+to the normalized dialect is the next slice, `0-normalized-dual-mode-fixtures`.
+
+The fixture commit adds only this section and the tests; it is red by
+construction until the coder lands the CLI flag, `SqlDialect`, `QueryCapture`,
+`StubFactory::dialect`, and `run_dialect_wave`.
+
+**Acceptance command.**
+
+```powershell
+cargo test -q -p flex-odbc-test-harness --test grpc_conformance -- --test-threads=1
+```
+
+### Replay plan
+
+- `DriverApi` methods needed: none beyond the existing helpers — the tests use
+  `alloc_handle`, `set_env_attr`, `driver_connect`, `exec_direct`,
+  `free_handle`, and `diagnostics`; the CLI waves reuse `run_dialect_wave`.
+- Replay test location and scenario filter:
+  `test-harness/tests/grpc_conformance.rs`; no `ScenarioDefinition` and no
+  harness replay filter is involved.
+- Classification: every scenario is a host-only SDK conformance test, so
+  `replay` / `portability` do not apply (`n/a`). None enters
+  `function-baselines.json`; none is captured.
+- `PENDING_REPLAY` entries added or removed: none.
+- Assertions: exact string equality on the captured `ExecDirectRequest.query`,
+  the exact `SQL_SUCCESS` return, and CLI text (`PASS  dialect <mode>` and the
+  conflicting flag name). No `match` fields. Each scenario's outcome: the three
+  library-level waves are green once `StubFactory::dialect` and `QueryCapture`
+  land; the four CLI scenarios are green once the flag, its validation, and the
+  wave printer land. Before that the whole test binary fails to compile, so the
+  fixture commit adds no passing assertion.
+
+### Conflicts / pending
+
+- No capture conflict and no reference ambiguity: no SQL Server capture is
+  involved, the reference leaves the wire text to the driver, and ADR 0017
+  §1/§2/§7 is the sole normative source for both dialect texts. Nothing is
+  recorded in `docs/deferred.md`.
+- Deliberately out of scope: the default flip that removes the raw branch
+  (ADR 0017 §7 stage 2) and the mock/golden rekey
+  (`0-normalized-dual-mode-fixtures`).

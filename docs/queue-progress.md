@@ -53,6 +53,8 @@ Every entry is one object:
 | `triage` | runner | a read-only triage verdict or retry-budget outcome; `detail` starts with `triage <action>` (or `triage retry budget exhausted`) |
 | `triage-invalid` | runner | a triage child timed out or returned no parseable verdict; `detail` starts with `triage invalid:`, the status is unchanged, and the task stays eligible for triage |
 | `architect-repair` | runner | a triage `repair` verdict routed a delivery-stage block back to the architect; `detail` is `architect repair <n>/<limit>: <reason>` |
+| `tooling-fix-queued` | runner | a triage `tooling` verdict queued a `fix/` hotfix task; `detail` names the fix task id and the original task stays blocked |
+| `tooling-fix-merged` | runner | a tooling hotfix merged and its original task was reset to `pending`; `detail` names the fix PR and original task id |
 | `blocked` | queue-control | `-Block` records an operator block; `detail` is `operator: <reason>` |
 | `done` | queue-control | `-Done` marks a task merged; `detail` is `marked done by operator` |
 | `merged` | runner | the squash merge succeeded |
@@ -151,7 +153,10 @@ sets `finished_at`, and appends a `done` progress event.
   fast-forward, and `merged`. A repair replays
   from the recorded remote branch tip, never the local tip, so a commit that
   exists only on the remote branch survives the leased force-push; the replay
-  must still contain every subject recorded from that remote tip.
+  must still contain every subject recorded from that remote tip. A triage
+  `tooling` verdict appends `tooling-fix-queued` to the blocked task; when the
+  queued hotfix merges, delivery records `tooling-fix-merged` on the original
+  task and resets it to `pending`.
 - Triage is on by default (`-NoTriageOnBlock` opts out). Each read-only verdict
   appends a `triage` event (`triage-invalid` when the child times out or
   returns no parseable verdict); the stdout and detail are also appended to

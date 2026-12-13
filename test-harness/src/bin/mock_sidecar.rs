@@ -3685,11 +3685,12 @@ fn exec_direct_response(
             .static_snapshots
             .remove(&(exec.connection_id, exec.statement_id));
         report_line(&format!(
-            "exec_direct {} {} static_cursor={} row_limit={}",
+            "exec_direct {} {} static_cursor={} row_limit={} {}",
             exec.connection_id,
             exec.statement_id,
             u8::from(exec.static_cursor),
-            exec.row_limit
+            exec.row_limit,
+            query
         ));
         if exec.static_cursor {
             let (snapshot, mut page) = static_snapshot(query, exec.row_limit, exec.max_rows);
