@@ -1819,6 +1819,12 @@ function Get-CodeQlDismissalDecision {
     }
 }
 
+function Get-CodeQlAlertDismissUrl([int]$Number) {
+    # gh expands {owner}/{repo}; a -f format string would parse them as format
+    # items and throw.
+    "repos/{owner}/{repo}/code-scanning/alerts/$Number"
+}
+
 # Lists this PR's open alerts, dismisses the ones the decision proves test-only,
 # and restarts the analysis. Returns $true when delivery should resume the
 # check wait; on any refusal it records a triage event and returns $false, which
@@ -1860,7 +1866,7 @@ function Invoke-CodeQlAlertDismissal {
             param($Alert)
             $reason = 'dismissed_reason=used in tests'
             $comment = 'dismissed_comment=Test-only CodeQL alert dismissed by PR delivery under the standing operator approval of 2026-12-12.'
-            $raw = @(gh api -X PATCH ("repos/{owner}/{repo}/code-scanning/alerts/{0}" -f $Alert.Number) `
+            $raw = @(gh api -X PATCH (Get-CodeQlAlertDismissUrl $Alert.Number) `
                     -f state=dismissed -f $reason -f $comment 2>&1)
             [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Message = ((@($raw) -join ' ').Trim()) }
         }
@@ -4772,6 +4778,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($null -eq (Get-CodeQlOnlyFailure @($codeQl, $other))) 'delivery-codeql-dismissal' 'more than one failure is not a CodeQL-only failure'
     $analyze = [pscustomobject]@{ __typename = 'CheckRun'; name = 'Analyze Rust'; workflowName = 'CodeQL'; status = 'COMPLETED'; conclusion = 'FAILURE' }
     Assert-TlTrue ($null -eq (Get-CodeQlOnlyFailure @($analyze))) 'delivery-codeql-dismissal' 'the CodeQL actions job is not the code-scanning check'
+    Assert-TlEqual (Get-CodeQlAlertDismissUrl 42) 'repos/{owner}/{repo}/code-scanning/alerts/42' 'delivery-codeql-dismissal' 'the dismissal URL keeps the gh placeholders and appends the alert number'
     Write-Host 'PASS delivery-codeql-dismissal'
 
 }
