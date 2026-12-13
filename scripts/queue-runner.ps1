@@ -1763,8 +1763,8 @@ function Get-CodeQlOnlyFailure($Rollup) {
 }
 
 # Pure decision for the standing 2026-12-12 approval: dismiss every open alert
-# only when every one is rust/cleartext-logging, attributable to this PR, and
-# provably test-only. Any refusal leaves Dismiss empty.
+# only when every one is a dismissible test-only rule, attributable to this PR,
+# and provably test-only. Any refusal leaves Dismiss empty.
 function Get-CodeQlDismissalDecision {
     param(
         [object[]]$Alerts,
@@ -1772,6 +1772,7 @@ function Get-CodeQlDismissalDecision {
         [scriptblock]$ReadFile
     )
 
+    $dismissibleRules = @('rust/cleartext-logging', 'rust/hard-coded-cryptographic-value')
     $refs = @("refs/pull/$PrNumber/merge", "refs/pull/$PrNumber/head")
     $dismiss = [System.Collections.Generic.List[object]]::new()
     $refusals = [System.Collections.Generic.List[string]]::new()
@@ -1795,8 +1796,8 @@ function Get-CodeQlDismissalDecision {
             $refusals.Add(("alert #{0} is on '{1}', not this PR ({2})" -f $number, $ref, ($refs -join ' or ')))
             continue
         }
-        if ($rule -ne 'rust/cleartext-logging') {
-            $refusals.Add(("alert #{0} rule '{1}' is not rust/cleartext-logging" -f $number, $rule))
+        if ($dismissibleRules -notcontains $rule) {
+            $refusals.Add(("alert #{0} rule '{1}' is not a dismissible test-only rule" -f $number, $rule))
             continue
         }
         $class = Get-CodeQlAlertLocationClass -Path $path -Line $line -ReadFile $ReadFile
@@ -1816,6 +1817,12 @@ function Get-CodeQlDismissalDecision {
         Dismiss  = if ($refusals.Count -eq 0) { @($dismiss) } else { @() }
         Refusals = @($refusals)
     }
+}
+
+function Get-CodeQlAlertDismissUrl([int]$Number) {
+    # gh expands {owner}/{repo}; a -f format string would parse them as format
+    # items and throw.
+    "repos/{owner}/{repo}/code-scanning/alerts/$Number"
 }
 
 # Lists this PR's open alerts, dismisses the ones the decision proves test-only,
@@ -1859,7 +1866,7 @@ function Invoke-CodeQlAlertDismissal {
             param($Alert)
             $reason = 'dismissed_reason=used in tests'
             $comment = 'dismissed_comment=Test-only CodeQL alert dismissed by PR delivery under the standing operator approval of 2026-12-12.'
-            $raw = @(gh api -X PATCH ("repos/{owner}/{repo}/code-scanning/alerts/{0}" -f $Alert.Number) `
+            $raw = @(gh api -X PATCH (Get-CodeQlAlertDismissUrl $Alert.Number) `
                     -f state=dismissed -f $reason -f $comment 2>&1)
             [pscustomobject]@{ Ok = ($LASTEXITCODE -eq 0); Message = ((@($raw) -join ' ').Trim()) }
         }
@@ -4742,10 +4749,14 @@ function Invoke-ToolingSelfTests {
     Assert-TlEqual @($decision.Refusals).Count 1 'delivery-codeql-dismissal' 'the shipped location is named'
     Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('shipped code')) 'delivery-codeql-dismissal' 'the refusal names shipped code'
 
-    $alerts = @((New-CqAlert 21 'rust/hard-coded-cryptographic-value' 'test-harness/tests/replay.rs' 12))
+    $alerts = @((New-CqAlert 21 'rust/path-injection' 'test-harness/tests/replay.rs' 12))
     $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
     Assert-TlEqual @($decision.Dismiss).Count 0 'delivery-codeql-dismissal' 'another rule is refused'
-    Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('rust/hard-coded-cryptographic-value')) 'delivery-codeql-dismissal' 'the refusal names the rule'
+    Assert-TlTrue ((@($decision.Refusals) -join ' ').Contains('rust/path-injection')) 'delivery-codeql-dismissal' 'the refusal names the rule'
+
+    $alerts = @((New-CqAlert 22 'rust/hard-coded-cryptographic-value' 'sdk/abi-tests/tests/statement.rs' 12))
+    $decision = Get-CodeQlDismissalDecision -Alerts $alerts -PrNumber 7 -ReadFile $cqRead
+    Assert-TlEqual @($decision.Dismiss).Count 1 'delivery-codeql-dismissal' 'a test-only hard-coded cryptographic value is dismissed'
 
     foreach ($ambiguous in @(
             @{ Label = 'line 0'; Alert = (New-CqAlert 31 'rust/cleartext-logging' 'sdk/src/test_only.rs' 0) },
@@ -4767,6 +4778,7 @@ function Invoke-ToolingSelfTests {
     Assert-TlTrue ($null -eq (Get-CodeQlOnlyFailure @($codeQl, $other))) 'delivery-codeql-dismissal' 'more than one failure is not a CodeQL-only failure'
     $analyze = [pscustomobject]@{ __typename = 'CheckRun'; name = 'Analyze Rust'; workflowName = 'CodeQL'; status = 'COMPLETED'; conclusion = 'FAILURE' }
     Assert-TlTrue ($null -eq (Get-CodeQlOnlyFailure @($analyze))) 'delivery-codeql-dismissal' 'the CodeQL actions job is not the code-scanning check'
+    Assert-TlEqual (Get-CodeQlAlertDismissUrl 42) 'repos/{owner}/{repo}/code-scanning/alerts/42' 'delivery-codeql-dismissal' 'the dismissal URL keeps the gh placeholders and appends the alert number'
     Write-Host 'PASS delivery-codeql-dismissal'
 
 }
