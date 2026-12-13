@@ -58,9 +58,10 @@ see `docs/deferred.md`.
 
 PR delivery auto-dismisses test-only `rust/cleartext-logging` and
 `rust/hard-coded-cryptographic-value` alerts under the standing operator
-approval of 2026-12-12 (see `docs/queue-lanes.md`). Every other rule and every
-shipped-code location still requires human triage: the classifier refuses the
-whole set when any alert is another rule, outside
-`test-harness/tests/` or `sdk/abi-tests/tests/`, not inside an enclosing
-`#[cfg(test)]` module, or not attributable to the PR. A test is never weakened
-to silence the scanner.
+approval of 2026-12-12, plus the 2026-12-13 perf-tool false positive
+(`rust/cleartext-logging` at `tools/perf/src/lib.rs`, reason `false positive`)
+(see `docs/queue-lanes.md`). Every other rule and every shipped-code location
+still requires human triage: the classifier refuses the whole set when any
+alert is another rule, outside `test-harness/tests/` or
+`sdk/abi-tests/tests/`, not inside an enclosing `#[cfg(test)]` module, or not
+attributable to the PR. A test is never weakened to silence the scanner.
