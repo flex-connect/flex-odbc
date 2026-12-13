@@ -2,7 +2,7 @@ name: Dependabot auto-merge
 
 # Distinguish this run from the other workflows on the same commit; see
 # ci.yml for why the default run name is ambiguous.
-run-name: "Dependabot auto-merge · ${{ github.event.pull_request.number && format('#{0}', github.event.pull_request.number) || github.ref_name }}"
+run-name: "${{ github.workflow }}"
 
 # `dependabot.yml` ignores major bumps, so every Dependabot pull request is a
 # minor or patch update that is meant to land without a human. This enables

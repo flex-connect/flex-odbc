@@ -751,10 +751,10 @@ counts as code, so a workflow change still runs the full suite.
 
 GitHub otherwise titles every run of a commit with that commit's message, so
 the runs one pull request starts are indistinguishable in the Actions list.
-Each workflow sets `run-name` to its own name followed by the pull request
-number, or the branch on push and schedule. The commit message is not used:
-its multi-line body renders as an oversized title, and its conventional
-scope (`CI:`, `Host:`) reads like a second workflow name.
+Each workflow sets `run-name` to its own name. The Actions list already shows
+the pull request, branch, and commit beside the run, so appending any of them
+would repeat a column, and the commit message's multi-line body or its
+conventional scope (`CI:`, `Host:`) makes a misleading title on its own.
 
 Dependency updates are automated. `.github/dependabot.yml` groups minor and
 patch updates per ecosystem and ignores major bumps, which need code changes

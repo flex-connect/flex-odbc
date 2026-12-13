@@ -2,7 +2,7 @@ name: Fuzz
 
 # Distinguish this run from the other workflows on the same commit; see
 # ci.yml for why the default run name is ambiguous.
-run-name: "Fuzz · ${{ github.ref_name }}"
+run-name: "${{ github.workflow }}"
 
 # Not a pull-request gate: a fuzzer that runs per PR adds minutes and can fail
 # on an unrelated input. The sweep is weekly and manual.

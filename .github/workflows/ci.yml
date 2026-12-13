@@ -2,11 +2,10 @@ name: CI
 
 # GitHub names a run after the head commit message by default, so every
 # workflow a pull request starts shows the same title in the Actions list.
-# Prefix the workflow's own name, then the pull request number, or the
-# branch on push and schedule. The commit message is not used: its body
-# renders as an oversized title, and its conventional scope ('CI:',
-# 'Host:') reads like a second workflow name.
-run-name: "CI · ${{ github.event.pull_request.number && format('#{0}', github.event.pull_request.number) || github.ref_name }}"
+# Name the run after the workflow alone: the list already shows the pull
+# request, branch, and commit beside it, and the commit body or its scope
+# ('CI:') only adds an oversized or misleading second line.
+run-name: "${{ github.workflow }}"
 
 on:
   push:
