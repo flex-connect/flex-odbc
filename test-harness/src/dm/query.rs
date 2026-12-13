@@ -230,13 +230,16 @@ fn check_case(manager: &DriverManager, dbc: SQLHANDLE, case: &QueryCase) -> Resu
         manager.exec_direct(handle, case.sql.as_bytes()),
     )?;
 
+    // A successful execute caches 0 for an empty initial page (a zero-row
+    // SELECT) and -1 for a non-empty SELECT.
     let step = format!("SQLRowCount({})", case.name);
     let (return_code, count) = manager.row_count(handle);
     expect_pass(manager, &step, handle, return_code)?;
-    if count != -1 {
+    let expected_count = if case.expected.is_empty() { 0 } else { -1 };
+    if count != expected_count {
         return Err(Failure::mismatch(
             &step,
-            format!("expected -1, got {count}"),
+            format!("expected {expected_count}, got {count}"),
         ));
     }
 
