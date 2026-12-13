@@ -30,11 +30,14 @@ Driver Manager through `odbc32.dll` (the opt-in `--dm` flow).
 
 ### 1. One tool, one driver
 
-Add a Rust benchmark crate (working name `flex-odbc-perf`, at `tools/perf`,
-excluded from the root workspace as `fuzz` is) that links the SDK crate for
-the in-process mode and loads the built DLL with
+Add a Rust benchmark crate (`flex-odbc-perf`, at `tools/perf`) that links the
+SDK crate for the in-process mode and loads the built DLL with
 `libloading` for the export path, and drives the Driver Manager with
-`odbc32` when asked.
+`odbc32` when asked. The crate is a workspace member so
+`cargo run -p flex-odbc-perf` works from the repository root, but it stays out
+of the default gates: `scripts/gate.ps1`, both `cargo test --workspace`
+invocations in `scripts/test.ps1`, and the CI `rust` job's clippy pass pass
+`--exclude flex-odbc-perf`, and CI builds and tests the crate explicitly.
 
 Targets and transports are orthogonal:
 
@@ -88,8 +91,12 @@ is the sample.
 The gated metric is p95 per phase. Throughput is reported and compared, not
 gated. The tool's `--compare <baseline.json>` compares against a baseline with
 a matching machine tag, and the script's `-Enforce` switch makes the run exit
-non-zero when a phase's p95 is more than 30% slower than the baseline. The tolerance is 30% to absorb runner jitter and is
-tightened only after the promotion criteria in §5 are met.
+non-zero when a phase's p95 exceeds the baseline by more than the tolerance.
+The initial enforced tolerance is a deliberately loose **50% p95**, provisional
+and carried in the baseline file so each machine tag tightens independently. It
+is tightened from the observed run-to-run spread once at least a dozen matched
+machine-tag runs exist; the CI `perf` job is the authoritative gate, and local
+runs are report-only by default and never tune the CI baselines.
 
 The machine tag records at least the OS build, CPU model, logical core count,
 RAM, rustc version, cargo profile, and, for `--dm`, the Driver Manager version
@@ -116,16 +123,22 @@ non-zero. The gate uses `--dll --local`.
 
 The CI `perf` job starts non-required and is promoted to a required check only
 after 20 consecutive green enforced runs across at least two runner images.
-The nightly Driver Manager run stays reported, not gated; whether it ever
-gates is an owner decision recorded in `docs/deferred.md`, together with the
-promotion and any tolerance change.
+The nightly Driver Manager run is not permanently report-only: it may be
+promoted to a gate under the same evidence-based rule once its machine tag
+(including the Driver Manager version and driver registration) matches across
+20 consecutive green enforced nightly runs. Until promoted, DM numbers are
+reported and compared only. The nightly DM job (`0-perf-dm`) is scheduled as
+part of the follow-on Java epic after the starters and the SDK/harness chain;
+it is not built by the core benchmark task.
 
 ### 6. Dependency policy
 
 The benchmark adds no native dependency to the workspace. It uses the existing
 SDK, `libloading`, and `odbc32`. The mock bench mode is test-only.
-`tools/perf` is excluded from the root workspace, as `fuzz` is, so the default
-clippy and test gates do not build it; CI builds it explicitly.
+`tools/perf` is a workspace member, but the default clippy and test gates do
+not build it: `scripts/gate.ps1`, both `cargo test --workspace` invocations in
+`scripts/test.ps1`, and the CI `rust` job's clippy pass exclude it. CI builds
+and tests it explicitly.
 
 ### 7. Driver Manager provisioning
 
@@ -147,7 +160,8 @@ stable:
   still non-required and failures are visible in the report.
 - **Stage 3 — required.** After 20 consecutive green enforced runs across at
   least two runner images, the job is promoted to a required check. Promotion
-  is an owner decision recorded in `docs/deferred.md`.
+  is an owner decision recorded in `docs/deferred.md`; the evidence rule and
+  the 50% provisional tolerance are fixed in §4 and §5.
 - **Baseline updates.** A scheduled job may open a baseline-refresh PR; a
   reviewer approves the numbers and machine tag, and `main` is never committed
   to directly. The gate always compares against the merge-base baseline, not

@@ -60,8 +60,8 @@ driver behavior to resolve an item silently.
 - Closes: the 2026-12-12 "Java H2 backend default flip and execution floor"
   and 2026-12-12 "`ConnectionFactory` seam ADR" items, superseded by this
   scheduled epic. The 2026-12-12 "Performance-gate promotion to a required CI
-  check" item stays open as an owner timing/tolerance decision; only the
-  nightly DM perf job is scheduled inside the epic.
+  check" item is resolved in `0-perf-core` (ADR 0016 §4/§5); only the nightly
+  DM perf job is scheduled inside the epic.
 
 ### 2026-12-12 — ADR 0015 starter tier wording conflicts with the skip rule — open
 - Found by: architect, while `0-rust-starter`
@@ -159,14 +159,25 @@ driver behavior to resolve an item silently.
   host-normalized ANSI text with no per-query dispatch, and §8 states the
   acceptance bar without a literal scenario count.
 
-### 2026-12-12 — Performance-gate promotion to a required CI check — open
+### 2026-12-12 — Performance-gate promotion to a required CI check — resolved (2026-12-13)
 - Found by: architect, while `0-adr-migration-sections` (ADR 0016 amendment)
 - Observed: ADR 0016 §5/§8 stage the `perf` job report-only, then enforced,
   then required; it stays outside `scripts/gate.ps1`.
 - Expected: promotion after 20 consecutive green enforced runs across at least
   two runner images, and whether the nightly DM run ever gates. The owner also
-  approves any tolerance change (30% p95).
-- Needed: owner decision after the staged runs accumulate. Not queued.
+  approves any tolerance change.
+- Resolution: the owner fixed the initial enforced tolerance at a deliberately
+  loose, provisional 50% p95, carried in the machine-tagged baseline and
+  tightened independently per tag from the observed spread once at least a
+  dozen matched-machine-tag runs exist. The CI `perf` job is the authoritative
+  gate and is promoted under the existing 20-run / two-image rule; local runs
+  stay report-only and never tune the CI baselines. The nightly DM run is not
+  permanently report-only: it may be promoted under the same evidence rule
+  once its machine tag (including Driver Manager version and driver
+  registration) matches across 20 consecutive green enforced nightly runs;
+  until then DM numbers are reported and compared only. The nightly DM job
+  `0-perf-dm` is scheduled in the follow-on Java epic, not this epic. Recorded
+  in ADR 0016 §4, §5, and §8 and implemented by `0-perf-core`.
 
 ### 2026-12-12 — `ConnectionFactory` seam ADR — resolved (2026-12-13, scheduled first in the Java epic)
 - Found by: architect, while `0-adr-migration-sections` (ADR 0015 amendment)

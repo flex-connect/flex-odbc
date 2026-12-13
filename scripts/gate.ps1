@@ -127,7 +127,10 @@ try {
     $clippyTimer = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         Write-Host "Running cargo clippy..." -ForegroundColor Cyan
-        cargo clippy --workspace --all-targets -- -D warnings
+        # The benchmark crate is a workspace member so `cargo run -p
+        # flex-odbc-perf` works from the root, but it stays outside the
+        # default gate (ADR 0016 decision 6). CI builds it explicitly.
+        cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
         if ($LASTEXITCODE -ne 0) {
             throw "cargo clippy failed with exit code $LASTEXITCODE"
         }

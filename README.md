@@ -4,6 +4,8 @@
 
 The host layer is written in Rust: safe handle management, bounded message decoding, and panic containment at the C ABI boundary.
 
+The repository is developed with a queue-driven multi-agent workflow. The operating model — roles, boundaries, allowed and denied actions, blocked-task recovery, and the validation checklist — is in [docs/ai-assisted-development.md](./docs/ai-assisted-development.md).
+
 [![License: Apache 2.0](https://img.shields.io/badge/License-Apache_2.0-blue.svg)](https://opensource.org/licenses/Apache-2.0)
 [![Rust](https://img.shields.io/badge/Rust-stable-orange.svg)](https://www.rust-lang.org/)
 [![Status](https://img.shields.io/badge/Status-Development-orange.svg)]()
@@ -113,6 +115,7 @@ Server, never hand-written; see [BUILD.md](./BUILD.md) for the baseline tool.
 
 - [BUILD.md](./BUILD.md) — prerequisites, building, testing, and protobuf generation.
 - [DEVELOPMENT.md](./DEVELOPMENT.md) — repository layout, layers, and test strategy.
+- [docs/ai-assisted-development.md](./docs/ai-assisted-development.md) — the agentic development workflow: roles, queue, boundaries, blocked-task recovery, and how to validate it.
 - [docs/odbc-support.md](./docs/odbc-support.md) — supported ODBC entrypoints by use case, with status and notes.
 - [docs/sidecar-guide.md](./docs/sidecar-guide.md) — how to write a sidecar: lifecycle, protocol, paging, SQLSTATEs, timeouts, configuration, and testing.
 - [docs/adr/](./docs/adr/) — architecture decisions, including ADR 0010 (scrollable static cursors, `SQLFetchScroll`, and `SQLExtendedFetch`).

@@ -214,7 +214,8 @@ No build flag or extra dependency is needed: the OAuth2 HTTP client uses the
 ```
 
 That script builds the release driver, the mock sidecar, and the samples, runs
-`cargo test --workspace -- --test-threads=1`, and verifies with
+`cargo test --workspace --exclude flex-odbc-perf -- --test-threads=1`, and
+verifies with
 `dumpbin /exports` that all 91 ODBC entrypoints listed in
 `sdk/abi-tests/exported-symbols.txt` are exported. It then runs the harness
 golden tiers: the lifecycle plus `--queries --case customer_types` against the
@@ -242,7 +243,7 @@ By hand:
 
 ```powershell
 cargo build -p flex-odbc-test-harness   # builds the CLI and mock sidecar
-cargo test --workspace -- --test-threads=1
+cargo test --workspace --exclude flex-odbc-perf -- --test-threads=1
 ```
 
 The SDK conformance tests (`test-harness/tests`) create a throwaway
@@ -316,6 +317,23 @@ cargo build -p flex-odbc-test-harness
 cargo build -p flex-odbc --features test-trust-roots --target-dir target\test-dll
 .\scripts\abi-query-tier.ps1 -Harness target\debug\flex-odbc-test-harness.exe -Dll target\test-dll\debug\flex_odbc.dll
 ```
+
+### Performance benchmark
+
+`tools/perf` (package `flex-odbc-perf`, ADR 0016) is a workspace member kept
+out of `scripts/gate.ps1` and `scripts/test.ps1`. Build and run it explicitly:
+
+```powershell
+cargo run -q -p flex-odbc-perf -- --local
+.\scripts\perf.ps1
+.\scripts\perf.ps1 -Compare <baseline.json> -Enforce
+```
+
+`--local` sets up its all-types page in-process and times only host-local
+calls. `scripts/perf.ps1` is report-only by default (it writes
+`target\perf\local.json`); `-Compare`/`-Enforce` add the machine-tagged p95
+comparison. The CI `perf` job is the authoritative gate; local numbers never
+tune a checked-in baseline.
 
 ### Security scanning and fuzzing
 

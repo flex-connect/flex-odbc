@@ -1,0 +1,459 @@
+//! The JSON report schema, metrics, comparison, and enforcement.
+
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+use crate::machine::MachineTag;
+
+/// The top-level report written by `--local`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Report {
+    pub schema: u32,
+    pub mode: String,
+    pub generated_at: String,
+    pub iterations: usize,
+    pub warmup: usize,
+    pub cargo_profile: String,
+    pub machine_tag: MachineTag,
+    pub phases: Vec<PhaseReport>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<Comparison>,
+}
+
+/// One phase's measured metrics.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PhaseReport {
+    pub name: String,
+    pub samples: usize,
+    pub p50_ns: f64,
+    pub p95_ns: f64,
+    pub p99_ns: f64,
+    pub throughput_per_sec: f64,
+}
+
+/// The comparison against a baseline with a matching machine tag.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct Comparison {
+    pub matched: bool,
+    pub tolerance_percent: f64,
+    pub phases: Vec<ComparisonPhase>,
+}
+
+/// One compared phase.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct ComparisonPhase {
+    pub name: String,
+    pub baseline_p95_ns: f64,
+    pub current_p95_ns: f64,
+    pub delta_percent: f64,
+    pub tolerance_percent: f64,
+    pub regressed: bool,
+}
+
+/// Raw samples for one phase, in iteration order.
+#[derive(Debug, Clone)]
+pub struct PhaseSamples {
+    pub name: &'static str,
+    pub samples: Vec<u64>,
+}
+
+impl PhaseSamples {
+    /// Compute the report metrics with the nearest-rank percentile method.
+    pub fn to_report(&self) -> PhaseReport {
+        let (p50, p95, p99) = percentiles(&self.samples);
+        PhaseReport {
+            name: self.name.to_owned(),
+            samples: self.samples.len(),
+            p50_ns: p50,
+            p95_ns: p95,
+            p99_ns: p99,
+            throughput_per_sec: if p50 <= 0.0 {
+                0.0
+            } else {
+                1_000_000_000.0 / p50
+            },
+        }
+    }
+}
+
+/// The nearest-rank p50/p95/p99 of the samples as `f64` nanoseconds.
+///
+/// `p = sorted[ceil(p * n) - 1]`, 1-based, clamped to `n - 1`, with no
+/// interpolation. The input need not be sorted; an empty slice yields zeroes.
+pub fn percentiles(samples: &[u64]) -> (f64, f64, f64) {
+    if samples.is_empty() {
+        return (0.0, 0.0, 0.0);
+    }
+    let mut sorted = samples.to_vec();
+    sorted.sort_unstable();
+    (
+        nearest_rank(&sorted, 0.50),
+        nearest_rank(&sorted, 0.95),
+        nearest_rank(&sorted, 0.99),
+    )
+}
+
+fn nearest_rank(sorted: &[u64], p: f64) -> f64 {
+    let n = sorted.len();
+    let rank = (p * n as f64).ceil() as usize;
+    let index = rank.saturating_sub(1).min(n - 1);
+    sorted[index] as f64
+}
+
+/// Format the current UTC instant as an RFC3339 string ending in `Z`.
+pub fn generated_at() -> String {
+    let seconds = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|elapsed| elapsed.as_secs())
+        .unwrap_or(0);
+    format_rfc3339(seconds)
+}
+
+fn format_rfc3339(epoch_seconds: u64) -> String {
+    let days = (epoch_seconds / 86_400) as i64;
+    let remainder = epoch_seconds % 86_400;
+    let (year, month, day) = civil_from_days(days);
+    format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
+        remainder / 3_600,
+        (remainder % 3_600) / 60,
+        remainder % 60
+    )
+}
+
+/// Convert a day count since 1970-01-01 to a proleptic Gregorian date.
+fn civil_from_days(days: i64) -> (i64, u32, u32) {
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let day_of_era = (z - era * 146_097) as u64;
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let year = year_of_era as i64 + era * 400;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let month_prime = (5 * day_of_year + 2) / 153;
+    let day = (day_of_year - (153 * month_prime + 2) / 5 + 1) as u32;
+    let month = if month_prime < 10 {
+        month_prime + 3
+    } else {
+        month_prime - 9
+    } as u32;
+    (if month <= 2 { year + 1 } else { year }, month, day)
+}
+
+/// A validated comparison baseline.
+#[derive(Debug, Clone)]
+pub struct Baseline {
+    pub tolerance_percent: f64,
+    pub machine_tag: serde_json::Map<String, Value>,
+    pub phases: Vec<BaselinePhase>,
+}
+
+/// One phase carried by a baseline report.
+#[derive(Debug, Clone)]
+pub struct BaselinePhase {
+    pub name: String,
+    pub p95_ns: f64,
+}
+
+#[derive(Deserialize)]
+struct BaselineRaw {
+    schema: u32,
+    mode: String,
+    machine_tag: serde_json::Map<String, Value>,
+    phases: Vec<BaselinePhaseRaw>,
+    #[serde(default = "default_tolerance")]
+    tolerance_percent: f64,
+}
+
+#[derive(Deserialize)]
+struct BaselinePhaseRaw {
+    name: String,
+    p95_ns: f64,
+}
+
+fn default_tolerance() -> f64 {
+    50.0
+}
+
+/// Parse and validate a baseline report. A malformed baseline is a runtime
+/// failure (`exit 1`), never a gate failure.
+pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
+    let raw: BaselineRaw = serde_json::from_str(text)
+        .map_err(|error| format!("malformed baseline report: {error}"))?;
+    if raw.schema != 1 {
+        return Err(format!(
+            "unsupported baseline schema {}: expected 1",
+            raw.schema
+        ));
+    }
+    let _ = raw.mode;
+    Ok(Baseline {
+        tolerance_percent: raw.tolerance_percent,
+        machine_tag: raw.machine_tag,
+        phases: raw
+            .phases
+            .into_iter()
+            .map(|phase| BaselinePhase {
+                name: phase.name,
+                p95_ns: phase.p95_ns,
+            })
+            .collect(),
+    })
+}
+
+/// Compare the current run against a validated baseline.
+///
+/// `matched` is true only when every key the baseline tag records equals the
+/// current tag's value. A mismatch produces no phase entries and never gates.
+pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline) -> Comparison {
+    let current_tag = serde_json::to_value(current).expect("the machine tag serializes");
+    let matched = baseline.machine_tag.iter().all(|(key, expected)| {
+        current_tag
+            .get(key)
+            .is_some_and(|actual| actual == expected)
+    });
+    if !matched {
+        return Comparison {
+            matched: false,
+            tolerance_percent: baseline.tolerance_percent,
+            phases: Vec::new(),
+        };
+    }
+
+    let compared = phases
+        .iter()
+        .filter_map(|phase| {
+            let baseline_phase = baseline
+                .phases
+                .iter()
+                .find(|candidate| candidate.name == phase.name)?;
+            let delta_percent = if baseline_phase.p95_ns <= 0.0 {
+                0.0
+            } else {
+                100.0 * (phase.p95_ns - baseline_phase.p95_ns) / baseline_phase.p95_ns
+            };
+            Some(ComparisonPhase {
+                name: phase.name.clone(),
+                baseline_p95_ns: baseline_phase.p95_ns,
+                current_p95_ns: phase.p95_ns,
+                delta_percent,
+                tolerance_percent: baseline.tolerance_percent,
+                regressed: delta_percent > baseline.tolerance_percent,
+            })
+        })
+        .collect();
+
+    Comparison {
+        matched: true,
+        tolerance_percent: baseline.tolerance_percent,
+        phases: compared,
+    }
+}
+
+/// The enforced exit code: `3` only when `--enforce` sees a regression.
+pub fn enforced_exit(comparison: &Comparison, enforce: bool) -> u8 {
+    if enforce && comparison.phases.iter().any(|phase| phase.regressed) {
+        3
+    } else {
+        0
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::machine::cargo_profile;
+
+    fn sample_report() -> Report {
+        let phases = [PhaseSamples {
+            name: "local.getdata.char",
+            samples: (1..=30).collect(),
+        }]
+        .iter()
+        .map(PhaseSamples::to_report)
+        .collect();
+        Report {
+            schema: 1,
+            mode: "local".to_owned(),
+            generated_at: generated_at(),
+            iterations: 30,
+            warmup: 5,
+            cargo_profile: cargo_profile().to_owned(),
+            machine_tag: crate::machine::detect(),
+            phases,
+            comparison: None,
+        }
+    }
+
+    fn tag() -> MachineTag {
+        MachineTag {
+            os: "windows".to_owned(),
+            os_build: "22631".to_owned(),
+            arch: "x86_64".to_owned(),
+            cpu: "cpu".to_owned(),
+            logical_cores: 20,
+            ram_bytes: 1,
+            rustc: "rustc test".to_owned(),
+            cargo_profile: "debug".to_owned(),
+            dm_version: None,
+            driver_registered: None,
+        }
+    }
+
+    fn phase(name: &str, p95: f64) -> PhaseReport {
+        PhaseReport {
+            name: name.to_owned(),
+            samples: 1,
+            p50_ns: p95,
+            p95_ns: p95,
+            p99_ns: p95,
+            throughput_per_sec: 0.0,
+        }
+    }
+
+    fn baseline(tolerance: f64, p95: f64) -> Baseline {
+        let mut machine_tag = serde_json::Map::new();
+        for (key, value) in [
+            ("os", "windows".to_owned()),
+            ("os_build", "22631".to_owned()),
+            ("arch", "x86_64".to_owned()),
+            ("cpu", "cpu".to_owned()),
+        ] {
+            machine_tag.insert(key.to_owned(), Value::String(value));
+        }
+        machine_tag.insert("logical_cores".to_owned(), Value::from(20));
+        machine_tag.insert("ram_bytes".to_owned(), Value::from(1));
+        machine_tag.insert("rustc".to_owned(), Value::String("rustc test".to_owned()));
+        machine_tag.insert(
+            "cargo_profile".to_owned(),
+            Value::String("debug".to_owned()),
+        );
+        Baseline {
+            tolerance_percent: tolerance,
+            machine_tag,
+            phases: vec![BaselinePhase {
+                name: "local.getdata.char".to_owned(),
+                p95_ns: p95,
+            }],
+        }
+    }
+
+    #[test]
+    fn percentiles_nearest_rank() {
+        let hundred: Vec<u64> = (1..=100).collect();
+        assert_eq!(percentiles(&hundred), (50.0, 95.0, 99.0));
+
+        let thirty: Vec<u64> = (1..=30).collect();
+        assert_eq!(percentiles(&thirty), (15.0, 29.0, 30.0));
+
+        assert_eq!(percentiles(&[7]), (7.0, 7.0, 7.0));
+    }
+
+    #[test]
+    fn report_json_round_trip() {
+        let report = sample_report();
+        let value = serde_json::to_value(&report).expect("report serializes");
+        let object = value.as_object().expect("an object");
+        let mut keys: Vec<&str> = object.keys().map(String::as_str).collect();
+        keys.sort_unstable();
+        assert_eq!(
+            keys,
+            [
+                "cargo_profile",
+                "generated_at",
+                "iterations",
+                "machine_tag",
+                "mode",
+                "phases",
+                "schema",
+                "warmup",
+            ]
+        );
+
+        let phase = value["phases"][0].as_object().expect("a phase object");
+        for key in [
+            "name",
+            "samples",
+            "p50_ns",
+            "p95_ns",
+            "p99_ns",
+            "throughput_per_sec",
+        ] {
+            assert!(phase.contains_key(key), "phase is missing {key}");
+        }
+        for key in ["p50_ns", "p95_ns", "p99_ns", "throughput_per_sec"] {
+            assert!(phase[key].is_number(), "{key} is not a JSON number");
+        }
+
+        let text = serde_json::to_string_pretty(&report).expect("report serializes");
+        let decoded: Report = serde_json::from_str(&text).expect("report deserializes");
+        assert_eq!(decoded.schema, 1);
+        assert_eq!(decoded.mode, "local");
+        assert_eq!(decoded.phases[0].name, "local.getdata.char");
+        assert_eq!(decoded.comparison, None);
+    }
+
+    #[test]
+    fn generated_at_is_rfc3339_utc() {
+        let stamp = generated_at();
+        let bytes = stamp.as_bytes();
+        assert_eq!(bytes.len(), 20, "{stamp}");
+        assert_eq!(bytes[4], b'-');
+        assert_eq!(bytes[7], b'-');
+        assert_eq!(bytes[10], b'T');
+        assert_eq!(bytes[13], b':');
+        assert_eq!(bytes[16], b':');
+        assert_eq!(bytes[19], b'Z');
+        let year: u32 = stamp[..4].parse().expect("a year");
+        assert!(year >= 1970);
+        let month: u32 = stamp[5..7].parse().expect("a month");
+        assert!((1..=12).contains(&month));
+        let day: u32 = stamp[8..10].parse().expect("a day");
+        assert!((1..=31).contains(&day));
+        let hour: u32 = stamp[11..13].parse().expect("an hour");
+        assert!(hour <= 23);
+        let minute: u32 = stamp[14..16].parse().expect("a minute");
+        assert!(minute <= 59);
+        let second: u32 = stamp[17..19].parse().expect("a second");
+        assert!(second <= 59);
+    }
+
+    #[test]
+    fn comparison_match_and_mismatch() {
+        let current = tag();
+        let phases = vec![phase("local.getdata.char", 200.0)];
+
+        // A matching tag compares the phase and computes the delta.
+        let matched = compare(&current, &phases, &baseline(50.0, 100.0));
+        assert!(matched.matched);
+        assert_eq!(matched.phases.len(), 1);
+        assert!((matched.phases[0].delta_percent - 100.0).abs() < 1e-9);
+        assert!(matched.phases[0].regressed);
+        assert_eq!(enforced_exit(&matched, true), 3);
+
+        // Equality with the tolerance is not a regression.
+        let at_limit = compare(&current, &phases, &baseline(100.0, 100.0));
+        assert!(!at_limit.phases[0].regressed);
+        assert_eq!(enforced_exit(&at_limit, true), 0);
+
+        // Report-only mode never gates.
+        assert_eq!(enforced_exit(&matched, false), 0);
+
+        // A zero baseline p95 maps to delta 0 and never regresses.
+        let zero = compare(&current, &phases, &baseline(50.0, 0.0));
+        assert_eq!(zero.phases[0].delta_percent, 0.0);
+        assert!(!zero.phases[0].regressed);
+
+        // One changed tag field is a mismatch with no phases and no gate.
+        let mut changed = baseline(50.0, 100.0);
+        changed
+            .machine_tag
+            .insert("cpu".to_owned(), Value::String("another cpu".to_owned()));
+        let mismatched = compare(&current, &phases, &changed);
+        assert!(!mismatched.matched);
+        assert!(mismatched.phases.is_empty());
+        assert_eq!(enforced_exit(&mismatched, true), 0);
+    }
+}

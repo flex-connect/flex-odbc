@@ -562,6 +562,16 @@ default triage pass then decides whether the branch can be replayed:
   recorded subject (cherry-pick preserves subjects). A zero agent exit whose
   branch lost a reviewed commit is treated as a failed repair, "reviewed
   commits missing after replay";
+- when the task also carries a known deterministic `checks-failed` fingerprint
+  and a bounded failed-CI excerpt, and the evidence is not substantive, the
+  same agent fixes that failure in the same pass: it adds exactly one fix
+  commit on top of the replayed commits, never amends a reviewed commit, and
+  the runner runs the full D3 gate on the final tip. The runner additionally
+  verifies that the fix commit descends from the replay parent, is the only
+  commit on top of it, touches no forbidden path, the worktree is on the task
+  branch, and the tree is clean. The single force-push then carries the replay
+  plus the fix, saving one full CI round. A failed combined fix or gate leaves
+  the task blocked for triage and is not pushed;
 - only after that verification does the runner push, with the recorded remote
   tip as an explicit lease:
   `git push --force-with-lease=refs/heads/<branch>:<recorded tip> origin <branch>`.

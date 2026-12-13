@@ -41,9 +41,10 @@ Do not open a public issue for a security vulnerability; follow
 2. Ensure that your changes are well-documented and tested.
 
 ## Before You Submit
-- Format and lint: `cargo fmt --all` and `cargo clippy --workspace --all-targets -- -D warnings`.
+- Format and lint: `cargo fmt --all` and `cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings`.
 - Test: `cargo build -p flex-odbc-test-harness`, then
-  `cargo test --workspace -- --test-threads=1`.
+  `cargo test --workspace --exclude flex-odbc-perf -- --test-threads=1`.
+- The benchmark crate is built and tested explicitly: `cargo test -p flex-odbc-perf`.
 - Add tests for new behaviour; [DEVELOPMENT.md](./DEVELOPMENT.md#test-strategy) explains which tier a test belongs to.
 - For a new ODBC entrypoint, follow the test-first workflow in
   [CLAUDE.md](./CLAUDE.md#specification-precedence-and-test-first-workflow): the

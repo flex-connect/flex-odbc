@@ -1,0 +1,760 @@
+# Local performance benchmark: crate, `--local` phases, JSON report, and `scripts/perf.ps1` (Phase 0)
+
+This spec covers queued task `0-perf-core`. It creates the benchmark crate
+`tools/perf` (package `flex-odbc-perf`, binary `flex-odbc-perf`) and
+`scripts/perf.ps1`, and it freezes the `--local` report contract: CLI parsing,
+the machine tag, the JSON report, host-local timing over an in-process mock
+setup, and a report-only script.
+
+This is a **tooling** fixture, not an ODBC function capture. There is no SQL
+Server scenario, no `ScenarioDefinition`, no `REQUIRED_SCENARIOS` change, no
+baseline JSON, and no `PENDING_REPLAY` work. Nothing under
+`tools/sqlserver-baseline/`, `test-data/expected/`, `docs/deferred.md`, `sdk/`,
+`proto/`, `test-harness/`, or `samples/` changes. The spec file is the only
+tester artifact.
+
+## Scope
+
+In scope:
+
+- the crate scaffolding, CLI parsing, machine tag, JSON report;
+- `--local`: host-local timing over an in-process mock setup;
+- `scripts/perf.ps1` report-only by default.
+
+Out of scope (later tasks `0-perf-mock`, `0-perf-mock-bench`): `--target mock`,
+`--library`/`--dll` transports, the 1M-row paging scan,
+`MOCK_SIDECAR_MODE=bench`, and any scheduled Driver Manager job or `--dm`
+transport. The periodic DM job is scheduled in the follow-on Java epic (the
+2026-12-13 owner decision); it is not planned here.
+
+## Normative sources
+
+- The task's settled contract: the architect owns the crate membership, the
+  `--local` mechanics, the data page, the phase list, the CLI, the report
+  schema, the machine-tag/tolerance rules, and the script.
+- `docs/adr/0016-performance-benchmarking.md`: the design. This task
+  implements only the `--local` row of ADR 0016 §2 and the report-only stage
+  of §8. The architect amends §6 to describe the workspace-membership decision
+  below; the spec describes the resulting behavior and does not edit the ADR.
+- `docs/test-specs/phase-2/sql-get-data-c-data-types.md`: the implemented ANSI
+  C-target matrix and the C structure sizes. Its SQLGetData reference digest is
+  the same reference reused below.
+- `.claude/rules/odbc-behavior.md`: the host-local behavior of every entrypoint
+  the benchmark drives.
+
+This task adds no ODBC entrypoint, return code, or SQLSTATE. The reference
+below is reproduced so the coder does not fetch it; it decides the timed
+pairs' expected returns, not the benchmark's shape.
+
+## Reference digest
+
+Verbatim from
+[SQLGetData Function](https://learn.microsoft.com/en-us/sql/odbc/reference/syntax/sqlgetdata-function?view=sql-server-ver17).
+Do not paraphrase.
+
+### Syntax
+
+```cpp
+SQLRETURN SQLGetData(
+     SQLHSTMT       StatementHandle,
+     SQLUSMALLINT   Col_or_Param_Num,
+     SQLSMALLINT    TargetType,
+     SQLPOINTER     TargetValuePtr,
+     SQLLEN         BufferLength,
+     SQLLEN *       StrLen_or_IndPtr);
+```
+
+### Returns
+
+SQL_SUCCESS, SQL_SUCCESS_WITH_INFO, SQL_NO_DATA, SQL_STILL_EXECUTING,
+SQL_ERROR, or SQL_INVALID_HANDLE.
+
+### SQLSTATE (the rows this benchmark relies on)
+
+When **SQLGetData** returns either SQL_ERROR or SQL_SUCCESS_WITH_INFO, an
+associated SQLSTATE value can be obtained by calling **SQLGetDiagRec** with a
+*HandleType* of SQL_HANDLE_STMT and a *Handle* of *StatementHandle*. The return
+code associated with each SQLSTATE value is SQL_ERROR, unless noted otherwise.
+
+| SQLSTATE | Error | Description |
+| --- | --- | --- |
+| 01004 | String data, right truncated | Not all of the data for the specified column, *Col_or_Param_Num*, could be retrieved in a single call to the function. SQL_NO_TOTAL or the length of the data remaining in the specified column prior to the current call to **SQLGetData** is returned in \**StrLen_or_IndPtr*. (Function returns SQL_SUCCESS_WITH_INFO.) For more information on using multiple calls to **SQLGetData** for a single column, see "Comments." |
+| 01S07 | Fractional truncation | The data returned for one or more columns was truncated. For numeric data types, the fractional part of the number was truncated. For time, timestamp, and interval data types containing a time component, the fractional portion of the time was truncated. (Function returns SQL_SUCCESS_WITH_INFO.) |
+| 07006 | Restricted data type attribute violation | The data value of a column in the result set cannot be converted to the C data type specified by the argument *TargetType*. |
+| 07009 | Invalid descriptor index | The value specified for the argument *Col_or_Param_Num* was 0, and the SQL_ATTR_USE_BOOKMARKS statement attribute was set to SQL_UB_OFF. The value specified for the argument *Col_or_Param_Num* was greater than the number of columns in the result set. The *Col_or_Param_Num* value was not equal to the ordinal of the parameter that is available. (DM) The specified column was bound. This description does not apply to drivers that return the SQL_GD_BOUND bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The number of the specified column was less than or equal to the number of the highest bound column. This description does not apply to drivers that return the SQL_GD_ANY_COLUMN bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The application has already called **SQLGetData** for the current row; the number of the column specified in the current call was less than the number of the column specified in the preceding call; and the driver does not return the SQL_GD_ANY_ORDER bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. (DM) The *TargetType* argument was SQL_ARD_TYPE, and the *Col_or_Param_Num* descriptor record in the ARD failed the consistency check. (DM) The *TargetType* argument was SQL_ARD_TYPE, and the value in the SQL_DESC_COUNT field of the ARD was less than the *Col_or_Param_Num* argument. |
+| 24000 | Invalid cursor state | (DM) The function was called without first calling **SQLFetch** or **SQLFetchScroll** to position the cursor on the row of data required. (DM) The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. A cursor was open on the *StatementHandle* and **SQLFetch** or **SQLFetchScroll** had been called, but the cursor was positioned before the start of the result set or after the end of the result set. |
+| HY003 | Program type out of range | (DM) The argument *TargetType* was not a valid data type, SQL_C_DEFAULT, SQL_ARD_TYPE (in case of retrieving column data), or SQL_APD_TYPE (in case of retrieving parameter data). (DM) The argument *Col_or_Param_Num* was 0, and the argument *TargetType* was not SQL_C_BOOKMARK for a fixed-length bookmark or SQL_C_VARBOOKMARK for a variable-length bookmark. |
+| HY009 | Invalid use of null pointer | (DM) The argument *TargetValuePtr* was a null pointer. |
+| HY010 | Function sequence error | (DM) The specified *StatementHandle* was not in an executed state. The function was called without first calling **SQLExecDirect**, **SQLExecute** or a catalog function. (DM) An asynchronously executing function was called for the connection handle that is associated with the *StatementHandle*. This asynchronous function was still executing when the **SQLGetData** function was called. (DM) An asynchronously executing function (not this one) was called for the *StatementHandle* and was still executing when this function was called. (DM) **SQLExecute**, **SQLExecDirect**, **SQLBulkOperations**, or **SQLSetPos** was called for the *StatementHandle* and returned SQL_NEED_DATA. This function was called before data was sent for all data-at-execution parameters or columns. (DM) The *StatementHandle* was in an executed state, but no result set was associated with the *StatementHandle*. A call to **SQLExecute**, **SQLExecDirect**, or **SQLMoreResults** returned SQL_PARAM_DATA_AVAILABLE, but **SQLGetData** was called, instead of **SQLParamData**. |
+| HY090 | Invalid string or buffer length | (DM) The value specified for argument *BufferLength* was less than 0. The value specified for argument *BufferLength* was less than 4, the *Col_or_Param_Num* argument was set to 0, and the driver was an ODBC 2.*x* driver. |
+| HYC00 | Optional feature not implemented | The driver or data source does not support use of **SQLGetData** with multiple rows in **SQLFetchScroll**. This description does not apply to drivers that return the SQL_GD_BLOCK bitmask for the SQL_GETDATA_EXTENSIONS option in **SQLGetInfo**. The driver or data source does not support the conversion specified by the combination of the *TargetType* argument and the SQL data type of the corresponding column. This error applies only when the SQL data type of the column was mapped to a driver-specific SQL data type. The driver supports only ODBC 2.*x*, and the argument *TargetType* was one of the following: SQL_C_NUMERIC SQL_C_SBIGINT SQL_C_UBIGINT and any of the interval C data types listed in C Data Types in Appendix D: Data Types. The driver only supports ODBC versions prior to 3.50, and the argument *TargetType* was SQL_C_GUID. |
+
+### Argument rules
+
+*TargetValuePtr* [Output] Pointer to the buffer in which to return the data.
+
+*TargetValuePtr* cannot be NULL.
+
+*BufferLength* [Input] Length of the \**TargetValuePtr* buffer in bytes.
+
+The driver uses *BufferLength* to avoid writing past the end of the
+\**TargetValuePtr* buffer when returning variable-length data, such as
+character or binary data. Note that the driver counts the null-termination
+character when returning character data to \**TargetValuePtr*.
+\**TargetValuePtr* must therefore contain space for the null-termination
+character, or the driver will truncate the data.
+
+When the driver returns fixed-length data, such as an integer or a date
+structure, the driver ignores *BufferLength* and assumes the buffer is large
+enough to hold the data. It is therefore important for the application to
+allocate a large enough buffer for fixed-length data or the driver will write
+past the end of the buffer.
+
+**SQLGetData** returns SQLSTATE HY090 (Invalid string or buffer length) when
+*BufferLength* is less than 0 but not when *BufferLength* is 0.
+
+*StrLen_or_IndPtr* [Output] Pointer to the buffer in which to return the length
+or indicator value. If this is a null pointer, no length or indicator value is
+returned. This returns an error when the data being fetched is NULL.
+
+**SQLGetData** can return the following values in the length/indicator buffer:
+
+- The length of the data available to return
+- SQL_NO_TOTAL
+- SQL_NULL_DATA
+
+### Part reads
+
+To retrieve data from a column in parts, the application calls **SQLGetData**
+multiple times in succession for the same column. On each call, **SQLGetData**
+returns the next part of the data. It is up to the application to reassemble
+the parts, taking care to remove the null-termination character from
+intermediate parts of character data. If there is more data to return or not
+enough buffer was allocated for the terminating character, **SQLGetData**
+returns SQL_SUCCESS_WITH_INFO and SQLSTATE 01004 (Data truncated). When it
+returns the last part of the data, **SQLGetData** returns SQL_SUCCESS. If
+**SQLGetData** is called after this, it returns SQL_NO_DATA.
+
+When **SQLGetData** is called multiple times in succession for the same column,
+the indicator is the length of the data available at the start of the current
+call; that is, the length decreases with each subsequent call.
+
+## Crate and workspace contract
+
+The crate is a member of the root Cargo workspace so the acceptance command
+`cargo run -q -p flex-odbc-perf -- --local` works from the repository root.
+
+- Root `Cargo.toml`: add `"tools/perf"` to `[workspace] members`. Do not add it
+  to `exclude`.
+- `tools/perf/Cargo.toml`: package `flex-odbc-perf`; binary target
+  `flex-odbc-perf` from `src/main.rs`; library target `flex_odbc_perf` from
+  `src/lib.rs` so integration tests can call the internals; inherit
+  `version.workspace`, `edition.workspace`, `rust-version.workspace`,
+  `license.workspace`, and `[lints] workspace = true`.
+- Dependencies (workspace deps only; no new native dependency):
+  `flex-odbc = { path = "../../sdk" }`,
+  `flex-odbc-proto = { path = "../../crates/flex-odbc-proto" }`,
+  `serde.workspace = true`, `serde_json.workspace = true`, and on Windows
+  `windows-sys.workspace = true` with the features the machine tag needs
+  (`Win32_Foundation`, `Win32_System_SystemInformation`; add a feature module
+  if a chosen API lives elsewhere). Dev-dependency: `tempfile.workspace =
+  true`. Do not add `libloading`, `odbc32`, chrono, or a TLS/protokio crate in
+  this task.
+- `src/main.rs` is thin: `fn main() -> ExitCode { flex_odbc_perf::run(std::env::args_os()) }`.
+
+ADR 0016 decision 6's intent ("the default clippy and test gates do not build
+it") is preserved by exclusion, not by a second workspace. The following
+commands gain `--exclude flex-odbc-perf` (the architect edits the scripts; the
+coder does not widen this list):
+
+- `scripts/gate.ps1`: `cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings`
+- `scripts/test.ps1`: `cargo test -q --workspace --exclude flex-odbc-perf --no-run`
+- `scripts/test.ps1`: `cargo test -q --workspace --exclude flex-odbc-perf -- --test-threads=1`
+
+`cargo fmt --all -- --check` is unchanged and still checks the crate. The crate
+is built and tested explicitly with `cargo build -p flex-odbc-perf`,
+`cargo test -p flex-odbc-perf`, and
+`cargo clippy -p flex-odbc-perf --all-targets -- -D warnings`. Because
+`[lints] workspace = true` denies undocumented unsafe blocks, every `unsafe`
+call in the crate carries a `SAFETY` comment.
+
+## CLI contract
+
+```text
+flex-odbc-perf --local [--iterations N] [--warmup N] [--out PATH]
+               [--compare BASELINE] [--enforce]
+```
+
+- `--local` is required in this task. No argument is a usage error.
+- Defaults: `--iterations 30`, `--warmup 5`, `--out` absent means **stdout**.
+- `--iterations N`: integer `>= 1`. `--warmup N`: integer `>= 0`. A missing,
+  non-numeric, or out-of-range value is a usage error.
+- `--out PATH`: write the JSON report to that file (creating missing parent
+  directories) and keep stdout empty. Without `--out`, write the JSON report
+  to stdout.
+- `--compare BASELINE` and `--enforce`: see "Comparison and enforcement".
+  `--enforce` without `--compare` is a usage error.
+- Value flags may appear once; a duplicate is a usage error. `--enforce` may
+  appear once.
+- `--target`, `--dm`, `--library`, and `--dll` are recognized only to produce a
+  clear "not implemented in this task" usage error naming the flag; they are
+  never silently ignored. Any other unknown flag is a usage error.
+- `--help`/`-h` prints the usage line to stdout and exits 0.
+- The short human summary always goes to stderr. Stdout carries only the JSON
+  report (when `--out` is absent), so a caller can pipe or capture it.
+- Exit codes: `0` success (including a regression in report-only mode and a
+  machine-tag mismatch under `--enforce`); `2` usage error; `3` an enforced
+  regression; `1` any other runtime failure (I/O, malformed baseline, bad
+  `schema`).
+
+A usage error writes a message that names the flag and the reason to stderr,
+writes no report, and exits 2.
+
+## JSON report schema
+
+Top level (all required): `schema` (integer, `1`), `mode` (`"local"`);
+`generated_at` (RFC3339 UTC string); `iterations` (integer); `warmup`
+(integer); `cargo_profile` (`"debug"` or `"release"`, from
+`cfg!(debug_assertions)`); `machine_tag` (object); `phases` (array). With
+`--compare` only: `comparison` (object).
+
+Per phase (all required): `name` (string), `samples` (integer, equals
+`iterations`), `p50_ns` / `p95_ns` / `p99_ns` (f64 nanoseconds),
+`throughput_per_sec` (f64).
+
+Full example (values illustrative; the phase list is truncated here only for
+size — a real report carries all 25 phases in the table order):
+
+```json
+{
+  "schema": 1,
+  "mode": "local",
+  "generated_at": "2026-12-13T14:05:09Z",
+  "iterations": 30,
+  "warmup": 5,
+  "cargo_profile": "debug",
+  "machine_tag": {
+    "os": "windows",
+    "os_build": "22631",
+    "arch": "x86_64",
+    "cpu": "Intel64 Family 6 Model 154 Stepping 3, GenuineIntel",
+    "logical_cores": 20,
+    "ram_bytes": 34359738368,
+    "rustc": "rustc 1.100.1 (f9d1c9b0f 2025-11-14)",
+    "cargo_profile": "debug"
+  },
+  "phases": [
+    {
+      "name": "local.getdata.char",
+      "samples": 30,
+      "p50_ns": 1234.0,
+      "p95_ns": 2345.0,
+      "p99_ns": 3456.0,
+      "throughput_per_sec": 810372.8
+    },
+    {
+      "name": "local.getdata.wchar",
+      "samples": 30,
+      "p50_ns": 1456.0,
+      "p95_ns": 2678.0,
+      "p99_ns": 3901.0,
+      "throughput_per_sec": 686813.2
+    }
+  ],
+  "comparison": {
+    "matched": true,
+    "tolerance_percent": 50.0,
+    "phases": [
+      {
+        "name": "local.getdata.char",
+        "baseline_p95_ns": 2000.0,
+        "current_p95_ns": 2345.0,
+        "delta_percent": 17.25,
+        "tolerance_percent": 50.0,
+        "regressed": false
+      }
+    ]
+  }
+}
+```
+
+`phases` is ordered exactly as the phase table below. `samples` is the fixed
+iteration count; every recorded sample is kept (no outlier discard). Write the
+report with a trailing newline (pretty JSON is allowed and recommended).
+
+### `machine_tag`
+
+Required keys and sources (no new native dependency):
+
+| Key | Type | Source |
+| --- | --- | --- |
+| `os` | string | `std::env::consts::OS` (`"windows"`) |
+| `os_build` | string | Windows build number as a decimal string (for example `"22631"`) via `RtlGetVersion`/`GetVersionExW`; `"unknown"` only if the API fails |
+| `arch` | string | `std::env::consts::ARCH` (`"x86_64"`) |
+| `cpu` | string | `PROCESSOR_IDENTIFIER` (Windows sets it) or an OS API; `"unknown"` if absent |
+| `logical_cores` | integer | `std::thread::available_parallelism()` (minimum 1) |
+| `ram_bytes` | integer | `GlobalMemoryStatusEx().ullTotalPhys` (`u64`) |
+| `rustc` | string | first line of `rustc -vV`; `"unknown"` if the command fails |
+| `cargo_profile` | string | `cfg!(debug_assertions)` → `"debug"`, else `"release"`; equals the top-level field |
+
+Room for later DM fields: define optional `dm_version` (string) and
+`driver_registered` (bool) members, omitted in local mode
+(`skip_serializing_if`). They are not part of this task's comparison.
+
+The machine tag is assembled once before the timed phases. The `rustc -vV`
+subprocess is the only child process and runs outside every timed region;
+`--local` timing itself spawns no sidecar, TLS, IPC, or child process.
+
+### Machine-tag matching and `comparison`
+
+The `--compare` baseline is a prior report JSON that additionally carries a
+top-level `tolerance_percent` (f64; default `50.0` when absent). It must have
+`schema: 1`, `mode`, `machine_tag`, and `phases`; otherwise the tool exits 1
+with a stderr message and writes no report.
+
+- `matched` is true only when, for every key the baseline `machine_tag`
+  records, the current machine tag has the same key with an equal JSON value.
+  A missing key or a different value is a mismatch. Extra keys in the current
+  tag are ignored (forward compatibility). A mismatch is reported
+  (`comparison.matched = false`, `comparison.phases = []`) and is never a gate
+  failure.
+- When `matched` is true, one `comparison.phases` entry is produced for every
+  current phase name that also exists in the baseline `phases`, in current
+  report order. A baseline phase absent from the run is ignored; a current
+  phase absent from the baseline is not compared.
+- `delta_percent = 100.0 * (current_p95_ns - baseline_p95_ns) /
+  baseline_p95_ns`, as f64. If `baseline_p95_ns <= 0`, `delta_percent = 0.0`.
+- `regressed = delta_percent > tolerance_percent` (strictly greater). Each
+  entry copies the baseline's `tolerance_percent`.
+- `--enforce` exits 3 when any entry has `regressed = true`; otherwise 0.
+  Report-only mode always exits 0. `comparison.matched = false` never gates.
+- The initial enforced tolerance is a deliberately loose 50% p95, provisional.
+  It is tightened only from observed run-to-run spread once a dozen or more
+  matched-machine-tag runs exist, independently per machine tag. No baseline
+  is checked in by this task.
+
+## `--local` setup contract
+
+No sidecar, no TLS, no IPC, and no child process during timing (the one
+`rustc -vV` machine-tag subprocess runs once, before every timed region).
+`--local` builds the prepared result in-process through the SDK's public
+surface, once, outside every timed region. The coder uses only these public
+SDK items; it does not reimplement conversion or add SDK code:
+
+- `flex_odbc::odbc::handles::{alloc_env, alloc_dbc, alloc_stmt, get_dbc,
+  get_stmt, to_handle}` create a real ENV/DBC/STMT handle trio. `alloc_env()`
+  registers an environment with an empty channel; it does not discover or
+  connect. Call `alloc_dbc(env_id, 0)` (connection id 0 is local-only) and
+  `alloc_stmt(dbc_id)`.
+- `flex_odbc::odbc::handles::get_dbc(dbc_id)` returns the `Connection`; store
+  `true` into its public `connected` and `ever_connected` atomics with
+  `Ordering::Release`. This is the in-process mock setup: an open-connection
+  state without a sidecar, so the host-local entrypoints that gate on
+  connection state run. Do not send any request.
+- Build one `flex_odbc_proto::Result` (the columns) and one
+  `flex_odbc_proto::Page` (the rows) from the data page below, and install
+  them on the statement with its public
+  `install_catalog_result(result, page, false)` method. This materializes the
+  IRD and marks the statement executed. Keep pristine clones of the result and
+  page for the per-iteration reset.
+- Drive the real ANSI C entrypoints from `flex_odbc::odbc::ffi`:
+  `SQLBindCol`, `SQLFetch`, `SQLGetData`, `SQLGetTypeInfo`,
+  `SQLNumResultCols`, `SQLDescribeCol`, `SQLColAttribute`, `SQLGetInfo`,
+  `SQLGetFunctions`, `SQLGetDescField`, `SQLSetDescField`, `SQLGetDescRec`,
+  `SQLCopyDesc`, `SQLGetDiagRec`, `SQLGetDiagField`. Setup also uses
+  `SQLGetStmtAttr` to obtain the implicit ARD/IRD handles and
+  `SQLFreeStmt(SQL_CLOSE)` for the type-info reset.
+- All output buffers are allocated and all bindings, handle lookups, and
+  descriptor-handle lookups are done in setup, outside the clock. The coder
+  may hold whatever buffers it needs.
+
+Geometry: one ENV and one connected DBC for the run; each phase allocates its
+own fresh statement (and frees it after) so ARD bindings, descriptor
+mutation, and cursor state never leak between phases. `install_catalog_result`
+is called on the fresh statement before the phase's setup.
+
+The `SQLGetStmtAttr` calls that yield the implicit descriptor handles are
+`SQL_ATTR_IMP_ROW_DESC` (for `local.descriptor.get` and `.copy`'s source) and
+`SQL_ATTR_APP_ROW_DESC` (for `.set` and `.copy`'s target), with an 8-byte
+output buffer and a string-length buffer.
+
+## Data page
+
+One all-types buffered page, ANSI result data only: no wide/UTF-16 result
+matrix and no emoji. Text is ASCII. The page has four rows so every family
+carries a normal value, a NULL, an empty-string value where meaningful, and a
+long value that forces multi-call reads. Row 0 is the timed row for every
+`local.getdata.*` phase except `char_parts`; rows 1-3 are read only by the
+acceptance sanity checks.
+
+### Columns
+
+`Column` fields are `name`, `type_code`, `column_size` (u64),
+`decimal_digits`, `nullable`.
+
+| # | Name | SQL type (`type_code`) | `column_size` | `decimal_digits` | Nullable |
+| --- | --- | --- | --- | --- | --- |
+| 1 | `varchar_col` | `SQL_VARCHAR` 12 | 512 | 0 | yes |
+| 2 | `wvarchar_col` | `SQL_WVARCHAR` -9 | 64 | 0 | yes |
+| 3 | `numeric_text_col` | `SQL_VARCHAR` 12 | 16 | 0 | yes |
+| 4 | `bit_col` | `SQL_BIT` -7 | 1 | 0 | yes |
+| 5 | `decimal_col` | `SQL_DECIMAL` 3 | 10 | 2 | yes |
+| 6 | `integer_col` | `SQL_INTEGER` 4 | 10 | 0 | yes |
+| 7 | `double_col` | `SQL_DOUBLE` 8 | 15 | 0 | yes |
+| 8 | `timestamp_col` | `SQL_TYPE_TIMESTAMP` 93 | 23 | 3 | yes |
+| 9 | `date_value_col` | `SQL_TYPE_TIMESTAMP` 93 | 19 | 0 | yes |
+| 10 | `binary_col` | `SQL_VARBINARY` -3 | 8 | 0 | yes |
+
+`numeric_text_col` exists so the character-to-numeric conversion has a valid
+text source for numeric C targets; `varchar_col`'s `"Alice"` is a valid
+character source but not a valid numeric literal.
+
+`date_value_col` carries midnight timestamp components so
+`SQL_C_TYPE_DATE` is a clean success. The host's typed-cell validation
+(`sdk/src/odbc/convert/value.rs::validate_family`) accepts
+`SqlValue::Timestamp` only for `SQL_TYPE_TIMESTAMP`, and the proto `Value`
+has no date-only or time-only variant, so a `SQL_TYPE_DATE`/`SQL_TYPE_TIME`
+source column cannot be installed through `install_catalog_result`. The date
+and time families are exercised as the ANSI C targets `SQL_C_TYPE_DATE` and
+`SQL_C_TYPE_TIME` against these timestamp sources.
+
+### Rows
+
+`Page { rows, has_more: false, first_row: 1, row_count: 4 }`. With
+`install_catalog_result(..., false)` the cursor is forward-only and ignores
+the snapshot fields. A NULL cell is `Cell { null: true, value: None }`; a
+non-NULL cell carries exactly one `Value` variant.
+
+| Column | Row 0 (normal) | Row 1 (NULL) | Row 2 (empty / zero) | Row 3 (variant) |
+| --- | --- | --- | --- | --- |
+| `varchar_col` | text `"Alice"` | NULL | text `""` | text: 300 ASCII `x` characters (long; multi-call) |
+| `wvarchar_col` | text `"Bob"` | NULL | text `""` | text `"Bob"` |
+| `numeric_text_col` | text `"1"` | NULL | text `""` | text `"1"` |
+| `bit_col` | bit `true` | NULL | bit `false` | bit `true` |
+| `decimal_col` | decimal unscaled 500000, scale 2 (5000.00) | NULL | decimal unscaled 0, scale 2 (0.00) | decimal unscaled 1234, scale 2 (12.34) |
+| `integer_col` | integer 42 | NULL | integer 0 | integer -7 |
+| `double_col` | double 4.5 | NULL | double 0.0 | double -3.25 |
+| `timestamp_col` | timestamp 2023-01-15 10:30:00.000 | NULL | timestamp 2023-01-15 00:00:00.000 | timestamp 2024-02-29 23:59:59.500 |
+| `date_value_col` | timestamp 2023-01-15 00:00:00 | NULL | timestamp 2023-01-15 00:00:00 | timestamp 2024-02-29 00:00:00 |
+| `binary_col` | binary `00 01 FF` | NULL | binary empty (0 bytes) | binary `DE AD BE EF` |
+
+`Result.columns` is the table order. `Row.cells` is in column order and
+`Row.bookmark` is 0. Build the typed values with
+`flex_odbc_proto::{Column, Cell, Row, Value, DecimalValue, TimestampValue,
+value}`.
+
+## Phases
+
+Each phase has a stable report name. A sample is one execution of the timed
+call sequence; `samples = iterations`. Setup is outside the clock. A phase
+that consumes cursor state resets outside the clock exactly as stated; the
+timed call never includes the reset.
+
+| Phase | Timed call sequence (one sample) | Reset outside the clock |
+| --- | --- | --- |
+| `local.getdata.char` | one `SQLFetch`, then one `SQLGetData(col, SQL_C_CHAR, buf[512], &ind)` per column in the char set | reinstall result+page on the phase statement |
+| `local.getdata.wchar` | one `SQLFetch`, then one `SQLGetData(col, SQL_C_WCHAR, buf[512], &ind)` per column in the wchar set | reinstall result+page |
+| `local.getdata.sint8` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_STINYINT` per column in its set | reinstall result+page |
+| `local.getdata.uint8` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_UTINYINT` per column in its set | reinstall result+page |
+| `local.getdata.sint16` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_SSHORT` per column in its set | reinstall result+page |
+| `local.getdata.uint16` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_USHORT` per column in its set | reinstall result+page |
+| `local.getdata.sint32` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_SLONG` per column in its set | reinstall result+page |
+| `local.getdata.uint32` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_ULONG` per column in its set | reinstall result+page |
+| `local.getdata.sint64` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_SBIGINT` per column in its set | reinstall result+page |
+| `local.getdata.uint64` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_UBIGINT` per column in its set | reinstall result+page |
+| `local.getdata.float` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_FLOAT` per column in its set | reinstall result+page |
+| `local.getdata.double` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_DOUBLE` per column in its set | reinstall result+page |
+| `local.getdata.bit` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_BIT` per column in its set | reinstall result+page |
+| `local.getdata.date` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_TYPE_DATE` per column in its set | reinstall result+page |
+| `local.getdata.time` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_TYPE_TIME` per column in its set | reinstall result+page |
+| `local.getdata.timestamp` | one `SQLFetch`, then one `SQLGetData` with `SQL_C_TYPE_TIMESTAMP` per column in its set | reinstall result+page |
+| `local.getdata.char_parts` | `SQLGetData(1, SQL_C_CHAR, buf[8], &ind)` repeatedly until the return is `SQL_SUCCESS`; all part-reads of one cell | reinstall result+page, then `SQLFetch` four times to position row 3 |
+| `local.bindcol.fetch` | one `SQLFetch` (writes every ARD binding) | reinstall result+page (bindings survive) |
+| `local.descriptor.get` | `SQLGetDescField(ird, 1, SQL_DESC_TYPE, &val, 8, null)` | none (read-only) |
+| `local.descriptor.set` | `SQLSetDescField(ard, 0, SQL_DESC_ARRAY_SIZE, one, 0)` | none (idempotent, fixed value 1) |
+| `local.descriptor.copy` | `SQLCopyDesc(ird, ard)` | none (idempotent); fresh statement per phase |
+| `local.metadata.typeinfo` | `SQLGetTypeInfo(stmt, SQL_ALL_TYPES)`, then seven `SQLFetch` calls | `SQLFreeStmt(stmt, SQL_CLOSE)` before each sample |
+| `local.metadata.describe` | `SQLNumResultCols` once; per column one `SQLDescribeCol` (256-byte name buffer) and one `SQLColAttribute(SQL_DESC_NAME, 256-byte buffer)` and one `SQLColAttribute(SQL_DESC_TYPE, SQLLEN)` | none |
+| `local.info` | `SQLGetInfo` for `SQL_DRIVER_NAME`, `SQL_DRIVER_VER`, `SQL_DRIVER_ODBC_VER`, `SQL_MAX_CONCURRENT_ACTIVITIES`, `SQL_ACTIVE_STATEMENTS`, `SQL_GETDATA_EXTENSIONS`; then `SQLGetFunctions(dbc, SQL_API_ODBC3_ALL_FUNCTIONS, bitmap[250])` | none |
+| `local.diagnostics` | `SQLDescribeCol(stmt, 11, ...)` (expect `SQL_ERROR`/`07009`), then `SQLGetDiagRec(SQL_HANDLE_STMT, stmt, 1, ...)`, then `SQLGetDiagField(SQL_HANDLE_STMT, stmt, 1, SQL_DIAG_SQLSTATE, ...)` | none (each sample re-posts the diagnostic) |
+
+"Reinstall result+page" means
+`install_catalog_result(result.clone(), page.clone(), false)` on the phase
+statement and an assertion that it returns `SQL_SUCCESS`.
+
+`local.getdata.char_parts`: the long cell is 300 bytes at row 3. With
+`BufferLength = 8` the driver copies seven bytes per call and NUL-terminates.
+There are 43 calls: calls 1-42 return `SQL_SUCCESS_WITH_INFO`/`01004` with the
+indicator decreasing 300, 293, ..., 13, and call 43 returns `SQL_SUCCESS` with
+indicator 6. Reassembling the parts yields the 300 `x` bytes.
+
+`local.bindcol.fetch` bindings, one per column, all defined conversions and
+clean on row 0:
+
+| Column | C target | Buffer |
+| --- | --- | --- |
+| `varchar_col` | `SQL_C_CHAR` | 64 bytes |
+| `wvarchar_col` | `SQL_C_WCHAR` | 64 bytes |
+| `numeric_text_col` | `SQL_C_CHAR` | 16 bytes |
+| `bit_col` | `SQL_C_BIT` | 1 byte |
+| `decimal_col` | `SQL_C_DOUBLE` | 8 bytes |
+| `integer_col` | `SQL_C_SLONG` | 4 bytes |
+| `double_col` | `SQL_C_DOUBLE` | 8 bytes |
+| `timestamp_col` | `SQL_C_TYPE_TIMESTAMP` | 16-byte struct |
+| `date_value_col` | `SQL_C_TYPE_DATE` | 6-byte struct |
+| `binary_col` | `SQL_C_CHAR` | 16 bytes |
+
+Bind an `SQLLEN` indicator per column. `SQLBindCol` is called in setup;
+`install_catalog_result` preserves ARD bindings, so the per-iteration reinstall
+does not re-bind.
+
+The date/time output buffers are `#[repr(C)]` structs defined in the perf crate
+mirroring `DATE_STRUCT` (six `u16`), `TIME_STRUCT` (six `u16`), and
+`TIMESTAMP_STRUCT` (`i16, u16, u16, u16, u16, u16, u32`), matching
+`docs/test-specs/phase-2/sql-get-data-c-data-types.md`. Fixed targets ignore
+`BufferLength`; allocate at least the C type's size.
+
+## Timed C-target source sets and expected outcomes
+
+Every timed pair is a defined conversion that returns `SQL_SUCCESS` on row 0.
+Warnings (`01S07`, `01004`) and errors (`07006`, `22003`) are conversion-
+correctness concerns already covered by the SDK's conversion tests; the
+benchmark does not time error paths. Column symbols: V `varchar_col`,
+W `wvarchar_col`, N `numeric_text_col`, B `bit_col`, D `decimal_col`,
+I `integer_col`, F `double_col`, T `timestamp_col`, Z `date_value_col`,
+X `binary_col`.
+
+| Phase (C target) | Source columns | Buffer / indicator |
+| --- | --- | --- |
+| `local.getdata.char` (`SQL_C_CHAR`) | V W N B D I F T Z X | 512 bytes; indicator = converted bytes |
+| `local.getdata.wchar` (`SQL_C_WCHAR`) | V W N B D I F T Z X | 512 bytes; indicator = UTF-16LE bytes |
+| `local.getdata.sint8` (`SQL_C_STINYINT`) | N I B | 1 byte; indicator 1 |
+| `local.getdata.uint8` (`SQL_C_UTINYINT`) | N I B | 1 byte; indicator 1 |
+| `local.getdata.sint16` (`SQL_C_SSHORT`) | N I B D | 2 bytes; indicator 2 |
+| `local.getdata.uint16` (`SQL_C_USHORT`) | N I B D | 2 bytes; indicator 2 |
+| `local.getdata.sint32` (`SQL_C_SLONG`) | N I B D | 4 bytes; indicator 4 |
+| `local.getdata.uint32` (`SQL_C_ULONG`) | N I B D | 4 bytes; indicator 4 |
+| `local.getdata.sint64` (`SQL_C_SBIGINT`) | N I B D | 8 bytes; indicator 8 |
+| `local.getdata.uint64` (`SQL_C_UBIGINT`) | N I B D | 8 bytes; indicator 8 |
+| `local.getdata.float` (`SQL_C_FLOAT`) | N I B D F | 4 bytes; indicator 4 |
+| `local.getdata.double` (`SQL_C_DOUBLE`) | N I B D F | 8 bytes; indicator 8 |
+| `local.getdata.bit` (`SQL_C_BIT`) | N B | 1 byte; indicator 1 |
+| `local.getdata.date` (`SQL_C_TYPE_DATE`) | Z | 6-byte struct; indicator 6 |
+| `local.getdata.time` (`SQL_C_TYPE_TIME`) | T Z | 6-byte struct; indicator 6 |
+| `local.getdata.timestamp` (`SQL_C_TYPE_TIMESTAMP`) | T Z | 16-byte struct; indicator 16 |
+
+The `SQL_C_CHAR` values on row 0 are `"Alice"`, `"Bob"`, `"1"`, `"1"`,
+`"5000.00"`, `"42"`, `"4.5"`, `"2023-01-15 10:30:00.000"`,
+`"2023-01-15 00:00:00"`, and `"0001FF"`. The `SQL_C_WCHAR` values are the same
+ASCII text encoded as UTF-16LE.
+
+`local.descriptor.get` expects `SQL_DESC_TYPE` for record 1 (a numeric field;
+`SQLGetDescField` ignores `BufferLength` for it). `local.descriptor.set` sets
+the implicit ARD header `SQL_DESC_ARRAY_SIZE` to `1`. `local.descriptor.copy`
+copies the implicit IRD to the implicit ARD; the IRD source is valid because
+`install_catalog_result` marked the statement executed, and the ARD is a
+legal target.
+
+`local.metadata.typeinfo` asserts the install returned `SQL_SUCCESS` and that
+the seven fetches return `SQL_SUCCESS` (the type catalog is
+`SQL_WVARCHAR`, `SQL_BIT`, `SQL_DECIMAL`, `SQL_INTEGER`, `SQL_DOUBLE`,
+`SQL_VARCHAR`, `SQL_TYPE_TIMESTAMP` in `DATA_TYPE` order).
+
+`local.metadata.describe` output buffers: `SQLNumResultCols` takes a 2-byte
+`SQLSMALLINT`; `SQLDescribeCol` takes a 256-byte name buffer, a 2-byte
+`SQLSMALLINT` type, an 8-byte `SQLULEN` size, a 2-byte `SQLSMALLINT` digits,
+and a 2-byte `SQLSMALLINT` nullable; `SQLColAttribute` takes a 256-byte
+character buffer for `SQL_DESC_NAME` and an 8-byte `SQLLEN` for
+`SQL_DESC_TYPE`.
+
+`local.info` uses only host-owned values; it must not ask
+`SQL_DBMS_NAME`/`SQL_DBMS_VER`, which are sidecar-forwarded and fail without a
+sidecar. Character InfoTypes use a 256-byte buffer,
+`SQL_MAX_CONCURRENT_ACTIVITIES`/`SQL_ACTIVE_STATEMENTS` use a 2-byte
+`SQLUSMALLINT`, `SQL_GETDATA_EXTENSIONS` uses a 4-byte `SQLUINTEGER`, and the
+`SQLGetFunctions` bitmap is 250 `SQLUSMALLINT` words (500 bytes).
+
+`local.diagnostics` expects `SQLDescribeCol` at column 11 (`07009`) and
+successful `SQLGetDiagRec`/`SQLGetDiagField` reads of record 1. Its buffers are
+a 6-byte SQLSTATE, a 4-byte `SQLINTEGER` native error, a 256-byte message,
+and `SQLLEN` length outputs.
+
+## Metrics
+
+- Warm-up: `warmup` iterations run the same reset+timed sequence and are not
+  recorded.
+- Samples: `iterations` fixed iterations. Each sample is the elapsed
+  `std::time::Instant` duration of the timed call sequence, in nanoseconds as
+  `u64`, converted to `f64` for the report. No outlier is discarded.
+- Percentiles use the nearest-rank method on the ascending sorted samples:
+  `p = sorted[ceil(p * n) - 1]`, 1-based, clamped to `n - 1`. There is no
+  interpolation. For `n = 30`, `p50` is the 15th, `p95` the 29th, and `p99`
+  the 30th sample.
+- `throughput_per_sec = 1_000_000_000.0 / p50_ns` (phase executions per
+  second), or `0.0` when `p50_ns <= 0`.
+- The default `iterations = 30` satisfies the "at least 30 fixed iterations"
+  policy. A smaller value is a smoke/dev run; the report records the actual
+  count.
+
+## Comparison and enforcement
+
+See "Machine-tag matching and `comparison`" for the JSON shape. Behavior:
+
+- `--compare BASELINE` reads and validates the baseline before any phase runs;
+  a read, parse, or `schema` failure writes no report and exits 1.
+- Report-only (no `--enforce`) exits 0 even when a phase regressed.
+- `--enforce` exits 3 when at least one `comparison.phases` entry has
+  `regressed = true`; otherwise 0.
+- A machine-tag mismatch reports `matched = false` and never fails the run,
+  even with `--enforce`.
+
+## `scripts/perf.ps1`
+
+Report-only by default. PowerShell 7, strict mode. Parameter block:
+
+```powershell
+param(
+    [string]$Compare,
+    [switch]$Enforce,
+    [string]$Out = "target/perf/local.json",
+    [int]$Iterations = 30,
+    [int]$Warmup = 5
+)
+```
+
+- `-Enforce` without `-Compare` is a usage error (exit 2).
+- `-Iterations` must be `>= 1`; `-Warmup` must be `>= 0`; otherwise usage
+  error (exit 2).
+- Resolve the repository root from `$PSScriptRoot` and run from it:
+  `cargo run -q -p flex-odbc-perf -- --local --iterations <N> --warmup <N> --out <Out>`,
+  adding `--compare <Compare>` and `--enforce` when supplied. Propagate
+  `$LASTEXITCODE` unchanged.
+- The tool creates the `--out` parent directory. The script leaves stdout
+  empty; the tool's summary goes to stderr.
+- `-Warmup` is an addition beyond the four settled parameters so smoke runs
+  mirror the tool. No baseline is checked in by this task.
+
+## Tests the coder must write
+
+This is a tooling fixture, so the tests are the fixture's executable form. The
+coder writes them red-first inside the implementation commit and reports the
+red→green evidence.
+
+Unit tests inside `tools/perf` (plus the `cli_parsing_errors` integration test
+that spawns `env!("CARGO_BIN_EXE_flex-odbc-perf")`), all run with
+`cargo test -p flex-odbc-perf` from the root:
+
+| Test | Assertion |
+| --- | --- |
+| `percentiles_nearest_rank` | samples 1..=100 give p50 50, p95 95, p99 99; `n = 30` gives the 15th/29th/30th sorted values; `n = 1` gives the single value for all three |
+| `machine_tag_fields_present` | the built tag has non-empty `os`, `os_build`, `arch`, `cpu`, `rustc`; `os == "windows"`; `logical_cores >= 1`; `ram_bytes > 0`; `cargo_profile` agrees with `cfg!(debug_assertions)` |
+| `report_json_round_trip` | serialize then deserialize a report; the JSON object has exactly the required top-level keys and every phase has `name`, `samples`, `p50_ns`, `p95_ns`, `p99_ns`, `throughput_per_sec`; numeric metrics are JSON numbers (f64), not strings |
+| `comparison_match_and_mismatch` | equal tags → `matched = true` and per-phase `delta_percent`; one changed tag field → `matched = false`, `phases` empty, and `--enforce` still exits 0; `delta > tolerance` → `regressed = true`, equality → false; `delta = 0` for a zero baseline p95 |
+| `cli_parsing_errors` | no args; `--enforce` without `--compare`; `--iterations 0`; `--warmup -1`; `--target mock`; `--dm`; `--library`; `--dll`; an unknown flag — each exits 2, names the offending flag, writes nothing to stdout, and writes the reason to stderr; `--help` exits 0 |
+| `generated_at_is_rfc3339_utc` | the string matches `YYYY-MM-DDTHH:MM:SSZ` and parses as a UTC instant (no date crate; assert the shape and the trailing `Z`) |
+
+One end-to-end acceptance test (integration test spawning
+`env!("CARGO_BIN_EXE_flex-odbc-perf")`):
+
+| Test | Assertion |
+| --- | --- |
+| `local_report_covers_phases` | `--local --iterations 3 --warmup 1 --out <temp>` exits 0; the file parses; `schema == 1`, `mode == "local"`, `iterations == 3`, `warmup == 1`, `cargo_profile == "debug"` (the spawned binary is a test build); machine tag `os == "windows"`, `logical_cores >= 1`, `ram_bytes > 0`; `phases` names equal the 25 names in the phase table, in order; every phase has `samples == 3` and finite non-negative metrics |
+| `local_fixture_sanity` | driving the same setup in-process: row 0 `SQLGetData(1, SQL_C_CHAR)` is `"Alice"`; row 1 `SQLGetData(6, SQL_C_SLONG)` is `SQL_SUCCESS` with indicator `SQL_NULL_DATA`; row 2 `SQLGetData(1, SQL_C_CHAR)` is `SQL_SUCCESS` with indicator 0; row 3 `char_parts` needs 43 calls as specified and reassembles 300 `x` bytes; `SQLGetTypeInfo(SQL_ALL_TYPES)` then seven fetches all succeed |
+
+The same integration test also writes two temporary baselines from its own
+report: one with a matching machine tag and `tolerance_percent = 50.0`
+(expects exit 0), and one with a matching tag, `tolerance_percent = 0.0`, and
+every phase's `p95_ns = 1.0` so every phase's delta exceeds the tolerance
+(expects exit 3; do not use `0.0`, which the contract maps to delta 0). A third
+baseline with one changed machine-tag field expects `matched = false` and exit
+0 even with `--enforce`. These are temp files under the test's `tempfile`
+directory, never `test-data/expected/`.
+
+## Acceptance commands
+
+Red before implementation (the package does not exist; the binary rejects
+`--local`):
+
+```powershell
+cargo test -p flex-odbc-perf
+cargo run -q -p flex-odbc-perf -- --local
+```
+
+After implementation, from the repository root:
+
+```powershell
+cargo run -q -p flex-odbc-perf -- --local
+.\scripts\perf.ps1
+.\scripts\perf.ps1 -Compare <baseline.json> -Enforce
+cargo test -p flex-odbc-perf
+cargo clippy -p flex-odbc-perf --all-targets -- -D warnings
+```
+
+And the gate exclusion must stay green:
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --workspace --all-targets --exclude flex-odbc-perf -- -D warnings
+cargo test -q --workspace --exclude flex-odbc-perf --no-run
+cargo test -q --workspace --exclude flex-odbc-perf -- --test-threads=1
+```
+
+Acceptance matrix:
+
+| Command | Expected |
+| --- | --- |
+| `cargo run -q -p flex-odbc-perf -- --local` | exit 0; stdout is one JSON report with all 25 phases; stderr carries the summary; no sidecar, TLS, IPC, or benchmark-spawned process (the `rustc -vV` machine-tag subprocess is the only one and runs outside timing) |
+| `.\scripts\perf.ps1` | exit 0; `target/perf/local.json` written and parses; stdout empty |
+| `.\scripts\perf.ps1 -Compare <baseline.json> -Enforce` | exit 0 when no phase exceeds its baseline tolerance; exit 3 on a matched regression; exit 0 on a machine-tag mismatch |
+| `cargo test -p flex-odbc-perf` | all unit and integration tests green |
+| gate commands above | green, and the benchmark crate is not built by the workspace clippy/test invocations |
+
+## Replay plan
+
+- No `ScenarioDefinition`, no `REQUIRED_SCENARIOS` entry, and no
+  `PENDING_REPLAY` entry is added or removed: there is no captured ODBC
+  behavior in this task.
+- Classification: not applicable to tooling. Every test and every phase is a
+  host-only tooling fixture (`replay: none`, `portability: host`). All run
+  green in their own binary after implementation. No SQL Server capture, no
+  baseline JSON, no deviation entry in `docs/deferred.md`.
+- The temporal-source refinement (no `SQL_TYPE_DATE`/`SQL_TYPE_TIME` source
+  column) is a proto/host shape fact, not an ODBC behavior deviation; it is
+  documented here and reported to the architect.
+- Regression is frozen by `cargo test -p flex-odbc-perf` plus the gate
+  commands, which must stay green.
+
+Per-scenario outcome:
+
+| Scenario | Classification | Fixture commit (red) | After implementation |
+| --- | --- | --- | --- |
+| `percentiles_nearest_rank` | host-only tooling | red: package missing | **green** |
+| `machine_tag_fields_present` | host-only tooling | red: package missing | **green** |
+| `report_json_round_trip` | host-only tooling | red: package missing | **green** |
+| `comparison_match_and_mismatch` | host-only tooling | red: package missing | **green** |
+| `cli_parsing_errors` | host-only tooling | red: package missing | **green** |
+| `generated_at_is_rfc3339_utc` | host-only tooling | red: package missing | **green** |
+| `local_report_covers_phases` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** |
+| `local_fixture_sanity` | host-only tooling | red: `cargo run -p flex-odbc-perf` reports no such package | **green** |
+| `.\scripts\perf.ps1` (report-only) | host-only tooling | red: script absent | **green** |
+| `.\scripts\perf.ps1 -Compare -Enforce` | host-only tooling | red: script absent | **green** |
+
+## Conflicts / pending
+
+- None. This is a tooling contract; the reference is silent on benchmark CLI
+  and report shape, and no capture contradicts it.
+- Documentation follow-up for the architect: ADR 0016 §4 and §8 record a 30%
+  p95 tolerance, while this task settles a provisional 50% p95 tolerance (the
+  task brief is authoritative). The spec follows the task. Amend §4/§8 as well
+  as §6 (the workspace-membership change) so the ADR matches.
+- Decisions refined beyond the brief, recorded for the architect:
+  - The page carries temporal values as two `SQL_TYPE_TIMESTAMP` columns
+    (`timestamp_col`, `date_value_col`) because the host cannot carry
+    `SQL_TYPE_DATE`/`SQL_TYPE_TIME` source cells; the date/time families are
+    covered as ANSI C targets.
+  - `--out` absent means stdout, so the stated acceptance command
+    `cargo run -q -p flex-odbc-perf -- --local` produces the report.
+  - `samples`/`iterations` below 30 are allowed for smoke runs; the default is
+    30.
+  - The baseline's `tolerance_percent` defaults to 50.0 when absent.
+  - `scripts/perf.ps1` also accepts `-Warmup` (default 5) for smoke runs.
