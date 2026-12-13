@@ -178,7 +178,23 @@ fn statement_column_privileges() {
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     // --- The catalog, schema, and table names are literal values ---
-    for catalog in ["flex_odbc_test", "fl%", ""] {
+    assert_eq!(
+        call(
+            stmt,
+            filter(Some("flex_odbc_test")),
+            FilterArg::null(),
+            filter(Some("customers")),
+            FilterArg::null(),
+        ),
+        SQL_SUCCESS
+    );
+    assert_eq!(
+        read_rows(stmt).len(),
+        28,
+        "the captured catalog selects the sample catalog"
+    );
+    assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    for catalog in ["fl%", ""] {
         assert_eq!(
             call(
                 stmt,

@@ -230,14 +230,13 @@ fn statement_statistics() {
     assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
     // --- All three names are literal values, not search patterns ---
-    for (catalog, schema, table_name) in [
+    let literals: [(Option<&str>, Option<&str>, FilterArg); 4] = [
         (None, None, FilterArg::nts(b"c%")),
         (None, None, FilterArg::nts(b"order_")),
         (None, None, FilterArg::nts(b"no_such_table_xyz")),
-        (Some("flex_odbc_test"), None, FilterArg::nts(b"customers")),
-        (None, Some("dbo"), FilterArg::nts(b"customers")),
         (None, None, FilterArg::explicit(b"", 0)),
-    ] {
+    ];
+    for (catalog, schema, table_name) in literals {
         let catalog = catalog.map_or_else(FilterArg::null, |name| FilterArg::nts(name.as_bytes()));
         let schema = schema.map_or_else(FilterArg::null, |name| FilterArg::nts(name.as_bytes()));
         assert_eq!(
@@ -249,6 +248,53 @@ fn statement_statistics() {
             "a literal filter must not match"
         );
         assert_eq!(row_count(stmt), (SQL_SUCCESS, 0));
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
+
+    // --- The captured catalog and schema names select the sample catalog ---
+    let captured: [(Option<&str>, Option<&str>); 2] =
+        [(Some("flex_odbc_test"), None), (None, Some("dbo"))];
+    for (catalog, schema) in captured {
+        let catalog = catalog.map_or_else(FilterArg::null, |name| FilterArg::nts(name.as_bytes()));
+        let schema = schema.map_or_else(FilterArg::null, |name| FilterArg::nts(name.as_bytes()));
+        assert_eq!(
+            call(
+                stmt,
+                catalog,
+                schema,
+                FilterArg::nts(b"customers"),
+                SQL_INDEX_ALL,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(
+            read_rows(stmt).len(),
+            2,
+            "the captured catalog or schema selects the sample catalog"
+        );
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+    }
+    let unknown: [(Option<&str>, Option<&str>); 2] = [
+        (Some("no_such_catalog_xyz"), None),
+        (None, Some("no_such_schema_xyz")),
+    ];
+    for (catalog, schema) in unknown {
+        let catalog = catalog.map_or_else(FilterArg::null, |name| FilterArg::nts(name.as_bytes()));
+        let schema = schema.map_or_else(FilterArg::null, |name| FilterArg::nts(name.as_bytes()));
+        assert_eq!(
+            call(
+                stmt,
+                catalog,
+                schema,
+                FilterArg::nts(b"customers"),
+                SQL_INDEX_ALL,
+            ),
+            SQL_SUCCESS
+        );
+        assert!(
+            read_rows(stmt).is_empty(),
+            "an unknown catalog or schema must not match"
+        );
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
     }
 

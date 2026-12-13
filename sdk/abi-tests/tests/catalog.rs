@@ -4758,8 +4758,8 @@ fn special_columns_w_through_the_dll() {
         assert_eq!(read_row(stmt), customers_row);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // 12. Catalog/schema filters are forwarded and match nothing in the
-        // sample; null is unconstrained.
+        // 12. Catalog/schema filters are forwarded; the captured names select
+        // the sample catalog, while null is unconstrained.
         let mut catalog_filter = wide("flex_odbc_test");
         assert_eq!(
             special_columns_w(
@@ -4776,6 +4776,7 @@ fn special_columns_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
+        assert_eq!(read_row(stmt), customers_row);
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
@@ -4795,6 +4796,7 @@ fn special_columns_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
+        assert_eq!(read_row(stmt), customers_row);
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
@@ -6730,31 +6732,50 @@ fn column_privileges_w_through_the_dll() {
         assert_eq!(read_all(stmt), expected_customers());
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // 4. Non-null catalog filters are forwarded; the sample catalog is
-        // NULL, so they match nothing. A null catalog is unconstrained.
-        for text in ["flex_odbc_test", "fl%"] {
-            let mut catalog = wide(text);
-            assert_eq!(
-                column_privileges_w(
-                    stmt,
-                    catalog.as_mut_ptr(),
-                    -3,
-                    std::ptr::null_mut(),
-                    0,
-                    customers.as_mut_ptr(),
-                    -3,
-                    std::ptr::null_mut(),
-                    0,
-                ),
-                SQL_SUCCESS
-            );
-            assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
-            assert_eq!(count, 8);
-            assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
-            assert_eq!(rows, 0);
-            assert_eq!(fetch(stmt), SQL_NO_DATA);
-            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
-        }
+        // 4. The catalog is a literal value: the captured name selects the
+        // sample catalog, while a pattern matches nothing. A null catalog is
+        // unconstrained.
+        let mut catalog = wide("flex_odbc_test");
+        assert_eq!(
+            column_privileges_w(
+                stmt,
+                catalog.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 8);
+        assert_eq!(read_all(stmt), expected_customers());
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        let mut pattern = wide("fl%");
+        assert_eq!(
+            column_privileges_w(
+                stmt,
+                pattern.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                customers.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 8);
+        assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
+        assert_eq!(rows, 0);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         let mut empty = wide("");
         assert_eq!(
             column_privileges_w(
@@ -7833,29 +7854,46 @@ fn table_privileges_w_through_the_dll() {
         assert_eq!(read_all(stmt), all_rows);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // 4. Non-null catalog filters are forwarded; the sample catalog is
-        // NULL, so they match nothing. A null catalog is unconstrained.
-        for text in ["flex_odbc_test", "fl%"] {
-            let mut catalog = wide(text);
-            assert_eq!(
-                table_privileges_w(
-                    stmt,
-                    catalog.as_mut_ptr(),
-                    -3,
-                    std::ptr::null_mut(),
-                    0,
-                    std::ptr::null_mut(),
-                    0,
-                ),
-                SQL_SUCCESS
-            );
-            assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
-            assert_eq!(count, 7);
-            assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
-            assert_eq!(rows, 0);
-            assert_eq!(fetch(stmt), SQL_NO_DATA);
-            assert_eq!(close_cursor(stmt), SQL_SUCCESS);
-        }
+        // 4. The catalog is a literal value: the captured name selects the
+        // sample catalog, while a pattern matches nothing. A null catalog is
+        // unconstrained.
+        let mut catalog = wide("flex_odbc_test");
+        assert_eq!(
+            table_privileges_w(
+                stmt,
+                catalog.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 7);
+        assert_eq!(read_all(stmt), all_rows);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
+
+        let mut pattern = wide("fl%");
+        assert_eq!(
+            table_privileges_w(
+                stmt,
+                pattern.as_mut_ptr(),
+                -3,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                0,
+            ),
+            SQL_SUCCESS
+        );
+        assert_eq!(num_result_cols(stmt, &mut count), SQL_SUCCESS);
+        assert_eq!(count, 7);
+        assert_eq!(row_count(stmt, &mut rows), SQL_SUCCESS);
+        assert_eq!(rows, 0);
+        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(close_cursor(stmt), SQL_SUCCESS);
         let mut empty_catalog = wide("");
         assert_eq!(
             table_privileges_w(
@@ -11277,8 +11315,8 @@ fn statistics_w_through_the_dll() {
         assert_eq!(read_row(stmt), customers_index);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // 10. Catalog/schema filters are forwarded and match nothing in the
-        // sample; null is unconstrained.
+        // 10. Catalog/schema filters are forwarded; the captured names select
+        // the sample catalog, while null is unconstrained.
         let mut catalog_filter = wide("flex_odbc_test");
         assert_eq!(
             statistics_w(
@@ -11294,7 +11332,8 @@ fn statistics_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(read_row(stmt), customers_table_stat);
+        assert_eq!(read_row(stmt), customers_index);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
         let mut schema_filter = wide("dbo");
@@ -11312,7 +11351,8 @@ fn statistics_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
-        assert_eq!(fetch(stmt), SQL_NO_DATA);
+        assert_eq!(read_row(stmt), customers_table_stat);
+        assert_eq!(read_row(stmt), customers_index);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
         assert_eq!(
@@ -12235,8 +12275,8 @@ fn primary_keys_w_through_the_dll() {
         assert_eq!(read_key_row(stmt), customer_row);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // 8. Catalog/schema filters are forwarded and match nothing in the
-        // sample; null is unconstrained.
+        // 8. Catalog/schema filters are forwarded; the captured names select
+        // the sample catalog, while null is unconstrained.
         let mut catalog_filter = wide("flex_odbc_test");
         assert_eq!(
             primary_keys_w(
@@ -12250,6 +12290,7 @@ fn primary_keys_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
+        assert_eq!(read_key_row(stmt), customer_row);
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
@@ -12266,6 +12307,7 @@ fn primary_keys_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
+        assert_eq!(read_key_row(stmt), customer_row);
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
@@ -13177,8 +13219,8 @@ fn foreign_keys_w_through_the_dll() {
         assert_eq!(rows, 0);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
-        // 8. Catalog/schema filters are forwarded; a non-null filter misses
-        // the sample's NULL catalog/schema, while null is unconstrained.
+        // 8. Catalog/schema filters are forwarded; the captured names select
+        // the sample catalog, while null is unconstrained.
         let mut catalog_filter = wide("flex_odbc_test");
         assert_eq!(
             foreign_keys_w(
@@ -13198,6 +13240,7 @@ fn foreign_keys_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
+        assert_eq!(read_row(stmt), expected_row);
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 
@@ -13220,6 +13263,7 @@ fn foreign_keys_w_through_the_dll() {
             ),
             SQL_SUCCESS
         );
+        assert_eq!(read_row(stmt), expected_row);
         assert_eq!(fetch(stmt), SQL_NO_DATA);
         assert_eq!(close_cursor(stmt), SQL_SUCCESS);
 

@@ -19,7 +19,8 @@ client-simulator — replay captured ODBC application traces against flex-odbc
 
 Extract a compact fixture from a Windows Driver Manager trace:
   client-simulator extract --trace <SQL.LOG> [--thread <id>]... \
-[--sessions last-table-selects] [--application <name>] [--mode <name>] --out <fixture.json>
+[--sessions last-table-selects|<id>,<id>,...] [--application <name>] \
+[--mode <name>] --out <fixture.json>
 
 Replay a named scenario from the manifest:
   client-simulator replay --scenario <name> [--manifest <path>] \
@@ -138,9 +139,18 @@ fn parse_extract(mut args: impl Iterator<Item = String>) -> Result<Command, Stri
     if let Some(sessions) = &sessions
         && sessions != "last-table-selects"
     {
-        return Err(format!(
-            "unsupported --sessions value '{sessions}'; only 'last-table-selects' is implemented"
-        ));
+        let explicit: Vec<String> = sessions
+            .split(',')
+            .map(str::trim)
+            .filter(|thread| !thread.is_empty())
+            .map(str::to_owned)
+            .collect();
+        if explicit.is_empty() {
+            return Err(format!(
+                "--sessions '{sessions}' names no thread ids; use comma-separated ids or 'last-table-selects'"
+            ));
+        }
+        threads.extend(explicit);
     }
 
     Ok(Command::Extract(ExtractArgs {
@@ -315,8 +325,9 @@ fn extract(args: ExtractArgs) -> Result<(), String> {
     } else {
         trace.select_sessions(&args.threads)?
     };
-    let captured_with =
+    let mut captured_with =
         fixture::captured_with(&trace, args.application.as_deref(), args.mode.as_deref());
+    captured_with.threads = threads.clone();
     let fixture = fixture::build(&trace, &threads, captured_with)?;
     fixture.save(&args.out)?;
 
@@ -576,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn the_sessions_option_names_the_table_select_heuristic() {
+    fn the_sessions_option_names_the_table_select_heuristic_or_explicit_threads() {
         let command = parse_args(&[
             "extract",
             "--trace",
@@ -587,7 +598,27 @@ mod tests {
             "last-table-selects",
         ])
         .expect("last-table-selects is accepted");
-        assert!(matches!(command, Command::Extract(_)));
+        match command {
+            Command::Extract(args) => assert!(args.threads.is_empty()),
+            _ => panic!("expected an extract command"),
+        }
+
+        let command = parse_args(&[
+            "extract",
+            "--trace",
+            "trace.log",
+            "--out",
+            "fixture.json",
+            "--sessions",
+            "68dc-3d10, 1d78-701c,be4-1f34",
+        ])
+        .expect("explicit thread ids are accepted");
+        match command {
+            Command::Extract(args) => {
+                assert_eq!(args.threads, vec!["68dc-3d10", "1d78-701c", "be4-1f34"])
+            }
+            _ => panic!("expected an extract command"),
+        }
 
         let error = parse_args(&[
             "extract",
@@ -596,10 +627,10 @@ mod tests {
             "--out",
             "fixture.json",
             "--sessions",
-            "last-import",
+            ",",
         ])
         .err()
-        .expect("the old value is gone");
-        assert!(error.contains("last-table-selects"), "{error}");
+        .expect("an empty session list is rejected");
+        assert!(error.contains("names no thread ids"), "{error}");
     }
 }

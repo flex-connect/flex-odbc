@@ -5,7 +5,7 @@
 //! `direct.rs`, or the Windows Driver Manager in `dm.rs`.
 
 use flex_odbc_test_harness::parameter_baselines::ParameterBinding;
-use flex_odbc_test_harness::{SQLHANDLE, SQLRETURN};
+use flex_odbc_test_harness::{FilterArg, SQLHANDLE, SQLRETURN};
 
 /// An ODBC handle: the driver's opaque token, never dereferenced.
 pub type Handle = SQLHANDLE;
@@ -112,6 +112,69 @@ pub trait Backend {
     fn get_functions(&mut self, dbc: Handle, function_id: i32) -> (SQLRETURN, i64);
 
     fn more_results(&mut self, stmt: Handle) -> SQLRETURN;
+
+    // The captured catalog calls. Each filter keeps its null/NTS/explicit
+    // shape; the catalog result set is read with the metadata and fetch
+    // methods above.
+
+    fn get_type_info(&mut self, _stmt: Handle, _data_type: i32) -> SQLRETURN {
+        unreachable!("this backend does not dispatch SQLGetTypeInfo")
+    }
+
+    fn tables(
+        &mut self,
+        _stmt: Handle,
+        _catalog: FilterArg,
+        _schema: FilterArg,
+        _table: FilterArg,
+        _table_type: FilterArg,
+    ) -> SQLRETURN {
+        unreachable!("this backend does not dispatch SQLTables")
+    }
+
+    fn columns(
+        &mut self,
+        _stmt: Handle,
+        _catalog: FilterArg,
+        _schema: FilterArg,
+        _table: FilterArg,
+        _column: FilterArg,
+    ) -> SQLRETURN {
+        unreachable!("this backend does not dispatch SQLColumns")
+    }
+
+    fn primary_keys(
+        &mut self,
+        _stmt: Handle,
+        _catalog: FilterArg,
+        _schema: FilterArg,
+        _table: FilterArg,
+    ) -> SQLRETURN {
+        unreachable!("this backend does not dispatch SQLPrimaryKeys")
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn foreign_keys(
+        &mut self,
+        _stmt: Handle,
+        _pk_catalog: FilterArg,
+        _pk_schema: FilterArg,
+        _pk_table: FilterArg,
+        _fk_catalog: FilterArg,
+        _fk_schema: FilterArg,
+        _fk_table: FilterArg,
+    ) -> SQLRETURN {
+        unreachable!("this backend does not dispatch SQLForeignKeys")
+    }
+
+    fn get_diag_rec(
+        &mut self,
+        _handle_type: i32,
+        _handle: Handle,
+        _record: i32,
+    ) -> (SQLRETURN, Option<String>) {
+        unreachable!("this backend does not dispatch SQLGetDiagRec")
+    }
 }
 
 /// Constants the fixture uses that the host crate does not define (they are

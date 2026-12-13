@@ -65,18 +65,18 @@ SQLRowCount
 SQLGetInfo direct
 SQLGetInfoW direct
 SQLGetFunctions direct
-SQLGetTypeInfo
+SQLGetTypeInfo direct
 SQLGetTypeInfoW
-SQLTables
-SQLTablesW
-SQLColumns
-SQLColumnsW
+SQLTables direct
+SQLTablesW direct
+SQLColumns direct
+SQLColumnsW direct
 SQLColumnPrivileges
 SQLColumnPrivilegesW
-SQLPrimaryKeys
-SQLPrimaryKeysW
-SQLForeignKeys
-SQLForeignKeysW
+SQLPrimaryKeys direct
+SQLPrimaryKeysW direct
+SQLForeignKeys direct
+SQLForeignKeysW direct
 SQLSpecialColumns
 SQLSpecialColumnsW
 SQLStatistics
@@ -87,8 +87,8 @@ SQLProcedures
 SQLProceduresW
 SQLTablePrivileges
 SQLTablePrivilegesW
-SQLGetDiagRec
-SQLGetDiagRecW
+SQLGetDiagRec direct
+SQLGetDiagRecW direct
 SQLGetDiagField
 SQLGetDiagFieldW
 SQLSetStmtAttr direct

@@ -38,12 +38,19 @@ parallel without sharing the process-global sidecar configuration.
    ```
 
 The extractor selects the **last two sessions that execute a table SELECT**
-unless `--thread <id>` is given; `--sessions last-table-selects` names that
-heuristic. For the checked-in Power BI Import capture those are
-`7250-48a4` (orders) and `18f4-66cc` (customers); the session name comes from
-the table in the executed statement. For the DirectQuery capture they are
-`7980-398c` and `25e0-7db0`; no statement matches the simple import shape, so
-the session name stays the thread id.
+unless `--sessions` or `--thread` is given. `--sessions last-table-selects`
+names that heuristic; `--sessions <id>[,<id>...]` selects the listed thread ids
+explicitly, and `--thread <id>` (repeatable) does the same. For the checked-in
+Power BI Import capture the heuristic selects `7250-48a4` (orders) and
+`18f4-66cc` (customers); the session name comes from the table in the executed
+statement. For the DirectQuery capture it selects `7980-398c` and `25e0-7db0`;
+no statement matches the simple import shape, so the session name stays the
+thread id.
+
+The metadata threads are selected explicitly. The checked-in DirectQuery
+catalog fixture was extracted with
+`--sessions 68dc-3d10,1d78-701c,be4-1f34` and then distilled by the coalescing
+rule in `docs/test-specs/phase-4/power-bi-directquery-trace.md`.
 
 ## Scenarios
 
@@ -55,7 +62,9 @@ the session name stays the thread id.
   "scenarios": [
     { "name": "power-bi-import", "fixture": "import/power-bi-import.json" },
     { "name": "power-bi-direct-query",
-      "fixture": "direct-query/power-bi-directquery.json" }
+      "fixture": "direct-query/power-bi-directquery.json" },
+    { "name": "power-bi-direct-query-catalog",
+      "fixture": "direct-query/power-bi-directquery-catalog.json" }
   ]
 }
 ```
@@ -75,7 +84,8 @@ non-zero if any replay fails.
 
 ```text
 client-simulator extract --trace <SQL.LOG> [--thread <id>]... \
-    [--sessions last-table-selects] [--application <name>] [--mode <name>] --out <fixture.json>
+    [--sessions last-table-selects|<id>[,<id>...]] [--application <name>] \
+    [--mode <name>] --out <fixture.json>
 
 client-simulator replay --scenario <name> [--manifest <path>] \
     (--direct --library | --direct --dll <dll>) [--sidecar <cmd>]... \
@@ -158,12 +168,13 @@ Properties:
 - The connection string is always `******`; the extractor never writes a
   credential even if a future trace is not masked.
 - `knownMissingFunctions` lists functions the extractor observed anywhere in
-  the raw trace that direct replay could not dispatch at extraction time
-  (catalog probes happen on Power BI threads outside the data sessions, so they
-  are documented here rather than as steps). The extractor shares its capability
+  the raw trace that direct replay could not dispatch at extraction time. When
+  only the data sessions are selected, catalog probes on other Power BI threads
+  are documented here rather than as steps; `extract --sessions <id,...>`
+  selects those threads explicitly. The extractor shares its capability
   source with replay dispatch, so adding a `direct` marker stops new
   extractions from recording that function. The checked-in Import fixture
-  predates the `SQLMoreResults` marker and keeps its recorded set.
+  predates the catalog and `SQLMoreResults` markers and keeps its recorded set.
 - A step with no `returnCode` is one whose `ENTER` or `EXIT` line the trace
   lost. The replay still executes it and reports PASS if it succeeds.
 - `synthesized: true` marks an allocation the trace lost entirely (the
@@ -245,19 +256,42 @@ mock unchanged and `--check-data` is not used for this scenario.
 See `docs/test-specs/phase-4/power-bi-directquery-trace.md` for the captured
 sequence, the two selected threads, and the query table.
 
+## DirectQuery catalog scenario
+
+`test-data/power-bi/direct-query/power-bi-directquery-catalog.json` is the
+distilled metadata fixture from the same raw trace. It holds three sessions —
+`68dc-3d10`, `1d78-701c`, and `be4-1f34` — and 257 steps (111/79/67). Each kept
+group is one `SQLAllocHandle(STMT)`, one catalog call, `SQLNumResultCols`,
+`SQLFetch`, and `SQLFreeHandle(STMT)`; one sample per catalog family also keeps
+the first result column's eight `SQLColAttributeW` probes and one character
+`SQLGetData`. The six functions (`SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`,
+`SQLForeignKeysW`, `SQLGetTypeInfo`, `SQLGetDiagRecW`) are marked `direct`, so
+none appears in `knownMissingFunctions`. Replay reports 254 PASS, 0 unasserted,
+0 DIFF, 0 FAIL, and 3 PENDING (the DM-only connection-pooling sets).
+
+The capture's `SQLNumResultCols` after `SQLColumnsW` is 29 and after
+`SQLGetTypeInfo` is 20, while the host implements the reference widths 18 and
+19. Those steps assert only their return code; the first result column exists
+in both widths. `SQLGetDiagRecW` asserts the captured SQLSTATE even on success
+(`HY096` for record 1); catalog row text is never asserted.
+
+See the trace spec's "Catalog replay (distilled fixture)" section for the call
+table and the coalescing rule.
+
 ## Wide entrypoints
 
 The capture is Unicode-first: `SQLDriverConnectW`, `SQLExecDirectW`,
 `SQLColAttributeW`, `SQLGetInfoW`, `SQLSetConnectAttrW`, `SQLSetStmtAttrW`, and
 catalog `...W` calls. flex-odbc exports the wide forms of those calls; direct
-replay dispatches only the six it normalizes to ANSI.
+replay dispatches each wide call that is marked `direct` and normalizes it to
+its ANSI export.
 
 - Direct replay normalizes a wide call to its ANSI export when the call is
   marked `direct` in the export list and records the thunk in the report.
 - A call in the checked-in export list that is not marked `direct` is PENDING
   with the reason "in the checked-in flex-odbc export list but not dispatched
   by this replay backend", including exported wide forms such as
-  `SQLTablesW` and `SQLColumnsW`.
+  `SQLStatisticsW` and `SQLColumnPrivilegesW`.
 - A wide call whose W form is absent from the export list but whose ANSI base
   is present is PENDING with the reason "W entrypoint not in the checked-in
   flex-odbc export list".
@@ -275,7 +309,7 @@ optional second token `direct` marks a call direct replay dispatches. Blank line
 simulator derives:
 
 - ANSI exports — every symbol not ending in `W` (62 of 92).
-- Dispatch calls — every symbol marked `direct` (22).
+- Dispatch calls — every symbol marked `direct` (33).
 
 PENDING reasons are reported against this checked-in list, not a runtime DLL
 probe.
@@ -345,11 +379,13 @@ Known limits:
   the harness's `DllDriver` resolves are present.
 - Row-value comparison is opt-in (`--check-data`) and only covers the values
   the trace prints; fixed-target values are reported as bytes/described values.
-- Catalog functions are not replayed (no fixture includes them as steps); they
-  are reported PENDING and listed in `knownMissingFunctions`.
+- Catalog functions replay from the DirectQuery catalog fixture (see below);
+  catalog calls that are not marked `direct` stay PENDING even when a
+  `knownMissingFunctions` entry names them.
 - The DirectQuery fixture models its result sets in the mock; the raw trace's
-  catalog/preview threads are not extracted, and bound parameter values are
-  synthesized because the trace prints the value pointer, not the bytes.
+  catalog/preview threads are distilled into a separate catalog fixture with
+  `extract --sessions`, and bound parameter values are synthesized because the
+  trace prints the value pointer, not the bytes.
 
 ## Tests
 

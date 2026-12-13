@@ -2387,6 +2387,27 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   sample `sampleSql`, as the two data sessions already do. Do not half-dispatch
   a catalog call: a PENDING that names the missing function is more honest than
   a PASS that did not execute it.
+- Resolved (2026-12-12, task `7-simulator-catalog-replay`): the catalog
+  metadata path is replayed for real. `extract --sessions <id,...>` selects
+  explicit threads; `SQLTablesW`, `SQLColumnsW`, `SQLPrimaryKeysW`,
+  `SQLForeignKeysW`, `SQLGetTypeInfo`, and `SQLGetDiagRecW` are marked `direct`
+  and carry their captured filter fields, and replay dispatches them. The new
+  DirectQuery catalog fixture
+  (`test-data/power-bi/direct-query/power-bi-directquery-catalog.json`, threads
+  `68dc-3d10`, `1d78-701c`, `be4-1f34`, 257 steps) reports 254 PASS, 0
+  unasserted, 0 DIFF, 0 FAIL, and 3 PENDING (the DM-only pooling sets). This
+  covers the follow-up because it exercises all six metadata entrypoints and
+  the metadata-to-data handoff on the same capture, so selecting the Import
+  trace's catalog threads would add no new dispatch coverage; the Import
+  fixture keeps option A's acceptance record and its `knownMissingFunctions`
+  stays frozen.
+- Coverage deviation: the capture's `SQLNumResultCols` after `SQLColumnsW` is
+  29 and after `SQLGetTypeInfo` is 20, while the host implements the reference
+  widths 18 and 19. The fixture asserts those steps on their return codes only;
+  the representative first result column exists in both widths. The mock's
+  sample catalog has no SQL Server catalog name, so the retained catalog calls
+  are the ones whose rows can be modeled; captured row text and message text
+  are never asserted.
 
 ### 2026-12-02 — DirectQuery trace and fixture are not captured yet — resolved (2026-12-12)
 - Found by: coder, while implementing the client simulator

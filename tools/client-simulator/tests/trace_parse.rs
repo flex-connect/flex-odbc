@@ -308,6 +308,197 @@ fn disconnect(thread: &str, dbc: &str) -> String {
     )
 }
 
+fn wide_call(thread: &str, function: &str, code: i32, name: &str, args: &[String]) -> String {
+    let refs: Vec<&str> = args.iter().map(String::as_str).collect();
+    call(thread, function, code, name, &refs, &refs)
+}
+
+/// One wide name filter argument: a text pointer, a null pointer, or a
+/// zero-length buffer.
+fn wchar(value: Option<&str>) -> Vec<String> {
+    match value {
+        None => vec![
+            "WCHAR *             0x0000000000000000 <null pointer>".to_owned(),
+            "SWORD                        0 ".to_owned(),
+        ],
+        Some("") => vec![
+            "WCHAR *             0x0000000000007000 <zero length>".to_owned(),
+            "SWORD                        0 ".to_owned(),
+        ],
+        Some(text) => {
+            let length = text.chars().count();
+            vec![
+                format!("WCHAR *             0x0000000000007000 [ {length:>7}] \"{text}\""),
+                format!("SWORD                       {length} "),
+            ]
+        }
+    }
+}
+
+fn catalog_call(thread: &str, function: &str, stmt: &str, names: &[Option<&str>]) -> String {
+    let mut args = vec![format!("HSTMT               {stmt}")];
+    for name in names {
+        args.extend(wchar(*name));
+    }
+    wide_call(thread, function, 0, "SQL_SUCCESS", &args)
+}
+
+fn get_type_info(thread: &str, stmt: &str, data_type: i32) -> String {
+    wide_call(
+        thread,
+        "SQLGetTypeInfo",
+        0,
+        "SQL_SUCCESS",
+        &[
+            format!("HSTMT               {stmt}"),
+            format!("SWORD                       {data_type} <SQL_ALL_TYPES>"),
+        ],
+    )
+}
+
+fn get_diag_rec(
+    thread: &str,
+    dbc: &str,
+    record: i32,
+    code: i32,
+    name: &str,
+    state: Option<&str>,
+) -> String {
+    let enter = [
+        "SQLSMALLINT                  2 <SQL_HANDLE_DBC>".to_owned(),
+        format!("SQLHANDLE           {dbc}"),
+        format!("SQLSMALLINT                  {record} "),
+        "SQLWCHAR *          0x0000000000007100 ".to_owned(),
+        "SQLINTEGER *        0x0000000000007200".to_owned(),
+        "SQLWCHAR *          0x0000000000007300 ".to_owned(),
+        "SQLSMALLINT               1024 ".to_owned(),
+        "SQLSMALLINT *       0x0000000000007400".to_owned(),
+    ];
+    let mut exit = enter.clone();
+    if let Some(state) = state {
+        exit[3] = format!("SQLWCHAR *          0x0000000000007100 [       5] \"{state}\"");
+        exit[4] = "SQLINTEGER *        0x0000000000007200 (0)".to_owned();
+        exit[5] =
+            "SQLWCHAR *          0x0000000000007300 [      66] \"diagnostic text\"".to_owned();
+        exit[7] = "SQLSMALLINT *       0x0000000000007400 (66)".to_owned();
+    }
+    let enter_refs: Vec<&str> = enter.iter().map(String::as_str).collect();
+    let exit_refs: Vec<&str> = exit.iter().map(String::as_str).collect();
+    call(
+        thread,
+        "SQLGetDiagRecW",
+        code,
+        name,
+        &enter_refs,
+        &exit_refs,
+    )
+}
+
+const CATALOG: &str = "68dc-3d10";
+const CATALOG_SECOND: &str = "1d78-701c";
+
+/// One catalog thread with the captured wide argument forms: a catalog
+/// enumeration, a table-type list, per-table columns/keys, the type catalog,
+/// and a diagnostic pair.
+fn catalog_trace(thread: &str) -> String {
+    let env = "0x00000000000000aa";
+    let dbc = "0x00000000000000ab";
+    let stmt = "0x00000000000000ac";
+
+    let mut trace = String::new();
+    trace.push_str(&alloc_env(thread, env));
+    trace.push_str(&set_env(
+        thread,
+        env,
+        200,
+        "SQL_ATTR_ODBC_VERSION",
+        3,
+        "SQL_OV_ODBC3",
+    ));
+    trace.push_str(&alloc_dbc(thread, env, dbc));
+    trace.push_str(&driver_connect(thread, dbc));
+    trace.push_str(&alloc_stmt(thread, dbc, stmt));
+    trace.push_str(&catalog_call(
+        thread,
+        "SQLTablesW",
+        stmt,
+        &[Some("%"), Some(""), Some(""), Some("")],
+    ));
+    trace.push_str(&catalog_call(
+        thread,
+        "SQLTablesW",
+        stmt,
+        &[None, None, None, Some("TABLE,VIEW")],
+    ));
+    trace.push_str(&catalog_call(
+        thread,
+        "SQLColumnsW",
+        stmt,
+        &[Some("flex_odbc_test"), Some("dbo"), Some("customers"), None],
+    ));
+    trace.push_str(&get_type_info(thread, stmt, 0));
+    trace.push_str(&catalog_call(
+        thread,
+        "SQLPrimaryKeysW",
+        stmt,
+        &[Some("flex_odbc_test"), Some("dbo"), Some("customers")],
+    ));
+    trace.push_str(&catalog_call(
+        thread,
+        "SQLForeignKeysW",
+        stmt,
+        &[
+            None,
+            None,
+            None,
+            Some("flex_odbc_test"),
+            Some("dbo"),
+            Some("customers"),
+        ],
+    ));
+    trace.push_str(&catalog_call(
+        thread,
+        "SQLForeignKeysW",
+        stmt,
+        &[
+            Some("flex_odbc_test"),
+            Some("dbo"),
+            Some("customers"),
+            None,
+            None,
+            None,
+        ],
+    ));
+    trace.push_str(&get_diag_rec(
+        thread,
+        dbc,
+        1,
+        0,
+        "SQL_SUCCESS",
+        Some("HY096"),
+    ));
+    trace.push_str(&get_diag_rec(
+        thread,
+        dbc,
+        2,
+        100,
+        "SQL_NO_DATA_FOUND",
+        None,
+    ));
+    trace.push_str(&free_stmt(thread, stmt));
+    trace.push_str(&disconnect(thread, dbc));
+    trace
+}
+
+fn build_catalog() -> Fixture {
+    let trace = Trace::parse(&catalog_trace(CATALOG));
+    let threads = trace
+        .select_sessions(&[CATALOG.to_owned()])
+        .expect("sessions");
+    let captured = fixture::captured_with(&trace, None, Some("direct-query"));
+    fixture::build(&trace, &threads, captured).expect("fixture")
+}
+
 fn synthetic_trace() -> String {
     let env_a = "0x00000000000000aa";
     let dbc_a = "0x00000000000000ab";
@@ -565,4 +756,155 @@ fn explicit_thread_selection_is_honored() {
         .select_sessions(&[CUSTOMERS.to_owned()])
         .expect("thread");
     assert_eq!(threads, vec![CUSTOMERS.to_owned()]);
+}
+
+#[test]
+fn catalog_filters_are_extracted_from_the_wide_arguments() {
+    let fixture = build_catalog();
+    assert_eq!(fixture.sessions.len(), 1);
+    assert_eq!(fixture.sessions[0].name, CATALOG);
+    let steps = &fixture.sessions[0].steps;
+
+    // SQL_ALL_CATALOGS: "%" with empty schema, table, and table type.
+    let tables: Vec<_> = steps
+        .iter()
+        .filter(|step| step.call == "SQLTablesW")
+        .collect();
+    assert_eq!(tables.len(), 2, "two distinct table shapes");
+    assert_eq!(tables[0].args.catalog_name.as_deref(), Some("%"));
+    assert_eq!(tables[0].args.schema_name.as_deref(), Some(""));
+    assert_eq!(tables[0].args.table_name.as_deref(), Some(""));
+    assert_eq!(tables[0].args.table_type.as_deref(), Some(""));
+    assert_eq!(tables[1].args.catalog_name, None, "null pointer filter");
+    assert_eq!(tables[1].args.table_type.as_deref(), Some("TABLE,VIEW"));
+
+    let columns = steps
+        .iter()
+        .find(|step| step.call == "SQLColumnsW")
+        .expect("SQLColumnsW");
+    assert_eq!(columns.args.catalog_name.as_deref(), Some("flex_odbc_test"));
+    assert_eq!(columns.args.schema_name.as_deref(), Some("dbo"));
+    assert_eq!(columns.args.table_name.as_deref(), Some("customers"));
+    assert_eq!(columns.args.column_name, None, "null pattern pointer");
+
+    let primary = steps
+        .iter()
+        .find(|step| step.call == "SQLPrimaryKeysW")
+        .expect("SQLPrimaryKeysW");
+    assert_eq!(primary.args.catalog_name.as_deref(), Some("flex_odbc_test"));
+    assert_eq!(primary.args.schema_name.as_deref(), Some("dbo"));
+    assert_eq!(primary.args.table_name.as_deref(), Some("customers"));
+
+    let foreign: Vec<_> = steps
+        .iter()
+        .filter(|step| step.call == "SQLForeignKeysW")
+        .collect();
+    assert_eq!(foreign.len(), 2, "two distinct foreign-key shapes");
+    assert_eq!(foreign[0].args.pk_catalog_name, None);
+    assert_eq!(foreign[0].args.pk_schema_name, None);
+    assert_eq!(foreign[0].args.pk_table_name, None);
+    assert_eq!(
+        foreign[0].args.fk_catalog_name.as_deref(),
+        Some("flex_odbc_test")
+    );
+    assert_eq!(foreign[0].args.fk_schema_name.as_deref(), Some("dbo"));
+    assert_eq!(foreign[0].args.fk_table_name.as_deref(), Some("customers"));
+    assert_eq!(foreign[1].args.pk_table_name.as_deref(), Some("customers"));
+    assert_eq!(foreign[1].args.fk_catalog_name, None);
+    assert_eq!(foreign[1].args.fk_schema_name, None);
+    assert_eq!(foreign[1].args.fk_table_name, None);
+}
+
+#[test]
+fn sql_get_type_info_extracts_the_data_type() {
+    let fixture = build_catalog();
+    let step = fixture.sessions[0]
+        .steps
+        .iter()
+        .find(|step| step.call == "SQLGetTypeInfo")
+        .expect("SQLGetTypeInfo");
+    assert_eq!(step.args.data_type, Some(0), "SQL_ALL_TYPES");
+    assert_eq!(step.args.data_type_name.as_deref(), Some("SQL_ALL_TYPES"));
+}
+
+#[test]
+fn sql_get_diag_rec_extracts_the_handle_record_and_sqlstate() {
+    let fixture = build_catalog();
+    let diagnostics: Vec<_> = fixture.sessions[0]
+        .steps
+        .iter()
+        .filter(|step| step.call == "SQLGetDiagRecW")
+        .collect();
+    assert_eq!(diagnostics.len(), 2, "two captured records");
+
+    let first = diagnostics[0];
+    assert_eq!(first.args.handle_type, Some(2), "SQL_HANDLE_DBC");
+    assert_eq!(first.args.handle.as_deref(), Some("dbc"));
+    assert_eq!(first.args.record_number, Some(1));
+    assert_eq!(first.expect.return_code, Some(0));
+    assert_eq!(first.expect.sql_state.as_deref(), Some("HY096"));
+
+    let second = diagnostics[1];
+    assert_eq!(second.args.handle_type, Some(2));
+    assert_eq!(second.args.handle.as_deref(), Some("dbc"));
+    assert_eq!(second.args.record_number, Some(2));
+    assert_eq!(second.expect.return_code, Some(100), "SQL_NO_DATA");
+    assert_eq!(second.expect.sql_state, None);
+}
+
+#[test]
+fn catalog_functions_are_dispatched_not_missing() {
+    let fixture = build_catalog();
+    for function in [
+        "SQLTablesW",
+        "SQLColumnsW",
+        "SQLPrimaryKeysW",
+        "SQLForeignKeysW",
+        "SQLGetTypeInfo",
+        "SQLGetDiagRecW",
+    ] {
+        assert!(
+            !fixture
+                .known_missing_functions
+                .contains(&function.to_owned()),
+            "{function} is dispatched but recorded as missing"
+        );
+    }
+}
+
+#[test]
+fn extract_accepts_explicit_session_thread_ids() {
+    let directory = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    let log = directory.join("catalog-session-threads.log");
+    let out = directory.join("catalog-session-threads.json");
+    let mut text = catalog_trace(CATALOG);
+    text.push_str(&catalog_trace(CATALOG_SECOND));
+    std::fs::write(&log, text).expect("write synthetic trace");
+
+    let result = client_simulator::cli::run(
+        vec![
+            "extract".to_owned(),
+            "--trace".to_owned(),
+            log.display().to_string(),
+            "--sessions".to_owned(),
+            format!("{CATALOG},{CATALOG_SECOND}"),
+            "--out".to_owned(),
+            out.display().to_string(),
+        ]
+        .into_iter(),
+    );
+    assert!(result.is_ok(), "{result:?}");
+
+    let fixture = Fixture::load(&out).expect("extracted fixture");
+    let threads: std::collections::BTreeSet<&str> = fixture
+        .sessions
+        .iter()
+        .map(|session| session.thread.as_str())
+        .collect();
+    let expected: std::collections::BTreeSet<&str> =
+        [CATALOG, CATALOG_SECOND].into_iter().collect();
+    assert_eq!(threads, expected, "explicit thread ids were not selected");
+
+    let _ = std::fs::remove_file(&log);
+    let _ = std::fs::remove_file(&out);
 }

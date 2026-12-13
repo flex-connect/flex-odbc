@@ -395,11 +395,17 @@ fn exit_only_call(call: RawCall) -> Call {
 }
 
 fn is_thread(text: &str) -> bool {
-    let bytes = text.as_bytes();
-    bytes.len() == 9
-        && bytes[0..4].iter().all(u8::is_ascii_hexdigit)
-        && bytes[4] == b'-'
-        && bytes[5..9].iter().all(u8::is_ascii_hexdigit)
+    // The trace's thread ids are two hexadecimal groups of up to eight digits
+    // (`68dc-3d10`, `be4-1f34`, `1d78-96c`).
+    let Some((left, right)) = text.split_once('-') else {
+        return false;
+    };
+    !left.is_empty()
+        && !right.is_empty()
+        && left.len() <= 8
+        && right.len() <= 8
+        && left.bytes().all(|byte| byte.is_ascii_hexdigit())
+        && right.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn is_plausible_function(function: &str) -> bool {
@@ -564,6 +570,15 @@ Microsoft.Mashu 2222-bbbb	EXIT  SQLExecDirectW  with return code 0 (SQL_SUCCESS)
 		WCHAR *             0x0000000000000200 [      -3] "select 1\ d\ afrom "dbo"."customers"\ 0"
 		SDWORD                    -3
 "#;
+
+    #[test]
+    fn short_thread_ids_are_parsed() {
+        let trace = Trace::parse(
+            "Microsoft.Mashu be4-1f34\tENTER SQLFetch \n\
+             \t\tHSTMT               0x00000000000000aa\n",
+        );
+        assert_eq!(trace.calls_for("be4-1f34").len(), 1);
+    }
 
     #[test]
     fn interleaved_sessions_are_paired_per_thread() {
