@@ -1523,7 +1523,7 @@ function Invoke-Lifecycle {
 function Invoke-SetupSmoke {
     $persistentStatePath = Get-StateFilePath
     if ($persistentStatePath -and (Test-Path $persistentStatePath)) {
-        Fail "the interactive smoke cannot trust the persisted self-signed certificate at $persistentStatePath: odbcad32.exe loads the driver without the test seam, and the Windows system store is the only production trust source. Run -Unpersist first, or run the automated DM lane without -SetupSmoke."
+        Fail "the interactive smoke cannot trust the persisted self-signed certificate at ${persistentStatePath}: odbcad32.exe loads the driver without the test seam, and the Windows system store is the only production trust source. Run -Unpersist first, or run the automated DM lane without -SetupSmoke."
     }
 
     $Odbcad32 = Join-Path $env:SystemRoot "System32\odbcad32.exe"
