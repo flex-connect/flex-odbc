@@ -17,7 +17,8 @@ evidence:
    tests, in both directions.
 
 The audit is read-only for code and policy. It produces a cumulative findings
-ledger; it never fixes, dismisses, un-dismisses, commits, or pushes.
+ledger; it never fixes, dismisses, or un-dismisses an alert, and it never
+pushes.
 
 Run the three stages in order. The evaluator reads the cartographer's map; the
 reconciliation reads the evaluator's findings. Do not reorder or skip stage 3 —
@@ -87,9 +88,10 @@ tracked deliverable is `docs/security/agreed-findings.md`; write it yourself
    - **Rejected (non-actionable)** with the reason;
    - **Accepted by design (not findings)** for deliberate choices;
    - **Suggested order**, ranked by security impact.
-6. Do not commit or push. When run through `scripts/audit.ps1 -Kind security`,
-   the wrapper snapshots the deliverable, guards it, and commits it only when
-   the guard passes.
+6. When run manually, commit the ledger on the current audit branch; never
+   push. When run through `scripts/audit.ps1 -Kind security`, leave the change
+   uncommitted: the wrapper snapshots the deliverable, guards it, and commits it
+   only when the guard passes.
 7. Change no source code, tests, specs, baselines, configuration, or policy.
    Each accepted finding maps to one reviewable PR through the normal roles,
    not to a rewrite in this task.

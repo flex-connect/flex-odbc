@@ -16,13 +16,12 @@ PowerShell is for read-only commands only.
 Scope and method:
 
 - Read `docs/security-review.md` for the reviewer checklist, the automated
-  checks, and the approved-false-positive table. Extract the approved
-  rule/path classes and their approval dates. If the table named by the
-  implementation brief is not in the tree yet (the 2026-12-13 perf-tool row
-  lands with PR #568), say so explicitly and treat what is present — the
-  reviewer checklist, the standing 2026-12-12 approval paragraph, and the
-  `CodeQL test-only alerts` section of `docs/queue-lanes.md` — as the current
-  policy source. Do not invent rows or dates.
+  checks, and the approved-false-positive table. Extract every approved
+  rule/path class and its approval date, including the 2026-12-12 test-only
+  approval and the 2026-12-13 perf-tool row. Also read the `CodeQL test-only
+  alerts` section of `docs/queue-lanes.md`. If a row named by the policy
+  narrative is missing from the table, say so explicitly; do not invent rows or
+  dates.
 - Map the implementation of each approved class in
   `scripts/queue-runner.ps1`: `Get-CodeQlAlertLocationClass`,
   `Get-CodeQlDismissalDecision`, `Invoke-CodeQlAlertDismissal`, the dismissal

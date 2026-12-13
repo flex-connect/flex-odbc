@@ -74,18 +74,21 @@ SQL.LOG
 # ==========================================
 # 🗺️ Generated audit snapshots
 # ==========================================
-# Regenerate with the architecture-cartographer and architecture-evaluator agents (or
-# the document-cartographer and document-evaluator agents, or the
-# security-cartographer and security-evaluator agents); only the actionable
+# Regenerate with the architecture-cartographer and architecture-evaluator agents
+# (or the document-cartographer and document-evaluator agents, the
+# security-cartographer and security-evaluator agents, or the
+# workflow-cartographer and workflow-evaluator agents); only the actionable
 # deliverables (docs/architecture/agreed-findings.md,
-# docs/architecture/doc-code-audit.md, and docs/security/agreed-findings.md) are
-# tracked.
+# docs/architecture/doc-code-audit.md, docs/security/agreed-findings.md, and
+# docs/workflow/agreed-findings.md) are tracked.
 docs/architecture/code-map.md
 docs/architecture/design-review.md
 docs/architecture/doc-map.md
 docs/architecture/doc-review.md
 docs/security/security-map.md
 docs/security/security-review.md
+docs/workflow/workflow-map.md
+docs/workflow/workflow-review.md
 
 # ==========================================
 # 🌍 OS & IDE

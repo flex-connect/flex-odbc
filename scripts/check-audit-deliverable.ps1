@@ -1,9 +1,9 @@
 # Offline guard: an audit deliverable must keep every prior finding ID.
 #
-# The document, architecture, workflow, and security audits are cumulative. A
+# The document, architecture, security, and workflow audits are cumulative. A
 # repeated or scheduled run may update a finding's status and evidence, but it
 # must not drop a finding the baseline already recorded. This script extracts
-# the finding IDs (`D<n>`, `F<n>`, `W<n>`, or `S<n>`) from a baseline ref or
+# the finding IDs (`D<n>`, `F<n>`, `S<n>`, or `W<n>`) from a baseline ref or
 # file and from the working-tree deliverable, and exits 1 listing every
 # baseline ID the new file lost.
 #
@@ -12,7 +12,7 @@
 # `-BaselinePath` for a snapshot a runner wrote before the audit.
 param(
     [string]$Deliverable = 'docs/architecture/doc-code-audit.md',
-    [ValidateSet('D', 'F', 'W', 'S')][string]$Prefix = 'D',
+    [ValidateSet('D', 'F', 'S', 'W')][string]$Prefix = 'D',
     [string]$BaselineRef = 'HEAD',
     [string]$BaselinePath = '',
     [switch]$SelfTest,

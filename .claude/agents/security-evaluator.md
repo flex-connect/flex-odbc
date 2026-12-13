@@ -1,7 +1,7 @@
 ---
 name: security-evaluator
 description: Use after security-cartographer to re-review every dismissed CodeQL alert and check docs/security-review.md against the flex-odbc code and tests in both directions, writing docs/security/security-review.md. Read-only; never edits implementation, never dismisses or un-dismisses an alert.
-tools: Read, Glob, Grep, PowerShell, WebFetch
+tools: Read, Glob, Grep, PowerShell, Write
 model: opus
 ---
 
@@ -16,11 +16,10 @@ PowerShell is read-only.
 
 For every dismissed CodeQL alert recorded in the map, verify all four:
 
-- It matches an approved rule/path class and its approval date in the policy
-  table. When the table named by the implementation brief is absent, use the
-  standing 2026-12-12 approval paragraph and the `CodeQL test-only alerts`
-  section of `docs/queue-lanes.md`, state that the table is absent, and do not
-  invent a class or date.
+- It matches an approved rule/path class and its approval date in the
+  approved-false-positive table in `docs/security-review.md`, including the
+  2026-12-12 test-only approval and the 2026-12-13 perf-tool row. If a row the
+  policy narrative names is missing, state that; do not invent a class or date.
 - The code at the flagged location does not log, print, or emit a real secret,
   credential, token, password, connection string, or unredacted error. Read the
   sink, not just the alert message.
