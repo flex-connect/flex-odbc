@@ -2,7 +2,7 @@ name: CodeQL
 
 # Distinguish this run from the other workflows on the same commit; see
 # ci.yml for why the default run name is ambiguous.
-run-name: "CodeQL · ${{ github.event.pull_request.title || github.ref_name }}"
+run-name: "CodeQL · ${{ github.event.pull_request.number && format('#{0}', github.event.pull_request.number) || github.ref_name }}"
 
 # Code scanning for the Rust workspace. Rust is analyzed buildlessly
 # (build-mode: none): CodeQL does not autobuild Rust, and rust-analyzer
