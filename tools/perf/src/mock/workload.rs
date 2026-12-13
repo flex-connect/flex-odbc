@@ -1,0 +1,691 @@
+//! The non-scan phases: environment lifecycle, connect, prepare/execute,
+//! paging, the two per-row variants, catalog, info, wide entrypoints, and N
+//! independent environments.
+
+use std::time::Instant;
+
+use flex_odbc::odbc::convert::types::{
+    SQL_C_BIT, SQL_C_CHAR, SQL_C_DOUBLE, SQL_C_SLONG, SQL_C_TYPE_TIMESTAMP, SQL_C_WCHAR,
+};
+use flex_odbc::odbc::{
+    SQL_ATTR_ODBC_VERSION, SQL_CLOSE, SQL_DBMS_NAME, SQL_DRIVER_NOPROMPT, SQL_HANDLE_DBC,
+    SQL_HANDLE_ENV, SQL_HANDLE_STMT, SQL_NTS, SQL_OV_ODBC3, SQL_SUCCESS, SQLCHAR, SQLHANDLE,
+    SQLHDBC, SQLHENV, SQLHSTMT, SQLINTEGER, SQLLEN, SQLPOINTER, SQLRETURN, SQLSMALLINT,
+};
+
+use super::client::Transport;
+use crate::local::TimestampStruct;
+use crate::report::PhaseSamples;
+
+/// The twelve non-scan phase names, in report order.
+pub const PHASES: [&str; 12] = [
+    "mock.env.handshake",
+    "mock.connect",
+    "mock.prepare",
+    "mock.execute",
+    "mock.fetch.page",
+    "mock.getdata.small",
+    "mock.bindcol.small",
+    "mock.catalog.tables",
+    "mock.info.dbms",
+    "mock.wide.exec_direct",
+    "mock.wide.info",
+    "mock.env.parallel",
+];
+
+const SMALL_QUERY: &str = "select n from perf_small\0";
+const PAGES_QUERY: &str = "select n from perf_pages\0";
+const ROW_QUERY: &str = "select n from perf_row\0";
+
+pub(crate) fn check(code: SQLRETURN, what: &str) {
+    assert_eq!(code, SQL_SUCCESS, "{what} did not return SQL_SUCCESS");
+}
+
+pub fn alloc_env(transport: &dyn Transport) -> SQLHENV {
+    let mut handle: SQLHANDLE = std::ptr::null_mut();
+    check(
+        transport.alloc_handle(SQL_HANDLE_ENV, std::ptr::null_mut(), &mut handle),
+        "SQLAllocHandle(ENV)",
+    );
+    handle
+}
+
+pub fn set_odbc3(transport: &dyn Transport, env: SQLHENV) {
+    check(
+        transport.set_env_attr(
+            env,
+            SQL_ATTR_ODBC_VERSION,
+            (SQL_OV_ODBC3 as usize) as SQLPOINTER,
+            0,
+        ),
+        "SQLSetEnvAttr(SQL_ATTR_ODBC_VERSION)",
+    );
+}
+
+pub fn alloc_dbc(transport: &dyn Transport, env: SQLHENV) -> SQLHDBC {
+    let mut handle: SQLHANDLE = std::ptr::null_mut();
+    check(
+        transport.alloc_handle(SQL_HANDLE_DBC, env, &mut handle),
+        "SQLAllocHandle(DBC)",
+    );
+    handle
+}
+
+pub fn driver_connect(transport: &dyn Transport, dbc: SQLHDBC) {
+    let mut text = b"DSN=mock;\0".to_vec();
+    check(
+        transport.driver_connect(dbc, text.as_mut_ptr(), SQL_NTS, SQL_DRIVER_NOPROMPT),
+        "SQLDriverConnect",
+    );
+}
+
+pub(crate) fn alloc_stmt(transport: &dyn Transport, dbc: SQLHDBC) -> SQLHSTMT {
+    let mut handle: SQLHANDLE = std::ptr::null_mut();
+    check(
+        transport.alloc_handle(SQL_HANDLE_STMT, dbc, &mut handle),
+        "SQLAllocHandle(STMT)",
+    );
+    handle
+}
+
+pub(crate) fn free_stmt_handle(transport: &dyn Transport, stmt: SQLHSTMT) {
+    check(
+        transport.free_handle(SQL_HANDLE_STMT, stmt),
+        "SQLFreeHandle(STMT)",
+    );
+}
+
+pub(crate) fn prepare(transport: &dyn Transport, stmt: SQLHSTMT, text: &mut [u8]) {
+    check(
+        transport.prepare(stmt, text.as_mut_ptr(), i32::from(SQL_NTS)),
+        "SQLPrepare",
+    );
+}
+
+fn close_cursor(transport: &dyn Transport, stmt: SQLHSTMT) {
+    check(
+        transport.free_stmt(stmt, SQL_CLOSE),
+        "SQLFreeStmt(SQL_CLOSE)",
+    );
+}
+
+/// Run `warmup` unrecorded and `iterations` recorded samples of a timed
+/// sequence, with `reset` outside the clock.
+fn measure(
+    iterations: usize,
+    warmup: usize,
+    mut reset: impl FnMut(),
+    mut timed: impl FnMut(),
+) -> Vec<u64> {
+    for _ in 0..warmup {
+        reset();
+        timed();
+    }
+    let mut samples = Vec::with_capacity(iterations);
+    for _ in 0..iterations {
+        reset();
+        let start = Instant::now();
+        timed();
+        samples.push(start.elapsed().as_nanos() as u64);
+    }
+    samples
+}
+
+/// The eight all-family C targets and buffers shared by the getdata and
+/// bindcol variants.
+pub(crate) struct Buffers {
+    varchar: [u8; 64],
+    wvarchar: [u8; 64],
+    bit: [u8; 1],
+    decimal: [u8; 8],
+    integer: [u8; 4],
+    double: [u8; 8],
+    timestamp: TimestampStruct,
+    binary: [u8; 16],
+    indicators: [SQLLEN; 8],
+}
+
+impl Buffers {
+    pub(crate) fn new() -> Self {
+        Self {
+            varchar: [0; 64],
+            wvarchar: [0; 64],
+            bit: [0; 1],
+            decimal: [0; 8],
+            integer: [0; 4],
+            double: [0; 8],
+            timestamp: TimestampStruct::default(),
+            binary: [0; 16],
+            indicators: [0; 8],
+        }
+    }
+
+    /// Bind the eight columns once; the bindings survive execute/close.
+    pub(crate) fn bind_all(&mut self, transport: &dyn Transport, stmt: SQLHSTMT) {
+        let bindings: [(u16, SQLSMALLINT, SQLPOINTER, SQLLEN); 8] = [
+            (
+                1,
+                SQL_C_CHAR,
+                self.varchar.as_mut_ptr().cast(),
+                self.varchar.len() as SQLLEN,
+            ),
+            (
+                2,
+                SQL_C_WCHAR,
+                self.wvarchar.as_mut_ptr().cast(),
+                self.wvarchar.len() as SQLLEN,
+            ),
+            (3, SQL_C_BIT, self.bit.as_mut_ptr().cast(), 1),
+            (4, SQL_C_DOUBLE, self.decimal.as_mut_ptr().cast(), 8),
+            (5, SQL_C_SLONG, self.integer.as_mut_ptr().cast(), 4),
+            (6, SQL_C_DOUBLE, self.double.as_mut_ptr().cast(), 8),
+            (
+                7,
+                SQL_C_TYPE_TIMESTAMP,
+                (std::ptr::addr_of_mut!(self.timestamp)).cast(),
+                16,
+            ),
+            (8, SQL_C_CHAR, self.binary.as_mut_ptr().cast(), 16),
+        ];
+        for (index, (column, target, pointer, length)) in bindings.into_iter().enumerate() {
+            check(
+                transport.bind_col(
+                    stmt,
+                    column,
+                    target,
+                    pointer,
+                    length,
+                    &mut self.indicators[index],
+                ),
+                "SQLBindCol",
+            );
+        }
+    }
+
+    /// Read the eight columns of the positioned row with the getdata targets.
+    pub(crate) fn read_cells(&mut self, transport: &dyn Transport, stmt: SQLHSTMT) {
+        let targets: [(u16, SQLSMALLINT, SQLPOINTER, SQLLEN); 8] = [
+            (
+                1,
+                SQL_C_CHAR,
+                self.varchar.as_mut_ptr().cast(),
+                self.varchar.len() as SQLLEN,
+            ),
+            (
+                2,
+                SQL_C_WCHAR,
+                self.wvarchar.as_mut_ptr().cast(),
+                self.wvarchar.len() as SQLLEN,
+            ),
+            (3, SQL_C_BIT, self.bit.as_mut_ptr().cast(), 1),
+            (4, SQL_C_DOUBLE, self.decimal.as_mut_ptr().cast(), 8),
+            (5, SQL_C_SLONG, self.integer.as_mut_ptr().cast(), 4),
+            (6, SQL_C_DOUBLE, self.double.as_mut_ptr().cast(), 8),
+            (
+                7,
+                SQL_C_TYPE_TIMESTAMP,
+                (std::ptr::addr_of_mut!(self.timestamp)).cast(),
+                16,
+            ),
+            (8, SQL_C_CHAR, self.binary.as_mut_ptr().cast(), 16),
+        ];
+        for (index, (column, target, pointer, length)) in targets.into_iter().enumerate() {
+            check(
+                transport.get_data(
+                    stmt,
+                    column,
+                    target,
+                    pointer,
+                    length,
+                    &mut self.indicators[index],
+                ),
+                "SQLGetData",
+            );
+        }
+    }
+
+    /// Time each of the eight `SQLGetData` calls individually.
+    pub(crate) fn timed_getdata(
+        &mut self,
+        transport: &dyn Transport,
+        stmt: SQLHSTMT,
+        samples: &mut Vec<u64>,
+    ) {
+        let targets: [(u16, SQLSMALLINT, SQLPOINTER, SQLLEN); 8] = [
+            (
+                1,
+                SQL_C_CHAR,
+                self.varchar.as_mut_ptr().cast(),
+                self.varchar.len() as SQLLEN,
+            ),
+            (
+                2,
+                SQL_C_WCHAR,
+                self.wvarchar.as_mut_ptr().cast(),
+                self.wvarchar.len() as SQLLEN,
+            ),
+            (3, SQL_C_BIT, self.bit.as_mut_ptr().cast(), 1),
+            (4, SQL_C_DOUBLE, self.decimal.as_mut_ptr().cast(), 8),
+            (5, SQL_C_SLONG, self.integer.as_mut_ptr().cast(), 4),
+            (6, SQL_C_DOUBLE, self.double.as_mut_ptr().cast(), 8),
+            (
+                7,
+                SQL_C_TYPE_TIMESTAMP,
+                (std::ptr::addr_of_mut!(self.timestamp)).cast(),
+                16,
+            ),
+            (8, SQL_C_CHAR, self.binary.as_mut_ptr().cast(), 16),
+        ];
+        for (index, (column, target, pointer, length)) in targets.into_iter().enumerate() {
+            let start = Instant::now();
+            let code = transport.get_data(
+                stmt,
+                column,
+                target,
+                pointer,
+                length,
+                &mut self.indicators[index],
+            );
+            samples.push(start.elapsed().as_nanos() as u64);
+            check(code, "SQLGetData (scan)");
+        }
+    }
+}
+
+fn phase_handshake(transport: &dyn Transport, iterations: usize, warmup: usize) -> PhaseSamples {
+    let samples = measure(
+        iterations,
+        warmup,
+        || {},
+        || {
+            let env = alloc_env(transport);
+            check(
+                transport.free_handle(SQL_HANDLE_ENV, env),
+                "SQLFreeHandle(ENV)",
+            );
+        },
+    );
+    PhaseSamples {
+        name: "mock.env.handshake",
+        samples,
+    }
+}
+
+fn phase_connect(
+    transport: &dyn Transport,
+    env: SQLHENV,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let samples = measure(
+        iterations,
+        warmup,
+        || {},
+        || {
+            let dbc = alloc_dbc(transport, env);
+            driver_connect(transport, dbc);
+            check(transport.disconnect(dbc), "SQLDisconnect");
+            check(
+                transport.free_handle(SQL_HANDLE_DBC, dbc),
+                "SQLFreeHandle(DBC)",
+            );
+        },
+    );
+    PhaseSamples {
+        name: "mock.connect",
+        samples,
+    }
+}
+
+fn phase_prepare(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let stmt = alloc_stmt(transport, dbc);
+    let mut text = SMALL_QUERY.as_bytes().to_vec();
+    let samples = measure(
+        iterations,
+        warmup,
+        || {},
+        || prepare(transport, stmt, &mut text),
+    );
+    free_stmt_handle(transport, stmt);
+    PhaseSamples {
+        name: "mock.prepare",
+        samples,
+    }
+}
+
+fn phase_execute(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let stmt = alloc_stmt(transport, dbc);
+    let mut text = SMALL_QUERY.as_bytes().to_vec();
+    prepare(transport, stmt, &mut text);
+    let samples = measure(
+        iterations,
+        warmup,
+        || close_cursor(transport, stmt),
+        || check(transport.execute(stmt), "SQLExecute"),
+    );
+    free_stmt_handle(transport, stmt);
+    PhaseSamples {
+        name: "mock.execute",
+        samples,
+    }
+}
+
+fn phase_fetch_page(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let stmt = alloc_stmt(transport, dbc);
+    let mut text = PAGES_QUERY.as_bytes().to_vec();
+    prepare(transport, stmt, &mut text);
+    let samples = measure(
+        iterations,
+        warmup,
+        || {
+            close_cursor(transport, stmt);
+            check(transport.execute(stmt), "SQLExecute (perf_pages)");
+            for _ in 0..100 {
+                check(transport.fetch(stmt), "SQLFetch (drain page 1)");
+            }
+        },
+        || check(transport.fetch(stmt), "SQLFetch (page 2)"),
+    );
+    free_stmt_handle(transport, stmt);
+    PhaseSamples {
+        name: "mock.fetch.page",
+        samples,
+    }
+}
+
+fn phase_getdata_small(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let stmt = alloc_stmt(transport, dbc);
+    let mut text = ROW_QUERY.as_bytes().to_vec();
+    prepare(transport, stmt, &mut text);
+    let mut buffers = Buffers::new();
+    let samples = measure(
+        iterations,
+        warmup,
+        || {
+            close_cursor(transport, stmt);
+            check(transport.execute(stmt), "SQLExecute (perf_row)");
+        },
+        || {
+            check(transport.fetch(stmt), "SQLFetch (perf_row)");
+            buffers.read_cells(transport, stmt);
+        },
+    );
+    free_stmt_handle(transport, stmt);
+    PhaseSamples {
+        name: "mock.getdata.small",
+        samples,
+    }
+}
+
+fn phase_bindcol_small(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let stmt = alloc_stmt(transport, dbc);
+    let mut text = ROW_QUERY.as_bytes().to_vec();
+    prepare(transport, stmt, &mut text);
+    let mut buffers = Buffers::new();
+    buffers.bind_all(transport, stmt);
+    let samples = measure(
+        iterations,
+        warmup,
+        || {
+            close_cursor(transport, stmt);
+            check(transport.execute(stmt), "SQLExecute (perf_row bound)");
+        },
+        || check(transport.fetch(stmt), "SQLFetch (perf_row bound)"),
+    );
+    free_stmt_handle(transport, stmt);
+    PhaseSamples {
+        name: "mock.bindcol.small",
+        samples,
+    }
+}
+
+fn phase_catalog_tables(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let stmt = alloc_stmt(transport, dbc);
+    let samples = measure(
+        iterations,
+        warmup,
+        || close_cursor(transport, stmt),
+        || {
+            check(
+                transport.tables(
+                    stmt,
+                    std::ptr::null_mut(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    SQL_NTS,
+                    std::ptr::null_mut(),
+                    SQL_NTS,
+                ),
+                "SQLTables",
+            );
+            check(transport.fetch(stmt), "SQLFetch (catalog)");
+        },
+    );
+    free_stmt_handle(transport, stmt);
+    PhaseSamples {
+        name: "mock.catalog.tables",
+        samples,
+    }
+}
+
+fn phase_info_dbms(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let mut buffer = [0u8; 256];
+    let mut length: SQLSMALLINT = 0;
+    let samples = measure(
+        iterations,
+        warmup,
+        || {},
+        || {
+            check(
+                transport.get_info(
+                    dbc,
+                    SQL_DBMS_NAME,
+                    buffer.as_mut_ptr().cast(),
+                    256,
+                    &mut length,
+                ),
+                "SQLGetInfo(SQL_DBMS_NAME)",
+            );
+        },
+    );
+    PhaseSamples {
+        name: "mock.info.dbms",
+        samples,
+    }
+}
+
+fn phase_wide_exec_direct(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let stmt = alloc_stmt(transport, dbc);
+    let mut text: Vec<u16> = "select n from perf_small"
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
+    let samples = measure(
+        iterations,
+        warmup,
+        || close_cursor(transport, stmt),
+        || {
+            check(
+                transport.exec_direct_w(stmt, text.as_mut_ptr(), i32::from(SQL_NTS)),
+                "SQLExecDirectW",
+            );
+        },
+    );
+    free_stmt_handle(transport, stmt);
+    PhaseSamples {
+        name: "mock.wide.exec_direct",
+        samples,
+    }
+}
+
+fn phase_wide_info(
+    transport: &dyn Transport,
+    dbc: SQLHDBC,
+    iterations: usize,
+    warmup: usize,
+) -> PhaseSamples {
+    let mut buffer = [0u16; 128];
+    let mut length: SQLSMALLINT = 0;
+    let samples = measure(
+        iterations,
+        warmup,
+        || {},
+        || {
+            check(
+                transport.get_info_w(
+                    dbc,
+                    SQL_DBMS_NAME,
+                    buffer.as_mut_ptr().cast(),
+                    256,
+                    &mut length,
+                ),
+                "SQLGetInfoW(SQL_DBMS_NAME)",
+            );
+        },
+    );
+    PhaseSamples {
+        name: "mock.wide.info",
+        samples,
+    }
+}
+
+fn one_env_cycle(transport: &dyn Transport) {
+    let env = alloc_env(transport);
+    set_odbc3(transport, env);
+    let dbc = alloc_dbc(transport, env);
+    driver_connect(transport, dbc);
+    check(transport.disconnect(dbc), "SQLDisconnect (parallel)");
+    check(
+        transport.free_handle(SQL_HANDLE_DBC, dbc),
+        "SQLFreeHandle(DBC) (parallel)",
+    );
+    check(
+        transport.free_handle(SQL_HANDLE_ENV, env),
+        "SQLFreeHandle(ENV) (parallel)",
+    );
+}
+
+fn phase_env_parallel(
+    transport: &dyn Transport,
+    iterations: usize,
+    warmup: usize,
+    environments: usize,
+) -> PhaseSamples {
+    let samples = measure(
+        iterations,
+        warmup,
+        || {},
+        || {
+            std::thread::scope(|scope| {
+                let mut handles = Vec::with_capacity(environments);
+                for _ in 0..environments {
+                    handles.push(scope.spawn(|| one_env_cycle(transport)));
+                }
+                for handle in handles {
+                    if let Err(payload) = handle.join() {
+                        // Re-raise the worker's own panic so its message names
+                        // the failed call rather than the join wrapper.
+                        std::panic::resume_unwind(payload);
+                    }
+                }
+            });
+        },
+    );
+    PhaseSamples {
+        name: "mock.env.parallel",
+        samples,
+    }
+}
+
+/// Run the non-scan phases in report order.
+pub fn run(
+    transport: &dyn Transport,
+    iterations: usize,
+    warmup: usize,
+    environments: usize,
+) -> Vec<PhaseSamples> {
+    let handshake = phase_handshake(transport, iterations, warmup);
+
+    let shared_env = alloc_env(transport);
+    set_odbc3(transport, shared_env);
+    let dbc = alloc_dbc(transport, shared_env);
+    driver_connect(transport, dbc);
+
+    let phases = vec![
+        handshake,
+        phase_connect(transport, shared_env, iterations, warmup),
+        phase_prepare(transport, dbc, iterations, warmup),
+        phase_execute(transport, dbc, iterations, warmup),
+        phase_fetch_page(transport, dbc, iterations, warmup),
+        phase_getdata_small(transport, dbc, iterations, warmup),
+        phase_bindcol_small(transport, dbc, iterations, warmup),
+        phase_catalog_tables(transport, dbc, iterations, warmup),
+        phase_info_dbms(transport, dbc, iterations, warmup),
+        phase_wide_exec_direct(transport, dbc, iterations, warmup),
+        phase_wide_info(transport, dbc, iterations, warmup),
+        phase_env_parallel(transport, iterations, warmup, environments),
+    ];
+
+    check(transport.disconnect(dbc), "SQLDisconnect (shared)");
+    check(
+        transport.free_handle(SQL_HANDLE_DBC, dbc),
+        "SQLFreeHandle(DBC) (shared)",
+    );
+    check(
+        transport.free_handle(SQL_HANDLE_ENV, shared_env),
+        "SQLFreeHandle(ENV) (shared)",
+    );
+
+    debug_assert_eq!(phases.len(), PHASES.len());
+    for (phase, expected) in phases.iter().zip(PHASES) {
+        debug_assert_eq!(phase.name, expected);
+    }
+    phases
+}
+
+/// The unused type aliases keep the transport signatures self-documenting.
+const _: fn(SQLCHAR) = |_| {};
+const _: fn(SQLINTEGER) = |_| {};
+const _: fn(SQLLEN) = |_| {};

@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 
 /// The fields recorded for every run. `dm_version` and `driver_registered`
 /// are reserved for the later Driver Manager transport and stay absent in
-/// local mode.
+/// local mode; `target` and `transport` are present only for a mock run.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct MachineTag {
     pub os: String,
@@ -21,6 +21,10 @@ pub struct MachineTag {
     pub dm_version: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub driver_registered: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
 }
 
 /// `"debug"` for a `cfg!(debug_assertions)` build, otherwise `"release"`.
@@ -48,6 +52,8 @@ pub fn detect() -> MachineTag {
         cargo_profile: cargo_profile().to_owned(),
         dm_version: None,
         driver_registered: None,
+        target: None,
+        transport: None,
     }
 }
 
@@ -150,5 +156,7 @@ mod tests {
         assert_eq!(tag.cargo_profile, cargo_profile());
         assert_eq!(tag.dm_version, None);
         assert_eq!(tag.driver_registered, None);
+        assert_eq!(tag.target, None);
+        assert_eq!(tag.transport, None);
     }
 }

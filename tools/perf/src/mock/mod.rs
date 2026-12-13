@@ -1,0 +1,181 @@
+//! The mock target: the real host over TLS gRPC against the perf-owned
+//! sidecar, driven through the linked SDK or a built DLL.
+
+pub mod client;
+pub mod result;
+pub mod scan;
+pub mod server;
+pub mod workload;
+
+use std::fs;
+use std::path::PathBuf;
+
+use flex_odbc::ipc::trust_roots::TrustRootsGuard;
+use flex_odbc_test_support::{DllTrustRootsGuard, DriverConfigFixture, GrpcCommandServer};
+
+use crate::cli::{Options, TransportChoice};
+use crate::machine;
+use crate::report::{self, PhaseReport, PhaseSamples};
+
+/// Every mock phase name, in report order.
+pub const PHASES: [&str; 16] = [
+    "mock.env.handshake",
+    "mock.connect",
+    "mock.prepare",
+    "mock.execute",
+    "mock.fetch.page",
+    "mock.getdata.small",
+    "mock.bindcol.small",
+    "mock.catalog.tables",
+    "mock.info.dbms",
+    "mock.wide.exec_direct",
+    "mock.wide.info",
+    "mock.env.parallel",
+    "mock.scan.getdata.call",
+    "mock.scan.getdata.page",
+    "mock.scan.bindcol.call",
+    "mock.scan.bindcol.page",
+];
+
+/// Run the mock target and return the process exit code.
+pub fn run(options: &Options) -> Result<u8, String> {
+    let baseline = match &options.compare {
+        Some(path) => Some(load_baseline(path)?),
+        None => None,
+    };
+    let Some(transport_choice) = options.transport.as_ref() else {
+        return Err("--target mock requires a transport".to_owned());
+    };
+
+    let exe = std::env::current_exe()
+        .map_err(|error| format!("could not locate the benchmark binary: {error}"))?;
+    let command = format!("\"{}\" --serve", exe.display());
+    let server = GrpcCommandServer::start(&command)?;
+    let certificate = fs::read(server.ca_path()).map_err(|error| {
+        format!(
+            "could not read the fixture certificate {}: {error}",
+            server.ca_path().display()
+        )
+    })?;
+
+    // The trust seam is installed before the transport loads or the phases
+    // run, so a DLL without it fails before any report is written.
+    let mut linked_trust = None;
+    let mut dll_trust = None;
+    let transport: Box<dyn client::Transport> = match transport_choice {
+        TransportChoice::Library => {
+            linked_trust = Some(
+                TrustRootsGuard::install(&certificate)
+                    .map_err(|error| format!("could not install test trust roots: {error}"))?,
+            );
+            Box::new(client::Linked)
+        }
+        TransportChoice::Dll(path) => {
+            dll_trust = Some(DllTrustRootsGuard::install_for(path, &certificate)?);
+            Box::new(client::Dll::load(path)?)
+        }
+    };
+
+    let fixture = DriverConfigFixture::new();
+    fixture.set("ProtocolType", "protobuf");
+    fixture.set("TransportEndpoint", &server.endpoint());
+    fixture.set("TransportTlsServerName", "localhost");
+    fixture.set(
+        "TransportTokenFile",
+        &server.token_path().display().to_string(),
+    );
+
+    let mut machine_tag = machine::detect();
+    machine_tag.target = Some("mock".to_owned());
+    machine_tag.transport = Some(transport_choice.name().to_owned());
+
+    // A failed ODBC call aborts the phase run as an error, not an unwind, so
+    // the process exits 1 and the guards below still drop to reap the child.
+    let samples = capture_panic(|| {
+        let mut samples = workload::run(
+            transport.as_ref(),
+            options.iterations,
+            options.warmup,
+            options.environments,
+        );
+        samples.extend(scan::run(transport.as_ref(), options.scan_rows));
+        samples
+    })?;
+    debug_assert_eq!(samples.len(), PHASES.len());
+    for (phase, expected) in samples.iter().zip(PHASES) {
+        debug_assert_eq!(phase.name, expected);
+    }
+
+    let phases: Vec<PhaseReport> = samples.iter().map(PhaseSamples::to_report).collect();
+    let comparison = baseline
+        .as_ref()
+        .map(|baseline| report::compare(&machine_tag, &phases, baseline));
+
+    let report = report::Report {
+        schema: 1,
+        mode: "mock".to_owned(),
+        target: Some("mock".to_owned()),
+        transport: Some(transport_choice.name().to_owned()),
+        generated_at: report::generated_at(),
+        iterations: options.iterations,
+        warmup: options.warmup,
+        cargo_profile: machine::cargo_profile().to_owned(),
+        machine_tag,
+        phases,
+        comparison,
+    };
+
+    drop(dll_trust);
+    drop(linked_trust);
+    drop(fixture);
+    drop(server);
+
+    crate::write_and_report(options, &report)
+}
+
+fn load_baseline(path: &PathBuf) -> Result<report::Baseline, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("failed to read baseline {}: {error}", path.display()))?;
+    report::parse_baseline(&text)
+        .map_err(|error| format!("invalid baseline {}: {error}", path.display()))
+}
+
+/// Turn a panic from the phase run into an error message naming the failure.
+fn capture_panic<T>(run: impl FnOnce() -> T) -> Result<T, String> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).map_err(panic_message)
+}
+
+fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
+    if let Some(message) = payload.downcast_ref::<String>() {
+        message.clone()
+    } else if let Some(message) = payload.downcast_ref::<&str>() {
+        (*message).to_owned()
+    } else {
+        "a benchmark call failed".to_owned()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::capture_panic;
+
+    #[test]
+    fn capture_panic_keeps_the_failure_message() {
+        let message =
+            capture_panic(|| panic!("{}", String::from("SQLExecute did not return SQL_SUCCESS")))
+                .expect_err("the panic becomes an error");
+        assert_eq!(message, "SQLExecute did not return SQL_SUCCESS");
+    }
+
+    #[test]
+    fn capture_panic_keeps_a_str_failure_message() {
+        let message = capture_panic(|| panic!("SQLBindCol did not return SQL_SUCCESS"))
+            .expect_err("the panic becomes an error");
+        assert_eq!(message, "SQLBindCol did not return SQL_SUCCESS");
+    }
+
+    #[test]
+    fn capture_panic_passes_through_success() {
+        assert_eq!(capture_panic(|| 7), Ok(7));
+    }
+}

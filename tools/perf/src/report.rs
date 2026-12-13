@@ -7,11 +7,15 @@ use serde_json::Value;
 
 use crate::machine::MachineTag;
 
-/// The top-level report written by `--local`.
+/// The top-level report written by `--local` or `--target mock`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     pub schema: u32,
     pub mode: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub target: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub transport: Option<String>,
     pub generated_at: String,
     pub iterations: usize,
     pub warmup: usize,
@@ -206,15 +210,23 @@ pub fn parse_baseline(text: &str) -> Result<Baseline, String> {
 /// Compare the current run against a validated baseline.
 ///
 /// `matched` is true only when every key the baseline tag records equals the
-/// current tag's value. A mismatch produces no phase entries and never gates.
+/// current tag's value and every optional key the current tag records
+/// (`target`, `transport`) is present and equal in the baseline tag. A
+/// mismatch produces no phase entries and never gates.
 pub fn compare(current: &MachineTag, phases: &[PhaseReport], baseline: &Baseline) -> Comparison {
     let current_tag = serde_json::to_value(current).expect("the machine tag serializes");
-    let matched = baseline.machine_tag.iter().all(|(key, expected)| {
+    let keys_match = baseline.machine_tag.iter().all(|(key, expected)| {
         current_tag
             .get(key)
             .is_some_and(|actual| actual == expected)
     });
-    if !matched {
+    let transport_matches = ["target", "transport"]
+        .iter()
+        .all(|key| match current_tag.get(*key) {
+            Some(actual) => baseline.machine_tag.get(*key) == Some(actual),
+            None => true,
+        });
+    if !(keys_match && transport_matches) {
         return Comparison {
             matched: false,
             tolerance_percent: baseline.tolerance_percent,
@@ -277,6 +289,8 @@ mod tests {
         Report {
             schema: 1,
             mode: "local".to_owned(),
+            target: None,
+            transport: None,
             generated_at: generated_at(),
             iterations: 30,
             warmup: 5,
@@ -299,6 +313,8 @@ mod tests {
             cargo_profile: "debug".to_owned(),
             dm_version: None,
             driver_registered: None,
+            target: None,
+            transport: None,
         }
     }
 
@@ -393,6 +409,135 @@ mod tests {
         assert_eq!(decoded.mode, "local");
         assert_eq!(decoded.phases[0].name, "local.getdata.char");
         assert_eq!(decoded.comparison, None);
+    }
+
+    fn sorted_keys(value: &Value) -> Vec<&str> {
+        let mut keys: Vec<&str> = value
+            .as_object()
+            .expect("an object")
+            .keys()
+            .map(String::as_str)
+            .collect();
+        keys.sort_unstable();
+        keys
+    }
+
+    #[test]
+    fn mock_report_round_trip() {
+        // Both mock transports serialize the same way.
+        for transport in ["library", "dll"] {
+            let mut report = sample_report();
+            report.mode = "mock".to_owned();
+            report.target = Some("mock".to_owned());
+            report.transport = Some(transport.to_owned());
+            report.machine_tag.target = Some("mock".to_owned());
+            report.machine_tag.transport = Some(transport.to_owned());
+
+            let value = serde_json::to_value(&report).expect("report serializes");
+            assert_eq!(value["mode"], "mock");
+            assert_eq!(value["target"], "mock");
+            assert_eq!(value["transport"], transport);
+            assert_eq!(value["machine_tag"]["target"], "mock");
+            assert_eq!(value["machine_tag"]["transport"], transport);
+
+            // Exactly the required top-level keys; `comparison` is optional and
+            // absent when no baseline was supplied.
+            assert_eq!(
+                sorted_keys(&value),
+                [
+                    "cargo_profile",
+                    "generated_at",
+                    "iterations",
+                    "machine_tag",
+                    "mode",
+                    "phases",
+                    "schema",
+                    "target",
+                    "transport",
+                    "warmup",
+                ]
+            );
+
+            let text = serde_json::to_string_pretty(&report).expect("report serializes");
+            let decoded: Report = serde_json::from_str(&text).expect("report deserializes");
+            assert_eq!(decoded.target.as_deref(), Some("mock"));
+            assert_eq!(decoded.transport.as_deref(), Some(transport));
+            assert_eq!(decoded.machine_tag.target.as_deref(), Some("mock"));
+            assert_eq!(decoded.machine_tag.transport.as_deref(), Some(transport));
+            assert_eq!(decoded.comparison, None);
+        }
+
+        // A supplied comparison adds only the optional `comparison` key.
+        let mut compared = sample_report();
+        compared.mode = "mock".to_owned();
+        compared.target = Some("mock".to_owned());
+        compared.transport = Some("dll".to_owned());
+        compared.machine_tag.target = Some("mock".to_owned());
+        compared.machine_tag.transport = Some("dll".to_owned());
+        compared.comparison = Some(Comparison {
+            matched: true,
+            tolerance_percent: 50.0,
+            phases: Vec::new(),
+        });
+        let value = serde_json::to_value(&compared).expect("report serializes");
+        assert_eq!(
+            sorted_keys(&value),
+            [
+                "cargo_profile",
+                "comparison",
+                "generated_at",
+                "iterations",
+                "machine_tag",
+                "mode",
+                "phases",
+                "schema",
+                "target",
+                "transport",
+                "warmup",
+            ]
+        );
+
+        // A `--local` report carries neither optional tag member.
+        let local = sample_report();
+        let value = serde_json::to_value(&local).expect("report serializes");
+        let machine_tag = value["machine_tag"].as_object().expect("a machine tag");
+        assert!(!machine_tag.contains_key("target"));
+        assert!(!machine_tag.contains_key("transport"));
+    }
+
+    #[test]
+    fn comparison_transport_fence() {
+        let phases = vec![phase("local.getdata.char", 200.0)];
+        let mut mock_current = tag();
+        mock_current.target = Some("mock".to_owned());
+        mock_current.transport = Some("library".to_owned());
+
+        // A local baseline never matches a mock run.
+        let local_baseline = baseline(50.0, 100.0);
+        assert!(!compare(&mock_current, &phases, &local_baseline).matched);
+
+        // A matching mock baseline compares.
+        let mut mock_baseline = baseline(50.0, 100.0);
+        mock_baseline
+            .machine_tag
+            .insert("target".to_owned(), Value::String("mock".to_owned()));
+        mock_baseline
+            .machine_tag
+            .insert("transport".to_owned(), Value::String("library".to_owned()));
+        assert!(compare(&mock_current, &phases, &mock_baseline).matched);
+
+        // A different transport is a fence.
+        let mut other_transport = baseline(50.0, 100.0);
+        other_transport
+            .machine_tag
+            .insert("target".to_owned(), Value::String("mock".to_owned()));
+        other_transport
+            .machine_tag
+            .insert("transport".to_owned(), Value::String("dll".to_owned()));
+        assert!(!compare(&mock_current, &phases, &other_transport).matched);
+
+        // A mock baseline never matches a local run.
+        assert!(!compare(&tag(), &phases, &mock_baseline).matched);
     }
 
     #[test]

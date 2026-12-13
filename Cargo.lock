@@ -362,6 +362,9 @@ version = "0.1.0"
 dependencies = [
  "flex-odbc",
  "flex-odbc-proto",
+ "flex-odbc-server",
+ "flex-odbc-test-support",
+ "libloading",
  "serde",
  "serde_json",
  "tempfile",

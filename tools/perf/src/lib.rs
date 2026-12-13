@@ -1,9 +1,9 @@
 //! `flex-odbc-perf`: the flex-odbc performance benchmark.
 //!
-//! This task implements the `--local` mode: host-local timing over an
-//! in-process mock setup driven through the real ANSI FFI entrypoints. The
-//! library target exposes the internals so the integration tests can drive the
-//! same setup in-process.
+//! `--local` times host-local mock work in-process; `--target mock` drives the
+//! real host over TLS gRPC against the perf-owned `--serve` sidecar through
+//! the linked SDK or a built DLL. The library target exposes the internals so
+//! the integration tests can drive the same setup in-process.
 
 use std::ffi::OsString;
 use std::fs;
@@ -14,16 +14,21 @@ use std::process::ExitCode;
 mod cli;
 mod local;
 mod machine;
+pub mod mock;
 mod page;
 pub mod report;
 
-pub use cli::{Options, Parsed, parse_args};
+pub use cli::{Options, Parsed, Target, TransportChoice, parse_args};
 pub use local::{DateStruct, Fixture, PHASES, TimeStruct, TimestampStruct};
 pub use machine::MachineTag;
 
-/// The usage line printed for `--help` and after a usage error.
+/// The usage line printed for `--help` and after a usage error. The hidden
+/// `--serve` mode is deliberately absent.
 pub const USAGE: &str = "usage: flex-odbc-perf --local [--iterations N] [--warmup N] \
-[--out PATH] [--compare BASELINE] [--enforce]";
+[--out PATH] [--compare BASELINE] [--enforce]
+       flex-odbc-perf --target mock (--library | --dll PATH) [--iterations N] \
+[--warmup N] [--out PATH] [--compare BASELINE] [--enforce] [--scan-rows N] \
+[--environments N]";
 
 /// Run the benchmark with the process arguments (the first is the program).
 pub fn run<I>(args: I) -> ExitCode
@@ -43,9 +48,22 @@ where
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
+        Parsed::Serve(options) => {
+            return match mock::server::serve(&options) {
+                Ok(()) => ExitCode::SUCCESS,
+                Err(message) => {
+                    eprintln!("flex-odbc-perf: {message}");
+                    ExitCode::from(1)
+                }
+            };
+        }
         Parsed::Run(options) => options,
     };
-    match run_local(&options) {
+    let outcome = match options.target {
+        Target::Local => run_local(&options),
+        Target::Mock => mock::run(&options),
+    };
+    match outcome {
         Ok(code) => ExitCode::from(code),
         Err(message) => {
             eprintln!("flex-odbc-perf: {message}");
@@ -76,6 +94,8 @@ fn run_local(options: &Options) -> Result<u8, String> {
     let report = report::Report {
         schema: 1,
         mode: "local".to_owned(),
+        target: None,
+        transport: None,
         generated_at: report::generated_at(),
         iterations: options.iterations,
         warmup: options.warmup,
@@ -85,8 +105,13 @@ fn run_local(options: &Options) -> Result<u8, String> {
         comparison,
     };
 
-    summarize(&report);
-    let mut text = serde_json::to_string_pretty(&report)
+    write_and_report(options, &report)
+}
+
+/// Serialize the report to `--out` or stdout and return the enforced exit code.
+pub(crate) fn write_and_report(options: &Options, report: &report::Report) -> Result<u8, String> {
+    summarize(report);
+    let mut text = serde_json::to_string_pretty(report)
         .map_err(|error| format!("failed to serialize the report: {error}"))?;
     text.push('\n');
 
