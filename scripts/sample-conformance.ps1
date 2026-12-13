@@ -99,19 +99,20 @@ function Invoke-SelfTest {
 
         # Two negative forwarding probes. Each value must reach the harness and
         # be rejected there, proving it survived the invocation without running
-        # a wave.
+        # a wave. The first probe uses --parameters (not a query-bearing tier)
+        # so --case is rejected by the harness's query-bearing requirement.
         $savedFunctions = [Environment]::GetEnvironmentVariable('MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS')
         try {
             # Clear the advertisement so the mock is strict for the second probe.
             [Environment]::SetEnvironmentVariable('MOCK_SIDECAR_UNIMPLEMENTED_FUNCTIONS', $null)
 
             $exitCode = Invoke-SampleHarness -Harness $harness -Mode library -SidecarCommand $sidecar `
-                -ExtraArgs @('--case', 'self-test-case') `
+                -ExtraArgs @('--parameters', '--case', 'self-test-case') `
                 -RedirectStandardOutput $stdout -RedirectStandardError $stderr
             $output = (@(Get-Content -LiteralPath $stdout -ErrorAction SilentlyContinue) +
                        @(Get-Content -LiteralPath $stderr -ErrorAction SilentlyContinue)) -join "`n"
-            if (($exitCode -eq 0) -or -not ($output.Contains('--case') -and $output.Contains('--queries'))) {
-                Write-Output 'self-test case-forwarding: --case without --queries was not rejected'
+            if (($exitCode -eq 0) -or -not ($output.Contains('--case') -and $output.Contains('query-bearing'))) {
+                Write-Output 'self-test case-forwarding: --case without a query-bearing run was not rejected'
                 Write-Output ("  exit {0}: {1}" -f $exitCode, $output)
                 $failed++
             }

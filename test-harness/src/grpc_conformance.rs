@@ -789,7 +789,7 @@ fn select_query_cases(case_names: &[String]) -> Result<Vec<query_baselines::Quer
         .collect();
     if !unknown.is_empty() {
         return Err(format!(
-            "unknown query case(s): {}\n--case names must match a query case exactly (case-sensitive); --case also requires --queries",
+            "unknown query case(s): {}\n--case names must match a query case exactly (case-sensitive); --case also requires a query-bearing run",
             unknown.join(", ")
         ));
     }

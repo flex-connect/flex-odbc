@@ -1451,6 +1451,22 @@ fn cli_allow_unsupported_rejects_a_strict_sidecar() {
 }
 
 #[test]
+fn cli_in_process_rejects_allow_unsupported_with_replay() {
+    // The in-process CSV server declares no unimplemented functions, so the
+    // flag is rejected before any server starts.
+    let (success, output) =
+        run_cli_with_env(&["--library", "--replay", "--allow-unsupported"], &[]);
+    assert!(
+        !success,
+        "the in-process CSV server must reject --allow-unsupported: {output}"
+    );
+    assert!(
+        output.contains("declares no unimplemented functions"),
+        "the rejection must say the in-process server declares nothing: {output}"
+    );
+}
+
+#[test]
 fn cli_declared_function_hyc00_skips_and_reports_coverage() {
     let sidecar = mock_sidecar();
     let (success, output) = run_cli_with_env(

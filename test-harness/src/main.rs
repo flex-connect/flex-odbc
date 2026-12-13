@@ -166,6 +166,18 @@ fn run() -> Result<bool, String> {
                 usage()
             ));
         }
+        if !case_names.is_empty() {
+            return Err(format!("--case is not valid with --dm\n\n{}", usage()));
+        }
+        if !scenario_names.is_empty() {
+            return Err(format!("--scenario is not valid with --dm\n\n{}", usage()));
+        }
+        if allow_unsupported {
+            return Err(format!(
+                "--allow-unsupported is not valid with --dm\n\n{}",
+                usage()
+            ));
+        }
         let Some(dsn) = dsn else {
             return Err(format!("--dm needs --dsn <name>\n\n{}", usage()));
         };
