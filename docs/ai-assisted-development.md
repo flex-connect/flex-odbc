@@ -240,9 +240,27 @@ changing a scenario and re-capturing. If a capture contradicts the reference,
 the deviation is recorded in `docs/deferred.md` and may appear as an explicit
 `PENDING_REPLAY` entry, but it never silently becomes the host expectation.
 
-Once implementation starts, the fixture commit is frozen. A real defect in the
-spec stops the work and requires a new fixture commit. The coder is not allowed
-to ask for an expectation change so that its code can pass.
+Once implementation starts, the fixture is frozen unless a real defect
+surfaces. The coder may raise a spec/test question with the architect; the
+architect resumes the tester, who may revise the spec/test code and scenarios,
+and the architect commits a new fixture and re-checkpoints `fixture-committed`.
+The coder then continues against the revised fixture. What is forbidden is a
+silent expectation change to force a pass: baseline edits go through the tester
+and a visible fixture commit, never the coder.
+
+### 5.1 Iteration and disagreement
+
+The workflow is deliberately not a waterfall. The coder may question the
+tester's spec/test code and the reviewer's findings through the architect, who
+relays the discussion:
+
+- at most **3 rounds** of coder↔tester spec/test revision;
+- at most **3 rounds** of coder↔reviewer finding resolution.
+
+After 3 rounds the architect decides. If the decision still needs a human, the
+architect checkpoints `architect-blocked` with a one-line question and stops;
+the runner turns that into an operator block, so triage does not retry it and
+only `-Unblock` returns it to the queue.
 
 ## 6. The queue is the memory
 
@@ -398,7 +416,8 @@ The workflow assumes things will go wrong and makes each failure recoverable.
 | Context lost or process killed | The task is checkpointed at every stage; the next iteration reloads it from the queue. |
 | Stale claim | The owner PID and lease are checked; an expired claim returns to `pending`, or to `blocked` when attempts are exhausted. |
 | Model guesses at behavior | The tester records the reference digest; the reviewer fetches the reference independently; the gate is anchored to captured baselines. |
-| Spec defect after implementation starts | The fixture commit is frozen. Work stops until a new fixture commit lands. |
+| Spec defect after implementation starts | The coder raises it; the architect resumes the tester, who revises the spec/test code and capture, and the architect commits a new fixture before work continues. |
+| Coder, tester, or reviewer disagree | Up to 3 rounds through the architect; then the architect decides, and checkpoints `architect-blocked` if human input is needed. |
 | CI flake | The runner waits within bounded budgets, reruns a failed run a limited number of times, and treats only a green rollup as success. |
 | Merge conflict during delivery | A bounded repair pass replays the reviewed commits and refetches before retrying; a failed lease never drops reviewed code. When a known deterministic failure also exists, the same pass adds one fix commit, and the runner gates and pushes once. |
 | Identical failure on an unchanged tip | The runner records a fingerprint; two trailing deterministic failures with the same fingerprint on the same tip block the task before claiming it (`delivery-blocked-identical`) and spend no further attempt. |
