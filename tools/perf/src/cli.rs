@@ -1,7 +1,34 @@
 //! Command-line parsing for the benchmark.
 
 use std::ffi::OsString;
+use std::net::SocketAddr;
 use std::path::PathBuf;
+
+use crate::mock::server::ServeOptions;
+
+/// Which target the run benchmarks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Target {
+    Local,
+    Mock,
+}
+
+/// The transport a mock run drives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum TransportChoice {
+    Library,
+    Dll(PathBuf),
+}
+
+impl TransportChoice {
+    /// The report's `transport` value.
+    pub fn name(&self) -> &'static str {
+        match self {
+            Self::Library => "library",
+            Self::Dll(_) => "dll",
+        }
+    }
+}
 
 /// The resolved run options.
 #[derive(Debug, Clone)]
@@ -11,6 +38,10 @@ pub struct Options {
     pub out: Option<PathBuf>,
     pub compare: Option<PathBuf>,
     pub enforce: bool,
+    pub target: Target,
+    pub transport: Option<TransportChoice>,
+    pub scan_rows: usize,
+    pub environments: usize,
 }
 
 /// A successfully parsed command line.
@@ -18,10 +49,14 @@ pub struct Options {
 pub enum Parsed {
     Help,
     Run(Options),
+    /// The hidden perf-sidecar mode.
+    Serve(ServeOptions),
 }
 
-const DEFAULT_ITERATIONS: usize = 30;
-const DEFAULT_WARMUP: usize = 5;
+pub const DEFAULT_ITERATIONS: usize = 30;
+pub const DEFAULT_WARMUP: usize = 5;
+pub const DEFAULT_SCAN_ROWS: usize = 1_000_000;
+pub const DEFAULT_ENVIRONMENTS: usize = 4;
 
 /// Parse the process arguments. The first element is the program name.
 pub fn parse_args<I>(args: I) -> Result<Parsed, String>
@@ -36,10 +71,18 @@ where
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         return Ok(Parsed::Help);
     }
+    if args.iter().any(|arg| arg == "--serve") {
+        return parse_serve(&args);
+    }
 
     let mut local = false;
+    let mut target: Option<String> = None;
+    let mut library = false;
+    let mut dll: Option<PathBuf> = None;
     let mut iterations: Option<usize> = None;
     let mut warmup: Option<usize> = None;
+    let mut scan_rows: Option<usize> = None;
+    let mut environments: Option<usize> = None;
     let mut out: Option<PathBuf> = None;
     let mut compare: Option<PathBuf> = None;
     let mut enforce = false;
@@ -54,6 +97,32 @@ where
                 }
                 local = true;
             }
+            "--target" => {
+                if target.is_some() {
+                    return Err("--target may appear only once".to_owned());
+                }
+                let value = next_value(&args, &mut index, "--target")?;
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| "--target requires a target name".to_owned())?;
+                if text != "mock" {
+                    return Err(format!("--target accepts only \"mock\", got {text:?}"));
+                }
+                target = Some(text.to_owned());
+            }
+            "--library" => {
+                if library {
+                    return Err("--library may appear only once".to_owned());
+                }
+                library = true;
+            }
+            "--dll" => {
+                if dll.is_some() {
+                    return Err("--dll may appear only once".to_owned());
+                }
+                let value = next_value(&args, &mut index, "--dll")?;
+                dll = Some(PathBuf::from(value));
+            }
             "--iterations" => {
                 if iterations.is_some() {
                     return Err("--iterations may appear only once".to_owned());
@@ -67,6 +136,20 @@ where
                 }
                 let value = next_value(&args, &mut index, "--warmup")?;
                 warmup = Some(parse_count("--warmup", &value, 0)?);
+            }
+            "--scan-rows" => {
+                if scan_rows.is_some() {
+                    return Err("--scan-rows may appear only once".to_owned());
+                }
+                let value = next_value(&args, &mut index, "--scan-rows")?;
+                scan_rows = Some(parse_count("--scan-rows", &value, 1)?);
+            }
+            "--environments" => {
+                if environments.is_some() {
+                    return Err("--environments may appear only once".to_owned());
+                }
+                let value = next_value(&args, &mut index, "--environments")?;
+                environments = Some(parse_count("--environments", &value, 1)?);
             }
             "--out" => {
                 if out.is_some() {
@@ -88,20 +171,58 @@ where
                 }
                 enforce = true;
             }
-            "--target" | "--dm" | "--library" | "--dll" => {
-                return Err(format!("{flag} is not implemented in this task"));
-            }
+            "--dm" => return Err("--dm is not implemented".to_owned()),
             _ => return Err(format!("unknown argument {flag:?}")),
         }
         index += 1;
     }
 
-    if !local {
-        return Err("--local is required".to_owned());
-    }
     if enforce && compare.is_none() {
         return Err("--enforce requires --compare".to_owned());
     }
+
+    if local {
+        if target.is_some() {
+            return Err("--target is not valid with --local".to_owned());
+        }
+        if library {
+            return Err("--library is not valid with --local".to_owned());
+        }
+        if dll.is_some() {
+            return Err("--dll is not valid with --local".to_owned());
+        }
+        if scan_rows.is_some() {
+            return Err("--scan-rows is valid only with --target mock".to_owned());
+        }
+        if environments.is_some() {
+            return Err("--environments is valid only with --target mock".to_owned());
+        }
+        return Ok(Parsed::Run(Options {
+            iterations: iterations.unwrap_or(DEFAULT_ITERATIONS),
+            warmup: warmup.unwrap_or(DEFAULT_WARMUP),
+            out,
+            compare,
+            enforce,
+            target: Target::Local,
+            transport: None,
+            scan_rows: DEFAULT_SCAN_ROWS,
+            environments: DEFAULT_ENVIRONMENTS,
+        }));
+    }
+
+    if target.is_none() {
+        return Err("--local or --target mock is required".to_owned());
+    }
+    let transport = match (library, dll) {
+        (true, None) => TransportChoice::Library,
+        (false, Some(path)) => TransportChoice::Dll(path),
+        (false, None) => {
+            return Err("--target mock requires exactly one of --library or --dll".to_owned());
+        }
+        (true, Some(_)) => {
+            return Err("--target mock accepts only one of --library or --dll".to_owned());
+        }
+    };
 
     Ok(Parsed::Run(Options {
         iterations: iterations.unwrap_or(DEFAULT_ITERATIONS),
@@ -109,6 +230,71 @@ where
         out,
         compare,
         enforce,
+        target: Target::Mock,
+        transport: Some(transport),
+        scan_rows: scan_rows.unwrap_or(DEFAULT_SCAN_ROWS),
+        environments: environments.unwrap_or(DEFAULT_ENVIRONMENTS),
+    }))
+}
+
+fn parse_serve(args: &[OsString]) -> Result<Parsed, String> {
+    let mut serve = false;
+    let mut tls_cert: Option<PathBuf> = None;
+    let mut tls_key: Option<PathBuf> = None;
+    let mut bind: Option<SocketAddr> = None;
+    let mut token_file: Option<PathBuf> = None;
+
+    let mut index = 0;
+    while index < args.len() {
+        let flag = args[index].to_string_lossy().into_owned();
+        match flag.as_str() {
+            "--serve" => {
+                if serve {
+                    return Err("--serve may appear only once".to_owned());
+                }
+                serve = true;
+            }
+            "--tls-cert" => {
+                if tls_cert.is_some() {
+                    return Err("--tls-cert may appear only once".to_owned());
+                }
+                tls_cert = Some(PathBuf::from(next_value(args, &mut index, "--tls-cert")?));
+            }
+            "--tls-key" => {
+                if tls_key.is_some() {
+                    return Err("--tls-key may appear only once".to_owned());
+                }
+                tls_key = Some(PathBuf::from(next_value(args, &mut index, "--tls-key")?));
+            }
+            "--bind" => {
+                if bind.is_some() {
+                    return Err("--bind may appear only once".to_owned());
+                }
+                let value = next_value(args, &mut index, "--bind")?;
+                let text = value
+                    .to_str()
+                    .ok_or_else(|| "--bind requires an address".to_owned())?;
+                bind = Some(
+                    text.parse()
+                        .map_err(|_| format!("--bind expects ADDR, got {text:?}"))?,
+                );
+            }
+            "--token-file" => {
+                if token_file.is_some() {
+                    return Err("--token-file may appear only once".to_owned());
+                }
+                token_file = Some(PathBuf::from(next_value(args, &mut index, "--token-file")?));
+            }
+            _ => return Err(format!("unknown argument {flag:?}")),
+        }
+        index += 1;
+    }
+
+    Ok(Parsed::Serve(ServeOptions {
+        tls_cert: tls_cert.ok_or_else(|| "--serve requires --tls-cert".to_owned())?,
+        tls_key: tls_key.ok_or_else(|| "--serve requires --tls-key".to_owned())?,
+        bind: bind.ok_or_else(|| "--serve requires --bind".to_owned())?,
+        token_file: token_file.ok_or_else(|| "--serve requires --token-file".to_owned())?,
     }))
 }
 
