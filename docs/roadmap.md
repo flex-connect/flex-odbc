@@ -715,7 +715,7 @@ scrollable fetch, and wide entrypoints.
 ## Orchestration protocol
 
 - **Ownership.** The **architect** (the main session as scheduler, or the
-  fresh `task-architect` process for one queued task) settles the protocol
+  fresh `odbc-architect` process for one queued task) settles the protocol
   shape and spine changes, sequences work, and commits. The runner opens the
   PR and merges after the architect's `reviewed` checkpoint. Within an
   approved plan: the **coder** implements `sdk/`, `proto/`, the mock, the
@@ -900,7 +900,7 @@ The architect triages the reviewer's findings, applies or defers fixes
 - The architect approves the change once the gate is green, the findings are
   resolved or explicitly deferred, and the branch is clean (`CLAUDE.md`).
   Direct pushes to `main` stay forbidden. Under the task queue, the fresh
-  `task-architect` process records `stage: reviewed` and the runner performs
+  `odbc-architect` process records `stage: reviewed` and the runner performs
   the push, PR, checks, and merge.
 - Update the ledger below on every phase completion, including deferred items.
 

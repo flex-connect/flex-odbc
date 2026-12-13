@@ -1,6 +1,6 @@
 # Reviewer duplicate gate and early-PR contract — applyable proposal
 
-- Target: `.claude/agents/odbc-reviewer.md`, `.claude/agents/task-architect.md`
+- Target: `.claude/agents/odbc-reviewer.md`, `.claude/agents/odbc-architect.md`
 - Status: applied 2026-12-11 by the main session.
 - Contract: `docs/roadmap.md` D3 (lines 295-301), "Delivery overlap and the
   review gate" (lines 739-746), and the reviewer brief (lines 840-845);
@@ -18,7 +18,7 @@ Apply both edits in one main-session change.
 
 1. `.claude/agents/odbc-reviewer.md`: replace the gate bullet (currently
    lines 25-29) with the text below.
-2. `.claude/agents/task-architect.md`: replace the `fixture_committed` and
+2. `.claude/agents/odbc-architect.md`: replace the `fixture_committed` and
    `reviewed` bullets in the stage machine (currently lines 33-47) with the
    text below. The `implemented` bullet between them is unchanged.
 
@@ -53,7 +53,7 @@ bullet at lines 25-29. Either order applies cleanly.
   coder gate to inherit, so run `gate.ps1` once yourself.
 ```
 
-## 2. `.claude/agents/task-architect.md`
+## 2. `.claude/agents/odbc-architect.md`
 
 ### Before (verbatim, lines 33-47)
 
@@ -108,7 +108,7 @@ bullet at lines 25-29. Either order applies cleanly.
 - `.claude/agents/odbc-reviewer.md:25-29` is the gate bullet quoted above;
   `:23` is the wire-neutrality bullet the security-checklist proposal inserts
   after, so the two edits are disjoint.
-- `.claude/agents/task-architect.md:33-47` holds the two stage bullets quoted
+- `.claude/agents/odbc-architect.md:33-47` holds the two stage bullets quoted
   above; `:39-43` is the unchanged `implemented` bullet.
 - `docs/roadmap.md:295-301` (D3) already states: run the gate once per commit,
   the reviewer does not repeat a green gate over the same tree when review

@@ -941,7 +941,7 @@ and the `scripts/queue-control.ps1 -Checkpoint` command against the absolute
 queue path.
 
 `.claude/agents/queue-proposer.md` (proposed in
-`docs/agent-changes/queue-proposer-agent.md`), `.claude/agents/task-architect.md`,
+`docs/agent-changes/queue-proposer-agent.md`), `.claude/agents/odbc-architect.md`,
 and `.claude/commands/queue.md` are harness-guarded. The proposer file carries
 the lane and `touches` rules once the main session applies the rename; the
 remaining progress, lane/worktree, and `/queue next <lane>` edits are in

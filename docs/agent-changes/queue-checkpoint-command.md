@@ -1,7 +1,7 @@
 # Queue command retarget — applyable proposal
 
 - Targets: `.claude/agents/odbc-coder.md`,
-  `.claude/agents/task-architect.md`, `.claude/commands/queue.md`, and
+  `.claude/agents/odbc-architect.md`, `.claude/commands/queue.md`, and
   `.claude/skills/document-audit/SKILL.md`
 - Status: open; apply after this PR merges and both lanes are quiet
   (`docs/deferred.md`, task queue tooling, 2026-12-12).
@@ -56,7 +56,7 @@ Checked against the merged scripts on 2026-12-12:
 The rest of the bullet, including "Publish progress only through
 `-Checkpoint`", is unchanged.
 
-## 2. `.claude/agents/task-architect.md:17-28` — before (verbatim)
+## 2. `.claude/agents/odbc-architect.md:17-28` — before (verbatim)
 
 ````markdown
 Checkpoint the queue through the runner's locked command after every stage
@@ -73,7 +73,7 @@ result (`-Notes`). The architect slugs are `tester-start`, `coder-start`,
 `-Stage`. Never hand-edit `tasks.json`, and never print progress to stdout.
 ````
 
-## 2. `.claude/agents/task-architect.md:17-28` — after
+## 2. `.claude/agents/odbc-architect.md:17-28` — after
 
 ````markdown
 Checkpoint the queue through queue-control's locked command after every stage
@@ -93,14 +93,14 @@ result (`-Notes`). The architect slugs are `tester-start`, `coder-start`,
 The `reviewed` stage text (`:58-67`) needs no command change; it records the
 gate result through the same `-Notes` checkpoint.
 
-## 2b. `.claude/agents/task-architect.md:70-71` — before (verbatim)
+## 2b. `.claude/agents/odbc-architect.md:70-71` — before (verbatim)
 
 ```markdown
 - `blocked` — stop. The scheduler moves to the next task; a blocked task is
   retried only with `/queue unblock <id>` (or `-Unblock`), not automatically.
 ```
 
-## 2b. `.claude/agents/task-architect.md:70-71` — after
+## 2b. `.claude/agents/odbc-architect.md:70-71` — after
 
 ```markdown
 - `blocked` — stop. The scheduler moves to the next task; a blocked task is

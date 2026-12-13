@@ -557,8 +557,8 @@ driver behavior to resolve an item silently.
   descriptor/row-wise/array binding, statement cancel, `SQLEndTran`, cursor
   fetch, `SQL_ATTR_ROW_NUMBER`, current catalog surface) current. It also
   applies the pending spec-precedence and OS-code rule updates to the
-  architecture-evaluator, code-cartographer, odbc-tester, odbc-coder,
-  odbc-reviewer, and task-architect agent files and the test-author skill,
+  architecture-evaluator, architecture-cartographer, odbc-tester, odbc-coder,
+  odbc-reviewer, and odbc-architect agent files and the test-author skill,
   records the resolution status in `docs/architecture/agreed-findings.md` and
   `docs/architecture/doc-code-audit.md`, and corrects the replay `--sidecar`
   path in `CLAUDE.md`. The older rule-file entries below are superseded by this
@@ -746,7 +746,7 @@ driver behavior to resolve an item silently.
   `docs/architecture/design-review.md` are git-ignored generated snapshots and
   were not refreshed by this docs task. The tracked layout in `DEVELOPMENT.md`
   now names `src/transport.rs`, `src/secret.rs`, and `src/ipc/grpc.rs`.
-- Expected: refresh both snapshots with the `code-cartographer` and
+- Expected: refresh both snapshots with the `architecture-cartographer` and
   `architecture-evaluator` agents after the gRPC transport, authentication, and
   deployment work.
 - Resolved (2026-12-09, task `7-code-map-evaluation`): both snapshots were
@@ -796,7 +796,7 @@ driver behavior to resolve an item silently.
     contradicts the reference, record the deviation in `docs/deferred.md` and
     proceed (an explicit `PENDING_REPLAY` entry, never the host expectation);
     escalate only when the reference is genuinely ambiguous."
-  - `.claude/agents/task-architect.md:29` — replace "If the tester reports a
+  - `.claude/agents/odbc-architect.md:29` — replace "If the tester reports a
     reference/capture conflict, set `status: blocked` and stop; do not choose."
     with: "If the tester records a reference/capture deviation, keep it in
     `docs/deferred.md`; block only when the reference is genuinely ambiguous."
@@ -1635,7 +1635,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 
 ### 2026-12-06 — `-Checkpoint` has no `-Notes` option for the architect's gate result — resolved (2026-12-10, task `7-queue-runner-checkpoint-notes`)
 - Found by: architect, while finishing `5-runner-coder-stages`
-- Observed: the task-architect role says to record the gate result in the task
+- Observed: the odbc-architect role says to record the gate result in the task
   record's `notes`, but `scripts/queue-runner.ps1 -Checkpoint` supports only
   `-Event`, `-Detail`, and `-Stage`. `docs/queue-progress.md` says not to
   hand-edit `tasks.json`, so the architect had to make a task-local file edit.
@@ -1667,7 +1667,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 ### 2026-12-06 — The architect and planner agent files do not name the progress contract — resolved (2026-12-11, main session)
 - Found by: architect, while implementing runner progress events
   (`5-runner-progress-events`)
-- Observed: `.claude/agents/task-architect.md` describes the stage machine
+- Observed: `.claude/agents/odbc-architect.md` describes the stage machine
   without a progress step, and `.claude/agents/queue-planner.md`'s sample task
   record has no `progress` field. The runner brief in
   `scripts/queue-runner.ps1` and `docs/queue-progress.md` carry the contract
@@ -1677,11 +1677,11 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   `claimed_at` in the same queue write, and never print progress to stdout;
   the planner's sample record should show the optional, backward-compatible
   `progress` array.
-- Update (2026-12-11): the exact edits are the `task-architect` and
+- Update (2026-12-11): the exact edits are the `odbc-architect` and
   `queue-planner` sections of `docs/agent-changes/agent-progress-contract.md`.
 - Resolved (2026-12-11, main session): the checkpoint paragraph, the
   branch-from-`origin/main` text, and the lane-worktree rule are in
-  `.claude/agents/task-architect.md`; the `progress` bullet and the sample
+  `.claude/agents/odbc-architect.md`; the `progress` bullet and the sample
   `progress` array are in `.claude/agents/queue-planner.md`. No code change.
 
 ### 2026-12-07 — The git-ignored code map's ADR index omits 0007 — resolved
@@ -1690,7 +1690,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   the top and repeats that range in its docs section. The file is git-ignored,
   so the ADR 0007 link cannot be committed with the ADR even though the
   reviewer's cross-check used the map.
-- Expected: the next code-cartographer refresh links ADR 0007 and updates the
+- Expected: the next architecture-cartographer refresh links ADR 0007 and updates the
   range to `0001`...`0007`.
 - Resolved (2026-12-09, task `7-code-map-evaluation`): the refreshed map links
   ADRs `0001`...`0010`, including 0007–0010.
@@ -1704,7 +1704,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   command (`:262`, `:597`), and omits `InvalidTransportType` /
   `InapplicableTransportProperty` (`:101-102`). The file is git-ignored, so the
   refresh cannot be committed with this change.
-- Expected: the next code-cartographer refresh records `TransportType` (default
+- Expected: the next architecture-cartographer refresh records `TransportType` (default
   `pipe`), the conditional pipe/grpc values, the grpc host-only `IM001` branch,
   and the two new config error variants. The registry-only change
   (`5-config-registry-only`) also removes the property files and
@@ -1720,7 +1720,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Found by: coder, while adding two-lane queue runs (`5-runner-queue-lanes`)
 - Observed: `.claude/agents/queue-planner.md` has no lane policy, and its
   front-matter description still names `.claude/queue/tasks.json` even though
-  the queue is `target/queue/tasks.json`. `.claude/agents/task-architect.md`
+  the queue is `target/queue/tasks.json`. `.claude/agents/odbc-architect.md`
   still creates the branch with `git checkout main` / `git pull` and checkpoints
   the queue by hand instead of through the locked command. The run-mode briefs
   in `scripts/queue-runner.ps1` and the planner brief in
@@ -1736,7 +1736,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
   writes every checkpoint with
   `.\scripts\queue-runner.ps1 -Checkpoint <task-id> -QueuePath <absolute path>`.
 - Update (2026-12-11): the planner half is already applied; the remaining
-  architect lane/checkpoint edits are in the `task-architect` section of
+  architect lane/checkpoint edits are in the `odbc-architect` section of
   `docs/agent-changes/agent-progress-contract.md`.
 - Resolved (2026-12-11, main session): the architect file now fetches
   `origin`, creates the branch from `origin/main`, never checks out local
@@ -1762,7 +1762,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Found by: architect, while implementing the delivery overlap and the
   review-gate policy (`7-dev-flow-timing`)
 - Observed: `.claude/agents/odbc-reviewer.md` tells the reviewer to run the D3
-  gate once unconditionally, and `.claude/agents/task-architect.md` does not
+  gate once unconditionally, and `.claude/agents/odbc-architect.md` does not
   describe the runner's early PR submission at `implemented`. The new policy
   (D3, the orchestration protocol, and the runner-installed architect brief)
   says the reviewer skips the full gate when the coder's green gate covers the
@@ -1778,7 +1778,7 @@ v1 limitations and follow-ups, not unimplemented Phase 8 slices.
 - Resolved (2026-12-11, main session): the reviewer skip condition and the
   re-run rule are in `.claude/agents/odbc-reviewer.md`; the early
   `pr-submitted` event, the unchanged stage, and the merge gate on `reviewed`
-  are in `.claude/agents/task-architect.md`. No driver or wire change.
+  are in `.claude/agents/odbc-architect.md`. No driver or wire change.
 
 ### 2026-12-12 — Queue proposer rename and `.claude/` caller updates wait for the main session — open
 - Found by: architect, while implementing `7-queue-control-split`

@@ -1,6 +1,6 @@
 # Agent progress and lane contract — applyable proposal
 
-- Target: `.claude/agents/odbc-coder.md`, `.claude/agents/task-architect.md`,
+- Target: `.claude/agents/odbc-coder.md`, `.claude/agents/odbc-architect.md`,
   `.claude/agents/queue-planner.md`, `.claude/commands/queue.md`
 - Status: applied 2026-12-11 by the main session.
 - Update (2026-12-12): the live checkpoint and mutation commands moved to
@@ -21,7 +21,7 @@ command shape and the lane rule must stay consistent across them.
 
 1. `.claude/agents/odbc-coder.md`: insert the progress bullet after the
    worktree bullet, before "Edit existing files."
-2. `.claude/agents/task-architect.md`: replace the checkpoint paragraph,
+2. `.claude/agents/odbc-architect.md`: replace the checkpoint paragraph,
    replace the `fixture` branch-creation text, and add the lane-worktree rule.
 3. `.claude/agents/queue-planner.md`: add the `progress` bullet and add
    `"progress": []` to the sample record.
@@ -69,7 +69,7 @@ Every run is lane-scoped:
 The following bullet ("- Edit existing files. Use Write only for new files.")
 is unchanged.
 
-## 2. `.claude/agents/task-architect.md`
+## 2. `.claude/agents/odbc-architect.md`
 
 ### 2a. Checkpoint paragraph — before (verbatim)
 

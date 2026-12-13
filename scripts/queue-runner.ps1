@@ -233,7 +233,7 @@ model permission. `claude -p` denies anything else. A lane worktree is seeded,
 and kept in sync, from the primary checkout's copy.
 
 The progress event contract is docs/queue-progress.md; the runner brief carries
-it to the task architect.
+it to the ODBC architect.
 
 .EXAMPLE
 .\scripts\queue-runner.ps1 -QueueNumber 1
@@ -344,9 +344,63 @@ function Get-TaskBranchError([string]$Branch) {
 
 function Get-UtcNow { [DateTime]::UtcNow.ToString('o') }
 
-function Get-Stamp { '[' + (Get-Date).ToString('HH:mm:ss') + ']' }
+function Get-LogTimestamp { (Get-Date).ToString('yyyy-MM-dd HH:mm:ss') }
 
-function Write-Stamped([string]$Text) { Write-Host ("{0} {1}" -f (Get-Stamp), $Text) }
+# Log4j-style line: "<local timestamp> <actor>: <stage> - <message>".
+function Format-LogLine([string]$Actor, [string]$Stage, [string]$Message, [string]$Timestamp = '') {
+    if (-not $Timestamp) { $Timestamp = Get-LogTimestamp }
+    if ($Actor -and $Stage) { return ("{0} {1}: {2} - {3}" -f $Timestamp, $Actor, $Stage, $Message) }
+    if ($Actor) { return ("{0} {1} - {2}" -f $Timestamp, $Actor, $Message) }
+    ("{0} {1}" -f $Timestamp, $Message)
+}
+
+function Get-LogStageLabel([string]$Stage) {
+    switch ($Stage) {
+        'fixture' { return 'fixturing' }
+        'fixture_committed' { return 'fixture_committed' }
+        'implemented' { return 'code_committed' }
+        'reviewed' { return 'reviewed' }
+        'pr_open' { return 'pr_on' }
+        'merged' { return 'pr_merged' }
+        default { return $Stage }
+    }
+}
+
+function Get-EventLogFields([string]$Event, $Task = $null) {
+    switch ($Event) {
+        'claimed' {
+            if ($Task -and [string]$Task.stage -in @('reviewed', 'pr_open')) {
+                return [pscustomobject]@{ Actor = 'runner'; Stage = 'delivery' }
+            }
+            $stage = if ($Task) { Get-LogStageLabel ([string]$Task.stage) } else { 'fixturing' }
+            return [pscustomobject]@{ Actor = 'architect'; Stage = $stage }
+        }
+        'tester-start' { return [pscustomobject]@{ Actor = 'tester'; Stage = 'test' } }
+        { $_ -in @('fixture-committed', 'fixture_committed') } { return [pscustomobject]@{ Actor = 'tester'; Stage = 'test_committed' } }
+        'coder-start' { return [pscustomobject]@{ Actor = 'coder'; Stage = 'code' } }
+        { $_ -in @('sdk-implemented', 'mock-implemented', 'sample-rust', 'sample-csharp', 'sample-java') } { return [pscustomobject]@{ Actor = 'coder'; Stage = 'code' } }
+        { $_ -in @('gate-start', 'gate-done') } { return [pscustomobject]@{ Actor = 'coder'; Stage = 'gate' } }
+        'reviewer-start' { return [pscustomobject]@{ Actor = 'reviewer'; Stage = 'review' } }
+        'review-fix-start' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'review_fix' } }
+        'implemented' { return [pscustomobject]@{ Actor = 'coder'; Stage = 'code_committed' } }
+        'reviewed' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'reviewed' } }
+        'pr-submitted' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'pr_on' } }
+        { $_ -in @('checks-failed', 'checks-passed', 'codeql-dismissed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'checks' } }
+        'merged' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'pr_merged' } }
+        'done' { return [pscustomobject]@{ Actor = 'runner'; Stage = 'done' } }
+        { $_ -in @('blocked', 'delivery-blocked-identical') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'blocked' } }
+        'triage' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'triage' } }
+        'triage-fix' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'fix' } }
+        'triage-fix-abandoned' { return [pscustomobject]@{ Actor = 'triage'; Stage = 'abandoned' } }
+        'architect-repair' { return [pscustomobject]@{ Actor = 'architect'; Stage = 'repair' } }
+        { $_ -in @('tooling-fix-queued', 'tooling-fix-merged') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'tooling' } }
+        { $_ -in @('pr-conflict', 'pr-repair', 'branch-updated', 'tip-replayed') } { return [pscustomobject]@{ Actor = 'runner'; Stage = 'pr_on' } }
+        'rebalanced' { return [pscustomobject]@{ Actor = 'runner'; Stage = 'lane' } }
+        default { return [pscustomobject]@{ Actor = 'runner'; Stage = $Event } }
+    }
+}
+
+function Write-Stamped([string]$Text) { Write-Host (Format-LogLine 'runner' 'lane' $Text) }
 
 function Get-LaneStopPath([string]$Path, [int]$Lane) {
     # The sentinel lives beside the queue file and names one lane, so a drain
@@ -433,13 +487,15 @@ function Start-TaskLog([string]$TaskId, [int]$Attempt) {
     $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
     $safeId = Get-SafeTaskLogId $TaskId
     $script:LogPath = Join-Path (Get-LogDirectory) ("{0}-attempt{1}-{2}.log" -f $safeId, $Attempt, $stamp)
-    Add-Content -LiteralPath $script:LogPath -Value ("=== {0} attempt {1} started {2} ===" -f $TaskId, $Attempt, (Get-UtcNow)) -Encoding utf8
+    $line = Format-LogLine 'runner' 'start' ("task {0} attempt {1}" -f $TaskId, $Attempt)
+    Add-Content -LiteralPath $script:LogPath -Value $line -Encoding utf8
 }
 
-function Write-RunnerLog([string]$Text) {
-    Write-Stamped $Text
+function Write-RunnerLog([string]$Text, [string]$Actor = 'runner', [string]$Stage = 'lane') {
+    $line = Format-LogLine $Actor $Stage $Text
+    Write-Host $line
     if ($script:LogPath) {
-        try { Add-Content -LiteralPath $script:LogPath -Value ("{0} {1}" -f (Get-UtcNow), $Text) -Encoding utf8 } catch { }
+        try { Add-Content -LiteralPath $script:LogPath -Value $line -Encoding utf8 } catch { }
     }
 }
 
@@ -548,7 +604,8 @@ function Add-DeliveryProgress([string]$TaskId, [string]$Event, [string]$Detail, 
             $lock.Dispose()
         }
     } catch { }
-    Write-RunnerLog ("{0} - {1}" -f $Event, $Detail)
+    $fields = Get-EventLogFields $Event $task
+    Write-RunnerLog $Detail $fields.Actor $fields.Stage
 }
 
 # Credentials can reach the queue through a provider error URL or a CI log.
@@ -1316,7 +1373,12 @@ function Invoke-Claude([string]$Brief, [int]$TimeoutMinutes, [string]$TaskId = '
                 if ($progress.Count -lt $progressSeen) { $progressSeen = $progress.Count }
                 for ($i = $progressSeen; $i -lt $progress.Count; $i++) {
                     $entry = $progress[$i]
-                    Write-RunnerLog ("{0} - {1}" -f ([string]$entry.event), ([string]$entry.detail))
+                    $fields = Get-EventLogFields ([string]$entry.event) $current
+                    $logDetail = [string]$entry.detail
+                    if ([string]$entry.event -eq 'pr-submitted' -and $current -and $current.pr) {
+                        $logDetail += " ($($current.pr))"
+                    }
+                    Write-RunnerLog $logDetail $fields.Actor $fields.Stage
                 }
                 $progressSeen = $progress.Count
 
@@ -1776,7 +1838,7 @@ function Build-ArchitectRepairBrief($Task, [string]$QueuePath, [int]$QueueNumber
     $stage = [string]$Task.stage
     $context = Get-ArchitectContext $Task $QueuePath
     @"
-You are the task architect and the authority for queued task '$($Task.id)' on
+You are the ODBC architect and the authority for queued task '$($Task.id)' on
 queue lane $QueueNumber. This is a delivery repair, not the normal fixture flow:
 the task is blocked at stage '$stage' because its branch merges origin/main
 textually cleanly but the merged tree does not build or pass its tests.
@@ -1823,12 +1885,12 @@ with a one-line reason so the runner blocks the task for triage.
 function Build-ArchitectBrief($Task, [string]$QueuePath, [int]$QueueNumber) {
     $context = Get-ArchitectContext $Task $QueuePath
     @"
-You are the task architect for queued task '$($Task.id)' on queue lane $QueueNumber.
+You are the ODBC architect for queued task '$($Task.id)' on queue lane $QueueNumber.
 You are the authority for this task: use the context below, inspect the code,
 and decide what to do. You may fix work yourself or spawn odbc-tester,
 odbc-coder, and odbc-reviewer, and you may pass this context to them.
 
-Read .claude/agents/task-architect.md and follow it, except where this brief
+Read .claude/agents/odbc-architect.md and follow it, except where this brief
 overrides it.
 
 $context
@@ -2019,7 +2081,7 @@ function ConvertFrom-TriageVerdict([string]$Text) {
 
 function Add-AttemptLogLine([string]$Path, [string]$Text) {
     if (-not $Path) { return }
-    try { Add-Content -LiteralPath $Path -Value ("{0} {1}" -f (Get-UtcNow), $Text) -Encoding utf8 } catch { }
+    try { Add-Content -LiteralPath $Path -Value (Format-LogLine 'triage' 'verdict' $Text) -Encoding utf8 } catch { }
 }
 
 function Add-TriageOutputToLog([string]$Path, $Result) {
@@ -2077,7 +2139,7 @@ function Build-TriageBrief($Task, [string]$LogPath) {
     @"
 You are the triage and first-response agent for a blocked queued task in
 flex-odbc. You are the first responder: you may diagnose AND fix a mechanical
-problem directly. The task architect remains the authority for anything larger;
+problem directly. The ODBC architect remains the authority for anything larger;
 when you cannot fix it, return a precise diagnosis and the runner will hand it
 to the architect.
 
@@ -4344,7 +4406,8 @@ function Write-CompletionSummary([string]$TaskId, $StartedAt) {
                 try { $runtimeSpan = [DateTime]::UtcNow - (Get-ProgressTime $entries[$claimedIndex]) } catch { }
             }
         }
-        Write-RunnerLog ('    runtime {0} | {1}' -f (Format-TimeSpan $runtimeSpan), $summary.Text)
+        Write-RunnerLog $summary.Text 'runner' 'summary'
+        Write-RunnerLog ('total elapsed {0}' -f (Format-TimeSpan $runtimeSpan)) 'runner' 'total'
     } catch { }
 }
 
@@ -5802,6 +5865,24 @@ function Invoke-ToolingSelfTests {
     }
     Write-Host 'PASS task-log-path'
 
+    # --- log-format ---------------------------------------------------------
+    Assert-TlEqual (Format-LogLine 'architect' 'fixturing' 'start' '2026-12-13 14:02:32') '2026-12-13 14:02:32 architect: fixturing - start' 'log-format' 'the log4j line shape is stable'
+    Assert-TlEqual (Get-LogStageLabel 'fixture') 'fixturing' 'log-format' 'the fixture stage is logged as fixturing'
+    Assert-TlEqual (Get-LogStageLabel 'pr_open') 'pr_on' 'log-format' 'the pr_open stage is logged as pr_on'
+    $fields = Get-EventLogFields 'tester-start' $null
+    Assert-TlEqual $fields.Actor 'tester' 'log-format' 'tester-start is a tester event'
+    Assert-TlEqual $fields.Stage 'test' 'log-format' 'tester-start is the test stage'
+    $fields = Get-EventLogFields 'pr-submitted' $null
+    Assert-TlEqual $fields.Actor 'architect' 'log-format' 'pr-submitted is an architect event'
+    Assert-TlEqual $fields.Stage 'pr_on' 'log-format' 'pr-submitted is the pr_on stage'
+    $fields = Get-EventLogFields 'merged' $null
+    Assert-TlEqual $fields.Stage 'pr_merged' 'log-format' 'merged is the pr_merged stage'
+    $claimedTask = [pscustomobject]@{ stage = 'fixture' }
+    $fields = Get-EventLogFields 'claimed' $claimedTask
+    Assert-TlEqual $fields.Actor 'architect' 'log-format' 'a fixture claim is an architect event'
+    Assert-TlEqual $fields.Stage 'fixturing' 'log-format' 'a fixture claim is the fixturing stage'
+    Write-Host 'PASS log-format'
+
     # --- checkpoint-notes --------------------------------------------------
     $task = [pscustomobject]@{ id = 'note-task'; status = 'claimed'; stage = 'fixture'; notes = $null }
     Set-TaskCheckpoint -Task $task -Now '2026-12-10T00:00:00.0000000Z' `
@@ -6784,12 +6865,12 @@ try {
 
         $deliveryStage = ([string]$task.stage) -in @('reviewed', 'pr_open')
         if ($deliveryStage) {
-            Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $task.stage)
+            Write-RunnerLog ('delivering at stage {0}' -f $task.stage) 'runner' 'delivery'
             $delivery = Invoke-Delivery $task.id
             if ($delivery.Ok) {
-                Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+                Write-RunnerLog ('done: {0} (log: {1})' -f $delivery.Message, $script:LogPath) 'runner' 'delivery'
             } else {
-                Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+                Write-RunnerLog ('delivery failed: {0} (log: {1})' -f $delivery.Message, $script:LogPath) 'runner' 'blocked'
             }
             Write-CompletionSummary $task.id $attemptStarted
             $ran++
@@ -6800,10 +6881,11 @@ try {
             continue
         }
 
-        Write-RunnerLog ('==> {0} attempt {1} at stage {2}' -f $task.id, $task.attempts, $task.stage)
+        $stageLabel = Get-LogStageLabel ([string]$task.stage)
+        Write-RunnerLog ("task {0} start in {1}, branch {2}" -f $task.id, $script:RepoRoot, $task.branch) 'architect' $stageLabel
         $briefKind = Get-ArchitectBriefKind $task
         if ($briefKind -eq 'repair') {
-            Write-RunnerLog ('==> {0} triage repair: delivery repair brief' -f $task.id)
+            Write-RunnerLog ('triage repair for {0}: delivery repair brief' -f $task.id) 'architect' 'repair'
             $brief = Build-ArchitectRepairBrief $task $QueuePath $QueueNumber
         } else {
             $brief = Build-ArchitectBrief $task $QueuePath $QueueNumber
@@ -6814,17 +6896,17 @@ try {
 
         $after = Find-Task (Read-Queue) $task.id
         if ($after -and $after.status -eq 'done') {
-            Write-RunnerLog ('<== {0} done; pr {1} (log: {2})' -f $task.id, $after.pr, $script:LogPath)
+            Write-RunnerLog ('done; pr {0} (log: {1})' -f $after.pr, $script:LogPath) 'runner' 'delivery'
         } elseif ($after -and $after.status -eq 'blocked') {
-            Write-RunnerLog ('<== {0} blocked: {1} (log: {2})' -f $task.id, $after.last_error, $script:LogPath)
+            Write-RunnerLog ('blocked: {0} (log: {1})' -f $after.last_error, $script:LogPath) 'runner' 'blocked'
             Write-Tail $result.Stdout
         } elseif ($after -and (([string]$after.stage) -in @('reviewed', 'pr_open')) -and $after.status -ne 'done') {
-            Write-RunnerLog ('==> {0} delivering at stage {1}' -f $task.id, $after.stage)
+            Write-RunnerLog ('delivering at stage {0}' -f $after.stage) 'runner' 'delivery'
             $delivery = Invoke-Delivery $task.id
             if ($delivery.Ok) {
-                Write-RunnerLog ('<== {0} done: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+                Write-RunnerLog ('done: {0} (log: {1})' -f $delivery.Message, $script:LogPath) 'runner' 'delivery'
             } else {
-                Write-RunnerLog ('<== {0} delivery failed: {1} (log: {2})' -f $task.id, $delivery.Message, $script:LogPath)
+                Write-RunnerLog ('delivery failed: {0} (log: {1})' -f $delivery.Message, $script:LogPath) 'runner' 'blocked'
             }
         } elseif ($result.TimedOut) {
             Set-TaskFailure $task $result.Reason

@@ -130,7 +130,7 @@ https://learn.microsoft.com/en-us/sql/odbc/reference/odbc-programmer-s-reference
   ambiguous.
 - Tests come first. See `.claude/skills/odbc-test-author/SKILL.md`.
 
-Roles: scheduler (main session), `task-architect` (one queued task, launched
+Roles: scheduler (main session), `odbc-architect` (one queued task, launched
 as a fresh process), `queue-proposer`, `odbc-tester`, `odbc-coder`,
 `odbc-reviewer`.
 Sequence and artifacts: `docs/roadmap.md` — read the section for the target
@@ -143,7 +143,7 @@ plans, ADRs, docs, and counts, commits, merges, and edits documentation; it does
 not implement a slice itself. If a coder run fails or a one-line fallout fix is
 needed, the architect may make that minimal fix but must say so explicitly in
 its report and keep it out of a slice's substantive design. Under the task
-queue, the fresh `task-architect` process holds the architect role for one
+queue, the fresh `odbc-architect` process holds the architect role for one
 task; the main session is only the scheduler.
 
 ### Agent sequencing and consultation

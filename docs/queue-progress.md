@@ -23,9 +23,30 @@ Every entry is one object:
 ```
 
 - `at` is UTC ISO-8601 (`Get-Date -AsUTC -Format o`). The runner stamps the
-  printed line with local time.
+  printed line with local time in `yyyy-MM-dd HH:mm:ss`.
 - `event` is one of the slugs below.
 - `detail` is one human-readable line without newlines.
+
+## Log format
+
+The lane console and the attempt log use a log4j-style line:
+
+```text
+2026-12-13 14:02:32 architect: fixturing - task 0-perf-core start in .worktrees/lane1, branch feat/perf-core
+2026-12-13 14:02:50 tester: test - spawned odbc-tester
+2026-12-13 14:05:00 tester: test_committed - spec committed
+2026-12-13 14:06:00 coder: code - implementation in progress
+2026-12-13 14:10:00 coder: code_committed - implementation committed
+2026-12-13 14:20:00 reviewer: review - review started
+2026-12-13 14:25:00 architect: pr_on - PR #559 submitted (https://github.com/...)
+2026-12-13 14:40:00 architect: pr_merged - PR #559 merged
+2026-12-13 14:40:01 runner: total - 00:37:29
+```
+
+The task record keeps the event slugs in the table below; the runner maps them
+to the actor and stage shown here. A `claimed` event at a delivery stage logs
+`runner: delivery`. Lane-level messages use `runner: lane`, and every attempt
+ends with `runner: total`.
 
 | Event | Written by | When |
 |---|---|---|
@@ -430,7 +451,7 @@ temp-file-plus-move keeps each read valid while the architect writes.
 
 ## Agent files
 
-`.claude/agents/task-architect.md`, `.claude/agents/queue-proposer.md`,
+`.claude/agents/odbc-architect.md`, `.claude/agents/queue-proposer.md`,
 `.claude/agents/odbc-coder.md`, and `.claude/commands/queue.md` are
 harness-guarded, so the runner brief in `scripts/queue-runner.ps1` and the
 coder brief in `docs/roadmap.md` carry the instruction to the agents, and this
