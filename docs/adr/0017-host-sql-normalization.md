@@ -1,7 +1,8 @@
 # 0017 — Host SQL normalization to ANSI
 
 - **Status:** accepted (2026-12-12, project-owner direction); amended
-  (2026-12-13, stage 2 executed)
+  (2026-12-13, stage 2 executed); amended (2026-12-13, interim host rejection of
+  recognized T-SQL)
 - **Date:** 2026-12-12
 - **Deciders:** project owner (direction), task architect
 - **Wire impact:** `HelloResponse` field 12 (the former
@@ -59,7 +60,10 @@ directed.
 - Rewrite only constructs it recognizes. Text it does not recognize passes
   through unchanged, byte for byte.
 - Never reject or short-circuit a statement because it does not parse. The
-  host is not a SQL validator.
+  host is not a SQL validator. The one interim exception (removed at epic end,
+  §7) is the recognized-construct rejection in §3: the host rejects a
+  T-SQL-only construct it explicitly names, not a statement it fails to parse,
+  and text it does not recognize still passes through.
 - Idempotent: normalized ANSI in produces identical ANSI out.
 - Preserve string literals, double-quoted and bracketed identifiers, and
   `--` / `/* */` comments. Reuse the lexer discipline already in
@@ -123,22 +127,48 @@ DirectQuery trace writes `SQL_FLOAT` and the modeled case fragments write
 A `sql_type` outside this map leaves the whole `{fn CONVERT(...)}` text
 unchanged.
 
-Deliberately **not** rewritten:
+Deliberately **not** rewritten, still forwarded unchanged:
 
 - `+` for string concatenation. It is also numeric addition; rewriting it
   needs types, which the host does not have. The sidecar owns it.
-- `SET NOCOUNT`, `GO`, and other session/batch directives.
-- Vendor functions, `NVARCHAR` literals, and any construct not in the table
-  above.
-- `TOP` forms other than plain `TOP n` / `TOP (n)` with an integer-literal
-  operand: `TOP (n) PERCENT`, `TOP (n) WITH TIES`, `TOP (@n)` or any other
-  expression, and `TOP` in a nested, `UNION`, `UPDATE`, or `DELETE` context.
-  These pass through unchanged; the sidecar handles or rejects them.
-- `ISNULL(a, b)` and `GETDATE()`. `COALESCE` changes NULL and type behavior
-  and `CURRENT_TIMESTAMP` changes evaluation semantics, so both contradict
-  §2's no-semantic-rewriting rule; neither appears in the captured corpus.
-  They pass through unchanged. Adding either later requires a
-  deliberate-semantics subsection with golden cases and an ADR amendment.
+- Vendor functions, `NVARCHAR` literals, `OPTION (...)` clauses, and any
+  construct not in the table above. These are not recognized as T-SQL-only.
+- Text the normalizer does not recognize, byte for byte.
+
+**Recognized T-SQL-only constructs — interim host rejection.** While the
+normalized-SQL epic is in flight, the normalizer is map-or-reject for the
+constructs it recognizes. `SQLExecDirect`/`SQLExecDirectW`,
+`SQLPrepare`/`SQLPrepareW`, and `SQLNativeSql`/`SQLNativeSqlW` return
+`SQL_ERROR`/`HYC00` with one diagnostic,
+`T-SQL-only construct rejected by host SQL normalization: <construct>`, and
+send no request. (The `SQLNativeSql` reference SQLSTATE table does not list
+`HYC00`; this is a deliberate driver-defined choice, matching the other five
+entrypoints.) The decision inspects only ordinary-text tokens: string
+literals, `--` and `/* */` comments, and double-quoted or bracketed
+identifiers are never inspected. The rejected constructs are:
+
+- a statement-initial `SET` with a known T-SQL session directive (`SET
+  NOCOUNT`, `SET XACT_ABORT`, `SET ANSI_NULLS`, `SET TRANSACTION ISOLATION
+  LEVEL`, and the other recognized directives; a bare `SET` such as
+  `UPDATE ... SET` is not statement-initial and forwards);
+- a standalone `GO` batch-separator line;
+- an unquoted `#name` / `##name` temp-table identifier;
+- a `0x` binary literal;
+- the bare `uniqueidentifier` type;
+- every `TOP` clause that is not the mapped plain outermost `SELECT TOP n` /
+  `TOP (n)` with an integer-literal operand: `TOP PERCENT`, `TOP WITH TIES`, a
+  parameter or expression operand, and `TOP` in a nested, `UNION`/`EXCEPT`/
+  `INTERSECT`, `UPDATE`, or `DELETE` context;
+- `ISNULL(...)` and `GETDATE()` calls.
+
+A rejected word used as an identifier (`SELECT top`, `isnull` without a
+following `(`) and text the normalizer does not recognize (`OPTION
+(RECOMPILE)`, vendor functions, `+`) still pass through. The rejection is
+deleted when the normalized-SQL epic ends and §2 pass-through is restored
+(§7); it is tracked in `docs/deferred.md`. Removing it returns `ISNULL` and
+`GETDATE()` to pass-through, not to a rewrite: `COALESCE` changes NULL and
+type behavior and `CURRENT_TIMESTAMP` changes evaluation semantics, both
+contradicting §2's no-semantic-rewriting rule.
 
 `FETCH FIRST n ROWS ONLY` is valid ANSI without `ORDER BY`; SQL Server's
 OFFSET/FETCH ordering rule belongs to its own parser, not the emitted dialect.
@@ -160,8 +190,10 @@ separate request and a separate decision; this ADR does not add one.
 `docs/sidecar-guide.md` defines the ANSI subset a sidecar receives, including
 the mapping and escape tables above and the explicit passthrough list. The wire
 rules note that the query text is always the normalized subset, not the
-application's original text. The protocol version does not change; the former
-`supports_normalized_sql` field is removed and reserved.
+application's original text. During the interim rejection (§3), the recognized
+T-SQL-only constructs never reach a sidecar on any SQL-bearing request. The
+protocol version does not change; the former `supports_normalized_sql` field is
+removed and reserved.
 
 ### 6. Test corpus
 
@@ -171,8 +203,13 @@ application's original text. The protocol version does not change; the former
 - Negative golden cases: unterminated strings, identifiers, and comments pass
   through unchanged; an unrecognized construct or escape passes through
   unchanged; a `?`-looking byte inside a bracketed identifier is not treated
-  as a parameter marker; a non-plain `TOP` form passes through unchanged; and
+  as a parameter marker; a non-plain `TOP` form is rejected under the interim
+  rule in §3 (and returns to pass-through when that rule is removed); and
   normalized ANSI input normalizes to itself.
+- Rejection golden cases: each recognized T-SQL-only construct in §3, each
+  rejected word inside a literal, comment, or quoted/bracketed identifier (not
+  inspected), and the forward of unrecognized text; ANSI and wide (a lone
+  surrogate next to a rejected construct).
 - A wide-input test normalizes `[u16]` text with a lone surrogate and asserts
   the surrogate survives, and an ANSI-input test asserts a `CP_ACP` round-trip
   for a character outside ASCII.
@@ -218,6 +255,10 @@ flipped to the unconditional end state in stage 2:
   discipline and the golden table are the mitigation.
 - T-SQL constructs outside the table pass through and must be handled or
   rejected by the sidecar. The sidecar guide says so explicitly.
+- During the interim rejection (§3), captured scenarios whose statements use a
+  rejected construct cannot replay through the host and are listed in
+  `PENDING_REPLAY`; that coverage returns when the epic ends
+  (`docs/deferred.md`).
 - `SQLNativeSql` always returns the normalized text; the ABI tests cover that
   return.
 - Sidecar samples (including Java/H2) are built against ANSI and no longer

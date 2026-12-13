@@ -583,6 +583,110 @@ pub const PENDING_REPLAY: &[(&str, &str)] = &[
         "get_data_bookmark_wrong_target",
         "capture deviation: SQLSRV32 returns 07006 where the reference's SQLGetData HY003 applies to a non-bookmark C target on column 0 (docs/deferred.md)",
     ),
+    (
+        "num_result_cols_after_non_query",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "describe_col_after_non_query",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "col_attribute_count_after_non_query",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "col_attribute_after_non_query",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "row_count_after_non_query",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "row_count_after_update_nocount",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "row_count_after_execute_update_nocount",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "fetch_scroll_executed_no_result",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "fetch_executed_no_result",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "get_data_executed_no_result",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "num_result_cols_after_prepare_non_query",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "execute_after_exec_direct_non_query",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "execute_non_query_twice",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "row_count_after_execute_non_query",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "get_data_default_targets",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "get_data_default_guid_deviation",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "get_data_binary_target",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "get_data_binary_to_character",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "get_data_guid_target",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "bind_col_binary_target",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "bind_col_binary_to_char",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "bind_col_guid_target",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "row_count_after_insert",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "row_count_after_delete",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "row_count_after_zero_row_update",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
+    (
+        "row_count_after_zero_row_delete",
+        "interim host rejection of recognized T-SQL (ADR 0017; docs/deferred.md)",
+    ),
 ];
 
 /// Whether the replay policy admits a scenario.
